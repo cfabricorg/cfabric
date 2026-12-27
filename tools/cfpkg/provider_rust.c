@@ -579,7 +579,7 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
                                             feature_args);
                 argv[argc++] = (char *)"--crate-graph";
                 argv[argc++] = graph_path;
-                char part_arg[32];
+                char part_arg[48];
                 if (parts > 1) {
                     snprintf(part_arg, sizeof(part_arg), "--rust-part=%d/%d",
                              part, parts);

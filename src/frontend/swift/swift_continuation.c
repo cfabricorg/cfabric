@@ -71,7 +71,7 @@ static SwVal inline_result(SwiftParser *p, int snapshot, int line) {
          * Propagation then targets the enclosing scope's cleanup. */
         if (result.type < 0 || result.n >= SW_MAX_WIRES)
             sw_die(line, "invalid throwing closure result");
-        unsigned slots[SW_MAX_WIRES];
+        unsigned slots[SW_MAX_WIRES] = {0};
         uint32_t done = cf_new_label(line);
         for (int i = 0; i <= result.n; i++) {
             slots[i] = sw_new_slot(p->core);

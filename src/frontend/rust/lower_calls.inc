@@ -719,7 +719,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
     /* By-value record arguments are owned (and dropped) by the callee:
      * a caller-side temporary must not drop them again at panic
      * cleanup or statement end. */
-    for (unsigned ci9 = 0; ci9 < nc9; ci9++) temp_unregister(l, consumed9[ci9]);    if (dest != WIRE_NONE) return fetch(l, ret, dest, 0);
+    for (unsigned ci9 = 0; ci9 < nc9; ci9++) temp_unregister(l, consumed9[ci9]);
+    if (dest != WIRE_NONE) return fetch(l, ret, dest, 0);
     if (ret.kind == RS_TY_VOID) return unit();
     if (ret.kind == RS_TY_ENUM && ret.id >= 0 &&
         (size_t)ret.id < l->mod->enum_count &&

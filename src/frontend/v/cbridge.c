@@ -350,73 +350,73 @@ static bool write_callback_type(FILE *out, uint16_t id) {
     return fputs(");\n", out) != EOF;
 }
 
-static bool header_declares_name(const char *path, const char *name) {
-    char *text = cf_load_source_owned(path);
-    if (!text) return false;
+static bool header_declares_name(const char *text, const char *name) {
     size_t nlen = strlen(name);
-    bool found = false;
-    for (const char *p = text; (p = strstr(p, name)) && !found; p += nlen) {
+    for (const char *p = text; (p = strstr(p, name)); p += nlen) {
         if (p > text && (isalnum((unsigned char)p[-1]) || p[-1] == '_')) continue;
         const char *q = p + nlen;
         while (*q == ' ' || *q == '\t') q++;
-        if (*q == '(') found = true;
+        if (*q == '(') return true;
     }
-    free(text);
-    return found;
+    return false;
 }
 
 static bool hosted_headers_shadowed(void);
 
+static bool next_include(const char **cursor, CfStr *header, bool *system) {
+    while (**cursor) {
+        const char *p = *cursor;
+        const char *end = strchr(p, '\n');
+        *cursor = end ? end + 1 : p + strlen(p);
+        if (!end) end = *cursor;
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+        if (end - p < 8 || memcmp(p, "#include", 8)) continue;
+        p += 8;
+        while (p < end && (*p == ' ' || *p == '\t')) p++;
+        if (p == end || (*p != '"' && *p != '<')) continue;
+        *system = *p++ == '<';
+        const char *close = memchr(p, *system ? '>' : '"', (size_t)(end - p));
+        if (!close || close == p || close - p >= PATH_MAX) continue;
+        *header = cf_str_between(p, close);
+        return true;
+    }
+    return false;
+}
+
+static bool include_candidate(char path[PATH_MAX], const char *dir, size_t index, CfStr header) {
+    const char *base = index ? g_cf.inc_dirs[index - 1] : dir;
+    int n = snprintf(path, PATH_MAX, "%s%s%.*s", base, index ? "/" : "", CF_STR_FMT(header));
+    return n >= 0 && n < PATH_MAX;
+}
+
 static bool header_declares_name_depth(const char *path, const char *name, unsigned depth) {
-    if (depth > 8 || header_declares_name(path, name)) return depth <= 8 && header_declares_name(path, name);
+    if (depth > 8) return false;
     char *text = cf_load_source_owned(path);
     if (!text) return false;
-    char dir[PATH_MAX];
+    bool found = header_declares_name(text, name);
     const char *slash = strrchr(path, '/');
-    if (slash && (size_t)(slash - path) + 2 < sizeof(dir)) {
-        size_t dlen = (size_t)(slash - path) + 1;
-        memcpy(dir, path, dlen);
-        dir[dlen] = 0;
-    } else dir[0] = 0;
-    bool found = false;
-    const char *p = text;
-    while (!found && *p) {
-        const char *eol = strchr(p, '\n');
-        const char *le = eol ? eol : p + strlen(p);
-        const char *q = p;
-        while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
-        if (le - q >= 8 && !memcmp(q, "#include", 8)) {
-            q += 8;
-            while (q < le && (*q == ' ' || *q == '\t')) q++;
-            if (q < le && (*q == '"' || *q == '<')) {
-                char close = *q == '"' ? '"' : '>';
-                const char *start = ++q;
-                while (q < le && *q != close) q++;
-                if (q < le && q > start) {
-                    char cand[PATH_MAX];
-                    if (dir[0] && snprintf(cand, sizeof(cand), "%s%.*s", dir, (int)(q - start), start) < (int)sizeof(cand) &&
-                        header_declares_name_depth(cand, name, depth + 1))
-                        found = true;
-                    for (size_t d = 0; !found && d < g_cf.inc_dir_count; d++) {
-                        if (snprintf(cand, sizeof(cand), "%s/%.*s", g_cf.inc_dirs[d], (int)(q - start), start) >= (int)sizeof(cand))
-                            continue;
-                        if (header_declares_name_depth(cand, name, depth + 1)) found = true;
-                    }
-                    if (!found && close == '>') {
-                        static const char *const prefixes[] = {
-                            "/usr/include/", "/usr/include/x86_64-linux-gnu/",
-                            "/usr/include/aarch64-linux-gnu/", "/usr/include/arm-linux-gnueabihf/",
-                        };
-                        for (size_t pi = 0; !found && pi < sizeof(prefixes) / sizeof(prefixes[0]); pi++) {
-                            if (snprintf(cand, sizeof(cand), "%s%.*s", prefixes[pi], (int)(q - start), start) >= (int)sizeof(cand))
-                                continue;
-                            if (header_declares_name_depth(cand, name, depth + 1)) found = true;
-                        }
-                    }
-                }
+    char dir[PATH_MAX] = "";
+    if (slash && (size_t)(slash - path) + 1 < sizeof(dir))
+        cf_str_terminate(dir, cf_str_between(path, slash + 1));
+    const char *cursor = text;
+    CfStr header;
+    bool system;
+    while (!found && depth < 8 && next_include(&cursor, &header, &system)) {
+        char cand[PATH_MAX];
+        for (size_t d = dir[0] ? 0 : 1; !found && d <= g_cf.inc_dir_count; d++) {
+            if (include_candidate(cand, dir, d, header))
+                found = header_declares_name_depth(cand, name, depth + 1);
+        }
+        if (system) {
+            static const char *const prefixes[] = {
+                "/usr/include/", "/usr/include/x86_64-linux-gnu/",
+                "/usr/include/aarch64-linux-gnu/", "/usr/include/arm-linux-gnueabihf/",
+            };
+            for (size_t i = 0; !found && i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+                if (include_candidate(cand, prefixes[i], 0, header))
+                    found = header_declares_name_depth(cand, name, depth + 1);
             }
         }
-        p = eol ? eol + 1 : le;
     }
     free(text);
     return found;
@@ -989,36 +989,14 @@ static bool scan_header_file_depth(const char *path, CfStr name, uint64_t *bits,
 static bool scan_included_headers(const char *text, const char *dir, CfStr name,
                                   uint64_t *bits, bool *is_unsigned, unsigned depth) {
     if (depth > 8) return false;
-    const char *p = text, *end = text + strlen(text);
-    for (const char *line = p; line < end; ) {
-        const char *eol = memchr(line, '\n', (size_t)(end - line));
-        const char *le = eol ? eol : end;
-        const char *q = line;
-        while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
-        if (le - q >= 8 && !memcmp(q, "#include", 8)) {
-            q += 8;
-            while (q < le && (*q == ' ' || *q == '\t')) q++;
-            if (q < le && (*q == '"' || *q == '<')) {
-                char close = *q == '"' ? '"' : '>';
-                const char *name_start = ++q;
-                while (q < le && *q != close) q++;
-                if (q < le && q > name_start) {
-                    char header[PATH_MAX];
-                    size_t hlen = (size_t)(q - name_start);
-                    char cand[PATH_MAX];
-                    int written = snprintf(cand, sizeof(cand), "%s%.*s", dir, (int)hlen, name_start);
-                    (void)written;
-                    if (scan_header_file_depth(cand, name, bits, is_unsigned, depth + 1)) return true;
-                    for (size_t d = 0; d < g_cf.inc_dir_count; d++) {
-                        if (snprintf(cand, sizeof(cand), "%s/%.*s", g_cf.inc_dirs[d], (int)hlen, name_start) >= (int)sizeof(cand))
-                            continue;
-                        if (scan_header_file_depth(cand, name, bits, is_unsigned, depth + 1)) return true;
-                    }
-                    (void)header;
-                }
-            }
+    CfStr header;
+    bool system;
+    while (next_include(&text, &header, &system)) {
+        char cand[PATH_MAX];
+        for (size_t d = 0; d <= g_cf.inc_dir_count; d++) {
+            if (include_candidate(cand, dir, d, header) &&
+                scan_header_file_depth(cand, name, bits, is_unsigned, depth + 1)) return true;
         }
-        line = eol ? eol + 1 : end;
     }
     return false;
 }

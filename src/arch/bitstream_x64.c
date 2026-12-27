@@ -1378,11 +1378,15 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
         }
     }
 
-    if (cn->op == OP_CORE_TAIL) {
-        if ((uint32_t)cn->imm == s_cur_x64_core_idx) {
+    bool tail = cn->op == OP_CORE_TAIL;
+    if (tail || cn->op == OP_CORE_CALL) {
+        uint32_t target = (uint32_t)cn->imm;
+        if (tail && target == s_cur_x64_core_idx) {
             eb(0xE9); /* jmp rel32 body_offset */
-            add_xfix(XFIX_TAIL_REL32, (uint32_t)cn->imm);
-        } else {
+            add_xfix(XFIX_TAIL_REL32, target);
+            return;
+        }
+        if (tail) {
             if (!s_cur_x64_frameless) {
                 if (s_dynamic_stack) {
                     rex(true, X_RSP, 0, X_RBP); eb(0x8D);
@@ -1396,27 +1400,15 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
                 rex(false, 0, 0, r); eb((uint8_t)(0x58 + (r & 7)));
             }
             if (!s_cur_x64_frameless) eb(0x5D);
-            if (!x64_direct_core((uint32_t)cn->imm) ||
-                (s_cur_x64_core_idx >= 0 && g_cf.cores[s_cur_x64_core_idx].section)) {
-                x_object_addr(X_R11, CF_OBJ_CORE, (uint32_t)cn->imm);
-                rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(4, X_R11);
-            } else {
-                eb(0xE9); /* jmp rel32 callee */
-                add_xfix(XFIX_CORE_REL32, (uint32_t)cn->imm);
-            }
         }
-        return;
-    }
-
-    if (cn->op == OP_CORE_CALL) {
-        if (!x64_direct_core((uint32_t)cn->imm) ||
-            (s_cur_x64_core_idx >= 0 && g_cf.cores[s_cur_x64_core_idx].section)) {
-            x_object_addr(X_R11, CF_OBJ_CORE, (uint32_t)cn->imm);
-            rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(2, X_R11);
+        if (x64_direct_core(target) && !g_cf.cores[s_cur_x64_core_idx].section) {
+            eb(tail ? 0xE9 : 0xE8); /* jmp or call rel32 */
+            add_xfix(XFIX_CORE_REL32, target);
         } else {
-            eb(0xE8); /* call rel32 */
-            add_xfix(XFIX_CORE_REL32, (uint32_t)cn->imm);
+            x_object_addr(X_R11, CF_OBJ_CORE, target);
+            rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(tail ? 4 : 2, X_R11);
         }
+        if (tail) return;
     } else if (cn->op == OP_CALL_IND) {
         if (!s_win64) x_mov_ri64(X_RAX, (uint64_t)n_fp);
         rex(true, X_R11, 0, X_RBP); eb(0x8B);

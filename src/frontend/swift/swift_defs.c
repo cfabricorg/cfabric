@@ -77,7 +77,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             sw_die(p->lex.t.line, "expected a protocol name after ':'");
         char pname[48];
         int pline = p->lex.t.line;
-        snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+        cf_str_copy(pname, sizeof(pname), p->lex.t.text);
         sw_next(&p->lex);
         if (!strcmp(pname, "Swift") && sw_accept_sym(p, ".")) {
             sw_expect_word(p, "Error");
@@ -151,7 +151,7 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
     if (p->lex.t.kind != SW_ID)
         sw_die(line, "expected a type alias name");
     char aname[48];
-    snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+    cf_str_copy(aname, sizeof(aname), p->lex.t.text);
     sw_next(&p->lex);
     sw_expect_sym(p, "=");
     if (!naliases) {
@@ -652,7 +652,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 SwLexer after = look;
                 sw_next(&after);
                 if (after.t.kind != SW_SYM || strcmp(after.t.text, "(")) {
-                    snprintf(inferred_member, sizeof(inferred_member), "%s", look.t.text);
+                    cf_str_copy(inferred_member, sizeof(inferred_member), look.t.text);
                     p->lex = look;
                 }
             }
@@ -671,7 +671,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             else if (first.kind == SW_ID) {
                 SwStaticLet *ref = sw_static_let(p, owner, first.text);
                 if (!ref || ref->type != SW_TYPE_STRING || ref->init_core) {
-                    snprintf(inferred_member, sizeof(inferred_member), "%s", first.text);
+                    cf_str_copy(inferred_member, sizeof(inferred_member), first.text);
                     deferred_array = 1;
                 }
             }
@@ -903,7 +903,7 @@ static int sw_encoder_witness(SwiftParser *p, SwSave *body, char *name, int decl
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) sw_next(&p->lex);
     if (declare) {
         if (body->line) sw_die(local.line, "duplicate encode(to:) witness");
-        snprintf(name, 48, "%s", local.text);
+        cf_str_copy(name, 48, local.text);
         *body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     }
     sw_skip_block(p);
@@ -958,7 +958,7 @@ void sw_enum_def(SwiftParser *p) {
     char ename[48];
     const char *owner = sw_scope_name(p);
     if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
-    else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
+    else cf_str_copy(ename, sizeof(ename), p->lex.t.text);
     if (sw_enum_find(p, ename) || sw_struct_find(p, ename) ||
         sw_class_find(p, ename) || sw_protocol_find(p, ename) ||
         sw_actor_find(p, ename) || sw_gen_type_find(p, ename))
@@ -1032,7 +1032,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             if (p->lex.t.kind != SW_ID)
                 sw_die(mline, "expected an enum method name");
             char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
             int prior = sw_enum_method_index(en, mname);
             if (prior >= 0 && (en->methods[prior].is_generic || en->methods[prior].is_getter ||
@@ -1068,7 +1068,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             if (p->lex.t.kind != SW_ID)
                 sw_die(p->lex.t.line, "expected an enum case name");
             char cname[48];
-            snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+            cf_str_copy(cname, sizeof(cname), p->lex.t.text);
             int cline = p->lex.t.line;
             sw_next(&p->lex);
             if (sw_static_let(p, en->type_id, cname))
@@ -1113,7 +1113,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                         sw_next(&p->lex);
                         if (sw_accept_sym(p, ":")) {
                             if (strcmp(lab.text, "_") != 0)
-                                snprintf(label, sizeof(label), "%s", lab.text);
+                                cf_str_copy(label, sizeof(label), lab.text);
                         } else {
                             p->lex.pos = save.pos;
                             p->lex.line = save.line;
@@ -1694,13 +1694,13 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
         int i = init->nparams;
         if (i == SW_MAX_STRUCT_FIELDS) sw_die(sig.line, "too many initializer parameters");
         if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected initializer parameter name");
-        snprintf(init->labels[i], 48, "%s", p->lex.t.text);
+        cf_str_copy(init->labels[i], sizeof(init->labels[i]), p->lex.t.text);
         sw_next(&p->lex);
         const char *local = p->lex.t.kind == SW_ID ? p->lex.t.text : init->labels[i];
         for (int j = 0; j < i; j++)
             if (!strcmp(init->names[j], local))
                 sw_die(p->lex.t.line, "duplicate initializer parameter");
-        snprintf(init->names[i], 48, "%s", local);
+        cf_str_copy(init->names[i], sizeof(init->names[i]), local);
         if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
         int type = sw_struct_field_type(p, sd, i, 1, init);
         init->types[i] = type;
@@ -2011,7 +2011,7 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
     char params[16][48] = {"oldValue"};
     if (sw_accept_sym(p, "(")) {
         if (p->lex.t.kind != SW_ID) sw_die(line, "expected old value parameter");
-        snprintf(params[0], sizeof(params[0]), "%s", p->lex.t.text);
+        cf_str_copy(params[0], sizeof(params[0]), p->lex.t.text);
         sw_next(&p->lex);
         sw_expect_sym(p, ")");
     }
@@ -2068,7 +2068,7 @@ static void sw_struct_callable_name(SwiftParser *p, char name[48]) {
         return;
     }
     if (p->lex.t.kind != SW_ID) sw_die(p->lex.line, "expected a struct method name");
-    snprintf(name, 48, "%s", p->lex.t.text);
+    cf_str_copy(name, 48, p->lex.t.text);
     sw_next(&p->lex);
 }
 
@@ -2180,7 +2180,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
     int outer = p->type_scope;
     if (local) snprintf(sname, sizeof(sname), "#local%d", p->struct_count);
     else if (outer) sw_static_name(sname, sizeof(sname), sw_scope_name(p), &p->lex.t);
-    else snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
+    else cf_str_copy(sname, sizeof(sname), p->lex.t.text);
     if (sw_struct_find(p, sname) || sw_enum_find(p, sname) ||
         sw_class_find(p, sname) || sw_protocol_find(p, sname) ||
         sw_actor_find(p, sname) || sw_gen_type_find(p, sname))
@@ -2246,7 +2246,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         if (sd->nfields == SW_MAX_STRUCT_FIELDS)
             sw_die(p->lex.t.line, "too many fields in struct '%s'", sd->name);
         char fname[48];
-        snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
+        cf_str_copy(fname, sizeof(fname), p->lex.t.text);
         sw_next(&p->lex);
         SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
         int property_line = p->lex.t.line;
@@ -2317,7 +2317,7 @@ void sw_local_struct(SwiftParser *p) {
     memset(binding, 0, sizeof(*binding));
     binding->type = SW_TYPE_VOID;
     binding->local_type = sd->type_id;
-    snprintf(binding->name, sizeof(binding->name), "%s", look.t.text);
+    cf_str_copy(binding->name, sizeof(binding->name), look.t.text);
 }
 
 
@@ -2604,8 +2604,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        "functions in the S6d subset");
         }
         if (nparams == 16) sw_die(line, "too many parameters");
-        if (labels) snprintf(labels[nparams], 48, "%s", first.text);
-        snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
+        if (labels) cf_str_copy(labels[nparams], sizeof(labels[nparams]), first.text);
+        cf_str_copy(params[nparams], sizeof(params[0]), pname.text);
         int isolated = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "isolated");
         if (isolated) {
             if (!defaults || p->inout_allowed != 1 || defaults->isolated_param || is_inout)
@@ -3494,7 +3494,7 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
                 strcpy(params[0], m->pnames[0]);
                 if (sw_accept_sym(p, "(")) {
                     if (p->lex.t.kind != SW_ID) sw_die(sig.line, "expected setter parameter");
-                    snprintf(params[1], sizeof(params[1]), "%s", p->lex.t.text);
+                    cf_str_copy(params[1], sizeof(params[1]), p->lex.t.text);
                     sw_next(&p->lex);
                     sw_expect_sym(p, ")");
                 }
@@ -3680,7 +3680,7 @@ static void sw_resolve_extensions(SwiftParser *p) {
             if (gt->nmethods == SW_MAX_STRUCT_METHODS) sw_die(line, "too many generic struct methods");
             SwGenMethod *gm = &gt->methods[gt->nmethods];
             memset(gm, 0, sizeof(*gm));
-            snprintf(gm->name, sizeof(gm->name), "%s", p->lex.t.text);
+            cf_str_copy(gm->name, sizeof(gm->name), p->lex.t.text);
             sw_next(&p->lex);
             gm->line = line;
             gm->is_mutating = mutating;
@@ -4040,7 +4040,7 @@ void sw_protocol_def(SwiftParser *p) {
     sw_next(&p->lex);                       /* protocol */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a protocol name");
     char pname[48];
-    snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+    cf_str_copy(pname, sizeof(pname), p->lex.t.text);
     SwProtocol *pr = sw_protocol_find(p, pname);
     if ((pr && !pr->unresolved_line) || sw_struct_find(p, pname) ||
         sw_enum_find(p, pname) || sw_class_find(p, pname) ||
@@ -4511,7 +4511,7 @@ static void sw_declare_extension(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID)
         sw_die(line, "expected a protocol name after 'extension'");
     char pname[48];
-    snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+    cf_str_copy(pname, sizeof(pname), p->lex.t.text);
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
     int builtin = sw_builtin_extension(p, pname);
@@ -4592,7 +4592,7 @@ static void sw_declare_extension(SwiftParser *p) {
         if (p->lex.t.kind != SW_ID)
             sw_die(mline, "expected a protocol extension method name");
         char mname[48];
-        snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+        cf_str_copy(mname, sizeof(mname), p->lex.t.text);
         sw_next(&p->lex);
         int mi = sw_protocol_method_index(pr, mname);
         SwFunc *req = mi >= 0 ? &pr->methods[mi] : NULL;
@@ -5158,7 +5158,7 @@ void sw_class_def(SwiftParser *p) {
     char cname[48];
     int outer = p->type_scope;
     if (outer) sw_static_name(cname, sizeof(cname), sw_scope_name(p), &p->lex.t);
-    else snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+    else cf_str_copy(cname, sizeof(cname), p->lex.t.text);
     if (sw_class_find(p, cname) || sw_struct_find(p, cname) ||
         sw_enum_find(p, cname) || sw_actor_find(p, cname) ||
         sw_gen_type_find(p, cname))
@@ -5180,7 +5180,7 @@ void sw_class_def(SwiftParser *p) {
         SwProtocol *pr = sw_protocol_find(p, "Observable");
         cd->protos[cd->nproto++] = (int)(pr - p->protocols);
     }
-    snprintf(cd->name, sizeof(cd->name), "%s", cname);
+    cf_str_copy(cd->name, sizeof(cd->name), cname);
     cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
     p->class_count++;
     if (sw_accept_sym(p, ":")) {
@@ -5230,7 +5230,7 @@ void sw_class_def(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID)
                 sw_die(fline, "expected a field name");
             char fname[48];
-            snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
+            cf_str_copy(fname, sizeof(fname), p->lex.t.text);
             sw_next(&p->lex);
             if (sw_class_field_index(cd, fname) >= 0 || sw_class_method_index(cd, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
@@ -5284,7 +5284,7 @@ void sw_class_def(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID)
                 sw_die(mline, "expected a method name");
             char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
             int prior = sw_class_method_index(cd, mname);
             if (prior >= 0 && (cd->methods[prior].is_generic || cd->methods[prior].is_getter ||
@@ -5671,7 +5671,7 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
             if (p->lex.t.kind != SW_ID)
                 sw_die(mline, "expected an actor method name");
             char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
             int generic = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<");
             if (sw_actor_field_index(ac, mname) >= 0)
@@ -5721,7 +5721,7 @@ void sw_actor_def(SwiftParser *p) {
     if (p->actor_count == SW_MAX_ACTORS)
         sw_die(line, "at most %d actors are supported", SW_MAX_ACTORS);
     char aname[48];
-    snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+    cf_str_copy(aname, sizeof(aname), p->lex.t.text);
     if (sw_actor_find(p, aname) || sw_struct_find(p, aname) ||
         sw_enum_find(p, aname) || sw_class_find(p, aname) ||
         sw_protocol_find(p, aname))
@@ -5964,11 +5964,6 @@ int sw_native_decl(SwiftParser *p, int declare) {
         p->funcs[p->func_count++] = fn;
     }
     return 1;
-}
-
-void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member) {
-    if (snprintf(out, capacity, "%s.%s", owner, member->text) >= (int)capacity)
-        sw_die(member->line, "qualified name exceeds %d characters", (int)capacity - 1);
 }
 
 static SwToken sw_function_name(SwiftParser *p, const char *owner) {
@@ -6234,7 +6229,7 @@ void sw_function(SwiftParser *p, const char *owner) {
         return;
     }
     char core_name[64];
-    snprintf(core_name, sizeof(core_name), "%s", name.text);
+    cf_str_copy(core_name, sizeof(core_name), name.text);
     if (sw_func(p, name.text) != f || strlen(name.text) >= sizeof(g_cf.cores[f->core].name) ||
         strlen(name.text) >= sizeof(core_name))
         snprintf(core_name, sizeof(core_name), "sw_%u_%.32s", f->core, name.text);
@@ -6356,7 +6351,7 @@ void sw_extension_functions(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID)
         sw_die(line, "expected a protocol name after 'extension'");
     char pname[48];
-    snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
+    cf_str_copy(pname, sizeof(pname), p->lex.t.text);
     sw_next(&p->lex);
     SwProtocol *pr = sw_protocol_find(p, pname);
     if (!pr) {
@@ -6381,7 +6376,7 @@ void sw_extension_functions(SwiftParser *p) {
         if (p->lex.t.kind != SW_ID)
             sw_die(mline, "expected a protocol extension method name");
         char mname[48];
-        snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+        cf_str_copy(mname, sizeof(mname), p->lex.t.text);
         sw_next(&p->lex);
         int mi = sw_protocol_method_index(pr, mname);
         if (mi < 0)
@@ -6525,7 +6520,7 @@ void sw_class_functions(SwiftParser *p) {
     char cname[48];
     int outer = p->type_scope;
     if (outer) sw_static_name(cname, sizeof(cname), sw_scope_name(p), &p->lex.t);
-    else snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+    else cf_str_copy(cname, sizeof(cname), p->lex.t.text);
     SwClass *cd = sw_class_find(p, cname);
     if (!cd) sw_die(line, "undeclared class '%s'", cname);
     sw_next(&p->lex);
@@ -6603,7 +6598,7 @@ void sw_class_functions(SwiftParser *p) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID) sw_die(mline, "expected a method name");
             char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
             while (next_method < cd->nmethods && cd->methods[next_method].is_getter) next_method++;
             if (next_method >= cd->nmethods || strcmp(cd->methods[next_method].name, mname))
@@ -6777,7 +6772,7 @@ void sw_struct_functions(SwiftParser *p) {
     char sname[48];
     int outer = p->type_scope;
     if (outer) sw_static_name(sname, sizeof(sname), sw_scope_name(p), &p->lex.t);
-    else snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
+    else cf_str_copy(sname, sizeof(sname), p->lex.t.text);
     SwStruct *sd = sw_struct_find(p, sname);
     if (!sd) sw_die(line, "undeclared struct '%s'", sname);
     sw_next(&p->lex);
@@ -6905,7 +6900,7 @@ void sw_enum_functions(SwiftParser *p) {
     char ename[48];
     const char *owner = sw_scope_name(p);
     if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
-    else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
+    else cf_str_copy(ename, sizeof(ename), p->lex.t.text);
     SwEnum *en = sw_enum_find(p, ename);
     if (!en) sw_die(line, "undeclared enum '%s'", ename);
     sw_next(&p->lex);
@@ -6973,7 +6968,7 @@ void sw_enum_functions(SwiftParser *p) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID) sw_die(mline, "expected an enum method name");
             char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
             int mi = sw_enum_method_index(en, mname);
             if (mi >= 0 && !en->methods[mi].is_generic)

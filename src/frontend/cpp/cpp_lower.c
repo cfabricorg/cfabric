@@ -1083,18 +1083,10 @@ static CppVar *var_lookup_template_static(const char *name) {
     CppType t;
     if (!resolve_type_text(prefix, &t)) return NULL;
     if (t.struct_id < 0) return NULL;
-    CppStruct *cs = &TU->structs[t.struct_id];
-    char path[256];
-    cpp_ns_path(TU, cs->ns_id, path, sizeof(path), false);
     char full[512];
-    if (path[0]) snprintf(full, sizeof(full), "%s::%s::%s", path, cs->name, last + 2);
-    else snprintf(full, sizeof(full), "%s::%s", cs->name, last + 2);
-    {
-        CppVar *r = var_lookup_exact(full);
-        return r;
-    }
+    cpp_member_name(TU, t.struct_id, last + 2, full, sizeof(full), true);
+    return var_lookup_exact(full);
 }
-
 
 static bool global_dyn_init(CppGlobal *g) {
     if (g->init && g->init->kind == CE_LAMBDA) return true;
@@ -1121,22 +1113,6 @@ static bool global_dyn_init(CppGlobal *g) {
     if (!g->init || (g->init->kind != CE_CALL && g->init->kind != CE_CAST)) return false;
     int64_t v;
     return !cpp_const_eval_expr(g->init, &v);
-}
-
-/* [ns::]Outer::Inner qualified name incl. enclosing structs */
-static void struct_qname_lower(int sid, char *out, size_t cap) {
-    int chain[16];
-    int n = 0;
-    for (int s = sid; s >= 0 && n < 16; s = TU->structs[s].parent_struct) chain[n++] = s;
-    if (n == 0) { out[0] = '\0'; return; }
-    char path[256];
-    cpp_ns_path(TU, TU->structs[chain[n - 1]].ns_id, path, sizeof(path), false);
-    out[0] = '\0';
-    if (path[0]) snprintf(out, cap, "%s", path);
-    for (int i = n - 1; i >= 0; i--) {
-        if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
-        strncat(out, TU->structs[chain[i]].name, cap - strlen(out) - 1);
-    }
 }
 
 static CppVar *lookup_template_static_expr(CppExpr *e) {
@@ -1208,21 +1184,14 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             ? cpp_make_is_base_of_for(e->tpl_args[0], e->tpl_args[1])
             : cpp_make_trait_struct_for(lastseg, e->tpl_args[0]);
         if (sid2 < 0) return NULL;
-        CppStruct *cs2 = &TU->structs[sid2];
-        char path2[256];
-        cpp_ns_path(TU, cs2->ns_id, path2, sizeof(path2), false);
         char full2[512];
-        if (path2[0]) snprintf(full2, sizeof(full2), "%s::%s::%s", path2, cs2->name, last + 2);
-        else snprintf(full2, sizeof(full2), "%s::%s", cs2->name, last + 2);
+        cpp_member_name(TU, sid2, last + 2, full2, sizeof(full2), true);
         {
             CppVar *pv = var_lookup_exact(full2);
             CppGlobal *pg = NULL;
             for (int gi = 0; gi < TU->nglobal; gi++) {
                 CppGlobal *g = &TU->globals[gi];
-                char full3[512];
-                if (g->ns[0]) snprintf(full3, sizeof(full3), "%s::%s", g->ns, g->name);
-                else snprintf(full3, sizeof(full3), "%s", g->name);
-                if (!strcmp(full3, full2)) { pg = g; break; }
+                if (cpp_name_matches(full2, g->ns, g->name)) { pg = g; break; }
             }
             if (pg && pg->init && pg->init->kind == CE_TRAITVAL) {
                 char mangled[1024];
@@ -1303,13 +1272,8 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
     }
     int sid = cpp_instantiate_class_template(tidx, targs2, vals, e->ntpl);
     if (sid < 0) return NULL;
-    CppStruct *cs = &TU->structs[sid];
-    char path[256];
-    cpp_ns_path(TU, cs->ns_id, path, sizeof(path), false);
     char full[512];
-    if (path[0]) snprintf(full, sizeof(full), "%s::%s::%s", path, cs->name, last + 2);
-    else snprintf(full, sizeof(full), "%s::%s", cs->name, last + 2);
-    cpp_instantiate_class_template(tidx, targs2, vals, e->ntpl);
+    cpp_member_name(TU, sid, last + 2, full, sizeof(full), true);
     return var_lookup_exact(full);
 }
 
@@ -1386,13 +1350,8 @@ static CppVar *var_lookup_scoped(const char *name) {
         }
     }
     if (cur_this_struct >= 0 && !strstr(name, "::")) {
-        CppStruct *cs = &TU->structs[cur_this_struct];
-        char path[256];
-        cpp_ns_path(TU, cs->ns_id, path, sizeof(path), false);
-        char full2[384];
-        if (path[0]) snprintf(full2, sizeof(full2), "%s::%s::%s", path, cs->name, name);
-        else snprintf(full2, sizeof(full2), "%s::%s", cs->name, name);
-        v = var_lookup_exact(full2);
+        cpp_member_name(TU, cur_this_struct, name, fullname, sizeof(fullname), true);
+        v = var_lookup_exact(fullname);
         if (v) return v;
     }
     return var_lookup(name); /* legacy any-namespace fallback */
@@ -1571,10 +1530,7 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
         /* global const with a constant initializer */
         for (int i = 0; i < TU->nglobal; i++) {
             CppGlobal *g = &TU->globals[i];
-            char full[384];
-            if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
-            else snprintf(full, sizeof(full), "%s", g->name);
-            if (!strcmp(full, e->name) || !strcmp(g->name, e->name)) {
+            if (!strcmp(g->name, e->name) || cpp_name_matches(e->name, g->ns, g->name)) {
                 extern bool cpp_const_eval_expr(CppExpr *, int64_t *);
                 return cpp_const_eval_expr(g->init, out);
             }
@@ -2905,12 +2861,7 @@ static CppFunction *find_fn_designator(CppExpr *e) {
             CppFunction *f = &TU->fns[i];
             if (f->is_method || f->is_tpl_prototype || !f->defined) continue;
             if (strcmp(f->name, last)) continue;
-            if (pass == 0 && strstr(nm, "::")) {
-                char full[384];
-                if (f->ns[0]) snprintf(full, sizeof(full), "%s::%s", f->ns, f->name);
-                else snprintf(full, sizeof(full), "%s", f->name);
-                if (strcmp(full, nm)) continue;
-            }
+            if (pass == 0 && strstr(nm, "::") && !cpp_name_matches(nm, f->ns, f->name)) continue;
             return f;
         }
     }
@@ -3104,8 +3055,6 @@ static CppValue lower_lvalue(CppExpr *e) {
             uint16_t so = load_at(add_off(maddr2, 32), &u64z, 0);
             /* so/eo arrays are indexed: load via computed address */
             {
-                CppType pt9 = cpp_type_scalar(TY_VOID);
-                pt9.ptr = 1;
                 uint16_t sobase = add_off(maddr2, 32);
                 uint16_t eobase = add_off(maddr2, 160);
                 so = load_at(node(OP_ADD, FLAG_PURE, 0, sobase, scale_index(iw, 8), 0), &u64z, 0);
@@ -5884,7 +5833,7 @@ static int make_bind_struct_in_lower(int fn_sig_id, CppType *bound_types,
     int id = TU->nstruct++;
     CppStruct *s = &TU->structs[id];
     memset(s, 0, sizeof(*s));
-    snprintf(s->name, sizeof(s->name), "%s", name);
+    cf_str_copy(s->name, sizeof(s->name), name);
     s->is_bind_builtin = true;
     s->builtin_fn_sig = fn_sig_id;
     s->vtable_off = -1;
@@ -8140,18 +8089,12 @@ static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb
                 nf->ctor_inits[ci].args[k] = clone_expr(proto.ctor_inits[ci].args[k], sb);
         }
     }
-    {
-        char path[256];
-        cpp_ns_path(TU, TU->structs[sid].ns_id, path, sizeof(path), false);
-        if (path[0]) snprintf(nf->ns, sizeof(nf->ns), "%s::%s", path, TU->structs[sid].name);
-        else snprintf(nf->ns, sizeof(nf->ns), "%s", TU->structs[sid].name);
-    }
+    cpp_ns_name(TU, TU->structs[sid].ns_id, TU->structs[sid].name, nf->ns, sizeof(nf->ns));
     nf->ns_id = TU->structs[sid].ns_id;
     cpp_mangle_function(nf, nf->mangled, sizeof(nf->mangled));
     register_function_core(nf);
     if (TU->structs[sid].nmethods < 64) {
         TU->structs[sid].method_ids[TU->structs[sid].nmethods++] = new_idx;
-        if (nf->is_ctor) TU->structs[sid].dtor_fn = TU->structs[sid].dtor_fn;
         if (nf->name[0] == '~') TU->structs[sid].dtor_fn = new_idx;
     }
     (void)synth;
@@ -8384,8 +8327,10 @@ static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
     for (int i = 0; i < sig->nparams; i++)
         if (arg_type_score(&snap.params[i + 1].type, &sig->params[i]) >= 100)
             cpp_die(line, "lambda signature does not match the function pointer type");
-    char want[512];
-    snprintf(want, sizeof(want), "%s_fp", snap.mangled);
+    char want[sizeof(snap.mangled)];
+    if (strlen(snap.mangled) + sizeof("_fp") > sizeof(want))
+        cpp_die(line, "lambda function pointer name too long");
+    cf_str_concat(want, sizeof(want), snap.mangled, "_fp");
     for (int i = 0; i < TU->nfn; i++)
         if (!strcmp(TU->fns[i].mangled, want)) {
             *out = rvalue_of(fn_designator_value(&TU->fns[i]));
@@ -8442,7 +8387,7 @@ static CppFunction *resolve_ctor(int sid, CppType *argt, int nargs, CppExpr **ar
         }
     }
     char base[128];
-    snprintf(base, sizeof(base), "%s", TU->structs[sid].name);
+    cf_str_copy(base, sizeof(base), TU->structs[sid].name);
     char *lt = strchr(base, '<');
     if (lt) *lt = '\0';
     /* strip namespace path for proto-name match */
@@ -9739,11 +9684,8 @@ static int find_struct_by_qname_local(const char *qname) {
     const char *qn = qname;
     if (qn[0] == ':' && qn[1] == ':') qn += 2;
     for (int i = 0; i < TU->nstruct; i++) {
-        char path[256];
-        cpp_ns_path(TU, TU->structs[i].ns_id, path, sizeof(path), false);
-        char full[384];
-        if (path[0]) snprintf(full, sizeof(full), "%s::%s", path, TU->structs[i].name);
-        else snprintf(full, sizeof(full), "%s", TU->structs[i].name);
+        char full[512];
+        cpp_ns_name(TU, TU->structs[i].ns_id, TU->structs[i].name, full, sizeof(full));
         if (!strcmp(full, qn)) return i;
     }
     return -1;
@@ -11431,8 +11373,31 @@ static CppExpr *fold_identity(int op, int line) {
     return e;
 }
 
+/* Build the tree in fold order, starting at the initializer or the first operand. */
+static CppExpr *expand_fold(CppExpr *e, const Subst *sb) {
+    bool binary = e->extra == 2;
+    bool right = binary ? expr_contains_named_ident(e->a, sb->pack_fn_name) : e->extra == 1;
+    CppExpr *pattern = binary && !right ? e->b : e->a;
+    CppExpr *acc = binary ? clone_expr(right ? e->b : e->a, sb) : NULL;
+    for (int i = 0; i < sb->pack_n; i++) {
+        int index = right ? sb->pack_n - 1 - i : i;
+        CppExpr *item = clone_expr(pattern, sb);
+        if (index) {
+            char name[160];
+            snprintf(name, sizeof(name), "%s__pack_%d", sb->pack_fn_name, index);
+            rename_named_ident(item, sb->pack_fn_name, name);
+        }
+        if (!acc) acc = item;
+        else if (right) acc = fold_make_binop(e->op, item, acc, e->line);
+        else acc = fold_make_binop(e->op, acc, item, e->line);
+    }
+    return acc ? acc : fold_identity(e->op, e->line);
+}
+
 static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
     if (!e) return NULL;
+    if (e->kind == CE_FOLD && sb && sb->pack_fn_name[0] && sb->pack_types)
+        return expand_fold(e, sb);
     CppExpr *c = cpp_alloc(sizeof(*c));
     *c = *e;
     c->probe_cached = false; /* types change under substitution */
@@ -11547,81 +11512,14 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
             size_t pl = strlen(sb->tmpl->param_names[i]);
             if (!strncmp(nm, sb->tmpl->param_names[i], pl) && nm[pl] == ':' && nm[pl + 1] == ':') {
                 if (sb->has_type[i] && sb->types[i].struct_id >= 0) {
-                    CppStruct *cs = &TU->structs[sb->types[i].struct_id];
-                    char path[256];
-                    cpp_ns_path(TU, cs->ns_id, path, sizeof(path), false);
-                    char nn[512];
-                    if (path[0]) snprintf(nn, sizeof(nn), "%s::%s%s", path, cs->name, nm + pl);
-                    else snprintf(nn, sizeof(nn), "%s%s", cs->name, nm + pl);
-                    snprintf(c->name, sizeof(c->name), "%s", nn);
+                    char full[sizeof(c->name)];
+                    cpp_member_name(TU, sb->types[i].struct_id, nm + pl + 2, full, sizeof(full), true);
+                    cf_str_copy(c->name, sizeof(c->name), full);
                 }
                 break;
             }
         }
     }
-        /* fold expression expansion over the function parameter pack */
-        if (c->kind == CE_FOLD && sb && sb->pack_fn_name[0] && sb->pack_types) {
-            int fkind = (int)c->extra;
-            CppExpr *pat_orig = e->a;
-            CppExpr *init_orig = NULL;
-            bool binary_left = false;
-            if (fkind == 2) {
-                if (expr_contains_named_ident(e->a, sb->pack_fn_name)) {
-                    pat_orig = e->a;
-                    init_orig = e->b;
-                    binary_left = true;
-                } else {
-                    pat_orig = e->b;
-                    init_orig = e->a;
-                }
-            }
-            int np9 = sb->pack_n;
-            CppExpr *elems9[64];
-            for (int j9 = 0; j9 < np9 && j9 < 64; j9++) {
-                CppExpr *pe9 = clone_expr(pat_orig, sb);
-                char en9[160];
-                if (j9 == 0)
-                    snprintf(en9, sizeof(en9), "%s", sb->pack_fn_name);
-                else
-                    snprintf(en9, sizeof(en9), "%s__pack_%d", sb->pack_fn_name, j9);
-                rename_named_ident(pe9, sb->pack_fn_name, en9);
-                elems9[j9] = pe9;
-            }
-            /* associativity by the position of ... (host-verified):
-             * (... op pat) and (init op ... op pat) expand left-to-right;
-             * (pat op ...) and (pat op ... op init) expand right-to-left */
-            if (fkind == 0) {
-                if (np9 == 0) return fold_identity(c->op, e->line);
-                CppExpr *acc9 = elems9[0];
-                for (int j9 = 1; j9 < np9; j9++)
-                    acc9 = fold_make_binop(c->op, acc9, elems9[j9], e->line);
-                return acc9;
-            }
-            if (fkind == 1) {
-                if (np9 == 0) return fold_identity(c->op, e->line);
-                CppExpr *acc9 = elems9[np9 - 1];
-                for (int j9 = np9 - 2; j9 >= 0; j9--)
-                    acc9 = fold_make_binop(c->op, elems9[j9], acc9, e->line);
-                return acc9;
-            }
-            {
-                CppExpr *init9 = clone_expr(init_orig, sb);
-                if (np9 == 0) return init9;
-                CppExpr *acc9;
-                if (binary_left) {
-                    /* (pat op ... op init): right-associative ending in init */
-                    acc9 = init9;
-                    for (int j9 = np9 - 1; j9 >= 0; j9--)
-                        acc9 = fold_make_binop(c->op, elems9[j9], acc9, e->line);
-                    return acc9;
-                }
-                /* (init op ... op pat): left-associative starting from init */
-                acc9 = init9;
-                for (int j9 = 0; j9 < np9; j9++)
-                    acc9 = fold_make_binop(c->op, acc9, elems9[j9], e->line);
-                return acc9;
-            }
-        }
     return c;
 }
 
@@ -11796,37 +11694,16 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         CppTemplate *tmpl = &TU->templates[ti];
         if (!tmpl->is_variable || strcmp(tmpl->name, last)) continue;
         if (tmpl->var_owner >= 0) {
-            /* member form: [ns::]Owner::name */
-            char oq9[512];
-            struct_qname_lower(tmpl->var_owner, oq9, sizeof(oq9));
             char want[768];
-            snprintf(want, sizeof(want), "%s::%s", oq9, tmpl->name);
+            cpp_member_name(TU, tmpl->var_owner, tmpl->name, want, sizeof(want), true);
             if (strcmp(want, nm)) {
-                /* chain-only form (no namespace prefix): accept when
-                 * the owner's namespace is in scope at the use site */
-                char want2[768] = "";
-                {
-                    int chain9[16];
-                    int nn9 = 0;
-                    for (int s9 = tmpl->var_owner; s9 >= 0 && nn9 < 16; s9 = TU->structs[s9].parent_struct)
-                        chain9[nn9++] = s9;
-                    for (int i9 = nn9 - 1; i9 >= 0; i9--) {
-                        if (want2[0]) strncat(want2, "::", sizeof(want2) - strlen(want2) - 1);
-                        strncat(want2, TU->structs[chain9[i9]].name, sizeof(want2) - strlen(want2) - 1);
-                    }
-                }
-                strncat(want2, "::", sizeof(want2) - strlen(want2) - 1);
-                strncat(want2, tmpl->name, sizeof(want2) - strlen(want2) - 1);
-                if (strcmp(want2, nm) ||
-                    !ns_in_chain(cur_fn_ns, TU->structs[tmpl->var_owner].ns_id))
-                    continue;
+                if (!ns_in_chain(cur_fn_ns, TU->structs[tmpl->var_owner].ns_id)) continue;
+                cpp_member_name(TU, tmpl->var_owner, tmpl->name, want, sizeof(want), false);
+                if (strcmp(want, nm)) continue;
             }
         } else if (strstr(nm, "::")) {
-            char path[256];
-            cpp_ns_path(TU, tmpl->ns_id, path, sizeof(path), false);
             char want[384];
-            if (path[0]) snprintf(want, sizeof(want), "%s::%s", path, tmpl->name);
-            else snprintf(want, sizeof(want), "%s", tmpl->name);
+            cpp_ns_name(TU, tmpl->ns_id, tmpl->name, want, sizeof(want));
             if (strcmp(want, nm)) continue;
         } else {
             if (!ns_in_chain(cur_fn_ns, tmpl->ns_id)) continue;
@@ -12370,16 +12247,10 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
                     nf->ctor_inits[ci].args[k] = clone_expr(proto_fn.ctor_inits[ci].args[k], &sb_use);
             }
         }
-        {
-            char path[256];
-            cpp_ns_path(TU, TU->structs[new_id].ns_id, path, sizeof(path), false);
-            if (path[0]) snprintf(nf->ns, sizeof(nf->ns), "%s::%s", path, TU->structs[new_id].name);
-            else snprintf(nf->ns, sizeof(nf->ns), "%s", TU->structs[new_id].name);
-        }
+        cpp_ns_name(TU, TU->structs[new_id].ns_id, TU->structs[new_id].name, nf->ns, sizeof(nf->ns));
         cpp_mangle_function(nf, nf->mangled, sizeof(nf->mangled));
         register_function_core(&TU->fns[new_fn_idx]);
         TU->structs[new_id].method_ids[TU->structs[new_id].nmethods++] = new_fn_idx;
-        if (!strcmp(nf->name, "") && nf->is_ctor) { /* unreachable guard */ }
         if (nf->name[0] == '~') TU->structs[new_id].dtor_fn = new_fn_idx;
     }
     /* clone member template registrations for this instantiation */
@@ -12448,12 +12319,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
             ng->init = clone_expr(proto_g.init, &sb_use);
             ng->ctor_args = NULL;
             ng->nctor_args = -1;
-            {
-                char path[256];
-                cpp_ns_path(TU, TU->structs[new_id].ns_id, path, sizeof(path), false);
-                if (path[0]) snprintf(ng->ns, sizeof(ng->ns), "%s::%s", path, TU->structs[new_id].name);
-                else snprintf(ng->ns, sizeof(ng->ns), "%s", TU->structs[new_id].name);
-            }
+            cpp_ns_name(TU, TU->structs[new_id].ns_id, TU->structs[new_id].name, ng->ns, sizeof(ng->ns));
             char mangled[1024];
             cpp_mangle_global(ng, mangled, sizeof(mangled));
             snprintf(ng->mangled, sizeof(ng->mangled), "%s", mangled);
@@ -12466,8 +12332,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
             ng->size = cpp_type_size(&ng->type);
             if (core) {
                 char full[384];
-                if (ng->ns[0]) snprintf(full, sizeof(full), "%s::%s", ng->ns, ng->name);
-                else snprintf(full, sizeof(full), "%s", ng->name);
+                cpp_qualify(full, sizeof(full), ng->ns, ng->name);
                 CppVar *v = var_push(full, ng->type);
                 v->is_global = true;
                 v->goff = ng->off;
@@ -13040,7 +12905,7 @@ static void mangle_type_name_rec(const CppType *t, char *out, size_t cap, int de
         }
         /* user class: strip template args from stored name for base */
         char base[192];
-        snprintf(base, sizeof(base), "%s", s->name);
+        cf_str_copy(base, sizeof(base), s->name);
         char *lt = strchr(base, '<');
         bool hastpl = lt != NULL;
         if (lt) *lt = '\0';
@@ -13793,8 +13658,6 @@ static CppValue lower_call(CppExpr *e) {
                 {
                     CppType i32t = cpp_type_scalar(TY_I32);
                     uint16_t elptr = emit_extern_call("__errno_location", NULL, NULL, 0, e->line);
-                    CppType pt2 = cpp_type_scalar(TY_VOID);
-                    pt2.ptr = 1;
                     uint16_t eptr = elptr;
                     uint16_t eval8 = load_at(eptr, &i32t, 0);
                     uint16_t is_er = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eval8, const_int(34), 0);
@@ -15389,10 +15252,7 @@ static CppValue lower_call(CppExpr *e) {
             prefix[plen] = '\0';
             int pns = cpp_ns_resolve(TU, prefix, cur_fn_ns);
             if (pns >= 0) {
-                char path[256];
-                cpp_ns_path(TU, pns, path, sizeof(path), false);
-                if (path[0]) snprintf(canon_full, sizeof(canon_full), "%s::%s", path, last);
-                else snprintf(canon_full, sizeof(canon_full), "%s", last);
+                cpp_ns_name(TU, pns, last, canon_full, sizeof(canon_full));
             } else if (full[0] == ':' && full[1] == ':') {
                 snprintf(canon_full, sizeof(canon_full), "%s", full + 2);
             }
@@ -15416,9 +15276,7 @@ static CppValue lower_call(CppExpr *e) {
                 CppType ct9;
                 if (resolve_type_text(pref9, &ct9) && ct9.struct_id >= 0 && ct9.ptr == 0) {
                     alias_sid9 = ct9.struct_id;
-                    char qn9[384];
-                    struct_qname_lower(alias_sid9, qn9, sizeof(qn9));
-                    snprintf(canon_qname9, sizeof(canon_qname9), "%s::%s", qn9, last9);
+                    cpp_member_name(TU, alias_sid9, last9, canon_qname9, sizeof(canon_qname9), true);
                 }
             }
         }
@@ -15498,8 +15356,7 @@ static CppValue lower_call(CppExpr *e) {
                 strcmp(fn->name, plain)) continue;
             if (qualified_call) {
                 char fname[512];
-                if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
-                else snprintf(fname, sizeof(fname), "%s", fn->name);
+                cpp_qualify(fname, sizeof(fname), fn->ns, fn->name);
                 /* anonymous-namespace members are found as if in the parent */
                 if (!strcmp(fname, canon_full) ||
                     (canon_qname9[0] && !strcmp(fname, canon_qname9)) ||
@@ -15546,8 +15403,7 @@ static CppValue lower_call(CppExpr *e) {
             strcmp(fn->name, plain)) continue;
         if (qualified_call) {
             char fname[512];
-            if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
-            else snprintf(fname, sizeof(fname), "%s", fn->name);
+            cpp_qualify(fname, sizeof(fname), fn->ns, fn->name);
             if (strcmp(fname, canon_full) &&
                 !(canon_qname9[0] && !strcmp(fname, canon_qname9)) &&
                 !(alias_tgt9[0] && !strcmp(fname, alias_tgt9)) &&
@@ -16086,8 +15942,6 @@ static CppValue rethrow_exception_value(CppValue v, int line) {
 
 static CppValue emit_throw(CppExpr *expr, int line) {
     CppType i64t = cpp_type_scalar(TY_U64);
-    CppType pt = cpp_type_scalar(TY_VOID);
-    pt.ptr = 1;
     if (!expr) {
         /* bare rethrow: copy tag/payload from the caught exception's
          * frame into the next enclosing frame */
@@ -16457,12 +16311,7 @@ static void lambda_ensure_operator(CppExpr *e, int line) {
     fn->nlam_caps = e->nlam_caps;
     snprintf(fn->name, sizeof(fn->name), "%s", "operator()");
     fn->ns_id = TU->structs[sid].ns_id;
-    {
-        char path[256];
-        cpp_ns_path(TU, fn->ns_id, path, sizeof(path), false);
-        if (path[0]) snprintf(fn->ns, sizeof(fn->ns), "%s::%s", path, TU->structs[sid].name);
-        else snprintf(fn->ns, sizeof(fn->ns), "%s", TU->structs[sid].name);
-    }
+    cpp_ns_name(TU, fn->ns_id, TU->structs[sid].name, fn->ns, sizeof(fn->ns));
     fn->ret = ret;
     fn->body = e->stmt;
     fn->defined = true;
@@ -16689,12 +16538,7 @@ static CppFunction *find_fn_by_qname(const char *qname) {
         CppFunction *f = &TU->fns[i];
         if (f->is_tpl_prototype) continue;
         if (strcmp(f->name, last)) continue;
-        if (strstr(qname, "::")) {
-            char full[384];
-            if (f->ns[0]) snprintf(full, sizeof(full), "%s::%s", f->ns, f->name);
-            else snprintf(full, sizeof(full), "%s", f->name);
-            if (!strcmp(full, qname)) return f;
-        }
+        if (last != qname && cpp_name_matches(qname, f->ns, f->name)) return f;
         if (!plain) plain = f;
     }
     return plain;
@@ -16968,8 +16812,6 @@ static CppValue lower_expr(CppExpr *e) {
                     return make_value(WIRE_NONE, cpp_type_scalar(TY_BOOL));
                 CppValue vl = lower_expr(e->a);
                 CppValue vr = lower_expr(e->b);
-                CppType pt9 = cpp_type_scalar(TY_VOID);
-                pt9.ptr = 1;
                 uint16_t lw9 = type_is_smart_ptr(&vl.type) ? sp_load_ptr_field(vl.lvalue ? vl.addr : vl.wire) : rvalue_of(vl);
                 uint16_t rw9 = type_is_smart_ptr(&vr.type) ? sp_load_ptr_field(vr.lvalue ? vr.addr : vr.wire) : rvalue_of(vr);
                 uint16_t ccw = node(OP_CMP, FLAG_PURE | FLAG_BOOL,
@@ -18908,7 +18750,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             }
             CppGlobal *sg = &TU->globals[TU->nglobal++];
             memset(sg, 0, sizeof(*sg));
-            snprintf(sg->name, sizeof(sg->name), "%s", mangled);
+            cf_str_copy(sg->name, sizeof(sg->name), mangled);
             sg->type = type;
             sg->init = cd->init;
             sg->dyn_init = true;
@@ -20202,18 +20044,11 @@ static void lower_stmt(CppStmt *s) {
                     for (const char *q = last; *q; q++)
                         if (q[0] == ':' && q[1] == ':') last = q + 2;
                     if (last != ent) {
-                        char prefix[192];
-                        size_t plen = (size_t)(last - ent) - 2;
-                        if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
-                        memcpy(prefix, ent + (ent[0] == ':' ? 2 : 0),
-                               plen - (ent[0] == ':' ? 2 : 0));
-                        prefix[plen - (ent[0] == ':' ? 2 : 0)] = '\0';
+                        char prefix[sizeof(au->qname)];
+                        CfStr scope = cf_str_between(ent, last - 2);
+                        cf_str_terminate(prefix, cf_str_clip(scope, sizeof(prefix) - 1));
                         int pns = cpp_ns_resolve(TU, prefix, cur_fn_ns);
-                        if (pns >= 0) {
-                            char path[256];
-                            cpp_ns_path(TU, pns, path, sizeof(path), false);
-                            snprintf(au->qname, sizeof(au->qname), "%s::%s", path, last);
-                        }
+                        if (pns >= 0) cpp_ns_name(TU, pns, last, au->qname, sizeof(au->qname));
                     }
                 }
             }
@@ -20253,8 +20088,7 @@ static void push_global_vars(void) {
         if (g->init && g->init->kind == CE_TRAITVAL)
             continue; /* deferred trait value: cloned at read time */
         char full[384];
-        if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
-        else snprintf(full, sizeof(full), "%s", g->name);
+        cpp_qualify(full, sizeof(full), g->ns, g->name);
         CppVar *v = var_push(full, g->type);
         v->is_global = true;
         v->goff = g->off;
@@ -21178,16 +21012,10 @@ static void emit_init_globals_core(void) {
 static int find_earlier_global(const char *rname, int before) {
     const char *rn = rname;
     if (rn[0] == ':' && rn[1] == ':') rn += 2;
-    for (int gi2 = 0; gi2 < before; gi2++) {
-        CppGlobal *rg = &TU->globals[gi2];
-        if (!strstr(rn, "::")) {
-            if (!strcmp(rg->name, rn)) return gi2;
-        } else {
-            char full4[384];
-            if (rg->ns[0]) snprintf(full4, sizeof(full4), "%s::%s", rg->ns, rg->name);
-            else snprintf(full4, sizeof(full4), "%s", rg->name);
-            if (!strcmp(full4, rn)) return gi2;
-        }
+    bool qualified = strstr(rn, "::") != NULL;
+    for (int i = 0; i < before; i++) {
+        CppGlobal *g = &TU->globals[i];
+        if (qualified ? cpp_name_matches(rn, g->ns, g->name) : !strcmp(rn, g->name)) return i;
     }
     return -1;
 }
@@ -21329,8 +21157,7 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
                     CppVar *dv = var_lookup_scoped(id_hint->name);
                     if (!dv && g->struct_id >= 0) {
                         char sqn[384];
-                        snprintf(sqn, sizeof(sqn), "%s::%s",
-                                 TU->structs[g->struct_id].name, id_hint->name);
+                        cpp_qualify(sqn, sizeof(sqn), TU->structs[g->struct_id].name, id_hint->name);
                         dv = var_lookup_exact(sqn);
                     }
                     if (dv) {

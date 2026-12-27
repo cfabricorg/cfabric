@@ -18910,7 +18910,7 @@ static void add_metadata(VParser *p, VMemberAttributes *attributes, VToken attr,
     if (field_attributes.count == UINT32_MAX) cf_die(attr.line, "V: too many field attributes");
     VFieldAttribute *data = V_RESERVE(field_attributes, field_attributes.count + 1, attr.line, "V: cannot collect field attributes");
     data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .module = current_module(p), .argument = argument,
-        .quoted = quoted ? attr : (VToken){0}};
+        .quoted = quoted ? attr : (VToken){.text = {0}}};
     attributes->count++;
 }
 

@@ -801,7 +801,7 @@ bool synth_const_wire_value(uint16_t w, int64_t *out, int depth) {
         return true;
     case OP_SHL_IMM: case OP_LSR_IMM: case OP_ASR_IMM:
         if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
-        if (n->aux < 0 || n->aux >= 64) return false;
+        if (n->aux >= 64) return false;
         *out = n->op == OP_SHL_IMM ? (int64_t)((uint64_t)a << n->aux) :
                n->op == OP_LSR_IMM ? (int64_t)((uint64_t)a >> n->aux) :
                (int64_t)(a >> n->aux);

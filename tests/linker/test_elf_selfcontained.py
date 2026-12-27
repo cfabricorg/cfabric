@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
             raw = stream.read()
         assert b"first_entry\0" in raw and b"next_entry\0" in raw
     check_x64_object()
+    check_x64_assembly_symbols()
     check_x64_many_fixups()
     check_rv64_object()
     check_tls_targets()
@@ -852,6 +853,27 @@ def check_x64_many_fixups():
                        env=dict(os.environ, PATH="/nonexistent", CF_NO_OPT="1"), check=True)
         with open(exe, "rb") as f:
             assert f.read(4) == b"\x7fELF"
+
+
+def check_x64_assembly_symbols():
+    prefix = "symbol_" + "x" * 64
+    with tempfile.TemporaryDirectory() as td:
+        src, obj = os.path.join(td, "labels.s"), os.path.join(td, "labels.o")
+        with open(src, "w") as f:
+            f.write(f".text\n.globl {prefix}_a\n.hidden {prefix}_a\n{prefix}_a:\n"
+                    f"call {prefix}_b\nret\n.data\nlocal:\n.quad {prefix}_b\n.quad {prefix}_c\n")
+        subprocess.run([CF, "--target=x86_64-linux", "-c", "-o", obj, src], check=True)
+        with open(obj, "rb") as f:
+            data = f.read()
+        for suffix in ("a", "b", "c"):
+            assert f"{prefix}_{suffix}\0".encode() in data
+        readelf = find_readelf()
+        if readelf:
+            relocs = subprocess.check_output([readelf, "-Wr", obj], text=True)
+            assert relocs.count(prefix + "_b") == 2 and relocs.count(prefix + "_c") == 1, relocs
+            symbols = subprocess.check_output([readelf, "-Ws", obj], text=True)
+            assert any("GLOBAL" in line and "HIDDEN" in line and prefix + "_a" in line
+                       for line in symbols.splitlines()), symbols
 
 
 def check_x64_object():

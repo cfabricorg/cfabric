@@ -612,6 +612,16 @@ CASES = [
      '  std::cout << cap(100) << std::endl;\n'
      '  return 0; }\n',
      "", "1\n15\n42 5 11\n21\n111\n", 0),
+    ("fold-expressions",
+     'template<typename... T> int sum(T... xs) { return (... + xs); }\n'
+     'template<typename... T> int left(T... xs) { return (... - xs); }\n'
+     'template<typename... T> int right(T... xs) { return (xs - ...); }\n'
+     'template<typename... T> int from(T... xs) { return (20 - ... - xs); }\n'
+     'template<typename... T> int to(T... xs) { return (xs - ... - 1); }\n'
+     'int main() { return left(8,3,2) != 3 || right(8,3,2) != 7 ||\n'
+     '  from(8,3,2) != 7 || to(8,3,2) != 6 || from() != 20 || to() != 1 ||\n'
+     '  sum(' + ','.join(['1'] * 65) + ') != 65; }\n',
+     "", "", 0),
     ("variable-templates",
      '#include <iostream>\n'
      'template <class T> T vt = T(123);\n'

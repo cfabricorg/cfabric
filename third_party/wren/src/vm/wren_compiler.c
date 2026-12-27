@@ -3781,13 +3781,8 @@ ObjFn* wrenCompile(WrenVM* vm, ObjModule* module, const char* source,
   parser.currentLine = 1;
   parser.numParens = 0;
 
-  // Zero-init the current token. This will get copied to previous when
-  // nextToken() is called below.
-  parser.next.type = TOKEN_ERROR;
-  parser.next.start = source;
-  parser.next.length = 0;
-  parser.next.line = 0;
-  parser.next.value = UNDEFINED_VAL;
+  // nextToken() shifts current to previous and next to current.
+  parser.current = parser.next = (Token){TOKEN_ERROR, source, 0, 0, UNDEFINED_VAL};
 
   parser.printErrors = printErrors;
   parser.hasError = false;

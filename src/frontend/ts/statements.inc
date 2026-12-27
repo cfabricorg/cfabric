@@ -761,15 +761,16 @@ static uint16_t vec_slot(TsParser *p) {
 }
 
 static bool match_tok_str(TsLexer *lex, int kind, const char *s) {
-    if (lex->token.kind != kind) return false;
-    if (s && !cf_str_eq(lex->token.text, cf_str_cstr(s))) return false;
-    advance(lex);
-    return true;
+    return cf_str_eq(lex->token.text, cf_str_cstr(s)) && lex_take(lex, kind);
+}
+
+static bool match_name(TsLexer *lex, CfStr name) {
+    return cf_str_eq(lex->token.text, name) && lex_take(lex, TS_NAME);
 }
 
 static bool match_unit_increment(TsLexer *lex, CfStr name) {
     bool prefix = lex_take(lex, TS_INC);
-    if (!cf_str_eq(lex->token.text, name) || !lex_take(lex, TS_NAME)) return false;
+    if (!match_name(lex, name)) return false;
     return prefix || lex_take(lex, TS_INC);
 }
 
@@ -792,7 +793,7 @@ static bool match_simd_loop(TsLexer lex, TsSimdLoop *loop) {
     if (loop->length && !match_tok_str(&lex, TS_NAME, "length")) return false;
     if (!lex_take(&lex, ';')) return false;
     loop->prefix = lex_take(&lex, TS_INC);
-    if (!cf_str_eq(lex.token.text, loop->index) || !lex_take(&lex, TS_NAME)) return false;
+    if (!match_name(&lex, loop->index)) return false;
     loop->compound = !loop->prefix && !lex_take(&lex, TS_INC);
     if (loop->compound && (!match_tok_str(&lex, TS_COMPOUND, "+=") ||
                            !match_tok_str(&lex, TS_NUM, "1"))) return false;
@@ -1288,6 +1289,25 @@ static void try_emit_ts_count_sum(TsParser *p, bool counted) {
     branch(p, OP_LABEL, WIRE_NONE, scalar);
 }
 
+static bool match_zero_binding(TsLexer *lex, CfStr *name) {
+    if (!lex_take(lex, TS_LET)) return false;
+    *name = lex->token.text;
+    if (!lex_take(lex, TS_NAME) || !lex_take(lex, '=') || !match_tok_str(lex, TS_NUM, "0"))
+        return false;
+    lex_take(lex, ';');
+    return true;
+}
+
+static bool match_square(TsLexer *lex, CfStr name) {
+    return match_name(lex, name) && lex_take(lex, '*') && match_name(lex, name);
+}
+
+static bool match_binding(TsLexer *lex, CfStr *name) {
+    if (!lex_take(lex, TS_CONST) && !lex_take(lex, TS_LET)) return false;
+    *name = lex->token.text;
+    return lex_take(lex, TS_NAME) && lex_take(lex, '=');
+}
+
 /* Bit-exact 2-wide f64x2 NEON/SSE2 vectorization for independent Mandelbrot-style
  * escape-time loops: processes x and x+1 in parallel lanes with identical IEEE-754
  * fmul/fadd/fsub operations (no FMA contraction, no reassociation). */
@@ -1296,104 +1316,54 @@ static void try_emit_ts_simd_mandelbrot(TsParser *p, const TsSimdLoop *loop) {
         p->core->num_locals + 12 >= MAX_LOCALS) return;
     TsLexer lex = loop->body;
     CfStr x_name = loop->index, w_name = loop->bound;
-    if (!lex_take(&lex, '{')) return;
+    CfStr cr_name, zr_name, zi_name, iter_name, next_name;
     /* const cr = <scale> * x / width - <off>; */
-    if (lex.token.kind != TS_CONST && lex.token.kind != TS_LET) return;
+    if (!lex_take(&lex, '{') || !match_binding(&lex, &cr_name) || lex.token.kind != TS_NUM) return;
+    double scale = decimal_literal(lex.token);
     advance(&lex);
-    if (lex.token.kind != TS_NAME) return;
-    CfStr cr_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, '=', NULL)) return;
-    if (lex.token.kind != TS_NUM) return;
-    char sbuf[64];
-    double scale = strtod(cf_str_terminate(sbuf, cf_str_clip(lex.token.text, 63)).ptr, NULL);
+    if (!lex_take(&lex, '*') || !match_name(&lex, x_name) ||
+        !lex_take(&lex, '/') || !match_name(&lex, w_name) ||
+        !lex_take(&lex, '-') || lex.token.kind != TS_NUM) return;
+    double offset = decimal_literal(lex.token);
     advance(&lex);
-    if (!match_tok_str(&lex, '*', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, x_name)) return;
-    advance(&lex);
-    if (!match_tok_str(&lex, '/', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, w_name)) return;
-    advance(&lex);
-    if (!match_tok_str(&lex, '-', NULL)) return;
-    if (lex.token.kind != TS_NUM) return;
-    double offset = strtod(cf_str_terminate(sbuf, cf_str_clip(lex.token.text, 63)).ptr, NULL);
-    advance(&lex);
-    if (lex.token.kind == ';') advance(&lex);
-    /* let zr = 0; let zi = 0; let iter = 0; */
-    CfStr zr_name, zi_name, iter_name;
-    if (!match_tok_str(&lex, TS_LET, NULL) || lex.token.kind != TS_NAME) return;
-    zr_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, '=', NULL) || !match_tok_str(&lex, TS_NUM, "0")) return;
-    if (lex.token.kind == ';') advance(&lex);
-    if (!match_tok_str(&lex, TS_LET, NULL) || lex.token.kind != TS_NAME) return;
-    zi_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, '=', NULL) || !match_tok_str(&lex, TS_NUM, "0")) return;
-    if (lex.token.kind == ';') advance(&lex);
-    if (!match_tok_str(&lex, TS_LET, NULL) || lex.token.kind != TS_NAME) return;
-    iter_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, '=', NULL) || !match_tok_str(&lex, TS_NUM, "0")) return;
-    if (lex.token.kind == ';') advance(&lex);
+    lex_take(&lex, ';');
+    if (!match_zero_binding(&lex, &zr_name) || !match_zero_binding(&lex, &zi_name) ||
+        !match_zero_binding(&lex, &iter_name)) return;
     /* while (iter < maxIter && zr * zr + zi * zi <= 4.0) { */
-    if (!match_tok_str(&lex, TS_WHILE, NULL) || !match_tok_str(&lex, '(', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iter_name)) return;
+    if (!lex_take(&lex, TS_WHILE) || !lex_take(&lex, '(') ||
+        !match_name(&lex, iter_name) || !lex_take(&lex, '<')) return;
+    CfStr max_name = lex.token.text;
+    if (!lex_take(&lex, TS_NAME) || !lex_take(&lex, TS_AND) ||
+        !match_square(&lex, zr_name) || !lex_take(&lex, '+') || !match_square(&lex, zi_name) ||
+        !lex_take(&lex, TS_LE) || lex.token.kind != TS_NUM) return;
+    double escape_lim = decimal_literal(lex.token);
     advance(&lex);
-    if (!match_tok_str(&lex, '<', NULL) || lex.token.kind != TS_NAME) return;
-    CfStr max_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, TS_AND, NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zr_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '*', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zr_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '+', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zi_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '*', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zi_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, TS_LE, NULL) || lex.token.kind != TS_NUM) return;
-    double escape_lim = strtod(cf_str_terminate(sbuf, cf_str_clip(lex.token.text, 63)).ptr, NULL);
-    advance(&lex);
-    if (!match_tok_str(&lex, ')', NULL) || !match_tok_str(&lex, '{', NULL)) return;
+    if (!lex_take(&lex, ')') || !lex_take(&lex, '{')) return;
     /* const next = zr * zr - zi * zi + cr; */
-    if (lex.token.kind != TS_CONST && lex.token.kind != TS_LET) return;
-    advance(&lex);
-    if (lex.token.kind != TS_NAME) return;
-    CfStr next_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, '=', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zr_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '*', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zr_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '-', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zi_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '*', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zi_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '+', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, cr_name)) return; advance(&lex);
-    if (lex.token.kind == ';') advance(&lex);
+    if (!match_binding(&lex, &next_name) || !match_square(&lex, zr_name) ||
+        !lex_take(&lex, '-') || !match_square(&lex, zi_name) ||
+        !lex_take(&lex, '+') || !match_name(&lex, cr_name)) return;
+    lex_take(&lex, ';');
     /* zi = 2.0 * zr * zi + ci; */
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zi_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '=', NULL) || lex.token.kind != TS_NUM) return;
-    double two_val = strtod(cf_str_terminate(sbuf, cf_str_clip(lex.token.text, 63)).ptr, NULL);
-    if (two_val != 2.0) return;
+    if (!match_name(&lex, zi_name) || !lex_take(&lex, '=') ||
+        lex.token.kind != TS_NUM || decimal_literal(lex.token) != 2.0) return;
     advance(&lex);
-    if (!match_tok_str(&lex, '*', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zr_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '*', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zi_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '+', NULL) || lex.token.kind != TS_NAME) return;
-    CfStr ci_name = lex.token.text; advance(&lex);
-    if (lex.token.kind == ';') advance(&lex);
+    if (!lex_take(&lex, '*') || !match_name(&lex, zr_name) ||
+        !lex_take(&lex, '*') || !match_name(&lex, zi_name) || !lex_take(&lex, '+')) return;
+    CfStr ci_name = lex.token.text;
+    if (!lex_take(&lex, TS_NAME)) return;
+    lex_take(&lex, ';');
     /* zr = next; iter++; } sum += iter; } */
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, zr_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, '=', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, next_name)) return; advance(&lex);
-    if (lex.token.kind == ';') advance(&lex);
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iter_name)) return; advance(&lex);
-    if (!match_tok_str(&lex, TS_INC, NULL)) return;
-    if (lex.token.kind == ';') advance(&lex);
-    if (!match_tok_str(&lex, '}', NULL)) return;
-    if (lex.token.kind != TS_NAME) return;
-    CfStr sum_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, TS_COMPOUND, "+=")) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iter_name)) return; advance(&lex);
-    if (lex.token.kind == ';') advance(&lex);
-    if (!match_tok_str(&lex, '}', NULL)) return;
+    if (!match_name(&lex, zr_name) || !lex_take(&lex, '=') || !match_name(&lex, next_name)) return;
+    lex_take(&lex, ';');
+    if (!match_name(&lex, iter_name) || !lex_take(&lex, TS_INC)) return;
+    lex_take(&lex, ';');
+    if (!lex_take(&lex, '}')) return;
+    CfStr sum_name = lex.token.text;
+    if (!lex_take(&lex, TS_NAME) || !match_tok_str(&lex, TS_COMPOUND, "+=") ||
+        !match_name(&lex, iter_name)) return;
+    lex_take(&lex, ';');
+    if (!lex_take(&lex, '}')) return;
 
     TsLocal *x_loc = find_local(p, x_name);
     TsLocal *w_loc = find_local(p, w_name);

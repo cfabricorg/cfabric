@@ -1209,7 +1209,7 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
 
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t receiver = sw_nsstring_object(p, value, line);
-    uint16_t objects[2];
+    uint16_t objects[2] = {0, 0};
     for (unsigned i = 0; i < count; i++) objects[i] = sw_nsstring_object(p, args[i], line);
     uint16_t result = sw_objc_send(p, NULL, selector, receiver, objects, count);
     SwVal text;

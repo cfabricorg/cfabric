@@ -56,7 +56,7 @@ static void execute(Aholyc *cc, HcProgram *program) {
     g_cf.debug = NULL;
     g_cf.target_arch = HOST_ARCH;
     g_cf.target_os = HOST_OS;
-    bool failed = false;
+    volatile bool failed = false;
     if (setjmp(g_cf.err_jmpbuf)) failed = true;
     else {
         hc_lower(cc, program, true, cf_now_ns());

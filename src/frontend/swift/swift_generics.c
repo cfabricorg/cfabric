@@ -432,7 +432,8 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
 
     int iid = p->gen_type_inst_count;
     char tname[48];
-    snprintf(tname, sizeof(tname), "%s__g%d", gt->name, iid);
+    if (snprintf(tname, sizeof(tname), "%s__g%d", gt->name, iid) >= (int)sizeof(tname))
+        sw_die(line, "generic type name too long");
     int type_id = 0;
 
     if (gt->kind == 1) {
@@ -1075,7 +1076,7 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
             sw_die(p->lex.t.line, "expected a protocol name in generic constraint");
         char pn[48];
         int pline = p->lex.t.line;
-        snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
+        cf_str_copy(pn, sizeof(pn), p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
         if (!pr && (!strcmp(pn, "CodingKey") || !strcmp(pn, "Decodable") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
@@ -1111,7 +1112,7 @@ void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a generic type parameter name");
         char tn[48];
-        snprintf(tn, sizeof(tn), "%s", p->lex.t.text);
+        cf_str_copy(tn, sizeof(tn), p->lex.t.text);
         int tline = p->lex.t.line;
         sw_next(&p->lex);
         int ncon = 0;
@@ -1422,7 +1423,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 if (p->lex.t.kind != SW_ID)
                     sw_die(mline, "expected a generic enum method name");
                 char mname[48];
-                snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+                cf_str_copy(mname, sizeof(mname), p->lex.t.text);
                 sw_next(&p->lex);
                 for (int i = 0; i < gt->nmethods; i++)
                     if (!strcmp(gt->methods[i].name, mname))
@@ -1441,7 +1442,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 if (p->lex.t.kind != SW_ID)
                     sw_die(p->lex.t.line, "expected an enum case name");
                 char cname[48];
-                snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+                cf_str_copy(cname, sizeof(cname), p->lex.t.text);
                 int cline = p->lex.t.line;
                 sw_next(&p->lex);
                 for (int i = 0; i < gt->ncases; i++)
@@ -1466,7 +1467,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                             sw_next(&p->lex);
                             if (sw_accept_sym(p, ":")) {
                                 if (strcmp(lab.text, "_") != 0)
-                                    snprintf(label, sizeof(label), "%s", lab.text);
+                                    cf_str_copy(label, sizeof(label), lab.text);
                             } else {
                                 p->lex.pos = save.pos;
                                 p->lex.line = save.line;
@@ -1548,7 +1549,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (p->lex.t.kind != SW_ID)
                 sw_die(mline, "expected a generic type method name");
             char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+            cf_str_copy(mname, sizeof(mname), p->lex.t.text);
             sw_next(&p->lex);
             if (gt->nmethods == (gt->kind == 1 ? SW_MAX_STRUCT_METHODS : SW_MAX_METHODS))
                 sw_die(mline, "too many methods in generic type '%s'", gt->name);
@@ -1576,7 +1577,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (p->lex.t.kind != SW_ID)
                 sw_die(fline, "expected a field name");
             char fname[48];
-            snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
+            cf_str_copy(fname, sizeof(fname), p->lex.t.text);
             sw_next(&p->lex);
             for (int i = 0; i < gt->nfields; i++)
                 if (!strcmp(gt->fields[i].name, fname))
@@ -2020,7 +2021,7 @@ int sw_current_def_is_generic_type(SwiftParser *p) {
     int is_generic = 0;
     if (p->lex.t.kind == SW_ID) {
         char name[64];
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        cf_str_copy(name, sizeof(name), p->lex.t.text);
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_gen_type_find(p, name))

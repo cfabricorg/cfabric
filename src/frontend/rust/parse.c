@@ -10761,7 +10761,7 @@ static RsExpr *parse_bin(RsParser *p, int min_prec) {
             (lhs->kind == RS_EXPR_IF || lhs->kind == RS_EXPR_MATCH)) break;
         RsBinaryOp op;
         int prec = bin_prec(cur(p)->kind, &op);
-        if (prec < min_prec) break;
+        if (prec < 0 || prec < min_prec) break;
         RsSpan span = cur(p)->span;
         advance(p);
         RsExpr *rhs = parse_bin(p, prec + 1);

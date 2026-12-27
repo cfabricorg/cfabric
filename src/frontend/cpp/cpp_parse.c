@@ -293,6 +293,25 @@ int cpp_ns_parent(CppTU *tu, int ns_id) {
     return tu->namespaces[ns_id].parent;
 }
 
+static void append_name(char *out, size_t cap, const char *name) {
+    size_t n = strlen(out);
+    if (n >= cap) return;
+    bool separator = n && out[n - 1] != ':' && out[n - 1] != ',';
+    cf_str_concat(out + n, cap - n, separator ? "::" : "", name);
+}
+
+void cpp_qualify(char *out, size_t cap, const char *scope, const char *name) {
+    size_t n = cf_str_copy(out, cap, scope);
+    cf_str_concat(out + n, cap - n, n ? "::" : "", name);
+}
+
+bool cpp_name_matches(const char *full, const char *scope, const char *name) {
+    if (!*scope) return !strcmp(full, name);
+    size_t n = strlen(scope);
+    return !strncmp(full, scope, n) && full[n] == ':' && full[n + 1] == ':' &&
+           !strcmp(full + n + 2, name);
+}
+
 void cpp_ns_path(CppTU *tu, int ns_id, char *out, size_t cap, bool for_mangle) {
     out[0] = '\0';
     if (ns_id <= 0) return;
@@ -304,9 +323,13 @@ void cpp_ns_path(CppTU *tu, int ns_id, char *out, size_t cap, bool for_mangle) {
     for (int i = n - 1; i >= 0; i--) {
         CppNamespace *ns = &tu->namespaces[chain[i]];
         if (ns->is_anonymous && !for_mangle) continue;
-        if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
-        strncat(out, ns->name, cap - strlen(out) - 1);
+        append_name(out, cap, ns->name);
     }
+}
+
+void cpp_ns_name(CppTU *tu, int ns_id, const char *name, char *out, size_t cap) {
+    cpp_ns_path(tu, ns_id, out, cap, false);
+    append_name(out, cap, name);
 }
 
 /* direct child lookup following inline namespaces transitively */
@@ -572,19 +595,14 @@ static int resolve_nested_struct(const char *qname) {
     return cur9;
 }
 
-/* [ns::]Outer::Inner qualified name (with enclosing structs) */
-static void struct_qname_parse(int sid, char *out, size_t cap) {
-    int chain[16];
-    int n = 0;
-    for (int s = sid; s >= 0 && n < 16; s = P->structs[s].parent_struct) chain[n++] = s;
-    char path[256];
-    cpp_ns_path(P, P->structs[chain[n - 1]].ns_id, path, sizeof(path), false);
-    out[0] = '\0';
-    if (path[0]) snprintf(out, cap, "%s", path);
-    for (int i = n - 1; i >= 0; i--) {
-        if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
-        strncat(out, P->structs[chain[i]].name, cap - strlen(out) - 1);
-    }
+/* Include enclosing classes even when the namespace is implicit. */
+void cpp_member_name(CppTU *tu, int sid, const char *member, char *out, size_t cap, bool with_ns) {
+    int chain[16], n = 0;
+    for (int s = sid; s >= 0 && n < 16; s = tu->structs[s].parent_struct) chain[n++] = s;
+    int ns = with_ns && n ? tu->structs[chain[n - 1]].ns_id : 0;
+    cpp_ns_path(tu, ns, out, cap, false);
+    while (n) append_name(out, cap, tu->structs[chain[--n]].name);
+    append_name(out, cap, member);
 }
 
 /* ---- const evaluation for Case labels / enum / array sizes ---- */
@@ -680,33 +698,14 @@ static bool find_variable_template(const char *qname) {
         CppTemplate *t = &P->templates[i];
         if (!t->is_variable || strcmp(t->name, last)) continue;
         if (last == qname) return true;
-        char path[256];
-        cpp_ns_path(P, t->ns_id, path, sizeof(path), false);
-        char full[384];
-        if (path[0]) snprintf(full, sizeof(full), "%s::%s", path, t->name);
-        else snprintf(full, sizeof(full), "%s", t->name);
+        char full[768];
+        cpp_ns_name(P, t->ns_id, t->name, full, sizeof(full));
         if (!strcmp(full, qname)) return true;
         if (t->var_owner >= 0) {
-            char oq[384];
-            struct_qname_parse(t->var_owner, oq, sizeof(oq));
-            char ofull[768];
-            snprintf(ofull, sizeof(ofull), "%s::%s", oq, t->name);
-            if (!strcmp(ofull, qname)) return true;
-            /* chain-only form (no namespace prefix) */
-            {
-                int chain9[16];
-                int nn9 = 0;
-                for (int s9 = t->var_owner; s9 >= 0 && nn9 < 16; s9 = P->structs[s9].parent_struct)
-                    chain9[nn9++] = s9;
-                char cf9[512] = "";
-                for (int i9 = nn9 - 1; i9 >= 0; i9--) {
-                    if (cf9[0]) strncat(cf9, "::", sizeof(cf9) - strlen(cf9) - 1);
-                    strncat(cf9, P->structs[chain9[i9]].name, sizeof(cf9) - strlen(cf9) - 1);
-                }
-                strncat(cf9, "::", sizeof(cf9) - strlen(cf9) - 1);
-                strncat(cf9, t->name, sizeof(cf9) - strlen(cf9) - 1);
-                if (!strcmp(cf9, qname)) return true;
-            }
+            cpp_member_name(P, t->var_owner, t->name, full, sizeof(full), true);
+            if (!strcmp(full, qname)) return true;
+            cpp_member_name(P, t->var_owner, t->name, full, sizeof(full), false);
+            if (!strcmp(full, qname)) return true;
         }
     }
     return false;
@@ -810,40 +809,18 @@ static CppExpr *parse_primary(void) {
         /* lambda: [captures] (params) [specs] { body } */
         return parse_lambda();
     }
-    if (t->kind == TOP_INT) {
-        CppExpr *e = new_expr(CE_INT, line);
-        e->ival = t->ival;
-        e->type = cpp_type_scalar(t->unsigned_lit ? TY_U64 : TY_I64);
-        advance();
-        if (cur()->kind == TOP_IDENT && cur()->text[0] == '_' && cur()->text[1]) {
-            CppExpr *ce = new_expr(CE_CALL, line);
-            ce->a = new_expr(CE_IDENT, line);
-            snprintf(ce->a->name, sizeof(ce->a->name), "operator\"\"%s", cur()->text);
-            ce->args = cpp_alloc(sizeof(CppExpr *));
-            ce->args[0] = e;
-            ce->nargs = 1;
-            advance();
-            return ce;
+    if (t->kind == TOP_INT || t->kind == TOP_FLOAT) {
+        CppExpr *e = new_expr(t->kind == TOP_INT ? CE_INT : CE_FLOAT, line);
+        if (t->kind == TOP_INT) {
+            e->ival = t->ival;
+            e->type = cpp_type_scalar(t->unsigned_lit ? TY_U64 : TY_I64);
+        } else {
+            e->fval = t->fval;
+            e->is_float = true;
+            e->type = cpp_type_scalar(TY_F64);
         }
-        return e;
-    }
-    if (t->kind == TOP_FLOAT) {
-        CppExpr *e = new_expr(CE_FLOAT, line);
-        e->fval = t->fval;
-        e->is_float = true;
-        e->type = cpp_type_scalar(TY_F64);
         advance();
-        if (!t->imag_lit && cur()->kind == TOP_IDENT && cur()->text[0] == '_' && cur()->text[1]) {
-            CppExpr *ce = new_expr(CE_CALL, line);
-            ce->a = new_expr(CE_IDENT, line);
-            snprintf(ce->a->name, sizeof(ce->a->name), "operator\"\"%s", cur()->text);
-            ce->args = cpp_alloc(sizeof(CppExpr *));
-            ce->args[0] = e;
-            ce->nargs = 1;
-            advance();
-            return ce;
-        }
-        if (t->imag_lit) {
+        if (t->kind == TOP_FLOAT && t->imag_lit) {
             /* GNU imaginary constant: complex value with zero real part */
             CppExpr *ce = new_expr(CE_CAST, line);
             ce->extra = 2; /* imaginary-literal marker */
@@ -852,6 +829,16 @@ static CppExpr *parse_primary(void) {
             ct.struct_id = make_complex_struct(cpp_type_scalar(TY_F64));
             ct.template_param = -1;
             ce->type = ct;
+            return ce;
+        }
+        if (cur()->kind == TOP_IDENT && cur()->text[0] == '_' && cur()->text[1]) {
+            CppExpr *ce = new_expr(CE_CALL, line);
+            ce->a = new_expr(CE_IDENT, line);
+            cf_str_concat(ce->a->name, sizeof(ce->a->name), "operator\"\"", cur()->text);
+            ce->args = cpp_alloc(sizeof(CppExpr *));
+            ce->args[0] = e;
+            ce->nargs = 1;
+            advance();
             return ce;
         }
         return e;
@@ -1062,7 +1049,7 @@ static CppExpr *parse_primary(void) {
         advance();
         if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
         CppExpr *e = new_expr(CE_SCOPE_IDENT, line);
-        snprintf(e->name, sizeof(e->name), "::%s", cur()->text);
+        cf_str_concat(e->name, sizeof(e->name), "::", cur()->text);
         {
             bool seg_op9 = !strcmp(cur()->text, "operator");
             advance();
@@ -1071,8 +1058,7 @@ static CppExpr *parse_primary(void) {
         while (cur()->kind == TOP_COLONCOLON) {
             advance();
             if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
-            strncat(e->name, "::", sizeof(e->name) - strlen(e->name) - 1);
-            strncat(e->name, cur()->text, sizeof(e->name) - strlen(e->name) - 1);
+            append_name(e->name, sizeof(e->name), cur()->text);
             {
                 bool seg_op9 = !strcmp(cur()->text, "operator");
                 advance();
@@ -1223,7 +1209,7 @@ static CppExpr *parse_primary(void) {
                     advance();
                     if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
                     CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
-                    snprintf(te->name, sizeof(te->name), "%s::%s", name, cur()->text);
+                    cpp_qualify(te->name, sizeof(te->name), name, cur()->text);
                     if (ntargs > 0 && !isval[0]) te->type = targs[0];
                     te->extra = 1;
                     te->ntpl = ntargs;
@@ -1244,8 +1230,7 @@ static CppExpr *parse_primary(void) {
                     while (cur()->kind == TOP_COLONCOLON) {
                         advance();
                         if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
-                        strncat(te->name, "::", sizeof(te->name) - strlen(te->name) - 1);
-                        strncat(te->name, cur()->text, sizeof(te->name) - strlen(te->name) - 1);
+                        append_name(te->name, sizeof(te->name), cur()->text);
                         advance();
                     }
                     append_member_tpl_args(te, line);
@@ -1268,7 +1253,7 @@ static CppExpr *parse_primary(void) {
                 }
                 if (cur()->kind == TOP_LPAREN && tpl_call9) {
                     CppExpr *te = new_expr(CE_IDENT, line);
-                    snprintf(te->name, sizeof(te->name), "%s", name);
+                    cf_str_copy(te->name, sizeof(te->name), name);
                     te->ntpl = ntargs;
                     if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                     if (ntargs > 0) {
@@ -1288,7 +1273,7 @@ static CppExpr *parse_primary(void) {
                 if (find_variable_template(name)) {
                     /* variable template use: vt<args> as a value */
                     CppExpr *te = new_expr(CE_IDENT, line);
-                    snprintf(te->name, sizeof(te->name), "%s", name);
+                    cf_str_copy(te->name, sizeof(te->name), name);
                     te->ntpl = ntargs;
                     if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                     if (ntargs > 0) {
@@ -1424,7 +1409,7 @@ static CppExpr *parse_primary(void) {
                         tok_at(1)->kind == TOP_IDENT) {
                         advance();
                         CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
-                        snprintf(te->name, sizeof(te->name), "%s::%s", full, cur()->text);
+                        cpp_qualify(te->name, sizeof(te->name), full, cur()->text);
                         te->extra = 1;
                         te->ntpl = nt3;
                         if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
@@ -1445,8 +1430,7 @@ static CppExpr *parse_primary(void) {
                         while (cur()->kind == TOP_COLONCOLON) {
                             advance();
                             if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
-                            strncat(te->name, "::", sizeof(te->name) - strlen(te->name) - 1);
-                            strncat(te->name, cur()->text, sizeof(te->name) - strlen(te->name) - 1);
+                            append_name(te->name, sizeof(te->name), cur()->text);
                             advance();
                         }
                         append_member_tpl_args(te, line);
@@ -1500,7 +1484,7 @@ static CppExpr *parse_primary(void) {
             }
         }
         CppExpr *e = new_expr(qualified ? CE_SCOPE_IDENT : CE_IDENT, line);
-        snprintf(e->name, sizeof(e->name), "%s", full);
+        cf_str_copy(e->name, sizeof(e->name), full);
         if (has_templ_elem) {
             e->type = templ_elem;
             e->extra = 1;
@@ -1586,7 +1570,7 @@ static CppExpr *parse_postfix(void) {
             accept_ident("template");
             CppExpr *m = new_expr(CE_MEMBER, line);
             m->a = e;
-            snprintf(m->name, sizeof(m->name), "%s%s", arrow ? "->" : ".", cur()->text);
+            cf_str_concat(m->name, sizeof(m->name), arrow ? "->" : ".", cur()->text);
             advance();
             if (cur()->kind == TOP_LT) {
                 int save_t = tok_pos;
@@ -2069,7 +2053,7 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
                         (size_t)P->pending_const_cap * sizeof(CppPendingConst));
                 }
                 CppPendingConst *pc = &P->pending_consts[P->npending_const++];
-                snprintf(pc->name, sizeof(pc->name), "%s", full);
+                cf_str_copy(pc->name, sizeof(pc->name), full);
                 pc->expr = pending_e;
             }
         }
@@ -2087,7 +2071,7 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
                         (size_t)P->pending_const_cap * sizeof(CppPendingConst));
                 }
                 CppPendingConst *pc = &P->pending_consts[P->npending_const++];
-                snprintf(pc->name, sizeof(pc->name), "%s", qfull);
+                cf_str_copy(pc->name, sizeof(pc->name), qfull);
                 pc->expr = pending_e;
             }
         }
@@ -2120,7 +2104,7 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
                             (size_t)P->pending_const_cap * sizeof(CppPendingConst));
                     }
                     CppPendingConst *pc = &P->pending_consts[P->npending_const++];
-                    snprintf(pc->name, sizeof(pc->name), "%s", nq);
+                    cf_str_copy(pc->name, sizeof(pc->name), nq);
                     pc->expr = pending_e;
                 }
                 if (tag && tag[0]) {
@@ -2251,19 +2235,13 @@ int cpp_find_class_template(const char *qname) {
         prefix[plen] = '\0';
         want_ns = cpp_ns_resolve(P, prefix, P->parse_cur_ns);
     }
-    {
-        char lastbuf[128];
-        snprintf(lastbuf, sizeof(lastbuf), "%s", last);
-        char *lt = strchr(lastbuf, '<');
-        if (lt) *lt = '\0';
-        last = lastbuf;
-    }
+    CfStr plain = cf_str(last, strcspn(last, "<"));
     /* unqualified lookup prefers the current namespace over templates
      * with the same name declared in other namespaces */
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < P->ntemplate; i++) {
             CppTemplate *t = &P->templates[i];
-            if (!t->is_class || strcmp(t->name, last)) continue;
+            if (!t->is_class || !cf_str_eq(cf_str_cstr(t->name), plain)) continue;
             if (want_ns >= 0) {
                 if (t->ns_id == want_ns) return i;
                 continue;
@@ -2415,7 +2393,7 @@ static CppType parse_vector_type(void) {
     /* nested-type suffixes */
     if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
         char suffix[128];
-        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        cf_str_copy(suffix, sizeof(suffix), tok_at(1)->text);
         if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator")) {
             advance();
             advance();
@@ -3534,7 +3512,7 @@ static CppType parse_seq_type(int kind) {
     if (!accept_gt()) cpp_die(line, "expected '>' after container element type");
     if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
         char suffix[128];
-        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        cf_str_copy(suffix, sizeof(suffix), tok_at(1)->text);
         if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator")) {
             advance(); advance();
             CppType it = elem;
@@ -3653,10 +3631,7 @@ static int make_trait_struct(const char *tname, CppType arg, bool val) {
     /* static const bool value */
     {
         CppGlobal *g = global_register();
-        char sq[256];
-        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
-        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
-        else snprintf(g->ns, sizeof(g->ns), "%s", s->name);
+        cpp_ns_name(P, s->ns_id, s->name, g->ns, sizeof(g->ns));
         snprintf(g->name, sizeof(g->name), "%s", "value");
         g->type = cpp_type_scalar(TY_BOOL);
         CppExpr *ie = cpp_alloc(sizeof(CppExpr));
@@ -3885,10 +3860,7 @@ static int make_placeholder_struct(CppType arg) {
     register_struct_ir(s);
     {
         CppGlobal *g = global_register();
-        char sq[256];
-        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
-        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
-        else snprintf(g->ns, sizeof(g->name), "%s", s->name);
+        cpp_ns_name(P, s->ns_id, s->name, g->ns, sizeof(g->ns));
         snprintf(g->name, sizeof(g->name), "%s", "value");
         g->type = cpp_type_scalar(TY_I32);
         CppExpr *ie = cpp_alloc(sizeof(CppExpr));
@@ -3929,10 +3901,7 @@ static int make_is_base_of_struct(CppType base, CppType derived) {
     register_struct_ir(s);
     {
         CppGlobal *g = global_register();
-        char sq[256];
-        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
-        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
-        else snprintf(g->ns, sizeof(g->name), "%s", s->name);
+        cpp_ns_name(P, s->ns_id, s->name, g->ns, sizeof(g->ns));
         snprintf(g->name, sizeof(g->name), "%s", "value");
         g->type = cpp_type_scalar(TY_BOOL);
         CppExpr *ie = cpp_alloc(sizeof(CppExpr));
@@ -4023,10 +3992,7 @@ static int make_tuple_size_struct(CppType arg) {
     register_struct_ir(s);
     {
         CppGlobal *g = global_register();
-        char sq[256];
-        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
-        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
-        else snprintf(g->ns, sizeof(g->name), "%s", s->name);
+        cpp_ns_name(P, s->ns_id, s->name, g->ns, sizeof(g->ns));
         snprintf(g->name, sizeof(g->name), "%s", "value");
         g->type = cpp_type_scalar(TY_U64);
         CppExpr *ie = cpp_alloc(sizeof(CppExpr));
@@ -4070,10 +4036,7 @@ static int make_trait_struct_same(CppType a1, CppType a2) {
     register_struct_ir(s);
     {
         CppGlobal *g = global_register();
-        char sq[256];
-        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
-        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
-        else snprintf(g->ns, sizeof(g->ns), "%s", s->name);
+        cpp_ns_name(P, s->ns_id, s->name, g->ns, sizeof(g->ns));
 
         snprintf(g->name, sizeof(g->name), "%s", "value");
         g->type = cpp_type_scalar(TY_BOOL);
@@ -4143,7 +4106,7 @@ static CppType parse_trait_type(const char *tname) {
         char lastseg[128] = "";
         int off9 = 0;
         while (tok_at(off9)->kind == TOP_IDENT) {
-            snprintf(lastseg, sizeof(lastseg), "%s", tok_at(off9)->text);
+            cf_str_copy(lastseg, sizeof(lastseg), tok_at(off9)->text);
             off9++;
             if (tok_at(off9)->kind == TOP_COLONCOLON) off9++;
             else break;
@@ -4643,7 +4606,7 @@ int cpp_make_quoted_struct_for(void) { return make_quoted_struct(); }
 static CppType parse_string_type(void) {
     if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
         char suffix[128];
-        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        cf_str_copy(suffix, sizeof(suffix), tok_at(1)->text);
         if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
             advance();
             advance();
@@ -4948,7 +4911,7 @@ static CppType parse_array_type(void) {
     if (eval_const(size_expr, &v)) const_n = v;
     if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
         char suffix[128];
-        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        cf_str_copy(suffix, sizeof(suffix), tok_at(1)->text);
         if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
             advance();
             advance();
@@ -5271,6 +5234,17 @@ typedef struct {
 
 static void parse_declarator(Declarator *d, bool allow_function);
 
+static void inherit_ctor(CppFunction *fn, int sid, const char *base, const char *derived) {
+    fn->this_struct = sid;
+    fn->is_inherited_ctor = true;
+    cf_str_copy(fn->name, sizeof(fn->name), derived);
+    if (fn->nparams) fn->params[0].type.struct_id = sid;
+    char *last = strrchr(fn->ns, ':');
+    last = last ? last + 1 : fn->ns;
+    if (!strcmp(last, base))
+        cf_str_copy(last, sizeof(fn->ns) - (size_t)(last - fn->ns), derived);
+}
+
 static void parse_aggregate_members(int sidx) {
     int saved_parsing_struct = parsing_struct_id;
     parsing_struct_id = sidx;
@@ -5301,7 +5275,7 @@ static void parse_aggregate_members(int sidx) {
                 cpp_die(cur()->line, "friend templates are not supported yet");
             if (accept_ident("class") || accept_ident("struct")) {
                 if (cur()->kind == TOP_IDENT && s->nfriends < 16)
-                    snprintf(s->friends[s->nfriends++], sizeof(s->friends[0]), "%s", cur()->text);
+                    cf_str_copy(s->friends[s->nfriends++], sizeof(s->friends[0]), cur()->text);
                 while (cur()->kind == TOP_IDENT) advance();
                 expect(TOP_SEMI, "';' after friend class declaration");
                 continue;
@@ -5337,7 +5311,7 @@ static void parse_aggregate_members(int sidx) {
                 else cpp_die(cur()->line, "expected friend function body or ';'");
                 CppFunction *fn = fn_register();
                 fn->is_noexcept = fnoex;
-                snprintf(fn->name, sizeof(fn->name), "%s", fname);
+                cf_str_copy(fn->name, sizeof(fn->name), fname);
                 cpp_ns_path(P, P->parse_cur_ns, fn->ns, sizeof(fn->ns), false);
                 fn->ns_id = P->parse_cur_ns;
                 fn->ret = ftype;
@@ -5348,7 +5322,7 @@ static void parse_aggregate_members(int sidx) {
                 fn->defined = fdefined;
                 cpp_mangle_function(fn, fn->mangled, sizeof(fn->mangled));
                 if (s->nfriends < 16)
-                    snprintf(s->friends[s->nfriends++], sizeof(s->friends[0]), "%s", fname);
+                    cf_str_copy(s->friends[s->nfriends++], sizeof(s->friends[0]), fname);
                 continue;
             }
         }
@@ -5391,8 +5365,7 @@ static void parse_aggregate_members(int sidx) {
                         mt.param_is_pack[pi] = 1;
                     }
                     if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
-                        snprintf(mt.param_names[pi], sizeof(mt.param_names[0]),
-                                 "%s", cur()->text);
+                        cf_str_copy(mt.param_names[pi], sizeof(mt.param_names[0]), cur()->text);
                         advance();
                     }
                     if (tpl_active_count < 16) {
@@ -5471,7 +5444,7 @@ static void parse_aggregate_members(int sidx) {
                             snprintf(nt9->param_names[pi9], sizeof(nt9->param_names[0]), "%s", mt.param_names[pi9]);
                         }
                         nt9->proto_struct = nct9.struct_id;
-                        snprintf(nt9->name, sizeof(nt9->name), "%s", P->structs[nct9.struct_id].name);
+                        cf_str_copy(nt9->name, sizeof(nt9->name), P->structs[nct9.struct_id].name);
                         nt9->ns_id = P->structs[nct9.struct_id].ns_id;
                         P->structs[nct9.struct_id].tpl_template = nti9;
                     }
@@ -5626,7 +5599,7 @@ static void parse_aggregate_members(int sidx) {
             tok_at(2)->kind == TOP_ASSIGN) {
             advance(); /* using */
             char aname[128];
-            snprintf(aname, sizeof(aname), "%s", cur()->text);
+            cf_str_copy(aname, sizeof(aname), cur()->text);
             advance();
             advance(); /* = */
             SpecFlags afl9;
@@ -5640,7 +5613,7 @@ static void parse_aggregate_members(int sidx) {
             typedef_add(aname, at9);
             if (parsing_struct_id >= 0) {
                 char qtd9[384];
-                snprintf(qtd9, sizeof(qtd9), "%s::%s", P->structs[parsing_struct_id].name, aname);
+                cpp_qualify(qtd9, sizeof(qtd9), P->structs[parsing_struct_id].name, aname);
                 typedef_add(qtd9, at9);
             }
             continue;
@@ -5651,8 +5624,7 @@ static void parse_aggregate_members(int sidx) {
                 char qname[256] = "";
                 if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
                 while (cur()->kind == TOP_IDENT) {
-                    if (qname[0] && strcmp(qname, "::")) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
-                    strncat(qname, cur()->text, sizeof(qname) - strlen(qname) - 1);
+                    append_name(qname, sizeof(qname), cur()->text);
                     advance();
                     if (!accept(TOP_COLONCOLON)) break;
                 }
@@ -5705,118 +5677,76 @@ static void parse_aggregate_members(int sidx) {
                         }
                     }
                     if (bsid9 >= 0 && !strcmp(last, P->structs[bsid9].name)) {
-                        bool isbase9 = true;
-                        if (isbase9) {
-                            char bname9[256], dname9[256];
-                            snprintf(bname9, sizeof(bname9), "%s", P->structs[bsid9].name);
-                            snprintf(dname9, sizeof(dname9), "%s", s->name);
-                            int n0 = P->nfn;
-                            for (int fi9 = 0; fi9 < n0; fi9++) {
-                                CppFunction tmpf = P->fns[fi9];
-                                if (!tmpf.is_ctor || tmpf.this_struct != bsid9 ||
-                                    tmpf.is_tpl_prototype || tmpf.tpl_template >= 0 ||
-                                    tmpf.is_static_member || tmpf.is_deleted)
-                                    continue;
-                                if (tmpf.nparams == 2 &&
-                                    tmpf.params[1].type.struct_id == bsid9 &&
-                                    tmpf.params[1].type.ptr == 0 &&
-                                    tmpf.params[1].type.ndims == 0)
-                                    continue; /* copy/move ctor: not inherited */
-                                if (s->nmethods >= 64) continue;
-                                int nidx9 = P->nfn;
-                                CppFunction *nf9 = fn_register();
-                                *nf9 = tmpf;
-                                nf9->this_struct = didx9;
-                                nf9->core = -1;
-                                nf9->extern_id = -1;
-                                nf9->defined = true;
-                                nf9->defaulted = false;
-                                nf9->is_inherited_ctor = true;
-                                nf9->body = NULL;
-                                snprintf(nf9->name, sizeof(nf9->name), "%s", dname9);
-                                if (nf9->nparams > 0)
-                                    nf9->params[0].type.struct_id = didx9;
-                                {
-                                    const char *l9 = nf9->ns;
-                                    for (const char *q9 = nf9->ns; *q9; q9++)
-                                        if (q9[0] == ':' && q9[1] == ':') l9 = q9 + 2;
-                                    if (!strcmp(l9, bname9)) {
-                                        char nns9[256];
-                                        size_t k9 = (size_t)(l9 - nf9->ns);
-                                        if (k9 >= sizeof(nns9)) k9 = sizeof(nns9) - 1;
-                                        memcpy(nns9, nf9->ns, k9);
-                                        nns9[k9] = '\0';
-                                        strncat(nns9, dname9, sizeof(nns9) - strlen(nns9) - 1);
-                                        snprintf(nf9->ns, sizeof(nf9->ns), "%s", nns9);
-                                    }
+                        char bname9[256], dname9[256];
+                        snprintf(bname9, sizeof(bname9), "%s", P->structs[bsid9].name);
+                        snprintf(dname9, sizeof(dname9), "%s", s->name);
+                        int n0 = P->nfn;
+                        for (int fi9 = 0; fi9 < n0; fi9++) {
+                            CppFunction tmpf = P->fns[fi9];
+                            if (!tmpf.is_ctor || tmpf.this_struct != bsid9 ||
+                                tmpf.is_tpl_prototype || tmpf.tpl_template >= 0 ||
+                                tmpf.is_static_member || tmpf.is_deleted)
+                                continue;
+                            if (tmpf.nparams == 2 &&
+                                tmpf.params[1].type.struct_id == bsid9 &&
+                                tmpf.params[1].type.ptr == 0 &&
+                                tmpf.params[1].type.ndims == 0)
+                                continue; /* copy/move ctor: not inherited */
+                            if (s->nmethods >= 64) continue;
+                            int nidx9 = P->nfn;
+                            CppFunction *nf9 = fn_register();
+                            *nf9 = tmpf;
+                            nf9->core = -1;
+                            nf9->extern_id = -1;
+                            nf9->defined = true;
+                            nf9->defaulted = false;
+                            nf9->body = NULL;
+                            inherit_ctor(nf9, didx9, bname9, dname9);
+                            nf9->nctor_inits = 1;
+                            memset(&nf9->ctor_inits[0], 0, sizeof(CppCtorInit));
+                            cf_str_copy(nf9->ctor_inits[0].field, sizeof(nf9->ctor_inits[0].field), bname9);
+                            nf9->ctor_inits[0].nargs =
+                                tmpf.nparams > 0 ? tmpf.nparams - 1 : 0;
+                            if (nf9->ctor_inits[0].nargs > 0) {
+                                nf9->ctor_inits[0].args =
+                                    cpp_alloc(sizeof(CppExpr *) *
+                                              (size_t)nf9->ctor_inits[0].nargs);
+                                for (int ai9 = 0; ai9 < nf9->ctor_inits[0].nargs; ai9++) {
+                                    char pn9[160];
+                                    snprintf(pn9, sizeof(pn9), "__inh%d", ai9);
+                                    cf_str_copy(nf9->params[ai9 + 1].name, sizeof(nf9->params[ai9 + 1].name), pn9);
+                                    CppExpr *ae9 = new_expr(CE_IDENT, cur()->line);
+                                    snprintf(ae9->name, sizeof(ae9->name), "%s", pn9);
+                                    nf9->ctor_inits[0].args[ai9] = ae9;
                                 }
-                                nf9->nctor_inits = 1;
-                                memset(&nf9->ctor_inits[0], 0, sizeof(CppCtorInit));
-                                snprintf(nf9->ctor_inits[0].field,
-                                         sizeof(nf9->ctor_inits[0].field), "%s", bname9);
-                                nf9->ctor_inits[0].nargs =
-                                    tmpf.nparams > 0 ? tmpf.nparams - 1 : 0;
-                                if (nf9->ctor_inits[0].nargs > 0) {
-                                    nf9->ctor_inits[0].args =
-                                        cpp_alloc(sizeof(CppExpr *) *
-                                                  (size_t)nf9->ctor_inits[0].nargs);
-                                    for (int ai9 = 0; ai9 < nf9->ctor_inits[0].nargs; ai9++) {
-                                        char pn9[160];
-                                        snprintf(pn9, sizeof(pn9), "__inh%d", ai9);
-                                        snprintf(nf9->params[ai9 + 1].name,
-                                                 sizeof(nf9->params[ai9 + 1].name), "%s", pn9);
-                                        CppExpr *ae9 = new_expr(CE_IDENT, cur()->line);
-                                        snprintf(ae9->name, sizeof(ae9->name), "%s", pn9);
-                                        nf9->ctor_inits[0].args[ai9] = ae9;
-                                    }
-                                }
-                                cpp_mangle_function(nf9, nf9->mangled, sizeof(nf9->mangled));
-                                s->method_ids[s->nmethods++] = nidx9;
                             }
-                            /* base member-template ctors: clone the
-                             * template registration into this class (the
-                             * proto body runs on the derived subobject) */
-                            {
-                                int nt0 = P->ntemplate;
-                                for (int ti9 = 0; ti9 < nt0; ti9++) {
-                                    CppTemplate tmp9 = P->templates[ti9];
-                                    if (tmp9.member_of != bsid9 || tmp9.is_class ||
-                                        !tmp9.proto_fn.is_ctor || tmp9.proto_fn.is_deleted)
-                                        continue;
-                                    if (tmp9.proto_fn.nparams == 2 &&
-                                        tmp9.proto_fn.params[1].type.struct_id == bsid9 &&
-                                        tmp9.proto_fn.params[1].type.ptr == 0)
-                                        continue; /* copy/move: not inherited */
-                                    if (P->ntemplate == P->template_cap) {
-                                        P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
-                                        P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
-                                    }
-                                    int nidx9 = P->ntemplate;
-                                    P->templates[P->ntemplate++] = tmp9;
-                                    CppTemplate *nt9 = &P->templates[nidx9];
-                                    nt9->member_of = didx9;
-                                    snprintf(nt9->name, sizeof(nt9->name), "%s", dname9);
-                                    nt9->proto_fn.this_struct = didx9;
-                                    nt9->proto_fn.is_inherited_ctor = true;
-                                    snprintf(nt9->proto_fn.name,
-                                             sizeof(nt9->proto_fn.name), "%s", dname9);
-                                    if (nt9->proto_fn.nparams > 0)
-                                        nt9->proto_fn.params[0].type.struct_id = didx9;
-                                    {
-                                        const char *l9 = nt9->proto_fn.ns;
-                                        for (const char *q9 = nt9->proto_fn.ns; *q9; q9++)
-                                            if (q9[0] == ':' && q9[1] == ':') l9 = q9 + 2;
-                                        if (!strcmp(l9, bname9)) {
-                                            char nns9[256];
-                                            size_t k9 = (size_t)(l9 - nt9->proto_fn.ns);
-                                            if (k9 >= sizeof(nns9)) k9 = sizeof(nns9) - 1;
-                                            memcpy(nns9, nt9->proto_fn.ns, k9);
-                                            nns9[k9] = '\0';
-                                            strncat(nns9, dname9, sizeof(nns9) - strlen(nns9) - 1);
-                                            snprintf(nt9->proto_fn.ns, sizeof(nt9->proto_fn.ns), "%s", nns9);
-                                        }
-                                    }
+                            cpp_mangle_function(nf9, nf9->mangled, sizeof(nf9->mangled));
+                            s->method_ids[s->nmethods++] = nidx9;
+                        }
+                        /* base member-template ctors: clone the
+                         * template registration into this class (the
+                         * proto body runs on the derived subobject) */
+                        {
+                            int nt0 = P->ntemplate;
+                            for (int ti9 = 0; ti9 < nt0; ti9++) {
+                                CppTemplate tmp9 = P->templates[ti9];
+                                if (tmp9.member_of != bsid9 || tmp9.is_class ||
+                                    !tmp9.proto_fn.is_ctor || tmp9.proto_fn.is_deleted)
+                                    continue;
+                                if (tmp9.proto_fn.nparams == 2 &&
+                                    tmp9.proto_fn.params[1].type.struct_id == bsid9 &&
+                                    tmp9.proto_fn.params[1].type.ptr == 0)
+                                    continue; /* copy/move: not inherited */
+                                if (P->ntemplate == P->template_cap) {
+                                    P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                                    P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
                                 }
+                                int nidx9 = P->ntemplate;
+                                P->templates[P->ntemplate++] = tmp9;
+                                CppTemplate *nt9 = &P->templates[nidx9];
+                                nt9->member_of = didx9;
+                                cf_str_copy(nt9->name, sizeof(nt9->name), dname9);
+                                inherit_ctor(&nt9->proto_fn, didx9, bname9, dname9);
                             }
                         }
                     }
@@ -5851,7 +5781,7 @@ static void parse_aggregate_members(int sidx) {
             advance();
             if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected destructor name");
             char dname[256];
-            snprintf(dname, sizeof(dname), "~%s", cur()->text);
+            cf_str_concat(dname, sizeof(dname), "~", cur()->text);
             advance();
             CppParam params[CPP_MAX_PARAMS];
             int np = 0;
@@ -5889,40 +5819,8 @@ static void parse_aggregate_members(int sidx) {
             accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
             CppCtorInit inits[32];
-            int ninits = 0;
-            memset(inits, 0, sizeof(inits));
-            if (accept(TOP_COLON)) {
-                for (;;) {
-                    if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member/base name in ctor initializer");
-                    char fname[256];
-                    snprintf(fname, sizeof(fname), "%s", cur()->text);
-                    advance();
-                    while (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
-                        strncat(fname, "::", sizeof(fname) - strlen(fname) - 1);
-                        strncat(fname, tok_at(1)->text, sizeof(fname) - strlen(fname) - 1);
-                        advance();
-                        advance();
-                    }
-                    if (ninits >= 32) cpp_die(cur()->line, "too many ctor initializers");
-                    CppCtorInit *ci = &inits[ninits++];
-                    snprintf(ci->field, sizeof(ci->field), "%s", fname);
-                    if (accept(TOP_LPAREN)) {
-                        ci->args = cpp_alloc(sizeof(CppExpr *) * 64);
-                        if (cur()->kind != TOP_RPAREN) {
-                            for (;;) {
-                                if (ci->nargs >= 64) cpp_die(cur()->line, "too many ctor initializer arguments");
-                                ci->args[ci->nargs++] = parse_assign_expr();
-                                if (!accept(TOP_COMMA)) break;
-                            }
-                        }
-                        expect(TOP_RPAREN, "')' in ctor initializer");
-                    } else if (cur()->kind == TOP_LBRACE) {
-                        CppExpr *il = parse_primary();
-                        ci->expr = il;
-                    } else cpp_die(cur()->line, "expected '(' or '{' in ctor initializer");
-                    if (!accept(TOP_COMMA)) break;
-                }
-            }
+            int ninits;
+            parse_ctor_init_list(inits, &ninits);
             CppStmt *body = NULL;
             bool is_defined = false, defaulted = false, deleted9 = false;
             if (accept(TOP_ASSIGN)) {
@@ -6034,7 +5932,7 @@ static void parse_aggregate_members(int sidx) {
                 ftype2.template_param = -1;
                 char qtd2[300];
                 typedef_add(mname, ftype2);
-                snprintf(qtd2, sizeof(qtd2), "%s::%s", s->name, mname);
+                cpp_qualify(qtd2, sizeof(qtd2), s->name, mname);
                 typedef_add(qtd2, ftype2);
                 expect(TOP_SEMI, "';' after member typedef");
                 continue;
@@ -6042,7 +5940,7 @@ static void parse_aggregate_members(int sidx) {
             {
                 char qtd[300];
                 typedef_add(mname, type);
-                snprintf(qtd, sizeof(qtd), "%s::%s", s->name, mname);
+                cpp_qualify(qtd, sizeof(qtd), s->name, mname);
                 typedef_add(qtd, type);
             }
             while (accept(TOP_COMMA)) {
@@ -6147,12 +6045,9 @@ data_member9:
                 cpp_die(cur()->line, "multiple static declarators are not supported yet");
             {
                 CppGlobal *g = global_register();
-                char sq[256];
                 s = &P->structs[sidx];
-                cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
-                if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
-                else snprintf(g->ns, sizeof(g->ns), "%s", s->name);
-                snprintf(g->name, sizeof(g->name), "%s", mname);
+                cpp_ns_name(P, s->ns_id, s->name, g->ns, sizeof(g->ns));
+                cf_str_copy(g->name, sizeof(g->name), mname);
                 g->type = type;
                 g->init = sinit;
                 g->struct_id = (int)(s - P->structs);
@@ -6172,7 +6067,7 @@ data_member9:
         if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
         CppField *field = &s->fields[s->nfields++];
         memset(field, 0, sizeof(*field));
-        snprintf(field->name, sizeof(field->name), "%s", mname);
+        cf_str_copy(field->name, sizeof(field->name), mname);
         field->type = type;
         field->access = cur_access;
         field->def_init = def_init;
@@ -6220,7 +6115,7 @@ data_member9:
                 if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
                 CppField *f2 = &s->fields[s->nfields++];
                 memset(f2, 0, sizeof(*f2));
-                snprintf(f2->name, sizeof(f2->name), "%s", n2);
+                cf_str_copy(f2->name, sizeof(f2->name), n2);
                 f2->type = t2;
                 f2->def_init = def_init2;
                 f2->access = cur_access;
@@ -6366,12 +6261,10 @@ static bool try_resolve_dt_simple(CppType *t) {
         if (e->kind != CE_IDENT && e->kind != CE_SCOPE_IDENT) return false;
         CppGlobal *gfound = NULL;
         if (strstr(e->name, "::")) {
+            const char *name = !strncmp(e->name, "::", 2) ? e->name + 2 : e->name;
             for (int i = 0; i < P->nglobal && !gfound; i++) {
                 CppGlobal *g = &P->globals[i];
-                char full[384];
-                if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
-                else snprintf(full, sizeof(full), "%s", g->name);
-                if (!strcmp(full, e->name) || !strcmp(full, e->name + 2)) gfound = g;
+                if (cpp_name_matches(name, g->ns, g->name)) gfound = g;
             }
         } else {
             for (int ns = P->parse_cur_ns; ns >= 0 && !gfound;
@@ -6606,12 +6499,7 @@ static bool fn_ptr_type_for_name(const char *qname, CppType *out) {
     for (int i = 0; i < P->nfn; i++) {
         CppFunction *fn = &P->fns[i];
         if (fn->is_method || fn->is_tpl_prototype || strcmp(fn->name, last)) continue;
-        if (strstr(qname, "::")) {
-            char full[384];
-            if (fn->ns[0]) snprintf(full, sizeof(full), "%s::%s", fn->ns, fn->name);
-            else snprintf(full, sizeof(full), "%s", fn->name);
-            if (strcmp(full, qname)) continue;
-        }
+        if (last != qname && !cpp_name_matches(qname, fn->ns, fn->name)) continue;
         int np = fn->nparams;
         CppParam *ps = cpp_alloc(sizeof(CppParam) * (size_t)(np > 0 ? np : 1));
         for (int k = 0; k < np; k++) ps[k] = fn->params[k];
@@ -6971,7 +6859,7 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
         char qn[300];
         const char *lastseg = s->name;
         char basebuf[192];
-        snprintf(basebuf, sizeof(basebuf), "%s", s->name);
+        cf_str_copy(basebuf, sizeof(basebuf), s->name);
         char *lt2 = strchr(basebuf, '<');
         if (lt2) *lt2 = '\0';
         snprintf(qn, sizeof(qn), "%s::%s", basebuf, suffix);
@@ -7115,7 +7003,7 @@ static CppExpr *parse_lambda(void) {
             if (cap->mode == 0) cap->mode = 2;
             advance();
         } else if (cur()->kind == TOP_IDENT) {
-            snprintf(cap->name, sizeof(cap->name), "%s", cur()->text);
+            cf_str_copy(cap->name, sizeof(cap->name), cur()->text);
             advance();
         } else {
             cpp_die(cur()->line, "expected capture name in lambda");
@@ -7232,7 +7120,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         char *lt9 = strchr(abase, '<');
                         if (lt9) *lt9 = '\0';
                         char qn9[512];
-                        snprintf(qn9, sizeof(qn9), "%s::%s", abase, mem9);
+                        cpp_qualify(qn9, sizeof(qn9), abase, mem9);
                         /* exact qualified match only: typedef_find_qname
                          * would fall back to any same-named member typedef */
                         CppTypedef *ntd9 = NULL;
@@ -7415,7 +7303,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             if (lt9) *lt9 = '\0';
                             const char *want9 = mem9;
                             char qn9[512];
-                            snprintf(qn9, sizeof(qn9), "%s::%s", abase, want9);
+                            cpp_qualify(qn9, sizeof(qn9), abase, want9);
                             CppTypedef *ntd9 = NULL;
                             for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
                                 if (!strcmp(P->typedefs[ti9].name, qn9)) { ntd9 = &P->typedefs[ti9]; break; }
@@ -7502,7 +7390,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 char *lt9 = strchr(base9, '<');
                 if (lt9) *lt9 = '\0';
                 char qn9[512];
-                snprintf(qn9, sizeof(qn9), "%s::%s", base9, tok_at(1)->text);
+                cpp_qualify(qn9, sizeof(qn9), base9, tok_at(1)->text);
                 CppTypedef *ntd9 = typedef_find_qname(qn9);
                 if (!ntd9) {
                     /* member typedefs are registered under the plain
@@ -7638,7 +7526,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                          * resolved by subst_type at instantiation */
                         int save_pi = pi;
                         char pname2[128];
-                        snprintf(pname2, sizeof(pname2), "%s", w);
+                        cf_str_copy(pname2, sizeof(pname2), w);
                         advance();
                         if (!tpl_active_is_value[save_pi]) {
                             while (cur()->kind == TOP_COLONCOLON &&
@@ -7659,7 +7547,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                 }
                                 CppExpr *me = new_expr(CE_MEMBER, cur()->line);
                                 me->a = base_e;
-                                snprintf(me->name, sizeof(me->name), "%s", mname);
+                                cf_str_copy(me->name, sizeof(me->name), mname);
                                 t.dt_expr = me;
                                 for (int k = 0; k < advn; k++) advance();
                             }
@@ -7818,10 +7706,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         nt9->nparams = enclosing_tpl9;
                         for (int pi9 = 0; pi9 < enclosing_tpl9 && pi9 < CPP_MAX_TPL_PARAMS; pi9++) {
                             nt9->param_is_value[pi9] = tpl_active_is_value[pi9] ? 1 : 0;
-                            snprintf(nt9->param_names[pi9], sizeof(nt9->param_names[0]), "%s", tpl_active_names[pi9]);
+                            cf_str_copy(nt9->param_names[pi9], sizeof(nt9->param_names[0]), tpl_active_names[pi9]);
                         }
                         nt9->proto_struct = self_id;
-                        snprintf(nt9->name, sizeof(nt9->name), "%s", P->structs[self_id].name);
+                        cf_str_copy(nt9->name, sizeof(nt9->name), P->structs[self_id].name);
                         nt9->ns_id = P->structs[self_id].ns_id;
                         P->structs[self_id].tpl_template = nti9;
                         P->structs[self_id].is_tpl_prototype = true;
@@ -7850,8 +7738,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         while (cur()->kind == TOP_COLONCOLON) {
                             advance();
                             if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected base class name segment");
-                            strncat(bname, "::", sizeof(bname) - strlen(bname) - 1);
-                            strncat(bname, cur()->text, sizeof(bname) - strlen(bname) - 1);
+                            append_name(bname, sizeof(bname), cur()->text);
                             advance();
                         }
                         int bid = -1;
@@ -8002,7 +7889,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         if (!chrono_prelude9 && !strcmp(w, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
             tok_at(2)->kind == TOP_IDENT) {
             char sub[128];
-            snprintf(sub, sizeof(sub), "%s", tok_at(2)->text);
+            cf_str_copy(sub, sizeof(sub), tok_at(2)->text);
             CppTypedef *td = typedef_find_scoped(sub);
             advance();
             advance();
@@ -8034,7 +7921,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     /* std::Class::nested-type: only when the nested name
                      * actually resolves to a type of the class */
                     char qn9[300];
-                    snprintf(qn9, sizeof(qn9), "%s::%s", sub, tok_at(1)->text);
+                    cpp_qualify(qn9, sizeof(qn9), sub, tok_at(1)->text);
                     bool nested_type9 = find_child_struct(ssid9, tok_at(1)->text) >= 0;
                     if (!nested_type9) {
                         for (int ti9 = 0; ti9 < P->ntypedef; ti9++)
@@ -8226,7 +8113,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 tok_at(1)->kind == TOP_IDENT && !have_type) {
                 advance(); /* :: */
                 char dname[128];
-                snprintf(dname, sizeof(dname), "%s", cur()->text);
+                cf_str_copy(dname, sizeof(dname), cur()->text);
                 advance();
                 if (cur()->kind == TOP_LT) {
                     /* duration<Rep, Period>: skip the argument list */
@@ -8530,7 +8417,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             for (const char *q2 = sub; *q2; q2++)
                                 if (q2[0] == ':' && q2[1] == ':') last = q2 + 2;
                             char qn2[300];
-                            snprintf(qn2, sizeof(qn2), "%s::%s", last, tok_at(1)->text);
+                            cpp_qualify(qn2, sizeof(qn2), last, tok_at(1)->text);
                             /* exact qualified match only: plain-name
                              * fallbacks would match another class's
                              * same-named member typedef */
@@ -8567,8 +8454,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             char qq[256] = "";
             bool saw_lt = false;
             while (cur()->kind == TOP_IDENT) {
-                if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
-                strncat(qq, cur()->text, sizeof(qq) - strlen(qq) - 1);
+                append_name(qq, sizeof(qq), cur()->text);
                 advance();
                 if (cur()->kind == TOP_LT) { saw_lt = true; break; }
                 if (cur()->kind != TOP_COLONCOLON) break;
@@ -8651,8 +8537,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             const CppTok *tt = cur();
             int ntok = 0;
             while (tt->kind == TOP_IDENT && ntok < 24) {
-                if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
-                strncat(qq, tt->text, sizeof(qq) - strlen(qq) - 1);
+                append_name(qq, sizeof(qq), tt->text);
                 ntok++;
                 tt = tok_at(ntok);
                 if (tt->kind == TOP_COLONCOLON) { ntok++; tt = tok_at(ntok); }
@@ -8810,7 +8695,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (is_stl && !strncmp(w, "codecvt", 7) && tok_at(1)->kind == TOP_LT && !have_type) {
                 char dn2[160];
-                snprintf(dn2, sizeof(dn2), "%s", w);
+                cf_str_copy(dn2, sizeof(dn2), w);
                 advance();
                 skip_template_args();
                 t = cpp_type_scalar(TY_VOID);
@@ -8823,7 +8708,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (is_stl && (!strcmp(w, "wstring_convert") || !strcmp(w, "wbuffer_convert")) &&
                 tok_at(1)->kind == TOP_LT && !have_type) {
                 char dn3[160];
-                snprintf(dn3, sizeof(dn3), "%s", w);
+                cf_str_copy(dn3, sizeof(dn3), w);
                 advance();
                 int ln3 = cur()->line;
                 expect(TOP_LT, "'<' after wstring_convert");
@@ -9141,7 +9026,7 @@ static bool try_parse_member_ptr_class(int *sid_out) {
     int save = tok_pos;
     if (cur()->kind != TOP_IDENT) return false;
     char first[128];
-    snprintf(first, sizeof(first), "%s", cur()->text);
+    cf_str_copy(first, sizeof(first), cur()->text);
     if (tok_at(1)->kind == TOP_LT) {
         advance();
         advance(); /* '<' */
@@ -9161,7 +9046,7 @@ static bool try_parse_member_ptr_class(int *sid_out) {
     char qq[256] = "";
     while (cur()->kind == TOP_IDENT) {
         char seg[128];
-        snprintf(seg, sizeof(seg), "%s", cur()->text);
+        cf_str_copy(seg, sizeof(seg), cur()->text);
         if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
         strncat(qq, seg, sizeof(qq) - strlen(qq) - 1);
         advance();
@@ -9363,7 +9248,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
                 type.struct_id = -1;
                 type.ptr = 0;
                 if (cur()->kind == TOP_IDENT) {
-                    snprintf(pname, sizeof(pname), "%s", cur()->text);
+                    cf_str_copy(pname, sizeof(pname), cur()->text);
                     advance();
                 }
                 expect(TOP_RPAREN, "')' in member pointer parameter");
@@ -9384,7 +9269,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
                 if (accept(TOP_LAND)) inner_ref = true;
                 else if (accept(TOP_AMP)) inner_ref = true;
                 if (cur()->kind == TOP_IDENT) {
-                    snprintf(pname, sizeof(pname), "%s", cur()->text);
+                    cf_str_copy(pname, sizeof(pname), cur()->text);
                     advance();
                 }
                 while (cur()->kind == TOP_LBRACK) {
@@ -9416,7 +9301,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
                 if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; }
                 else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
                 if (cur()->kind == TOP_IDENT) {
-                    snprintf(pname, sizeof(pname), "%s", cur()->text);
+                    cf_str_copy(pname, sizeof(pname), cur()->text);
                     advance();
                 }
                 expect(TOP_RPAREN, "')' in array parameter");
@@ -9442,7 +9327,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
             *variadic = true;
         }
         if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
-            snprintf(pname, sizeof(pname), "%s", cur()->text);
+            cf_str_copy(pname, sizeof(pname), cur()->text);
             advance();
         }
         while (accept(TOP_LBRACK)) {
@@ -9702,8 +9587,7 @@ static void parse_declarator(Declarator *d, bool allow_function) {
             advance();
             if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected name after '::'");
             bool seg_is_operator = !strcmp(cur()->text, "operator");
-            strncat(d->name, "::", sizeof(d->name) - strlen(d->name) - 1);
-            strncat(d->name, cur()->text, sizeof(d->name) - strlen(d->name) - 1);
+            append_name(d->name, sizeof(d->name), cur()->text);
             advance();
             if (seg_is_operator) {
                 CppType ct;
@@ -9953,8 +9837,7 @@ static bool is_decl_start(void) {
         const CppTok *tt = t;
         int off = 0;
         while (tt->kind == TOP_IDENT && off < 24) {
-            if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
-            strncat(qq, tt->text, sizeof(qq) - strlen(qq) - 1);
+            append_name(qq, sizeof(qq), tt->text);
             off++;
             tt = tok_at(off);
             if (tt->kind == TOP_COLONCOLON) { off++; tt = tok_at(off); }
@@ -10083,7 +9966,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
                     if (cur()->kind != TOP_IDENT)
                         cpp_die(line, "expected binding name in structured binding");
                     if (nn9 >= 64) cpp_die(line, "too many structured bindings");
-                    snprintf(sbnames[nn9++], sizeof(sbnames[0]), "%s", cur()->text);
+                    cf_str_copy(sbnames[nn9++], sizeof(sbnames[0]), cur()->text);
                     advance();
                     if (!accept(TOP_COMMA)) break;
                 }
@@ -10121,7 +10004,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
                 for (int bi9 = 0; bi9 < nn9; bi9++) {
                     CppDeclarator *cd9 = &s->decls[s->ndecls++];
                     memset(cd9, 0, sizeof(*cd9));
-                    snprintf(cd9->name, sizeof(cd9->name), "%s", sbnames[bi9]);
+                    cf_str_copy(cd9->name, sizeof(cd9->name), sbnames[bi9]);
                     cd9->type = type9;
                     cd9->nctor_args = -1;
                     cd9->is_ref = dtype9.is_ref;
@@ -10178,7 +10061,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         }
         CppDeclarator *cd = &s->decls[s->ndecls++];
         memset(cd, 0, sizeof(*cd));
-        snprintf(cd->name, sizeof(cd->name), "%s", d.name);
+        cf_str_copy(cd->name, sizeof(cd->name), d.name);
         cd->type = type;
         cd->init = init;
         cd->ctor_args = ctor_args;
@@ -10225,7 +10108,7 @@ static bool try_parse_range_for(CppStmt *s, int line) {
     decl->decls = cpp_alloc(sizeof(CppDeclarator));
     CppDeclarator *cd = decl->decls;
     memset(cd, 0, sizeof(*cd));
-    snprintf(cd->name, sizeof(cd->name), "%s", name);
+    cf_str_copy(cd->name, sizeof(cd->name), name);
     if (flags.is_auto) type.is_auto = 1;
     cd->type = type;
     cd->is_ref = type.is_ref;
@@ -10533,7 +10416,7 @@ static CppStmt *parse_stmt(void) {
             } else if (cur()->kind == TOP_IDENT && tok_at(1)->kind == TOP_ASSIGN) {
                 /* block-scope using alias: register the typedef now */
                 char tname[128];
-                snprintf(tname, sizeof(tname), "%s", cur()->text);
+                cf_str_copy(tname, sizeof(tname), cur()->text);
                 advance();
                 advance();
                 bool ok = false;
@@ -10548,10 +10431,7 @@ static CppStmt *parse_stmt(void) {
             for (;;) {
                 if (accept(TOP_COLONCOLON)) strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
                 while (cur()->kind == TOP_IDENT) {
-                    if (s->using_qname[0] && strcmp(s->using_qname, "::") &&
-                        s->using_qname[strlen(s->using_qname) - 1] != ',')
-                        strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
-                    strncat(s->using_qname, cur()->text, sizeof(s->using_qname) - strlen(s->using_qname) - 1);
+                    append_name(s->using_qname, sizeof(s->using_qname), cur()->text);
                     advance();
                     if (!accept(TOP_COLONCOLON)) break;
                 }
@@ -10565,7 +10445,7 @@ static CppStmt *parse_stmt(void) {
             advance();
             CppStmt *s = new_stmt(CS_GOTO, line);
             if (cur()->kind != TOP_IDENT) cpp_die(line, "expected label name after 'goto'");
-            snprintf(s->label, sizeof(s->label), "%s", cur()->text);
+            cf_str_copy(s->label, sizeof(s->label), cur()->text);
             advance();
             expect(TOP_SEMI, "';' after goto");
             return s;
@@ -10634,7 +10514,7 @@ static CppStmt *parse_stmt(void) {
         /* label: name ':' (but not '::' and not a declaration) */
         if (tok_at(1)->kind == TOP_COLON && !typedef_find_scoped(w) && !is_type_start_word(w)) {
             CppStmt *s = new_stmt(CS_LABEL, line);
-            snprintf(s->label, sizeof(s->label), "%s", w);
+            cf_str_copy(s->label, sizeof(s->label), w);
             advance();
             advance();
             return s;
@@ -10655,6 +10535,21 @@ static CppStmt *parse_stmt(void) {
 }
 
 /* ---- mangling (Itanium subset) ---- */
+/* append one length-prefixed segment */
+static void mangle_seg(char *out, size_t cap, const char *seg) {
+    size_t n = strlen(out);
+    if (n < cap) snprintf(out + n, cap - n, "%zu%s", strlen(seg), seg);
+}
+
+static void mangle_path(char *path, char *out, size_t cap) {
+    while (path && *path) {
+        char *sep = strstr(path, "::");
+        if (sep) *sep = '\0';
+        mangle_seg(out, cap, path);
+        path = sep ? sep + 2 : NULL;
+    }
+}
+
 /* enclosing-class segments for a nested struct (outermost first), so
  * same-named nested types of different enclosing classes (e.g. several
  * distributions' param_type<double>) mangle distinctly */
@@ -10664,33 +10559,17 @@ static void mangle_parent_segments(int sid, char *out, size_t cap) {
     for (int s = P->structs[sid].parent_struct; s >= 0 && n < 16;
          s = P->structs[s].parent_struct)
         chain[n++] = s;
-    for (int i = n - 1; i >= 0; i--) {
-        char seg[256];
-        snprintf(seg, sizeof(seg), "%zu%s", strlen(P->structs[chain[i]].name),
-                 P->structs[chain[i]].name);
-        strncat(out, seg, cap - strlen(out) - 1);
-    }
+    while (n) mangle_seg(out, cap, P->structs[chain[--n]].name);
 }
 
 static void mangle_struct_name(int sid, char *out, size_t cap) {
     CppStruct *s = &P->structs[sid];
     char path[256];
     cpp_ns_path(P, s->ns_id, path, sizeof(path), true);
-    out[0] = '\0';
-    strncat(out, "N", cap - strlen(out) - 1);
-    char *copy = path;
-    while (copy && *copy) {
-        char *sep = strstr(copy, "::");
-        if (sep) *sep = '\0';
-        char seg[160];
-        snprintf(seg, sizeof(seg), "%zu%s", strlen(copy), copy);
-        strncat(out, seg, cap - strlen(out) - 1);
-        copy = sep ? sep + 2 : NULL;
-    }
+    cf_str_copy(out, cap, "N");
+    mangle_path(path, out, cap);
     mangle_parent_segments(sid, out, cap);
-    char seg[160];
-    snprintf(seg, sizeof(seg), "%zu%s", strlen(s->name), s->name);
-    strncat(out, seg, cap - strlen(out) - 1);
+    mangle_seg(out, cap, s->name);
     strncat(out, "E", cap - strlen(out) - 1);
 }
 
@@ -10756,26 +10635,6 @@ static void mangle_type(const CppType *t, char *out, size_t cap) {
     snprintf(out, cap, "%s", code);
 }
 
-/* append one length-prefixed segment */
-static void mangle_seg(char *out, size_t cap, const char *seg) {
-    char buf[300];
-    snprintf(buf, sizeof(buf), "%zu%s", strlen(seg), seg);
-    strncat(out, buf, cap - strlen(out) - 1);
-}
-
-/* append the namespace path segments of ns_id (mangle form) */
-static void mangle_ns_segments(int ns_id, char *out, size_t cap) {
-    char path[256];
-    cpp_ns_path(P, ns_id, path, sizeof(path), true);
-    char *copy = path;
-    while (copy && *copy) {
-        char *sep = strstr(copy, "::");
-        if (sep) *sep = '\0';
-        mangle_seg(out, cap, copy);
-        copy = sep ? sep + 2 : NULL;
-    }
-}
-
 static void mangle_params(const CppFunction *fn, char *out, size_t cap) {
     out[0] = '\0';
     int first = (fn->is_method && !fn->is_static_member) ? 1 : 0; /* skip implicit this */
@@ -10806,27 +10665,14 @@ static void mangle_tpl_suffix(const CppFunction *fn, char *out, size_t cap) {
 }
 
 void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
-    if (!strcmp(fn->name, "main") && !fn->is_method && fn->ns_id == 0) {
-        snprintf(out, cap, "%s", fn->name);
+    if (fn->extern_id == -2 || (!strcmp(fn->name, "main") && !fn->is_method && fn->ns_id == 0)) {
+        cf_str_copy(out, cap, fn->name);
         return;
     }
-    if (fn->extern_id == -2) {
-        snprintf(out, cap, "%s", fn->name);
-        return;
-    }
-    char params[768];
+    char params[768], path[256];
     mangle_params(fn, params, sizeof(params));
-    /* count segments first: global-scope names use the plain _Z form */
-    int nseg = fn->is_method ? 1 : 0;
-    if (fn->ns_id > 0) {
-        char path[256];
-        cpp_ns_path(P, fn->ns_id, path, sizeof(path), true);
-        if (path[0]) {
-            nseg++;
-            for (const char *q = path; *q; q++)
-                if (q[0] == ':' && q[1] == ':') nseg++;
-        }
-    }
+    cpp_ns_path(P, fn->ns_id, path, sizeof(path), true);
+    bool nested = fn->is_method || path[0];
     /* Function/member template instantiations: append I<args>E after
      * the name so distinct instantiations whose parameter lists
      * coincide (Box::get<int> vs Box::get<double>) get distinct symbols.
@@ -10835,69 +10681,38 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
     bool tpl_suffix = fn->tpl_template >= 0 && fn->tpl_template < P->ntemplate &&
                       fn->ntpl_args > 0 &&
                       !P->templates[fn->tpl_template].is_class;
-    out[0] = '\0';
-    if (nseg == 0) {
-        strncat(out, "_Z", cap - strlen(out) - 1);
-        mangle_seg(out, cap, fn->name);
-        if (tpl_suffix) mangle_tpl_suffix(fn, out, cap);
-        strncat(out, params, cap - strlen(out) - 1);
-        return;
-    }
-    strncat(out, "_ZN", cap - strlen(out) - 1);
-    mangle_ns_segments(fn->ns_id, out, cap);
+    cf_str_copy(out, cap, nested ? "_ZN" : "_Z");
+    mangle_path(path, out, cap);
     if (fn->is_method && fn->this_struct >= 0 && fn->this_struct < P->nstruct) {
         mangle_parent_segments(fn->this_struct, out, cap);
         mangle_seg(out, cap, P->structs[fn->this_struct].name);
     }
     mangle_seg(out, cap, fn->name);
     if (tpl_suffix) mangle_tpl_suffix(fn, out, cap);
-    strncat(out, "E", cap - strlen(out) - 1);
+    if (nested) strncat(out, "E", cap - strlen(out) - 1);
     strncat(out, params, cap - strlen(out) - 1);
 }
 
 void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap) {
-    if (g->struct_id >= 0) {
-        CppStruct *st = &P->structs[g->struct_id];
-        out[0] = '\0';
-        strncat(out, "_ZN", cap - strlen(out) - 1);
-        mangle_ns_segments(st->ns_id, out, cap);
-        mangle_parent_segments(g->struct_id, out, cap);
-        mangle_seg(out, cap, st->name);
-        mangle_seg(out, cap, g->name);
-        strncat(out, "E", cap - strlen(out) - 1);
-        return;
-    }
-    if (g->is_static) {
+    if (g->struct_id < 0 && g->is_static) {
         snprintf(out, cap, "__cf_cpp_static_%d_%s", g->ns_id, g->name);
         return;
     }
-    out[0] = '\0';
-    {
-        char path[256];
-        cpp_ns_path(P, g->ns_id, path, sizeof(path), true);
-        if (g->ns_id == 0 && path[0] == '\0' && g->ns[0] == '\0') {
-            strncat(out, "_Z", cap - strlen(out) - 1);
-            mangle_seg(out, cap, g->name);
-            return;
-        }
-    }
-    strncat(out, "_ZN", cap - strlen(out) - 1);
-    if (g->ns_id > 0 || g->ns[0] == '\0') {
-        mangle_ns_segments(g->ns_id, out, cap);
-    } else {
-        /* legacy string path fallback */
-        char copy[192];
-        snprintf(copy, sizeof(copy), "%s", g->ns);
-        char *p = copy;
-        while (p && *p) {
-            char *sep = strstr(p, "::");
-            if (sep) *sep = '\0';
-            mangle_seg(out, cap, p);
-            p = sep ? sep + 2 : NULL;
+    CppStruct *owner = g->struct_id >= 0 ? &P->structs[g->struct_id] : NULL;
+    bool nested = owner || g->ns_id != 0 || g->ns[0];
+    cf_str_copy(out, cap, nested ? "_ZN" : "_Z");
+    if (nested) {
+        char path[sizeof(g->ns)];
+        if (!owner && g->ns_id <= 0) cf_str_copy(path, sizeof(path), g->ns);
+        else cpp_ns_path(P, owner ? owner->ns_id : g->ns_id, path, sizeof(path), true);
+        mangle_path(path, out, cap);
+        if (owner) {
+            mangle_parent_segments(g->struct_id, out, cap);
+            mangle_seg(out, cap, owner->name);
         }
     }
     mangle_seg(out, cap, g->name);
-    strncat(out, "E", cap - strlen(out) - 1);
+    if (nested) strncat(out, "E", cap - strlen(out) - 1);
 }
 
 /* ---- TU parsing ---- */
@@ -10971,19 +10786,16 @@ static void parse_ctor_init_list(CppCtorInit *inits, int *ninits) {
     if (!accept(TOP_COLON)) return;
     for (;;) {
         if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member/base name in ctor initializer");
-        char fname[256];
-        snprintf(fname, sizeof(fname), "%s", cur()->text);
-        advance();
-        while (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
-            strncat(fname, "::", sizeof(fname) - strlen(fname) - 1);
-            strncat(fname, tok_at(1)->text, sizeof(fname) - strlen(fname) - 1);
-            advance();
-            advance();
-        }
         if (*ninits >= 32) cpp_die(cur()->line, "too many ctor initializers");
         CppCtorInit *ci = &inits[(*ninits)++];
         memset(ci, 0, sizeof(*ci));
-        snprintf(ci->field, sizeof(ci->field), "%s", fname);
+        cf_str_copy(ci->field, sizeof(ci->field), cur()->text);
+        advance();
+        while (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            append_name(ci->field, sizeof(ci->field), tok_at(1)->text);
+            advance();
+            advance();
+        }
         if (accept(TOP_LPAREN)) {
             ci->args = cpp_alloc(sizeof(CppExpr *) * 64);
             if (cur()->kind != TOP_RPAREN) {
@@ -11199,10 +11011,10 @@ static void parse_general_decl(void) {
         } else {
             Declarator d;
             memset(&d, 0, sizeof(d));
-            char key[128];
-            elem_key(&ct, key, sizeof(key));
-            snprintf(d.name, sizeof(d.name), "%s::operator#%s",
-                     P->structs[base.struct_id].name, key);
+            char op[160] = "operator#";
+            size_t prefix = strlen(op);
+            elem_key(&ct, op + prefix, sizeof(op) - prefix);
+            cpp_qualify(d.name, sizeof(d.name), P->structs[base.struct_id].name, op);
             d.type = cpp_type_scalar(TY_VOID);
             d.is_function = true;
             d.is_conv = true;
@@ -11220,8 +11032,8 @@ static void parse_general_decl(void) {
         tok_at(2)->kind == TOP_LPAREN) {
         Declarator d;
         memset(&d, 0, sizeof(d));
-        snprintf(d.name, sizeof(d.name), "%s::%s", P->structs[base.struct_id].name,
-                 P->structs[base.struct_id].name);
+        const char *name = P->structs[base.struct_id].name;
+        cpp_qualify(d.name, sizeof(d.name), name, name);
         d.type = cpp_type_scalar(TY_VOID);
         d.is_function = true;
         advance(); /* :: */
@@ -11405,8 +11217,7 @@ static void parse_tu_items(bool in_block) {
                         tmpl.param_is_pack[pi] = 1;
                     }
                     if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
-                        snprintf(tmpl.param_names[pi], sizeof(tmpl.param_names[0]),
-                                 "%s", cur()->text);
+                        cf_str_copy(tmpl.param_names[pi], sizeof(tmpl.param_names[0]), cur()->text);
                         advance();
                     }
                     snprintf(tpl_active_names[tpl_active_count],
@@ -11476,8 +11287,7 @@ static void parse_tu_items(bool in_block) {
                     soff++;
                     while (tok_at(soff)->kind == TOP_COLONCOLON &&
                            tok_at(soff + 1)->kind == TOP_IDENT) {
-                        strncat(sqname, "::", sizeof(sqname) - strlen(sqname) - 1);
-                        strncat(sqname, tok_at(soff + 1)->text, sizeof(sqname) - strlen(sqname) - 1);
+                        append_name(sqname, sizeof(sqname), tok_at(soff + 1)->text);
                         soff += 2;
                     }
                 }
@@ -11549,8 +11359,7 @@ static void parse_tu_items(bool in_block) {
                 CppType sret = parse_decl_type(&fl2, &def3);
                 char sq2[256] = "";
                 while (cur()->kind == TOP_IDENT) {
-                    if (sq2[0]) strncat(sq2, "::", sizeof(sq2) - strlen(sq2) - 1);
-                    strncat(sq2, cur()->text, sizeof(sq2) - strlen(sq2) - 1);
+                    append_name(sq2, sizeof(sq2), cur()->text);
                     advance();
                     if (cur()->kind == TOP_COLONCOLON) { advance(); continue; }
                     break;
@@ -11615,10 +11424,7 @@ static void parse_tu_items(bool in_block) {
                                 : cpp_ns_resolve(P, sqns, P->parse_cur_ns);
                     if (fn2->ns_id < 0) fn2->ns_id = P->parse_cur_ns;
                     {
-                        char path[256];
-                        cpp_ns_path(P, fn2->ns_id, path, sizeof(path), false);
-                        if (path[0]) snprintf(fn2->ns, sizeof(fn2->ns), "%s::%s", path, sshort);
-                        else snprintf(fn2->ns, sizeof(fn2->ns), "%s", sshort);
+                        cpp_ns_name(P, fn2->ns_id, sshort, fn2->ns, sizeof(fn2->ns));
                     }
                     fn2->ret = sret;
                     fn2->body = sbody;
@@ -11649,7 +11455,7 @@ static void parse_tu_items(bool in_block) {
                     if (cur()->kind != TOP_IDENT)
                         cpp_die(line, "expected member name in variable template specialization");
                     char mlast9[128];
-                    snprintf(mlast9, sizeof(mlast9), "%s", cur()->text);
+                    cf_str_copy(mlast9, sizeof(mlast9), cur()->text);
                     advance();
                     CppType margs9[8];
                     int64_t mvals9[8] = {0};
@@ -11770,7 +11576,7 @@ static void parse_tu_items(bool in_block) {
                     }
                 }
                 CppGlobal *g = global_register();
-                snprintf(g->name, sizeof(g->name), "%s", slast);
+                cf_str_copy(g->name, sizeof(g->name), slast);
                 g->ns_id = prim2->ns_id;
                 cpp_ns_path(P, prim2->ns_id, g->ns, sizeof(g->ns), false);
                 g->type = sret;
@@ -11823,7 +11629,7 @@ static void parse_tu_items(bool in_block) {
                 P->structs[ct.struct_id].is_tpl_prototype = true;
                 tmpl.is_class = true;
                 tmpl.proto_struct = ct.struct_id;
-                snprintf(tmpl.name, sizeof(tmpl.name), "%s", P->structs[ct.struct_id].name);
+                cf_str_copy(tmpl.name, sizeof(tmpl.name), P->structs[ct.struct_id].name);
                 tmpl.ns_id = P->structs[ct.struct_id].ns_id;
             } else {
                 SpecFlags fl;
@@ -11855,7 +11661,7 @@ static void parse_tu_items(bool in_block) {
                         if (mi2 >= 0 && tok_at(mi2)->kind == TOP_IDENT &&
                             tok_at(mi2 + 1)->kind == TOP_LPAREN) {
                             char cname[128], mname2[256];
-                            snprintf(cname, sizeof(cname), "%s", tok_at(off)->text);
+                            cf_str_copy(cname, sizeof(cname), tok_at(off)->text);
                             snprintf(mname2, sizeof(mname2), "%s", tok_at(mi2)->text);
                             if (!strcmp(mname2, "operator"))
                                 append_operator_name(mname2, sizeof(mname2));
@@ -11924,7 +11730,7 @@ static void parse_tu_items(bool in_block) {
                                 }
                                 if (isdtor2) {
                                     char dn[256];
-                                    snprintf(dn, sizeof(dn), "~%s", proto->name);
+                                    cf_str_concat(dn, sizeof(dn), "~", proto->name);
                                     register_member_function(proto, cpp_type_scalar(TY_VOID), dn, false,
                                                              params2, np2, var2, body2, defd2, deflt2,
                                                              NULL, 0, CPP_ACC_PUBLIC, fl.is_virtual,
@@ -12269,7 +12075,7 @@ static void parse_tu_items(bool in_block) {
             char segs[16][128];
             int nseg = 0;
             while (cur()->kind == TOP_IDENT && nseg < 16) {
-                snprintf(segs[nseg++], sizeof(segs[0]), "%s", cur()->text);
+                cf_str_copy(segs[nseg++], sizeof(segs[0]), cur()->text);
                 advance();
                 if (cur()->kind == TOP_COLONCOLON) { advance(); continue; }
                 break;
@@ -12281,8 +12087,7 @@ static void parse_tu_items(bool in_block) {
                 bool abs_target = accept(TOP_COLONCOLON);
                 if (abs_target) strncat(target, "::", sizeof(target) - strlen(target) - 1);
                 while (cur()->kind == TOP_IDENT) {
-                    if (target[0] && strcmp(target, "::")) strncat(target, "::", sizeof(target) - strlen(target) - 1);
-                    strncat(target, cur()->text, sizeof(target) - strlen(target) - 1);
+                    append_name(target, sizeof(target), cur()->text);
                     advance();
                     if (!accept(TOP_COLONCOLON)) break;
                 }
@@ -12313,8 +12118,7 @@ static void parse_tu_items(bool in_block) {
                 char qname[256] = "";
                 if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
                 while (cur()->kind == TOP_IDENT) {
-                    if (qname[0] && strcmp(qname, "::")) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
-                    strncat(qname, cur()->text, sizeof(qname) - strlen(qname) - 1);
+                    append_name(qname, sizeof(qname), cur()->text);
                     advance();
                     if (!accept(TOP_COLONCOLON)) break;
                 }
@@ -12325,7 +12129,7 @@ static void parse_tu_items(bool in_block) {
             /* using X = Type;  or  using ns::name; */
             if (cur()->kind == TOP_IDENT && tok_at(1)->kind == TOP_ASSIGN) {
                 char tname[128];
-                snprintf(tname, sizeof(tname), "%s", cur()->text);
+                cf_str_copy(tname, sizeof(tname), cur()->text);
                 advance();
                 advance(); /* '=' */
                 bool ok = false;
@@ -12341,8 +12145,7 @@ static void parse_tu_items(bool in_block) {
                 char qname[256] = "";
                 if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
                 while (cur()->kind == TOP_IDENT) {
-                    if (qname[0] && strcmp(qname, "::")) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
-                    strncat(qname, cur()->text, sizeof(qname) - strlen(qname) - 1);
+                    append_name(qname, sizeof(qname), cur()->text);
                     advance();
                     if (!accept(TOP_COLONCOLON)) break;
                 }

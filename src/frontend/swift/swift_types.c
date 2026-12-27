@@ -38,13 +38,27 @@ const char *sw_scope_name(SwiftParser *p) {
     return NULL;
 }
 
+static bool qualified_name(char *out, size_t cap, CfStr scope, CfStr name) {
+    if (scope.len + 1 + name.len >= cap) return false;
+    memcpy(out, scope.ptr, scope.len);
+    out[scope.len] = '.';
+    cf_str_terminate(out + scope.len + 1, name);
+    return true;
+}
+
+void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member) {
+    if (!qualified_name(out, capacity, cf_str_cstr(owner), cf_str_cstr(member->text)))
+        sw_die(member->line, "qualified name exceeds %d characters", (int)capacity - 1);
+}
+
 /* Resolve a nested type from the innermost lexical owner outwards. */
 static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
     const char *scope = sw_scope_name(p);
     if (!scope) return 0;
-    int len = (int)strlen(scope);
+    CfStr member = cf_str_cstr(name);
+    size_t len = strlen(scope);
     while (len > 0) {
-        if (snprintf(out, 48, "%.*s.%s", len, scope, name) < 48 &&
+        if (qualified_name(out, 48, cf_str(scope, len), member) &&
             (sw_struct_find(p, out) || sw_enum_find(p, out) || sw_class_find(p, out) || sw_gen_type_find(p, out))) return 1;
         while (len && scope[--len] != '.') {}
     }
@@ -1286,7 +1300,7 @@ int sw_parse_base_type(SwiftParser *p) {
         if (p->lex.t.kind != SW_ID)
             sw_die(line, "expected a type name");
         char name[64];
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        cf_str_copy(name, sizeof(name), p->lex.t.text);
         sw_next(&p->lex);
         int resolved = 0;
         int decl_param_idx = -1;
@@ -1336,7 +1350,7 @@ int sw_parse_base_type(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID)
                 sw_die(p->lex.t.line, "expected an associated type name after '.'");
             char aname[48];
-            snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+            cf_str_copy(aname, sizeof(aname), p->lex.t.text);
             int aline = p->lex.t.line;
             sw_next(&p->lex);
             if (!strcmp(aname, "Type")) {

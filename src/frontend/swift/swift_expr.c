@@ -129,7 +129,7 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     p->lex.pos = save.pos;
                     p->lex.line = save.line;
                     p->lex.t = save.t;
-                } else if (labels) snprintf(labels[n], 48, "%s", save.t.text);
+                } else if (labels) cf_str_copy(labels[n], sizeof(labels[n]), save.t.text);
             }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&")) {
                 int aline = p->lex.t.line;
@@ -3731,7 +3731,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind != SW_ID)
             sw_die(tok.line, "expected an enum case or optional constructor after '.'");
         char name[48];
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        cf_str_copy(name, sizeof(name), p->lex.t.text);
         int ln = p->lex.t.line;
         sw_next(&p->lex);
         if (!strcmp(name, "none")) {
@@ -5145,7 +5145,7 @@ static uint16_t sw_sort_closure(SwiftParser *p, int elem, uint16_t lhs, uint16_t
         for (int k = 0; k < 2; k++) {
             if (k) sw_expect_sym(p, ",");
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected a comparator parameter");
-            snprintf(names[k], sizeof(names[k]), "%s", p->lex.t.text);
+            cf_str_copy(names[k], sizeof(names[k]), p->lex.t.text);
             sw_next(&p->lex);
         }
         sw_expect_word(p, "in");
@@ -5898,7 +5898,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (p->lex.t.kind != SW_ID && p->lex.t.kind != SW_INT)
             sw_die(line, "expected a field name after '.'");
         char field[48];
-        snprintf(field, sizeof(field), "%s", p->lex.t.text);
+        cf_str_copy(field, sizeof(field), p->lex.t.text);
         sw_next(&p->lex);
         {
             SwFunc *method = sw_builtin_method(p, v.type, field, line);

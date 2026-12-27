@@ -317,7 +317,7 @@ static void asmbuf_str(AsmBuf *b, const char *s) { asmbuf_put(b, s, strlen(s)); 
 
 static bool asm_digit_char(char c) { return c >= '0' && c <= '9'; }
 
-typedef struct { char name[64]; uint32_t offset; int sec; } AsmFileLabel;
+typedef struct { const IPCore *core; uint32_t offset; int sec; } AsmFileLabel;
 static AsmFileLabel s_asm_labels[8192];
 static int s_asm_nlabels;
 static struct { int num; int sec; uint32_t offset; int seq; } s_asm_numlabels[4096];
@@ -749,14 +749,14 @@ static bool asm_x86_is_numeric_ref(CfStr sym) {
 }
 
 /* ---- sections ---- */
-typedef struct AsmSecTag {
+struct AsmSecTag {
     char name[64];
     uint64_t flags;
     uint32_t type;
     AsmBuf data;
     uint32_t maxalign;
     bool nobits;
-} AsmSec;
+};
 static AsmSec s_asm_secs[64];
 static int s_asm_nsecs;
 static int s_asm_cursec;
@@ -781,28 +781,24 @@ static int asm_sec_find_or_add(const char *name, uint64_t flags, uint32_t type) 
 
 static int asm_file_label_find(CfStr name) {
     for (int i = 0; i < s_asm_nlabels; i++)
-        if (cf_str_eq(name, cf_str_cstr(s_asm_labels[i].name))) return i;
+        if (cf_str_eq(name, cf_str_cstr(s_asm_labels[i].core->name))) return i;
     return -1;
 }
 
-static bool asm_file_label_define(CfStr name, int sec, uint32_t offset) {
-    if (asm_file_label_find(name) >= 0) return false;
-    if (s_asm_nlabels >= 8192) return false;
-    AsmFileLabel *l = &s_asm_labels[s_asm_nlabels++];
-    size_t n = name.len < 63 ? name.len : 63;
-    memcpy(l->name, name.ptr, n);
-    l->name[n] = '\0';
-    l->sec = sec;
-    l->offset = offset;
-    return true;
+static void asm_file_label_define(const IPCore *core, int sec, uint32_t offset) {
+    for (int i = 0; i < s_asm_nlabels; i++)
+        if (s_asm_labels[i].core == core) return;
+    if (s_asm_nlabels >= (int)(sizeof(s_asm_labels) / sizeof(s_asm_labels[0])))
+        cf_die(0, "too many assembly labels");
+    s_asm_labels[s_asm_nlabels++] = (AsmFileLabel){core, offset, sec};
 }
 
 /* Numeric labels resolve in file order (GAS), across sections: 'f' takes
  * the next definition after the current statement, 'b' the most recent at
  * or before it.  Falls back to the older same-section offset test when no
  * sequence information matches. */
-static int32_t asm_resolve_numeric_label2(CfStr sym, int sec, uint32_t from_rel,
-                                          int *tsec_out, bool *ok) {
+static int32_t asm_resolve_numeric_label(CfStr sym, int sec, uint32_t from_rel,
+                                         int *tsec_out, bool *ok) {
     *ok = false;
     if (sym.len < 2) return 0;
     char dir = sym.ptr[sym.len - 1];
@@ -844,21 +840,16 @@ static int32_t asm_resolve_numeric_label2(CfStr sym, int sec, uint32_t from_rel,
     return 0;
 }
 
-static int32_t asm_resolve_numeric_label(CfStr sym, int sec, uint32_t from_rel, bool *ok) {
-    int tsec = sec;
-    return asm_resolve_numeric_label2(sym, sec, from_rel, &tsec, ok);
-}
-
 /* Object-mode reloc records (per section), consumed by the ELF writer. */
 typedef struct {
     int sec;
     uint32_t offset;
-    char name[64];
     int target_sec;
     uint32_t target_off;
+    int extern_id;
+    int32_t addend;
     uint8_t kind;
     uint8_t width;
-    int32_t addend;
 } AsmObjReloc;
 static AsmObjReloc s_asm_obj_relocs[8192];
 static int s_asm_nobj_relocs;
@@ -876,12 +867,9 @@ int cf_asm_internal_patch(int sec, uint32_t field, int tsec, uint32_t toff, uint
 
 /* Register (or find) an extern symbol for an object-mode reloc. */
 static int asm_register_extern(CfStr name) {
+    if (name.len >= CF_IDENT_SIZE) cf_die(0, "assembly extern name too long");
     for (uint32_t i = 0; i < g_cf.extern_count; i++)
-        if (!strncmp(g_cf.externs[i].name, name.ptr,
-                     name.len < CF_IDENT_SIZE - 1 ? name.len : CF_IDENT_SIZE - 1) &&
-            g_cf.externs[i].name[(name.len < CF_IDENT_SIZE - 1 ? name.len : CF_IDENT_SIZE - 1)] == '\0' &&
-            strlen(g_cf.externs[i].name) == name.len)
-            return (int)i;
+        if (cf_str_eq(cf_str_cstr(g_cf.externs[i].name), name)) return (int)i;
     if (g_cf.extern_count >= MAX_EXTERNS) cf_die(0, "too many assembly externs");
     int id = (int)g_cf.extern_count++;
     ExternFn *ef = &g_cf.externs[id];
@@ -908,12 +896,7 @@ static void asm_obj_reloc_add_w(int sec, uint32_t off, CfStr sym, int target_sec
     r->kind = kind;
     r->width = width;
     r->addend = addend;
-    r->name[0] = '\0';
-    if (sym.len) {
-        size_t n = sym.len < 63 ? sym.len : 63;
-        memcpy(r->name, sym.ptr, n);
-        r->name[n] = '\0';
-    }
+    r->extern_id = target_sec < 0 ? asm_register_extern(sym) : -1;
 }
 
 /* ---- textual .macro / .rept expansion ---- */
@@ -1275,7 +1258,7 @@ static AsmExprVal asm_expr_primary(AsmExprParser *ps) {
             if (ps->pass == 2) {
                 bool ok = false;
                 int tsec = s_asm_cursec;
-                int32_t t = asm_resolve_numeric_label2(tok, s_asm_cursec,
+                int32_t t = asm_resolve_numeric_label(tok, s_asm_cursec,
                                                        (uint32_t)ps->sec->data.len, &tsec, &ok);
                 if (!ok) return asm_expr_fail(ps);
                 r.sec = tsec;
@@ -1464,7 +1447,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
         } else {
             IPCore *core = asm_symbol(name, line);
             core->is_defined = true;
-            if (ctx->pass == 1) asm_file_label_define(name, s_asm_cursec, (uint32_t)sec->data.len);
+            if (ctx->pass == 1) asm_file_label_define(core, s_asm_cursec, (uint32_t)sec->data.len);
             core->jit_offset = core->body_offset = ctx->pass == 2
                 ? s_asm_sec_base[s_asm_cursec] + (uint32_t)sec->data.len
                 : (uint32_t)sec->data.len;
@@ -1637,7 +1620,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
             return;
         }
         if (cf_str_eq(mnemonic, CF_STR_LIT(".hidden"))) {
-            asm_symbol(text, line)->visibility = 2;
+            asm_symbol(text, line)->visibility = VIS_HIDDEN;
             return;
         }
         if (cf_str_eq(mnemonic, CF_STR_LIT(".type")) || cf_str_eq(mnemonic, CF_STR_LIT(".size")) ||
@@ -1730,8 +1713,8 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
             int bid = asm_sec_find_or_add(".bss", 3, 8);
             s_asm_secs[bid].nobits = true;
             if (ctx->pass == 1) {
-                asm_file_label_define(parts[0], bid, (uint32_t)s_asm_secs[bid].data.len);
                 IPCore *core = asm_symbol(parts[0], line);
+                asm_file_label_define(core, bid, (uint32_t)s_asm_secs[bid].data.len);
                 core->is_defined = true;
                 core->is_static = false;
             }
@@ -1914,7 +1897,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                                 toff = s_asm_labels[li].offset;
                             } else if (asm_x86_is_numeric_ref(sym)) {
                                 bool ok = false;
-                                int32_t t = asm_resolve_numeric_label2(sym, s_asm_cursec, (uint32_t)sec->data.len, &tsec, &ok);
+                                int32_t t = asm_resolve_numeric_label(sym, s_asm_cursec, (uint32_t)sec->data.len, &tsec, &ok);
                                 if (ok) { defined = true; toff = (uint32_t)t; }
                                 else cf_die(line, "numeric label reference '%.*s' has no target", CF_STR_FMT(sym));
                             }
@@ -1950,7 +1933,6 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                                 if (width != 2 && width != 4 && width != 8)
                                     cf_die(line, "symbol in %d-byte data directive is unsupported", width);
                                 if (ctx->object_mode) {
-                                    asm_register_extern(sym);
                                     if (width == 2)
                                         asm_obj_reloc_add_w(s_asm_cursec, (uint32_t)sec->data.len, sym, -1, 0,
                                                           X86_RELOC_ABS16, (int32_t)add, 2);
@@ -2026,7 +2008,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                 if (insn.reloc_sym.len) {
                     if (asm_x86_is_numeric_ref(insn.reloc_sym)) {
                         bool ok = false;
-                        int32_t t = asm_resolve_numeric_label2(insn.reloc_sym, s_asm_cursec,
+                        int32_t t = asm_resolve_numeric_label(insn.reloc_sym, s_asm_cursec,
                                                                (uint32_t)sec->data.len - insn.len, &tsec, &ok);
                         if (ok) { defined = true; target = t; }
                     } else {
@@ -2062,7 +2044,6 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                     }
                 } else if (insn.reloc_sym.len) {
                     if (ctx->object_mode) {
-                        asm_register_extern(insn.reloc_sym);
                         asm_obj_reloc_add_w(s_asm_cursec, field_off, insn.reloc_sym, -1, 0,
                                             insn.reloc_kind, insn.reloc_imm, insn.reloc_width);
                     } else {
@@ -2160,75 +2141,53 @@ static int asm_write_elf_object(const char *path, int arch) {
     bool is64 = arch == ARCH_X64;
     int nsecs = s_asm_nsecs;
     int rela_secs[64] = {0};
-    for (int i = 0; i < s_asm_nobj_relocs; i++) rela_secs[s_asm_obj_relocs[i].sec]++;
+    uint32_t extern_sym[MAX_EXTERNS] = {0};
+    for (int i = 0; i < s_asm_nobj_relocs; i++) {
+        const AsmObjReloc *rel = &s_asm_obj_relocs[i];
+        rela_secs[rel->sec]++;
+        if (rel->extern_id >= 0) extern_sym[rel->extern_id] = 1;
+    }
     int nrela = 0;
     for (int i = 0; i < nsecs && i < 64; i++) if (rela_secs[i]) nrela++;
     int sidx_symtab = nsecs + 1, sidx_strtab = nsecs + 2, sidx_shstrtab = nsecs + 3;
     int nall = nsecs + 4 + nrela;
-    typedef struct { char name[64]; uint8_t bind, type, other; uint16_t shndx;
-                     uint64_t value, size; } OSym;
-    static OSym osyms[16384];
-    int nosym = 0;
-    memset(&osyms[nosym], 0, sizeof(OSym));
-    nosym++;
-    int sec_sym_idx[64] = {0};
+    typedef struct {
+        const char *name;
+        uint64_t value;
+        uint32_t name_off;
+        uint16_t shndx;
+        uint8_t bind, type, other;
+    } OSym;
+    enum { max_symbols = 1 + sizeof(s_asm_secs) / sizeof(s_asm_secs[0]) +
+                         sizeof(s_asm_labels) / sizeof(s_asm_labels[0]) + MAX_EXTERNS };
+    static OSym osyms[max_symbols];
+    int nosym = 1;
     for (int i = 0; i < nsecs; i++) {
-        OSym *s = &osyms[nosym];
-        memset(s, 0, sizeof(*s));
-        s->bind = 0; s->type = 3;
-        s->shndx = (uint16_t)(i + 1);
-        sec_sym_idx[i] = nosym++;
+        osyms[nosym++] = (OSym){.type = 3, .shndx = (uint16_t)(i + 1)};
     }
-    int first_global = 0;
-    /* locals from labels */
-    for (int i = 0; i < s_asm_nlabels; i++) {
-        AsmFileLabel *l = &s_asm_labels[i];
-        IPCore *core = NULL;
-        for (uint32_t c = 0; c < g_cf.core_count; c++)
-            if (!strcmp(g_cf.cores[c].name, l->name)) { core = &g_cf.cores[c]; break; }
-        if (core && !core->is_static) continue;
-        OSym *s = &osyms[nosym++];
-        memset(s, 0, sizeof(*s));
-        snprintf(s->name, sizeof(s->name), "%s", l->name);
-        s->bind = 0;
-        s->shndx = (uint16_t)(l->sec + 1);
-        s->value = l->offset;
+    /* ELF requires local symbols before global ones. */
+    int first_global = nosym;
+    for (int bind = 0; bind <= 1; bind++) {
+        if (bind) first_global = nosym;
+        for (int i = 0; i < s_asm_nlabels; i++) {
+            const AsmFileLabel *l = &s_asm_labels[i];
+            const IPCore *core = l->core;
+            if (core->is_static != (bind == 0)) continue;
+            osyms[nosym++] = (OSym){.name = core->name, .value = l->offset, .bind = bind,
+                                    .shndx = (uint16_t)(l->sec + 1),
+                                    .other = bind && core->visibility == VIS_HIDDEN ? 2 : 0};
+        }
     }
-    first_global = nosym;
-    /* globals from labels */
-    for (int i = 0; i < s_asm_nlabels; i++) {
-        AsmFileLabel *l = &s_asm_labels[i];
-        IPCore *core = NULL;
-        for (uint32_t c = 0; c < g_cf.core_count; c++)
-            if (!strcmp(g_cf.cores[c].name, l->name)) { core = &g_cf.cores[c]; break; }
-        if (!core || core->is_static) continue;
-        OSym *s = &osyms[nosym++];
-        memset(s, 0, sizeof(*s));
-        snprintf(s->name, sizeof(s->name), "%s", l->name);
-        s->bind = 1;
-        s->shndx = (uint16_t)(l->sec + 1);
-        s->value = l->offset;
-        s->other = core->visibility == 2 ? 2 : 0;
-    }
-    /* externs used by relocs */
     for (uint32_t e = 0; e < g_cf.extern_count; e++) {
-        bool used = false;
-        for (int i = 0; i < s_asm_nobj_relocs; i++)
-            if (s_asm_obj_relocs[i].target_sec < 0 &&
-                !strcmp(s_asm_obj_relocs[i].name, g_cf.externs[e].name)) used = true;
-        if (!used) continue;
-        OSym *s = &osyms[nosym++];
-        memset(s, 0, sizeof(*s));
-        snprintf(s->name, sizeof(s->name), "%s", g_cf.externs[e].name);
-        s->bind = 1;
-        s->shndx = 0;
+        if (!extern_sym[e]) continue;
+        extern_sym[e] = nosym;
+        osyms[nosym++] = (OSym){.name = g_cf.externs[e].name, .bind = 1};
     }
     AsmBuf strtab = {0}, shstr = {0};
     asmbuf_byte(&strtab, 0);
-    uint32_t name_off[16384] = {0};
     for (int i = 1; i < nosym; i++) {
-        if (!osyms[i].name[0]) continue;
-        name_off[i] = (uint32_t)strtab.len;
+        if (!osyms[i].name) continue;
+        osyms[i].name_off = (uint32_t)strtab.len;
         asmbuf_str(&strtab, osyms[i].name);
         asmbuf_byte(&strtab, 0);
     }
@@ -2268,18 +2227,16 @@ static int asm_write_elf_object(const char *path, int arch) {
         OSym *s = &osyms[i];
         if (is64) {
             unsigned char ent[24] = {0};
-            asm_elf_put32(ent, name_off[i]);
+            asm_elf_put32(ent, s->name_off);
             ent[4] = (unsigned char)((s->bind << 4) | (s->type & 0xf));
             ent[5] = s->other;
             asm_elf_put16(ent + 6, s->shndx);
             asm_elf_put64(ent + 8, s->value);
-            asm_elf_put64(ent + 16, s->size);
             asmbuf_put(&img, ent, 24);
         } else {
             unsigned char ent[16] = {0};
-            asm_elf_put32(ent, name_off[i]);
+            asm_elf_put32(ent, s->name_off);
             asm_elf_put32(ent + 4, (uint32_t)s->value);
-            asm_elf_put32(ent + 8, (uint32_t)s->size);
             ent[12] = (unsigned char)((s->bind << 4) | (s->type & 0xf));
             ent[13] = s->other;
             asm_elf_put16(ent + 14, s->shndx);
@@ -2303,15 +2260,14 @@ static int asm_write_elf_object(const char *path, int arch) {
             uint32_t eff_width = rec->width ? rec->width : 4;
             uint32_t type = 0;
             if (rec->target_sec >= 0) {
-                symidx = (uint32_t)sec_sym_idx[rec->target_sec];
+                symidx = (uint32_t)rec->target_sec + 1; /* section symbols follow STN_UNDEF */
                 if (rec->kind == X86_RELOC_PC32 || rec->kind == X86_RELOC_PLT32 ||
                     rec->kind == X86_RELOC_PC16)
                     addend = (int64_t)rec->target_off - (int64_t)eff_width + rec->addend;
                 else
                     addend = (int64_t)rec->target_off + rec->addend;
             } else {
-                for (int si = 0; si < nosym; si++)
-                    if (!strcmp(osyms[si].name, rec->name) && osyms[si].shndx == 0) { symidx = (uint32_t)si; break; }
+                symidx = extern_sym[rec->extern_id];
                 if (rec->kind == X86_RELOC_PC32 || rec->kind == X86_RELOC_PLT32 ||
                     rec->kind == X86_RELOC_PC16)
                     addend = rec->addend - (int64_t)eff_width;

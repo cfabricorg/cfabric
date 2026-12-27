@@ -81,4 +81,15 @@ static inline CfStr cf_str_terminate(char *dst, CfStr s) {
     return cf_str(dst, s.len);
 }
 
+/* Copy at most cap - 1 bytes and return the number copied, excluding the NUL. */
+static inline size_t cf_str_copy(char *dst, size_t cap, const char *src) {
+    if (!cap) return 0;
+    return cf_str_terminate(dst, cf_str_clip(cf_str_cstr(src), cap - 1)).len;
+}
+
+static inline void cf_str_concat(char *dst, size_t cap, const char *a, const char *b) {
+    size_t n = cf_str_copy(dst, cap, a);
+    cf_str_copy(dst + n, cap - n, b);
+}
+
 #endif

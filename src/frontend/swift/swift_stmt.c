@@ -647,7 +647,7 @@ int sw_parse_pattern(SwiftParser *p, SwPat *pat) {
     int self = pat->count++;
     memset(&pat->nodes[self], 0, sizeof(pat->nodes[self]));
     pat->nodes[self].line = line;
-    snprintf(pat->nodes[self].name, sizeof(pat->nodes[self].name), "%s", p->lex.t.text);
+    cf_str_copy(pat->nodes[self].name, sizeof(pat->nodes[self].name), p->lex.t.text);
     pat->nodes[self].kind = !strcmp(p->lex.t.text, "_") ? 2 : 0;
     sw_next(&p->lex);
     return self;
@@ -939,7 +939,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
                 sw_die(p->lex.t.line, "expected .none or .some in optional pattern");
             char name[48];
             int ln = p->lex.t.line;
-            snprintf(name, sizeof(name), "%s", p->lex.t.text);
+            cf_str_copy(name, sizeof(name), p->lex.t.text);
             sw_next(&p->lex);
             if (!strcmp(name, "none"))
                 return sw_spat_add(sp, SW_SK_NIL, ln);
@@ -957,7 +957,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
         if (p->lex.t.kind == SW_ID) {
             char name[48];
             int ln = p->lex.t.line;
-            snprintf(name, sizeof(name), "%s", p->lex.t.text);
+            cf_str_copy(name, sizeof(name), p->lex.t.text);
             sw_next(&p->lex);
             if (!sw_accept_sym(p, "?")) {
                 if (!bind_mode)
@@ -1005,7 +1005,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
             sw_die(p->lex.t.line, "expected an enum case after '.'");
         char name[48];
         int ln = p->lex.t.line;
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        cf_str_copy(name, sizeof(name), p->lex.t.text);
         sw_next(&p->lex);
         SwEnum *en = &p->enums[p->types[type].ref];
         int ci = sw_enum_case_index(p, en, name, ln);
@@ -1067,7 +1067,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
     if (p->lex.t.kind == SW_ID && bind_mode) {
         int id = sw_spat_add(sp, SW_SK_BIND, line);
         sp->nodes[id].is_var = bind_mode == 2;
-        snprintf(sp->nodes[id].name, sizeof(sp->nodes[id].name), "%s", p->lex.t.text);
+        cf_str_copy(sp->nodes[id].name, sizeof(sp->nodes[id].name), p->lex.t.text);
         sw_next(&p->lex);
         return id;
     }
@@ -1400,7 +1400,7 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
         sw_die(p->lex.t.line, "expected a name after 'async let'");
     char name[48];
     int nline = p->lex.t.line;
-    snprintf(name, sizeof(name), "%s", p->lex.t.text);
+    cf_str_copy(name, sizeof(name), p->lex.t.text);
     sw_next(&p->lex);
     if (sw_accept_sym(p, ":")) {
         int declared = sw_parse_type(p);
@@ -1426,7 +1426,7 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
         sw_die(recv.line, "expected an actor method name");
     char mname[48];
     int mline = p->lex.t.line;
-    snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+    cf_str_copy(mname, sizeof(mname), p->lex.t.text);
     sw_next(&p->lex);
     SwActor *ac = &p->actors[p->types[rv->type].ref];
     int mi = sw_actor_method_index(ac, mname);
@@ -1831,7 +1831,7 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang, uint32_
         if (p->lex.t.kind != SW_ID && p->lex.t.kind != SW_INT)
             sw_die(line, "expected a field name after '.'");
         char field[48];
-        snprintf(field, sizeof(field), "%s", p->lex.t.text);
+        cf_str_copy(field, sizeof(field), p->lex.t.text);
         sw_next(&p->lex);
         if (sw_is_struct(p, v.type)) {
             SwStruct *sd = &p->structs[p->types[v.type].ref];
@@ -2416,7 +2416,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         SwVar *local = &p->vars[p->var_count++];
         memset(local, 0, sizeof(*local));
         local->type = SW_TYPE_VOID;
-        snprintf(local->name, sizeof(local->name), "%s", p->lex.t.text);
+        cf_str_copy(local->name, sizeof(local->name), p->lex.t.text);
         sw_next(&p->lex);
         local->local_function = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
         SwGenMethod signature = {0};
@@ -2690,7 +2690,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             if (rootv && !saw_field && !saw_bang && !rootv->is_var)
                 sw_die(line, "cannot assign to immutable value '%s'", tok.text);
             char op[4];
-            snprintf(op, sizeof(op), "%s", p->lex.t.text);
+            cf_str_copy(op, sizeof(op), p->lex.t.text);
             sw_next(&p->lex);
             SwVal rhs = sw_expr(p, 1);
             (void)sw_accept_sym(p, ";");
@@ -2802,7 +2802,7 @@ assigned:
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID && p->lex.t.kind != SW_INT) { ok = 0; break; }
             if (path_n == SW_MAX_FIELDS) { ok = 0; break; }
-            snprintf(path[path_n], sizeof(path[0]), "%s", p->lex.t.text);
+            cf_str_copy(path[path_n], sizeof(path[0]), p->lex.t.text);
             path_n++;
             sw_next(&p->lex);
         }

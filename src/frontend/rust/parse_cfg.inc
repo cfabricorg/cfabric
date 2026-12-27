@@ -5,7 +5,7 @@
 typedef struct {
     char key[40];
     char value[128];
-    int has_value;
+    bool has_value;
 } RsCfgSpec;
 
 static RsCfgSpec s_cfg_specs[RS_CFG_MAX_SPECS];
@@ -16,55 +16,32 @@ void rs_set_test_mode(int enabled) {
     s_cfg_test_mode = enabled ? 1 : 0;
 }
 
-void rs_set_cfg_specs(const char *const *specs, size_t count) {
-    s_cfg_count = 0;
-    for (size_t i = 0; i < count && s_cfg_count < RS_CFG_MAX_SPECS; i++) {
-        const char *spec = specs[i];
-        if (!spec) continue;
-        while (*spec == ' ' || *spec == '\t') spec++;
-        if (!*spec) continue;
-        const char *eq = strchr(spec, '=');
-        size_t klen = eq ? (size_t)(eq - spec) : strlen(spec);
-        while (klen > 0 && (spec[klen - 1] == ' ' || spec[klen - 1] == '\t'))
-            klen--;
-        RsCfgSpec *dst = &s_cfg_specs[s_cfg_count++];
-        memset(dst, 0, sizeof(*dst));
-        if (klen >= sizeof(dst->key)) klen = sizeof(dst->key) - 1;
-        memcpy(dst->key, spec, klen);
-        dst->key[klen] = '\0';
-        if (eq) {
-            const char *val = eq + 1;
-            while (*val == ' ' || *val == '\t') val++;
-            size_t vlen = strlen(val);
-            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t'))
-                vlen--;
-            if (vlen >= 2 && val[0] == '"' && val[vlen - 1] == '"') {
-                val++;
-                vlen -= 2;
-            }
-            if (vlen >= sizeof(dst->value)) vlen = sizeof(dst->value) - 1;
-            memcpy(dst->value, val, vlen);
-            dst->value[vlen] = '\0';
-            dst->has_value = 1;
-        }
+void rs_add_cfg_spec(const char *spec) {
+    if (!spec || s_cfg_count == RS_CFG_MAX_SPECS) return;
+    while (*spec == ' ' || *spec == '\t') spec++;
+    if (!*spec) return;
+    const char *eq = strchr(spec, '=');
+    size_t klen = eq ? (size_t)(eq - spec) : strlen(spec);
+    while (klen && (spec[klen - 1] == ' ' || spec[klen - 1] == '\t')) klen--;
+    RsCfgSpec *dst = &s_cfg_specs[s_cfg_count++];
+    cf_str_terminate(dst->key, cf_str_clip(cf_str(spec, klen), sizeof(dst->key) - 1));
+    dst->has_value = eq != NULL;
+    if (!eq) return;
+    const char *val = eq + 1;
+    while (*val == ' ' || *val == '\t') val++;
+    size_t vlen = strlen(val);
+    while (vlen && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
+    if (vlen >= 2 && val[0] == '"' && val[vlen - 1] == '"') {
+        val++;
+        vlen -= 2;
     }
+    cf_str_terminate(dst->value, cf_str_clip(cf_str(val, vlen), sizeof(dst->value) - 1));
 }
 
-void rs_add_cfg_spec(const char *spec) {
-    static char buf[RS_CFG_MAX_SPECS][168];
-    const char *arr[RS_CFG_MAX_SPECS];
-    int n = 0;
-    for (int i = 0; i < s_cfg_count; i++) {
-        if (s_cfg_specs[i].has_value)
-            snprintf(buf[n], sizeof(buf[n]), "%s=\"%s\"", s_cfg_specs[i].key,
-                     s_cfg_specs[i].value);
-        else
-            snprintf(buf[n], sizeof(buf[n]), "%s", s_cfg_specs[i].key);
-        arr[n] = buf[n];
-        n++;
-    }
-    if (n < RS_CFG_MAX_SPECS) arr[n++] = spec;
-    rs_set_cfg_specs(arr, (size_t)n);
+void rs_set_cfg_specs(const char *const *specs, size_t count) {
+    s_cfg_count = 0;
+    for (size_t i = 0; i < count && s_cfg_count < RS_CFG_MAX_SPECS; i++)
+        rs_add_cfg_spec(specs[i]);
 }
 
 static int rs_cfg_value_eq(const char *value, size_t vlen,

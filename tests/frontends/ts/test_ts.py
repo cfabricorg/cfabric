@@ -1996,6 +1996,30 @@ def test_builtin_methods():
         run("--lang=ts", "-e", f"console.log({expr});", expected=1, error=error)
 
 
+def test_simd_escape_loop():
+    source = """
+        function escape(width: number, maxIter: number, ci: number): number {
+            let sum = 0;
+            for (let x = 0; x < width; x++) {
+                const cr = 2.5_5 * x / width - 2.0;
+                let zr = 0; let zi = 0; let iter = 0;
+                while (iter < maxIter && zr * zr + zi * zi <= 4.0) {
+                    const next = zr * zr - zi * zi + cr;
+                    zi = 2.0 * zr * zi + ci;
+                    zr = next; iter++;
+                }
+                sum += iter;
+            }
+            return sum;
+        }
+        console.log(escape(31, 32, 0.3));
+    """
+    run("--lang=ts", "--no-simd", "-e", source, stdout="590\n")
+    run("--lang=ts", "-e", source, stdout="590\n")
+    # A product of different variables must not match the square.
+    run("--lang=ts", "-e", source.replace("next = zr * zr", "next = zr * zi"), stdout="480\n")
+
+
 def test_loops():
     source = """
         function main(): void {
@@ -5563,6 +5587,7 @@ if __name__ == "__main__":
         test_conditional_expressions()
         test_native_property_keys()
         test_builtin_methods()
+        test_simd_escape_loop()
         test_loops()
         test_default_parameters()
         test_rest_parameters()

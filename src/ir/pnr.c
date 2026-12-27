@@ -1755,7 +1755,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                  * the next argument (raytracer shadow-ray origin). */
                 if (target_arch == ARCH_ARM64 && abi_cand != REG_NONE) {
                     if (is_fp) {
-                        if (REG_FP_NUM(abi_cand) < 3u) abi_cand = REG_NONE;
+                        if (REG_FP_NUM(abi_cand) < 3) abi_cand = REG_NONE;
                     } else if (abi_cand == 6u || abi_cand == 7u) {
                         abi_cand = REG_NONE;
                     }

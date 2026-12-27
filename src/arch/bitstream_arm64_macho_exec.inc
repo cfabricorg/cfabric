@@ -595,15 +595,13 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
             if (r.r_type != ARM64_RELOC_UNSIGNED || !r.r_extern) continue;
             uint32_t key = r.r_symbolnum;
             if (key >= obj->symbol_count) continue;
-            uint64_t rel = si == M_DATA ? r.r_address :
-                           si == M_TLV ? tv_off_rel + r.r_address :
-                           si == M_TLS ? td_off_rel + r.r_address : 0;
+            uint32_t site = (uint32_t)r.r_address;
+            uint64_t rel = site + (si == M_TLV ? tv_off_rel : si == M_TLS ? td_off_rel : 0);
             if (mx_sym_import(obj, key)) {
                 if (si != M_DATA && si != M_TLV && si != M_TLS) {
                     fprintf(stderr, "cfabric: cannot bind an undefined pointer in a read-only section\n");
                     return false;
                 }
-                uint32_t site = (uint32_t)r.r_address;
                 if (site > sec->header.size || sec->header.size - site < 8)
                     cf_die(0, "Mach-O pointer outside section");
                 int64_t field;
@@ -1980,7 +1978,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
             memset(&imports[_idx], 0, sizeof(imports[_idx])); \
             snprintf(imports[_idx].name, CF_IDENT_SIZE, "%s", _nm); \
         } \
-        if ((symid_) >= 0 && (uint32_t)(symid_) < syms) sym_import[(symid_)] = _idx; \
+        if ((uint32_t)(symid_) < syms) sym_import[(symid_)] = _idx; \
         _idx; \
     })
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {

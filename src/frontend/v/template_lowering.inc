@@ -159,7 +159,7 @@ static void expand_template(VTemplate *t, const char *path, int at, unsigned dep
 }
 
 static void bind_html_parameters(VParser *p, char *params, int at) {
-    VType types[MAX_CALL_ARGS];
+    VType types[MAX_CALL_ARGS] = {0};
     VToken names[MAX_CALL_ARGS];
     VValue args[MAX_CALL_ARGS];
     uint8_t count = 0;

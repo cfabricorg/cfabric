@@ -341,6 +341,11 @@ static void asm_address(const ObjectAsm *obj, const ObjectRef *ref) {
     case CF_OBJ_TLSDESC_EXTERN:
         cf_die(0, "native assembly output does not support TLSDESC");
         break;
+    case CF_OBJ_PLT_EXTERN:
+    case CF_OBJ_PC32_EXTERN:
+    case CF_OBJ_ABS32_EXTERN:
+        cf_die(0, "native assembly output does not support label references");
+        break;
     }
     FILE *out = obj->out;
     if (tlsgd) {

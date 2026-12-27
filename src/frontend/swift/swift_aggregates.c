@@ -1794,7 +1794,7 @@ static int sw_transform_parameter(SwiftParser *p, char name[48]) {
         SwLexer look = p->lex;
         sw_next(&look);
         if ((look.t.kind == SW_ID && !strcmp(look.t.text, "in")) || !strcmp(look.t.text, "->")) {
-            snprintf(name, 48, "%s", p->lex.t.text);
+            cf_str_copy(name, 48, p->lex.t.text);
             p->lex = look;
             int type = sw_accept_sym(p, "->") ? sw_parse_type(p) : SW_TYPE_INVALID;
             sw_expect_word(p, "in");
@@ -2022,11 +2022,11 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     if (!function && !path && p->lex.t.kind == SW_ID && !strcmp(look.t.text, ",")) {
         if (source.kind == SW_T_ENUMERATED && op != SW_MAP && op != SW_COMPACT_MAP && op != SW_REDUCE)
             sw_die(line, "expected map or compactMap on enumerated elements");
-        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        cf_str_copy(name, sizeof(name), p->lex.t.text);
         sw_next(&p->lex);
         sw_expect_sym(p, ",");
         if (p->lex.t.kind != SW_ID) sw_die(line, "expected an element binding");
-        snprintf(second, sizeof(second), "%s", p->lex.t.text);
+        cf_str_copy(second, sizeof(second), p->lex.t.text);
         sw_next(&p->lex);
         if (sw_accept_sym(p, "->")) declared = sw_parse_type(p);
         sw_expect_word(p, "in");

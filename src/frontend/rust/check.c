@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "cf_str.h"
 #include "diag.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -258,19 +259,16 @@ static int find_pattern_field(const RsModule *mod, int sid, const char *name,
  * generic argument suffixes. Generic arguments are themselves mangled with
  * "__" separators, so scanning every "__"-delimited segment misclassifies a
  * type such as SlotMap<K, Vec<V>> as a Vec. */
-static bool type_base_name(const char *name, size_t len,
-                           const char **out, size_t *out_len) {
-    if (!name) return false;
+static CfStr type_base_name(const char *name, size_t len) {
+    if (!name) return (CfStr){0};
     size_t start = 0;
     if (len > 5 && memcmp(name, "_rs_m", 5) == 0) {
-        const char *sep = NULL;
         for (size_t i = 5; i + 1 < len; i++) {
             if (name[i] == '_' && name[i + 1] == '_') {
-                sep = name + i;
+                start = i + 2;
                 break;
             }
         }
-        if (sep) start = (size_t)(sep - name) + 2;
     }
     size_t end = len;
     for (size_t i = start; i + 1 < len; i++) {
@@ -279,18 +277,12 @@ static bool type_base_name(const char *name, size_t len,
             break;
         }
     }
-    *out = name + start;
-    *out_len = end - start;
-    return end > start;
+    return cf_str(name + start, end - start);
 }
 
 static bool type_name_starts_with_ident(const char *name, size_t len,
                                         const char *prefix) {
-    const char *base = NULL;
-    size_t bl = 0;
-    if (!type_base_name(name, len, &base, &bl)) return false;
-    size_t pl = strlen(prefix);
-    return pl > 0 && bl == pl && memcmp(base, prefix, pl) == 0;
+    return *prefix && cf_str_eq(type_base_name(name, len), cf_str_cstr(prefix));
 }
 
 static bool type_name_has_prefix_ident(const char *name, size_t len,
@@ -305,37 +297,41 @@ static bool is_synthetic_ref_guard(const char *name, size_t len) {
            type_name_starts_with_ident(name, len, "RefMut");
 }
 
-static bool type_path_is_ident(const char *name, size_t len,
-                               const char *ident) {
-    if (!name || !len) return false;
-    const char *base = name;
-    size_t bl = len;
-    for (size_t i = 0; i + 1 < len; i++) {
-        if (name[i] == ':' && name[i + 1] == ':') {
-            base = name + i + 2;
-            bl = len - i - 2;
-            i = 0;
-        }
-    }
-    size_t start = 0;
-    if (bl > 5 && memcmp(base, "_rs_m", 5) == 0) {
-        for (size_t i = 5; i + 1 < bl; i++) {
-            if (base[i] == '_' && base[i + 1] == '_') {
-                start = i + 2;
-                break;
-            }
-        }
-    }
-    for (size_t i = start; i + 1 < bl; i++) {
-        if (base[i] == '_' && base[i + 1] == '_') {
-            bl = i;
+static CfStr type_path_base(const char *name, size_t len) {
+    if (!name) return (CfStr){0};
+    for (size_t i = len; i >= 2; i--) {
+        if (name[i - 2] == ':' && name[i - 1] == ':') {
+            name += i;
+            len -= i;
             break;
         }
     }
-    base += start;
-    bl -= start;
-    size_t il = strlen(ident);
-    return bl == il && memcmp(base, ident, il) == 0;
+    return type_base_name(name, len);
+}
+
+typedef struct {
+    const char *name, *mapped;
+    bool writable, is_ref;
+} GuardType;
+
+static const GuardType *mapped_guard(const RsExpr *e) {
+    if (e->u.path.args.count != 2) return NULL;
+    CfStr method = cf_str(e->u.path.member, e->u.path.member_len);
+    if (!cf_str_eq(method, CF_STR_LIT("map")) && !cf_str_eq(method, CF_STR_LIT("try_map")) &&
+        !cf_str_eq(method, CF_STR_LIT("filter_map"))) return NULL;
+    static const GuardType guards[] = {
+        {"RwLockReadGuard", "MappedRwLockReadGuard", false, false},
+        {"RwLockWriteGuard", "MappedRwLockWriteGuard", true, false},
+        {"MutexGuard", "MappedMutexGuard", true, false},
+        {"Ref", "Ref", false, true},
+        {"RefMut", "RefMut", true, true},
+    };
+    CfStr name = type_path_base(e->u.path.type_name, e->u.path.type_len);
+    for (size_t i = 0; i < sizeof(guards) / sizeof(guards[0]); i++) {
+        const GuardType *g = &guards[i];
+        if (cf_str_eq(name, cf_str_cstr(g->name)) || cf_str_eq(name, cf_str_cstr(g->mapped))) return g;
+    }
+    return NULL;
 }
 
 static bool primitive_intrinsic_method(const char *mn, size_t ml) {
@@ -9353,8 +9349,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
 
         }
 
-        if (type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                               "Duration")) {
+        if (cf_str_eq(type_path_base(e->u.path.type_name, e->u.path.type_len), CF_STR_LIT("Duration"))) {
             bool dur_member =
                 (e->u.path.member_len == 3 &&
                  memcmp(e->u.path.member, "new", 3) == 0) ||
@@ -10215,29 +10210,8 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
             for (size_t i = 0; i < e->u.path.args.count; i++) {
                 check_expr(ctx, e->u.path.args.items[i]);
             }
-            if (e->u.path.args.count == 2 &&
-                ((e->u.path.member_len == 3 &&
-                  memcmp(e->u.path.member, "map", 3) == 0) ||
-                 (e->u.path.member_len == 7 &&
-                  memcmp(e->u.path.member, "try_map", 7) == 0) ||
-                 (e->u.path.member_len == 10 &&
-                  memcmp(e->u.path.member, "filter_map", 10) == 0)) &&
-                (type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "RwLockReadGuard") ||
-                 type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "RwLockWriteGuard") ||
-                 type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "MutexGuard") ||
-                 type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "MappedRwLockReadGuard") ||
-                 type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "MappedRwLockWriteGuard") ||
-                 type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "MappedMutexGuard") ||
-                 type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "Ref") ||
-                 type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
-                                    "RefMut"))) {
+            const GuardType *guard = mapped_guard(e);
+            if (guard) {
                 const RsExpr *ga = e->u.path.args.items[0];
                 RsTypeKind gty = ga ? ga->type : RS_TY_INFER;
                 int gsid = ga ? ga->struct_id : -1;
@@ -10264,37 +10238,11 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                         RsFn *mcf = (RsFn *)cf;
                         mcf->params[0].type = ity;
                         mcf->params[0].struct_id = isid;
-                        bool write_guard =
-                            type_path_is_ident(e->u.path.type_name,
-                                               e->u.path.type_len,
-                                               "RwLockWriteGuard") ||
-                            type_path_is_ident(e->u.path.type_name,
-                                               e->u.path.type_len,
-                                               "MappedRwLockWriteGuard") ||
-                            type_path_is_ident(e->u.path.type_name,
-                                               e->u.path.type_len,
-                                               "MutexGuard") ||
-                            type_path_is_ident(e->u.path.type_name,
-                                               e->u.path.type_len,
-                                               "MappedMutexGuard") ||
-                            type_path_is_ident(e->u.path.type_name,
-                                               e->u.path.type_len,
-                                               "RefMut");
-                        if (write_guard) mcf->params[0].is_mut = true;
+                        if (guard->writable) mcf->params[0].is_mut = true;
                         mcf->checked = false;
-                        if (mcf->inferred_ret && !mcf->checked)
-                            check_fn_once(ctx->mod, mcf);
-                        if (e->u.path.member_len == 10) {
-                            const char *mtname = NULL;
-                            if (type_path_is_ident(e->u.path.type_name,
-                                                   e->u.path.type_len,
-                                                   "Ref")) {
-                                mtname = "Ref";
-                            } else if (type_path_is_ident(e->u.path.type_name,
-                                                          e->u.path.type_len,
-                                                          "RefMut")) {
-                                mtname = "RefMut";
-                            }
+                        if (mcf->inferred_ret) check_fn_once(ctx->mod, mcf);
+                        const char *mtname = guard->mapped;
+                        if (e->u.path.member_len == 10 && guard->is_ref) {
                             RsTypeKind uty = ity;
                             int usid = isid;
                             if (mcf->ret_type == RS_TY_ENUM &&
@@ -10317,24 +10265,22 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                     }
                                 }
                             }
-                            if (mtname) {
-                                int mtpl = rs_find_struct(ctx->mod, mtname,
-                                                          strlen(mtname));
-                                if (mtpl >= 0 &&
-                                    ctx->mod->structs[mtpl].type_param_count == 1) {
-                                    int oksid = rs_instantiate_generic_struct(
-                                        ctx->mod, mtpl, uty, usid, e->span);
-                                    int errsid = rs_instantiate_generic_struct(
-                                        ctx->mod, mtpl, ity, isid, e->span);
-                                    if (oksid >= 0 && errsid >= 0) {
-                                        int rid = find_or_intern_result_enum(
-                                            ctx->mod, RS_TY_STRUCT, oksid,
-                                            RS_TY_STRUCT, errsid);
-                                        if (rid >= 0) {
-                                            e->type = RS_TY_ENUM;
-                                            e->struct_id = rid;
-                                            break;
-                                        }
+                            int mtpl = rs_find_struct(ctx->mod, mtname,
+                                                      strlen(mtname));
+                            if (mtpl >= 0 &&
+                                ctx->mod->structs[mtpl].type_param_count == 1) {
+                                int oksid = rs_instantiate_generic_struct(
+                                    ctx->mod, mtpl, uty, usid, e->span);
+                                int errsid = rs_instantiate_generic_struct(
+                                    ctx->mod, mtpl, ity, isid, e->span);
+                                if (oksid >= 0 && errsid >= 0) {
+                                    int rid = find_or_intern_result_enum(
+                                        ctx->mod, RS_TY_STRUCT, oksid,
+                                        RS_TY_STRUCT, errsid);
+                                    if (rid >= 0) {
+                                        e->type = RS_TY_ENUM;
+                                        e->struct_id = rid;
+                                        break;
                                     }
                                 }
                             }
@@ -10342,37 +10288,6 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                         if (e->u.path.member_len == 3 ||
                             e->u.path.member_len == 7) {
                             bool is_try_map = e->u.path.member_len == 7;
-                            const char *mtname = NULL;
-                            if (type_path_is_ident(e->u.path.type_name,
-                                                   e->u.path.type_len,
-                                                   "RwLockReadGuard") ||
-                                type_path_is_ident(e->u.path.type_name,
-                                                   e->u.path.type_len,
-                                                   "MappedRwLockReadGuard")) {
-                                mtname = "MappedRwLockReadGuard";
-                            } else if (type_path_is_ident(e->u.path.type_name,
-                                                          e->u.path.type_len,
-                                                          "RwLockWriteGuard") ||
-                                       type_path_is_ident(e->u.path.type_name,
-                                                          e->u.path.type_len,
-                                                          "MappedRwLockWriteGuard")) {
-                                mtname = "MappedRwLockWriteGuard";
-                            } else if (type_path_is_ident(e->u.path.type_name,
-                                                          e->u.path.type_len,
-                                                          "MutexGuard") ||
-                                       type_path_is_ident(e->u.path.type_name,
-                                                          e->u.path.type_len,
-                                                          "MappedMutexGuard")) {
-                                mtname = "MappedMutexGuard";
-                            } else if (type_path_is_ident(e->u.path.type_name,
-                                                          e->u.path.type_len,
-                                                          "Ref")) {
-                                mtname = "Ref";
-                            } else if (type_path_is_ident(e->u.path.type_name,
-                                                          e->u.path.type_len,
-                                                          "RefMut")) {
-                                mtname = "RefMut";
-                            }
                             RsTypeKind uty = mcf->ret_type;
                             int usid = mcf->ret_struct_id;
                             if (is_try_map && uty == RS_TY_ENUM && usid >= 0 &&
@@ -10389,18 +10304,14 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 uty = ctx->mod->ptrs[usid].elem_type;
                                 usid = ctx->mod->ptrs[usid].elem_struct_id;
                             }
-                            if (mtname && !rs_type_is_unresolved(uty) &&
+                            if (!rs_type_is_unresolved(uty) &&
                                 gty == RS_TY_STRUCT && gsid >= 0 &&
                                 (size_t)gsid < ctx->mod->struct_count) {
                                 const RsStructDef *gsd = &ctx->mod->structs[gsid];
-                                bool one_param_ref =
-                                    (mtname[0] == 'R' && mtname[1] == 'e' &&
-                                     mtname[2] == 'f' &&
-                                     (mtname[3] == '\0' || mtname[3] == 'M'));
+                                size_t want_tp = guard->is_ref ? 1 : 2;
                                 int mtpl = -1;
                                 for (size_t si = 0; si < ctx->mod->struct_count; si++) {
                                     const RsStructDef *sd = &ctx->mod->structs[si];
-                                    size_t want_tp = one_param_ref ? 1 : 2;
                                     if (!sd->is_instance && sd->type_param_count == want_tp &&
                                         type_name_starts_with_ident(sd->name,
                                                                     sd->name_len,
@@ -10409,7 +10320,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                         break;
                                     }
                                 }
-                                if (one_param_ref && mtpl >= 0) {
+                                if (guard->is_ref && mtpl >= 0) {
                                     int msid = rs_instantiate_generic_struct(
                                         ctx->mod, mtpl, uty, usid, e->span);
                                     if (msid >= 0) {
@@ -10418,7 +10329,7 @@ static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
                                         break;
                                     }
                                 }
-                                if (!one_param_ref && mtpl >= 0 && gsd->template_arg_count >= 2) {
+                                if (!guard->is_ref && mtpl >= 0 && gsd->template_arg_count >= 2) {
                                     RsTypeKind targs[2] = {
                                         gsd->template_args[0], uty
                                     };
@@ -17359,37 +17270,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         !fn_e->u.path.is_call) {
                         RsTypeKind oty = RS_TY_UNKNOWN;
                         int osid = -1;
-                        bool from_shared =
-                            (fn_e->u.path.member_len == 4 &&
-                             memcmp(fn_e->u.path.member, "from", 4) == 0) &&
-                            (type_path_is_ident(fn_e->u.path.type_name,
-                                                fn_e->u.path.type_len, "Arc") ||
-                             type_path_is_ident(fn_e->u.path.type_name,
-                                                fn_e->u.path.type_len, "Rc") ||
-                             type_path_is_ident(fn_e->u.path.type_name,
-                                                fn_e->u.path.type_len, "Box") ||
-                             type_path_is_ident(fn_e->u.path.type_name,
-                                                fn_e->u.path.type_len, "Weak"));
-                        if (from_shared) {
-                            const char *wanted = NULL;
-                            size_t wanted_len = 0;
-                            if (type_path_is_ident(fn_e->u.path.type_name,
-                                                   fn_e->u.path.type_len, "Arc"))
-                                wanted = "Arc", wanted_len = 3;
-                            else if (type_path_is_ident(fn_e->u.path.type_name,
-                                                        fn_e->u.path.type_len, "Rc"))
-                                wanted = "Rc", wanted_len = 2;
-                            else if (type_path_is_ident(fn_e->u.path.type_name,
-                                                        fn_e->u.path.type_len, "Box"))
-                                wanted = "Box", wanted_len = 3;
-                            else
-                                wanted = "Weak", wanted_len = 4;
+                        CfStr wanted = type_path_base(fn_e->u.path.type_name, fn_e->u.path.type_len);
+                        if (cf_str_eq(cf_str(fn_e->u.path.member, fn_e->u.path.member_len), CF_STR_LIT("from")) &&
+                            (cf_str_eq(wanted, CF_STR_LIT("Arc")) || cf_str_eq(wanted, CF_STR_LIT("Rc")) ||
+                             cf_str_eq(wanted, CF_STR_LIT("Box")) || cf_str_eq(wanted, CF_STR_LIT("Weak")))) {
                             int wsid = -1;
                             for (size_t si = 0; si < ctx->mod->struct_count; si++) {
                                 const RsStructDef *ssd = &ctx->mod->structs[si];
-                                if (type_name_starts_with_ident(ssd->name,
-                                                                ssd->name_len,
-                                                                wanted)) {
+                                if (cf_str_eq(type_base_name(ssd->name, ssd->name_len), wanted)) {
                                     wsid = (int)si;
                                     break;
                                 }

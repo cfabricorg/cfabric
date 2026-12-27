@@ -457,7 +457,8 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                      * (frame locals may be promoted to registers that
                      * longjmp restores to setjmp-time values). */
                     arr_jb = stack_bytes(l, 544, 8);
-                    Wire dsz = num(size * t.len ? size * t.len : 1);
+                    size_t bytes = size * t.len;
+                    Wire dsz = num(bytes ? bytes : 1);
                     dest = call(l, true, runtime_alloc_fn("malloc", 1, true),
                                  scalar(RS_TY_PTR), &dsz, 1);
                     arr_count = offset(arr_jb, 512);
@@ -1380,18 +1381,16 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         if (elem.kind == RS_TY_SLICE &&
             (val.type.kind == RS_TY_ARRAY || val.type.kind == RS_TY_SLICE)) {
             Type et = element(l, elem);
-            unsigned esz = layout(l, et).size ? layout(l, et).size : 1;
-            Wire count = val.type.kind == RS_TY_ARRAY
-                             ? num((int64_t)val.type.len)
-                             : val.hi;
-            Wire sz = val.type.kind == RS_TY_ARRAY
-                          ? num((int64_t)esz * (int64_t)val.type.len)
-                          : op2(OP_MUL, count, num((int64_t)esz));
-            if (val.type.kind == RS_TY_ARRAY && !esz * val.type.len) sz = num(1);
+            unsigned esz = layout(l, et).size;
+            if (!esz) esz = 1;
+            bool array = val.type.kind == RS_TY_ARRAY;
+            Wire count = array ? num(val.type.len) : val.hi;
+            size_t bytes = esz * val.type.len;
+            Wire sz = array ? num(bytes ? bytes : 1) : op2(OP_MUL, count, num(esz));
             Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true),
                             scalar(RS_TY_PTR), &sz, 1);
-            if (val.type.kind == RS_TY_ARRAY) {
-                copy_bytes(mem, val.w, esz * val.type.len);
+            if (array) {
+                copy_bytes(mem, val.w, bytes);
                 temp_unregister(l, val.w);
             } else {
                 Wire margs[3] = { mem, val.w, sz };

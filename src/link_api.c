@@ -533,7 +533,8 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
         return -1;
     }
     g_cf.jit_buf = g_cf.jit_slab_cur;
-    int vala_count = 0, first_vala = -1;
+    int vala_count = 0;
+    volatile int first_vala = -1;
     for (int i = 0; i < n; i++) {
         if (!is_vala_path(language, paths[i])) continue;
         if (!vala_count++) first_vala = i;
