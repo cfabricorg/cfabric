@@ -8738,6 +8738,30 @@ print(Example.run(1))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_remove_where():
+    source = r"""enum Part { case keep, drop }
+struct Row { var parts: [Part] }
+var row = Row(parts: [.keep, .drop, .keep])
+let before = row
+row.parts.removeAll { part in
+    switch part {
+    case .keep: false
+    case .drop: true
+    }
+}
+print(before.parts.count)
+print(row.parts.count)
+row.parts.removeAll(where: { _ in true })
+print(row.parts.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n2\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12126,6 +12150,7 @@ def run_fast_tier(s2_cases):
     check_caught_error()
     check_getter_switch()
     check_static_self_call()
+    check_remove_where()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

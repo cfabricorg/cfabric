@@ -1885,7 +1885,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         sw_write_slot(result, initial.w[0]);
     }
     int parens = sw_accept_sym(p, "(");
-    if (parens && search && !all) {
+    if (parens && ((search && !all) || op == SW_REMOVE_WHERE)) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "where")) sw_die(line, "expected where:");
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
@@ -2037,9 +2037,9 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
                        .w = {found, pos}};
     }
-    if (op == SW_FILTER) {
+    if (op == SW_FILTER || op == SW_REMOVE_WHERE) {
         uint16_t keep = sw_bool_wire(p, value, "filter predicate", line);
-        sw_node(OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, next);
+        sw_node(op == SW_FILTER ? OP_BRZ : OP_BRNZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, next);
         value = item;
     } else if (op == SW_COMPACT_MAP && sw_is_optional(p, value.type)) {
         sw_node(OP_BRZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, next);
@@ -2313,6 +2313,15 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
 SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
     if (!sw_mutable_collection(p, v))
         sw_die(line, "removeAll requires a mutable collection");
+    if (p->types[v.type].kind == SW_T_VALUE_ARRAY) {
+        SwLexer look = p->lex;
+        if (!strcmp(look.t.text, "(")) sw_next(&look);
+        if (!strcmp(look.t.text, "where") || !strcmp(look.t.text, "{")) {
+            SwVal filtered = sw_array_transform(p, v, SW_REMOVE_WHERE, line);
+            sw_lv_store_value(p, v, filtered, line);
+            return sw_void_value();
+        }
+    }
     sw_expect_sym(p, "(");
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "keepingCapacity")) {
         sw_next(&p->lex);
