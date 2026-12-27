@@ -3377,6 +3377,17 @@ static int sw_protocol_getter_site(SwiftParser *p, SwProtocol *pr, int isolated,
     return 1;
 }
 
+static int sw_default_signature(SwiftParser *p, SwProtocol *pr, SwFunc *req,
+                                char params[16][48], int types[16], unsigned *nparams,
+                                int *ret_type, int line) {
+    int outer = p->protocol_decl;
+    p->protocol_decl = (int)(pr - p->protocols);
+    int flat = sw_signature(p, params, types, nparams, ret_type, line, NULL, NULL,
+                            !req || !req->is_mutating);
+    p->protocol_decl = outer;
+    return flat;
+}
+
 static void sw_declare_extension(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
@@ -3489,7 +3500,7 @@ static void sw_declare_extension(SwiftParser *p) {
         int ptypes[16];
         unsigned nparams = 0;
         int ret_type = 0;
-        int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req || !req->is_mutating);
+        int flat = sw_default_signature(p, pr, req, params, ptypes, &nparams, &ret_type, mline);
         mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
         if (mi < 0) {
             if (pr->nmethods == SW_MAX_PROTO_METHODS)
@@ -5201,7 +5212,7 @@ void sw_extension_functions(SwiftParser *p) {
         int ptypes[16];
         unsigned nparams = 0;
         int ret_type = 0;
-        (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
+        (void)sw_default_signature(p, pr, req, params, ptypes, &nparams, &ret_type, mline);
         mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
         if (mi >= 0) req = &pr->methods[mi];
         if (isolated && !pr->main_actor && !req->main_actor)

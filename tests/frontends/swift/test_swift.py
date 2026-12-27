@@ -3567,9 +3567,21 @@ let inspector: any Inspector = Reader(offset: 4)
 print(inspector.inspect(copy, 5))
 func delta(_ a: Wide, _ b: Wide, _ extra: Int) -> Int { a.d.n41 - b.d.n41 + extra }
 print(delta(wide, copy, 2))
+protocol Catalog {
+    func inspect(_ record: Wide) -> Int
+    func inspect(_ record: Wide, extra: Int) -> Int
+}
+extension Catalog {
+    func inspect(_ record: Wide, extra: Int) -> Int { inspect(record) + extra }
+}
+struct CatalogImpl: Catalog {
+    func inspect(_ record: Wide) -> Int { record.d.n41 }
+}
+let catalog: any Catalog = CatalogImpl()
+print(catalog.inspect(wide, extra: 7))
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "90 42 91\n93\n50\n49\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "90 42 91\n93\n50\n49\n95\n", (r.stdout, r.stderr)
 
 
 def check_generic_nil():
