@@ -51,7 +51,8 @@ static void startup(uint32_t *boot, bool linux_image) {
     boot[i] = LA_B; /* park with the return value in a0 */
 }
 
-void cf_la_write_image(const char *path, bool linux_image) {
+void cf_la_write_image(const char *path) {
+    bool linux_image = g_cf.la_linux;
     if (g_cf.main_core_id < 0) cf_die(0, "LoongArch64 requires main() or kmain()");
     unsigned strings = START + g_cf.jit_len;
     unsigned size = strings + g_cf.str_used;

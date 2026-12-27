@@ -3172,6 +3172,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__riscv_xlen", "64");
         if (g_cf.cli_flags & CLI_ZBB) DEFINE_MACRO("__riscv_zbb", "1");
     } else if (g_cf.target_arch == ARCH_LOONGARCH64) {
+        if (g_cf.la_linux) DEFINE_MACRO("__linux__", "1");
         DEFINE_MACRO("__loongarch__", "1");
         DEFINE_MACRO("__loongarch64", "1");
         DEFINE_MACRO("__loongarch_grlen", "64");
@@ -3179,6 +3180,13 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__loongarch_lp64", "1");
         DEFINE_MACRO("__loongarch_double_float", "1");
         DEFINE_MACRO("__loongarch_hard_float", "1");
+        DEFINE_MACRO("__SIZEOF_SHORT__", "2");
+        DEFINE_MACRO("__SIZEOF_LONG_LONG__", "8");
+        DEFINE_MACRO("__SIZEOF_PTRDIFF_T__", "8");
+        DEFINE_MACRO("__SIZEOF_FLOAT__", "4");
+        DEFINE_MACRO("__SIZEOF_DOUBLE__", "8");
+        DEFINE_MACRO("__SIZEOF_WCHAR_T__", "4");
+        DEFINE_MACRO("__ORDER_BIG_ENDIAN__", "4321");
         DEFINE_MACRO("__SIZEOF_INT__", "4");
         DEFINE_MACRO("__SIZEOF_LONG__", "8");
         DEFINE_MACRO("__SIZEOF_POINTER__", "8");

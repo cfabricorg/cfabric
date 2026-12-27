@@ -4948,9 +4948,13 @@ static int run_cli(int argc, char **argv) {
         cf_die(0, "z/OS requires s390x (use --target=s390x-zos)");
     if (g_cf.target_arch == ARCH_LOONGARCH64) {
         if (g_cf.target_os != CF_OS_LINUX || link_mode || native_inputs || shared ||
-            g_cf.par_threads || (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_PIC | CLI_DEBUG)))
+            g_cf.par_threads || (g_cf.cli_flags & (CLI_PIC | CLI_DEBUG)) ||
+            (g_cf.cli_flags & CLI_HOSTED) == CLI_HOSTED)
             cf_die(0, "LoongArch64 accepts one source for bare-metal, Linux or -c ELF output");
+        g_cf.la_linux = g_os_sel == OS_SEL_LINUX || (g_cf.cli_flags & CLI_HOSTED);
+        /* Both executable formats use the direct image writer. */
         if (g_cf.cli_flags & CLI_HOSTED_OBJ) g_cf.cli_flags &= ~CLI_BARE_METAL;
+        else g_cf.cli_flags = (g_cf.cli_flags & ~CLI_HOSTED_EXE) | CLI_BARE_METAL;
     }
     if (g_cf.target_arch == ARCH_S390X &&
         !((g_cf.target_os == CF_OS_LINUX && g_os_sel == OS_SEL_LINUX) ||
@@ -4958,7 +4962,7 @@ static int run_cli(int argc, char **argv) {
         cf_die(0, "s390x supports Linux and experimental z/OS ELF output");
     if (print_target) {
         printf("target=%s-%s\n", cf_mips_le() ? "mipsel" : target_arch_name(g_cf.target_arch),
-               target_os_name(g_cf.target_os));
+               g_cf.target_arch == ARCH_LOONGARCH64 && !g_cf.la_linux ? "bare" : target_os_name(g_cf.target_os));
         free(native_inputs);
         return 0;
     }
@@ -6409,7 +6413,7 @@ static int emit_or_run(const char *input_arg, const char *out_path,
                                   init_off, g_cf.init_core_id >= 0,
                                   (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
         } else if (g_cf.target_arch == ARCH_LOONGARCH64) {
-            cf_la_write_image(out_path, g_os_sel == OS_SEL_LINUX);
+            cf_la_write_image(out_path);
         } else if (g_cf.target_arch == ARCH_S390X) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=s390x requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;

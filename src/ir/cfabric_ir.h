@@ -1253,6 +1253,7 @@ typedef struct {
     bool      console_only;    /* frontend requires constant output on this target */
     bool      dos_vga13;
     char      dos_preload[64];
+    uint8_t   la_linux;        /* LA64 Linux process entry instead of QEMU virt */
     uint8_t   pdp11_rt11;      /* 1 = -o *.sav: RT-11 image, EMT console I/O */
     uint32_t  jit_slab_size;   /* requested minimum before init, mapped size afterwards */
     uint32_t  jit_base_off;    /* link mode: where this TU's code starts in jit_buf */
@@ -2442,7 +2443,7 @@ void     cf_bitstream_emit_sh2(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
 int      cf_la_write_object(const char *path);
-void     cf_la_write_image(const char *path, bool linux_image);
+void     cf_la_write_image(const char *path);
 void     cf_bitstream_emit_loongarch64(void);
 void     cf_bitstream_emit_avr(void);
 void     cf_bitstream_emit_6809(void);
