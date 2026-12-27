@@ -4154,7 +4154,7 @@ static int sw_actor_constructor_field(SwiftParser *p, SwActor *ac, int line, int
 }
 
 static void sw_declare_actor_static(SwiftParser *p, SwActor *ac) {
-    if (ac->nnested == SW_MAX_FIELDS) sw_die(p->lex.line, "too many nested actor members");
+    if (ac->nnested == SW_MAX_ACTOR_NESTED) sw_die(p->lex.line, "too many nested actor members");
     ac->nested[ac->nnested++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     sw_static_member(p, ac->type_id, ac->name, 1);
 }
@@ -4259,7 +4259,7 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
                 p->lex = look;
                 sw_declare_generic_type(p, is_class ? 3 : 1, nested, name.line);
             } else {
-                if (ac->nnested == SW_MAX_FIELDS) sw_die(line, "too many nested actor types");
+                if (ac->nnested == SW_MAX_ACTOR_NESTED) sw_die(line, "too many nested actor types");
                 ac->nested[ac->nnested++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
                 if (is_class) sw_class_def(p);
                 else sw_struct_def(p);

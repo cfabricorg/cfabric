@@ -470,7 +470,7 @@ typedef struct {
     uint32_t shared_off[SW_MAX_ACTOR_FIELDS];
     int child_line[SW_MAX_ACTOR_FIELDS];
     int nnested;
-    SwSave nested[SW_MAX_FIELDS];
+    SwSave nested[SW_MAX_ACTOR_NESTED];
     int nmethods;
     SwFunc methods[SW_MAX_ACTOR_METHODS];
     char method_labels[SW_MAX_ACTOR_METHODS][16][48];

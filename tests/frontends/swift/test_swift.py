@@ -727,6 +727,16 @@ print(names.remove("abc") ?? "nil", names.count, old.contains("abc"))
 
 
 def check_wide_actor():
+    constants = " ".join(f"static let n{i} = {i};" for i in range(32))
+    source = "actor Catalog {}\nextension Catalog { " + constants + """
+    struct Item { let id: Int }
+    static func last() -> Int { Item(id: n31).id }
+}
+print(Catalog.last())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "31\n", (r.stdout, r.stderr)
+
     fields = "".join(f"    var f{i} = {i}\n" for i in range(64))
     source = "actor Wide {\n" + fields + """    func tick() -> Int {
         f63 += 1
