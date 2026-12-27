@@ -1194,6 +1194,15 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     VToken value = argument->token;
     v_advance(argument);
     switch (value.kind) {
+    case V_CT_ZERO: case V_CT_NEW: {
+        VLexer saved = p->lex;
+        p->lex = *argument;
+        VType type = comptime_default_type(p, value.line);
+        *argument = p->lex;
+        p->lex = saved;
+        if (value.kind == V_CT_NEW) type = typed_pointer_tag(type, 1, value.line);
+        return (VNumericOperand){.type = type};
+    }
     case V_IF: case V_MATCH:
         return (VNumericOperand){.type = inference_branch(p, argument, value.kind == V_MATCH, depth)};
     case V_SPAWN: {
@@ -1534,9 +1543,11 @@ static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VL
         }
         if (pattern.token.kind == ',') v_advance(&pattern);
     }
-    if (pattern.token.kind == ')' && sig.result) {
+    if (pattern.token.kind == ')') {
+        int line = pattern.token.line;
         v_advance(&pattern);
-        infer_type_component(bindings, module, pattern, sig.result);
+        if (pattern.token.line == line && (sig.result || pattern.token.kind == V_NAME))
+            infer_type_component(bindings, module, pattern, sig.result ? sig.result : VT_BOUND_VOID);
     }
 }
 

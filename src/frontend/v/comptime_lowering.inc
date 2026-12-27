@@ -946,7 +946,10 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
             return true;
         }
     }
-    if (target.kind == '$' || target.kind == V_CT_STRUCT) {
+    if (target.kind == V_NAME && cf_str_eq(target.text, CF_STR_LIT("void"))) {
+        v_advance(&p->lex);
+        matches = type == VT_BOUND_VOID;
+    } else if (target.kind == '$' || target.kind == V_CT_STRUCT) {
         v_advance(&p->lex);
         matches = cf_str_eq(target.text, CF_STR_LIT("$shared")) && field
             ? comptime_field_flag(field, CF_STR_LIT("is_shared")) : comptime_type_group(type, target);
@@ -975,7 +978,7 @@ static VType comptime_match_subject(VParser *p) {
     return type;
 }
 
-static VValue comptime_default(VParser *p, bool allocate, int at) {
+static VType comptime_default_type(VParser *p, int at) {
     expect(p, '(', "'(' before a compile-time type");
     VType type;
     if (kind(p) == V_NAME && peek(p) == '.' &&
@@ -985,6 +988,11 @@ static VValue comptime_default(VParser *p, bool allocate, int at) {
     if (array_type(type) && take(p, '{')) expect(p, '}', "'}' after empty array constructor");
     expect(p, ')', "')' after compile-time type");
     if (!type || result_type(type)) cf_die(at, "V: expected a concrete value type");
+    return type;
+}
+
+static VValue comptime_default(VParser *p, bool allocate, int at) {
+    VType type = comptime_default_type(p, at);
     VValue value = default_value(p, type);
     if (!allocate) return value;
     VType pointer = typed_pointer_tag(type, 1, at);

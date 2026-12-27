@@ -55,6 +55,7 @@ enum {
     VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_U32 = TY_U32,
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
     VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_RUNE, VT_I32,
+    VT_BOUND_VOID, /* Explicit generic void, distinct from an uninferred slot. */
     VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128, VT_MESSAGE_ERROR,
     VT_ALIAS_BASE = VT_RECORD_BASE + 2048,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
@@ -6117,7 +6118,10 @@ static void parse_type_arguments(VParser *p, VTypeBindings *bindings, uint8_t sh
             break;
         }
         if (i) expect(p, ',', "',' between generic type arguments");
-        bindings->types[i] = parse_type(p);
+        if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("void"))) {
+            bindings->types[i] = VT_BOUND_VOID;
+            v_advance(&p->lex);
+        } else bindings->types[i] = parse_type(p);
         if (array_type(bindings->types[i]) && kind(p) == '{' && peek(p) == '}')
             skip_block(&p->lex);
     }
@@ -18290,7 +18294,8 @@ static VType parse_return_type(VParser *p) {
         VType payload = line(p) == at && type_starts(kind(p)) ? parse_type(p) : VT_VOID;
         return result_tag(payload, at);
     }
-    return kind(p) == '{' ? VT_VOID : parse_type(p);
+    VType type = kind(p) == '{' ? VT_VOID : parse_type(p);
+    return type == VT_BOUND_VOID ? VT_VOID : type;
 }
 
 static VType parse_parameter_type(VParser *p, bool mutable, bool *variadic) {
