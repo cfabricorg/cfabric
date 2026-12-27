@@ -103,6 +103,9 @@ typedef struct CppStruct {
     bool is_streambuf;          /* std::basic_streambuf maker */
     bool is_sentry;             /* std::istream::sentry maker */
     bool is_fstream;            /* std::fstream family maker */
+    bool is_unordered;          /* unordered_* seq maker */
+    bool is_multi;              /* multiset/multimap seq maker */
+    bool is_node_handle;        /* container node_type maker */
     int aux_int;                /* bind placeholder mask / mem_fn member value */
     int builtin_fn_sig;         /* fn-sig index + 1 for the above */
     int tpl_template;      /* template index if this is a concrete instantiation */

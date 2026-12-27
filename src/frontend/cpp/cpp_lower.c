@@ -317,6 +317,14 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
     /* user-defined conversion: class -> non-class via operator T() */
     if (from->struct_id >= 0 && from->ptr == 0 && from->ndims == 0 && !from->is_ref &&
         !(to->struct_id >= 0 && to->ptr == 0 && to->ndims == 0)) {
+        if (TU->structs[from->struct_id].is_node_handle && to->base == TY_BOOL &&
+            to->ptr == 0 && to->ndims == 0 && !to->is_ref) {
+            CppType u64z = cpp_type_scalar(TY_U64);
+            CppStruct *ns9 = &TU->structs[from->struct_id];
+            return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                        load_at(add_off(w, (int32_t)ns9->fields[1].offset), &u64z, 0),
+                        const_int(0), 0);
+        }
         if (TU->structs[from->struct_id].is_sentry && to->base == TY_BOOL &&
             to->ptr == 0 && to->ndims == 0 && !to->is_ref) {
             CppType u64z = cpp_type_scalar(TY_U64);
@@ -487,7 +495,7 @@ static uint16_t seq_found_at(uint16_t addr, const CppType *elem, const CppType *
 static void materialize_initializer_list(uint16_t addr, int sid, CppExpr *init, int line);
 static uint16_t seq_insert_sorted(uint16_t addr, const CppType *elem, const CppType *kt,
                                   uint16_t elem_temp_addr, uint32_t idx_off,
-                                  uint32_t found_off, int line);
+                                  uint32_t found_off, int line, bool allow_dup);
 static bool type_is_class(const CppType *t);
 static int base_offset_to(int sid, int owner, int depth);
 static void mp_null_check(uint16_t val, int line);
@@ -742,6 +750,13 @@ static uint16_t truth_wire(CppValue v, int line) {
     (void)line;
     if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0) {
         CppStruct *ts9 = &TU->structs[v.type.struct_id];
+        if (ts9->is_node_handle) {
+            uint16_t a9 = v.lvalue ? v.addr : v.wire;
+            CppType u64z = cpp_type_scalar(TY_U64);
+            return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                        load_at(add_off(a9, (int32_t)ts9->fields[1].offset), &u64z, 0),
+                        const_int(0), 0);
+        }
         if (ts9->is_sentry) {
             uint16_t a9 = v.lvalue ? v.addr : v.wire;
             CppType u64z = cpp_type_scalar(TY_U64);
@@ -2756,7 +2771,7 @@ static CppValue lower_lvalue(CppExpr *e) {
             zero_fill(paddr, pesz, e->line);
             node(OP_MEM_BLOCK, 0, 0, paddr, ktemp, (int32_t)cpp_type_size(&kt2));
             (void)vt2;
-            (void)seq_insert_sorted(vaddr, elem, &kt2, paddr, idx_off, 0, e->line);
+            (void)seq_insert_sorted(vaddr, elem, &kt2, paddr, idx_off, 0, e->line, false);
             emit_label(have_lbl);
             uint16_t fidx = load_at(stack_addr(idx_off), &u64m, 0);
             uint16_t eaddr = seq_elem_addr(vaddr, elem, fidx);
@@ -6481,8 +6496,14 @@ static uint16_t seq_materialize(const CppType *t, CppValue *v, int line) {
     uint16_t a = stack_addr(off);
     if (t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0) {
         if (TU->structs[t->struct_id].is_string &&
-            !(v->type.struct_id >= 0 && TU->structs[v->type.struct_id].is_string))
+            !(v->type.struct_id >= 0 && TU->structs[v->type.struct_id].is_string)) {
+            if ((v->type.ptr > 0 && v->type.base == TY_I8) || v->type.ndims > 0) {
+                zero_fill(a, sz, line);
+                str_assign_cstr(a, rvalue_of(*v), line);
+                return a;
+            }
             cpp_die(line, "string keys must be std::string values here");
+        }
         uint16_t src = v->lvalue ? v->addr : v->wire;
         node(OP_MEM_BLOCK, 0, 0, a, src, (int32_t)sz);
     } else {
@@ -6504,7 +6525,12 @@ static uint16_t seq_key_compare(uint16_t a_addr, uint16_t b_addr, const CppType 
         uint16_t aws[2] = {str_ptr_of(av), str_ptr_of(bv)};
         CppType ats[2] = {cpt, cpt};
         uint16_t r = emit_extern_call("strcmp", aws, ats, 2, line);
-        uint8_t cc = op == TOP_LT ? CC_LO : CC_EQ;
+        {
+            CppType i32t = cpp_type_scalar(TY_I32);
+            CppType i64t = cpp_type_scalar(TY_I64);
+            r = convert_wire(r, &i32t, &i64t, line);
+        }
+        uint8_t cc = op == TOP_LT ? CC_LT : CC_EQ;
         return node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, r, const_int(0), 0);
     }
     if (kt->struct_id >= 0 && kt->ptr == 0 && !kt->is_ref)
@@ -6662,7 +6688,7 @@ static uint16_t seq_found_at(uint16_t addr, const CppType *elem, const CppType *
  * (either may be 0 to skip). Returns iterator wire to the element. */
 static uint16_t seq_insert_sorted(uint16_t addr, const CppType *elem, const CppType *kt,
                                   uint16_t elem_temp_addr, uint32_t idx_off,
-                                  uint32_t found_off, int line) {
+                                  uint32_t found_off, int line, bool allow_dup) {
     CppType u64 = cpp_type_scalar(TY_U64);
     uint32_t my_idx = idx_off ? idx_off : stack_alloc(8, 8);
     seq_lower_bound(addr, elem, kt, elem_temp_addr, my_idx, line);
@@ -6671,8 +6697,26 @@ static uint16_t seq_insert_sorted(uint16_t addr, const CppType *elem, const CppT
     uint16_t found = seq_found_at(addr, elem, kt, idx, elem_temp_addr, line);
     if (found_off) store_at(stack_addr(found_off), &u64, 0, found);
     uint32_t have_lbl = cf_new_label(line);
-    node(OP_BRNZ, 0, 0, found, WIRE_NONE, (int32_t)have_lbl);
+    if (allow_dup) {
+        /* advance past existing equal keys (upper bound insertion) */
+        uint32_t loop_lbl = cf_new_label(line);
+        uint32_t done_lbl = cf_new_label(line);
+        emit_label(loop_lbl);
+        uint16_t idx2 = load_at(stack_addr(my_idx), &u64, 0);
+        uint16_t sz2 = vec_load_size(addr);
+        uint16_t inb = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, idx2, sz2, 0);
+        node(OP_BRZ, 0, 0, inb, WIRE_NONE, (int32_t)done_lbl);
+        uint16_t f2 = seq_found_at(addr, elem, kt, idx2, elem_temp_addr, line);
+        node(OP_BRZ, 0, 0, f2, WIRE_NONE, (int32_t)done_lbl);
+        store_at(stack_addr(my_idx), &u64, 0,
+                 node(OP_ADD, FLAG_PURE, 0, idx2, const_int(1), 0));
+        emit_jump(loop_lbl);
+        emit_label(done_lbl);
+    } else {
+        node(OP_BRNZ, 0, 0, found, WIRE_NONE, (int32_t)have_lbl);
+    }
     vec_reserve(addr, elem, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0), line);
+    idx = load_at(stack_addr(my_idx), &u64, 0);
     seq_shift_up(addr, elem, idx, line);
     seq_store_elem_at(addr, elem, idx, elem_temp_addr);
     vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0));
@@ -6747,7 +6791,19 @@ static uint16_t seq_equals(uint16_t aaddr, uint16_t baddr, const CppType *elem, 
     node(OP_BRZ, 0, 0, cnd, WIRE_NONE, (int32_t)done_lbl);
     uint16_t ea = seq_elem_addr(aaddr, elem, iw);
     uint16_t eb = seq_elem_addr(baddr, elem, iw);
-    uint16_t eqw = seq_key_compare(ea, eb, elem, TOP_EQ, line);
+    uint16_t eqw;
+    if (elem->struct_id >= 0 && TU->structs[elem->struct_id].is_pair) {
+        CppStruct *ps = &TU->structs[elem->struct_id];
+        CppType *kfirst = &ps->vec_elem;
+        CppType *ksecond = &ps->vec_elem2;
+        uint16_t eqk = seq_key_compare(ea, eb, kfirst, TOP_EQ, line);
+        uint16_t eqv = seq_key_compare(add_off(ea, (int32_t)ps->fields[1].offset),
+                                       add_off(eb, (int32_t)ps->fields[1].offset),
+                                       ksecond, TOP_EQ, line);
+        eqw = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eqk, eqv, 0);
+    } else {
+        eqw = seq_key_compare(ea, eb, elem, TOP_EQ, line);
+    }
     node(OP_BRZ, 0, 0, eqw, WIRE_NONE, (int32_t)fail_lbl);
     store_at(stack_addr(i_off), &u64, 0, node(OP_ADD, FLAG_PURE, 0, iw, const_int(1), 0));
     emit_jump(loop_lbl);
@@ -7892,13 +7948,140 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
         }
         return make_value(const_int(0), cpp_type_scalar(TY_VOID));
     }
+    if (!strcmp(mname, "extract") && nargs == 1 && (cs->is_set || cs->is_map)) {
+        extern int cpp_make_node_type_struct_for(CppType elem);
+        int nsid9 = cpp_make_node_type_struct_for(*elem);
+        CppType nt9 = cpp_type_scalar(TY_VOID);
+        nt9.struct_id = nsid9;
+        nt9.template_param = -1;
+        uint32_t nsz9 = cpp_type_size(&nt9);
+        uint32_t noff9 = stack_alloc(nsz9 ? nsz9 : 8, cpp_type_align(&nt9));
+        uint16_t naddr9 = stack_addr(noff9);
+        zero_fill(naddr9, nsz9, line);
+        {
+            CppType i64t9 = cpp_type_scalar(TY_I64);
+            store_at(add_off(naddr9, (int32_t)TU->structs[nsid9].fields[1].offset),
+                     &i64t9, 0, const_int(1));
+        }
+        uint32_t idx_off9 = stack_alloc(8, 8);
+        CppType u64z9 = cpp_type_scalar(TY_U64);
+        int sn9 = noemit;
+        noemit++;
+        CppValue pv9 = lower_expr(args[0]);
+        noemit = sn9;
+        bool by_key9 = true;
+        if (pv9.type.ptr > 0) {
+            CppType pet9 = elem_type(&pv9.type);
+            if (type_same_key(&pet9, elem)) by_key9 = false;
+        }
+        uint16_t found9;
+        if (by_key9) {
+            CppValue kv9 = lower_expr(args[0]);
+            uint16_t ktemp9 = seq_materialize(&kt, &kv9, line);
+            seq_lower_bound(addr, elem, &kt, ktemp9, idx_off9, line);
+            uint16_t idx9 = load_at(stack_addr(idx_off9), &u64z9, 0);
+            found9 = seq_found_at(addr, elem, &kt, idx9, ktemp9, line);
+        } else {
+            CppValue pv2 = lower_expr(args[0]);
+            uint16_t pos9 = rvalue_of(pv2);
+            uint16_t diff9 = node(OP_SUB, FLAG_PURE, 0, pos9, vec_load_data(addr, elem), 0);
+            uint16_t idx9 = cpp_type_size(elem) > 1
+                                ? node(OP_SDIV, FLAG_PURE, 0, diff9,
+                                       const_int((int64_t)cpp_type_size(elem)), 0)
+                                : diff9;
+            store_at(stack_addr(idx_off9), &u64z9, 0, idx9);
+            found9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, idx9, vec_load_size(addr), 0);
+        }
+        uint32_t done9 = cf_new_label(line);
+        node(OP_BRZ, 0, 0, found9, WIRE_NONE, (int32_t)done9);
+        {
+            uint16_t idx9 = load_at(stack_addr(idx_off9), &u64z9, 0);
+            uint16_t eaddr9 = seq_elem_addr(addr, elem, idx9);
+            node(OP_MEM_BLOCK, 0, 0, naddr9, eaddr9, (int32_t)cpp_type_size(elem));
+            CppType i64t9 = cpp_type_scalar(TY_I64);
+            store_at(add_off(naddr9, (int32_t)TU->structs[nsid9].fields[1].offset),
+                     &i64t9, 0, const_int(0));
+            (void)seq_erase_at(addr, elem, idx9, line);
+        }
+        emit_label(done9);
+        return make_value(naddr9, nt9);
+    }
     if (!strcmp(mname, "insert") && (cs->is_set || cs->is_map)) {
         int ai = (nargs == 2) ? 1 : 0; /* (hint, value) or (value) */
         if (nargs != 1 && nargs != 2)
             cpp_die(line, "unsupported insert form for set/map");
-        CppValue v = lower_expr(args[ai]);
-        uint16_t temp = seq_materialize(elem, &v, line);
-        uint16_t it = seq_insert_sorted(addr, elem, &kt, temp, 0, 0, line);
+        {
+            int sn9 = noemit;
+            noemit++;
+            CppValue pv9 = lower_expr(args[ai]);
+            noemit = sn9;
+            if (pv9.type.struct_id >= 0 && TU->structs[pv9.type.struct_id].is_node_handle) {
+                /* insert(node_type) -> insert_return_type{position, inserted, node}.
+                 * One result temp; empty and non-empty paths converge on done9. */
+                extern int cpp_make_insert_return_struct_for(CppType elem);
+                int rsid9 = cpp_make_insert_return_struct_for(*elem);
+                CppType rt9 = cpp_type_scalar(TY_VOID);
+                rt9.struct_id = rsid9;
+                rt9.template_param = -1;
+                uint32_t rsz9 = cpp_type_size(&rt9);
+                uint32_t roff9 = stack_alloc(rsz9 ? rsz9 : 8, cpp_type_align(&rt9));
+                uint16_t raddr9 = stack_addr(roff9);
+                zero_fill(raddr9, rsz9 ? rsz9 : 8, line);
+                CppValue nv9 = lower_expr(args[ai]);
+                uint16_t naddr9 = nv9.lvalue ? nv9.addr : nv9.wire;
+                CppType u64z9 = cpp_type_scalar(TY_U64);
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                int eoff9 = (int)TU->structs[pv9.type.struct_id].fields[1].offset;
+                int noff9 = (int)TU->structs[rsid9].fields[2].offset;
+                int ioff9 = (int)TU->structs[rsid9].fields[1].offset;
+                uint16_t nempty9 = load_at(add_off(naddr9, eoff9), &u64z9, 0);
+                uint32_t nonempty9 = cf_new_label(line), done9 = cf_new_label(line);
+                node(OP_BRZ, 0, 0, nempty9, WIRE_NONE, (int32_t)nonempty9);
+                {
+                    uint16_t endw9 = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem),
+                                          scale_index(vec_load_size(addr), cpp_type_size(elem)), 0);
+                    store_at(raddr9, &pt9, 0, endw9);
+                    node(OP_MEM_BLOCK, 0, 0, add_off(raddr9, noff9), naddr9,
+                         (int32_t)cpp_type_size(&rt9) - noff9);
+                }
+                emit_jump(done9);
+                emit_label(nonempty9);
+                {
+                    uint32_t fidx9 = stack_alloc(8, 8);
+                    uint32_t fnd9 = stack_alloc(8, 8);
+                    uint16_t it9 = seq_insert_sorted(addr, elem, &kt, naddr9, fidx9, fnd9, line, cs->is_multi);
+                    store_at(raddr9, &pt9, 0, it9);
+                    uint16_t wasf9 = load_at(stack_addr(fnd9), &u64z9, 0);
+                    uint16_t ins9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, wasf9, const_int(0), 0);
+                    uint16_t insw9 = convert_wire(ins9, &u64z9, &u64z9, line);
+                    store_at(add_off(raddr9, ioff9), &u64z9, 0, insw9);
+                    node(OP_MEM_BLOCK, 0, 0, add_off(raddr9, noff9), naddr9,
+                         (int32_t)cpp_type_size(&rt9) - noff9);
+                    /* returned node is empty iff the node was inserted;
+                     * on duplicate key it keeps the pair (empty=0) */
+                    store_at(add_off(raddr9, noff9 + eoff9), &u64z9, 0, insw9);
+                    store_at(add_off(naddr9, eoff9), &u64z9, 0, const_int(1));
+                }
+                emit_label(done9);
+                /* multi containers and the hint form return an iterator */
+                if (cs->is_multi || nargs == 2)
+                    return make_value(load_at(raddr9, &pt9, 0), ept);
+                return make_value(raddr9, rt9);
+            }
+        }
+        uint16_t temp;
+        if (args[ai]->kind == CE_INITLIST) {
+            uint32_t tsz9 = cpp_type_size(elem);
+            uint32_t toff9 = stack_alloc(tsz9 ? tsz9 : 8, cpp_type_align(elem));
+            temp = stack_addr(toff9);
+            zero_fill(temp, tsz9, line);
+            store_init(temp, elem, args[ai], line);
+        } else {
+            CppValue v = lower_expr(args[ai]);
+            temp = seq_materialize(elem, &v, line);
+        }
+        uint16_t it = seq_insert_sorted(addr, elem, &kt, temp, 0, 0, line, cs->is_multi);
         return make_value(it, ept);
     }
     if (!strcmp(mname, "insert") && (cs->is_list || cs->is_deque)) {
@@ -8003,7 +8186,40 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
         seq_lower_bound(addr, elem, &kt, ktemp, idx_off, line);
         uint16_t idx = load_at(stack_addr(idx_off), &u64t, 0);
         uint16_t found = seq_found_at(addr, elem, &kt, idx, ktemp, line);
+        if (!strcmp(mname, "count") && cs->is_multi) {
+            /* count all equal keys from the lower bound */
+            uint32_t cnt_off = stack_alloc(8, 8);
+            store_at(stack_addr(cnt_off), &u64t, 0, const_int(0));
+            uint32_t loop_lbl = cf_new_label(line), done_lbl = cf_new_label(line);
+            emit_label(loop_lbl);
+            uint16_t ci = load_at(stack_addr(idx_off), &u64t, 0);
+            uint16_t inset = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, ci, vec_load_size(addr), 0);
+            node(OP_BRZ, 0, 0, inset, WIRE_NONE, (int32_t)done_lbl);
+            uint16_t feq = seq_found_at(addr, elem, &kt, ci, ktemp, line);
+            node(OP_BRZ, 0, 0, feq, WIRE_NONE, (int32_t)done_lbl);
+            uint16_t cv = load_at(stack_addr(cnt_off), &u64t, 0);
+            store_at(stack_addr(cnt_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, cv, const_int(1), 0));
+            store_at(stack_addr(idx_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, ci, const_int(1), 0));
+            emit_jump(loop_lbl);
+            emit_label(done_lbl);
+            return make_value(load_at(stack_addr(cnt_off), &u64t, 0), u64t);
+        }
         return make_value(found, !strcmp(mname, "contains") ? cpp_type_scalar(TY_BOOL) : u64t);
+    }
+    if (!strcmp(mname, "at") && nargs == 1 && cs->is_map) {
+        CppValue kv = lower_expr(args[0]);
+        uint16_t ktemp = seq_materialize(&kt, &kv, line);
+        uint32_t idx_off = stack_alloc(8, 8);
+        seq_lower_bound(addr, elem, &kt, ktemp, idx_off, line);
+        uint16_t idx = load_at(stack_addr(idx_off), &u64t, 0);
+        uint16_t found = seq_found_at(addr, elem, &kt, idx, ktemp, line);
+        uint32_t done = cf_new_label(line);
+        node(OP_BRNZ, 0, 0, found, WIRE_NONE, (int32_t)done);
+        throw_std_exception("out_of_range", "map::at: key not found", line);
+        emit_label(done);
+        uint16_t eaddr = seq_elem_addr(addr, elem, idx);
+        CppStruct *ps = &TU->structs[elem->struct_id];
+        return make_lvalue(add_off(eaddr, (int32_t)ps->fields[1].offset), ps->fields[1].type);
     }
     if (!strcmp(mname, "at") && nargs == 1 && (cs->is_list || cs->is_deque)) {
         CppValue iv = lower_expr(args[0]);
@@ -13759,6 +13975,35 @@ static CppValue lower_call(CppExpr *e) {
             }
             cpp_die(e->line, "unsupported std::function/packaged_task member '%s'", mname);
         }
+        if (TU->structs[sid].is_node_handle) {
+            CppStruct *ns9 = &TU->structs[sid];
+            CppType et9 = ns9->vec_elem;
+            CppType u64z9 = cpp_type_scalar(TY_U64);
+            if (!strcmp(mname, "empty") && e->nargs == 0) {
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                        load_at(add_off(addr, (int32_t)ns9->fields[1].offset), &u64z9, 0),
+                                        const_int(0), 0),
+                                  cpp_type_scalar(TY_BOOL));
+            }
+            if (!strcmp(mname, "key") && e->nargs == 0) {
+                if (et9.struct_id >= 0 && TU->structs[et9.struct_id].is_pair) {
+                    CppField *pf9 = &TU->structs[et9.struct_id].fields[0];
+                    return make_lvalue(add_off(addr, (int32_t)pf9->offset), pf9->type);
+                }
+                return make_lvalue(addr, et9);
+            }
+            if (!strcmp(mname, "mapped") && e->nargs == 0) {
+                if (et9.struct_id >= 0 && TU->structs[et9.struct_id].is_pair) {
+                    CppField *pf9 = &TU->structs[et9.struct_id].fields[1];
+                    return make_lvalue(add_off(addr, (int32_t)pf9->offset), pf9->type);
+                }
+                cpp_die(e->line, "node_type::mapped() on a set node");
+            }
+            if (!strcmp(mname, "value") && e->nargs == 0) {
+                return make_lvalue(addr, et9);
+            }
+            cpp_die(e->line, "unsupported node_type member '%s'", mname);
+        }
         int mowner = -1;
         CppFunction *method = NULL;
         /* Explicit template arguments (obj.f<double>()) can only be
@@ -17008,6 +17253,11 @@ static CppValue lower_expr(CppExpr *e) {
             uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&e->type));
             uint16_t addr = stack_addr(off);
             zero_fill(addr, sz, e->line);
+            if (ncargs == 0 && TU->structs[e->type.struct_id].is_node_handle) {
+                CppType i64t9 = cpp_type_scalar(TY_I64);
+                store_at(add_off(addr, (int32_t)TU->structs[e->type.struct_id].fields[1].offset),
+                         &i64t9, 0, const_int(1));
+            }
             if (type_is_smart_ptr(&e->type)) {
                 smart_construct(addr, &e->type, cargs, ncargs, e->line);
                 return make_value(addr, e->type);
@@ -17995,6 +18245,17 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             }
             return;
         }
+        if (type.struct_id >= 0 && TU->structs[type.struct_id].is_node_handle &&
+            (((!cd->init || (cd->init->kind == CE_INITLIST && cd->init->nargs == 0)) &&
+              cd->nctor_args <= 0) ||
+             (cd->nctor_args == 1 && cd->ctor_args[0] &&
+              cd->ctor_args[0]->kind == CE_INITLIST && cd->ctor_args[0]->nargs == 0))) {
+            zero_fill(addr, sz, line);
+            CppType i64t9 = cpp_type_scalar(TY_I64);
+            store_at(add_off(addr, (int32_t)TU->structs[type.struct_id].fields[1].offset),
+                     &i64t9, 0, const_int(1));
+            return;
+        }
         if (type_is_insert_iter(&type)) {
             if (cd->nctor_args >= 0)
                 insert_iter_construct_into(addr, &type, cd->ctor_args, cd->nctor_args, line);
@@ -18204,7 +18465,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                             CppValue tv = make_lvalue(temp, *elem);
                             vec_push_back(addr, elem, &tv, line);
                         } else {
-                            (void)seq_insert_sorted(addr, elem, &kt3, temp, 0, 0, line);
+                            (void)seq_insert_sorted(addr, elem, &kt3, temp, 0, 0, line, cs2->is_multi);
                         }
                     }
                 } else {

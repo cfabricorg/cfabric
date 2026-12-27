@@ -2349,7 +2349,7 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
     int id = (int)(s - P->structs);
     s = &P->structs[id];
     if (kind == 0) s->is_list = true;
-    else if (kind == 1) s->is_set = true;
+    else if (kind == 1 || kind == 9 || kind == 11 || kind == 14) s->is_set = true;
     else if (kind == 3) s->is_forward_list = true;
     else if (kind == 4) s->is_initializer_list = true;
     else if (kind == 5) s->is_deque = true;
@@ -2357,6 +2357,8 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
     else if (kind == 7) s->is_stack = true;
     else if (kind == 8) s->is_priority_queue = true;
     else s->is_map = true;
+    if (kind == 9 || kind == 10 || kind == 13 || kind == 14) s->is_unordered = true;
+    if (kind == 11 || kind == 12 || kind == 13 || kind == 14) s->is_multi = true;
     s->vec_elem = elem;
     /* same storage layout as vector: data/size/capacity slots */
     struct { const char *n; CppType t; } fields[3];
@@ -2703,7 +2705,7 @@ static int make_insert_iter_struct(int kind, CppType main_type, CppType iter_typ
     if (kind == 3) {
         CppField *f = &s->fields[s->nfields++];
         memset(f, 0, sizeof(*f));
-        snprintf(f->name, sizeof(f->name), "%s", "_M_it");
+        snprintf(f->name, sizeof(f->name), "%s", "position");
         f->type = iter_type;
         f->size = cpp_type_size(&iter_type);
         if (f->size == 0) f->size = 8;
@@ -3380,13 +3382,16 @@ static CppType parse_tpl_component_type(int line) {
 
 /* Parse `<Elem>` (or `<K, V>` for kind=2) after a consumed container
  * name, plus optional ::nested suffixes. kind: 0 list, 1 set, 2 map. */
+static int make_node_type_struct(CppType elem);
+static int make_insert_return_struct(CppType elem);
+
 static CppType parse_seq_type(int kind) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after container name");
     CppType elem = parse_tpl_component_type(line);
     CppType kt = elem, vt;
     memset(&vt, 0, sizeof(vt));
-    if (kind == 2) {
+    if (kind == 2 || kind == 10 || kind == 12 || kind == 13) {
         expect(TOP_COMMA, "',' between map key and value types");
         vt = parse_tpl_component_type(line);
         kt = elem;
@@ -3416,7 +3421,8 @@ static CppType parse_seq_type(int kind) {
             advance(); advance();
             return kt;
         }
-        if (!strcmp(suffix, "mapped_type") && kind == 2) {
+        if (!strcmp(suffix, "mapped_type") &&
+            (kind == 2 || kind == 10 || kind == 12 || kind == 13)) {
             advance(); advance();
             return vt;
         }
@@ -3436,10 +3442,36 @@ static CppType parse_seq_type(int kind) {
             p.ptr++;
             return p;
         }
+        if (!strcmp(suffix, "node_type")) {
+            advance(); advance();
+            if (tok_at(0)->kind == TOP_COLONCOLON &&
+                (!strcmp(tok_at(1)->text, "key_type") ||
+                 !strcmp(tok_at(1)->text, "mapped_type") ||
+                 !strcmp(tok_at(1)->text, "value_type"))) {
+                bool ismap9 = (kind == 2 || kind == 10 || kind == 12 || kind == 13);
+                bool ismapped9 = !strcmp(tok_at(1)->text, "mapped_type");
+                bool iskey9 = !strcmp(tok_at(1)->text, "key_type");
+                advance(); advance();
+                if (ismapped9 && ismap9) return vt;
+                if (iskey9 && ismap9) return kt;
+                return elem;
+            }
+            CppType nt = cpp_type_scalar(TY_VOID);
+            nt.struct_id = make_node_type_struct(elem);
+            nt.template_param = -1;
+            return nt;
+        }
+        if (!strcmp(suffix, "insert_return_type")) {
+            advance(); advance();
+            CppType nt = cpp_type_scalar(TY_VOID);
+            nt.struct_id = make_insert_return_struct(elem);
+            nt.template_param = -1;
+            return nt;
+        }
         cpp_die(line, "unsupported nested type '%s' of container", suffix);
     }
     CppType t = cpp_type_scalar(TY_VOID);
-    t.struct_id = make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : kind == 5 ? "deque" : kind == 6 ? "queue" : kind == 7 ? "stack" : kind == 8 ? "priority_queue" : "map", kind);
+    t.struct_id = make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : kind == 5 ? "deque" : kind == 6 ? "queue" : kind == 7 ? "stack" : kind == 8 ? "priority_queue" : kind == 9 ? "unordered_set" : kind == 10 ? "unordered_map" : kind == 11 ? "multiset" : kind == 12 ? "multimap" : kind == 13 ? "unordered_multimap" : kind == 14 ? "unordered_multiset" : "map", kind);
     return t;
 }
 
@@ -4541,7 +4573,107 @@ int cpp_make_array_struct_for(CppType elem, int64_t n) {
     return make_array_struct(elem, NULL, n);
 }
 int cpp_make_pair_struct_for(CppType first, CppType second) { return make_pair_struct(first, second); }
-int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : kind == 5 ? "deque" : kind == 6 ? "queue" : kind == 7 ? "stack" : kind == 8 ? "priority_queue" : "map", kind); }
+int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : kind == 5 ? "deque" : kind == 6 ? "queue" : kind == 7 ? "stack" : kind == 8 ? "priority_queue" : kind == 9 ? "unordered_set" : kind == 10 ? "unordered_map" : kind == 11 ? "multiset" : kind == 12 ? "multimap" : kind == 13 ? "unordered_multimap" : kind == 14 ? "unordered_multiset" : "map", kind); }
+
+/* container node_type: { pair-or-value _M_pair; bool _M_empty; } */
+static int make_node_type_struct(CppType elem) {
+    char k1[200], name[320];
+    elem_key(&elem, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_node_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_node_handle = true;
+    s->vec_elem = elem;
+    s->nfields = 2;
+    s->align = 8;
+    {
+        CppField *f = &s->fields[0];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_pair");
+        f->type = elem;
+        f->size = cpp_type_size(&elem);
+        f->offset = 0;
+    }
+    {
+        CppField *f = &s->fields[1];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_empty");
+        CppType bt = cpp_type_scalar(TY_I64);
+        bt.template_param = -1;
+        f->type = bt;
+        f->size = 8;
+        uint32_t esz = cpp_type_size(&elem);
+        s->size = (esz + 7) & ~7u;
+        f->offset = s->size;
+        s->size += 8;
+    }
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_node_type_struct_for(CppType elem) {
+    return make_node_type_struct(elem);
+}
+
+/* insert_return_type: { iterator _M_it; bool _M_inserted; node_type _M_node; } */
+static int make_insert_return_struct(CppType elem) {
+    char k1[200], name[320];
+    elem_key(&elem, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_insret_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    int node_sid = make_node_type_struct(elem);
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->vec_elem = elem;
+    s->nfields = 3;
+    s->align = 8;
+    {
+        CppField *f = &s->fields[0];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "position");
+        CppType it = elem;
+        it.is_ref = 0;
+        it.ref_kind = 0;
+        it.ptr = 1;
+        it.ndims = 0;
+        it.dims[0] = 0;
+        f->type = it;
+        f->size = 8;
+        f->offset = 0;
+    }
+    {
+        CppField *f = &s->fields[1];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "inserted");
+        f->type = cpp_type_scalar(TY_I64);
+        f->size = 8;
+        f->offset = 8;
+    }
+    {
+        CppField *f = &s->fields[2];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "node");
+        CppType nt = cpp_type_scalar(TY_VOID);
+        nt.struct_id = node_sid;
+        nt.template_param = -1;
+        f->type = nt;
+        f->size = cpp_type_size(&nt);
+        f->offset = 16;
+    }
+    s->size = 16 + cpp_type_size(&s->fields[2].type);
+    s->size = (s->size + 7) & ~7u;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_insert_return_struct_for(CppType elem) {
+    return make_insert_return_struct(elem);
+}
 
 static int make_bitset_struct(CppType words_field_type, int64_t n, CppExpr *size_expr) {
     (void)size_expr; /* carried in words_field_type.size_expr */
@@ -4712,7 +4844,9 @@ static CppType parse_array_type(void) {
 static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
         "vector", "string", "wstring", "basic_string", "map", "set", "unordered_map",
-        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "priority_queue", "pair", "complex", "valarray", "type_index",
+        "unordered_set", "unordered_map", "unordered_multiset", "unordered_multimap",
+        "multiset", "multimap",
+        "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "priority_queue", "pair", "complex", "valarray", "type_index",
         "common_type", "integer_sequence", "make_integer_sequence",
         "integral_constant", "tuple_size", "reverse_iterator", "const_reverse_iterator",
         "codecvt_utf8", "codecvt_utf16", "codecvt_utf32", "codecvt_utf8_utf16",
@@ -6324,6 +6458,20 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 t.template_param = -1;
                 continue;
             }
+            /* seq container nested node handles */
+            if ((P->structs[t.struct_id].is_set || P->structs[t.struct_id].is_map) &&
+                (!strcmp(tok_at(1)->text, "node_type") ||
+                 !strcmp(tok_at(1)->text, "insert_return_type"))) {
+                bool is_node9 = !strcmp(tok_at(1)->text, "node_type");
+                CppType elem9 = P->structs[t.struct_id].vec_elem;
+                advance();
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = is_node9 ? make_node_type_struct(elem9)
+                                       : make_insert_return_struct(elem9);
+                t.template_param = -1;
+                continue;
+            }
             /* allocator_traits<Alloc>::nested defaults (pointer,
              * difference_type, is_always_equal, propagate_*) */
             {
@@ -7139,11 +7287,17 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if ((!strcmp(sub, "list") || !strcmp(sub, "set") || !strcmp(sub, "map") ||
                  !strcmp(sub, "deque") || !strcmp(sub, "queue") || !strcmp(sub, "stack") ||
-                 !strcmp(sub, "priority_queue") || !strcmp(sub, "forward_list") || !strcmp(sub, "initializer_list")) && cur()->kind == TOP_LT && !have_type) {
+                 !strcmp(sub, "priority_queue") || !strcmp(sub, "forward_list") || !strcmp(sub, "initializer_list") ||
+                 !strcmp(sub, "unordered_set") || !strcmp(sub, "unordered_map") ||
+                 !strcmp(sub, "multiset") || !strcmp(sub, "multimap") ||
+                 !strcmp(sub, "unordered_multimap") || !strcmp(sub, "unordered_multiset")) && cur()->kind == TOP_LT && !have_type) {
                 int kind = !strcmp(sub, "list") ? 0 : !strcmp(sub, "set") ? 1
                            : !strcmp(sub, "forward_list") ? 3 : !strcmp(sub, "initializer_list") ? 4
                            : !strcmp(sub, "deque") ? 5 : !strcmp(sub, "queue") ? 6
-                           : !strcmp(sub, "stack") ? 7 : !strcmp(sub, "priority_queue") ? 8 : 2;
+                           : !strcmp(sub, "stack") ? 7 : !strcmp(sub, "priority_queue") ? 8
+                           : !strcmp(sub, "unordered_set") ? 9 : !strcmp(sub, "unordered_map") ? 10
+                           : !strcmp(sub, "multiset") ? 11 : !strcmp(sub, "multimap") ? 12
+                           : !strcmp(sub, "unordered_multimap") ? 13 : !strcmp(sub, "unordered_multiset") ? 14 : 2;
                 t = parse_seq_type(kind);
                 seen = true;
                 have_type = true;
@@ -7734,12 +7888,18 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (is_stl && (!strcmp(w, "list") || !strcmp(w, "set") || !strcmp(w, "map") ||
                 !strcmp(w, "deque") || !strcmp(w, "queue") || !strcmp(w, "stack") ||
-                !strcmp(w, "priority_queue") || !strcmp(w, "forward_list") || !strcmp(w, "initializer_list")) && tok_at(1)->kind == TOP_LT && !have_type) {
+                !strcmp(w, "priority_queue") || !strcmp(w, "forward_list") || !strcmp(w, "initializer_list") ||
+                !strcmp(w, "unordered_set") || !strcmp(w, "unordered_map") ||
+                !strcmp(w, "multiset") || !strcmp(w, "multimap") ||
+                !strcmp(w, "unordered_multimap") || !strcmp(w, "unordered_multiset")) && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 int kind = !strcmp(w, "list") ? 0 : !strcmp(w, "set") ? 1
                            : !strcmp(w, "forward_list") ? 3 : !strcmp(w, "initializer_list") ? 4
                            : !strcmp(w, "deque") ? 5 : !strcmp(w, "queue") ? 6
-                           : !strcmp(w, "stack") ? 7 : !strcmp(w, "priority_queue") ? 8 : 2;
+                           : !strcmp(w, "stack") ? 7 : !strcmp(w, "priority_queue") ? 8
+                           : !strcmp(w, "unordered_set") ? 9 : !strcmp(w, "unordered_map") ? 10
+                           : !strcmp(w, "multiset") ? 11 : !strcmp(w, "multimap") ? 12
+                           : !strcmp(w, "unordered_multimap") ? 13 : !strcmp(w, "unordered_multiset") ? 14 : 2;
                 t = parse_seq_type(kind);
                 seen = true;
                 have_type = true;

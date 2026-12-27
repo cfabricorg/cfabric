@@ -560,7 +560,11 @@ static void lex_directive(LexFrame *f) {
             lex_push_frame(ncopy, ncopy, "", f->line);
             lex_frames[lex_nframes - 1].bol = true;
         }
-        if ((!strcmp(hdr, "ios") || !strcmp(hdr, "system_error")) &&
+        if ((!strcmp(hdr, "ios") || !strcmp(hdr, "system_error") ||
+             !strcmp(hdr, "unordered_map") || !strcmp(hdr, "unordered_set") ||
+             !strcmp(hdr, "unordered_multimap") || !strcmp(hdr, "unordered_multiset") ||
+             !strcmp(hdr, "map") || !strcmp(hdr, "set") ||
+             !strcmp(hdr, "multimap") || !strcmp(hdr, "multiset")) &&
             !macro_find("__CF_PRELUDE_STDEXCEPT")) {
             char *ecopy = strdup(cf_prelude_stdexcept);
             lex_push_frame(ecopy, ecopy, "", f->line);
