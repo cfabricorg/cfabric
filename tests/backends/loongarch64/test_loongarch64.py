@@ -22,6 +22,12 @@ int main(void) { a[i] += 5; return a[i] + "test"[i]; }""", 121),
 int main(void) { return fib(10); }""", 55),
     "frame": ("""int main(void) { volatile int a[800]; int s=0;
 for (int i=0; i<800; ++i) { a[i]=i; s+=a[i]; } return s; }""", 319600),
+    "vla": ("""volatile int size = 17;
+int main(void) {
+    int a[size];
+    for (int i=0; i<size; i++) a[i]=i * 3;
+    return a[size-3];
+}""", 42),
     "math": ("""volatile long a=-201, b=17;
 int main(void) { return 300 + (a/b)*10 + a%b; }""", 176),
     "constant": ("""volatile unsigned long k=0xdeadbeef81234567UL;
@@ -168,6 +174,14 @@ def check(directory):
                 result = run(image)
                 assert result == expected, (name, opt, result, expected)
         print("PASS", name)
+    for code, error in [
+        ("int f(void) { return 1; }", "main"),
+        ("extern int missing(void); int main(void) { return missing(); }", "missing"),
+    ]:
+        source.write_text(code + "\n")
+        result = subprocess.run([CC, "--arch=loongarch64", "-o", image, source],
+                                capture_output=True, text=True)
+        assert result.returncode and error in result.stderr, result
     check_object(directory)
     check_linux(directory)
     if not QEMU:
