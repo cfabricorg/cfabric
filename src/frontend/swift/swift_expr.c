@@ -71,23 +71,34 @@ static int sw_bound_argument(SwiftParser *p, SwFunc *req, unsigned index, SwVal 
     int type = req->ptypes[index];
     if (type < 0 || p->types[type].kind != SW_T_CALLBACK) return 0;
     SwVar *local = sw_find_var(p, p->lex.t.text);
-    if (!local || !sw_is_class(p, local->type)) return 0;
-    SwClass *cd = &p->classes[p->types[local->type].ref];
     SwLexer look = p->lex;
+    if (local) {
+        sw_next(&look);
+        if (strcmp(look.t.text, ".")) return 0;
+        sw_next(&look);
+    } else {
+        local = sw_find_var(p, "self");
+    }
+    if (!local || !sw_is_class(p, local->type) || look.t.kind != SW_ID) return 0;
+    SwClass *cd = &p->classes[p->types[local->type].ref];
+    SwToken member = look.t;
     sw_next(&look);
-    if (strcmp(look.t.text, ".")) return 0;
-    sw_next(&look);
-    int mi = sw_class_method_index(cd, look.t.text);
-    if (mi < 0) return 0;
-    SwFunc *m = &cd->methods[mi];
-    sw_next(&look);
-    if (m->is_getter || m->is_generic || m->inout_mask ||
-        (strcmp(look.t.text, ",") && strcmp(look.t.text, ")"))) return 0;
+    if (strcmp(look.t.text, ",") && strcmp(look.t.text, ")")) return 0;
+    SwFunc *m = NULL;
+    for (int i = 0; i < cd->nmethods; i++) {
+        SwFunc *candidate = &cd->methods[i];
+        if (strcmp(candidate->name, member.text) || candidate->is_getter ||
+            candidate->is_generic || candidate->inout_mask) continue;
+        int ret = candidate->ret_type;
+        if (!candidate->has_result && !(ret >= 0 && p->types[ret].kind == SW_T_EFFECT_RESULT))
+            ret = sw_type_intern(p, SW_T_UNIT, 0, 0);
+        if (ret != p->types[type].inner ||
+            sw_callback_parameters(p, candidate->ptypes, candidate->nparams) != p->types[type].ref) continue;
+        if (m) sw_die(line, "ambiguous method reference '%s'", member.text);
+        m = candidate;
+    }
+    if (!m) return 0;
     sw_check_class_isolation(p, cd, line);
-    int result = m->has_result || (m->ret_type >= 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT) ?
-                 m->ret_type : sw_type_intern(p, SW_T_UNIT, 0, 0);
-    if (result != p->types[type].inner || sw_callback_parameters(p, m->ptypes, m->nparams) != p->types[type].ref)
-        sw_die(line, "method does not match callback parameter");
     int width = 0;
     for (int i = 0; i < m->nparams; i++) {
         int n = sw_type_nvals(p, m->ptypes[i]);
@@ -151,7 +162,7 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 args[n] = sw_read_var(p, bv);
                 args[n].is_borrow = 1;
                 n++;
-            } else if (first && !methods && sw_bound_argument(p, first, n, &args[n], line)) {
+            } else if (first && sw_bound_argument(p, first, n, &args[n], line)) {
                 n++;
             } else {
                 int context = sw_argument_context(p, first, methods, names, count, labels, n);
