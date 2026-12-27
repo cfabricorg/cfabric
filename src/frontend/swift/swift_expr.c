@@ -5823,7 +5823,8 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, v, 0, line)}};
     if (!strcmp(field, "isEmpty"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, v.w[1], sw_const(0))}};
-    if (!strcmp(field, "prefix") || !strcmp(field, "suffix")) {
+    if (!strcmp(field, "prefix") || !strcmp(field, "suffix") ||
+        !strcmp(field, "dropFirst") || !strcmp(field, "dropLast")) {
         SwVal window = sw_string_window(p, v, field, line);
         window.type = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
         return window;
@@ -5905,22 +5906,20 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(all ? CC_EQ : CC_LO, sw_read_slot(cursor), v.w[1])}};
     }
     int pop = !strcmp(field, "popFirst");
-    int drop = !strcmp(field, "dropFirst");
-    if (pop || drop) {
+    if (pop) {
         if (p->types[v.type].kind != SW_T_SCALAR_SLICE)
             sw_die(line, "expected a Unicode scalar slice");
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
         int mutable_self = v.lv_var && !strcmp(v.lv_var->name, "self") && p->in_mutating_method;
-        if (pop && !v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
+        if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
             sw_die(line, "popFirst requires a mutable scalar slice");
     } else if (strcmp(field, "first")) sw_die(line, "unsupported scalar sequence member '%s'", field);
     SwVal head = sw_string_first(p, v, line);
-    if (pop || drop) {
+    if (pop) {
         SwVal tail = {.type = v.type, .n = 2,
                       .w = {sw_array_elem_addr(p, v.w[0], head.w[2], line),
                             sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], head.w[2], WIRE_NONE, 0)}};
-        if (drop) return tail;
         sw_lv_store_wires(p, v, tail, line);
     }
     return head;
