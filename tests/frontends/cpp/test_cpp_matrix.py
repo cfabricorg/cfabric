@@ -354,20 +354,35 @@ def main():
 
     if args.perf:
         # Compact table: one row per program, representative backends only.
+        # Fastest compile / run and smallest size per row are highlighted
+        # (bold green); PASS green, FAIL red.
+        use_color = (sys.stdout.isatty() or "CF_MATRIX_COLOR" in os.environ) \
+            and "NO_COLOR" not in os.environ
+        def win(txt):
+            return f"\x1b[1;32m{txt}\x1b[0m" if use_color else txt
         def human_sz(v):
             if v is None:
                 return "-"
             if v < 1024:
                 return f"{v}B"
             return f"{v / 1024:.1f}K"
-        def cell(det):
-            met = (det or {}).get("metrics") or {}
-            def fms(x):
-                return "-" if x is None else f"{x:.0f}"
-            return f"{fms(met.get('compile_ms'))}/{fms(met.get('run_ms'))}/{human_sz(met.get('size_bytes'))}"
+        def met_of(det):
+            m = (det or {}).get("metrics") or {}
+            return m.get("compile_ms"), m.get("run_ms"), m.get("size_bytes")
+        def cell(mets, idx):
+            toks = []
+            for comp, val in enumerate(mets[idx]):
+                txt = "-" if val is None else (f"{val:.0f}" if comp < 2 else human_sz(val))
+                best = min((m[comp] for m in mets if m[comp] is not None), default=None)
+                if use_color and val is not None and best is not None and val == best:
+                    txt = win(txt)
+                toks.append(txt)
+            plain = "/".join("-" if v is None else (f"{v:.0f}" if c < 2 else human_sz(v))
+                             for c, v in enumerate(mets[idx]))
+            return " " * max(0, 15 - len(plain)) + "/".join(toks)
         print()
         hdr = (f"{'program':24s} {'result':7s} {'cfabric-jit':>15s} {'g++-O2':>15s} {'clang++-O2':>15s}")
-        print("compile/run/size per backend (ms, bytes):")
+        print("compile/run/size per backend (ms, bytes); bold green = row winner:")
         print(hdr)
         print("-" * len(hdr))
         for name in sorted(rows):
@@ -377,8 +392,13 @@ def main():
             verdict = "PASS" if all(
                 rows[name]["verdict"].get(n) in ("pass", "skip")
                 for n in bnames if n.startswith("cfabric")) else "FAIL"
-            print(f"{name:24s} {verdict:7s} {cell(det.get('cfabric-jit')):>15s} "
-                  f"{cell(det.get('g++-O2')):>15s} {cell(det.get('clang++-O2')):>15s}")
+            if use_color:
+                verdict = f"\x1b[32m{verdict}\x1b[0m" if verdict == "PASS" else f"\x1b[31m{verdict}\x1b[0m"
+                pad = " " * (7 - len(rows[name]["verdict"].get("cfabric-jit", "")) - 3)
+            else:
+                pad = " " * (7 - len(verdict))
+            mets = [met_of(det.get(n)) for n in ("cfabric-jit", "g++-O2", "clang++-O2")]
+            print(f"{name:24s} {verdict}{pad} " + " ".join(cell(mets, i) for i in range(3)))
 
     if args.json:
         Path(args.json).write_text(json.dumps(
