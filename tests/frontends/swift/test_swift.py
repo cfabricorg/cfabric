@@ -9321,6 +9321,21 @@ print(Set(all).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_path_components():
+    source = r"""import Foundation
+let url = URL(fileURLWithPath: "/tmp/abc/xyz", isDirectory: true)
+print(url.pathComponents.count)
+print(url.pathComponents.joined(separator: ","))
+print(URL(fileURLWithPath: "/", isDirectory: true).pathComponents.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\n/,tmp,abc,xyz\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12743,6 +12758,7 @@ def run_fast_tier(s2_cases):
     check_optional_initializer()
     check_drop_predicate()
     check_flatmap_set()
+    check_path_components()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -4435,11 +4435,16 @@ static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int lin
 }
 
 static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) {
-    sw_expect_sym(p, "(");
+    int path = p->types[s.type].kind == SW_T_URL;
+    if (!path) sw_expect_sym(p, "(");
     uint16_t separator = WIRE_NONE, limit = WIRE_NONE, omit = WIRE_NONE;
     SwLexer predicate = {0};
     SwVal delimiter = {0};
-    if (components) {
+    if (path) {
+        separator = sw_const('/');
+        s.type = SW_TYPE_STRING;
+        s.n = 2;
+    } else if (components) {
         sw_expect_word(p, "separatedBy");
         sw_expect_sym(p, ":");
         delimiter = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
@@ -4471,7 +4476,7 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
             } else omit = sw_bool_wire(p, arg, "omittingEmptySubsequences", line);
         }
     }
-    sw_expect_sym(p, ")");
+    if (!path) sw_expect_sym(p, ")");
     /* A count-only consumer needs no array of substring descriptors. */
     SwLexer look = p->lex;
     int counting = sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "count");
@@ -4481,13 +4486,19 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     if (!counting) {
         if (components) s = sw_copy_aggregate_field(p, s, SW_TYPE_STRING, line);
         uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, s.w[1], sw_const(1), WIRE_NONE, 0);
-        if (omit != WIRE_NONE) words = sw_node(OP_ADD, FLAG_PURE, 0, words, words, WIRE_NONE, 0);
+        if (omit != WIRE_NONE || path) words = sw_node(OP_ADD, FLAG_PURE, 0, words, words, WIRE_NONE, 0);
         base = sw_field_arena_alloc_words(p, words, line);
     }
     unsigned cursor = sw_new_slot(p->core), start = sw_new_slot(p->core), count = sw_new_slot(p->core);
-    sw_write_slot(cursor, sw_const(0));
-    sw_write_slot(start, sw_const(0));
-    sw_write_slot(count, sw_const(0));
+    /* File URLs store an absolute path. Its leading slash is the first
+     * component, including when the path is just the root directory. */
+    if (path && !counting) {
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, s.w[0], 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, sw_const(1), 8);
+    }
+    sw_write_slot(cursor, sw_const(path));
+    sw_write_slot(start, sw_const(path));
+    sw_write_slot(count, sw_const(path));
     uint32_t loop = cf_new_label(line), emit = cf_new_label(line), next = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t pos = sw_read_slot(cursor);
@@ -4537,7 +4548,7 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     sw_write_slot(start, sw_read_slot(cursor));
     sw_node(OP_BRZ, 0, 0, end, WIRE_NONE, WIRE_NONE, loop);
     if (counting) return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_read_slot(count)}};
-    int elem = components ? SW_TYPE_STRING : sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
+    int elem = components || path ? SW_TYPE_STRING : sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
     return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, sw_read_slot(count)}};
 }
 
@@ -5299,6 +5310,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
             if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
                 v = sw_standardized_url(p, v, line);
+            else if (!strcmp(field, "pathComponents")) v = sw_string_split(p, v, 0, line);
             else v = sw_url_member(p, v, field, line);
             continue;
         }
