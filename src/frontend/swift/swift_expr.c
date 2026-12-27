@@ -4448,6 +4448,7 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     uint16_t separator = WIRE_NONE, limit = WIRE_NONE, omit = WIRE_NONE;
     SwLexer predicate = {0};
     SwVal delimiter = {0};
+    int spaces = 0, lines = 0;
     if (path) {
         separator = sw_const('/');
         s.type = SW_TYPE_STRING;
@@ -4455,7 +4456,13 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     } else if (components) {
         sw_expect_word(p, "separatedBy");
         sw_expect_sym(p, ":");
-        delimiter = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        if (sw_accept_sym(p, ".")) {
+            int both = !strcmp(p->lex.t.text, "whitespacesAndNewlines");
+            spaces = both || !strcmp(p->lex.t.text, "whitespaces");
+            lines = both || !strcmp(p->lex.t.text, "newlines");
+            if (!spaces && !lines) sw_die(line, "expected a character set separator");
+            sw_next(&p->lex);
+        } else delimiter = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
         omit = sw_const(0);
     } else if (!strcmp(p->lex.t.text, "whereSeparator")) {
         sw_next(&p->lex);
@@ -4520,7 +4527,9 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     sw_write_slot(cursor, after);
     SwVal scalar = {.n = 2, .w = {addr, width}};
     uint16_t match;
-    if (components) {
+    if (spaces || lines) {
+        match = sw_whitespace(sw_scalar_code(p, scalar, line), spaces, lines, 1);
+    } else if (components) {
         SwVal tail = sw_string_view(p, s, pos, s.w[1], SW_T_STRING, line);
         uint16_t prefix = sw_string_has_affix(p, tail, delimiter, 0, line).w[0];
         match = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, prefix,
