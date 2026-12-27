@@ -1171,6 +1171,9 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                ac->name, expected, nargs);
     unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
+        int type = f->ptypes[i];
+        if (sw_is_optional(p, type) && p->types[p->types[type].inner].kind != SW_T_CALLBACK &&
+            !sw_actor_value_type(p, type)) sw_die(line, "unsupported optional actor argument payload");
         if (p->types[f->ptypes[i]].kind == SW_T_VALUE_ARRAY && !sw_actor_value_type(p, f->ptypes[i]))
             sw_die(line, "unsupported actor array argument payload");
         if ((sw_is_struct(p, f->ptypes[i]) || sw_is_enum(p, f->ptypes[i])) &&

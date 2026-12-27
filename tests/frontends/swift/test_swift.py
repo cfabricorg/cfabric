@@ -1136,6 +1136,25 @@ print(await n)
     r = compiler("--lang=swift", "-e", source.replace("run(agent: Int)", "run(_ agent: String)"))
     assert r.returncode != 0 and "duplicate actor method" in r.stderr, r.stderr
 
+def check_actor_controls():
+    source = """import Foundation
+struct PID: Sendable { let value: Int }
+actor Runtime {
+    func run(_ n: Int, process: PID? = nil, pause: Bool = false, parent: UUID? = nil) -> Int {
+        if pause { return -1 }
+        if let process { return process.value }
+        if parent != nil { return 0 }
+        return n
+    }
+}
+let r = Runtime()
+let id = UUID()
+print(await r.run(7), await r.run(7, process: PID(value: 4)), await r.run(7, pause: true), await r.run(7, parent: id))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7 4 -1 0\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4094,6 +4113,7 @@ def run_fast_tier(s2_cases):
     check_actor_late_result()
     check_actor_string_defaults()
     check_actor_overloads()
+    check_actor_controls()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -4285,7 +4305,7 @@ def run_fast_tier(s2_cases):
          "requires an explicit init"),
         ("actor A { var x: Int }; print(1)",
          "requires an explicit init"),
-        ("actor A { func f(_ x: Bool) -> Int { return 1 } }; print(1)",
+        ("actor A { func f(_ x: Double) -> Int { return 1 } }; print(1)",
          "actor 'A' method parameters must be Int"),
         ('enum E { case s(String) }; actor A { func f() -> E { return .s("a") } }; print(1)',
          "actor 'A' method return type must be Int"),
