@@ -1050,8 +1050,8 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
         p->lex = saved;
         return value;
     }
-    if (p->types[type].kind == SW_T_FILE_MANAGER)
-        return (SwVal){.type = type, .n = 1, .w = {sw_system_singleton(p, SW_T_FILE_MANAGER, line)}};
+    if (p->types[type].kind == SW_T_FILE_MANAGER || p->types[type].kind == SW_T_URL_SESSION)
+        return (SwVal){.type = type, .n = 1, .w = {sw_system_singleton(p, p->types[type].kind, line)}};
     if (sw_is_struct(p, type)) {
         int position = (int)f->default_int[index];
         if (position < 0) return sw_static_value(p, &p->static_lets[-1 - position], line);

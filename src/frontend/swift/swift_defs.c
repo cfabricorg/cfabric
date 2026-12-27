@@ -2418,10 +2418,11 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                     sw_next(&p->lex);
                 }
                 sw_expect_sym(p, ")");
-            } else if (defaults && !is_inout && param.kind == SW_T_FILE_MANAGER) {
-                if (sw_accept_sym(p, ".")) sw_expect_word(p, "default");
+            } else if (defaults && !is_inout && (param.kind == SW_T_FILE_MANAGER || param.kind == SW_T_URL_SESSION)) {
+                int session = param.kind == SW_T_URL_SESSION;
+                if (sw_accept_sym(p, ".")) sw_expect_word(p, session ? "shared" : "default");
                 else if (sw_native_singleton_type(p) != ptypes[nparams])
-                    sw_die(line, "expected FileManager.default");
+                    sw_die(line, "expected %s", session ? "URLSession.shared" : "FileManager.default");
             } else if (defaults && !is_inout && param.kind == SW_T_STRUCT && sw_accept_sym(p, ".")) {
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected struct default member");
                 if (!strcmp(p->lex.t.text, "init")) {

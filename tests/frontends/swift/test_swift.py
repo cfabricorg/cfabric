@@ -5938,6 +5938,23 @@ for element in values {
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_session_defaults():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func shared(_ first: URLSession = .shared, _ second: URLSession = URLSession.shared) -> Bool {
+    first === second
+}
+print(shared(), shared(URLSession.shared))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9167,6 +9184,7 @@ def run_fast_tier(s2_cases):
     check_static_string_default()
     check_actor_sendable()
     check_uint32_ranges()
+    check_session_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
