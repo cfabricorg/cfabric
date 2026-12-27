@@ -4214,14 +4214,11 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
             }
             if (sw_is_actor(p, type)) continue;
             int value = sw_is_optional(p, type) ? p->types[type].inner : type;
-            if (value == SW_TYPE_BOOL || value == SW_TYPE_INT || p->types[value].kind == SW_T_UUID ||
-                sw_is_struct(p, value) || sw_is_enum(p, value)) continue;
-            if (p->types[type].kind == SW_T_URL || type == SW_TYPE_STRING ||
-                p->types[type].kind == SW_T_VALUE_ARRAY) continue;
-            /* Struct fields may still refer to later declarations. Validate
-             * their payloads when the call is lowered after layout. */
-            if (sw_is_optional(p, type)) type = p->types[type].inner;
-            if (p->types[type].kind == SW_T_CALLBACK) continue;
+            /* Aggregate layout can still depend on later declarations.
+             * Validate those recursively at the send site. */
+            if (sw_is_struct(p, value) || sw_is_enum(p, value) ||
+                p->types[value].kind == SW_T_VALUE_ARRAY || p->types[value].kind == SW_T_CALLBACK ||
+                sw_actor_value_type(p, type)) continue;
         }
         sw_die(line, "actor '%s' %s parameters must be Int or native structs, enums, URLs, strings or callbacks", ac->name, kind);
     }

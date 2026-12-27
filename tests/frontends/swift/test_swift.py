@@ -4102,6 +4102,27 @@ print(waiters.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_optional_url():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+actor Store {
+    let url: URL?
+    init(url: URL? = nil) { self.url = url }
+    func path() -> String { url?.path ?? "none" }
+}
+let empty = Store()
+let local = Store(url: URL(fileURLWithPath: "/tmp/example"))
+print(await empty.path(), await local.path())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "none /tmp/example\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7227,6 +7248,7 @@ def run_fast_tier(s2_cases):
     check_session_task()
     check_closure_loop()
     check_continuation_array()
+    check_actor_optional_url()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
