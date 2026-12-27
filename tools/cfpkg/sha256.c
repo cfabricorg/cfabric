@@ -2,6 +2,26 @@
 
 #include <string.h>
 
+#ifdef CFPKG_COMMONCRYPTO
+void cfpkg_sha256_init(CfPkgSha256 *ctx) {
+    CC_SHA256_Init(ctx);
+}
+
+void cfpkg_sha256_update(CfPkgSha256 *ctx, const void *data, size_t length) {
+    const unsigned char *bytes = data;
+    /* CommonCrypto accepts a 32-bit byte count. */
+    while (length) {
+        CC_LONG n = length > UINT32_MAX ? UINT32_MAX : (CC_LONG)length;
+        CC_SHA256_Update(ctx, bytes, n);
+        bytes += n;
+        length -= n;
+    }
+}
+
+void cfpkg_sha256_final(CfPkgSha256 *ctx, unsigned char digest[32]) {
+    CC_SHA256_Final(digest, ctx);
+}
+#else
 static const uint32_t k[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
     0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -112,6 +132,8 @@ void cfpkg_sha256_final(CfPkgSha256 *ctx, unsigned char digest[32]) {
         digest[j * 4 + 3] = (unsigned char)(ctx->state[j]);
     }
 }
+
+#endif
 
 void cfpkg_sha256_hex(const unsigned char digest[32], char out[65]) {
     static const char hex[] = "0123456789abcdef";

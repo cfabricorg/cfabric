@@ -4,12 +4,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(__APPLE__) && !defined(__CFABRIC__)
+#include <CommonCrypto/CommonDigest.h>
+#define CFPKG_COMMONCRYPTO 1
+typedef CC_SHA256_CTX CfPkgSha256;
+#else
 typedef struct {
     uint32_t state[8];
     uint64_t bitlen;
     unsigned char data[64];
     size_t datalen;
 } CfPkgSha256;
+#endif
 
 void cfpkg_sha256_init(CfPkgSha256 *ctx);
 void cfpkg_sha256_update(CfPkgSha256 *ctx, const void *data, size_t length);
