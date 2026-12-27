@@ -1210,6 +1210,55 @@ static bool is_base_of_types(CppType base, CppType derived) {
     return false;
 }
 
+/* Constexpr-object member values, recorded at declaration time so
+ * const evaluation can resolve sizes like `int arr[_x.i]` and
+ * conversion-operator results on constexpr locals. Keyed by stack
+ * offset (locals of the current function) or global offset. */
+typedef struct {
+    bool used;
+    bool is_global;
+    uint32_t off;
+    int nvals;
+    uint32_t field_off[16];
+    int64_t vals[16];
+} ConstObjRec;
+static ConstObjRec const_objs[512];
+static int n_const_objs;
+static void const_obj_reset(void) {
+    memset(const_objs, 0, sizeof(const_objs));
+    n_const_objs = 0;
+}
+static void const_obj_record(bool is_global, uint32_t off, uint32_t field_off, int64_t v) {
+    ConstObjRec *r = NULL;
+    for (int i = 0; i < n_const_objs; i++)
+        if (const_objs[i].used && const_objs[i].is_global == is_global &&
+            const_objs[i].off == off) { r = &const_objs[i]; break; }
+    if (!r) {
+        if (n_const_objs >= 512) return;
+        r = &const_objs[n_const_objs++];
+        memset(r, 0, sizeof(*r));
+        r->used = true;
+        r->is_global = is_global;
+        r->off = off;
+    }
+    for (int i = 0; i < r->nvals; i++)
+        if (r->field_off[i] == field_off) { r->vals[i] = v; return; }
+    if (r->nvals < 16) {
+        r->field_off[r->nvals] = field_off;
+        r->vals[r->nvals] = v;
+        r->nvals++;
+    }
+}
+static bool const_obj_lookup(bool is_global, uint32_t off, uint32_t field_off, int64_t *out) {
+    for (int i = 0; i < n_const_objs; i++) {
+        ConstObjRec *r = &const_objs[i];
+        if (!r->used || r->is_global != is_global || r->off != off) continue;
+        for (int j = 0; j < r->nvals; j++)
+            if (r->field_off[j] == field_off) { *out = r->vals[j]; return true; }
+    }
+    return false;
+}
+
 static bool const_eval_local(CppExpr *e, int64_t *out) {
     /* TU consts first (handled by caller fallback), then local const vars */
     if (!e) return false;
@@ -1328,11 +1377,168 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
         if (!const_eval_local(e->a, &c)) return false;
         return const_eval_local(c ? e->b : e->c, out);
     }
+    if (e->kind == CE_MEMBER && e->a &&
+        (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT)) {
+        /* member of a constexpr object (tracked at its declaration) */
+        const char *mn = e->name;
+        if (!strncmp(mn, "->", 2)) mn += 2;
+        else if (mn[0] == '.') mn += 1;
+        CppVar *v = var_lookup_scoped(e->a->name);
+        if (v && v->type.struct_id >= 0 && v->type.ptr == 0) {
+            int fowner = -1;
+            uint32_t foff = 0;
+            CppField *f = lookup_field(v->type.struct_id, mn, &fowner, &foff, 0);
+            if (f) {
+                if (const_obj_lookup(v->is_global, v->is_global ? v->goff : v->off, foff, out))
+                    return true;
+                if (v->is_global) {
+                    /* fall back to the global's brace initializer */
+                    for (int i = 0; i < TU->nglobal; i++) {
+                        CppGlobal *g = &TU->globals[i];
+                        if (g->allocated && g->off == v->goff && g->init &&
+                            g->init->kind == CE_INITLIST) {
+                            CppStruct *s = &TU->structs[v->type.struct_id];
+                            int fidx = (int)(f - s->fields);
+                            if (fidx >= 0 && fidx < g->init->nargs)
+                                return const_eval_local(g->init->args[fidx], out);
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
     return false;
 }
 
 bool cpp_const_eval_expr(CppExpr *e, int64_t *out) {
     return const_eval_local(e, out);
+}
+
+/* const evaluation with constructor-parameter bindings (for tracking
+ * constexpr object fields set from ctor-init lists) */
+static bool const_eval_bound(CppExpr *e, const char **names, int64_t *vals, int nb,
+                             int64_t *out, int depth) {
+    if (!e || depth > 16) return false;
+    if (e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) {
+        for (int i = 0; i < nb; i++)
+            if (names[i] && !strcmp(names[i], e->name)) { *out = vals[i]; return true; }
+        return const_eval_local(e, out);
+    }
+    if (e->kind == CE_UN && (e->op == TOP_MINUS || e->op == TOP_PLUS ||
+                             e->op == TOP_BANG || e->op == TOP_TILDE)) {
+        int64_t a;
+        if (!const_eval_bound(e->a, names, vals, nb, &a, depth + 1)) return false;
+        switch (e->op) {
+        case TOP_MINUS: *out = -a; break;
+        case TOP_PLUS: *out = a; break;
+        case TOP_BANG: *out = !a; break;
+        default: *out = ~a; break;
+        }
+        return true;
+    }
+    if (e->kind == CE_CAST) return const_eval_bound(e->a, names, vals, nb, out, depth + 1);
+    if (e->kind == CE_TERN) {
+        int64_t c;
+        if (!const_eval_bound(e->a, names, vals, nb, &c, depth + 1)) return false;
+        return const_eval_bound(c ? e->b : e->c, names, vals, nb, out, depth + 1);
+    }
+    if (e->kind == CE_BIN && e->op != TOP_COMMA) {
+        int64_t a, b;
+        if (!const_eval_bound(e->a, names, vals, nb, &a, depth + 1) ||
+            !const_eval_bound(e->b, names, vals, nb, &b, depth + 1)) return false;
+        switch (e->op) {
+        case TOP_PLUS: *out = a + b; break;
+        case TOP_MINUS: *out = a - b; break;
+        case TOP_STAR: *out = a * b; break;
+        case TOP_SLASH: *out = b ? a / b : 0; break;
+        case TOP_PERCENT: *out = b ? a % b : 0; break;
+        case TOP_LSHIFT: *out = a << b; break;
+        case TOP_RSHIFT: *out = a >> b; break;
+        case TOP_AMP: *out = a & b; break;
+        case TOP_PIPE: *out = a | b; break;
+        case TOP_CARET: *out = a ^ b; break;
+        case TOP_EQ: *out = a == b; break;
+        case TOP_NE: *out = a != b; break;
+        case TOP_LT: *out = a < b; break;
+        case TOP_GT: *out = a > b; break;
+        case TOP_LE: *out = a <= b; break;
+        case TOP_GE: *out = a >= b; break;
+        case TOP_LAND: *out = a && b; break;
+        case TOP_LOR: *out = a || b; break;
+        default: return false;
+        }
+        return true;
+    }
+    return const_eval_local(e, out);
+}
+
+/* Record constant field values of a just-declared struct object. */
+static void record_const_obj_decl(bool is_global, uint32_t off, int sid, CppDeclarator *cd) {
+    if (noemit > 0 || sid < 0) return;
+    CppStruct *s = &TU->structs[sid];
+    int64_t v;
+    if (cd->init && cd->init->kind == CE_INITLIST) {
+        for (int i = 0; i < cd->init->nargs && i < s->nfields; i++)
+            if (const_eval_local(cd->init->args[i], &v))
+                const_obj_record(is_global, off, s->fields[i].offset, v);
+        return;
+    }
+    if (cd->nctor_args > 0) {
+        /* bind ctor parameters to constant argument values */
+        const char *names[CPP_MAX_PARAMS];
+        int64_t vals[CPP_MAX_PARAMS];
+        int nb = 0;
+        CppFunction *ctor = NULL;
+        for (int i = 0; i < s->nmethods; i++) {
+            CppFunction *mf = &TU->fns[s->method_ids[i]];
+            if (mf->is_ctor && !mf->is_tpl_prototype &&
+                mf->nparams - 1 == cd->nctor_args) { ctor = mf; break; }
+        }
+        if (ctor) {
+            for (int i = 0; i < cd->nctor_args && i < CPP_MAX_PARAMS; i++) {
+                int64_t av;
+                const char *pn = (1 + i < ctor->nparams) ? ctor->params[1 + i].name : "";
+                if (pn[0] && const_eval_local(cd->ctor_args[i], &av)) {
+                    names[nb] = pn;
+                    vals[nb++] = av;
+                }
+            }
+            bool inited[CPP_MAX_FIELDS];
+            memset(inited, 0, sizeof(inited));
+            for (int ci = 0; ci < ctor->nctor_inits; ci++) {
+                int fowner = -1;
+                uint32_t foff = 0;
+                CppField *f = lookup_field(sid, ctor->ctor_inits[ci].field, &fowner, &foff, 0);
+                if (!f) continue;
+                CppExpr *iexpr9 = ctor->ctor_inits[ci].expr;
+                if (!iexpr9 && ctor->ctor_inits[ci].nargs >= 1)
+                    iexpr9 = ctor->ctor_inits[ci].args[0];
+                if (const_eval_bound(iexpr9, names, vals, nb, &v, 0)) {
+                    const_obj_record(is_global, off, foff, v);
+                    if (f >= s->fields && f < s->fields + s->nfields)
+                        inited[f - s->fields] = true;
+                }
+            }
+            for (int fi = 0; fi < s->nfields; fi++) {
+                if (inited[fi] || !s->fields[fi].def_init) continue;
+                if (const_eval_bound(s->fields[fi].def_init, names, vals, nb, &v, 0))
+                    const_obj_record(is_global, off, s->fields[fi].offset, v);
+            }
+        } else {
+            /* aggregate direct-initialization: arguments map to fields */
+            for (int i = 0; i < cd->nctor_args && i < s->nfields; i++)
+                if (const_eval_local(cd->ctor_args[i], &v))
+                    const_obj_record(is_global, off, s->fields[i].offset, v);
+        }
+        return;
+    }
+    if (!cd->init) {
+        /* default construction: NSDMIs only */
+        for (int fi = 0; fi < s->nfields; fi++)
+            if (s->fields[fi].def_init && const_eval_local(s->fields[fi].def_init, &v))
+                const_obj_record(is_global, off, s->fields[fi].offset, v);
+    }
 }
 
 static void resolve_type_dims(CppType *t, CppExpr **size_exprs, int nsize, int line) {
@@ -1351,6 +1557,16 @@ static void resolve_type_dims(CppType *t, CppExpr **size_exprs, int nsize, int l
                 if (cfn && cfn->body) {
                     CppExpr *rex = lambda_first_return_expr(cfn->body);
                     if (rex && const_eval_local(rex, &v)) done9 = true;
+                    if (!done9 && rex &&
+                        (rex->kind == CE_IDENT || rex->kind == CE_SCOPE_IDENT)) {
+                        /* return expr names a member of the constexpr object */
+                        int fowner9 = -1;
+                        uint32_t foff9 = 0;
+                        if (lookup_field(dv->type.struct_id, rex->name, &fowner9, &foff9, 0) &&
+                            const_obj_lookup(dv->is_global, dv->is_global ? dv->goff : dv->off,
+                                             foff9, &v))
+                            done9 = true;
+                    }
                 }
             }
             if (done9) t->dims[i] = (int32_t)v;
@@ -5388,6 +5604,18 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
             }
         }
         if (!ok) continue;
+        /* a generic-lambda parameter pack may bind zero arguments */
+        if (proto->variadic && proto->is_lambda_op && explicit_params > 0 && ok) {
+            const CppType *lpat = &proto->params[off + explicit_params - 1].type;
+            if (lpat->template_param >= 0) {
+                int gi = lpat->template_param;
+                if (!sb.has_type[gi]) {
+                    sb.types[gi] = nargs > 0 ? argt[explicit_params - 1]
+                                             : cpp_type_scalar(TY_VOID);
+                    sb.has_type[gi] = true;
+                }
+            }
+        }
         subst_fill_defaults(&synth, &sb, mt->nparams + base);
         for (int pi = base; pi < synth.nparams && ok; pi++) {
             if (synth.param_is_value[pi]) {
@@ -7378,6 +7606,18 @@ static void type_key_rec(const CppType *t, char *out, size_t cap, int depth) {
         inner.is_member_ptr = 0;
         inner.member_class = -1;
         type_key_rec(&inner, out, cap, depth + 1);
+        return;
+    }
+    if (t->fn_sig > 0 && TU && t->fn_sig <= TU->nfn_sig) {
+        CppFnSig *sig = &TU->fn_sigs[t->fn_sig - 1];
+        if (t->ptr > 0) strncat(out, "P", cap - strlen(out) - 1);
+        strncat(out, "F", cap - strlen(out) - 1);
+        type_key_rec(&sig->ret, out, cap, depth + 1);
+        if (sig->nparams == 0) strncat(out, "v", cap - strlen(out) - 1);
+        for (int i = 0; i < sig->nparams && i < CPP_MAX_PARAMS; i++)
+            type_key_rec(&sig->params[i], out, cap, depth + 1);
+        if (sig->variadic) strncat(out, "z", cap - strlen(out) - 1);
+        strncat(out, "E", cap - strlen(out) - 1);
         return;
     }
     if (t->ptr > 0 || t->ndims > 0) {
@@ -13464,6 +13704,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         uint32_t off = stack_alloc(sz, cpp_type_align(&type));
         CppVar *v = var_push(cd->name, type);
         v->off = off;
+        record_const_obj_decl(false, off, type.struct_id, cd);
         uint16_t addr = stack_addr(off);
         if (TU->structs[type.struct_id].is_wconv ||
             !strncmp(TU->structs[type.struct_id].name, "__cf_codecvt", 12)) {
@@ -14571,6 +14812,7 @@ static void lower_function(CppFunction *fn) {
     }
     c->start_node = g_cf.node_count;
     nvars = 0;
+    const_obj_reset();
     nscopes = 0;
     nbreak_stack = 0;
     ncontinue_stack = 0;
@@ -14960,6 +15202,12 @@ static void emit_init_globals_core(void) {
             if (!g->dyn_init || !g->init) continue;
             int64_t v;
             uint8_t mk = mem_kind_for(&g->type);
+            /* a captureless lambda global is just zero storage */
+            if (g->init->kind == CE_LAMBDA && g->type.struct_id >= 0 &&
+                g->type.ptr == 0 && g->type.ndims == 0 &&
+                TU->structs[g->type.struct_id].nfields == 0 &&
+                !strncmp(TU->structs[g->type.struct_id].name, "__cf_lambda_", 12))
+                continue;
             bool scalarish = g->type.struct_id < 0 ||
                 (g->type.struct_id >= 0 && TU->structs[g->type.struct_id].nfields == 1 &&
                  g->type.ptr == 0 && g->type.ndims == 0);

@@ -5183,6 +5183,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 advance();
                 bool scoped_enum = accept_ident("class");
                 scoped_enum = accept_ident("struct") || scoped_enum;
+                if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                    skip_attribute_spec();
                 char name[256] = "";
                 if (cur()->kind == TOP_IDENT) {
                     snprintf(name, sizeof(name), "%s", cur()->text);
@@ -6233,6 +6235,12 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
                 cpp_die(cur()->line, "function-pointer parameters are not supported yet");
             }
         }
+        /* parameter pack: `auto&&...args` / `Args... args` — the pack
+         * is modelled as one parameter plus a C-style variadic tail */
+        if (cur()->kind == TOP_ELLIPSIS) {
+            advance();
+            *variadic = true;
+        }
         if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
             snprintf(pname, sizeof(pname), "%s", cur()->text);
             advance();
@@ -7182,6 +7190,25 @@ static void mangle_struct_name(int sid, char *out, size_t cap) {
 }
 
 static void mangle_type(const CppType *t, char *out, size_t cap) {
+    if (t->fn_sig > 0 && P && t->fn_sig <= P->nfn_sig) {
+        /* function type: F<ret><params>E, pointer wraps with P */
+        CppFnSig *sig = &P->fn_sigs[t->fn_sig - 1];
+        char rbuf[256];
+        mangle_type(&sig->ret, rbuf, sizeof(rbuf));
+        out[0] = '\0';
+        if (t->ptr > 0) strncat(out, "P", cap - strlen(out) - 1);
+        strncat(out, "F", cap - strlen(out) - 1);
+        strncat(out, rbuf, cap - strlen(out) - 1);
+        if (sig->nparams == 0) strncat(out, "v", cap - strlen(out) - 1);
+        for (int i = 0; i < sig->nparams; i++) {
+            char pbuf[256];
+            mangle_type(&sig->params[i], pbuf, sizeof(pbuf));
+            strncat(out, pbuf, cap - strlen(out) - 1);
+        }
+        if (sig->variadic) strncat(out, "z", cap - strlen(out) - 1);
+        strncat(out, "E", cap - strlen(out) - 1);
+        return;
+    }
     if (t->ptr > 0 || t->ndims > 0) {
         CppType inner = *t;
         if (t->ptr > 0) inner.ptr--;
@@ -7845,6 +7872,22 @@ static void parse_tu_items(bool in_block) {
                 /* partial/explicit specialization of an existing class template */
                 int soff = 1;
                 char sqname[256] = "";
+                /* skip [[...]] between the class-key and the name */
+                while (tok_at(soff)->kind == TOP_LBRACK &&
+                       tok_at(soff + 1)->kind == TOP_LBRACK) {
+                    soff += 2;
+                    int adepth = 1;
+                    while (adepth > 0 && tok_at(soff)->kind != TOP_EOF) {
+                        if (tok_at(soff)->kind == TOP_LBRACK) adepth++;
+                        else if (tok_at(soff)->kind == TOP_RBRACK &&
+                                 tok_at(soff + 1)->kind == TOP_RBRACK) {
+                            soff += 2;
+                            adepth--;
+                            continue;
+                        }
+                        soff++;
+                    }
+                }
                 if (tok_at(soff)->kind == TOP_IDENT) {
                     snprintf(sqname, sizeof(sqname), "%s", tok_at(soff)->text);
                     soff++;
@@ -7860,6 +7903,8 @@ static void parse_tu_items(bool in_block) {
                     if (pidx >= 0) {
                         bool is_union2 = is_ident("union");
                         advance(); /* class/struct/union */
+                        if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                            skip_attribute_spec();
                         while (cur()->kind == TOP_IDENT) {
                             advance();
                             if (cur()->kind == TOP_COLONCOLON) advance();
