@@ -713,6 +713,11 @@ static void lex_directive(LexFrame *f) {
                 lex_push_frame(acopy, acopy, "", f->line);
                 lex_frames[lex_nframes - 1].bol = true;
             }
+            if (!macro_find("__CF_PRELUDE_ALGORITHM")) {
+                char *acopy2 = strdup(cf_prelude_algorithm);
+                lex_push_frame(acopy2, acopy2, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
             if (!macro_find("__CF_PRELUDE_UTILITY")) {
                 char *ucopy = strdup(cf_prelude_utility);
                 lex_push_frame(ucopy, ucopy, "", f->line);

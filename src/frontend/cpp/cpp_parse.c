@@ -12599,6 +12599,7 @@ static void parse_tu_items(bool in_block) {
                                 et9->param_is_pack[pi9] != tmpl.param_is_pack[pi9] ||
                                 et9->param_is_tpl[pi9] != tmpl.param_is_tpl[pi9]) { same9 = false; break; }
                         }
+                        if (et9->proto_fn.nparams != tmpl.proto_fn.nparams) same9 = false;
                         if (same9 && et9->proto_fn.nparams == tmpl.proto_fn.nparams) {
                             for (int pi9 = 0; pi9 < tmpl.proto_fn.nparams; pi9++) {
                                 CppType *aa9 = &et9->proto_fn.params[pi9].type;

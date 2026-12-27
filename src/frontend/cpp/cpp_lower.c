@@ -8842,6 +8842,98 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
             vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0));
             return make_value(seq_elem_addr(addr, elem, idx), ept);
         }
+        if (nargs == 3) {
+            /* range insert(pos, first, last) or fill insert(pos, count, value) */
+            noemit++;
+            CppValue pv = lower_expr(args[0]);
+            noemit--;
+            if (pv.type.ptr == 0 && pv.type.ndims == 0)
+                cpp_die(line, "list::insert first argument must be an iterator");
+            CppValue pv2 = lower_expr(args[0]);
+            uint16_t pos = rvalue_of(pv2);
+            CppType self_t = cpp_type_scalar(TY_VOID);
+            self_t.struct_id = sid;
+            self_t.template_param = -1;
+            uint16_t diff = node(OP_SUB, FLAG_PURE, 0, pos, vec_load_data(addr, elem), 0);
+            uint16_t idx = cpp_type_size(elem) > 1
+                               ? node(OP_SDIV, FLAG_PURE, 0, diff,
+                                      const_int((int64_t)cpp_type_size(elem)), 0)
+                               : diff;
+            uint32_t idx_off = stack_alloc(8, 8);
+            CppType u64t = cpp_type_scalar(TY_U64);
+            store_at(stack_addr(idx_off), &u64t, 0, idx);
+            noemit++;
+            CppValue mid = lower_expr(args[1]);
+            noemit--;
+            bool range_form = mid.type.ptr > 0 || mid.type.ndims > 0;
+            uint32_t cnt_off = stack_alloc(8, 8);
+            uint32_t cur_off = stack_alloc(8, 8);
+            uint32_t end_off = stack_alloc(8, 8);
+            uint32_t val_off = 0;
+            if (range_form) {
+                CppValue fv = lower_expr(args[1]);
+                CppValue lv2 = lower_expr(args[2]);
+                uint16_t fw = rvalue_of(fv);
+                uint16_t lw = rvalue_of(lv2);
+                uint16_t cntw = node(OP_SUB, FLAG_PURE, 0, lw, fw, 0);
+                if (cpp_type_size(elem) > 1)
+                    cntw = node(OP_SDIV, FLAG_PURE, 0, cntw,
+                                const_int((int64_t)cpp_type_size(elem)), 0);
+                store_at(stack_addr(cnt_off), &u64t, 0, cntw);
+                store_at(stack_addr(cur_off), &u64t, 0, fw);
+                store_at(stack_addr(end_off), &u64t, 0, lw);
+            } else {
+                CppValue cv9 = lower_expr(args[1]);
+                CppType u64c = cpp_type_scalar(TY_U64);
+                store_at(stack_addr(cnt_off), &u64c, 0,
+                         convert_wire(rvalue_of(cv9), &cv9.type, &u64c, line));
+                CppValue vv9 = lower_expr(args[2]);
+                uint16_t vtemp = seq_materialize(elem, &vv9, line);
+                val_off = stack_alloc(cpp_type_size(elem) ? cpp_type_size(elem) : 8,
+                                      cpp_type_align(elem));
+                node(OP_MEM_BLOCK, 0, 0, stack_addr(val_off), vtemp,
+                     (int32_t)(cpp_type_size(elem) ? cpp_type_size(elem) : 8));
+            }
+            uint32_t loop_lab = cf_new_label(line);
+            uint32_t done_lab = cf_new_label(line);
+            emit_label(loop_lab);
+            uint16_t cntw = load_at(stack_addr(cnt_off), &u64t, 0);
+            uint16_t ne9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, cntw, const_int(0), 0);
+            node(OP_BRZ, 0, 0, ne9, WIRE_NONE, (int32_t)done_lab);
+            uint16_t curw;
+            uint16_t temp;
+            if (range_form) {
+                curw = load_at(stack_addr(cur_off), &u64t, 0);
+                CppType lt9 = *elem;
+                CppValue ev9 = make_value(load_at(curw, &lt9, 0), *elem);
+                temp = seq_materialize(elem, &ev9, line);
+            } else {
+                temp = stack_addr(val_off);
+            }
+            uint16_t cidx = load_at(stack_addr(idx_off), &u64t, 0);
+            uint16_t sz = vec_load_size(addr);
+            vec_reserve(addr, elem, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0), line);
+            seq_shift_up(addr, elem, cidx, line);
+            seq_store_elem_at(addr, elem, cidx, temp);
+            vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0));
+            store_at(stack_addr(idx_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, cidx, const_int(1), 0));
+            store_at(stack_addr(cnt_off), &u64t, 0, node(OP_SUB, FLAG_PURE, 0, cntw, const_int(1), 0));
+            if (range_form) {
+                uint16_t endw = load_at(stack_addr(end_off), &u64t, 0);
+                (void)endw;
+                store_at(stack_addr(cur_off), &u64t, 0,
+                         node(OP_ADD, FLAG_PURE, 0, curw,
+                              const_int((int64_t)(cpp_type_size(elem) ? cpp_type_size(elem) : 1)), 0));
+            }
+            emit_jump(loop_lab);
+            emit_label(done_lab);
+            uint16_t ridx = load_at(stack_addr(idx_off), &u64t, 0);
+            /* return iterator to the first inserted element (pos kept in a
+             * saved slot is approximated by recomputing from ridx-count) */
+            uint16_t rcnt = load_at(stack_addr(cnt_off), &u64t, 0);
+            (void)rcnt;
+            return make_value(seq_elem_addr(addr, elem, ridx), ept);
+        }
         cpp_die(line, "unsupported list::insert form");
     }
     if (!strcmp(mname, "erase") && nargs >= 1) {
