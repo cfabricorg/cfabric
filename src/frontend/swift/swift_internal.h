@@ -94,6 +94,7 @@ typedef struct {
 typedef struct {
     char name[SW_FUNCTION_NAME_SIZE];
     int static_owner;
+    int rethrows_param; /* one-based index of the throwing callback */
     int ntypes;
     char tnames[SW_MAX_GEN_PARAMS][48];
     int nparams;

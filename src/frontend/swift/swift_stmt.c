@@ -1181,6 +1181,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         p->lex.t = save.t;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "throw")) {
+        if (p->gen_active_generic >= 0 && p->generics[p->gen_active_generic].rethrows_param)
+            sw_die(tok.line, "a rethrows function cannot throw independently");
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "CancellationError"))
             sw_die(tok.line, "only CancellationError can be thrown");

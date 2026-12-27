@@ -1707,6 +1707,22 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         effects |= SW_THROWS;
         sw_next(&p->lex);
     }
+    if (!effects && allow_effects && p->generic_decl >= 0 && p->lex.t.kind == SW_ID &&
+        !strcmp(p->lex.t.text, "rethrows")) {
+        SwGeneric *g = &p->generics[p->generic_decl];
+        if (g->owner_kind) sw_die(line, "rethrows requires a free or static generic function");
+        for (unsigned i = 0; i < nparams; i++) {
+            SwType cb = p->types[ptypes[i]];
+            if (cb.kind != SW_T_CALLBACK) continue;
+            SwType result = p->types[cb.inner];
+            if (result.kind != SW_T_EFFECT_RESULT || result.ref != SW_THROWS) continue;
+            if (g->rethrows_param) sw_die(line, "rethrows supports one throwing callback");
+            g->rethrows_param = (int)i + 1;
+        }
+        if (!g->rethrows_param) sw_die(line, "rethrows requires a throwing callback");
+        sw_next(&p->lex);
+        effects = SW_THROWS;
+    }
     int ret_type = 0;
     p->sig_has_result = sw_accept_sym(p, "->");
     if (p->sig_has_result) ret_type = sw_parse_type(p);

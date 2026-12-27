@@ -676,9 +676,21 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
                                       unsigned nargs, int line) {
     int types[SW_MAX_GEN_PARAMS];
     sw_generic_infer_types(p, g, args, nargs, line, types);
+    /* The callback ABI and success tag both depend on whether this
+     * invocation can throw, even for identical generic result types. */
+    int callback = g->rethrows_param - 1;
+    int plain = -1;
+    if (callback >= 0) {
+        int expected = sw_subst_type(p, g->ptypes[callback], types, g->ntypes);
+        SwType cb = p->types[expected];
+        int ordinary = sw_type_intern(p, SW_T_CALLBACK, cb.ref, p->types[cb.inner].inner);
+        if (args[callback].type == ordinary) plain = ordinary;
+        else if (args[callback].type != expected) sw_die(line, "incompatible rethrows callback");
+    }
     int gi = (int)(g - p->generics);
     for (int i = 0; i < p->gen_inst_count; i++) {
         if (p->gen_inst_generic[i] != gi) continue;
+        if (callback >= 0 && p->gen_inst[i].ptypes[callback] != args[callback].type) continue;
         int same = 1;
         for (int k = 0; k < g->ntypes; k++)
             if (p->gen_inst_types[i][k] != types[k]) { same = 0; break; }
@@ -699,10 +711,12 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
     for (int i = 0; i < g->nparams; i++) {
         snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", g->pnames[i]);
         int t = sw_subst_type(p, g->ptypes[i], types, g->ntypes);
+        if (i == callback && plain >= 0) t = plain;
         f->ptypes[i] = t;
         flat += sw_type_nvals(p, t);
     }
     f->ret_type = sw_subst_type(p, g->ret_type, types, g->ntypes);
+    if (plain >= 0) f->ret_type = p->types[f->ret_type].inner;
     f->flat_arity = flat;
     f->inout_mask = g->inout_mask;
     f->is_mutating = g->is_mutating;
