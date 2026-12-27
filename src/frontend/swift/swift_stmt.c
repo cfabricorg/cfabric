@@ -2419,6 +2419,11 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         (void)sw_accept_sym(p, ";");
         if (depth < p->break_floor)
             sw_die(tok.line, next ? "'continue' outside a loop" : "'break' outside a loop or switch");
+        if (p->repeat_exits[depth]) {
+            for (unsigned i = 0; i < p->break_vars[depth]; i++)
+                if (p->vars[i].deferred == SW_LOCAL_EMPTY || p->vars[i].deferred == SW_LOCAL_MAYBE)
+                    p->repeat_exits[depth][i] = SW_LOCAL_MAYBE;
+        }
         if (p->has_deinit)
             for (SwCleanup *s = p->cleanup; s && s != p->break_cleanup[depth]; s = s->outer)
                 sw_release_temps(p, s, tok.line);
@@ -2443,6 +2448,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (!repeat) sw_condition_clauses(p, end);
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(tok.line, "nested switch/while too deep");
+        /* A repeat body executes at least once. Record branches that
+         * bypass a deferred initialization before its condition or exit. */
+        unsigned char skipped[SW_MAX_VARS] = {0};
+        if (repeat) p->repeat_exits[p->break_depth] = skipped;
         p->break_vars[p->break_depth] = saved;
         p->break_cleanup[p->break_depth] = p->cleanup;
         p->continue_labels[p->break_depth] = cf_new_label(tok.line);
@@ -2453,6 +2462,11 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         p->loop_depth--;
         p->initialized_fields = before;
         p->break_depth--;
+        if (repeat) {
+            p->repeat_exits[p->break_depth] = NULL;
+            for (unsigned i = 0; i < saved; i++)
+                if (skipped[i]) p->vars[i].deferred = SW_LOCAL_MAYBE;
+        }
         sw_release_locals(p, saved, tok.line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)p->continue_labels[p->break_depth]);
@@ -2606,8 +2620,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+            int repeated = receiver->is_var && p->break_depth > 0 &&
+                           p->repeat_exits[p->break_depth - 1] && receiver->declaration_loop + 1 == p->loop_depth;
             if ((!receiver->is_var && receiver->deferred != SW_LOCAL_EMPTY) ||
-                receiver->declaration_loop != p->loop_depth)
+                (!repeated && receiver->declaration_loop != p->loop_depth))
                 sw_die(tok.line, "constant '%s' may only be initialized once", tok.text);
             p->lex = look;
             sw_next(&p->lex);

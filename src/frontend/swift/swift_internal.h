@@ -729,6 +729,7 @@ typedef struct {
     uint32_t break_labels[SW_MAX_BREAK];
     uint32_t continue_labels[SW_MAX_BREAK];
     SwCleanup *break_cleanup[SW_MAX_BREAK];
+    unsigned char *repeat_exits[SW_MAX_BREAK];
     int break_depth, break_floor, in_defer;
     int nest_depth;
     int in_condition;
