@@ -7054,9 +7054,27 @@ static bool array_reference_argument(VType target, VType source) {
                               array_of(target).element == array_of(source).element));
 }
 
+/* The descriptor is private. Raw pointers address the first element,
+ * including when a fixed array travels through a voidptr parameter. */
+static VValue fixed_array_address(VParser *p, VValue value, bool releasing) {
+    VType fixed = array_pointer_target(value.type);
+    if (!fixed || !array_of(fixed).length) return value;
+    uint16_t slot = typed_slot(p, VT_POINTER);
+    uint32_t done = label(p);
+    write_slot(p, slot, constant(p, VT_POINTER, 0));
+    branch(p, OP_BRZ, value.wire, done);
+    /* Inline storage belongs to its application allocation. Only an
+     * external buffer can be released independently by V free(). */
+    if (releasing) branch(p, OP_BRZ, load_field(p, value, &array_external_data).wire, done);
+    write_slot(p, slot, (VValue){.type = VT_POINTER, .wire = array_data(p, value)});
+    mark(p, done);
+    return read_slot(p, VT_POINTER, slot);
+}
+
 /* V voidptr parameters borrow an address. Values without stable storage
  * need a retained cell, including promoted scalars in a variadic tail. */
 static VValue void_pointer_argument(VParser *p, VValue value, bool variadic, int at) {
+    value = fixed_array_address(p, value, false);
     if (c_pointer(value.type) || callback_type(value.type) || (!variadic && is_int_zero(value))) return value;
     if (array_type(value.type))
         return (VValue){.type = VT_POINTER, .wire = array_data(p, value)};
@@ -7964,18 +7982,8 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     }
     VValue value = cast_operand(p, type);
     expect(p, ')', "')' after cast operand");
-    VType fixed = array_pointer_target(value.type);
-    if (type == VT_POINTER && fixed && array_of(fixed).length) {
-        /* A V fixed array starts at its first element. The descriptor is
-         * private to the frontend, so expose only the backing storage. */
-        uint16_t slot = typed_slot(p, VT_POINTER);
-        uint32_t done = label(p);
-        write_slot(p, slot, constant(p, VT_POINTER, 0));
-        branch(p, OP_BRZ, value.wire, done);
-        write_slot(p, slot, (VValue){.type = VT_POINTER, .wire = array_data(p, value)});
-        mark(p, done);
-        return read_slot(p, VT_POINTER, slot);
-    }
+    if (type == VT_POINTER && array_pointer_target(value.type))
+        value = fixed_array_address(p, value, false);
     if (underlying(value.type) == VT_ARRAY_VIEW && array_type(type) && !array_of(type).length) {
         if (!p->unsafe) cf_die(name.line, "V: casting an array descriptor requires unsafe");
         VValue size = load_field(p, value, &(VField){.type = VT_INT, .offset = V_ARRAY_ELEMENT_SIZE});
@@ -8084,12 +8092,12 @@ static void branch_on_application_address(VParser *p, VValue address, uint32_t f
 
 static VValue free_raw_bytes(VParser *p, int at, const VValue *receiver) {
     if (!p->unsafe) cf_die(at, "V: free requires unsafe");
-    const VType params[] = {VT_POINTER};
-    VValue args[MAX_CALL_ARGS];
-    if (receiver) {
-        expect(p, ')', "')' after free");
-        args[0] = coerce(p, VT_POINTER, *receiver, at, false);
-    } else parse_args(p, params, 0, 1, (VParameterMask){0}, false, args);
+    VValue value = receiver ? *receiver : call_argument(p, VT_POINTER, false);
+    if (!receiver) take(p, ',');
+    expect(p, ')', "')' after free");
+    value = fixed_array_address(p, value, true);
+    if (!receiver) value = void_pointer_argument(p, value, false, at);
+    VValue args[] = {coerce(p, VT_POINTER, value, at, false)};
     if (args[0].buffer_storage) {
         VValue storage = {.type = VT_POINTER, .wire = args[0].buffer_storage - 1};
         uint32_t unchecked = label(p);
@@ -8533,6 +8541,7 @@ static VValue foreign_argument(VParser *p, VType type, int at) {
     VValue address = foreign_record_address(p, type, at);
     if (address.type) return address;
     VValue arg = call_argument(p, type, false);
+    if (type == VT_POINTER) arg = fixed_array_address(p, arg, false);
     if (array_type(type) && array_of(type).length) {
         /* C array parameters decay to a pointer. V int elements need
          * narrowing to the C int stride on 64-bit hosts. */
@@ -12048,6 +12057,8 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
         }
     }
     VValue value = cast_operand(p, reference);
+    /* An explicit pointer cast consumes the address-of expression. */
+    value.pointer_identity = false;
     expect(p, ')', "')' after reference operand");
     if (alias_type(target) && underlying(target) == VT_STRING && underlying(value.type) == VT_STRING)
         return allocate_string_reference(p, value, reference, at);
@@ -12066,6 +12077,20 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
         }
     }
     VType source_array = array_pointer_target(value.type);
+    if (p->unsafe && !source_array && c_pointer(value.type) && array_type(target) && array_of(target).length) {
+        uint16_t slot = typed_slot(p, reference);
+        uint32_t done = label(p);
+        write_slot(p, slot, constant(p, reference, 0));
+        branch(p, OP_BRZ, value.wire, done);
+        VValue view = allocate_application(p, constant(p, VT_USIZE, V_ARRAY_HEADER), 8, "fixed array view", at);
+        view.type = target;
+        init_array(p, view, value.wire, constant(p, VT_INT, array_of(target).length));
+        store_field(p, view, &array_external_data, constant(p, VT_BOOL, 1));
+        view.type = reference;
+        write_slot(p, slot, view);
+        mark(p, done);
+        return read_slot(p, reference, slot);
+    }
     bool plain_record = comptime_struct_type(target) && !borrows_array(target);
     if (source_array && (scalar_pointer_target(reference) || underlying(reference) == VT_C_STRING || plain_record)) {
         if (!p->unsafe) cf_die(at, "V: casting an array reference to an element pointer requires unsafe");

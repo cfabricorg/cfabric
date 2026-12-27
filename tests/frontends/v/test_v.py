@@ -217,6 +217,8 @@ UPSTREAM = {
     "options/option_ptr_arg_none_test.v": "",
     "options/option_fixed_array_alias_assign_test.v": "",
     "pointers/addr_test.v": "",
+    "pointers/aligned_allocation_and_pointer_casts_test.c.v": "",
+    "concurrency/sync_channel_push_string_literal_test.v": "",
     "pointers/address_of_collection_named_receiver_test.v": "",
     "pointers/double_ref_deref_test.v": "",
     "pointers/heap_struct_test.v": "",
