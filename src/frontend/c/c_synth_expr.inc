@@ -1571,6 +1571,8 @@ static ExprVal synth_paren_lvalue(LVal *out_lv) {
     return ev;
 }
 
+static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs);
+static uint16_t compound_to_binop(uint16_t op);
 #include "frontend/objc/expr.inc"
 
 static ExprVal synth_postfix(LVal *out_lv, bool for_assignment) {
@@ -1855,14 +1857,26 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_as
             lv.kind = LV_NONE;
             char name[128], setter[136];
             objc_identifier(name, sizeof(name));
-            bool write = peek_kind() == TOK_ASSIGN;
+            uint16_t operation = peek_kind();
+            bool write = is_assign_op(operation);
             snprintf(setter, sizeof(setter), "set%c%s:", toupper((unsigned char)name[0]), name+1);
             const char *sel = write ? setter : name;
             const CfObjcMethod *method = objc_method(sel, NULL);
             if (!method || strlen(method->arguments) != (unsigned)write)
                 cf_die(cur_line(), "unknown Objective-C accessor '%s'", sel);
             ExprVal args[3] = {obj, objc_lookup("sel_registerName", sel)};
-            if (write) { cf_token_pos++; args[2] = synth_assign(); }
+            if (write) {
+                cf_token_pos++;
+                if (operation == TOK_ASSIGN) args[2] = synth_assign();
+                else {
+                    const CfObjcMethod *getter = objc_method(name, NULL);
+                    if (!getter || *getter->arguments || objc_geometry(getter))
+                        cf_die(cur_line(), "expected scalar Objective-C getter");
+                    ExprVal get[] = {obj, objc_lookup("sel_registerName", name)};
+                    ExprVal old = objc_call(cf_objc_dispatch(getter), get);
+                    args[2] = synth_binary_op(compound_to_binop(operation), old, synth_assign());
+                }
+            }
             ev = objc_geometry(method) ? objc_invoke(method, args) : objc_call(cf_objc_dispatch(method), args);
             if (write) { ev = args[2]; break; }
             continue;
