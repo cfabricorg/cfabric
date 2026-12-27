@@ -3532,6 +3532,7 @@ struct Wide: Readable {
     var a = Part()
     var b = Part()
     var c = Part()
+    var e = Part()
     var d = Part()
     func result(_ offset: Int) -> Int { a.n0 + d.n41 + offset }
     mutating func change(_ n: Int) { d.n41 = n }
@@ -4202,7 +4203,8 @@ let x = make()
 print(x.n0, x.n32, x.n47)
 """)
     assert r.returncode == 0 and r.stdout == "value0 value32 value47\n", (r.stdout, r.stderr)
-    limit = source + "\nstruct Large { let a: Wide; let b: Wide }"
+    padding = "; ".join(f"let n{i}: String" for i in range(32))
+    limit = source + "\nstruct Large { let a: Wide; let b: Wide; " + padding + " }"
     r = compiler("--lang=swift", "-e", limit + "; let tooWide: Large? = nil")
     assert r.returncode != 0 and "wire limit" in r.stderr, r.stderr
     r = compiler("--lang=swift", "-e", limit + "\nclass Table { var values: [Int: Large] = [:] }")

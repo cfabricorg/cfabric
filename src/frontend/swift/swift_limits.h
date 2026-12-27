@@ -5,8 +5,8 @@
  * place makes every limiter and generated check use the same numbers. */
 #define SW_MAX_FIELDS 16
 /* Keep ordinary tuples and class layouts independent of record arity.
- * 64 fields allow mixed scalar/string records within the call ABI. */
-#define SW_MAX_WIRES 192
+ * Wide values can exceed the direct call ABI and travel indirectly. */
+#define SW_MAX_WIRES 256
 #define SW_MAX_STRUCT_FIELDS 64
 #define SW_MAX_TYPES 1024
 #define SW_MAX_STRUCTS 512
