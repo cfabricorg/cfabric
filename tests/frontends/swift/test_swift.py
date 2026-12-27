@@ -5955,6 +5955,26 @@ print(shared(), shared(URLSession.shared))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_member_default():
+    source = r"""enum Quote {
+    static let width = 40
+    static let marker = ">"
+    static func show(_ count: Int = width, _ prefix: String = marker) {
+        print(prefix, count)
+    }
+}
+let width = 7
+Quote.show()
+Quote.show(width, "!")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "> 40\n! 7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9185,6 +9205,7 @@ def run_fast_tier(s2_cases):
     check_actor_sendable()
     check_uint32_ranges()
     check_session_defaults()
+    check_member_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

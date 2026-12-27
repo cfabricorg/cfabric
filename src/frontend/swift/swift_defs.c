@@ -2364,17 +2364,26 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         int default_pos = p->lex.pos;
         if ((defaults || nil_defaults) && sw_accept_sym(p, "=")) {
             SwType param = p->types[ptypes[nparams]];
-            SwStaticLet *constant = defaults && !is_inout && p->lex.t.kind == SW_ID &&
-                (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE || param.kind == SW_T_BOOL || param.kind == SW_T_STRING)
-                ? sw_qualified_default(p, NULL) : NULL;
+            SwStaticLet *constant = NULL;
+            int qualified = 0;
+            if (defaults && !is_inout && p->lex.t.kind == SW_ID &&
+                (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE ||
+                 param.kind == SW_T_BOOL || param.kind == SW_T_STRING)) {
+                constant = sw_qualified_default(p, NULL);
+                qualified = constant != NULL;
+                if (!constant && p->type_scope >= 0)
+                    constant = sw_static_let(p, p->type_scope, p->lex.t.text);
+            }
             if (constant) {
                 if (constant->type != ptypes[nparams] || constant->init_core || constant->task_local)
                     sw_die(line, "expected matching static literal default");
                 /* Negative string defaults identify a declaration instead of a source offset. */
                 defaults->default_int[nparams] = param.kind == SW_T_STRING
                     ? -1 - (constant - p->static_lets) : constant->literal.value;
-                sw_next(&p->lex);
-                sw_expect_sym(p, ".");
+                if (qualified) {
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, ".");
+                }
                 sw_next(&p->lex);
             } else if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
