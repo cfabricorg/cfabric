@@ -4328,10 +4328,21 @@ static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int li
 
 static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
     sw_expect_sym(p, "[");
-    SwVal key = sw_expr(p, 1);
-    sw_expect_sym(p, "]");
-    int range = sw_is_range(p, key.type);
     int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+    int prefix = sw_accept_sym(p, "..<");
+    int through = !prefix && sw_accept_sym(p, "...");
+    if (through && sw_accept_sym(p, "]"))
+        return sw_string_view(p, s, sw_const(0), s.w[1], SW_T_SUBSTRING, line);
+    SwVal key = sw_expr(p, 1);
+    int suffix = !prefix && !through && sw_accept_sym(p, "...");
+    sw_expect_sym(p, "]");
+    if (prefix || through || suffix) {
+        if (key.type != index) sw_die(line, "String slice bound requires String.Index");
+        sw_index_boundary(p, s, key.w[0], line);
+        uint16_t hi = through ? sw_index_step(p, s, key.w[0], 0, line) : key.w[0];
+        return sw_string_view(p, s, suffix ? key.w[0] : sw_const(0), suffix ? s.w[1] : hi, SW_T_SUBSTRING, line);
+    }
+    int range = sw_is_range(p, key.type);
     if ((range ? p->types[key.type].ref : key.type) != index)
         sw_die(line, "String subscript requires String.Index or a range of string indices");
     uint16_t lo = key.w[0], hi;
