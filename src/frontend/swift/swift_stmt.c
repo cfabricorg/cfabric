@@ -763,6 +763,7 @@ static void sw_condition_check(SwiftParser *p, uint16_t test, uint32_t fail,
 }
 
 void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
+    p->in_condition++;
     unsigned before = p->var_count;
     for (;;) {
         int line = p->lex.t.line;
@@ -844,6 +845,7 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
         }
         if (!sw_accept_sym(p, ",")) break;
     }
+    p->in_condition--;
 }
 
 

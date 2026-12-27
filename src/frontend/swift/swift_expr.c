@@ -5234,6 +5234,27 @@ static int sw_default_append_follows(SwLexer look) {
     return 1;
 }
 
+/* In a condition a brace after .first or .last normally opens the
+ * statement body. An explicit closure parameter or shorthand argument
+ * instead introduces a predicate, e.g. in a parenthesized expression. */
+static int sw_trailing_predicate(SwiftParser *p) {
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "{")) return 0;
+    if (!p->in_condition) return 1;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind == SW_ID) {
+        SwLexer param = look;
+        sw_next(&param);
+        if (param.t.kind == SW_ID && !strcmp(param.t.text, "in")) return 1;
+    }
+    while (look.t.kind != SW_EOF) {
+        if (look.t.kind == SW_SYM && (!strcmp(look.t.text, "{") || !strcmp(look.t.text, "}"))) break;
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "$")) return 1;
+        sw_next(&look);
+    }
+    return 0;
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     int chain_line = 0;
     uint32_t missing = 0;
@@ -5631,7 +5652,7 @@ SwVal sw_postfix(SwiftParser *p) {
                              !strcmp(field, "first"))) &&
             (!strcmp(field, "first") || !strcmp(field, "last"))) {
             int last = field[0] == 'l';
-            int predicate = !strcmp(p->lex.t.text, "{");
+            int predicate = sw_trailing_predicate(p);
             if (!strcmp(p->lex.t.text, "(")) {
                 SwLexer look = p->lex;
                 sw_next(&look);
@@ -5666,7 +5687,7 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (sw_is_range(p, v.type) && (!strcmp(field, "first") || !strcmp(field, "last"))) {
             int last = field[0] == 'l';
-            if (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "{")) {
+            if (!strcmp(p->lex.t.text, "(") || sw_trailing_predicate(p)) {
                 v = sw_array_transform(p, v, last ? SW_LAST_INDEX : SW_FIRST_INDEX, line);
             } else {
                 SwType range = p->types[v.type];

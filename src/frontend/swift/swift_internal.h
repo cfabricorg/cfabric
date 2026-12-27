@@ -723,6 +723,7 @@ typedef struct {
     SwCleanup *break_cleanup[SW_MAX_BREAK];
     int break_depth, break_floor, in_defer;
     int nest_depth;
+    int in_condition;
     SwTransformScope *transform;
     int cur_ret_type;
     int in_value_method;

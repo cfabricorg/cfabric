@@ -11416,6 +11416,23 @@ print(before[1].context?.replacement ?? "missing")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_last_condition():
+    source = r"""let names = ["a","b"]
+if let last = names.last { print(last) }
+if let first = names.indices.first { print(first) }
+for i in names.indices {
+    if i == names.indices.last { print(i) }
+}
+if let found = (names.first { $0 == "b" }) { print(found) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "b\n0\n1\nb\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14947,6 +14964,7 @@ def run_fast_tier(s2_cases):
     check_set_sorted()
     check_set_window()
     check_optional_element_store()
+    check_last_condition()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
