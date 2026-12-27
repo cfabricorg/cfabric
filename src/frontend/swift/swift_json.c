@@ -335,7 +335,10 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
             sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
             sw_node(OP_BRZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, rejected);
         }
-        if (sd->encode_single) {
+        if (sd->encode_getter) {
+            SwVal payload = sw_value_call_method(p, v.type, sd->name, sd->encode_getter, v, line);
+            json_write(p, data, payload, success, strategy, line);
+        } else if (sd->encode_single) {
             json_write(p, data, sw_struct_field(p, v, sd->encode_single - 1), success, strategy, line);
         } else {
             json_text(p, data, "{", line);

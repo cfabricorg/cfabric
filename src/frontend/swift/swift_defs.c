@@ -2943,9 +2943,17 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
             sw_expect_sym(p, ".");
         }
         int i = sw_struct_field_index(sd, p->lex.t.text);
-        if (i < 0 || !sw_derivable_field(p, sd->fields[i].type, SW_DERIVE_ENCODE))
-            sw_die(body.line, "expected encodable stored field for single-value container");
-        sd->encode_single = i + 1;
+        if (i >= 0) {
+            if (!sw_derivable_field(p, sd->fields[i].type, SW_DERIVE_ENCODE))
+                sw_die(body.line, "expected encodable stored field for single-value container");
+            sd->encode_single = i + 1;
+        } else {
+            int mi = sw_struct_member_index(sd, p->lex.t.text, 1);
+            if (mi < 0 || sd->methods[mi].is_mutating ||
+                !sw_derivable_field(p, sd->methods[mi].ret_type, SW_DERIVE_ENCODE))
+                sw_die(body.line, "expected encodable property for single-value container");
+            sd->encode_getter = &sd->methods[mi];
+        }
         sw_next(&p->lex);
         sw_expect_sym(p, ")");
         (void)sw_accept_sym(p, ";");

@@ -290,6 +290,7 @@ typedef struct {
     enum { SW_ENCODE_ALWAYS, SW_ENCODE_NONEMPTY, SW_ENCODE_TRUE } encode_if[SW_MAX_STRUCT_FIELDS];
     SwFunc *encode_method[SW_MAX_STRUCT_FIELDS];
     int encode_receiver[SW_MAX_STRUCT_FIELDS];
+    SwFunc *encode_getter;
     int encode_single; /* one-based index of single-value payload */
     int encode_guard; /* one-based index of optional required to be nil */
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
