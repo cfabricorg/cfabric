@@ -3745,7 +3745,7 @@ def check_guard_continue():
             byID[value] = first
             continue
         }
-        total = total + old
+        total += old
     }
     return total
 }
@@ -3754,14 +3754,14 @@ var sum = 0
 for i in 1...4 {
     switch i {
     case 2: continue
-    default: sum = sum + i
+    default: sum += i
     }
 }
 var n = 0
 while n < 4 {
-    n = n + 1
+    n += 1
     if n == 3 { continue }
-    sum = sum + n
+    sum += n
 }
 print(sum)
 """
@@ -3769,6 +3769,8 @@ print(sum)
     assert r.returncode == 0 and r.stdout == "5\n15\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", source.replace("continue", "print(first)", 1))
     assert r.returncode != 0 and "guard else must exit" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "let x = 1; x += 2")
+    assert r.returncode != 0 and "immutable" in r.stderr, r.stderr
     r = compiler("--lang=swift", "-e", "continue")
     assert r.returncode != 0 and "outside a loop" in r.stderr, r.stderr
     cleanup = """

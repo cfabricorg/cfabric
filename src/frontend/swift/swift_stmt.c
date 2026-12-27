@@ -1292,7 +1292,7 @@ int sw_assignment_ahead(const SwLexer *lex, int direct) {
         return 1;
     if (!strcmp(tmp.t.text, "+=") || !strcmp(tmp.t.text, "-=") ||
         !strcmp(tmp.t.text, "*=") || !strcmp(tmp.t.text, "/="))
-        return direct || saw_bang || saw_field;
+        return direct || saw_bang || saw_field || !saw_subscript;
     return 0;
 }
 
@@ -1698,6 +1698,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
              !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/="))) {
             int line = p->lex.t.line;
+            if (rootv && !saw_field && !saw_bang && !rootv->is_var)
+                sw_die(line, "cannot assign to immutable value '%s'", tok.text);
             char op[4];
             snprintf(op, sizeof(op), "%s", p->lex.t.text);
             sw_next(&p->lex);
