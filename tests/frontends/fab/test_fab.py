@@ -133,6 +133,42 @@ main():
     print("  [PASS] .fab natural types (int, float, # comments, optional : type & -> ret, struct)")
 
 
+def test_half_open_ranges():
+    code = """
+total(n: i32) -> int = 0..<n | sum
+
+main() -> i32:
+    count := 0
+    for i in 0 ..< 3:
+        for j in 0..<3:
+            count += i * 3 + j
+    for i in 3..<3:
+        count += 1
+    for i in 1+1 ..< 2+3:
+        count += i
+    if count != 45 or total(5) != 10 or total(0) != 0:
+        return 1
+    return 0
+"""
+    run = subprocess.run([CFABRIC, "--lang=fab", "-e", code],
+                         capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stderr
+    # A small constant stencil must expose all taps to the optimizer.
+    code = """
+tap(x: *f32, w: *f32) -> f32:
+    s: f32 = 0.0
+    for i in 0..<3:
+        for j in 0..<3:
+            s += x[i * 128 + j] * w[i * 3 + j]
+    return s
+"""
+    run = subprocess.run([CFABRIC, "--lang=fab", "--netlist", "--emit-only", "-e", code],
+                         capture_output=True, text=True, timeout=15)
+    ir = run.stdout + run.stderr
+    assert run.returncode == 0 and "MEM_LD" in ir and "BR_CMP" not in ir, ir
+    print("  [PASS] .fab half-open ranges and small stencil unrolling")
+
+
 def test_loops():
     code = """
 main():
@@ -530,6 +566,7 @@ if __name__ == "__main__":
     test_libcfabric()
     test_range_dot()
     test_natural_types()
+    test_half_open_ranges()
     test_loops()
     test_modules()
     test_destructuring()

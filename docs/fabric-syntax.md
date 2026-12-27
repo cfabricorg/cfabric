@@ -61,7 +61,7 @@ This document describes the syntax implemented in the [Fab lexer](../src/fronten
   if x > 0:
       return 1
   ```
-- **`for` ranges (`..` exclusive, `..=` inclusive):**
+- **`for` ranges (`..<` or `..` exclusive, `..=` inclusive):**
   ```fab
   for i in 1..=5
       if i == 3:
@@ -123,7 +123,7 @@ This document describes the syntax implemented in the [Fab lexer](../src/fronten
 - **List literals:** `nums: [int] = [1, 2, 3, 4]` (`nums.len`, `nums.data[i]`)
 - **Range & list pipelines (`keep where`, `map`, `sum`, `count`):**
   ```fab
-  0..n | keep where it % 2 == 0 | sum
+  0..<n | keep where it % 2 == 0 | sum
 
   nums
   | keep where is_even(it)

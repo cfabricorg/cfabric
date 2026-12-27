@@ -135,6 +135,7 @@ void fab_lex(const char *src, FabTok **out_toks, uint32_t *out_count) {
                 switch (*p) {
                 case '.': tok.kind = FAB_ELLIPSIS; p++; break;
                 case '=': tok.kind = FAB_DOTDOTEQ; p++; break;
+                case '<': tok.kind = FAB_DOTDOT; p++; break;
                 default: tok.kind = FAB_DOTDOT; break;
                 }
             }

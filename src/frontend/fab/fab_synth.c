@@ -573,7 +573,7 @@ static void emit_loop_pipeline(FabParser *p, const char *input, const char *rang
     int record = -1;
     if (range_end) {
         snprintf(iv, sizeof(iv), "_fab_i_%d", id);
-        sb_printf(p, "for (int64_t %s = (%s); %s < (%s); %s++) {\n", iv, input, iv, range_end, iv);
+        sb_printf(p, "for (int64_t %s = %s; %s < (%s); %s++) {\n", iv, input, iv, range_end, iv);
     } else {
         char idx[32];
         snprintf(idx, sizeof(idx), "_fab_idx_%d", id);
@@ -716,26 +716,18 @@ static void parse_block(FabParser *p) {
             expect(p, FAB_IDENT, "loop variable");
             if (!at_ident(p, "in")) cf_die((int)peek(p)->line, "fab: expected 'in'");
             advance(p);
-            FabParser tmp = *p;
-            tmp.buf = NULL; tmp.len = 0; tmp.cap = 0;
-            emit_expr(&tmp, NULL);
-            bool inclusive = at(&tmp, FAB_DOTDOTEQ);
-            if (!at(&tmp, FAB_DOTDOT) && !inclusive) cf_die((int)peek(p)->line, "fab: expected '..' or '..='");
-            p->pos = tmp.pos + 1;
-            char start_e[256];
-            snprintf(start_e, sizeof(start_e), "%s", tmp.buf ? tmp.buf : "0");
-            free(tmp.buf);
-            FabParser tmp2 = *p;
-            tmp2.buf = NULL; tmp2.len = 0; tmp2.cap = 0;
-            emit_expr(&tmp2, NULL);
-            p->pos = tmp2.pos;
-            char end_e[256];
-            snprintf(end_e, sizeof(end_e), "%s", tmp2.buf ? tmp2.buf : "0");
-            free(tmp2.buf);
-            sb_printf(p, "for (int64_t %.*s = (%s); %.*s %s (%s); %.*s++) {\n",
-                      (int)var->len, var->ptr, start_e,
-                      (int)var->len, var->ptr, inclusive ? "<=" : "<", end_e,
-                      (int)var->len, var->ptr);
+            /* Keep the initializer visible to counted-loop recognition. The
+             * assignment already groups it. Emit directly so long bounds
+             * survive intact and loop parsing needs no scratch buffers. */
+            sb_printf(p, "for (int64_t %.*s = ", (int)var->len, var->ptr);
+            emit_expr(p, NULL);
+            bool inclusive = at(p, FAB_DOTDOTEQ);
+            if (!at(p, FAB_DOTDOT) && !inclusive)
+                cf_die((int)peek(p)->line, "fab: expected '..<', '..' or '..='");
+            advance(p);
+            sb_printf(p, "; %.*s %s (", (int)var->len, var->ptr, inclusive ? "<=" : "<");
+            emit_expr(p, NULL);
+            sb_printf(p, "); %.*s++) {\n", (int)var->len, var->ptr);
             if (at(p, FAB_COLON)) advance(p);
             if (at(p, FAB_NEWLINE)) advance(p);
             int loop_scope = p->binding_count;
