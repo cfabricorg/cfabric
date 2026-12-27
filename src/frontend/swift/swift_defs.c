@@ -3160,14 +3160,23 @@ void sw_extension_def(SwiftParser *p) {
 
 static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extension);
 
-static void sw_string_extension(SwiftParser *p, int declare) {
+int sw_builtin_extension(SwiftParser *p, const char *name) {
+    if (!strcmp(name, "String")) return SW_TYPE_STRING;
+    if (p->imports_foundation && !strcmp(name, "UUID")) return sw_type_intern(p, SW_T_UUID, 0, 0);
+    return -1;
+}
+
+static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner_type, int declare) {
     sw_expect_sym(p, "{");
     while (!sw_accept_sym(p, "}")) {
         int file = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "fileprivate")
                    ? sw_source_file(p->lex.t.line) : 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private"))
-            sw_die(p->lex.t.line, "private String extension members are unsupported");
+            sw_die(p->lex.t.line, "private built-in extension members are unsupported");
         sw_access_modifier(p);
+        if (!file && sw_static_member(p, owner_type, owner_name, declare)) continue;
+        if (owner_type != SW_TYPE_STRING)
+            sw_die(p->lex.t.line, "expected a static member in %s extension", owner_name);
         sw_expect_word(p, "var");
         SwToken name = p->lex.t;
         if (name.kind != SW_ID || strlen(name.text) >= 48)
@@ -3212,8 +3221,9 @@ static void sw_declare_extension(SwiftParser *p) {
     snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
-    if (!strcmp(pname, "String")) {
-        sw_string_extension(p, 1);
+    int builtin = sw_builtin_extension(p, pname);
+    if (builtin >= 0) {
+        sw_builtin_members(p, pname, builtin, 1);
         return;
     }
     SwEnum *en = sw_enum_find(p, pname);
@@ -4906,10 +4916,11 @@ void sw_extension_functions(SwiftParser *p) {
     if (sw_constrained_extension(p, 0)) return;
     SwLexer look = p->lex;
     sw_next(&look);
-    if (look.t.kind == SW_ID && !strcmp(look.t.text, "String")) {
-        sw_next(&look);
+    int builtin = look.t.kind == SW_ID ? sw_builtin_extension(p, look.t.text) : -1;
+    if (builtin >= 0) {
         p->lex = look;
-        sw_string_extension(p, 0);
+        sw_next(&p->lex);
+        sw_builtin_members(p, look.t.text, builtin, 0);
         return;
     }
     if (look.t.kind == SW_ID && sw_enum_find(p, look.t.text)) {

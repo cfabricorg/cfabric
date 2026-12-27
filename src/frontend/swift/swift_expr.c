@@ -2887,7 +2887,7 @@ SwVal sw_primary(SwiftParser *p) {
                     if (actor->inst[i].static_name[0] && !strcmp(actor->inst[i].static_name, look.t.text))
                         return sw_actor_static(p, actor, line);
             }
-            int owner = actor ? actor->type_id : en ? en->type_id : sd ? sd->type_id : cd ? cd->type_id : -1;
+            int owner = actor ? actor->type_id : en ? en->type_id : sd ? sd->type_id : cd ? cd->type_id : sw_builtin_extension(p, tok.text);
             if (owner >= 0) {
                 sw_next(&p->lex);
                 int projected = sw_accept_sym(p, "$");

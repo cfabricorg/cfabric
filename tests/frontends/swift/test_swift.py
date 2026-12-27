@@ -3652,6 +3652,18 @@ print("".nonempty ?? "fallback", "value".nonempty ?? "fallback")
         r = compiler(first, second)
         assert r.returncode == 0 and r.stdout == "first second\n", (r.stdout, r.stderr)
 
+def check_uuid_ext():
+    source = r"""import Foundation
+extension UUID {
+    static func choose(_ first: UUID, other: UUID) -> UUID { first }
+}
+let item = UUID()
+print(UUID.choose(item, other: UUID()) == item)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6758,6 +6770,7 @@ def run_fast_tier(s2_cases):
     check_protocol_array()
     check_float()
     check_string_ext()
+    check_uuid_ext()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
