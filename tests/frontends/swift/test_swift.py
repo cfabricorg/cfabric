@@ -7332,6 +7332,39 @@ print(99)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_managed_array():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+final class Pin {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
+}
+struct Page: Decodable {
+    let pin: Pin
+    init(from d: Decoder) throws {
+        let c = try d.singleValueContainer()
+        pin = Pin(try c.decode(Int.self))
+    }
+}
+func run() {
+    let pages = try! JSONDecoder().decode([Page].self, from: Data("[1,2]".utf8))
+    print(pages.count + 8)
+    let bad = try? JSONDecoder().decode([Page].self, from: Data("[3,false]".utf8))
+    print(bad == nil)
+}
+run()
+print(99)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "10\n3\ntrue\n1\n2\n99\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10621,6 +10654,7 @@ def run_fast_tier(s2_cases):
     check_json_enum_decode()
     check_json_decoded_numbers()
     check_managed_arrays()
+    check_json_managed_array()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

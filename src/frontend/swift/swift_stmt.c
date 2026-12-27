@@ -189,11 +189,13 @@ void sw_emit_array_refs(SwiftParser *p) {
             p->core = core;
             core->start_node = g_cf.node_count;
             uint32_t loop = cf_new_label(0), done = cf_new_label(0);
+            unsigned index = sw_new_slot(core);
+            sw_write_slot(index, sw_const(0));
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-            uint16_t count = sw_read_slot(1);
-            sw_node(OP_BRZ, 0, 0, count, WIRE_NONE, WIRE_NONE, done);
-            uint16_t i = sw_node(OP_SUB, FLAG_PURE, 0, count, sw_const(1), WIRE_NONE, 0);
-            sw_write_slot(1, i);
+            uint16_t i = sw_read_slot(index);
+            uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, sw_read_slot(1), WIRE_NONE, 0);
+            sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+            sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
             uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
             uint16_t addr = sw_array_elem_addr(p, sw_read_slot(0), offset, 0);
             uint16_t words[SW_MAX_WIRES];
@@ -231,6 +233,10 @@ void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line) {
         }
     }
     if (replacing) sw_refs(p, lv.type, old, SW_RELEASE, line);
+}
+
+void sw_release_value(SwiftParser *p, SwVal value, int line) {
+    sw_refs(p, value.type, value.w, SW_RELEASE, line);
 }
 
 void sw_owned_result(SwiftParser *p, SwVal value, int line) {

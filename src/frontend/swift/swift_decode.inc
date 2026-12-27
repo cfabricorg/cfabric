@@ -113,7 +113,10 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         if (init) {
             if (init->failable) sw_die(line, "Decodable requires a non-failable initializer");
             int result = init->throwing ? sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type) : type;
-            SwVal decoded = sw_call_flat(p, init->core, &obj, 1, result, NULL, 0, line);
+            /* Transfer this reference to the enclosing aggregate. A temporary
+             * slot here would be overwritten on each loop iteration. */
+            uint16_t call = sw_call_raw(p, init->core, &obj, 1, line);
+            SwVal decoded = sw_take_call_result(p, call, result, NULL, 0);
             if (init->throwing) json_require(decoded.w[0], fail);
             for (int j = 0; j < out.n; j++) out.w[j] = decoded.w[j + !!init->throwing];
             return out;
@@ -134,7 +137,8 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         json_require(json_is_kind(p, obj, "NSArray"), fail);
         int elem = t.kind == SW_T_ARRAY ? SW_TYPE_INT : t.inner;
         int stride = sw_type_nvals(p, elem);
-        if (stride <= 0 || sw_managed_type(p, elem)) sw_die(line, "unsupported decoded array element");
+        int managed = sw_managed_type(p, elem);
+        if (stride <= 0 || (managed && t.kind != SW_T_VALUE_ARRAY)) sw_die(line, "unsupported decoded array element");
         uint16_t count = sw_objc_send(p, NULL, "count", obj, NULL, 0);
         json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, count,
                              sw_const(SW_FIELD_ARENA_WORDS / stride), WIRE_NONE, 0), fail);
@@ -150,13 +154,21 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, count, WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
         uint16_t item = sw_objc_send(p, NULL, "objectAtIndex:", obj, &i, 1);
-        SwVal value = json_read_object(p, item, elem, fail, line);
+        uint32_t partial = managed ? cf_new_label(line) : fail;
+        SwVal value = json_read_object(p, item, elem, partial, line);
         uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
         uint16_t dest = sw_array_elem_addr(p, out.w[0], offset, line);
         for (int j = 0; j < stride; j++)
             sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, value.w[j], j*8);
         sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        if (managed) {
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, partial);
+            SwVal prefix = out;
+            prefix.w[1] = sw_read_slot(index);
+            sw_release_value(p, prefix, line);
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+        }
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         if (t.kind == SW_T_SET) {
             out.type = sw_array_type(p, elem, line);
@@ -196,6 +208,7 @@ static SwVal json_read_result(SwiftParser *p, uint16_t obj, int type, int line) 
     for (int j = 0; j < out.n; j++) sw_write_slot(slots[j], sw_const(0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     for (int j = 0; j < out.n; j++) out.w[j] = sw_read_slot(slots[j]);
+    sw_owned_result(p, out, line);
     return out;
 }
 
@@ -340,6 +353,7 @@ static void json_decode_enum(SwiftParser *p, SwEnum *en, uint16_t obj, uint16_t 
             uint16_t payload = json_lookup(p, obj, ec->name, strlen(ec->name), line);
             json_require(payload, next);
             json_require(json_is_kind(p, payload, "NSDictionary"), fail);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), target, WIRE_NONE, sw_const(ec->value), 0);
             for (int j = 0; j < ec->nfields; j++) {
                 char position[16];
                 snprintf(position, sizeof(position), "_%d", j);
@@ -386,9 +400,20 @@ void sw_emit_json_decoders(SwiftParser *p) {
         core->start_node = g_cf.node_count;
         uint32_t fail = cf_new_label(line);
         uint16_t obj = sw_read_slot(0), target = sw_read_slot(1);
+        int managed = sw_managed_type(p, type);
+        int width = sw_type_nvals(p, type);
+        if (managed)
+            for (int j = 0; j < width; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), target, WIRE_NONE, sw_const(0), j*8);
         if (sd) json_decode_struct(p, sd, obj, target, fail, line);
         else json_decode_enum(p, en, obj, target, fail, line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+        if (managed) {
+            SwVal partial = {.type = type, .n = width};
+            for (int j = 0; j < width; j++)
+                partial.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), target, WIRE_NONE, WIRE_NONE, j*8);
+            sw_release_value(p, partial, line);
+        }
         sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
     }

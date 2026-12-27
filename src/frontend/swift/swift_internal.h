@@ -1034,6 +1034,8 @@ void sw_json_date_strategy(SwiftParser *p, SwVal encoder, int line);
 SwVal sw_single_encode(SwiftParser *p, SwVal container, const char *name, int line);
 SwVal sw_base64_string(SwiftParser *p, SwVal bytes, int line);
 SwVal sw_json_encode(SwiftParser *p, SwVal encoder, int line);
+SwVal sw_take_call_result(SwiftParser *p, uint16_t call, int ret_type, SwVar **borrowed, unsigned nborrow);
+void sw_release_value(SwiftParser *p, SwVal value, int line);
 SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target, const uint16_t *flat,
                      unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
 /* A native value method operand beyond the call argument limit travels as one
