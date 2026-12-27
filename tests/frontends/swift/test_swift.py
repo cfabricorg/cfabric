@@ -201,6 +201,7 @@ def check_data_files():
         return
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
+        (path / ".hidden").touch()
         payload = bytes(range(256)) * 5
         (path / "input").write_bytes(payload)
         source = r"""import Foundation
@@ -224,9 +225,13 @@ let names = try! FileManager.default.contentsOfDirectory(atPath: "ROOT")
 print(names.contains("input") && names.contains("note") && !names.contains("copy"))
 let absent = try? FileManager.default.contentsOfDirectory(atPath: "ROOT/absent")
 print(absent == nil)
+let root = URL(fileURLWithPath: "ROOT", isDirectory: true)
+let urls = try! FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+print(urls.contains(where: { $0.lastPathComponent == "nested" && $0.hasDirectoryPath }))
+print(!urls.contains(where: { $0.lastPathComponent == ".hidden" }))
 """.replace("ROOT", tmp)
         r = compiler("--lang=swift", "-e", source)
-        assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
+        assert r.returncode == 0 and r.stdout == "true\n" * 6, (r.stdout, r.stderr)
         output = path / "nested/file"
         assert (path / "note").read_text() == "café🌍"
         assert output.read_bytes() == payload
