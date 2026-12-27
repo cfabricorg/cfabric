@@ -2204,6 +2204,25 @@ print(sum)
     r = compiler("--lang=swift", "-e", "import Foundation; var d = Data(); d.append(256)")
     assert r.returncode != 0 and "0...255" in r.stderr, r.stderr
 
+def check_minimum_maximum():
+    source = r"""func mark(_ n: Int) -> Int { print(n); return n }
+print(min(mark(5), mark(-2), mark(1)), max(-4, 6, 1))
+print(min("z", "aa"), max(1, 2.5) > 2.0)
+struct Entry: Comparable {
+    let n: Int
+    let label: String
+    static func < (lhs: Entry, rhs: Entry) -> Bool { lhs.n < rhs.n }
+    static func == (lhs: Entry, rhs: Entry) -> Bool { lhs.n == rhs.n }
+}
+let a = Entry(n: 2, label: "first")
+let b = Entry(n: 2, label: "last")
+print(min(a,b).label, max(a,b).label)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\n-2\n1\n-2 6\naa true\nfirst last\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "print(min(1))")
+    assert r.returncode != 0 and "at least two" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5220,6 +5239,7 @@ def run_fast_tier(s2_cases):
     check_self_field_default()
     check_class_array_defaults()
     check_data_append()
+    check_minimum_maximum()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

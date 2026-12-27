@@ -2156,6 +2156,42 @@ static SwVal sw_generic_static_member(SwiftParser *p, int owner, int line) {
     return sw_generic_static_call(p, sd, i, line);
 }
 
+static SwVal sw_extremum(SwiftParser *p, const char *name, int line) {
+    SwVal args[64];
+    unsigned count = 0;
+    sw_parse_call_args(p, args, &count, line);
+    if (count < 2) sw_die(line, "%s requires at least two arguments", name);
+    int type = args[0].type;
+    for (unsigned i = 0; i < count; i++) {
+        if (args[i].type < 0) sw_die(line, "%s requires comparable arguments", name);
+        if (!args[i].integer_literal) type = args[i].type;
+    }
+    switch (p->types[type].kind) {
+    case SW_T_INT: case SW_T_DOUBLE: case SW_T_UINT32: case SW_T_UINT64:
+    case SW_T_STRING: case SW_T_CHARACTER: case SW_T_DATE: case SW_T_STRUCT:
+        break;
+    default: sw_die(line, "%s requires comparable arguments", name);
+    }
+    for (unsigned i = 0; i < count; i++) {
+        if (args[i].type != type && !args[i].integer_literal)
+            sw_die(line, "%s arguments must have the same type", name);
+        args[i] = sw_convert(p, args[i], type, line);
+    }
+    /* Evaluate the operands once. Swift chooses the first minimum and
+     * the last maximum when two elements compare equal. */
+    int maximum = !strcmp(name, "max");
+    SwVal result = {.type = type, .n = args[0].n};
+    for (int j = 0; j < result.n; j++) result.w[j] = args[0].w[j];
+    for (unsigned i = 1; i < count; i++) {
+        uint16_t less = sw_binary(p, args[i], "<", result, line).w[0];
+        for (int j = 0; j < result.n; j++) {
+            uint16_t a = result.w[j], b = args[i].w[j];
+            result.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, maximum ? a : b, maximum ? b : a, less, 0);
+        }
+    }
+    return result;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -2684,6 +2720,8 @@ SwVal sw_primary(SwiftParser *p) {
             if (!f && !g) g = sw_generic(p, tok.text);
             if (g) return sw_generic_call(p, g, tok.line);
             if (!f) f = sw_func(p, tok.text);
+            if (!f && !local && (!strcmp(tok.text, "min") || !strcmp(tok.text, "max")))
+                return sw_extremum(p, tok.text, tok.line);
             if (!f) sw_die(tok.line, "unknown function '%s'", tok.text);
             return sw_named_call(p, f, tok.line);
         }
