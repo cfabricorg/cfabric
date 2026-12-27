@@ -578,6 +578,49 @@ static SwVal sw_timer_member(SwiftParser *p, SwVal value, const char *field, int
     return sw_void_value();
 }
 
+static SwVal sw_iso_style(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "ISO8601FormatStyle requires native macOS");
+    sw_expect_sym(p, "(");
+    uint16_t fraction = sw_const(0);
+    if (!sw_accept_sym(p, ")")) {
+        sw_foundation_label(p, "includingFractionalSeconds");
+        fraction = sw_bool_wire(p, sw_expr(p, 1), "includingFractionalSeconds", line);
+        sw_expect_sym(p, ")");
+    }
+    /* NSISO8601DateFormatWithInternetDateTime plus optional milliseconds. */
+    uint16_t options = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0xf73), sw_const(0x773), fraction, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_ISO_STYLE, 0, 0), .n = 1, .w = {options}};
+}
+
+static SwVal sw_iso_style_member(SwiftParser *p, SwVal style, const char *name, int line) {
+    int parse = !strcmp(name, "parse");
+    if (!parse && strcmp(name, "format")) sw_die(line, "unsupported ISO8601FormatStyle member");
+    sw_expect_sym(p, "(");
+    SwVal input = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t fmt = sw_objc_new(p, "NSISO8601DateFormatter");
+    sw_objc_send(p, NULL, "setFormatOptions:", fmt, style.w, 1);
+    SwVal result;
+    if (parse) {
+        uint16_t text = sw_nsstring_object(p, sw_convert(p, input, SW_TYPE_STRING, line), line);
+        uint16_t date = sw_objc_send(p, NULL, "dateFromString:", fmt, &text, 1);
+        sw_objc_reference(p, text, 0);
+        int type = sw_type_intern(p, SW_T_DATE, 0, 0);
+        result = (SwVal){.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 2,
+                         .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, date, sw_const(0), WIRE_NONE, 0),
+                               sw_date_seconds(p, date)}};
+    } else {
+        uint16_t date = sw_nsdate(p, input, line);
+        uint16_t text = sw_objc_send(p, NULL, "stringFromDate:", fmt, &date, 1);
+        result = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    }
+    sw_objc_reference(p, fmt, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return parse ? sw_effect_result(p, result, p->try_mode, line) : result;
+}
+
 static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "Foundation constructor requires native macOS");

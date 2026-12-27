@@ -3097,8 +3097,18 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_current_calendar(p, line);
         }
-        if (p->imports_foundation && !strcmp(tok.text, "Date") && !sw_find_var(p, "Date"))
+        if (p->imports_foundation && !strcmp(tok.text, "Date") && !sw_find_var(p, "Date")) {
+            SwLexer look = p->lex;
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                sw_next(&look);
+                if (look.t.kind == SW_ID && !strcmp(look.t.text, "ISO8601FormatStyle")) {
+                    p->lex = look;
+                    sw_next(&p->lex);
+                    return sw_iso_style(p, line);
+                }
+            }
             return sw_date_init(p, line);
+        }
         if (p->imports_foundation && !strcmp(tok.text, "NSNull") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             return (SwVal){.type = sw_type_intern(p, SW_T_NSNULL, 0, 0),
@@ -4127,6 +4137,10 @@ SwVal sw_postfix(SwiftParser *p) {
                         sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lower.w[0], upper.w[0], WIRE_NONE, 0)}};
                 } else sw_die(line, "unsupported DateInterval member '%s'", field);
             }
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_ISO_STYLE) {
+            v = sw_iso_style_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_FORMATTER) {

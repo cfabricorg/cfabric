@@ -57,6 +57,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setTimeZone:", NULL, 'v', "@", false},
         {"setLocale:", NULL, 'v', "@", false},
         {"initWithLocaleIdentifier:", NULL, '@', "@", false},
+        {"setFormatOptions:", NULL, 'v', "Q", false},
+        {"dateFromString:", NULL, '@', "@", false},
         {"setCalendar:", NULL, 'v', "@", false},
         {"setDateFormat:", NULL, 'v', "@", false},
         {"stringFromDate:", NULL, '@', "@", false},

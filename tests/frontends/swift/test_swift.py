@@ -5789,6 +5789,26 @@ print(f.string(from: Date(timeIntervalSince1970: 1700000000)))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_iso_style():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let d = Date(timeIntervalSince1970: 1700000000.125)
+let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+let text = style.format(d)
+print(text, Date.ISO8601FormatStyle().format(d))
+let roundtrip = try! style.parse(text)
+let bad = try? style.parse("invalid")
+print(roundtrip == d, bad == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2023-11-14T22:13:20.125Z 2023-11-14T22:13:20Z\ntrue true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9010,6 +9030,7 @@ def run_fast_tier(s2_cases):
     check_calendar_week()
     check_date_format()
     check_calendar_locale()
+    check_iso_style()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
