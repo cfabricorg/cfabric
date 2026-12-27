@@ -5536,7 +5536,8 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
             (!strcmp(field, "trimmingCharacters") || !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
              !strcmp(field, "count") || !strcmp(field, "utf8") || !strcmp(field, "uppercased") ||
-             !strcmp(field, "lowercased"))) v.type = SW_TYPE_STRING;
+             !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
+             !strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
             if (!strcmp(field, "startIndex") || !strcmp(field, "endIndex")) {
                 int type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
