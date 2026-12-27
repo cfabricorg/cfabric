@@ -6108,11 +6108,15 @@ static int unqualified_generic_record(VParser *p, CfStr name) {
     return module >= 0 ? find_generic_record((uint16_t)module, name) : -1;
 }
 
-static void parse_type_arguments(VParser *p, VTypeBindings *bindings, uint8_t first) {
+static void parse_type_arguments(VParser *p, VTypeBindings *bindings, uint8_t short_count) {
     enter(p);
     expect(p, '[', "'[' before generic type arguments");
-    for (uint8_t i = first; i < bindings->params.count; i++) {
-        if (i != first) expect(p, ',', "',' between generic type arguments");
+    for (uint8_t i = 0; i < bindings->params.count; i++) {
+        if (short_count && i == short_count && (kind(p) == ']' || (kind(p) == ',' && peek(p) == ']'))) {
+            bindings->params.count = i;
+            break;
+        }
+        if (i) expect(p, ',', "',' between generic type arguments");
         bindings->types[i] = parse_type(p);
         if (array_type(bindings->types[i]) && kind(p) == '{' && peek(p) == '}')
             skip_block(&p->lex);

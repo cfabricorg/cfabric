@@ -1139,6 +1139,15 @@ static VValue display_frame(VParser *p, VValue parent, VValue address, VType typ
     return frame;
 }
 
+static bool skip_display_field(const VField *field) {
+    for (uint32_t i = 0; i < field->attributes.count; i++) {
+        const VFieldAttribute *attr = &field_attributes.data[field->attributes.start + i];
+        if (cf_str_eq(attr->name, CF_STR_LIT("str")) && cf_str_eq(attr->argument.text, CF_STR_LIT("skip")))
+            return true;
+    }
+    return false;
+}
+
 static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, bool boxed, int at) {
     const VRecord *record = record_of(value.type);
     VValue address = {.type = VT_POINTER, .wire = value.wire};
@@ -1205,11 +1214,15 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     VValue name = record->anonymous_source ? string_constant(p, record->is_union ? "union " : "struct ")
                                            : display_type_name(p, record->type, at);
     VValue text;
-    if (record->field_count) {
+    uint32_t visible = 0;
+    for (uint32_t i = 0; i < record->field_count; i++)
+        if (!skip_display_field(&record->fields[i])) visible++;
+    if (visible) {
         VType strings = array_tag(VT_STRING, 0, at);
-        VValue parts = reserve_array_literal(p, strings, record->field_count);
-        for (uint32_t i = 0; i < record->field_count; i++) {
+        VValue parts = reserve_array_literal(p, strings, visible);
+        for (uint32_t i = 0, out = 0; i < record->field_count; i++) {
             const VField *field = &record->fields[i];
+            if (skip_display_field(field)) continue;
             VDisplayStyle field_style = nested;
             field_style.c_field = record->module == V_C_NAMESPACE;
             field_style.recursive_items = !recurse && array_type(field->type) &&
@@ -1229,7 +1242,7 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
                 [3] = nested.indent, [4] = string_constant(p, ""),
                 [5] = literal(p, v_store_string_text(field->name, at)), [6] = member,
             };
-            store_array_literal_element(p, parts, i, format_string(p, "%*s%s: %s", args, 7, at));
+            store_array_literal_element(p, parts, out++, format_string(p, "%*s%s: %s", args, 7, at));
         }
         VValue fields = join_string_values(p, parts, string_constant(p, "\n"), at);
         VValue args[7] = {

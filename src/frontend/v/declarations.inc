@@ -1942,10 +1942,12 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
         cf_die(name.line, "V: generic method requires a specialized receiver");
     if (explicit_types) {
         if (generic->explicit_count) {
-            VTypeBindings explicit = {.params.count = generic->explicit_count};
-            parse_type_arguments(p, &explicit, 0);
-            for (uint8_t i = 0; i < generic->explicit_count; i++) {
-                uint8_t slot = generic->explicit_slots[i];
+            /* V accepts both method arguments alone and a complete
+             * specialization including the receiver's type arguments. */
+            VTypeBindings explicit = {.params = generic->type_params};
+            parse_type_arguments(p, &explicit, generic->explicit_count);
+            for (uint8_t i = 0; i < explicit.params.count; i++) {
+                uint8_t slot = explicit.params.count == generic->explicit_count ? generic->explicit_slots[i] : i;
                 if (bindings.types[slot] && bindings.types[slot] != explicit.types[i])
                     cf_die(name.line, "V: explicit type arguments do not match the receiver");
                 bindings.types[slot] = explicit.types[i];
@@ -1961,6 +1963,19 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
         for (unsigned i = 0; i < bindings.params.count; i++)
             if (!bindings.types[i]) cf_die(name.line, "V: cannot infer callback type arguments");
     } else if (generic->receiver_params < bindings.params.count) {
+        /* A method on a concrete alias can inherit its underlying
+         * specialization even when the receiver has no explicit slots. */
+        VLexer parameters = generic->parameters;
+        v_advance(&parameters);
+        if (alias_type(receiver) && !generic->receiver_params && bindings.params.count == 1 &&
+            parameters.token.kind == ')') {
+            VType base = underlying(receiver);
+            if (array_type(base)) bindings.types[0] = array_of(base).element;
+            else if (record_type(base) && record_of(base)->bindings) {
+                const VTypeBindings *source = &type_bindings.data[record_of(base)->bindings - 1];
+                if (source->params.count == 1) bindings.types[0] = source->types[0];
+            }
+        }
         VLexer argument = p->lex;
         if (owner.len && argument.token.kind == '(') v_advance(&argument);
         VType expected = expected_expression_type(p);
