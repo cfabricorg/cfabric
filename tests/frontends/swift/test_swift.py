@@ -2460,6 +2460,24 @@ run()
     assert r.returncode == 0 and r.stdout == "9\n2\n8\n1\n123\n1\n", (r.stdout, r.stderr)
 
 
+def check_managed_escape():
+    source = r"""protocol P { func f() -> Int }
+final class Pin: P {
+    func f() -> Int { return 1 }
+    deinit { print(1) }
+}
+struct Page { let pin: Pin }
+"""
+    for statement in (
+        "let pins = [Page(pin: Pin())]",
+        "var pins: [Page] = []; pins.append(Page(pin: Pin()))",
+        'let dict = ["key": Page(pin: Pin())]',
+        "let p: Any = Pin()",
+        "let p: P = Pin()",
+    ):
+        r = compiler("--lang=swift", "-e", source + statement)
+        assert r.returncode != 0 and "managed references" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5500,6 +5518,7 @@ def run_fast_tier(s2_cases):
     check_default_predicate()
     check_class_implicit_release()
     check_class_enum_release()
+    check_managed_escape()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

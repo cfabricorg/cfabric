@@ -238,6 +238,8 @@ static SwVal sw_appending_value(SwiftParser *p, SwVal v, int line) {
     sw_expect_sym(p, "(");
     SwVal item = sw_convert(p, sw_typed_expr(p, elem), elem, line);
     sw_expect_sym(p, ")");
+    if (sw_managed_type(p, elem))
+        sw_die(line, "collection elements with managed references are unsupported");
     item = sw_copy_aggregate_field(p, item, elem, line);
     uint16_t size = sw_node(OP_MUL, FLAG_PURE, 0, v.w[1], sw_const(item.n), WIRE_NONE, 0);
     uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, size, sw_const(item.n), WIRE_NONE, 0);
@@ -1680,6 +1682,8 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
         uint16_t add = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, old.w[0], WIRE_NONE, WIRE_NONE, 0);
         uint32_t done = insert ? cf_new_label(line) : 0;
         if (insert) sw_node(OP_BRZ, 0, 0, add, WIRE_NONE, WIRE_NONE, done);
+        if (sw_managed_type(p, type.ref) || sw_managed_type(p, type.inner))
+            sw_die(line, "collection elements with managed references are unsupported");
         key = sw_copy_aggregate_field(p, key, type.ref, line);
         SwVal value = {0};
         if (insert) {
