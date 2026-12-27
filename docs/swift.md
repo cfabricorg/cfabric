@@ -590,6 +590,10 @@ S2 additions:
   methods, `mutating` on class methods, protocol `let` properties/initializers,
   associated types, and nested protocol property assignment are outside this
   slice and diagnosed.
+- On native macOS a named callback can take one `inout` struct parameter.
+  Pass a mutable local of the exact type with `&`. The return buffer
+  carries the callback result and updated fields. Generic functions can
+  infer their result type from a throwing callback's return type.
 - actors (S5b/S5c/S5d, runtime-first on the Phase G actor layer): `actor Name {
   var field: Type; init(...) { ... }; func method(...) -> Int { ... } }`,
   flattened stored state that persists across messages, actor-isolated fields
@@ -600,7 +604,7 @@ S2 additions:
   `try?` and `try!`. The dispatcher replies with a success flag so an
   initializer that throws never returns a usable actor handle.
   Generic actor methods infer concrete types at the call site. Each
-  distinct specialization and each declaration uses one of 16 method
+  distinct specialization and each declaration uses one of 96 method
   slots per actor. Generic handlers accept scalar values, immutable
   structs and optionals of supported types. On native macOS they can
   also receive strings, UUIDs and file URLs. String arguments are copied
@@ -612,7 +616,12 @@ S2 additions:
   the concrete fields for encoding support when specializing the struct.
   Generic stored fields can refer to later types such as `Context?`
   if those types are declared before the first specialization.
-  Methods return `Int` or omit the return. Fields can be read by name or
+  Concrete actor overloads use external labels and argument types.
+  Method signatures and return widths resolve after model collection.
+  Native calls support immutable value arrays as arguments and bounded
+  value structs as results, including async replies. Actor types can
+  declare ordinary static constants and functions alongside shared
+  instances. Fields can be read by name or
   through `self`. At normal dispatcher shutdown, after pending calls finish,
   `deinit` runs once per initialized instance. Skipped and failed initializers
   get no cleanup. This lifetime follows CFabric's fixed construction sites
@@ -652,7 +661,7 @@ S2 additions:
   conforming struct constructors for protocols inheriting `Sendable`.
   Supplying an actor handle skips construction and mailbox reservation
   for its default. Free and static functions also accept integer and
-  Boolean literal defaults. An immutable field such as
+  Boolean literal defaults. String literal defaults are also supported. An immutable field such as
   `let sources = Sources()` reserves a child mailbox per parent instance
   on native targets. The caller initializes children before sending the
   parent initializer, including when a child type is declared later.
@@ -905,8 +914,7 @@ S2 additions:
   Generic method and generic type instances may therefore substitute
   `String` or `[Int]` for method parameters/returns (including constrained
   generic/associated-type instances), while tuple elements and optionals
-  remain diagnosed, as do arrays/strings in actor methods (actors stay
-  `Int`-only) and `inout` array parameters on methods.
+  remain diagnosed in this subset, as do `inout` array parameters on methods.
 - stored String and array fields (S10a/S10b): concrete and generic structs,
   classes and enums may store `String`/`[Int]` fields and enum payloads, and
   protocols may require `String`/`[Int]` properties; tagged dispatch reads and
@@ -1066,9 +1074,9 @@ use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
 Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
-optional [Int] actor fields, array parameters or non-Int results in actor
-methods, rvalue field mutation, `inout` parameters on methods or aggregate
-fields, arrays in actor programs, array element compound assignment, string
+optional `[Int]` actor fields, mutable `[Int]` actor parameters,
+rvalue field mutation, `inout` parameters on methods or aggregate
+fields, array element compound assignment, string
 methods beyond the S7e set and Unicode strings,
 generic initializers on structs/actors, explicit generic type arguments in
 calls, standard-library protocols, existential protocols with associated

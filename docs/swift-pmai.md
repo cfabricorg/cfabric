@@ -1,8 +1,37 @@
 # Building the pmai REPL with CFabric
 
-CFabric cannot build the complete Swift REPL yet. On arm64 macOS, Apple
-Swift 6.4.2 compiled all 147 MaiCore sources into a library object. The CFabric
-probe below uses the local pmai checkout at `6952324b`.
+## Run the hybrid REPL on Apple Silicon
+
+With a local Xcode debug build of pmai in `../pmai/MaiCore/.build`, run
+
+```sh
+make cfabric
+python3 tests/frontends/swift/build_pmai.py ../pmai --smoke
+./build/pmai-hybrid/pmai
+```
+
+The [builder](../tests/frontends/swift/build_pmai.py) combines the real
+`MaiCommand/Main.swift` and `MaiCLI/MaiCLI.swift` entry declarations into
+one Swift source, replacing the import with the local declaration. CFabric
+compiles both entry bodies and a call to a C ABI adapter. Apple Swift
+compiles the adapter, which starts `MaiCLI.run()` on the main actor.
+The linker replaces the original `Main.o` with these objects and reuses
+the remaining debug objects, including MaiCore and the REPL loop. The
+result runs in one process. It does not launch the original executable.
+
+This build requires debug modules with testing enabled, the matching
+Xcode link file list, dependency checkouts and MLX resources. Changes to
+the prebuilt modules need a new upstream debug build. The smoke test uses
+a temporary home and checks `--version`, `/help`, `/version` and `/exit`.
+Version 1.17.13 also ran interactively. The linker warned about duplicate
+`_rust_eh_personality` in the tokenizers and Forwiroh archives.
+
+## CFabric-only status
+
+CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
+compiled all 147 MaiCore sources into a library object. The source probe
+used a changing local checkout of pmai, most recently at `5b2c82bd` with
+local edits.
 
 ## Reproduce the build probes
 
@@ -20,12 +49,12 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:507` needs `AutoModelSelection` during layout of the first `AgentRuntime.run` result. |
+| MaiCore | 147 | `AgentTodo.swift:265` initializes `scopedDefinitions` with a trailing `map` closure. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
 Across all 15 local Swift targets, 0 compiled as complete units. Ten stopped
-at an unsupported module import. The 395 Swift files alone occupy 4.89 MB,
+at an unsupported module import. The 395 Swift files alone occupy 4.90 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
 
@@ -40,9 +69,8 @@ extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan reaches `AgentRuntime.swift`, the 52nd sorted file.
-The diagnostic points back to an earlier model declaration. CFabric has yet to resolve all declarations
-or check the method bodies. The declaration pass accepts the generic
+The declaration scan reaches `AgentTodo.swift`, the 58th sorted file.
+It has yet to resolve all declarations or check the method bodies. The declaration pass accepts the generic
 static method `resolvedName<Names: Collection>` in `AgentPrompts.swift`,
 including `Names.Element == String`. Instantiating its original body with
 `[String]` still fails at `names.contains(requested)`. It also uses
@@ -56,12 +84,18 @@ Sendable classes and optional enum replies. Each actor instance has its
 own shared reference. Queued arguments are copied at send time, so a
 mutable capture can differ from Swift's scheduled child task.
 
-The first `run` declaration at `AgentRuntime.swift:110` accepts the
-`{ _ in }` callback default. Computing the width of `async throws ->
-AgentResult` requires `AutoModelSelection` before the scan reaches
-`AutoModel.swift:51`. A separate probe ending after this method reproduced
-the error. Replacing just the result with `Int` exposed the actor parameter
-restriction on `[AgentMessage]`.
+CFabric records the overloaded `run` signatures in `AgentRuntime.swift`
+and defers model layout. Native examples cover message arrays, struct
+results, optional process IDs, Boolean flags and labeled overloads.
+Actor static constants and functions can coexist with a shared actor.
+The dispatcher supports 96 methods per actor. A 72-method example
+confirmed dispatch to the first and last methods.
+
+The declaration pass accepts the generic `AgentTodoList.updateFile`
+signature. A reduced example calls a throwing callback with an `inout`
+struct and infers the generic result. The full body also needs Foundation
+file operations and locking. The next failure is a static array transform
+that edits a tool definition's nested JSON schema.
 
 The supervisor field and initializer signature are now recorded for later
 resolution. In reduced native tests the initializer accepts a default
