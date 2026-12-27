@@ -4268,9 +4268,6 @@ SwFunc *sw_transform_function(SwiftParser *p, int line) {
 }
 
 static SwFunc *sw_sort_comparator(SwiftParser *p, int elem, int line) {
-    sw_expect_sym(p, "(");
-    sw_expect_word(p, "by");
-    sw_expect_sym(p, ":");
     SwFunc *f = sw_transform_function(p, line);
     sw_expect_sym(p, ")");
     if (f->nparams != 2 || f->ptypes[0] != elem || f->ptypes[1] != elem ||
@@ -4320,15 +4317,11 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
     int width = sw_type_nvals(p, elem);
     int keys = p->types[v.type].kind == SW_T_VALUES ? sw_type_nvals(p, p->types[v.type].ref) : 0;
-    SwLexer look = p->lex;
-    int natural = look.t.kind == SW_SYM && !strcmp(look.t.text, "(");
-    if (natural) {
-        sw_next(&look);
-        natural = look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
-        if (natural) {
-            p->lex = look;
-            sw_next(&p->lex);
-        }
+    int parens = sw_accept_sym(p, "(");
+    int natural = parens && sw_accept_sym(p, ")");
+    if (parens && !natural) {
+        sw_expect_word(p, "by");
+        sw_expect_sym(p, ":");
     }
     SwFunc *f = natural || sw_accept_sym(p, "{") ? NULL : sw_sort_comparator(p, elem, line);
     uint16_t size = v.w[1];
@@ -4360,8 +4353,10 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
             rhs.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), other, WIRE_NONE, WIRE_NONE, j*8);
         }
         before = sw_binary(p, lhs, "<", rhs, line).w[0];
-    } else if (!f) before = sw_sort_closure(p, elem, item, other, line);
-    else {
+    } else if (!f) {
+        before = sw_sort_closure(p, elem, item, other, line);
+        if (parens) sw_expect_sym(p, ")");
+    } else {
         uint16_t args[MAX_CALL_ARGS] = {item, other};
         int argc = 2;
         if (!sw_indirect_value(width)) {

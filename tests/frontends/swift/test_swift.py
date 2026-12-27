@@ -9616,6 +9616,18 @@ print(text != b.formatted(date: .abbreviated, time: .shortened))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_inline_by():
+    source = r"""let a = [1,3,2]
+for i in a.sorted(by: { $0 > $1 }) { print(i) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n2\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13055,6 +13067,7 @@ def run_fast_tier(s2_cases):
     check_append_contents()
     check_accent_range()
     check_localized_date()
+    check_inline_by()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
