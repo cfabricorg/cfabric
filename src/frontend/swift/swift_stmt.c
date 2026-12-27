@@ -313,8 +313,11 @@ void sw_release_locals(SwiftParser *p, unsigned first, int line) {
         SwVar *v = &p->vars[i];
         if (v->is_defer) sw_run_defer(p, i, line);
         if (!p->has_deinit || !v->owns_refs) continue;
-        SwVal old = sw_read_var(p, v);
-        sw_refs(p, old.type, old.w, SW_RELEASE, line);
+        /* Deferred managed optionals have nil storage even on paths
+         * that exit before initialization. Only cleanup may read it. */
+        uint16_t wires[SW_MAX_WIRES];
+        for (int j = 0; j < v->n; j++) wires[j] = sw_read_slot(v->slots[j]);
+        sw_refs(p, v->type, wires, SW_RELEASE, line);
     }
 }
 
@@ -2359,8 +2362,9 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (declared >= 0 && pat.nodes[root].kind == 0 && strcmp(p->lex.t.text, "=")) {
             int mutable = !strcmp(tok.text, "var");
             int nil = mutable && sw_is_optional(p, declared);
-            if (!nil && sw_managed_type(p, declared)) sw_die(line, "deferred managed bindings are unsupported");
-            SwVal initial = nil ? sw_optional_none(p, declared, line) : (SwVal){.type = SW_TYPE_INVALID};
+            int managed = sw_managed_type(p, declared);
+            if (managed && !sw_is_optional(p, declared)) sw_die(line, "deferred managed bindings are unsupported");
+            SwVal initial = (nil || managed) ? sw_optional_none(p, declared, line) : (SwVal){.type = SW_TYPE_INVALID};
             sw_add_local(p, pat.nodes[root].name, declared, initial, line);
             SwVar *local = &p->vars[p->var_count-1];
             local->is_var = mutable;
@@ -2476,6 +2480,9 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 uint32_t off = sw_string_alloc_site(p, p->string_limit, "string local", tok.line);
                 sw_write_slot(receiver->slots[0], sw_glob_addr(off));
                 sw_string_store(p, receiver, value, tok.line);
+            } else if (receiver->owns_refs) {
+                SwVal target = {.type = type, .n = receiver->n, .lv_var = receiver};
+                sw_store_binding(p, target, value, tok.line);
             } else sw_write_var(p, receiver, sw_copy_aggregate_field(p, value, type, tok.line));
             receiver->deferred = SW_LOCAL_SET;
             (void)sw_accept_sym(p, ";");

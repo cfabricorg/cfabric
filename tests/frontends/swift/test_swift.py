@@ -11688,6 +11688,30 @@ print(info["title"] as! String)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_deferred_optional_owner():
+    source = r"""final class Token {
+    var value: Int
+    init(_ n: Int) { self.value = n }
+    deinit { print("released", value) }
+}
+func run(_ n: Int) {
+    let token: Token?
+    if n < 0 { return }
+    if n > 0 { token = Token(n) } else { token = nil }
+    print(token?.value ?? 0)
+}
+run(-1)
+run(0)
+run(7)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\n7\nreleased 7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15227,6 +15251,7 @@ def run_fast_tier(s2_cases):
     check_task_sleep()
     check_repeat_while()
     check_optional_any_cast()
+    check_deferred_optional_owner()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
