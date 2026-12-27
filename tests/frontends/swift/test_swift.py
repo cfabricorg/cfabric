@@ -1449,6 +1449,19 @@ print(a, Int(b), a > b, b + 1, a - b)
             r = compiler("--lang=swift", "-e", "print(" + expr + ")")
             assert r.returncode in (-signal.SIGTRAP, -signal.SIGILL), r.returncode
 
+def check_power():
+    if sys.platform != "darwin":
+        return
+    source = """import IOKit.pwr_mgt
+let handle: IOPMAssertionID = 0
+let level = IOPMAssertionLevel(kIOPMAssertionLevelOn)
+print(handle, level, kIOPMAssertionLevelOff, kIOReturnSuccess)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 255 0 0\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "import IOKit.other")
+    assert r.returncode != 0 and "IOKit.pwr_mgt" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4425,6 +4438,7 @@ def run_fast_tier(s2_cases):
     check_class_enum()
     check_observable_model()
     check_uint32_checked()
+    check_power()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -2313,7 +2313,15 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
             return sw_decimal_int(p, line);
-        if (!strcmp(tok.text, "UInt32") && sw_accept_sym(p, "(")) {
+        if (p->imports_power && !sw_find_var(p, tok.text) &&
+            (!strcmp(tok.text, "kIOPMAssertionLevelOff") || !strcmp(tok.text, "kIOPMAssertionLevelOn") ||
+             !strcmp(tok.text, "kIOReturnSuccess"))) {
+            int value = !strcmp(tok.text, "kIOPMAssertionLevelOn") ? 255 : 0;
+            return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(value)}};
+        }
+        if ((!strcmp(tok.text, "UInt32") || (p->imports_power &&
+             (!strcmp(tok.text, "IOPMAssertionID") || !strcmp(tok.text, "IOPMAssertionLevel")))) &&
+            sw_accept_sym(p, "(")) {
             SwVal arg = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             return sw_checked_uint32(p, arg, line);

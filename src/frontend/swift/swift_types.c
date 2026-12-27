@@ -90,7 +90,9 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && !strcmp(name, "NSLock"))
         return sw_type_intern(p, SW_T_LOCK, 0, 0);
     if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
-    if (!strcmp(name, "UInt32")) return sw_type_intern(p, SW_T_UINT32, 0, 0);
+    if (!strcmp(name, "UInt32") || (p->imports_power &&
+        (!strcmp(name, "IOPMAssertionID") || !strcmp(name, "IOPMAssertionLevel"))))
+        return sw_type_intern(p, SW_T_UINT32, 0, 0);
     if (!strcmp(name, "UInt64") || !strcmp(name, "UInt")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;

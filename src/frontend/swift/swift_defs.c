@@ -3659,7 +3659,13 @@ int sw_native_decl(SwiftParser *p, int declare) {
             }
         } else if (cf_target_darwin() && !strcmp(module, "Security"))
             p->imports_security = 1;
-        else if (cf_target_darwin() && !strcmp(module, "UserNotifications"))
+        else if (cf_target_darwin() && !strcmp(module, "IOKit")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "pwr_mgt"))
+                sw_die(p->lex.t.line, "expected IOKit.pwr_mgt");
+            p->imports_power = 1;
+        } else if (cf_target_darwin() && !strcmp(module, "UserNotifications"))
             sw_import_notifications(p);
         else
             sw_die(p->lex.t.line, "unsupported Swift module '%s' for this target", module);

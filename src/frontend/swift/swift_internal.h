@@ -558,7 +558,7 @@ typedef struct {
     int imports_foundation;
     int main_actor_class, in_main_actor, observable_class;
     int imports_security;
-    int imports_notifications, imports_observation;
+    int imports_notifications, imports_observation, imports_power;
     int in_top_level;
     int in_continuation;
     int in_locked_body;
