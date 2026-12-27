@@ -49,13 +49,103 @@ class Ada(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, expected)
 
-    def test_mailbox(self):
-        self.check_output(EXPECTED, CF, MAILBOX)
-        with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / "mailbox"
-            self.check_output("", CF, "--exe", "-o", binary, MAILBOX)
-            for _ in range(3):
-                self.check_output(EXPECTED, binary)
+    def test_mailboxes(self):
+        for source, expected in [
+            (MAILBOX, EXPECTED),
+            (MAILBOX.with_name("two_mailboxes.adb"), "Sum 1001000\nRequests 1001\nReplies 1000\n"),
+        ]:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                self.check_output(expected, CF, source)
+                binary = Path(tmp) / "mailbox"
+                self.check_output("", CF, "--exe", "-o", binary, source)
+                for _ in range(3):
+                    self.check_output(expected, binary)
+
+    def test_protected_instances(self):
+        self.check_output("8\n19\n4\n7\n7\n", CF, "--lang=ada", "-e", """
+            procedure Main is
+               protected type Counter is
+                  procedure Add (Amount : Integer);
+                  function Value return Integer;
+               private
+                  Base : Integer := 3;
+                  N : Integer := Base + 1;
+               end Counter;
+               A, B : Counter;
+               protected body Counter is
+                  procedure Add (Amount : Integer) is begin N := N + Amount; end;
+                  function Value return Integer is begin return N; end;
+               end Counter;
+               C : Counter;
+               procedure Local is
+                  D : Counter;
+               begin
+                  D.Add (3); Put_Line (D.Value); return;
+               end Local;
+            begin
+               A.Add (B.Value);
+               B.Add (15);
+               Put_Line (A.Value);
+               Put_Line (B.Value);
+               Put_Line (C.Value);
+               Local; Local;
+            end;
+        """)
+
+    def test_instance_barriers(self):
+        # Both tasks wait for their own gate. Only B can advance until
+        # the main procedure observes B's acknowledgement and opens A.
+        self.check_output("22\n11\n", CF, "--lang=ada", "-e", """
+            procedure Main is
+               protected type Gate is
+                  procedure Open (V : Integer);
+                  entry Wait (V : out Integer);
+               private
+                  N : Integer := 0;
+               end Gate;
+               protected body Gate is
+                  procedure Open (V : Integer) is begin N := V; end;
+                  entry Wait (V : out Integer) when N /= 0 is
+                  begin V := N; N := 0; end;
+               end Gate;
+               A, B, Ack : Gate;
+               task First;
+               task Second;
+               task body First is V : Integer;
+               begin A.Wait (V); Put_Line (V); end;
+               task body Second is V : Integer;
+               begin B.Wait (V); Put_Line (V); Ack.Open (1); end;
+               Result : Integer;
+            begin
+               B.Open (22);
+               Ack.Wait (Result);
+               A.Open (11);
+            end;
+        """)
+
+    def test_protected_type_diagnostics(self):
+        spec = """
+            procedure Main is
+               protected type Box is
+                  function Get return Integer;
+               private N : Integer := 0;
+               end Box;
+               protected body Box is
+                  function Get return Integer is begin return N; end;
+               end Box;
+               X, Y : Box;
+        """
+        for code, message in [
+            ("begin X.N := 1;", "private protected component"),
+            ("begin Put_Line (Box.Get);", "expected an instance"),
+            ("begin X := Y;", "protected objects cannot be copied"),
+            ("Z : Box := X; begin null;", "protected objects cannot be copied"),
+            ("begin Put_Line (X.Missing);", "unknown name"),
+        ]:
+            with self.subTest(code=code):
+                result = run(CF, "--lang=ada", "-e", spec + code + " end;")
+                self.assertGreater(result.returncode, 0)
+                self.assertIn("Ada: " + message, result.stderr)
 
     def test_concurrent_updates(self):
         self.check_output("30000\n", CF, "--lang=ada", "-e", COUNTER)

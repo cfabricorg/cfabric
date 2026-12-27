@@ -7,20 +7,22 @@
 #include <strings.h>
 
 typedef CF_VEC(char) Text;
-typedef enum { VAR, CONST_VALUE, REF, PROC, FUNC, ENTRY, OBJECT, TASK } Kind;
+typedef enum { VAR, CONST_VALUE, REF, PROC, FUNC, ENTRY, OBJECT, PROTECTED_TYPE, TASK } Kind;
 typedef struct {
     CfStr name;
     Kind kind;
     int owner, arity;
+    int type;  /* Protected instance -> specification. A singleton names itself. */
+    size_t init_start, init_len;
     unsigned refs;
-    bool defined, exported;
+    bool defined, exported, captures_outer;
 } Symbol;
 
 typedef struct {
     const char *cursor;
     CfStr tok;
     int line, depth, loops;
-    Text globals, main, *out;
+    Text globals, main, initializers, *out;
     Symbol symbols[1024];
     int count, scope, locals, object, routine;
     bool threads, barrier;
@@ -29,6 +31,7 @@ typedef struct {
 /* cf_die can unwind to a library caller. Release the generated text first. */
 #define fail(p, ...) do { \
     free((p)->globals.data); \
+    free((p)->initializers.data); \
     free((p)->main.data); \
     cf_die((p)->line, "Ada: " __VA_ARGS__); \
 } while (0)
@@ -140,17 +143,22 @@ static int declare(Parser *p, CfStr id, Kind kind, int owner) {
     return p->count;
 }
 
-static int resolve(Parser *p) {
+static int resolve(Parser *p, int *receiver) {
+    if (receiver) *receiver = 0;
     CfStr id = name(p);
     int i = find(p, id, 0);
     if (p->object && (!p->routine || i <= p->locals)) {
         int field = find(p, id, p->object);
         if (field) i = field;
     }
+    if (i && p->symbols[i].kind == PROTECTED_TYPE)
+        fail(p, "expected an instance of '%.*s'", CF_STR_FMT(id));
     if (i && p->symbols[i].kind == OBJECT) {
+        if (!receiver || !at(p, ".")) fail(p, "protected objects cannot be copied");
+        *receiver = i;
         need(p, ".");
         id = name(p);
-        i = find(p, id, i);
+        i = find(p, id, p->symbols[i].type);
         if (i && p->symbols[i].kind < PROC) fail(p, "private protected component");
     }
     if (!i) fail(p, "unknown name '%.*s'", CF_STR_FMT(id));
@@ -159,6 +167,8 @@ static int resolve(Parser *p) {
         fail(p, "entry barrier must use protected state");
     if (p->object && s->kind >= PROC)
         fail(p, "calls inside protected operations are unsupported");
+    if (p->object && !p->routine && !s->owner && s->kind < PROC)
+        p->symbols[p->object].captures_outer = true;
     if (p->routine && i <= p->locals && !s->owner && s->kind < PROC)
         fail(p, "capture of outer variables is unsupported");
     return i;
@@ -169,22 +179,24 @@ static void variable(Parser *p, int i, bool write) {
     if (s->kind >= PROC || (write && (s->kind == CONST_VALUE ||
         (s->owner && p->symbols[p->routine].kind == FUNC))))
         fail(p, "invalid %s of '%.*s'", write ? "write" : "read", CF_STR_FMT(s->name));
+    if (s->owner) emit(p, "self->");
     emit(p, s->kind == REF ? "(*v%d)" : "v%d", i);
 }
 
 static void expr(Parser *p, int min);
-static void call(Parser *p, int i) {
+static void call(Parser *p, int i, int receiver) {
     Symbol *s = &p->symbols[i];
     if (s->exported) emit(p, "%.*s(", CF_STR_FMT(s->name));
     else emit(p, "f%d(", i);
+    if (receiver) emit(p, "&obj%d", receiver);
     int n = 0;
     if (take(p, "(")) {
         do {
             if (n >= s->arity) fail(p, "too many arguments");
-            if (n) emit(p, ",");
+            if (n || receiver) emit(p, ",");
             if (s->refs & (1u << n)) {
                 emit(p, "&");
-                variable(p, resolve(p), true);
+                variable(p, resolve(p, NULL), true);
             } else expr(p, 1);
             n++;
         } while (take(p, ","));
@@ -242,8 +254,9 @@ static void expr(Parser *p, int min) {
     else if (take(p, "false")) emit(p, "0");
     else if (isdigit((unsigned char)*p->tok.ptr)) number(p);
     else {
-        int i = resolve(p);
-        if (p->symbols[i].kind == FUNC) call(p, i);
+        int receiver;
+        int i = resolve(p, &receiver);
+        if (p->symbols[i].kind == FUNC) call(p, i, receiver);
         else variable(p, i, false);
     }
     for (;;) {
@@ -390,8 +403,9 @@ static void statements(Parser *p) {
         } else if (at(p, "put_line") || at(p, "put") || at(p, "new_line") ||
                    at(p, "ada") || at(p, "text_io")) output(p);
         else if (!take(p, "null")) {
-            int i = resolve(p);
-            if (p->symbols[i].kind == PROC || p->symbols[i].kind == ENTRY) call(p, i);
+            int receiver;
+            int i = resolve(p, &receiver);
+            if (p->symbols[i].kind == PROC || p->symbols[i].kind == ENTRY) call(p, i, receiver);
             else {
                 variable(p, i, true);
                 need(p, ":=");
@@ -405,10 +419,49 @@ static void statements(Parser *p) {
     p->depth--;
 }
 
+/* Main's objects are visible to task bodies. Local objects live on the
+ * calling thread's stack and are finalized on every return path. */
+static void instance(Parser *p, int i, int type) {
+    Symbol *spec = &p->symbols[type];
+    Symbol *obj = &p->symbols[i];
+    if (p->routine && spec->captures_outer)
+        fail(p, "local protected initializer cannot capture outer variables");
+    obj->kind = OBJECT;
+    obj->type = type;
+    if (i != type) obj->defined = true;
+    if (!p->routine) p->out = &p->globals;
+    emit(p, "%sstruct protected%d obj%d;\n", p->routine ? "" : "static ", type, i);
+    if (!p->routine) p->out = &p->main;
+    emit(p, "{struct protected%d *self=&obj%d;\n"
+            "if(pthread_mutex_init(&self->lock,0) || pthread_cond_init(&self->changed,0)) abort();\n",
+            type, i);
+    /* Replay the field initializers in declaration order with this receiver.
+     * Earlier fields referenced by a default belong to this same instance. */
+    if (spec->init_len)
+        emit(p, "%.*s", (int)spec->init_len, p->initializers.data + spec->init_start);
+    emit(p, "}\n");
+}
+
+static void finalize_instances(Parser *p, int base) {
+    for (int i = p->count; i > base; i--) {
+        if (p->symbols[i].kind == OBJECT)
+            emit(p, "pthread_cond_destroy(&obj%d.changed); pthread_mutex_destroy(&obj%d.lock);\n", i, i);
+    }
+}
+
 static void declaration(Parser *p, int owner) {
     int first = p->count + 1;
     do { declare(p, name(p), VAR, owner); } while (take(p, ","));
     need(p, ":");
+    int type = find(p, p->tok, 0);
+    if (type && p->symbols[type].kind == PROTECTED_TYPE) {
+        if (p->object) fail(p, "nested protected objects are unsupported");
+        next(p);
+        if (at(p, ":=")) fail(p, "protected objects cannot be copied");
+        need(p, ";");
+        for (int i = first; i <= p->count; i++) instance(p, i, type);
+        return;
+    }
     bool constant = take(p, "constant");
     if (!constant || !at(p, ":=")) scalar(p);
     bool init = take(p, ":=");
@@ -421,10 +474,10 @@ static void declaration(Parser *p, int owner) {
     for (int i = first; i <= last; i++) {
         if (constant) p->symbols[i].kind = CONST_VALUE;
         if (owner) {
-            emit(p, "static int64_t v%d;\n", i);
-            p->out = &p->main;
+            emit(p, "int64_t v%d;\n", i);
+            p->out = &p->initializers;
         }
-        emit(p, "%sv%d=", owner ? "" : "int64_t ", i);
+        emit(p, "%sv%d=", owner ? "self->" : "int64_t ", i);
         if (init) {
             p->tok = start;
             p->cursor = start.ptr + start.len;
@@ -495,22 +548,24 @@ static void body(Parser *p, int i) {
         s->refs = sig.refs;
         if (s->exported) emit(p, "int64_t %.*s(", CF_STR_FMT(s->name));
         else emit(p, "static %s f%d(", s->kind == FUNC ? "int64_t" : "void", i);
+        if (s->owner) emit(p, "struct protected%d *self", s->owner);
         for (int j = 0; j < sig.arity; j++)
-            emit(p, "%sint64_t %sv%d", j ? "," : "", sig.refs & (1u << j) ? "*" : "", p->scope+j+1);
-        emit(p, sig.arity ? "){\n" : "void){\n");
+            emit(p, "%sint64_t %sv%d", j || s->owner ? "," : "",
+                 sig.refs & (1u << j) ? "*" : "", p->scope + j + 1);
+        emit(p, sig.arity || s->owner ? "){\n" : "void){\n");
         if (s->kind == FUNC) emit(p, "int64_t result=0;\n");
     }
     /* All returns go through done. A guard is checked under the same lock
      * as its update, including after spurious wakeups or a competing call. */
     int obj = s->owner;
-    if (obj) emit(p, "pthread_mutex_lock(&lock%d);\n", obj);
+    if (obj) emit(p, "pthread_mutex_lock(&self->lock);\n");
     if (s->kind == ENTRY) {
         need(p, "when");
         emit(p, "while(!(");
         p->barrier = true;
         expr(p, 1);
         p->barrier = false;
-        emit(p, ")) pthread_cond_wait(&changed%d,&lock%d);\n", obj, obj);
+        emit(p, ")) pthread_cond_wait(&self->changed,&self->lock);\n");
     }
     need(p, "is");
     while (!at(p, "begin")) declaration(p, 0);
@@ -519,9 +574,10 @@ static void body(Parser *p, int i) {
     finish(p, s->name);
     emit(p, "done:;\n");
     if (obj) {
-        if (s->kind != FUNC) emit(p, "pthread_cond_broadcast(&changed%d);\n", obj);
-        emit(p, "pthread_mutex_unlock(&lock%d);\n", obj);
+        if (s->kind != FUNC) emit(p, "pthread_cond_broadcast(&self->changed);\n");
+        emit(p, "pthread_mutex_unlock(&self->lock);\n");
     }
+    finalize_instances(p, p->locals);
     if (s->kind == FUNC) emit(p, "return result;\n");
     if (s->kind == TASK) emit(p, "return 0;\n");
     emit(p, "}\n");
@@ -532,17 +588,16 @@ static void body(Parser *p, int i) {
 static void protected_object(Parser *p) {
     threads(p);
     bool defining = take(p, "body");
+    bool is_type = !defining && take(p, "type");
     CfStr id = name(p);
-    if (!defining && same(id, CF_STR_LIT("type")))
-        fail(p, "protected types are unsupported, declare a single protected object");
-    int obj = defining ? find(p, id, 0) : declare(p, id, OBJECT, 0);
-    if (!obj || p->symbols[obj].kind != OBJECT || p->symbols[obj].defined)
-        fail(p, "expected declared protected object");
+    int obj = defining ? find(p, id, 0) : declare(p, id, is_type ? PROTECTED_TYPE : OBJECT, 0);
+    Symbol *spec = &p->symbols[obj];
+    if (!obj || (spec->kind != PROTECTED_TYPE && spec->kind != OBJECT) || spec->defined)
+        fail(p, "expected declared protected object or type");
     need(p, "is");
     p->object = obj;
     if (!defining) {
-        emit(p, "static pthread_mutex_t lock%d=PTHREAD_MUTEX_INITIALIZER;\n"
-                "static pthread_cond_t changed%d=PTHREAD_COND_INITIALIZER;\n", obj, obj);
+        emit(p, "struct protected%d {pthread_mutex_t lock; pthread_cond_t changed;\n", obj);
         while (!at(p, "private") && !at(p, "end")) {
             Kind k = operation(p);
             int i = declare(p, name(p), k, obj);
@@ -552,7 +607,11 @@ static void protected_object(Parser *p) {
             p->scope = 0;
             need(p, ";");
         }
+        spec->init_start = p->initializers.count;
         if (take(p, "private")) while (!at(p, "end")) declaration(p, obj);
+        spec->init_len = p->initializers.count - spec->init_start;
+        emit(p, "};\n");
+        if (!is_type) instance(p, obj, obj);
     } else {
         p->symbols[obj].defined = true;
         while (!at(p, "end")) {
@@ -616,6 +675,7 @@ static void program(Parser *p) {
     emit(p, "done:;\n");
     for (int i = 1; i <= p->count; i++)
         if (p->symbols[i].kind == TASK) emit(p, "if(pthread_join(t%d,0)) abort();\n", i);
+    finalize_instances(p, 0);
     emit(p, "return 0;}\n");
 }
 
@@ -639,6 +699,7 @@ void ada_compile_pipeline(const char *source) {
     if (p->tok.len) fail(p, "unexpected '%.*s'", CF_STR_FMT(p->tok));
     p->out = &p->globals;
     if (p->main.data) emit(p, "%s", p->main.data);
+    free(p->initializers.data);
     free(p->main.data);
     cf_compile_pipeline(p->globals.data);
     free(p->globals.data);

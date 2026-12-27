@@ -46,6 +46,28 @@ changing the state happen under the same mutex.
   its first statement. The procedure joins its tasks before it returns. A barrier
   that never opens can keep the program waiting indefinitely.
 
+## Reusing a protected type
+
+The [two-mailbox example](../examples/ada/two_mailboxes.adb) declares
+`protected type Mailbox is` and implements its operations once in
+`protected body Mailbox is`. The enclosing procedure creates two instances.
+
+```ada
+Requests, Replies : Mailbox;
+```
+
+The main procedure sends a number through `Requests.Send` and waits for
+`Replies.Receive`. The worker reads from `Requests` and sends back twice the
+number. A request cannot satisfy the reply barrier. Run
+`./cfabric examples/ada/two_mailboxes.adb` to see the sum of 1,001,000 and
+the two delivery counts. Only the request count includes the final stop signal.
+
+Each instance initializes its private fields separately. Main-procedure
+instances are shared with tasks and finalized after all tasks join.
+Instances declared inside a task or local subprogram are local to that
+invocation. Protected objects cannot be copied or assigned. Call operations
+through an instance, for example `Replies.Count`.
+
 ## Scope
 
 The experimental parser lowers through CFabric's C frontend. Select it with
@@ -54,10 +76,11 @@ The experimental parser lowers through CFabric's C frontend. Select it with
 use the [older numeric translator](M9_ADA_FRONTEND.md), also available via
 `--lang=microada`.
 
-* Use one parameterless main procedure, local subprograms, and individual
-  protected objects and tasks. Declare operations in the protected specification
-  and implement them in its body. Use positional scalar parameters with `in`,
-  `out` or `in out`. Functions take input parameters only.
+* Use one parameterless main procedure, local subprograms, protected types,
+  single protected objects and individual tasks. Declare operations in the
+  protected specification and implement them in its body. Use positional
+  scalar parameters with `in`, `out` or `in out`. Functions take input
+  parameters only.
 * Names are case insensitive. Integer types, Natural, Positive and Boolean use
   64-bit scalar storage without Ada range or overflow checks. The subset includes
   constants, based integers, `mod`, `rem`, `and then`, `or else`, `if`/`elsif`,
@@ -68,6 +91,7 @@ use the [older numeric translator](M9_ADA_FRONTEND.md), also available via
 * Tasking and protected objects require a native POSIX target. Barriers use
   private state. Protected operations cannot call other subprograms or perform
   text I/O. Local subprograms and tasks cannot capture ordinary outer variables.
-* Package specifications and linking separate Ada units, protected and task
-  types, rendezvous, exceptions and full Ada type checking are outside the
-  subset. Context clauses are parsed without loading packages.
+* Package specifications and linking separate Ada units, task types,
+  protected discriminants, nested protected objects, rendezvous, exceptions
+  and full Ada type checking are outside the subset. Context clauses are parsed
+  without loading packages.
