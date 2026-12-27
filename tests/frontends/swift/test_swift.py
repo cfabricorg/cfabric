@@ -4792,6 +4792,34 @@ print(l.line(), l.line(describe: alternate))
     r = compiler("--lang=swift", "-e", source.replace('String { title + "!" }', 'Int { 3 }'))
     assert r.returncode != 0 and "does not match callback type" in r.stderr, r.stderr
 
+def check_method_inout():
+    source = r"""struct Listing {
+    let title: String
+    func append(into output: inout [String]) { output.append(title) }
+    func twice(into output: inout [String]) {
+        append(into: &output)
+        append(into: &output)
+    }
+}
+final class Test {
+    func replace(_ values: inout [Int]) { values = [5, 6, 7] }
+}
+var lines: [String] = ["first"]
+let old = lines
+Listing(title: "next").twice(into: &lines)
+print(old.count, lines.count, lines[2])
+var values = [0]
+Test().replace(&values)
+print(values.count, values[2])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 3 next\n3 7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7943,6 +7971,7 @@ def run_fast_tier(s2_cases):
     check_method_init_default()
     check_shared_default()
     check_getter_callback()
+    check_method_inout()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -8226,7 +8255,7 @@ def run_fast_tier(s2_cases):
          "unknown protocol 'Q' in extension"),
         ("struct S {}; extension S { var stored: Int }; print(1)",
          "stored properties are not allowed in struct extensions"),
-        ("struct S { func f(_ a: inout [Int]) { } }; print(1)",
+        ("struct S { mutating func f(_ a: inout [Int]) { } }; print(1)",
          "'inout' parameters are only supported on free functions"),
         ("protocol P { func f(_ a: inout [Int]) }; print(1)",
          "'inout' parameters are only supported on free functions"),
