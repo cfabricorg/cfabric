@@ -132,6 +132,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"timeZoneForSecondsFromGMT:", "NSTimeZone", '@', "q", false},
         {"components:fromDate:", NULL, '@', "Q@", false},
         {"triggerWithDateMatchingComponents:repeats:", "UNCalendarNotificationTrigger", '@', "@B", false},
+        {"requestWithIdentifier:content:trigger:", "UNNotificationRequest", '@', "@@@", false},
+        {"addNotificationRequest:withCompletionHandler:", NULL, 'v', "@@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

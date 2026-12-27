@@ -255,9 +255,57 @@ void sw_notification_set(SwiftParser *p, SwVal target, const char *name, int lin
     }
 }
 
+static SwVal sw_objc_throwing_unit(SwiftParser *p, uint16_t raw, int line);
+
+static void sw_foundation_label(SwiftParser *p, const char *name) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, name))
+        sw_die(p->lex.t.line, "expected %s:", name);
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+}
+
+static SwVal sw_notification_add(SwiftParser *p, uint16_t center, int line) {
+    if (!p->awaiting) sw_die(line, "async call requires await");
+    sw_expect_sym(p, "(");
+    if (sw_accept_sym(p, ".")) sw_expect_word(p, "init");
+    else sw_expect_word(p, "UNNotificationRequest");
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "identifier");
+    SwVal id = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "content");
+    SwVal content = sw_expr(p, 1);
+    if (content.type < 0 || p->types[content.type].kind != SW_T_NOTIFICATION_CONTENT)
+        sw_die(line, "expected mutable notification content");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "trigger");
+    int type = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_type_intern(p, SW_T_NOTIFICATION_TRIGGER, 0, 0));
+    SwVal trigger = sw_convert(p, sw_typed_expr(p, type), type, line);
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "UNNotificationRequest");
+    uint16_t args[] = {sw_nsstring_object(p, id, line), content.w[0],
+                       sw_node(OP_MUX, FLAG_PURE, 0, trigger.w[0], trigger.w[1], sw_const(0), 0)};
+    uint16_t request = sw_objc_send(p, "UNNotificationRequest", "requestWithIdentifier:content:trigger:", cls, args, 3);
+    sw_objc_reference(p, args[0], 0);
+    sw_require_objc(request, line);
+    uint16_t context;
+    uint16_t block = sw_completion_block(p, &p->object_completion_core, &context, line);
+    uint16_t params[] = {request, block};
+    sw_objc_send(p, NULL, "addNotificationRequest:withCompletionHandler:", center, params, 2);
+    uint16_t error = sw_wait_completion(p, context, line);
+    uint16_t ok = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, error, WIRE_NONE, WIRE_NONE, 0);
+    sw_objc_reference(p, error, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return sw_objc_throwing_unit(p, ok, line);
+}
+
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
     if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") || !strcmp(field, "set")))
         return sw_defaults_dictionary(p, v.w[0], !strcmp(field, "set"), line);
+    if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "add"))
+        return sw_notification_add(p, v.w[0], line);
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER &&
         (!strcmp(field, "removePendingNotificationRequests") || !strcmp(field, "removeDeliveredNotifications"))) {
         sw_expect_sym(p, "(");
@@ -322,12 +370,6 @@ static SwVal sw_nsstring_copy(SwiftParser *p, uint16_t object, int type, int lin
     return (SwVal){.type = type, .n = 2, .w = {dst, len}};
 }
 
-static void sw_foundation_label(SwiftParser *p, const char *name) {
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, name))
-        sw_die(p->lex.t.line, "expected %s:", name);
-    sw_next(&p->lex);
-    sw_expect_sym(p, ":");
-}
 
 static SwVal sw_owned_calendar_object(SwiftParser *p, int kind, uint16_t obj, int line) {
     sw_require_objc(obj, line);

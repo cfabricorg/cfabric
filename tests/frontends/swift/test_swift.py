@@ -1456,8 +1456,14 @@ calendar.timeZone = TimeZone(secondsFromGMT: 0)!
 let date = Date(timeIntervalSince1970: 12345.0)
 print(earlier.component(.hour, from: date), calendar.component(.hour, from: date))
 let components = calendar.dateComponents([.calendar, .timeZone, .year, .month, .day, .hour, .minute, .second], from: date)
-let trigger: UNNotificationTrigger? = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+let trigger: UNNotificationTrigger?
+if calendar.component(.hour, from: date) == 3 {
+    trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+} else { trigger = nil }
 print(trigger != nil)
+try! await center.add(.init(identifier: "first", content: content, trigger: trigger))
+let failed = try? await center.add(.init(identifier: "second", content: content, trigger: nil))
+print(failed == nil)
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);
@@ -1518,6 +1524,13 @@ static void removeIDs(void *self, void *cmd, void *ids) {
     long count = (long)objc_msgSend(ids, sel_registerName("count"), (void *)0);
     removals = removals * 10 + count + 1;
 }
+static void add(void *self, void *cmd, void *request, struct Reply *reply) {
+    void *trigger = objc_msgSend(request, sel_registerName("trigger"), (void *)0);
+    void *content = objc_msgSend(request, sel_registerName("content"), (void *)0);
+    void *dict = objc_msgSend(content, sel_registerName("userInfo"), (void *)0);
+    long count = (long)objc_msgSend(dict, sel_registerName("count"), (void *)0);
+    reply->invoke(reply, trigger && count == 2 ? (void *)0 : self);
+}
 static int supported(void *self, void *cmd) { return 1; }
 void *testCenter(void) {
     void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestCenter", 0);
@@ -1533,6 +1546,7 @@ void *testCenter(void) {
     class_addMethod(cls, sel_registerName("userInfo"), (void *)info, "@@:");
     class_addMethod(cls, sel_registerName("removePendingNotificationRequestsWithIdentifiers:"), (void *)removeIDs, "v@:@");
     class_addMethod(cls, sel_registerName("removeDeliveredNotificationsWithIdentifiers:"), (void *)removeIDs, "v@:@");
+    class_addMethod(cls, sel_registerName("addNotificationRequest:withCompletionHandler:"), (void *)add, "v@:@@?");
     class_addMethod(cls, sel_registerName("authorizationStatus"), (void *)status, "q@:");
     objc_registerClassPair(cls);
     return class_createInstance(cls, 0);
@@ -1540,7 +1554,7 @@ void *testCenter(void) {
 """)
         r = compiler("-o", exe, swift, bridge)
         assert r.returncode == 0, r.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n1 sample 2\ntrue\n21\n4 3\ntrue\n"
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n1 sample 2\ntrue\n21\n4 3\ntrue\ntrue\n"
 
 
 def check_native_singletons():
