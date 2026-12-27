@@ -9850,6 +9850,33 @@ if case .text(let s) = parts[0] { print(s) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_init_switch():
+    source = r"""enum Choice {
+    case some(Int)
+    case none
+    init(_ token: String?) {
+        if let text = token {
+            switch text {
+            case "auto", "automatic": self = .some(1)
+            default: self = .some(2)
+            }
+            return
+        }
+        self = .none
+    }
+}
+if case .some(let n) = Choice("auto") { print(n) }
+if case .some(let n) = Choice("x") { print(n) }
+if case .none = Choice(nil) { print(3) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n2\n3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13300,6 +13327,7 @@ def run_fast_tier(s2_cases):
     check_data_text()
     check_overload_literal()
     check_element_case()
+    check_enum_init_switch()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

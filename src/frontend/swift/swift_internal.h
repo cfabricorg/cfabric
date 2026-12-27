@@ -1191,6 +1191,8 @@ int sw_spat_add(SwSPat *sp, SwSKind kind, int line);
 int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode);
 uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx, int type, SwVal value, SwBindings *binds);
 void sw_switch(SwiftParser *p);
+void sw_enum_init_path(SwiftParser *p, int owner, int early);
+void sw_enum_init_switch(SwiftParser *p, int owner);
 SwVal sw_switch_expression(SwiftParser *p, int expected);
 void sw_async_let_stmt(SwiftParser *p, int line);
 void sw_for(SwiftParser *p);

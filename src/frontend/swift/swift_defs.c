@@ -1742,7 +1742,7 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
 
 /* Each path ends by assigning the whole enum. A guard failure must
  * explicitly return, since the success path still initializes self. */
-static void sw_enum_init_path(SwiftParser *p, int owner, int early) {
+void sw_enum_init_path(SwiftParser *p, int owner, int early) {
     sw_nest_enter(p, p->lex.t.line);
     unsigned scope = p->var_count;
     while (p->lex.t.kind == SW_ID) {
@@ -1771,11 +1771,16 @@ static void sw_enum_init_path(SwiftParser *p, int owner, int early) {
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, success);
             continue;
         }
+        SwLexer body = p->lex;
+        sw_skip_block(p);
+        int has_else = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "else");
+        p->lex = body;
         sw_expect_sym(p, "{");
-        sw_enum_init_path(p, owner, early);
+        sw_enum_init_path(p, owner, early || !has_else);
         sw_expect_sym(p, "}");
         p->var_count = before;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+        if (!has_else) continue;
         sw_expect_word(p, "else");
         if (sw_accept_sym(p, "{")) {
             sw_enum_init_path(p, owner, early);
@@ -1798,6 +1803,14 @@ static void sw_enum_init_path(SwiftParser *p, int owner, int early) {
         sw_expect_word(p, "nil");
         (void)sw_accept_sym(p, ";");
         sw_emit_return(p, 1, sw_optional_none(p, p->cur_ret_type, line), line);
+        goto done;
+    }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "switch")) {
+        sw_enum_init_switch(p, owner);
+        if (early || (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return"))) {
+            sw_expect_word(p, "return");
+            (void)sw_accept_sym(p, ";");
+        }
         goto done;
     }
     sw_expect_word(p, "self");

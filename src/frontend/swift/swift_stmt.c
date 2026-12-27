@@ -1137,6 +1137,10 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
 
 static void sw_switch_arm(SwiftParser *p, int expression, int expected, SwVal *result,
                           unsigned *slots, int line) {
+    if (!expression && expected >= 0) {
+        sw_enum_init_path(p, expected, 0);
+        return;
+    }
     if (expression) {
         int type = result->type >= 0 ? result->type : expected;
         SwVal value = sw_typed_expr(p, type);
@@ -1298,6 +1302,8 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
         }
         sw_die(p->lex.t.line, "expected 'case' or 'default' in switch");
     }
+    if (!expression && expected >= 0 && !en && !saw_default && !catch_all)
+        sw_die(line, "enum initializer switch requires exhaustive cases");
     if (sw_is_string(p, scrut.type) && !saw_default && !catch_all)
         sw_die(line, "non-exhaustive String switch requires a default case");
     /* Check outer case coverage even when payload patterns are nested. */
@@ -1314,6 +1320,10 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
         if (sw_managed_type(p, result.type)) sw_owned_result(p, result, line);
     }
     return result;
+}
+
+void sw_enum_init_switch(SwiftParser *p, int owner) {
+    (void)sw_lower_switch(p, 0, owner);
 }
 
 void sw_switch(SwiftParser *p) {
