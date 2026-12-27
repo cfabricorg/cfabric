@@ -32,7 +32,7 @@ typedef struct {
     uint32_t size, offset;
 } VCLayoutField;
 
-bool v_probe_c_record(const uint16_t *files, size_t file_count, CfStr name, bool c_typedef, VCLayoutField *fields, size_t count,
+bool v_probe_c_record(const uint16_t *files, size_t file_count, CfStr name, bool c_typedef, bool is_union, VCLayoutField *fields, size_t count,
                       uint32_t *size, uint32_t *alignment);
 bool v_probe_c_integer(const VProgram *program, const uint16_t *files, size_t count, CfStr name, uint64_t *bits, bool *is_unsigned);
 

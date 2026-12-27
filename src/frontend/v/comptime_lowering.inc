@@ -574,7 +574,113 @@ static VStaticValue comptime_scalar(VParser *p) {
     return value;
 }
 
+/* Fold literal string chains without routing them through a runtime getter.
+ * Do not retain pointers into the literal pool across allocations. */
+static bool fold_string_chain(VParser *p, VStaticValue *value) {
+    VLexer cursor = p->lex;
+    VStaticValue result = *value;
+    while (cursor.token.kind == '.' && result.type == VT_STRING) {
+        v_advance(&cursor);
+        VToken method = cursor.token;
+        CfStr name = method.text;
+        v_advance(&cursor);
+        if (cf_str_eq(name, CF_STR_LIT("len"))) {
+            uint32_t length = binary_literal_size(result.value.string);
+            result = (VStaticValue){.type = VT_INT, .value.integer =
+                length ? length : strlen(g_cf.str_pool + result.value.string)};
+            break;
+        }
+        if (cursor.token.kind != '(' || binary_literal_size(result.value.string)) return false;
+        v_advance(&cursor);
+        uint32_t argument = 0;
+        bool has_arg = cursor.token.kind != ')';
+        if (has_arg) {
+            if (cursor.token.kind != V_STRING && cursor.token.kind != V_RAWSTRING) return false;
+            argument = store_v_literal(cursor.token);
+            if (binary_literal_size(argument)) return false;
+            v_advance(&cursor);
+        }
+        if (cursor.token.kind != ')') return false;
+        v_advance(&cursor);
+        const char *s = g_cf.str_pool + result.value.string;
+        const char *arg = has_arg ? g_cf.str_pool + argument : "";
+        size_t n = strlen(s), m = strlen(arg), begin = 0, end = n;
+        bool upper = cf_str_eq(name, CF_STR_LIT("to_upper"));
+        bool lower = cf_str_eq(name, CF_STR_LIT("to_lower"));
+        VStringTrim trim = string_trim_method(name);
+        if (upper || lower) {
+            if (has_arg) return false;
+            uint32_t out = cf_reserve_literal(n + 1);
+            for (size_t i = 0; i < n; i++) {
+                unsigned char c = g_cf.str_pool[result.value.string + i];
+                g_cf.str_pool[out + i] = c < 128 ? (upper ? toupper(c) : tolower(c)) : c;
+            }
+            g_cf.str_pool[out + n] = 0;
+            result.value.string = out;
+            continue;
+        }
+        if (trim) {
+            if (has_arg == !!(trim & V_TRIM_SPACE)) return false;
+            const char *set = has_arg ? arg : " \t\n\v\f\r";
+            if (trim & V_TRIM_LEFT) while (begin < end && strchr(set, s[begin])) begin++;
+            if (trim & V_TRIM_RIGHT) while (end > begin && strchr(set, s[end - 1])) end--;
+        } else if (!has_arg) return false;
+        else if (cf_str_eq(name, CF_STR_LIT("count"))) {
+            int64_t count = 0;
+            if (m) for (const char *q = s; (q = strstr(q, arg)); q += m) count++;
+            result = (VStaticValue){.type = VT_INT, .value.integer = count};
+            break;
+        } else if (cf_str_eq(name, CF_STR_LIT("starts_with")) || cf_str_eq(name, CF_STR_LIT("ends_with")) ||
+                   cf_str_eq(name, CF_STR_LIT("contains"))) {
+            bool yes = cf_str_eq(name, CF_STR_LIT("contains")) ? strstr(s, arg) != NULL :
+                m <= n && !memcmp(s + (cf_str_eq(name, CF_STR_LIT("ends_with")) ? n - m : 0), arg, m);
+            result = (VStaticValue){.type = VT_BOOL, .value.integer = yes};
+            break;
+        } else {
+            bool after = cf_str_eq(name, CF_STR_LIT("all_after")) || cf_str_eq(name, CF_STR_LIT("all_after_first")) ||
+                         cf_str_eq(name, CF_STR_LIT("all_after_last"));
+            bool last = cf_str_eq(name, CF_STR_LIT("all_before_last")) || cf_str_eq(name, CF_STR_LIT("all_after_last"));
+            if (!after && !last && !cf_str_eq(name, CF_STR_LIT("all_before"))) return false;
+            const char *hit = m ? strstr(s, arg) : NULL;
+            if (last && hit) {
+                const char *next;
+                while ((next = strstr(hit + 1, arg))) hit = next;
+            }
+            if (hit && after) begin = (size_t)(hit - s) + m;
+            else if (hit) end = (size_t)(hit - s);
+        }
+        uint32_t out = cf_reserve_literal(end - begin + 1);
+        memcpy(g_cf.str_pool + out, g_cf.str_pool + result.value.string + begin, end - begin);
+        g_cf.str_pool[out + end - begin] = 0;
+        result.value.string = out;
+    }
+    *value = result;
+    p->lex = cursor;
+    return true;
+}
+
+static bool attribute_contains(VMemberAttributes attrs, uint32_t text, int at) {
+    for (uint32_t i = 0; i < attrs.count; i++) {
+        uint32_t item = field_attribute_literal(&field_attributes.data[attrs.start + i], at);
+        if (!strcmp(g_cf.str_pool + item, g_cf.str_pool + text)) return true;
+    }
+    return false;
+}
+
 static bool comptime_scalar_condition(VParser *p, VStaticValue lhs) {
+    if (lhs.type == VT_STRING && (kind(p) == V_IN || kind(p) == V_NOT_IN)) {
+        bool negate = kind(p) == V_NOT_IN;
+        v_advance(&p->lex);
+        VToken name = expect(p, V_NAME, "a compile-time member");
+        const VComptimeField *binding = find_comptime_binding(p, name.text);
+        expect(p, '.', "'.' before attrs");
+        VToken member = expect(p, V_NAME, "attrs");
+        if (!binding || !(binding->method || binding->field || binding->enum_type) ||
+            !cf_str_eq(member.text, CF_STR_LIT("attrs")))
+            cf_die(member.line, "V: expected member attributes");
+        return attribute_contains(binding_attributes(binding), lhs.value.string, name.line) != negate;
+    }
+    if (lhs.type == VT_STRING && kind(p) == '.') fold_string_chain(p, &lhs);
     VToken op = token(p);
     if (!static_comparison(op.kind)) {
         if (lhs.type != VT_BOOL) cf_die(op.line, "V: expected a compile-time comparison");
@@ -691,11 +797,41 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
             VStaticValue value = {.type = underlying(binding->enum_type), .value.integer = binding->enum_member.value};
             return comptime_scalar_condition(p, value);
         }
+        if ((field || binding->method || binding->enum_type) && cf_str_eq(member.token.text, CF_STR_LIT("attrs"))) {
+            VMemberAttributes attrs = binding_attributes(binding);
+            p->lex = member;
+            v_advance(&p->lex);
+            if (take(p, '[')) {
+                VStaticValue index = comptime_scalar(p);
+                expect(p, ']', "']' after attribute index");
+                if (!integer_width(underlying(index.type))) cf_die(subject.line, "V: expected integer attribute index");
+                uint32_t text = (uint64_t)index.value.integer < attrs.count
+                    ? field_attribute_literal(&field_attributes.data[attrs.start + index.value.integer], subject.line)
+                    : v_store_string_text(CF_STR_LIT(""), subject.line);
+                return comptime_scalar_condition(p, (VStaticValue){.type = VT_STRING, .value.string = text});
+            }
+            expect(p, '.', "'.' after attrs");
+            VToken op = expect(p, V_NAME, "an attribute operation");
+            if (cf_str_eq(op.text, CF_STR_LIT("len")))
+                return comptime_scalar_condition(p, (VStaticValue){.type = VT_INT, .value.integer = attrs.count});
+            if (!cf_str_eq(op.text, CF_STR_LIT("contains"))) cf_die(op.line, "V: unknown attribute operation");
+            expect(p, '(', "'(' after contains");
+            VStaticValue text = comptime_scalar(p);
+            expect(p, ')', "')' after contains argument");
+            if (text.type != VT_STRING) cf_die(op.line, "V: expected string attribute");
+            bool found = attribute_contains(attrs, text.value.string, op.line);
+            return comptime_scalar_condition(p, (VStaticValue){.type = VT_BOOL, .value.integer = found});
+        }
         if (cf_str_eq(member.token.text, CF_STR_LIT("name"))) {
             p->lex = member;
             v_advance(&p->lex);
             return comptime_scalar_condition(p, comptime_binding_name(binding, subject.line));
         }
+    }
+    if (!binding && kind(p) == '.' && (!p->core || find_local(p, subject.text) < 0)) {
+        const VConstant *constant = find_constant(current_module(p), subject.text);
+        if (constant && constant->type == VT_STRING && !runtime_constant(constant))
+            return comptime_scalar_condition(p, (VStaticValue){.type = VT_STRING, .value = constant->value});
     }
     VType type;
     if (cf_str_eq(subject.text, CF_STR_LIT("typeof")) && take(p, '[')) {

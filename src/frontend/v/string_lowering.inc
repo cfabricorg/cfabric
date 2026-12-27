@@ -530,6 +530,41 @@ static VValue replace_string(VParser *p, VValue text, bool once, int at) {
     return value;
 }
 
+/* Search by byte count so separators and source strings may contain NUL. */
+static VValue string_partition(VParser *p, VValue text, VToken member) {
+    bool count = cf_str_eq(member.text, CF_STR_LIT("count"));
+    bool after = cf_str_eq(member.text, CF_STR_LIT("all_after")) ||
+                 cf_str_eq(member.text, CF_STR_LIT("all_after_first")) ||
+                 cf_str_eq(member.text, CF_STR_LIT("all_after_last"));
+    bool last = cf_str_eq(member.text, CF_STR_LIT("all_after_last")) ||
+                cf_str_eq(member.text, CF_STR_LIT("all_before_last"));
+    if (!count && !after && !last && !cf_str_eq(member.text, CF_STR_LIT("all_before")))
+        return (VValue){0};
+    VValue needle = coerce(p, VT_STRING, typed_expression(p, 1, VT_STRING), member.line, false);
+    expect(p, ')', "')' after separator");
+    VValue length = collection_length(p, text, member.line);
+    VValue size = collection_length(p, needle, member.line);
+    VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
+    uint16_t position = slot(p), output = slot(p);
+    write_slot(p, position, zero);
+    write_slot(p, output, count || after ? zero : length);
+    uint32_t loop = label(p), done = label(p);
+    branch(p, OP_BRZ, size.wire, done);
+    mark(p, loop);
+    VValue index = find_string_after(p, text, length, needle, size, read_slot(p, VT_INT, position));
+    branch(p, OP_BRNZ, compare(p, CC_LT, index, zero).wire, done);
+    if (count) write_slot(p, output, int_op(p, OP_ADD, read_slot(p, VT_INT, output), one));
+    else write_slot(p, output, after ? int_op(p, OP_ADD, index, size) : index);
+    if (count || last) {
+        write_slot(p, position, int_op(p, OP_ADD, index, count ? size : one));
+        jump(p, loop);
+    }
+    mark(p, done);
+    VValue result = read_slot(p, VT_INT, output);
+    if (count) return result;
+    return slice_string(p, text, after ? result : zero, after ? length : result, length, after, member.line);
+}
+
 static VValue search_string(VParser *p, VValue text, VStringSearch method, int at) {
     if (method == V_STRING_INDEX_BYTE || method == V_STRING_LAST_INDEX_BYTE || method == V_STRING_CONTAINS_BYTE)
         return search_string_byte(p, text, method, at);

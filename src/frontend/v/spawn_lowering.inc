@@ -374,6 +374,99 @@ static VValue wait_threads(VParser *p, VValue value) {
     return output;
 }
 
+/* Queue record traversal like record copies. A record can contain an
+ * array of its own type, so expanding the traversal inline would recurse
+ * in the compiler even for an empty array. */
+static bool spawn_droppable(VType type) {
+    while (array_type(type)) type = array_of(type).element;
+    return record_type(type) || thread_type(type) || result_type(type);
+}
+
+static void drop_spawn_value(VParser *p, VValue value) {
+    VType type = value.type;
+    if (!spawn_droppable(type)) return;
+    if (record_type(type) || array_type(type)) {
+        uint16_t id = record_helper(type, V_SPAWN_DROP, line(p));
+        call(p, OP_CORE_CALL, id, VT_VOID, &value, 1, 1);
+    } else if (thread_type(type)) {
+        uint32_t done = label(p);
+        branch(p, OP_BRZ, value.wire, done);
+        drop_spawn_value(p, join_thread(p, value));
+        mark(p, done);
+    } else if (result_type(type) && spawn_droppable(result_payload_type(type))) {
+        uint32_t done = label(p);
+        branch(p, OP_BRNZ, load_field(p, value, &result_error_field).wire, done);
+        drop_spawn_value(p, load_result_payload(p, value));
+        mark(p, done);
+    }
+}
+
+static void lower_spawn_drop(VParser *p, VValue value) {
+    if (array_type(value.type)) {
+        uint16_t index = slot(p);
+        VValue length = array_length(p, value);
+        write_slot(p, index, constant(p, VT_INT, 0));
+        uint32_t loop = label(p), done = label(p);
+        mark(p, loop);
+        VValue i = read_slot(p, VT_INT, index);
+        branch(p, OP_BRZ, compare(p, CC_LT, i, length).wire, done);
+        drop_spawn_value(p, load_element(p, value, i));
+        write_slot(p, index, int_op(p, OP_ADD, i, constant(p, VT_INT, 1)));
+        jump(p, loop);
+        mark(p, done);
+        return;
+    }
+    const VRecord *record = record_of(value.type);
+    if (record->is_union || record->module == V_C_NAMESPACE) return;
+    if (record->is_option) {
+        uint32_t done = label(p);
+        branch(p, OP_BRZ, load_field(p, value, &sum_tag_field).wire, done);
+        if (record->field_count && spawn_droppable(record->fields[0].type))
+            drop_spawn_value(p, load_option_payload(p, value));
+        mark(p, done);
+        return;
+    }
+    if (record->is_interface || record->is_sum) {
+        VValue tag = load_field(p, value, &sum_tag_field);
+        uint32_t done = label(p);
+        if (record->is_interface) {
+            /* A boxed pointer still belongs to the caller. */
+            VValue identity = load_field(p, value, &interface_identity_field);
+            branch(p, OP_BRNZ, op(p, OP_AND, identity.wire, constant(p, VT_INT, V_BOXED_POINTER).wire), done);
+        }
+        size_t count = record->is_interface ? interface_tags.count : record->field_count;
+        for (size_t i = 0; i < count; i++) {
+            VType type = record->is_interface ? interface_tags.data[i] : record->fields[i].type;
+            if (!spawn_droppable(type)) continue;
+            uint32_t next = label(p);
+            VValue expected = constant(p, VT_INT, record->is_interface ? type : i);
+            branch(p, OP_BRNZ, compare(p, CC_NE, tag, expected).wire, next);
+            VValue payload = load_field(p, value, record->is_interface ? &interface_data_field : &record->fields[i]);
+            payload.type = type;
+            drop_spawn_value(p, payload);
+            jump(p, done);
+            mark(p, next);
+        }
+        mark(p, done);
+        return;
+    }
+    if (!record->is_map && !record->is_tuple) {
+        VToken drop = {CF_STR_LIT("drop"), V_NAME, line(p)};
+        value.writable = true;
+        int id = find_method(p, value, drop, false);
+        if (id >= 0 && functions[id].param_count == 1 && functions[id].result == VT_VOID &&
+            parameter_bit(functions[id].mutable_params, 0)) {
+            invoke(p, OP_CORE_CALL, id, VT_VOID, &value, 1);
+            return;
+        }
+    }
+    for (uint32_t i = record->field_count; i; i--) {
+        const VField *field = &record->fields[i - 1];
+        if (!field->shared && spawn_droppable(field->type))
+            drop_spawn_value(p, load_field(p, value, field));
+    }
+}
+
 static void lower_spawn_entry(VParser *p, VSpawnEntry entry) {
     VFunction signature;
     const VFunction *function = spawn_signature(entry.callee, entry.callback, &signature);
@@ -397,7 +490,8 @@ static void lower_spawn_entry(VParser *p, VSpawnEntry entry) {
         value = invoke_v_callback(p, callback, type, args, function->param_count);
     } else value = invoke(p, OP_CORE_CALL, entry.callee, type, args, function->param_count);
     VValue result = constant(p, VT_POINTER, 0);
-    if (type && !entry.detached) {
+    if (entry.detached) drop_spawn_value(p, value);
+    else if (type) {
         uint32_t alignment = 8, size = 8;
         if (result_type(type)) size = result_storage_size(type, &alignment);
         else if (record_type(type)) {

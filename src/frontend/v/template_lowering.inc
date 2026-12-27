@@ -206,7 +206,7 @@ static VValue file_directive(VParser *p, VToken tok) {
     char path[PATH_MAX];
     template_path(path, html && p->html_source ? p->html_source : p->program->files[p->file].path, g_cf.str_pool + offset, tok.line);
     if (tok.kind == V_CT_EMBED) {
-        expect_embed_to_string(p);
+        if (kind(p) == '.') expect_embed_to_string(p);
         FILE *input = cf_safe_fopen(path);
         if (!input || fseek(input, 0, SEEK_END)) cf_die(tok.line, "V: cannot open embedded file '%s'", path);
         long length = ftell(input);

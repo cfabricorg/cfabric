@@ -109,7 +109,7 @@ static void register_field_default(VParser *p, VField *field) {
                narrow_integer(type) || type == VT_RUNE || type == VT_U32 || floating(type)) &&
                take(p, V_INTEGER)) {
         int64_t integer = signed_integer_literal(value, negative, type);
-        if (type == VT_USIZE && negative && integer != 0) cf_die(value.line, "V: negative usize default");
+        if (type == VT_USIZE && negative && integer != 0 && !translated_file(p)) cf_die(value.line, "V: negative usize default");
         if (type == VT_U32 && integer < 0) cf_die(value.line, "V: negative unsigned default");
         if (narrow_integer(type) && !fits_narrow_integer(type, integer, false))
             cf_die(value.line, "V: integer default overflows %s", type_name(type));
@@ -158,6 +158,7 @@ static void register_field_default(VParser *p, VField *field) {
             }
             if (defer) {
                 skip_initializer_suffix(p, head.line);
+                if (kind(p) == V_INC || kind(p) == V_DEC) v_advance(&p->lex);
                 save_field_default(field, start);
                 return;
             }
@@ -1547,7 +1548,8 @@ static bool take_runtime_group(VParser *p) {
         if (item.token.kind == open) depth++;
         if (item.token.kind == close) depth--;
         if (item.token.kind == V_FN || item.token.kind == V_DECLARE ||
-            item.token.kind == V_OR_BLOCK || dotted_call(item)) runtime = true;
+            item.token.kind == V_INTERPOLATED_STRING || item.token.kind == V_OR_BLOCK || dotted_call(item))
+            runtime = true;
     }
     v_advance(&item);
     if (open == '[' && item.token.kind == '!') v_advance(&item);
@@ -1583,8 +1585,31 @@ static void register_constant(VParser *p, bool public, bool markused) {
         after_branch = p->lex;
         p->lex = selected ? arm : start;
     }
+    bool folded = false;
     VLexer expression = p->lex;
-    if ((kind(p) == '[' || kind(p) == '{' || kind(p) == '(') && take_runtime_group(p)) {
+    if ((kind(p) == V_STRING || kind(p) == V_RAWSTRING) && peek(p) == '.') {
+        VLexer suffix = p->lex;
+        v_advance(&suffix);
+        v_advance(&suffix);
+        if (!cf_str_eq(suffix.token.text, CF_STR_LIT("bytes"))) {
+            VStaticValue text = {.type = VT_STRING, .value.string = store_v_literal(token(p))};
+            v_advance(&p->lex);
+            VLexer methods = p->lex;
+            if (fold_string_chain(p, &text) && ends_expression(kind(p))) {
+                set_static_constant(&entry, text);
+                folded = true;
+            } else {
+                p->lex = methods;
+                entry.expression = expression;
+                skip_initializer_suffix(p, name.line);
+            }
+        }
+    } else if (kind(p) == '?' && peek(p) == V_NAME) {
+        entry.expression = expression;
+        v_advance(&p->lex);
+        skip_alias_target(p);
+        skip_initializer_suffix(p, name.line);
+    } else if ((kind(p) == '[' || kind(p) == '{' || kind(p) == '(') && take_runtime_group(p)) {
         entry.expression = expression;
     } else if (kind(p) == '&' && peek(p) == V_NAME) {
         VLexer target = p->lex;
@@ -1614,7 +1639,8 @@ static void register_constant(VParser *p, bool public, bool markused) {
         entry.expression = expression;
         expect(p, '(', "'(' after $embed_file");
         skip_constant_args(p);
-        expect_embed_to_string(p);
+        entry.embedded_file = kind(p) != '.';
+        if (!entry.embedded_file) expect_embed_to_string(p);
         entry.type = VT_STRING;
         while (take(p, '.')) {
             VToken trim = expect_member_name(p, "a string method");
@@ -1672,7 +1698,8 @@ static void register_constant(VParser *p, bool public, bool markused) {
             /* A trailing ! or ? unwraps the compile-time result (e.g.
              * `const names = [c'a', c'b']!`); consume it here too. */
             if (kind(p) == '!' || kind(p) == '?') v_advance(&p->lex);
-            if (static_infix(kind(p))) {
+            if (static_infix(kind(p)) || static_comparison(kind(p))) {
+                if (static_comparison(kind(p))) entry.type = VT_BOOL;
                 v_advance(&p->lex);
                 p->scanning_static = true;
                 parse_static_value(p, name.text);
@@ -1680,7 +1707,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
             }
         }
     }
-    if (!entry.initializer.kind && !entry.reference.kind && !entry.expression.token.kind) {
+    if (!folded && !entry.initializer.kind && !entry.reference.kind && !entry.expression.token.kind) {
         size_t first_array = array_constants.count;
         p->scanning_static = true;
         VStaticValue value = parse_static_value(p, name.text);

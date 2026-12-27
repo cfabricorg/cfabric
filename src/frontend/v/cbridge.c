@@ -631,7 +631,7 @@ typedef struct {
     const uint16_t *files;
     size_t file_count;
     CfStr name;
-    bool c_typedef;
+    const char *prefix;
     VCLayoutField *fields;
     size_t count;
     uint32_t *size, *alignment;
@@ -646,11 +646,10 @@ static bool write_c_layout(FILE *out, void *data) {
               "#define CF_U32(x) ((x)&255), (((x)>>8)&255), (((x)>>16)&255), (((x)>>24)&255)\n", out) == EOF ||
         !cf_c_probe_begin(out)) return false;
     fprintf(out, "\nCF_U32(sizeof(%s%.*s)),CF_U32(_Alignof(%s%.*s)),\n",
-            probe->c_typedef ? "" : "struct ", CF_STR_FMT(probe->name),
-            probe->c_typedef ? "" : "struct ", CF_STR_FMT(probe->name));
+            probe->prefix, CF_STR_FMT(probe->name), probe->prefix, CF_STR_FMT(probe->name));
     for (size_t i = 0; i < probe->count; i++) {
         CfStr field = probe->fields[i].name;
-        const char *prefix = probe->c_typedef ? "" : "struct ";
+        const char *prefix = probe->prefix;
         fprintf(out, "CF_U32(offsetof(%s%.*s,%.*s)),CF_U32(sizeof(((%s%.*s*)0)->%.*s)),\n",
                 prefix, CF_STR_FMT(probe->name), CF_STR_FMT(field),
                 prefix, CF_STR_FMT(probe->name), CF_STR_FMT(field));
@@ -672,9 +671,10 @@ static bool read_c_layout(FILE *in, void *data) {
     return true;
 }
 
-bool v_probe_c_record(const uint16_t *files, size_t file_count, CfStr name, bool c_typedef, VCLayoutField *fields, size_t count,
+bool v_probe_c_record(const uint16_t *files, size_t file_count, CfStr name, bool c_typedef, bool is_union, VCLayoutField *fields, size_t count,
                       uint32_t *size, uint32_t *alignment) {
-    VCRecordProbe probe = {files, file_count, name, c_typedef, fields, count, size, alignment};
+    const char *prefix = c_typedef ? "" : is_union ? "union " : "struct ";
+    VCRecordProbe probe = {files, file_count, name, prefix, fields, count, size, alignment};
     return cf_c_probe(&probe, write_c_layout, read_c_layout, v_compile_native_c);
 }
 

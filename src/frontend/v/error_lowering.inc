@@ -70,7 +70,7 @@ static VValue message_error(VParser *p, VValue message, VValue code, int at) {
     return new_error(p, VT_ERROR, nil, message, code, nil, nil, at);
 }
 
-static bool error_method(const VParser *p, VType type, CfStr name, VType result,
+static bool error_method(VParser *p, VType type, CfStr name, VType result,
                          bool inherited, int *id) {
     *id = -1;
     while (alias_type(type)) {
@@ -78,8 +78,12 @@ static bool error_method(const VParser *p, VType type, CfStr name, VType result,
         if (*id >= 0) break;
         type = alias_of(type)->aliased;
     }
-    if (*id < 0 && record_type(type))
-        *id = find_function(p, record_of(type)->module, name, type);
+    if (*id < 0 && record_type(type)) {
+        uint16_t module = record_of(type)->module;
+        *id = find_function(p, module, name, type);
+        if (*id < 0 && record_of(type)->generic)
+            *id = specialize_interface_method(p, module, name, type);
+    }
     if (*id < 0) return inherited;
     const VFunction *function = &functions[*id];
     return function->result == result && function->param_count == 1 && !function->variadic &&

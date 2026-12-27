@@ -328,7 +328,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         bool scalar_alias = alias_type(function.receiver) && uses_mutable_cell(function.receiver);
         if (function.borrow_receiver && !foreign && !scalar_alias && !record_type(function.receiver) && !array_type(function.receiver))
             cf_die(line(p), "V: a borrowed receiver must be a struct, array or named scalar");
-        if (!foreign && method_module(function.receiver) != module &&
+        if (!foreign && method_module(function.receiver) != module && method_module(function.receiver) != V_C_NAMESPACE &&
             !(module == V_BUILTIN_NAMESPACE && vlib_scalar_receiver(function.receiver)))
             cf_die(line(p), "V: method receiver must be a local type");
         if (mutable) {
@@ -811,6 +811,14 @@ static VType inference_array_call(VParser *p, VType type, VToken member, VLexer 
 }
 
 static VType inference_scalar_method(VParser *p, VType type, VToken member) {
+    if (underlying(type) == VT_STRING) {
+        if (cf_str_eq(member.text, CF_STR_LIT("count"))) return VT_INT;
+        if (string_trim_method(member.text) || cf_str_eq(member.text, CF_STR_LIT("replace_once")) ||
+            cf_str_eq(member.text, CF_STR_LIT("replace")) || cf_str_eq(member.text, CF_STR_LIT("all_before")) ||
+            cf_str_eq(member.text, CF_STR_LIT("all_before_last")) || cf_str_eq(member.text, CF_STR_LIT("all_after")) ||
+            cf_str_eq(member.text, CF_STR_LIT("all_after_first")) || cf_str_eq(member.text, CF_STR_LIT("all_after_last")))
+            return VT_STRING;
+    }
     if (enum_type(type) && cf_str_eq(member.text, CF_STR_LIT("str"))) return VT_STRING;
     if (underlying(type) == VT_ERROR) {
         if (cf_str_eq(member.text, CF_STR_LIT("msg"))) return VT_STRING;

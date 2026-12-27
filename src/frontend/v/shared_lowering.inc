@@ -1,11 +1,20 @@
-/* A shared argument carries the address of the payload. Keep the rwlock
- * adjacent so calls and workers use the same lock without a second ABI slot. */
+/* Shared arguments carry only the payload address. The preceding pointer
+ * names the lock, so a boxed interface can use its implementor's lock. */
 enum { V_LOCK_BYTES = (sizeof(pthread_rwlock_t) + 15) & ~15 };
 
 static void shared_lock_call(VParser *p, const char *name, VValue address, bool init) {
     VValue args[] = {address, constant(p, VT_POINTER, 0)};
     VValue status = native_call(p, name, VT_INT, args, init ? 2 : 1, init ? 2 : 1);
     guard_or_panic(p, compare(p, CC_EQ, status, constant(p, VT_INT, 0)).wire, "shared lock operation failed");
+}
+
+static VValue payload_lock_slot(VParser *p, VValue data) {
+    return (VValue){.type = VT_POINTER, .wire = op(p, OP_SUB, data.wire,
+        constant(p, VT_USIZE, cf_type_size(abi_type(VT_POINTER))).wire)};
+}
+
+static VValue payload_lock(VParser *p, VValue data) {
+    return load_field(p, payload_lock_slot(p, data), &(VField){.type = VT_POINTER});
 }
 
 static VValue shared_payload(VParser *p, VValue value, int at) {
@@ -15,11 +24,16 @@ static VValue shared_payload(VParser *p, VValue value, int at) {
     uint32_t size = array_type(type) ? V_ARRAY_HEADER : record_type(type) ? record_of(type)->size : element_stride(type);
     uint32_t alignment = record_type(type) ? storage_alignment(type) : 8;
     if (alignment < 16) alignment = 16;
-    uint32_t prefix = align_size(V_LOCK_BYTES, alignment);
+    uint32_t lock_bytes = value.shared_source ? 0 : V_LOCK_BYTES;
+    uint32_t prefix = align_size(lock_bytes + cf_type_size(abi_type(VT_POINTER)), alignment);
     VValue storage = allocate_application(p, constant(p, VT_USIZE, prefix + size), alignment, "shared variables", at);
-    VValue lock = record_at(p, storage, VT_POINTER, prefix - V_LOCK_BYTES);
-    shared_lock_call(p, "pthread_rwlock_init", lock, true);
+    VValue lock = storage;
+    if (value.shared_source)
+        lock = payload_lock(p, (VValue){.type = VT_POINTER, .wire = value.shared_source - 1});
+    else
+        shared_lock_call(p, "pthread_rwlock_init", lock, true);
     VValue data = record_at(p, storage, VT_POINTER, prefix);
+    store_field(p, payload_lock_slot(p, data), &(VField){.type = VT_POINTER}, lock);
     if (array_type(type)) {
         VValue owner = application_allocations(p, at);
         value = copy_array_value(p, value, owner, V_RECORD_CLONE);
@@ -51,9 +65,7 @@ static void store_shared(VParser *p, VToken name, VValue value) {
 }
 
 static VValue shared_lock_address(VParser *p, int id) {
-    VValue address = read_slot(p, VT_POINTER, id);
-    address.wire = op(p, OP_SUB, address.wire, constant(p, VT_USIZE, V_LOCK_BYTES).wire);
-    return address;
+    return payload_lock(p, read_slot(p, VT_POINTER, id));
 }
 
 static bool shared_field_path(VType type, VLexer path, VField *result) {
@@ -131,11 +143,7 @@ static bool lock_block(VParser *p, VJoin *join) {
         ids[count] = id;
         offsets[count] = offset;
         uint16_t mode = constant(p, VT_BOOL, read).wire;
-        VValue address;
-        if (payload.type) {
-            address = payload;
-            address.wire = op(p, OP_SUB, payload.wire, constant(p, VT_USIZE, V_LOCK_BYTES).wire);
-        } else address = shared_lock_address(p, id);
+        VValue address = payload.type ? payload_lock(p, payload) : shared_lock_address(p, id);
         /* Acquire multiple locks in address order even when two callers
          * pass their arguments in different orders. */
         for (unsigned i = 0; i < count; i++) {

@@ -101,7 +101,13 @@ def directives(path, flags, overrides):
             if not line.startswith("// vtest "):
                 continue
             directive = line[len("// vtest "):].partition("//")[0].strip()
-            if directive.startswith("retry:") or directive in {"hide_retries", "ownership"}:
+            if directive.startswith("retry:"):
+                retries = directive.partition(":")[2].strip()
+                if not retries.isdecimal():
+                    return f"unsupported directive: {line.strip()}"
+                overrides["VTEST_RETRY_MAX"] = retries
+                continue
+            if directive in {"hide_retries", "ownership"}:
                 continue
             if directive.startswith("build:"):
                 condition = directive[len("build:"):].strip()
@@ -191,6 +197,9 @@ def main():
         parser.error("--timeout must be a positive number")
 
     env = {**os.environ, "VROOT": str(vroot), "VLIBROOT": str(vroot / "vlib")}
+    # Match @VEXE for tests that launch V through os.getenv('VEXE').
+    if (vroot / "v").is_file():
+        env["VEXE"] = str(vroot / "v")
     counts = Counter()
     args.report.parent.mkdir(parents=True, exist_ok=True)
 
@@ -202,7 +211,17 @@ def main():
         if reason:
             return name, {"status": "skip", "reason": reason}
         command = [compiler, "--lang=v", "--grow-buffers", *flags, path]
-        result = run_case(command, vroot, {**env, **overrides}, args.timeout)
+        retries = int(overrides.get("VTEST_RETRY_MAX", 0))
+        elapsed = 0
+        for attempt in range(retries + 1):
+            if retries:
+                overrides["VTEST_RETRY"] = str(attempt)
+            result = run_case(command, vroot, {**env, **overrides}, args.timeout)
+            elapsed += result["seconds"]
+            if result["status"] != "fail" or result["returncode"] < 0:
+                break
+        if retries:
+            result.update(attempts=attempt + 1, seconds=round(elapsed, 3))
         if flags or overrides:
             result.update(flags=flags, env=overrides)
         return name, result

@@ -1292,6 +1292,42 @@ pub fn selected() string { return 'c-choice' }
         )
 
 
+def test_constant_strings_and_method_attributes():
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        main.write_text("""module main
+
+const route = '  GET /items  '.trim_space().all_after(' ')
+const labels = ['path=${route}']
+
+struct Routes {}
+
+@['GET /items']
+fn (r Routes) list() {}
+
+fn (r Routes) helper() {}
+
+fn main() {
+    assert labels[0] == 'path=/items'
+    mut hits := []string{}
+    $for method in Routes.methods {
+        $if method.attrs.len > 0 && method.attrs[0].starts_with('GET ') {
+            hits << method.name
+        }
+        $if 'GET /items' in method.attrs {
+            assert method.attrs.contains('GET /items')
+        }
+    }
+    assert hits == ['list']
+    path := 'a/b/c'
+    assert path.all_before_last('/') == 'a/b'
+    assert path.all_after_last('/') == 'c'
+    assert path.count('/') == 2
+}
+""")
+        run(CFABRIC, main)
+
+
 def test_source_location_literals():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -7889,6 +7925,7 @@ def main():
     test_arch_source_overrides()
     test_reachable_imports()
     test_platform_conditions()
+    test_constant_strings_and_method_attributes()
     test_source_location_literals()
     test_template_and_embedded_file()
     test_manifest_literal()
