@@ -1290,20 +1290,35 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
 
 
 
+static void sw_loop_body(SwiftParser *p, int line) {
+    int filtered = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where");
+    uint32_t skip = 0;
+    if (filtered) {
+        sw_next(&p->lex);
+        SwCleanup scope;
+        sw_cleanup_begin(p, &scope);
+        uint16_t test = sw_bool_wire(p, sw_expr(p, 1), "where", line);
+        sw_cleanup_end(p, &scope, line);
+        skip = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, skip);
+    }
+    p->loop_depth++;
+    sw_block(p);
+    p->loop_depth--;
+    if (filtered) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+}
+
 void sw_for(SwiftParser *p) {
     int line = p->lex.t.line;
-    sw_next(&p->lex);                       /* for */
-    if (p->lex.t.kind != SW_ID)
-        sw_die(line, "expected a loop variable after 'for'");
-    char name[48];
-    snprintf(name, sizeof(name), "%s", p->lex.t.text);
     sw_next(&p->lex);
+    int mutable = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var");
+    if (mutable || (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let"))) sw_next(&p->lex);
+    SwPat pat = {0};
+    int root = sw_parse_pattern(p, &pat);
     if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "in")))
         sw_die(line, "expected 'in' in for loop");
     sw_next(&p->lex);
     SwVal iter = sw_expr(p, 1);
-    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
-        sw_die(line, "for loop body must be a block");
     unsigned saved_vars = p->var_count;
     if (sw_is_range(p, iter.type)) {
         int bound = p->types[iter.type].ref;
@@ -1316,8 +1331,8 @@ void sw_for(SwiftParser *p) {
         init.type = bound;
         init.n = 1;
         init.w[0] = lo;
-        sw_add_local(p, name, init.type, init, line);
-        SwVar *iv = sw_var(p, name, line);
+        unsigned cursor = sw_new_slot(p->core);
+        sw_write_slot(cursor, lo);
         uint32_t start_label = cf_new_label(line);
         uint32_t end_label = cf_new_label(line);
         if (p->break_depth == SW_MAX_BREAK)
@@ -1328,22 +1343,23 @@ void sw_for(SwiftParser *p) {
         p->break_labels[p->break_depth++] = end_label;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)start_label);
-        uint16_t cur = sw_read_slot(iv->slots[0]);
+        uint16_t cur = sw_read_slot(cursor);
         uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
                                 inclusive ? CC_LE : CC_LT,
                                 cur, hi, WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
                 (int32_t)end_label);
-        p->loop_depth++;
-        sw_block(p);
-        p->loop_depth--;
+        init.w[0] = cur;
+        sw_bind_pattern(p, &pat, root, init, bound, line);
+        for (unsigned j = saved_vars; j < p->var_count; j++) p->vars[j].is_var = mutable;
+        sw_loop_body(p, line);
         p->break_depth--;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)p->continue_labels[p->break_depth]);
-        uint16_t cur2 = sw_read_slot(iv->slots[0]);
+        uint16_t cur2 = sw_read_slot(cursor);
         uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, cur2, sw_const(1),
                                 WIRE_NONE, 0);
-        sw_write_slot(iv->slots[0], next);
+        sw_write_slot(cursor, next);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)start_label);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
@@ -1351,10 +1367,11 @@ void sw_for(SwiftParser *p) {
         p->var_count = saved_vars;
         return;
     }
+    int dict = iter.type >= 0 && p->types[iter.type].kind == SW_T_DICT;
     int values = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUES;
     int data = iter.type >= 0 && p->types[iter.type].kind == SW_T_DATA;
     int slice = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUE_SLICE;
-    int typed = slice || (iter.type >= 0 && (p->types[iter.type].kind == SW_T_VALUE_ARRAY ||
+    int typed = dict || slice || (iter.type >= 0 && (p->types[iter.type].kind == SW_T_VALUE_ARRAY ||
                                    p->types[iter.type].kind == SW_T_SET));
     if (sw_is_array(p, iter.type) || values || data || typed) {
         if (iter.n != (slice ? 3 : 2)) sw_die(line, "malformed array in for loop");
@@ -1376,8 +1393,13 @@ void sw_for(SwiftParser *p) {
         sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
                 (int32_t)end_label);
         unsigned before_bind = p->var_count;
-        if (strcmp(name, "_")) {
+        if (pat.nodes[root].kind != 2) {
             int type = (values || typed) ? p->types[iter.type].inner : SW_TYPE_INT;
+            if (dict) {
+                int types[] = {p->types[iter.type].ref, type};
+                char labels[][48] = {"key", "value"};
+                type = sw_tuple_type(p, types, labels, 2, line);
+            }
             int offset = values ? sw_type_nvals(p, p->types[iter.type].ref) : 0;
             SwVal item = {.type = type, .n = sw_type_nvals(p, type)};
             uint16_t position = (values || typed) ? sw_node(OP_MUL, FLAG_PURE, 0, idx,
@@ -1386,11 +1408,10 @@ void sw_for(SwiftParser *p) {
             for (int j = 0; j < item.n; j++)
                 item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
                                      WIRE_NONE, WIRE_NONE, (offset + j) * 8);
-            sw_add_local(p, name, type, item, line);
+            sw_bind_pattern(p, &pat, root, item, type, line);
+            for (unsigned j = before_bind; j < p->var_count; j++) p->vars[j].is_var = mutable;
         }
-        p->loop_depth++;
-        sw_block(p);
-        p->loop_depth--;
+        sw_loop_body(p, line);
         p->break_depth--;
         sw_release_locals(p, before_bind, line);
         p->var_count = before_bind;
