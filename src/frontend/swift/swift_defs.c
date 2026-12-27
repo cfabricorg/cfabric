@@ -2280,6 +2280,12 @@ void sw_emit_pending_noops(SwiftParser *p) {
     p->lex = saved;
 }
 
+int sw_inout_type(SwiftParser *p, int type) {
+    SwTKind kind = p->types[type].kind;
+    return type == SW_TYPE_INT || sw_is_array(p, type) || kind == SW_T_VALUE_ARRAY ||
+           kind == SW_T_DICT || kind == SW_T_HASHER || sw_is_struct(p, type);
+}
+
 static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line, SwFunc *defaults,
                               char labels[16][48], int allow_effects) {
@@ -2327,10 +2333,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if (is_inout) {
             if (p->generic_decl >= 0 && sw_is_param(p, ptypes[nparams]))
                 sw_die(line, "inout generic type parameters are not in the S8a subset");
-            if (!sw_is_array(p, ptypes[nparams]) && p->types[ptypes[nparams]].kind != SW_T_VALUE_ARRAY &&
-                p->types[ptypes[nparams]].kind != SW_T_DICT && p->types[ptypes[nparams]].kind != SW_T_HASHER &&
-                !sw_is_struct(p, ptypes[nparams]) &&
-                ptypes[nparams] != SW_TYPE_INT)
+            if (!sw_inout_type(p, ptypes[nparams]) &&
+                !(p->generic_type_decl >= 0 && sw_is_param(p, ptypes[nparams])))
                 sw_die(line, "inout requires Int, an array, a dictionary or a concrete struct");
             inout_mask |= 1u << nparams;
         }

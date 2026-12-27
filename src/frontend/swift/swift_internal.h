@@ -1103,6 +1103,7 @@ void sw_skip_block(SwiftParser *p);
 void sw_skip_definition(SwiftParser *p);
 int sw_current_def_is_generic_type(SwiftParser *p);
 void sw_parse_generic_skip(SwiftParser *p);
+int sw_inout_type(SwiftParser *p, int type);
 void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line);
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16], unsigned *out_nparams, int *out_ret, int line);
 void sw_store_callable(SwFunc *f, const char *name, unsigned core, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat);

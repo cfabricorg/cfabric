@@ -269,6 +269,8 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
     for (int i = 0; i < gm->nparams; i++) {
         snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", gm->pnames[i]);
         f->ptypes[i] = sw_subst_type(p, gm->ptypes[i], args, nargs);
+        if ((gm->inout_mask & (1u << i)) && !sw_inout_type(p, f->ptypes[i]))
+            sw_die(line, "unsupported specialized inout parameter in '%s'", gm->name);
         int width = sw_type_nvals(p, f->ptypes[i]);
         flat += width;
         operands += sw_value_arg_count(width);
