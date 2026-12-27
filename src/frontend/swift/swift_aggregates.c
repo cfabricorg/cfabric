@@ -949,6 +949,8 @@ SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
                         p->types[v.type].kind == SW_T_SUBSTRING)) v.type = SW_TYPE_STRING;
     if (sw_is_string(p, v.type))
         return sw_convert(p, v, SW_TYPE_STRING, line);
+    if (v.type >= 0 && p->types[v.type].kind == SW_T_UUID) return sw_uuid_string(p, v, line);
+    if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) return sw_url_member(p, v, "absoluteString", line);
     if (v.type == SW_TYPE_INT) {
         uint16_t w = sw_int_wire(p, v, "string interpolation", line);
         return sw_int_to_string(p, w, 0, line);
