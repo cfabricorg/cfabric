@@ -2380,6 +2380,15 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
                     idx++;
                 }
             }
+            if (type->dims[0] > 0 && idx < (uint32_t)type->dims[0]) {
+                /* remaining elements are value-initialized */
+                CppExpr *empty9 = cpp_alloc(sizeof(CppExpr));
+                memset(empty9, 0, sizeof(*empty9));
+                empty9->kind = CE_INITLIST;
+                empty9->line = line;
+                for (; idx < (uint32_t)type->dims[0]; idx++)
+                    store_init(add_off(addr, (int32_t)((uint32_t)idx * sub_size)), &sub, empty9, line);
+            }
             return;
         }
         if (init->nargs >= 1)
@@ -19227,6 +19236,55 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
     }
     if (type.is_ref) {
         if (!cd->init) cpp_die(line, "reference '%s' requires an initializer", cd->name);
+        {
+            /* reference bound to a prvalue: materialize a temporary */
+            CppValue pv9 = probe_expr_type(cd->init);
+            bool lval9 = pv9.lvalue ||
+                cd->init->kind == CE_IDENT || cd->init->kind == CE_SCOPE_IDENT ||
+                cd->init->kind == CE_MEMBER || cd->init->kind == CE_INDEX ||
+                cd->init->kind == CE_THIS ||
+                (cd->init->kind == CE_UN && cd->init->op == TOP_STAR);
+            if (!lval9) {
+                CppType rt9 = type;
+                rt9.is_ref = 0;
+                rt9.ref_kind = 0;
+                CppExpr *ie9 = cd->init;
+                if (ie9->kind == CE_INITLIST && ie9->nargs == 1)
+                    ie9 = ie9->args[0];
+                uint32_t tsz9 = cpp_type_size(&rt9);
+                uint32_t toff9 = stack_alloc(tsz9 ? tsz9 : 8, cpp_type_align(&rt9));
+                uint16_t taddr9 = stack_addr(toff9);
+                if (ie9->kind == CE_INITLIST) {
+                    zero_fill(taddr9, tsz9 ? tsz9 : 8, line);
+                    store_init(taddr9, &rt9, ie9, line);
+                } else {
+                    CppValue iv9 = lower_expr(ie9);
+                    if (rt9.struct_id >= 0 && rt9.ptr == 0 && rt9.ndims == 0 &&
+                        iv9.type.struct_id >= 0 && iv9.type.ptr == 0) {
+                        uint16_t src9 = iv9.lvalue ? iv9.addr : iv9.wire;
+                        node(OP_MEM_BLOCK, 0, 0, taddr9, src9, (int32_t)(tsz9 ? tsz9 : 8));
+                    } else {
+                        store_at(taddr9, &rt9, 0, convert_wire(rvalue_of(iv9), &iv9.type, &rt9, line));
+                    }
+                }
+                if (rt9.struct_id >= 0 && rt9.ptr == 0 && rt9.ndims == 0) {
+                    /* hidden temp var so the destructor runs at scope exit */
+                    char hn9[32];
+                    snprintf(hn9, sizeof(hn9), "\x01rt%d", (int)toff9);
+                    CppVar *hv9 = var_push(hn9, rt9);
+                    hv9->off = toff9;
+                }
+                uint32_t off9 = stack_alloc(8, 8);
+                CppVar *v9 = var_push(cd->name, type);
+                v9->off = off9;
+                CppType pt9 = type;
+                pt9.is_ref = 0;
+                pt9.ref_kind = 0;
+                pt9.ptr++;
+                store_at(stack_addr(off9), &pt9, 0, taddr9);
+                return;
+            }
+        }
         CppValue lv = lower_lvalue(cd->init);
         if (type_is_refwrap(&lv.type)) {
             /* std::reference_wrapper<T> converts to T& */
