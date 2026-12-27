@@ -350,6 +350,11 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
         for (; j < n; j++) {
             int want = m->ptypes[positions[j]], have = args[j].type;
             if (want == have) continue;
+            if (m->is_generic && !owner && sw_is_param(p, want) && have >= 0) {
+                /* A concrete exact match wins over a generic fallback. */
+                cost++;
+                continue;
+            }
             if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have))
                 cost++;
             else if (sw_is_array(p, want) && sw_is_array(p, have)) continue;
@@ -1157,7 +1162,7 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
     if (seen[type]) return 1;
     seen[type] = 1;
     switch (p->types[type].kind) {
-    case SW_T_INT: case SW_T_BOOL: case SW_T_UINT64: return 1;
+    case SW_T_INT: case SW_T_BOOL: case SW_T_UINT8: case SW_T_UINT32: case SW_T_UINT64: return 1;
     case SW_T_STRING: case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
     case SW_T_VALUE_ARRAY:
         if (g_cf.cli_flags & CLI_VERILOG) return 0;
@@ -1197,39 +1202,36 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
         *nargs = 0;
         return mi;
     }
-    if (!m->is_generic) {
-        char labels[16][48];
-        sw_labeled_args(p, args, nargs, line, labels);
-        m = sw_select_method(p, ac->methods, ac->method_labels, ac->nmethods, NULL, m, args, *nargs, labels, line);
-        mi = (int)(m - ac->methods);
-        if (m->default_mask) {
-            int positions[16];
-            if (!sw_match_labels(m, ac->method_labels[mi], labels, *nargs, positions))
-                sw_die(line, "missing or mislabeled argument to '%s'", m->name);
-            unsigned n = *nargs;
-            for (int i = m->nparams - 1; i >= 0; i--) {
-                if (n && positions[n - 1] == i) args[i] = args[--n];
-                else args[i] = sw_default_argument(p, m, i, line);
-            }
-            *nargs = m->nparams;
-        }
-        return mi;
-    }
-    SwGeneric *g = &p->generics[m->gen_index];
     char labels[16][48];
-    SwVal supplied[16];
-    unsigned count = 0, next = 0;
-    sw_labeled_args(p, supplied, &count, line, labels);
-    for (int i = 0; i < g->nparams; i++) {
-        if (next < count && !strcmp(g->param_labels[i], labels[next]))
-            args[i] = supplied[next++];
-        else if (g->actor_nil_defaults & (1u << i))
-            args[i] = (SwVal){.type = SW_TYPE_NIL};
-        else
-            sw_die(line, "expected argument '%s' for '%s'", g->param_labels[i], g->name);
+    sw_labeled_args(p, args, nargs, line, labels);
+    /* Specializations are appended to the dispatch table. They are not
+     * independent declarations and must not enter overload resolution. */
+    int count = ac->nmethods;
+    while (count && ac->template_id[count - 1]) count--;
+    m = sw_select_method(p, ac->methods, ac->method_labels, count, NULL,
+                         m, args, *nargs, labels, line);
+    mi = (int)(m - ac->methods);
+    if (m->default_mask || m->is_generic) {
+        int positions[16];
+        if (!sw_match_labels(m, ac->method_labels[mi], labels, *nargs, positions)) {
+            unsigned next = 0;
+            for (int i = 0; i < m->nparams; i++) {
+                if (next < *nargs && !strcmp(ac->method_labels[mi][i], labels[next])) next++;
+                else if (!(m->default_mask & (1u << i)))
+                    sw_die(line, "expected argument '%s' for '%s'", ac->method_labels[mi][i], m->name);
+            }
+            sw_die(line, "unexpected argument for '%s'", m->name);
+        }
+        unsigned n = *nargs;
+        for (int i = m->nparams - 1; i >= 0; i--) {
+            if (n && positions[n - 1] == i) args[i] = args[--n];
+            else if (m->is_generic) args[i] = (SwVal){.type = SW_TYPE_NIL};
+            else args[i] = sw_default_argument(p, m, i, line);
+        }
+        *nargs = m->nparams;
     }
-    if (next != count) sw_die(line, "unexpected argument for '%s'", g->name);
-    *nargs = g->nparams;
+    if (!m->is_generic) return mi;
+    SwGeneric *g = &p->generics[m->gen_index];
     /* Reuse a dispatcher ID only when every inferred type matches. */
     int types[SW_MAX_GEN_PARAMS];
     sw_generic_infer_types(p, g, args, *nargs, line, types);

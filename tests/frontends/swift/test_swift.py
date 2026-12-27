@@ -2885,6 +2885,21 @@ print(Metric.allCases.count)
     r = compiler("--lang=swift", "-e", "struct Bad: CaseIterable { static let allCases = [1] }")
     assert r.returncode != 0 and "requires static allCases" in r.stderr, r.stderr
 
+def check_mixed_actor():
+    source = r"""actor Runtime {
+    func run<T: Sendable>(_ value: T) -> Int { return 1 }
+    func run(_ value: Int) -> Int { return value + 1 }
+    func count(_ value: Int) -> Int { return value }
+    func count<T: Sendable>(other value: T) -> Int { return 2 }
+}
+let r = Runtime()
+print(await r.run("a"), await r.run(7), await r.run("b"))
+print(await r.count(3), await r.count(other: true), await r.count(5))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 8 1\n3 2 5\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5950,6 +5965,7 @@ def run_fast_tier(s2_cases):
     check_dynamic_member()
     check_actor_delegation()
     check_explicit_cases()
+    check_mixed_actor()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

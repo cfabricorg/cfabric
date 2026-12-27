@@ -2664,6 +2664,9 @@ void sw_resolve_protocols(SwiftParser *p) {
             char name[48];
             snprintf(name, sizeof(name), "%s", m->name);
             sw_declare_generic_method(p, m, name, SW_GENERIC_ACTOR, ai, mi, 0, m->body_line);
+            SwGeneric *g = &p->generics[m->gen_index];
+            memcpy(ac->method_labels[mi], g->param_labels, sizeof(g->param_labels));
+            m->default_mask = g->actor_nil_defaults;
         }
     }
     p->lex = saved;
@@ -3941,11 +3944,14 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            int prev = sw_actor_method_index(ac, mname);
-            if (sw_actor_field_index(ac, mname) >= 0 || (prev >= 0 &&
-                (ac->methods[prev].is_getter || ac->methods[prev].is_generic ||
-                 (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")))))
+            int generic = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<");
+            if (sw_actor_field_index(ac, mname) >= 0)
                 sw_die(mline, "duplicate actor method '%s'", mname);
+            for (int i = 0; i < ac->nmethods; i++) {
+                SwFunc *other = &ac->methods[i];
+                if (!strcmp(other->name, mname) && (other->is_getter || (other->is_generic && generic)))
+                    sw_die(mline, "duplicate actor method '%s'", mname);
+            }
             if (ac->nmethods == SW_MAX_ACTOR_METHODS)
                 sw_die(mline, "too many methods in actor '%s'", ac->name);
             SwFunc *m = &ac->methods[ac->nmethods++];
