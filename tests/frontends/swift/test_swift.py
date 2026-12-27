@@ -5711,6 +5711,25 @@ print(same(a, a), same(a, b, calendar: Calendar.current))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_calendar_math():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let cal = Calendar.current
+let d = Date(timeIntervalSince1970: 1700000000.25)
+let earlier = cal.date(byAdding: .weekOfYear, value: -1, to: d)!
+let later = cal.date(byAdding: .day, value: 7, to: earlier)!
+print(d == later, earlier < d, cal.component(.year, from: d) == cal.component(.year, from: earlier))
+print(cal.date(byAdding: .second, value: 30, to: d)!.timeIntervalSince(d) == 30)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8928,6 +8947,7 @@ def run_fast_tier(s2_cases):
     check_isolated_param()
     check_value_slice()
     check_calendar_day()
+    check_calendar_math()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

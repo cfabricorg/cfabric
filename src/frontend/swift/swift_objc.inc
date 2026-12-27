@@ -9,9 +9,9 @@ static uint16_t sw_objc_lookup(SwiftParser *p, const char *symbol, const char *n
 static uint16_t sw_objc_send(SwiftParser *p, const char *cls, const char *selector,
                              uint16_t receiver, const uint16_t *params, unsigned count) {
     const CfObjcMethod *method = cf_objc_method(selector, cls);
-    if (!method || strlen(method->arguments) != count || count > 3)
+    if (!method || strlen(method->arguments) != count || count > 4)
         sw_die(p->lex.t.line, "invalid Objective-C binding for '%s'", selector);
-    uint16_t args[5] = {receiver, sw_objc_lookup(p, "sel_registerName", selector)};
+    uint16_t args[6] = {receiver, sw_objc_lookup(p, "sel_registerName", selector)};
     for (unsigned i = 0; i < count; i++) args[2 + i] = params[i];
     return sw_call_import(p, cf_objc_dispatch(method), args, (uint8_t)(2 + count));
 }
@@ -128,7 +128,59 @@ static uint16_t sw_nsdate(SwiftParser *p, SwVal value, int line) {
     return sw_objc_send(p, "NSDate", "dateWithTimeIntervalSinceReferenceDate:", cls, &seconds, 1);
 }
 
+/* NSCalendarUnit bit positions from CFCalendar.h. */
+static uint16_t sw_calendar_unit(SwiftParser *p, int line) {
+    static const char *names[] = {[2] = "year", "month", "day", "hour", "minute", "second",
+                                  [13] = "weekOfYear"};
+    sw_expect_sym(p, ".");
+    for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
+        if (names[i] && !strcmp(names[i], p->lex.t.text)) {
+            sw_next(&p->lex);
+            return sw_const(1 << i);
+        }
+    }
+    sw_die(line, "unsupported Calendar component '%s'", p->lex.t.text);
+    return WIRE_NONE;
+}
+
+static uint16_t sw_date_seconds(SwiftParser *p, uint16_t date) {
+    uint16_t seconds = sw_objc_send(p, NULL, "timeIntervalSinceReferenceDate", date, NULL, 0);
+    return sw_double_bits(p, seconds, 0);
+}
+
 static SwVal sw_calendar_member(SwiftParser *p, SwVal cal, const char *name, int line) {
+    int adding = !strcmp(name, "date");
+    if (adding || !strcmp(name, "component")) {
+        sw_expect_sym(p, "(");
+        if (adding) sw_foundation_label(p, "byAdding");
+        uint16_t unit = sw_calendar_unit(p, line);
+        sw_expect_sym(p, ",");
+        uint16_t amount = WIRE_NONE;
+        if (adding) {
+            sw_foundation_label(p, "value");
+            amount = sw_int_wire(p, sw_expr(p, 1), "calendar offset", line);
+            sw_expect_sym(p, ",");
+        }
+        sw_foundation_label(p, adding ? "to" : "from");
+        SwVal date = sw_expr(p, 1);
+        sw_expect_sym(p, ")");
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t obj = sw_nsdate(p, date, line);
+        SwVal result;
+        if (adding) {
+            uint16_t args[] = {unit, amount, obj, sw_const(0)};
+            uint16_t next = sw_objc_send(p, NULL, "dateByAddingUnit:value:toDate:options:", cal.w[0], args, 4);
+            result = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, date.type), .n = 2,
+                .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, next, sw_const(0), WIRE_NONE, 0),
+                      sw_date_seconds(p, next)}};
+        } else {
+            uint16_t args[] = {unit, obj};
+            result = (SwVal){.type = SW_TYPE_INT, .n = 1,
+                .w = {sw_objc_send(p, NULL, "component:fromDate:", cal.w[0], args, 2)}};
+        }
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        return result;
+    }
     if (strcmp(name, "isDate")) sw_die(line, "unsupported Calendar member '%s'", name);
     sw_expect_sym(p, "(");
     SwVal first = sw_expr(p, 1);
