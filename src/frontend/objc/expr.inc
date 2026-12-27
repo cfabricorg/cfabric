@@ -80,6 +80,7 @@ static ExprVal objc_expression(void) {
     char cls[64] = "", selector[128] = "";
     ExprVal args[MAX_CALL_ARGS];
     unsigned count;
+    bool super_send = false;
     bool literal = peek_kind() == TOK_OBJC_AT;
     if (literal) {
         cf_token_pos++;
@@ -99,7 +100,25 @@ static ExprVal objc_expression(void) {
         count = 1;
     } else {
         expect_tok(TOK_LBRACK, "'[' before message");
-        if (objc_class(cur_tok())) {
+        if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__cf_super"))) {
+            super_send = true;
+            cf_token_pos++;
+            bool meta = tok_is_ident_eq(cur_tok(), CF_STR_LIT("meta"));
+            expect_tok(TOK_IDENT, "super receiver kind");
+            char parent[64];
+            objc_identifier(parent, sizeof(parent));
+            if (meta) strcpy(cls, parent);
+            ExprVal self = synth_assign();
+            ExprVal start = objc_lookup(meta ? "objc_getMetaClass" : "objc_getClass", parent);
+            CType pair = cf_objc_type('@');
+            pair.is_array = true;
+            pair.array_len = 2;
+            uint32_t off = reserve_local_storage(pair, 0);
+            uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), addr, WIRE_NONE, self.wire, 0);
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), addr, WIRE_NONE, start.wire, 8);
+            args[0] = (ExprVal){addr, cf_objc_type('@')};
+        } else if (objc_class(cur_tok())) {
             objc_identifier(cls, sizeof(cls));
             args[0] = objc_lookup("objc_getClass", cls);
         } else {
@@ -112,7 +131,12 @@ static ExprVal objc_expression(void) {
     if (!method || strlen(method->arguments) != count)
         cf_die(cur_line(), "unsupported Objective-C selector '%s'", selector);
     args[1] = objc_lookup("sel_registerName", selector);
-    int id = cf_objc_dispatch(method);
+    int id;
+    if (super_send) {
+        char signature[MAX_CALL_ARGS + 1] = "@@";
+        strcpy(signature + 2, method->arguments);
+        id = cf_objc_prototype("objc_msgSendSuper", method->result, signature, method->variadic);
+    } else id = cf_objc_dispatch(method);
     if (method->variadic) {
         while (peek_kind() == TOK_COMMA) {
             if (count == MAX_CALL_ARGS - 2) cf_die(cur_line(), "too many Objective-C arguments");
@@ -121,5 +145,5 @@ static ExprVal objc_expression(void) {
         }
     }
     if (!literal) expect_tok(TOK_RBRACK, "']' after Objective-C message");
-    return emit_extern_call(CF_STR_LIT("objc_msgSend"), cur_line(), id, args, count + 2);
+    return emit_extern_call(cf_str_cstr(g_cf.externs[id].name), cur_line(), id, args, count + 2);
 }

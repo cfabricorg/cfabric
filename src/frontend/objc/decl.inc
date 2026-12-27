@@ -1,6 +1,6 @@
 /* Object pointers are erased in C IR, so instance selectors must agree on
  * their ABI across interfaces. Class methods are keyed by class as well. */
-static char objc_classes[128][64];
+static char objc_classes[128][64], objc_parent[128][64];
 static struct {
     CfObjcMethod method;
     char selector[128], arguments[MAX_CALL_ARGS + 1];
@@ -26,6 +26,11 @@ static const CfObjcMethod *objc_method(const char *selector, const char *cls) {
         const CfObjcMethod *m = &objc_methods[i].method;
         if (strcmp(selector, m->selector)) continue;
         if (cls ? m->class_name && !strcmp(cls, m->class_name) : !m->class_name) return m;
+    }
+    if (cls) {
+        for (unsigned i = 0; i < objc_class_count; i++)
+            if (!strcmp(cls, objc_classes[i]) && objc_parent[i][0])
+                return objc_method(selector, objc_parent[i]);
     }
     return NULL;
 }
@@ -62,14 +67,16 @@ static void objc_interface(void) {
         cf_token_pos++;
     } else {
         if (objc_class_count == 128) cf_die(cur_line(), "too many Objective-C interfaces");
+        objc_parent[objc_class_count][0] = 0;
         cls = objc_classes[objc_class_count++];
         objc_identifier(cls, 64);
         cf_declare_objc_class(cf_str_cstr(cls));
     }
     if (peek_kind() == TOK_COLON) {
         cf_token_pos++;
-        if (!objc_class(cur_tok())) cf_die(cur_line(), "unknown Objective-C superclass");
-        cf_token_pos++;
+        if (supplement || !objc_class(cur_tok()) || tok_is_ident_eq(cur_tok(), cf_str_cstr(cls)))
+            cf_die(cur_line(), "unknown or recursive Objective-C superclass");
+        objc_identifier(objc_parent[objc_class_count - 1], 64);
     }
     while (peek_kind() == TOK_PLUS || peek_kind() == TOK_MINUS) {
         if (objc_method_count == 512) cf_die(cur_line(), "too many Objective-C methods");

@@ -122,7 +122,12 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
     m->body = i;
     m->end = oc_close(i, TOK_LBRACE, TOK_RBRACE) + 1;
     oc_emit(")");
-    oc_copy(m->body, m->end);
+    for (unsigned j = m->body; j < m->end; j++) {
+        if (oc_kind(j) == TOK_LBRACK && oc_is(j+1, "super")) {
+            oc_emit("[__cf_super %s %s self", m->meta ? "meta" : "instance", cls->parent);
+            j++;
+        } else oc_copy(j, j + 1);
+    }
     oc_emit("@__cf_methods %s", cls->name);
     oc_copy(m->start, m->body);
     oc_emit("; @end");
