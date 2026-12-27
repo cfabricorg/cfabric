@@ -24,7 +24,7 @@ On December 28 we reproduced the following issues on macOS ARM64 with
 [V `2893a7cc8c`](https://github.com/vlang/v/commit/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3).
 This checkout predates the December 27 review. These results establish
 behavior on the tested revision only. Check current upstream before filing
-a new report. Both examples use `v -gc none -cc clang run main.v` and
+a new report. The examples use `v -gc none -cc clang run main.v` and
 `v -gc none -b arm64 run main.v`.
 
 ### A generic equality overload can make both comparisons true
@@ -46,6 +46,31 @@ fn (a Pair[T]) == (b Pair[T]) bool {
 fn main() {
     a := Pair[int]{'same', 1}
     b := Pair[int]{'same', 2}
+    println(a == b)
+    println(a != b)
+}
+```
+
+### Both backends skip equality on a specialized map alias
+
+The [alias equality test](https://github.com/vlang/v/blob/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3/vlib/v/tests/operators/alias_eq_operator_overload_test.v#L137-L159)
+defines equality by length but expects two one-entry maps to differ.
+With a print inside the overload, Clang and native ARM64 print only
+`false` and `true`. Neither invokes the method. CFabric prints `called`,
+`true`, `called`, `false`. Upstream should clarify whether this overload
+is supported and align the compiler and test with that decision.
+
+```v
+type SizedOf[T] = map[string]T
+
+fn (a SizedOf[int]) == (b SizedOf[int]) bool {
+    println('called')
+    return a.len == b.len
+}
+
+fn main() {
+    a := SizedOf[int]({'a': 1})
+    b := SizedOf[int]({'b': 2})
     println(a == b)
     println(a != b)
 }
