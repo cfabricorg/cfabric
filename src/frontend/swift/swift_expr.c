@@ -3863,6 +3863,105 @@ static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
     return sw_materialize_field_payload(p, view, type, line);
 }
 
+static SwFunc *sw_sort_comparator(SwiftParser *p, int elem, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "by");
+    sw_expect_sym(p, ":");
+    SwToken name = p->lex.t;
+    if (name.kind != SW_ID) sw_die(line, "expected a named comparator");
+    sw_next(&p->lex);
+    char qualified[SW_FUNCTION_NAME_SIZE];
+    if (sw_accept_sym(p, ".")) {
+        if (!strcmp(name.text, "Self"))
+            sw_type_display(p, p->type_scope, name.text, sizeof(name.text));
+        sw_static_name(qualified, sizeof(qualified), name.text, &p->lex.t);
+        sw_next(&p->lex);
+    } else snprintf(qualified, sizeof(qualified), "%s", name.text);
+    sw_expect_sym(p, ")");
+    SwFunc *f = sw_func(p, qualified);
+    if (!f || f->nparams != 2 || f->ptypes[0] != elem || f->ptypes[1] != elem ||
+        f->ret_type != SW_TYPE_BOOL || f->inout_mask || f->is_extern || f->isolated_param)
+        sw_die(line, "expected a synchronous (Element, Element) -> Bool comparator '%s'", qualified);
+    if (f->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "comparator requires main actor isolation");
+    return f;
+}
+
+/* Insert after equal elements. Sort addresses so wide indirect arguments
+ * go straight to the comparator and each payload is copied only once. */
+static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
+    int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+    int width = sw_type_nvals(p, elem);
+    SwFunc *f = sw_sort_comparator(p, elem, line);
+    uint16_t size = v.w[1];
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, size, sw_const(width + 1), WIRE_NONE, 0);
+    uint16_t order = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), size, 0), line);
+    uint16_t output = sw_array_elem_addr(p, order, size, line);
+    unsigned index = sw_new_slot(p->core), low = sw_new_slot(p->core), high = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), search = cf_new_label(line), shift = cf_new_label(line);
+    uint32_t move = cf_new_label(line), insert = cf_new_label(line), copy = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, i, size), WIRE_NONE, WIRE_NONE, copy);
+    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(width), WIRE_NONE, 0);
+    uint16_t item = sw_array_elem_addr(p, v.w[0], offset, line);
+    sw_write_slot(low, sw_const(0));
+    sw_write_slot(high, i);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, search);
+    uint16_t lo = sw_read_slot(low), hi = sw_read_slot(high);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, lo, hi), WIRE_NONE, WIRE_NONE, shift);
+    uint16_t sum = sw_node(OP_ADD, FLAG_PURE, 0, lo, hi, WIRE_NONE, 0);
+    uint16_t mid = sw_node(OP_LSR, FLAG_PURE, 0, sum, sw_const(1), WIRE_NONE, 0);
+    uint16_t ptr = sw_array_elem_addr(p, order, mid, line);
+    uint16_t other = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t args[MAX_CALL_ARGS] = {item, other};
+    int argc = 2;
+    if (!sw_indirect_value(width)) {
+        if (width * 2 > MAX_CALL_ARGS) sw_die(line, "too many comparator arguments");
+        argc = width * 2;
+        for (int j = 0; j < width; j++) {
+            args[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), item, WIRE_NONE, WIRE_NONE, j*8);
+            args[j+width] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), other, WIRE_NONE, WIRE_NONE, j*8);
+        }
+    }
+    uint16_t before = sw_call_raw(p, f->core, args, argc, line);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, mid, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(low, sw_node(OP_MUX, FLAG_PURE, 0, lo, next, before, 0));
+    sw_write_slot(high, sw_node(OP_MUX, FLAG_PURE, 0, mid, hi, before, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, search);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, shift);
+    sw_write_slot(high, i);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, move);
+    uint16_t j = sw_read_slot(high);
+    uint16_t slot = sw_array_elem_addr(p, order, j, line);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, lo, j), WIRE_NONE, WIRE_NONE, insert);
+    uint16_t prev = sw_node(OP_SUB, FLAG_PURE, 0, j, sw_const(1), WIRE_NONE, 0);
+    ptr = sw_array_elem_addr(p, order, prev, line);
+    uint16_t prior = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, prior, 0);
+    sw_write_slot(high, prev);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, move);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, insert);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, item, 0);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, copy);
+    uint32_t gather = cf_new_label(line), done = cf_new_label(line);
+    sw_write_slot(index, sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, gather);
+    i = sw_read_slot(index);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, i, size), WIRE_NONE, WIRE_NONE, done);
+    ptr = sw_array_elem_addr(p, order, i, line);
+    item = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, WIRE_NONE, 0);
+    offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(width), WIRE_NONE, 0);
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, output, offset, line), item, sw_const(width), line);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, gather);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = v.type, .n = 2, .w = {output, size}};
+}
+
 static uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
     sw_expect_sym(p, "(");
     uint16_t count = sw_const(1);
@@ -4323,6 +4422,11 @@ SwVal sw_postfix(SwiftParser *p) {
                 predicate = 1;
             }
             v = sw_array_first_last(p, v, last, predicate, line);
+            continue;
+        }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+            !strcmp(field, "sorted")) {
+            v = sw_array_sorted(p, v, line);
             continue;
         }
         SwTransform op;

@@ -7719,6 +7719,25 @@ print(rows.first(where: { $0.id == 3 })?.text ?? "empty")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_stable_sorted():
+    source = r"""struct Row {
+ let n: Int
+ let name: String
+ static func before(_ a: Row, _ b: Row) -> Bool { a.n < b.n }
+ static func order(_ list: [Row]) -> [Row] { list.sorted(by: Self.before) }
+}
+let rows = [Row(n: 2, name: "a"), Row(n: 1, name: "b"), Row(n: 2, name: "c")]
+for row in Row.order(rows) { print(row.name) }
+print(rows[0].name, Row.order([]).count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "b\na\nc\na 0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11048,6 +11067,7 @@ def run_fast_tier(s2_cases):
     check_ternary_array_context()
     check_managed_transform()
     check_typed_first()
+    check_stable_sorted()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
