@@ -564,12 +564,15 @@ static int32_t wide_word_off(int32_t off) {
     if (!cf_target_big_endian()) return off;
     return off == 0 ? limb : (off == limb ? 0 : off);
 }
+static uint8_t wide_limb_kind(void) {
+    return cf_wide_limb_bytes() == 2 ? MEM_U16 : MEM_U32;
+}
 static uint16_t wide_ld(uint16_t handle, int32_t off) {
-    return emit_node(OP_MEM_LD, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+    return emit_node(OP_MEM_LD, 0, MEM_AUX(wide_limb_kind(), 0) | MEM_AUX_VOLATILE,
                      wide_addr(handle), WIRE_NONE, WIRE_NONE, wide_word_off(off));
 }
 static void wide_st(uint16_t handle, int32_t off, uint16_t value) {
-    emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0) | MEM_AUX_VOLATILE,
+    emit_node(OP_MEM_ST, 0, MEM_AUX(wide_limb_kind(), 0) | MEM_AUX_VOLATILE,
               wide_addr(handle), WIRE_NONE, value, wide_word_off(off));
 }
 static uint16_t wide_make(uint16_t lo, uint16_t hi) {
@@ -860,12 +863,12 @@ static ExprVal wide_shift(ExprVal lhs, ExprVal rhs, bool left, bool arith) {
     uint32_t cnt_off = reserve_local_storage(cf_int_type(true), 0);
     uint16_t cnt_addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                                   (int32_t)cnt_off);
-    emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), cnt_addr, WIRE_NONE, cnt, 0);
+    emit_node(OP_MEM_ST, 0, MEM_AUX(wide_limb_kind(), 0), cnt_addr, WIRE_NONE, cnt, 0);
     uint16_t res = wide_make(wide_ld(src, 0), wide_ld(src, hi_off));
 
     uint32_t top = alloc_label(), end = alloc_label();
     emit_label(top);
-    uint16_t c = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U32, 0), wide_addr_cnt(cnt_off),
+    uint16_t c = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(wide_limb_kind(), 0), wide_addr_cnt(cnt_off),
                            WIRE_NONE, WIRE_NONE, 0);
     emit_node(OP_BRZ, 0, 0, c, WIRE_NONE, WIRE_NONE, (int32_t)end);
     uint16_t lo = wide_ld(res, 0), hi = wide_ld(res, hi_off);
@@ -885,9 +888,9 @@ static ExprVal wide_shift(ExprVal lhs, ExprVal rhs, bool left, bool arith) {
     }
     wide_st(res, 0, nlo);
     wide_st(res, hi_off, nhi);
-    uint16_t cnt2 = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U32, 0), wide_addr_cnt(cnt_off),
+    uint16_t cnt2 = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(wide_limb_kind(), 0), wide_addr_cnt(cnt_off),
                               WIRE_NONE, WIRE_NONE, 0);
-    emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), wide_addr_cnt(cnt_off), WIRE_NONE,
+    emit_node(OP_MEM_ST, 0, MEM_AUX(wide_limb_kind(), 0), wide_addr_cnt(cnt_off), WIRE_NONE,
               emit_node(OP_SUB, FLAG_PURE, 0, cnt2, emit_const_int(1), WIRE_NONE, 0), 0);
     emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)top);
     emit_label(end);
@@ -907,14 +910,14 @@ static uint16_t wide_udivmod(uint16_t a_in, uint16_t b_in, bool want_rem) {
     uint16_t r = wide_from_const(0);
     uint16_t x = wide_make(wide_ld(a_in, 0), wide_ld(a_in, hi_off));
     uint32_t i_off = reserve_local_storage(cf_int_type(true), 0);
-    emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), wide_addr_cnt(i_off), WIRE_NONE,
+    emit_node(OP_MEM_ST, 0, MEM_AUX(wide_limb_kind(), 0), wide_addr_cnt(i_off), WIRE_NONE,
               emit_const_int((int64_t)wb), 0);
     uint32_t top = alloc_label(), end = alloc_label(), skip = alloc_label();
     emit_label(top);
-    uint16_t i = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U32, 0), wide_addr_cnt(i_off),
+    uint16_t i = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(wide_limb_kind(), 0), wide_addr_cnt(i_off),
                            WIRE_NONE, WIRE_NONE, 0);
     emit_node(OP_BRZ, 0, 0, i, WIRE_NONE, WIRE_NONE, (int32_t)end);
-    emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), wide_addr_cnt(i_off), WIRE_NONE,
+    emit_node(OP_MEM_ST, 0, MEM_AUX(wide_limb_kind(), 0), wide_addr_cnt(i_off), WIRE_NONE,
               emit_node(OP_SUB, FLAG_PURE, 0, i, emit_const_int(1), WIRE_NONE, 0), 0);
 
     ExprVal one = { emit_const_int(1), cf_int_type(false) };
