@@ -1568,6 +1568,11 @@ static void sw_loop_body(SwiftParser *p, int line) {
 void sw_for(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
+    int throwing = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try");
+    if (throwing) sw_next(&p->lex);
+    int async = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "await");
+    if (async) sw_next(&p->lex);
+    else if (throwing) sw_die(line, "expected await after for try");
     int case_url = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case");
     if (case_url) sw_next(&p->lex);
     int mutable = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var");
@@ -1583,8 +1588,11 @@ void sw_for(SwiftParser *p) {
     sw_next(&p->lex);
     SwVal iter = sw_expr(p, 1);
     unsigned saved_vars = p->var_count;
-    if (case_url) {
-        if (iter.type < 0 || p->types[iter.type].kind != SW_T_DIRECTORY_ENUMERATOR)
+    if (case_url || async) {
+        if (async) {
+            if (case_url || iter.type < 0 || p->types[iter.type].kind != SW_T_STREAM)
+                sw_die(line, "for await requires an async stream");
+        } else if (iter.type < 0 || p->types[iter.type].kind != SW_T_DIRECTORY_ENUMERATOR)
             sw_die(line, "expected a URL directory enumerator");
         if (p->break_depth == SW_MAX_BREAK) sw_die(line, "nested loop/switch too deep");
         uint32_t next = cf_new_label(line), done = cf_new_label(line);
@@ -1593,10 +1601,18 @@ void sw_for(SwiftParser *p) {
         p->continue_labels[p->break_depth] = next;
         p->break_labels[p->break_depth++] = done;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
-        SwVal entry = sw_directory_next(p, iter, line);
+        SwVal entry;
+        if (async) {
+            int mode = p->try_mode;
+            p->try_mode = throwing ? 3 : 0;
+            p->awaiting++;
+            entry = sw_stream_next(p, iter, line);
+            p->awaiting--;
+            p->try_mode = mode;
+        } else entry = sw_directory_next(p, iter, line);
         sw_node(OP_BRZ, 0, 0, entry.w[0], WIRE_NONE, WIRE_NONE, done);
-        SwVal url = sw_optional_payload(p, entry, line);
-        sw_bind_pattern(p, &pat, root, url, url.type, line);
+        SwVal item = sw_optional_payload(p, entry, line);
+        sw_bind_pattern(p, &pat, root, item, item.type, line);
         for (unsigned j = saved_vars; j < p->var_count; j++) p->vars[j].is_var = mutable;
         sw_loop_body(p, line);
         p->break_depth--;

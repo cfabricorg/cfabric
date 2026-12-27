@@ -803,6 +803,11 @@ SwVal sw_stream_member(SwiftParser *p, SwVal v, const char *name, int line) {
     if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
         !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))
         sw_die(line, "next requires a mutable iterator");
+    return sw_stream_next(p, v, line);
+}
+
+SwVal sw_stream_next(SwiftParser *p, SwVal v, int line) {
+    SwType type = p->types[v.type];
     int n = sw_type_nvals(p, type.inner);
     if (n > SW_MAX_WIRES - 2) sw_die(line, "stream element is too wide");
     unsigned slots[SW_MAX_WIRES];

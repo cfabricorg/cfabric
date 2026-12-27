@@ -1184,6 +1184,7 @@ void sw_cancel(SwiftParser *p, int line);
 SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line);
 int sw_stream_type(SwiftParser *p, int throwing, int member, int line);
 SwVal sw_make_stream(SwiftParser *p, int throwing, int line);
+SwVal sw_stream_next(SwiftParser *p, SwVal v, int line);
 SwVal sw_stream_member(SwiftParser *p, SwVal v, const char *name, int line);
 int sw_async_handle_type(SwiftParser *p, SwTKind kind, int line);
 void sw_emit_task_key(SwiftParser *p);
