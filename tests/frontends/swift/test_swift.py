@@ -6529,6 +6529,17 @@ print(Context.id)
 """
     r = compiler("--lang=swift", "-e", throwing)
     assert r.returncode == 0 and r.stdout == "7\n7\n2\n7\n-1\n2\n9\n-1\n2\n", (r.stdout, r.stderr)
+    declarations = """actor Counter { func read() -> Int { Scope.id } }
+enum Scope { @TaskLocal static var id = 4 }
+"""
+    bind = "print(Scope.$id.withValue(7) { Scope.id })\nprint(Scope.id)\n"
+    instance = "let c = Counter()\nprint(await c.read())\n"
+    r = compiler("--lang=swift", "-e", declarations + bind)
+    assert r.returncode == 0 and r.stdout == "7\n4\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", declarations + instance)
+    assert r.returncode == 0 and r.stdout == "4\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", declarations + bind + instance)
+    assert r.returncode != 0 and "without actor instances" in r.stderr, r.stderr
     for invalid, error in (
         (throwing.replace("direct = try? await", "direct = await"), "requires try"),
         ("enum Scope { @TaskLocal static var value: Int }", "needs a default"),

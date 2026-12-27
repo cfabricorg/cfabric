@@ -3290,8 +3290,8 @@ void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->nstatic_lets; i++) {
         SwStaticLet *item = &p->static_lets[i];
         if (!item->task_local) continue;
-        if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) || p->actor_count)
-            sw_die(item->literal.line, "task locals require inline macOS execution without actors");
+        if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+            sw_die(item->literal.line, "task locals require inline macOS execution");
         int n = sw_type_nvals(p, item->type);
         if (n < 1 || n > SW_MAX_WIRES) sw_die(item->literal.line, "task-local value exceeds wire limit");
         char name[48];

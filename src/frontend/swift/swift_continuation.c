@@ -131,6 +131,11 @@ SwVal sw_task_member(SwiftParser *p, SwVal task, const char *name, int line) {
 SwVal sw_task_value(SwiftParser *p, SwStaticLet *item, int bind, int line) {
     SwVal value = {0};
     if (bind) {
+        /* Actor instances are discovered before body emission. Their
+         * dispatchers can share immutable defaults, but have no per-task
+         * storage for dynamic bindings yet. */
+        if (sw_actor_total_instances(p))
+            sw_die(line, "task-local bindings require inline execution without actor instances");
         sw_expect_sym(p, ".");
         expect(p, "withValue");
         sw_expect_sym(p, "(");

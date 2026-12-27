@@ -236,6 +236,21 @@ inspect("/[")
     print("ContentRedactor.Rule matched swiftc", flush=True)
 
 
+def compare_execution_scope(sources, tmp):
+    main = tmp / "main.swift"
+    main.write_text((sources / "AgentExecutionScope.swift").read_text() + """
+let scope = AgentExecutionScope(sessionID: "test", workingDirectory: URL(fileURLWithPath: "/tmp", isDirectory: true))
+let base = AgentExecutionScope.directory.path
+print(base == FileManager.default.currentDirectoryPath)
+print(AgentExecutionScope.$current.withValue(scope) { AgentExecutionScope.directory.path })
+print(AgentExecutionScope.directory.path == base)
+""")
+    reference, result = compare_output(main, tmp, "execution-scope")
+    if result != reference or result != ["true", "/tmp", "true"]:
+        raise SystemExit(f"AgentExecutionScope mismatch: {reference!r} vs {result!r}")
+    print("AgentExecutionScope directory binding and restoration matched swiftc", flush=True)
+
+
 def compare_launch_gate(sources, tmp):
     tools = (sources / "AgentRuntime+Tools.swift").read_text()
     start = tools.index("private final class LaunchGate")
@@ -734,6 +749,7 @@ def main():
         if sys.platform == "darwin":
             compare_launch_gate(core, tmp)
             compare_redaction_rule(core, tmp)
+            compare_execution_scope(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 
