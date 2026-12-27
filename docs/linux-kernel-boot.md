@@ -348,7 +348,8 @@ exactly like the Kbuild+shim build):
    build number/date and builder identity).
 2. The vDSO image (`vdso.lds`, the `vobjs` with CFL flags,
    `vdso64.so.dbg` link, strip, and a C reimplementation of
-   `vdso2c`) and the realmode image (`rm/` objects, `pasyms.h`
+   `vdso2c`) and the realmode image (`rm/` objects assembled by
+   cfabric itself via `-E` + the standalone assembler, `pasyms.h`
    from nm output, `realmode.lds`, `elf_i386` link, binary
    extraction, and the `relocs` host tool built from the tree's
    own sources).
@@ -358,7 +359,8 @@ exactly like the Kbuild+shim build):
    records: TU set matches (678 C TUs) and effective flag sets
    match for 678/678.
 4. TU compilation in-tree: C via cfabric (fork pool, `-jN`,
-   mtime freshness), `.S` via gcc; composites via `ld -r`;
+   mtime freshness), main-kernel `.S` via gcc (vDSO and realmode
+   `.S` via cfabric); composites via `ld -r`;
    `init/version-timestamp.o` by its special rule. 700 TUs built
    with 0 failures in ~5 s wall at `-j32`; 778 of the oracle
    tree's 792 objects are byte-identical after a cfpkg build
@@ -376,7 +378,7 @@ exactly like the Kbuild+shim build):
    appended when `CONFIG_X86_NEED_RELOCS=y`), DEFLATE-gzip
    compression (the kernel decompressor accepts it; the image is
    ~4.8 MB), `piggy.S` via mkpiggy, compressed
-   objects via gcc (`-fPIE` delegation as in the hybrid flow),
+   C objects via cfabric (`head_64.S` still via GNU as),
    compressed `vmlinux` link, `zoffset.h`, setup objects and
    `setup.elf` link, and the `tools/build` concatenation/CRC logic
    reimplemented in C.
@@ -404,14 +406,24 @@ the `conmakehash` hostprog is built with cfabric itself. `-mregparm`
 is implemented in the IA-32 backend; `-m16` (code16gcc) is parsed
 but refused by the emitter until operand/address-size prefix
 emission lands, which also blocks the setup C objects. Remaining
-`.S` files (compressed `head_64.S`, setup/realmode/vdso and
-main-kernel entry code) still go through GNU as: cfabric's assembler
-frontend now encodes standalone x86/x64 assembly through the same
-encoders as inline asm (two-pass labels, relocation descriptors,
-extern patching at link finalize, PLT32/PC32/ABS32/64 relocs in
-objects), but sections beyond the flat `.text` stream, `.code16`,
-`.macro` and GOT forms are not yet supported. (The `relocs`
-hostprog is also reimplemented internally.) Not yet replicated:
+`.S` files (compressed `head_64.S`, setup and main-kernel entry
+code) still go through GNU as: cfabric's assembler frontend now
+encodes standalone x86/x64 assembly through the same encoders as
+inline asm (two-pass labels, relocation descriptors, extern
+patching at link finalize, PLT32/PC32/ABS32/64 relocs in objects,
+per-section buffers with `.pushsection`/`.popsection`, `.macro`/
+`.rept` expansion, conditional assembly, SSE registers, and
+`.code16` with native 16-bit addressing, rel16 branches and
+ABS16 relocs). The vDSO and realmode (`rm/*.S`, mixed
+`.code16`/`.code32`/`.code64` in one ELF32 object) images already
+assemble with cfabric and boot; GOT forms (`@GOTPCREL`) are not
+yet supported. (The `relocs` hostprog is also reimplemented
+internally.) `CONFIG_SMP` kernels do not yet work: with
+`CONFIG_CC_HAS_NAMED_AS` the percpu headers emit `__seg_gs`
+named-address-space types, which cfabric parses but whose
+segment-displaced codegen is not implemented (percpu accesses
+would be absolute), so the documented test config keeps
+`CONFIG_SMP` off. Not yet replicated:
 objtool (so `.orc_unwind` sections are absent — unwinding works via
 frame pointers at a degraded level), the sorttable pass, and a
 linker-script-capable internal ld / GAS-grade internal assembler.

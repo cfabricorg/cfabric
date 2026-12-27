@@ -520,6 +520,26 @@ def test_pie_absolute_fold_and_regparm():
         assert res.returncode == 0, res.stderr
         assert subprocess.run([str(exe)]).returncode == 0
 
+        # Nested ternaries in static initializers: a parenthesized
+        # conditional yes-branch followed by a binary operator
+        # (`cond ? ((0 ? 0 : 5) + 1) : 7`, the shape of order_base_2()
+        # after macro expansion) must reparse through the const parser.
+        tern = td / "tern.c"
+        tern.write_text(
+            "long a=(long)(1 ? ((0 ? 0 : 5) + 1) : 7);\n"
+            "long b=(long)((__builtin_constant_p(2) ? (((2) == 0 || (2) == 1)"
+            " ? 0 : 3) : 7) + 1);\n"
+            # __seg_gs named-address-space qualifier in typeof() (kernel
+            # asm/current.h percpu form) must parse; full segment-displaced
+            # codegen for CONFIG_SMP percpu remains unsupported.
+            "struct T { long x; };\n"
+            "extern __typeof__(struct T __seg_gs) t;\n"
+            "long c;\n"
+            "long f(void){ return *(long*)&t.x; }\n")
+        res = subprocess.run([str(CFABRIC), "-c", str(tern), "-o", str(td / "tern.o")],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+
         # -m16 is accepted as a flag but the i386 backend must refuse it
         # loudly until code16gcc emission exists (no silent bad objects).
         res = subprocess.run([str(CFABRIC), "--arch=i386", "-m16", "-c", str(src),
@@ -561,6 +581,157 @@ def test_pie_absolute_fold_and_regparm():
                                     "-o", str(exe32)], capture_output=True, text=True)
                 if r.returncode == 0:
                     assert subprocess.run([str(exe32)]).returncode == 0
+
+
+def _elf32_sections(path):
+    """(sections, relocs) for an ELF32 LE object: name->bytes, and a list of
+    (target_section, type, sym_name, sym_shndx, sym_type)."""
+    import struct as _s
+    data = Path(path).read_bytes()
+    assert data[:4] == b"\x7fELF" and data[4] == 1 and data[5] == 1  # 32-bit LE
+    e_shoff, = _s.unpack_from("<I", data, 0x20)
+    e_shentsize, e_shnum, e_shstrndx = _s.unpack_from("<HHH", data, 0x2E)
+    secs = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        name, typ = _s.unpack_from("<II", data, off)
+        secoff, secsize = _s.unpack_from("<II", data, off + 16)
+        secs.append((name, typ, secoff, secsize))
+    shstr_off, shstr_size = secs[e_shstrndx][2], secs[e_shstrndx][3]
+    shstr = data[shstr_off:shstr_off + shstr_size]
+
+    def sname(n):
+        return shstr[n:shstr.index(b"\0", n)].decode()
+
+    by_name = {sname(n): data[o:o + s] for (n, t, o, s) in secs}
+    syms = []
+    strtab = by_name.get(".strtab", b"\0")
+    if ".symtab" in by_name:
+        raw = by_name[".symtab"]
+        for i in range(len(raw) // 16):
+            nm, _v, _sz, info, _oth, shndx = _s.unpack_from("<IIIBBH", raw, i * 16)
+            sname_i = strtab[nm:strtab.index(b"\0", nm)].decode() if nm else ""
+            syms.append((sname_i, shndx, info & 0xF))
+    relocs = []
+    for (n, typ, o, s) in secs:
+        if typ != 9:  # SHT_REL
+            continue
+        tgt = sname(n)
+        tgt = tgt[4:] if tgt.startswith(".rel.") else tgt
+        for j in range(s // 8):
+            r_off, r_info = _s.unpack_from("<II", data, o + j * 8)
+            sn, shndx, styp = syms[r_info >> 8] if (r_info >> 8) < len(syms) else ("", 0, 0)
+            relocs.append((tgt, r_off, r_info & 0xFF, sn, shndx, styp))
+    return by_name, relocs
+
+
+def test_code16_assembler():
+    # Standalone .code16 assembly (kernel realmode/boot objects): native
+    # 16-bit addressing, 66/67 prefix discipline, rel16 branches, ABS16
+    # relocs, cross-section numeric labels, conditional macros, and
+    # non-executable align padding (zeros, not 0x90).
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "rm16.s"
+        src.write_text(
+            "\t.code16\n"
+            "\t.text\n"
+            "\t.globl rm_start\n"
+            "\t.type rm_start, @function\n"
+            "rm_start:\n"
+            "\tpushl %ebp\n"
+            "\tmovl %esp, %ebp\n"
+            "\tmovw $0x1234, %ax\n"
+            "\tmovw %bx, %cx\n"
+            "\tmovw 0x10(%bp), %cx\n"
+            "\tmovw %bx, 0x20(%di)\n"
+            "\tmovb %al, %ah\n"
+            "\taddw $3, %ax\n"
+            "\tcmpw $0x100, %ax\n"
+            "\tje done\n"
+            "\tcall ext_func\n"
+            "done:\n"
+            "\tpopl %ebp\n"
+            "\tlret\n"
+            "\t.data\n"
+            "\t.globl rm_data\n"
+            "rm_data:\n"
+            "\t.word ext_func\n"
+            "\t.long (1*8)\n"
+            "\t.section \".rodata\", \"a\"\n"
+            "\t.byte 1\n"
+            "\t.balign 16\n"
+            "\t.byte 2\n"
+            ".macro PICK v=0\n"
+            "\t.if \\v\n"
+            "\t.byte 0xaa\n"
+            "\t.else\n"
+            "\t.byte 0xbb\n"
+            "\t.endif\n"
+            ".endm\n"
+            "\t.byte 3\n"
+            "\tPICK\n"
+            "\tPICK v=1\n")
+        obj = td / "rm16.o"
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "-c", str(src),
+                              "-o", str(obj)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        data = obj.read_bytes()
+        assert data[18:20] == b"\x03\x00"  # EM_386
+        secs, relocs = _elf32_sections(obj)
+        text = secs[".text"]
+        assert b"\x66\x55" in text          # pushl %ebp in .code16
+        assert b"\x66\x89\xe5" in text      # movl %esp, %ebp
+        assert b"\xb8\x34\x12" in text      # movw $0x1234, %ax (no 66)
+        assert b"\x8b\x4e\x10" in text      # movw 0x10(%bp), %cx native16
+        assert b"\x89\x5d\x20" in text      # movw %bx, 0x20(%di) native16
+        assert b"\x88\xc4" in text          # movb %al, %ah
+        assert b"\x0f\x84" in text          # je rel16 (far form)
+        reltypes = {(t, typ) for (t, _o, typ, _s, _n, _k) in relocs}
+        assert (".text", 21) in reltypes    # R_386_PC16 for call ext_func
+        assert (".data", 20) in reltypes    # R_386_16 for .word ext_func
+        ro = secs[".rodata"]
+        assert ro[0] == 1 and ro[1:16] == b"\0" * 15 and ro[16] == 2
+        assert ro[17] == 3 and ro[18] == 0xBB and ro[19] == 0xAA
+
+        # cross-section numeric label: ljmpw in .text32 -> `1:` in .text
+        src2 = td / "xsec.s"
+        src2.write_text(
+            "\t.code32\n"
+            "\t.section \".text32\", \"ax\"\n"
+            "\t.globl f32\n"
+            "f32:\n"
+            "\tljmpw $8, $1f\n"
+            "\t.section \".text\", \"ax\"\n"
+            "\t.code16\n"
+            "1:\n"
+            "\tlret\n")
+        obj2 = td / "xsec.o"
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "-c", str(src2),
+                              "-o", str(obj2)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        _secs2, relocs2 = _elf32_sections(obj2)
+        assert any(t == ".text32" and typ == 20 and shndx != 0
+                   for (t, _o, typ, _s, shndx, _k) in relocs2), relocs2
+
+        # .octa emits the full 128-bit little-endian constant
+        src3 = td / "octa.s"
+        src3.write_text(
+            "\t.text\n"
+            "\t.globl f\n"
+            "f:\n"
+            "\tret\n"
+            "\t.section \".rodata\", \"a\"\n"
+            "\t.globl K\n"
+            "K:\n"
+            "\t.octa 0x6b20657479622d323320646e61707865\n")
+        obj3 = td / "octa.o"
+        res = subprocess.run([str(CFABRIC), "--arch=x64", "-c", str(src3),
+                              "-o", str(obj3)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        hdr = obj3.read_bytes()
+        assert hdr[4] == 2  # ELF64
+        assert bytes.fromhex("657870616e642033322d62797465206b") in hdr
 
 
 def test_no_arguments():
@@ -5280,6 +5451,7 @@ def main():
         test_import_cpan,
         test_kernel_tools,
         test_pie_absolute_fold_and_regparm,
+        test_code16_assembler,
         test_watch_providers,
         test_build_watch,
         test_watch_build_script_input,
