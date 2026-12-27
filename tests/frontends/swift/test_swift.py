@@ -5232,6 +5232,24 @@ print(Set([a, b, c]).count, a == b)
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0 and "cannot synthesize Hashable" in r.stderr, r.stderr
 
+def check_substring_drop():
+    source = r"""func trim(_ s: Substring, _ n: Int) -> String {
+    String(s.dropLast(n))
+}
+let text = "é🐶abc"
+print(trim(text.dropFirst(), 2))
+print(String(text.dropFirst(2).dropLast()))
+print(String(text.dropLast(0)))
+print(String(text.dropFirst(9)) == "", trim(text.dropFirst(0), 30) == "", String("".dropLast()) == "")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "🐶a\nab\né🐶abc\ntrue true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8417,6 +8435,7 @@ def run_fast_tier(s2_cases):
     check_qualified_array_default()
     check_closure_default()
     check_custom_hash()
+    check_substring_drop()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

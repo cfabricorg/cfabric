@@ -164,6 +164,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Hasher")) return sw_type_intern(p, SW_T_HASHER, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
+    if (!strcmp(name, "Substring")) return sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
     if (!strcmp(name, "Character")) return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     for (int i = 0; i < p->enum_count; i++)
         if (!strcmp(p->enums[i].name, name)) return p->enums[i].type_id;

@@ -3511,6 +3511,42 @@ static uint16_t sw_index_step(SwiftParser *p, SwVal s, uint16_t index, int back,
     return sw_read_slot(slot);
 }
 
+static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
+                            SwTKind kind, int line) {
+    int type = sw_type_intern(p, kind, 0, 0);
+    SwVal view = {.type = type, .n = 2,
+                  .w = {sw_array_elem_addr(p, s.w[0], lo, line),
+                        sw_node(OP_SUB, FLAG_PURE, 0, hi, lo, WIRE_NONE, 0)}};
+    return sw_materialize_field_payload(p, view, type, line);
+}
+
+static SwVal sw_string_drop(SwiftParser *p, SwVal s, int back, int line) {
+    sw_expect_sym(p, "(");
+    uint16_t count = sw_const(1);
+    if (!sw_accept_sym(p, ")")) {
+        SwVal n = sw_expr(p, 1);
+        sw_expect_sym(p, ")");
+        if (n.type != SW_TYPE_INT) sw_die(line, "expected Int drop count");
+        count = n.w[0];
+        sw_index_check(sw_compare(CC_GE, count, sw_const(0)), line);
+    }
+    unsigned cursor = sw_new_slot(p->core), remaining = sw_new_slot(p->core);
+    sw_write_slot(cursor, back ? s.w[1] : sw_const(0));
+    sw_write_slot(remaining, count);
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t left = sw_read_slot(remaining), pos = sw_read_slot(cursor);
+    sw_node(OP_BRZ, 0, 0, left, WIRE_NONE, WIRE_NONE, done);
+    uint16_t more = back ? pos : sw_compare(CC_LO, pos, s.w[1]);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(cursor, sw_index_step(p, s, pos, back, line));
+    sw_write_slot(remaining, sw_node(OP_SUB, FLAG_PURE, 0, left, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    pos = sw_read_slot(cursor);
+    return sw_string_view(p, s, back ? sw_const(0) : pos, back ? pos : s.w[1], SW_T_SUBSTRING, line);
+}
+
 static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
     sw_expect_sym(p, "[");
     SwVal key = sw_expr(p, 1);
@@ -3527,11 +3563,7 @@ static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
         else sw_index_boundary(p, s, hi, line);
         sw_index_check(sw_compare(CC_LS, lo, hi), line);
     } else hi = sw_index_step(p, s, lo, 0, line);
-    int type = sw_type_intern(p, range ? SW_T_SUBSTRING : SW_T_CHARACTER, 0, 0);
-    SwVal view = {.type = type, .n = 2,
-                  .w = {sw_array_elem_addr(p, s.w[0], lo, line),
-                        sw_node(OP_SUB, FLAG_PURE, 0, hi, lo, WIRE_NONE, 0)}};
-    return sw_materialize_field_payload(p, view, type, line);
+    return sw_string_view(p, s, lo, hi, range ? SW_T_SUBSTRING : SW_T_CHARACTER, line);
 }
 
 /* Scalar sequences share an immutable UTF-8 snapshot. Advancing a slice
@@ -3990,6 +4022,11 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (sw_is_string(p, v.type) && !strcmp(field, "unicodeScalars")) {
             v = sw_materialize_field_payload(p, v, sw_type_intern(p, SW_T_SCALAR_VIEW, 0, 0), line);
+            continue;
+        }
+        if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
+            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) {
+            v = sw_string_drop(p, v, !strcmp(field, "dropLast"), line);
             continue;
         }
         if (sw_is_string(p, v.type)) {

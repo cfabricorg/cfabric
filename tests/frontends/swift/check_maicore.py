@@ -216,6 +216,26 @@ print(absent ?? "missing")
     print("PmaiCommandHost with cancellation substituted for noRunner matched swiftc", flush=True)
 
 
+def compare_redaction_rule(sources, tmp):
+    source = (sources / "ContentRedactor.swift").read_text()
+    start = source.index("  public struct Rule:")
+    end = source.index("\n  }", start) + 4
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + source[start:end] + """
+func inspect(_ value: String) {
+    guard let rule = try? Rule(pattern: value) else { print("invalid"); return }
+    print(rule.label, rule.expression.pattern, rule.expression.numberOfCaptureGroups)
+}
+inspect("a.b")
+inspect("/(ab)")
+inspect("/[")
+""")
+    reference, result = compare_output(main, tmp, "redaction-rule")
+    if result != reference or result != [r"REDACTED a\.b 0", "REDACTED (ab) 1", "invalid"]:
+        raise SystemExit(f"Rule mismatch: {reference!r} vs {result!r}")
+    print("ContentRedactor.Rule matched swiftc", flush=True)
+
+
 def compare_launch_gate(sources, tmp):
     tools = (sources / "AgentRuntime+Tools.swift").read_text()
     start = tools.index("private final class LaunchGate")
@@ -713,6 +733,7 @@ def main():
         compare_chat_records(core, tmp)
         if sys.platform == "darwin":
             compare_launch_gate(core, tmp)
+            compare_redaction_rule(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 
