@@ -1771,6 +1771,23 @@ static SwVal sw_transform_body(SwiftParser *p, int line) {
 
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     int parens = sw_accept_sym(p, "(");
+    if (flat && parens && p->lex.t.kind == SW_ID &&
+        (!strcmp(p->lex.t.text, "Int32") || !strcmp(p->lex.t.text, "UInt32") || !strcmp(p->lex.t.text, "UInt8"))) {
+        SwTKind kind = p->types[sw_named_type(p, p->lex.t.text)].kind;
+        sw_next(&p->lex);
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "init");
+        sw_expect_sym(p, "(");
+        sw_expect_word(p, "exactly");
+        sw_expect_sym(p, ":");
+        sw_expect_sym(p, ")");
+        sw_expect_sym(p, ")");
+        SwVal payload = {.type = p->types[input.type].inner, .n = 1, .w = {input.w[1]}};
+        SwVal result = sw_exact_integer(p, payload, kind, line);
+        result.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, input.w[0], result.w[0], WIRE_NONE, 0);
+        result.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, result.w[1], sw_const(0), result.w[0], 0);
+        return result;
+    }
     sw_expect_sym(p, "{");
     char name[48] = "$0";
     sw_transform_parameter(p, name);

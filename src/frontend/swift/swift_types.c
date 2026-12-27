@@ -631,21 +631,21 @@ int sw_any_payload(SwiftParser *p, int type) {
     }
 }
 
-SwVal sw_checked_integer(SwiftParser *p, SwVal v, SwTKind kind, int line) {
+static SwVal sw_narrow_integer(SwiftParser *p, SwVal v, SwTKind kind, int exact, int line) {
     int type = sw_type_intern(p, kind, 0, 0);
     int bits = kind == SW_T_UINT8 ? 8 : 32;
-    if (v.type == type) return v;
+    if (!exact && v.type == type) return v;
     if (v.type != SW_TYPE_INT && (v.type < 0 || (p->types[v.type].kind != SW_T_UINT64 &&
         p->types[v.type].kind != SW_T_UINT32 && p->types[v.type].kind != SW_T_INT32 && p->types[v.type].kind != SW_T_INT64 &&
         p->types[v.type].kind != SW_T_UINT8)))
         sw_die(line, "%sInt%d requires an integer", kind == SW_T_INT32 ? "" : "U", bits);
     long long n;
-    if (kind == SW_T_INT32 && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
+    if (!exact && kind == SW_T_INT32 && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
         if (n < INT32_MIN || n > INT32_MAX || (p->types[v.type].kind == SW_T_UINT64 && n < 0))
             sw_die(line, "Int32 literal out of range");
         return (SwVal){.type = type, .n = 1, .w = {v.w[0]}};
     }
-    if (kind == SW_T_UINT8 && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
+    if (!exact && kind == SW_T_UINT8 && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
         if (n < 0 || n > 255) sw_die(line, "UInt8 literal must be in 0...255");
         return (SwVal){.type = type, .n = 1, .w = {v.w[0]}};
     }
@@ -656,11 +656,23 @@ SwVal sw_checked_integer(SwiftParser *p, SwVal v, SwTKind kind, int line) {
     }
     uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, checked,
                             sw_const(1LL << bits), WIRE_NONE, 0);
+    if (exact) {
+        uint16_t payload = sw_node(OP_MUX, FLAG_PURE, 0, v.w[0], sw_const(0), fits, 0);
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {fits, payload}};
+    }
     uint32_t ok = cf_new_label(line);
     sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
     sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
     return (SwVal){.type = type, .n = 1, .w = {v.w[0]}};
+}
+
+SwVal sw_checked_integer(SwiftParser *p, SwVal v, SwTKind kind, int line) {
+    return sw_narrow_integer(p, v, kind, 0, line);
+}
+
+SwVal sw_exact_integer(SwiftParser *p, SwVal v, SwTKind kind, int line) {
+    return sw_narrow_integer(p, v, kind, 1, line);
 }
 
 SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {

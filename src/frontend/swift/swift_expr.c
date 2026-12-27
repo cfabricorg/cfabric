@@ -3450,9 +3450,15 @@ SwVal sw_primary(SwiftParser *p) {
         if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt32") || (p->imports_power &&
              (!strcmp(tok.text, "IOPMAssertionID") || !strcmp(tok.text, "IOPMAssertionLevel")))) &&
             sw_accept_sym(p, "(")) {
+            int exact = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "exactly");
+            if (exact) {
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+            }
             SwVal arg = sw_expr(p, 1);
             sw_expect_sym(p, ")");
-            return sw_checked_integer(p, arg, p->types[sw_named_type(p, tok.text)].kind, line);
+            SwTKind kind = p->types[sw_named_type(p, tok.text)].kind;
+            return exact ? sw_exact_integer(p, arg, kind, line) : sw_checked_integer(p, arg, kind, line);
         }
         if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID ||
