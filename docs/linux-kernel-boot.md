@@ -430,6 +430,12 @@ intermittently loses the `/dev/console` open race in
 `console_on_rootfs` (and the kbuild+shim build intermittently
 crashes in `/init` signal delivery): both build systems produce
 byte-identical objects apart from timestamps, so this is a
+Update: instrumenting `console_on_rootfs` shows the open
+fails with ENXIO (-6) in 3/4 CF boots (tty device present in
+the log but open still ENXIO), while a GCC build of the same
+config boots cleanly 3/3 -- so this is a CF-specific
+timing/miscompile in the probe/tty path, not a generic kernel
+race. Still unrootcaused.
 pre-existing nondeterministic kernel flake sensitive to layout,
 not a pipeline difference.
 
