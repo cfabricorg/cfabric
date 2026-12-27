@@ -6368,7 +6368,7 @@ static SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line) {
     } else if (dot && p->types[inner].kind == SW_T_DATE) right = sw_date_init(p, line);
     else if (dot && (sw_is_enum(p, inner) || sw_is_struct(p, inner))) right = sw_typed_expr(p, inner);
     else right = sw_expr(p, prec);
-    int optional = right.type == left.type || right.type == SW_TYPE_NIL;
+    int optional = right.type == left.type || (right.type == SW_TYPE_NIL && !sw_is_optional(p, inner));
     if (sw_is_optional(p, right.type) && !optional && right.type != inner)
         sw_die(line, "nil-coalescing optionals have different payload types");
     int type = optional ? left.type : inner;
