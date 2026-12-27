@@ -2081,7 +2081,8 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
                                       bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
     if (g_cf.no_simd || g_cf.no_sse) return false;
     if (g_cf.cli_flags & CLI_VERILOG) return false;
-    if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
+    if (g_cf.target_arch == ARCH_LOONGARCH64 ||
+        g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
         g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_SH2 ||
@@ -2421,7 +2422,8 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
                                          bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
     if (g_cf.no_simd) return false;
     if (g_cf.cli_flags & CLI_VERILOG) return false;
-    if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
+    if (g_cf.target_arch == ARCH_LOONGARCH64 ||
+        g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
         g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_SH2 ||
