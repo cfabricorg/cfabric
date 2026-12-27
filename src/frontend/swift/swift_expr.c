@@ -2875,6 +2875,21 @@ static SwVal sw_parse_integer(SwiftParser *p, SwVal text, int radix, int json, i
     return result;
 }
 
+static int sw_integer_radix(SwiftParser *p, SwVal text, int line) {
+    int radix = 10;
+    if (sw_accept_sym(p, ",")) {
+        sw_expect_word(p, "radix");
+        sw_expect_sym(p, ":");
+        if (p->lex.t.kind != SW_INT || p->lex.t.value < 2 || p->lex.t.value > 36)
+            sw_die(line, "expected literal radix between 2 and 36");
+        radix = (int)p->lex.t.value;
+        sw_next(&p->lex);
+        if (!sw_is_string(p, text.type) && (text.type < 0 || p->types[text.type].kind != SW_T_SUBSTRING))
+            sw_die(line, "integer parsing expects String or Substring");
+    }
+    return radix;
+}
+
 static SwVal sw_decimal_int(SwiftParser *p, int line) {
     sw_expect_sym(p, "(");
     SwLexer look = p->lex;
@@ -2888,17 +2903,7 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
         sw_expect_sym(p, ":");
     }
     SwVal text = sw_expr(p, 1);
-    int radix = 10;
-    if (!exact && sw_accept_sym(p, ",")) {
-        sw_expect_word(p, "radix");
-        sw_expect_sym(p, ":");
-        if (p->lex.t.kind != SW_INT || p->lex.t.value < 2 || p->lex.t.value > 36)
-            sw_die(line, "expected literal radix between 2 and 36");
-        radix = (int)p->lex.t.value;
-        sw_next(&p->lex);
-        if (!sw_is_string(p, text.type) && (text.type < 0 || p->types[text.type].kind != SW_T_SUBSTRING))
-            sw_die(line, "Int(_:radix:) expects String or Substring");
-    }
+    int radix = exact ? 10 : sw_integer_radix(p, text, line);
     sw_expect_sym(p, ")");
     int optional = exact ? sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT) : -1;
     if (exact && text.type >= 0 && (text.type == SW_TYPE_INT || p->types[text.type].kind == SW_T_INT64 ||
@@ -4552,11 +4557,13 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_expect_sym(p, ":");
             }
             SwVal arg = sw_expr(p, 1);
-            sw_expect_sym(p, ")");
             SwTKind kind = p->types[sw_named_type(p, tok.text)].kind;
-            if (!exact && kind == SW_T_INT32 && (sw_is_string(p, arg.type) ||
-                (arg.type >= 0 && p->types[arg.type].kind == SW_T_SUBSTRING))) {
-                SwVal parsed = sw_parse_integer(p, arg, 10, 0, line);
+            int parse = !exact && (sw_is_string(p, arg.type) ||
+                (arg.type >= 0 && p->types[arg.type].kind == SW_T_SUBSTRING));
+            int radix = parse ? sw_integer_radix(p, arg, line) : 10;
+            sw_expect_sym(p, ")");
+            if (parse) {
+                SwVal parsed = sw_parse_integer(p, arg, radix, 0, line);
                 SwVal integer = {.type = SW_TYPE_INT, .n = 1, .w = {parsed.w[1]}};
                 SwVal narrowed = sw_exact_integer(p, integer, kind, line);
                 narrowed.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, parsed.w[0], narrowed.w[0], WIRE_NONE, 0);
@@ -4663,6 +4670,17 @@ SwVal sw_primary(SwiftParser *p) {
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected a static member name");
                 SwToken member = p->lex.t;
                 sw_next(&p->lex);
+                if (owner == SW_TYPE_STRING && !strcmp(member.text, "UnicodeScalarView")) {
+                    sw_expect_sym(p, "(");
+                    SwVal source = sw_expr(p, 1);
+                    sw_expect_sym(p, ")");
+                    if (source.type < 0 || (p->types[source.type].kind != SW_T_SCALAR_ARRAY &&
+                        p->types[source.type].kind != SW_T_SCALAR_VIEW &&
+                        p->types[source.type].kind != SW_T_SCALAR_SLICE))
+                        sw_die(line, "UnicodeScalarView expects a sequence of scalars");
+                    return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_VIEW, 0, 0),
+                                   .n = 2, .w = {source.w[0], source.w[1]}};
+                }
                 SwStaticLet *item = sw_static_let(p, owner, member.text);
                 if (projected) {
                     if (!item || !item->task_local) sw_die(line, "expected a task-local property");
