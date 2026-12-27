@@ -4675,6 +4675,29 @@ print(reminder.id.count, reminder.id == reminder.id.lowercased(), Message(id: "f
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_context_init():
+    source = r"""struct Options {
+    let stream: Bool
+    init(stream: Bool = true) { self.stream = stream }
+}
+struct Request {
+    let options: Options
+    init(options: Options = .init()) { self.options = options }
+}
+struct Wrapper { let request: Request }
+let a = Request()
+let b = Request(options: .init(stream: false))
+let c = Wrapper(request: .init())
+print(a.options.stream, b.options.stream, c.request.options.stream)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7821,6 +7844,7 @@ def run_fast_tier(s2_cases):
     check_failable_init()
     check_enum_collection()
     check_uuid_default()
+    check_context_init()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

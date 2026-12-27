@@ -225,7 +225,78 @@ static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
 
 static SwVal sw_format_uuid(SwiftParser *p, SwVal uuid, int lower, int persistent, int line);
 
+static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
+    sw_expect_sym(p, "(");
+    if (sd->option_set && sw_accept_sym(p, ")"))
+        return sw_option_value(p, sd->type_id, sw_const(0), line);
+    if (sd->initializers) return sw_explicit_init(p, sd->type_id, 0, line);
+    SwVal init;
+    memset(&init, 0, sizeof(init));
+    init.type = sd->type_id;
+    init.n = sd->total_nvals;
+    int set[SW_MAX_STRUCT_FIELDS];
+    memset(set, 0, sizeof(set));
+    int next_field = 0;
+    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+        for (;;) {
+            int idx = -1;
+            SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
+            if (p->lex.t.kind == SW_ID) {
+                SwToken lab = p->lex.t;
+                sw_next(&p->lex);
+                if (sw_accept_sym(p, ":")) {
+                    for (int f = 0; f < sd->nfields; f++)
+                        if (!strcmp(sd->fields[f].name, lab.text)) { idx = f; break; }
+                    if (idx < 0)
+                        sw_die(lab.line, "struct '%s' has no field '%s'",
+                               sd->name, lab.text);
+                } else {
+                    p->lex.pos = save.pos;
+                    p->lex.line = save.line;
+                    p->lex.t = save.t;
+                }
+            }
+            if (idx < 0) idx = next_field;
+            if (idx >= sd->nfields)
+                sw_die(p->lex.t.line, "too many arguments to '%s'", sd->name);
+            if (set[idx]) sw_die(line, "duplicate initializer argument '%s'", sd->fields[idx].name);
+            if (sd->fields[idx].is_let && sd->defaults[idx].kind != SW_EOF)
+                sw_die(line, "cannot override a constant field default");
+            next_field = idx + 1;
+            SwVal arg = sw_typed_expr(p, sd->fields[idx].type);
+            arg = sw_convert(p, arg, sd->fields[idx].type, line);
+            int fn = sw_type_nvals(p, sd->fields[idx].type);
+            if (arg.n != fn)
+                sw_die(line, "struct field has the wrong shape");
+            arg = sw_copy_aggregate_field(p, arg, sd->fields[idx].type, line);
+            for (int j = 0; j < fn; j++)
+                init.w[sd->field_off[idx] + j] = arg.w[j];
+            set[idx] = 1;
+            if (!sw_accept_sym(p, ",")) break;
+        }
+    }
+    sw_expect_sym(p, ")");
+    for (int f = 0; f < sd->nfields; f++) {
+        if (set[f]) continue;
+        SwVal value = sw_struct_default(p, sd, f, line);
+        value = sw_copy_aggregate_field(p, value, sd->fields[f].type, line);
+        for (int j = 0; j < value.n; j++) init.w[sd->field_off[f] + j] = value.w[j];
+    }
+    return init;
+}
+
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
+    if (token->kind == SW_STRUCT_DEFAULT) {
+        SwLexer saved = p->lex;
+        sw_nest_enter(p, line);
+        p->lex.pos = token->value;
+        p->lex.line = token->line;
+        sw_next(&p->lex);
+        SwVal value = sw_construct_struct(p, &p->structs[p->types[type].ref], line);
+        p->lex = saved;
+        sw_nest_leave(p);
+        return sw_convert(p, value, type, line);
+    }
     if (token->kind == SW_UUID_DEFAULT)
         return sw_format_uuid(p, sw_make_uuid(p, line), token->value, 1, line);
     if (token->kind == SW_ENUM_DEFAULT) {
@@ -2338,6 +2409,18 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (sw_is_struct(p, type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            sw_nest_enter(p, look.t.line);
+            SwVal value = sw_construct_struct(p, &p->structs[p->types[type].ref], look.t.line);
+            sw_nest_leave(p);
+            return value;
+        }
+    }
     if (sw_is_enum(p, type) && sw_accept_sym(p, ".")) {
         SwEnum *en = &p->enums[p->types[type].ref];
         SwToken member = p->lex.t;
@@ -3043,63 +3126,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") &&
             sw_struct_find(p, tok.text)) {
             SwStruct *sd = sw_struct_find(p, tok.text);
-            sw_next(&p->lex);
-            if (sd->option_set && sw_accept_sym(p, ")"))
-                return sw_option_value(p, sd->type_id, sw_const(0), line);
-            if (sd->initializers) return sw_explicit_init(p, sd->type_id, 0, line);
-            SwVal init;
-            memset(&init, 0, sizeof(init));
-            init.type = sd->type_id;
-            init.n = sd->total_nvals;
-            int set[SW_MAX_STRUCT_FIELDS];
-            memset(set, 0, sizeof(set));
-            int next_field = 0;
-            if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
-                for (;;) {
-                    int idx = -1;
-                    SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
-                    if (p->lex.t.kind == SW_ID) {
-                        SwToken lab = p->lex.t;
-                        sw_next(&p->lex);
-                        if (sw_accept_sym(p, ":")) {
-                            for (int f = 0; f < sd->nfields; f++)
-                                if (!strcmp(sd->fields[f].name, lab.text)) { idx = f; break; }
-                            if (idx < 0)
-                                sw_die(lab.line, "struct '%s' has no field '%s'",
-                                       sd->name, lab.text);
-                        } else {
-                            p->lex.pos = save.pos;
-                            p->lex.line = save.line;
-                            p->lex.t = save.t;
-                        }
-                    }
-                    if (idx < 0) idx = next_field;
-                    if (idx >= sd->nfields)
-                        sw_die(p->lex.t.line, "too many arguments to '%s'", sd->name);
-                    if (set[idx]) sw_die(line, "duplicate initializer argument '%s'", sd->fields[idx].name);
-                    if (sd->fields[idx].is_let && sd->defaults[idx].kind != SW_EOF)
-                        sw_die(line, "cannot override a constant field default");
-                    next_field = idx + 1;
-                    SwVal arg = sw_expr(p, 1);
-                    arg = sw_convert(p, arg, sd->fields[idx].type, line);
-                    int fn = sw_type_nvals(p, sd->fields[idx].type);
-                    if (arg.n != fn)
-                        sw_die(line, "struct field has the wrong shape");
-                    arg = sw_copy_aggregate_field(p, arg, sd->fields[idx].type, line);
-                    for (int j = 0; j < fn; j++)
-                        init.w[sd->field_off[idx] + j] = arg.w[j];
-                    set[idx] = 1;
-                    if (!sw_accept_sym(p, ",")) break;
-                }
-            }
-            sw_expect_sym(p, ")");
-            for (int f = 0; f < sd->nfields; f++) {
-                if (set[f]) continue;
-                SwVal value = sw_struct_default(p, sd, f, line);
-                value = sw_copy_aggregate_field(p, value, sd->fields[f].type, line);
-                for (int j = 0; j < value.n; j++) init.w[sd->field_off[f] + j] = value.w[j];
-            }
-            return init;
+            return sw_construct_struct(p, sd, line);
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
