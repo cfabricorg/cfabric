@@ -2033,6 +2033,25 @@ def test_cache_lockfile_and_dep_rebuild():
         assert "Fresh app v0.1.0 (dev)" in res.stderr
 
 
+def test_compiler_content_change():
+    if os.name == "nt":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "app"
+        write_project(app, simple_manifest())
+        compiler = Path(tmp) / "compiler"
+        args = ["check", "--cfabric", str(compiler)]
+        compiler.write_text("#!/bin/sh\nexit 0\n")
+        compiler.chmod(0o755)
+        before = compiler.stat()
+        result = run(args, cwd=app)
+        assert result.returncode == 0, result
+        compiler.write_text("#!/bin/sh\nexit 1\n")
+        os.utime(compiler, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = run(args, cwd=app)
+        assert result.returncode == 1 and "Fresh" not in result.stderr, result
+
+
 def test_graph_and_check_cache():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -5719,6 +5738,7 @@ def main():
         test_declared_inputs,
         test_ignored_build_outputs,
         test_cache_lockfile_and_dep_rebuild,
+        test_compiler_content_change,
         test_graph_and_check_cache,
         test_assume_deps_checked_and_failure_progress,
         test_workspace_restore_failure,

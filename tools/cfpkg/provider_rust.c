@@ -267,27 +267,6 @@ static void cache_hash_kv(CfPkgSha256 *ctx, const char *key,
     cfpkg_sha256_update(ctx, "\0", 1);
 }
 
-static void hash_file_contents(CfPkgSha256 *ctx, const char *path) {
-    char *data = NULL;
-    size_t length = 0;
-    char error[128];
-    if (cfpkg_read_file(path, &data, &length, error, sizeof(error)) != 0) {
-        cache_hash_kv(ctx, "file_missing", path);
-        return;
-    }
-    cfpkg_sha256_update(ctx, data, length);
-    free(data);
-}
-
-static void compute_cfabric_hash(const char *path, char out[65]) {
-    CfPkgSha256 ctx;
-    cfpkg_sha256_init(&ctx);
-    hash_file_contents(&ctx, path);
-    unsigned char digest[32];
-    cfpkg_sha256_final(&ctx, digest);
-    cfpkg_sha256_hex(digest, out);
-}
-
 static void compute_graph_hash(const CfPkgPackageGraph *graph, char out[65]) {
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
@@ -315,7 +294,6 @@ static int cmp_cstr_ptrs(const void *left, const void *right) {
 static int compute_object_cache_key(const CfPkgBuildRequest *request,
                                     size_t node_index,
                                     int part_index, int part_count,
-                                    const char *cfabric_hash,
                                     const char *graph_hash,
                                     char out[65]) {
     if (!request->node_hashes) return -1;
@@ -334,7 +312,7 @@ static int compute_object_cache_key(const CfPkgBuildRequest *request,
     }
     cache_hash_kv(&ctx, "node_hash", request->node_hashes[node_index]);
     cache_hash_kv(&ctx, "graph_hash", graph_hash);
-    cache_hash_kv(&ctx, "cfabric_hash", cfabric_hash);
+    cache_hash_kv(&ctx, "cfabric_hash", request->cfabric_hash);
     cache_hash_kv(&ctx, "profile", profile ? profile->name : "");
     cache_hash_kv(&ctx, "profile_debug",
                   profile && profile->debug ? "1" : "0");
@@ -504,15 +482,9 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
         snprintf(error, error_size, "out of memory");
         return 1;
     }
-    int cache_enabled = !rust_cache_disabled() && request->node_hashes != NULL;
-    char cfabric_hash[65];
+    int cache_enabled = !rust_cache_disabled() && request->node_hashes && request->cfabric_hash;
     char graph_hash[65];
-    cfabric_hash[0] = '\0';
-    graph_hash[0] = '\0';
-    if (cache_enabled) {
-        compute_cfabric_hash(request->cfabric_path, cfabric_hash);
-        compute_graph_hash(graph, graph_hash);
-    }
+    if (cache_enabled) compute_graph_hash(graph, graph_hash);
     int result = 0;
     for (size_t oi = 0; oi < graph->node_count; oi++) {
         size_t i = order[oi];
@@ -560,7 +532,7 @@ static int rust_build_split_objects(const CfPkgBuildRequest *request,
                 cache_key[0] = '\0';
                 int have_key = cache_enabled &&
                     compute_object_cache_key(request, i, part, parts,
-                                             cfabric_hash, graph_hash,
+                                             graph_hash,
                                              cache_key) == 0;
                 if (have_key && cfpkg_is_regular_file(object_path) &&
                     fingerprint_matches(fingerprint_path, cache_key)) {

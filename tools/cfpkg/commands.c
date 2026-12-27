@@ -3809,16 +3809,6 @@ static void env_value_hash(const char *name, char out[65]) {
     cfpkg_sha256_hex(digest, out);
 }
 
-static void cfabric_identity_text(const char *path, char *buf, size_t size) {
-    struct stat st;
-    if (stat(path, &st) == 0) {
-        snprintf(buf, size, "%lld:%lld:%lld", (long long)st.st_size,
-                 (long long)st.st_mtime, (long long)st.st_ino);
-    } else {
-        snprintf(buf, size, "missing");
-    }
-}
-
 static void build_script_cache_key(const char *root, char key[17]) {
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
@@ -4662,7 +4652,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_c
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
                                      const char *target_dir,
-                                     const char *cfabric_path,
+                                     const char *cfabric_path, const char *cfabric_id,
                                      ScriptCfgList *out, ScriptEnvList *env_out,
                                      char *error, size_t error_size) {
     char *build_root = join_path(target_dir, "cfg/build");
@@ -4769,22 +4759,21 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_c
         snprintf(state_path, cache_len + 16, "%s/state", cache_dir);
 
         char compile_fp[65];
-        char identity[128];
-        cfabric_identity_text(cfabric_path, identity, sizeof(identity));
         CfPkgSha256 compile_ctx;
         cfpkg_sha256_init(&compile_ctx);
         sha_update_text(&compile_ctx, "cfpkg-build-script-compile-v2");
         sha_update_text(&compile_ctx, CFPKG_VERSION);
         sha_update_text(&compile_ctx, script_abs);
         sha_update_text(&compile_ctx, script_hash);
-        sha_update_text(&compile_ctx, identity);
+        sha_update_text(&compile_ctx, cfabric_path);
+        sha_update_text(&compile_ctx, cfabric_id);
         unsigned char compile_digest[32];
         cfpkg_sha256_final(&compile_ctx, compile_digest);
         cfpkg_sha256_hex(compile_digest, compile_fp);
 
         BuildScriptState state;
         int have_state = build_state_load(state_path, &state) == 0;
-        int need_compile = !have_state ||
+        int need_compile = !*cfabric_id || !have_state ||
                            strcmp(state.compile_fp, compile_fp) != 0 ||
                            !cfpkg_is_regular_file(bin_path) ||
                            access(bin_path, X_OK) != 0;
@@ -5195,9 +5184,9 @@ static int compute_build_fingerprint(const LoadedPackage *pkg,
                                      const BuildSpec *spec,
                                      const ScriptCfgList *build_cfgs,
                                      const ScriptEnvList *build_envs,
-                                     const char *cfabric_path, const char *target_dir,
-                                     int check_only, int test_mode, char hex[65], char *error,
-                                     size_t error_size) {
+                                     const char *cfabric_path, const char *cfabric_id,
+                                     const char *target_dir, int check_only, int test_mode,
+                                     char hex[65], char *error, size_t error_size) {
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
     const CfPkgManifest *manifest = pkg->manifest;
@@ -5228,16 +5217,8 @@ static int compute_build_fingerprint(const LoadedPackage *pkg,
     }
     fp_kv(&ctx, "mode.check", check_only ? "1" : "0");
     fp_kv(&ctx, "mode.test", test_mode ? "1" : "0");
-    struct stat st;
-    if (stat(cfabric_path, &st) == 0) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "%lld:%lld:%lld",
-                 (long long)st.st_size, (long long)st.st_mtime,
-                 (long long)st.st_ino);
-        fp_kv(&ctx, "cfabric", buf);
-    } else {
-        fp_kv(&ctx, "cfabric", "missing");
-    }
+    fp_kv(&ctx, "cfabric.path", cfabric_path);
+    fp_kv(&ctx, "cfabric", cfabric_id);
     if (!graph) {
         snprintf(error, error_size, "missing package graph");
         return -1;
@@ -5405,12 +5386,19 @@ static int do_build(LoadedPackage *pkg,
         errorf("out of memory");
         return 1;
     }
+    /* An executable may be runnable but unreadable. In that case rebuild
+     * without trusting or publishing compiler-dependent cache entries. */
+    char cfabric_id[65];
+    if (hash_file_hex(cfabric_path, cfabric_id, error, sizeof(error)) != 0) {
+        cfabric_id[0] = 0;
+        error[0] = 0;
+    }
     ScriptCfgList build_cfgs;
     memset(&build_cfgs, 0, sizeof(build_cfgs));
     ScriptEnvList build_envs;
     memset(&build_envs, 0, sizeof(build_envs));
     if (collect_build_script_cfgs(graph, pkg->root_checksum, profile, target, target_dir,
-                                  cfabric_path, &build_cfgs, &build_envs,
+                                  cfabric_path, cfabric_id, &build_cfgs, &build_envs,
                                   error, sizeof(error)) != 0) {
         errorf("%s", error);
         script_cfg_list_free(&build_cfgs);
@@ -5421,12 +5409,12 @@ static int do_build(LoadedPackage *pkg,
     /* The compiler resolves .pc files, Perl modules and Rust sysroots
      * outside the source fingerprint. Rebuild until we track those inputs. */
     const char *rust_src = getenv("CFABRIC_RUST_SRC");
-    int external_inputs = pkg_count || !strcmp(manifest->language, "cfperl") ||
+    int external_inputs = !*cfabric_id || pkg_count || !strcmp(manifest->language, "cfperl") ||
                           (rust_src && *rust_src && !strcmp(manifest->language, "rust"));
     char fingerprint[65];
     if (!external_inputs && compute_build_fingerprint(pkg, profile, graph, target,
                                   &effective_features, spec, &build_cfgs,
-                                  &build_envs, cfabric_path, target_dir, check_only,
+                                  &build_envs, cfabric_path, cfabric_id, target_dir, check_only,
                                   test_mode, fingerprint, error,
                                   sizeof(error)) != 0) {
         errorf("%s", error);
@@ -5537,6 +5525,7 @@ static int do_build(LoadedPackage *pkg,
     request.feature_count = effective_features.count;
     request.target = target;
     request.cfabric_path = cfabric_path;
+    request.cfabric_hash = *cfabric_id ? cfabric_id : NULL;
     request.target_dir = target_dir;
     request.output_path = artifact;
     request.build_kind = spec->is_lib ? "lib" : "bin";
@@ -5557,10 +5546,8 @@ static int do_build(LoadedPackage *pkg,
     char (*object_node_hashes)[65] = NULL;
     const char **object_node_hash_ptrs = NULL;
     char check_cfg_sig[65];
-    char check_cfabric_id[65];
     memset(check_cfg_sig, 0, sizeof(check_cfg_sig));
-    memset(check_cfabric_id, 0, sizeof(check_cfabric_id));
-    if (!check_only && !test_mode && !strcmp(manifest->language, "rust") &&
+    if (!check_only && !test_mode && *cfabric_id && !strcmp(manifest->language, "rust") &&
         !cfpkg_cache_disabled() && graph->node_count > 0) {
         char cache_error[256];
         cache_error[0] = '\0';
@@ -5576,13 +5563,10 @@ static int do_build(LoadedPackage *pkg,
             request.node_hashes = object_node_hash_ptrs;
         }
     }
-    if (check_only && !strcmp(manifest->language, "rust") &&
+    if (check_only && *cfabric_id && !strcmp(manifest->language, "rust") &&
         !cfpkg_cache_disabled()) {
         char cache_error[256];
         cache_error[0] = '\0';
-        if (hash_file_hex(cfabric_path, check_cfabric_id, cache_error,
-                          sizeof(cache_error)) != 0)
-            snprintf(check_cfabric_id, sizeof(check_cfabric_id), "missing");
         check_node_hashes = (char (*)[65])calloc(
             graph->node_count ? graph->node_count : 1, sizeof(*check_node_hashes));
         if (check_node_hashes &&
@@ -5591,7 +5575,7 @@ static int do_build(LoadedPackage *pkg,
             hash_check_cfg(&request, &effective_features, check_cfg_sig,
                            cache_error, sizeof(cache_error)) == 0) {
             if (collect_trusted_crates(graph, check_node_hashes, check_cfg_sig,
-                                       check_cfabric_id, assume_deps_checked,
+                                       cfabric_id, assume_deps_checked,
                                        &trusted_names, &trusted_count,
                                        cache_error, sizeof(cache_error)) == 0 &&
                 trusted_count > 0) {
@@ -5609,7 +5593,7 @@ static int do_build(LoadedPackage *pkg,
         char cache_error[256];
         cache_error[0] = '\0';
         if (update_check_cache_from_status(
-                graph, check_node_hashes, check_cfg_sig, check_cfabric_id,
+                graph, check_node_hashes, check_cfg_sig, cfabric_id,
                 rust_status_path, cache_error, sizeof(cache_error)) != 0 &&
             cache_error[0])
             fprintf(stderr, "cfpkg: warning: cannot update check cache: %s\n",
