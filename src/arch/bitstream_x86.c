@@ -1596,45 +1596,67 @@ static void emit_core_code(IPCore *core) {
             (void)value;
             break;
         }
-        case OP_ATOMIC_ADD: {
-            /* lock xadd [addr], reg returns the old value in reg. */
-            uint8_t kind = (uint8_t)n->aux;
-            if (kind != MEM_I32 && kind != MEM_U32 && kind != MEM_U16 &&
-                kind != MEM_U8 && kind != MEM_I8 && kind != MEM_I16)
-                cf_die(0, "IA-32: atomic arithmetic on this width is not implemented yet");
-            unsigned width = cf_mem_width(kind);
-            uint32_t base = load_int_op(n->in0, pick_scratch(8, 8, 8));
-            uint32_t val = load_int_op(n->in1, pick_scratch(base, 8, 8));
-            eb(0xF0); /* lock */
-            if (width == 2) eb(0x66);
-            eb(0x0F); eb(0xC1);
-            uint8_t vreg = (uint8_t)val;
-            if (width == 1 && vreg > 3) cf_die(0, "IA-32: byte atomic add needs al/cl/dl/bl");
-            modrm_mem(vreg, (int)base, -1, 0, 0);
-            store_int_dst(n, val);
-            break;
-        }
         case OP_ATOMIC_FENCE:
-            if (n->imm == ATOMIC_SEQ_CST) { eb(0x0F); eb(0xAE); eb(0xF0); } /* mfence */
+            if (n->imm == ATOMIC_SEQ_CST) { eb(0x0F); eb(0xAE); eb(0xF0); }
             break;
-        case OP_ATOMIC_RMW: {
+        case OP_ATOMIC_ADD: case OP_ATOMIC_RMW: case OP_ATOMIC_CAS: {
+            unsigned width = cf_mem_width(n->aux);
+            if (width > 4) cf_die(0, "IA-32: atomic operation wider than a word");
+            bool cas = op == OP_ATOMIC_CAS;
+            uint32_t base = load_int_op(n->in0, X_ECX);
+            if (base != X_ECX) mov_rr(X_ECX, base);
+            uint32_t val = load_int_op(cas ? n->in2 : n->in1, X_EDX);
+            if (val != X_EDX) mov_rr(X_EDX, val);
             int rmw = (n->imm >> ATOMIC_ORDER_BITS) & 7;
-            uint8_t kind = (uint8_t)n->aux;
-            unsigned width = cf_mem_width(kind);
-            if (rmw != ATOMIC_RMW_EXCHANGE)
-                cf_die(0, "IA-32: this atomic read-modify-write is not implemented yet");
-            if (width != 4 && width != 2 && width != 1)
-                cf_die(0, "IA-32: atomic exchange on this width is not implemented yet");
-            uint32_t base = load_int_op(n->in0, pick_scratch(8, 8, 8));
-            uint32_t val = load_int_op(n->in1, pick_scratch(base, 8, 8));
-            if (width == 2) eb(0x66);
-            eb(0x87); modrm_mem((uint8_t)val, (int)base, -1, 0, 0); /* xchg (implicitly locked) */
-            store_int_dst(n, val);
+            if (cas || (op == OP_ATOMIC_RMW && rmw != ATOMIC_RMW_EXCHANGE)) {
+                /* ECX points at the object. Preserve EBX across the sequence
+                 * for the expected pointer or the invariant bit mask. */
+                push_r(X_EBX);
+                if (cas) {
+                    uint32_t ptr = load_int_op(n->in1, X_EAX);
+                    if (ptr != X_EBX) mov_rr(X_EBX, ptr);
+                } else mov_rr(X_EBX, X_EDX);
+                if (width == 2) eb(0x66);
+                eb(width == 1 ? 0x8a : 0x8b);
+                modrm_mem(X_EAX, cas ? X_EBX : X_ECX, -1, 0, 0);
+                uint32_t retry = s_off;
+                if (!cas) {
+                    mov_rr(X_EDX, X_EAX);
+                    alu_rr(rmw == ATOMIC_RMW_AND ? 4 : rmw == ATOMIC_RMW_OR ? 1 : 6,
+                           X_EDX, X_EBX);
+                }
+                eb(0xf0);
+                if (width == 2) eb(0x66);
+                eb(0x0f); eb(width == 1 ? 0xb0 : 0xb1); /* lock cmpxchg */
+                modrm_mem(X_EDX, X_ECX, -1, 0, 0);
+                if (cas) {
+                    uint32_t ok = short_jcc(4);
+                    if (width == 2) eb(0x66);
+                    eb(width == 1 ? 0x88 : 0x89);
+                    modrm_mem(X_EAX, X_EBX, -1, 0, 0);
+                    patch_short(ok);
+                    mov_ri(X_EAX, 0);
+                    setcc_r8(4, X_EAX);
+                } else {
+                    eb(0x75); eb((uint8_t)(retry - s_off - 1));
+                }
+                pop_r(X_EBX);
+            } else {
+                if (op == OP_ATOMIC_ADD) eb(0xf0);
+                if (width == 2) eb(0x66);
+                if (op == OP_ATOMIC_ADD) { eb(0x0f); eb(width == 1 ? 0xc0 : 0xc1); }
+                else eb(width == 1 ? 0x86 : 0x87);
+                modrm_mem(X_EDX, X_ECX, -1, 0, 0);
+                mov_rr(X_EAX, X_EDX);
+            }
+            if (!cas && width < 4) {
+                bool sign = n->aux == MEM_I8 || n->aux == MEM_I16;
+                eb(0x0f); eb((sign ? 0xbe : 0xb6) + (width == 2));
+                modrm_rr(X_EAX, X_EAX);
+            }
+            store_int_dst(n, X_EAX);
             break;
         }
-        case OP_ATOMIC_CAS:
-            cf_die(0, "IA-32: atomic compare-exchange is not implemented yet");
-
         case OP_VA_BASE: {
             if (n->aux != VA_STACK)
                 cf_die(0, "IA-32: only the stack va_list area is supported");
