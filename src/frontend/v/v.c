@@ -4028,8 +4028,12 @@ static void adopt_raw_buffer(VParser *p, VValue buffer, VValue storage, int at) 
 }
 
 static VValue allocate_string_reference(VParser *p, VValue value, VType type, int at) {
-    VValue storage = allocate_application(p, constant(p, VT_USIZE, 8), 8, "string references", at);
-    store_field(p, storage, &(VField){.type = value.type}, value);
+    /* Raw consumers such as sync.Channel copy sizeof(string) bytes,
+     * including the length and literal marker in both directions. */
+    VValue storage = allocate_application(p, constant(p, VT_USIZE, string_descriptor_size()), 8,
+                                          "string references", at);
+    if (type == VT_POINTER) value.string_size = collection_length(p, value, at).wire + 1;
+    store_field(p, storage, &(VField){.type = value.type, .sized_string = true}, value);
     storage.type = type;
     storage.string_size = value.string_size;
     return storage;
@@ -4052,6 +4056,7 @@ static VValue address_string_local(VParser *p, uint16_t index, int at) {
     uint32_t ready = label(p);
     branch(p, OP_BRNZ, compare(p, CC_NE, storage, initial).wire, ready);
     VValue current = load_field(p, storage, &(VField){.type = local->type});
+    if (local->string_size) current.string_size = read_slot(p, VT_INT, local->string_size - 1).wire + 1;
     write_slot(p, index, allocate_string_reference(p, current, type, at));
     mark(p, ready);
     if (local->string_size) write_string_size(p, local->string_size, (VValue){0});

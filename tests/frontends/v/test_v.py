@@ -6534,6 +6534,8 @@ fn read(args ...voidptr) {
         assert *(&int(args[0])) == -3
         assert *(&f64(args[1])) == 1.5
         assert *(&string(args[2])) == 'text'
+        words := &usize(args[2])
+        assert words[1] == 4 && words[2] == 1
         assert *(&int(args[3])) == 8
     }
 }
