@@ -1447,6 +1447,9 @@ void cpp_lex_init(const char *source, const char *path) {
 #if defined(__linux__)
     macro_set("__linux__", "1", 0, NULL, false, false);
     macro_set("linux", "1", 0, NULL, false, false);
+    macro_set("__GNU_LIBRARY__", "6", 0, NULL, false, false);
+    macro_set("__GLIBC__", "2", 0, NULL, false, false);
+    macro_set("__GLIBC_MINOR__", "35", 0, NULL, false, false);
 #endif
 #if defined(__APPLE__)
     macro_set("__APPLE__", "1", 0, NULL, false, false);
