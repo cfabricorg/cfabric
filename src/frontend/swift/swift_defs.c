@@ -8,6 +8,23 @@ static int sw_encoding_protocol(const char *name) {
     return !strcmp(name, "Codable") || !strcmp(name, "Encodable");
 }
 
+SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) {
+    SwProtocol *pr = sw_protocol_find(p, name);
+    if (pr || strcmp(name, "Identifiable")) return pr;
+    if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
+    int idx = p->protocol_count++;
+    pr = &p->protocols[idx];
+    strcpy(pr->name, name);
+    pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+    pr->decl_line = line;
+    pr->assoc_proto[0] = -1;
+    strcpy(pr->assoc_names[pr->nassocs++], "ID");
+    SwProtoProp *id = &pr->props[pr->nprops++];
+    strcpy(id->name, "id");
+    id->type = sw_type_intern(p, SW_T_ASSOC, idx, 0);
+    return pr;
+}
+
 void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
                                 const char *kind, const char *name, int line) {
     for (;;) {
@@ -36,7 +53,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         else if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
         else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
             sw_die(pline, "%s synthesis requires a struct", pname);
-        SwProtocol *pr = sw_protocol_find(p, pname);
+        SwProtocol *pr = sw_protocol_requirement(p, pname, pline);
         if (!pr) {
             if (!strcmp(kind, "class") &&
                 (sw_class_find(p, pname) || sw_struct_find(p, pname) ||

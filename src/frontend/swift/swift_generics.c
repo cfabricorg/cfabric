@@ -950,7 +950,7 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         int pline = p->lex.t.line;
         snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        SwProtocol *pr = sw_protocol_find(p, pn);
+        SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
         if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error"))) {
             /* The first use may be a constraint before any conformances. */
             if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
@@ -1674,6 +1674,14 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                 sw_die(line,
                        "%s '%s' does not implement protocol '%s' associated type '%s'",
                        kind, name, pr->name, pr->assoc_names[ai]);
+            if (!strcmp(pr->name, "Identifiable") && !strcmp(pr->assoc_names[ai], "ID")) {
+                SwType id = p->types[alias_types[found]];
+                if (id.kind != SW_T_INT && id.kind != SW_T_UINT64 && id.kind != SW_T_UINT32 &&
+                    id.kind != SW_T_BOOL && id.kind != SW_T_DOUBLE && id.kind != SW_T_STRING &&
+                    id.kind != SW_T_UUID && id.kind != SW_T_DATE && id.kind != SW_T_URL &&
+                    !(id.kind == SW_T_STRUCT && p->structs[id.ref].hashable))
+                    sw_die(line, "Identifiable requires a supported Hashable ID");
+            }
             if (pr->assoc_proto[ai] >= 0 &&
                 !sw_type_conforms(p, alias_types[found], pr->assoc_proto[ai]))
                 sw_die(line,

@@ -796,6 +796,7 @@ int sw_actor_field_index(SwActor *ac, const char *name);
 int sw_actor_method_index(SwActor *ac, const char *name);
 int sw_actor_total_instances(SwiftParser *p);
 SwActorInstance *sw_actor_first_instance(SwiftParser *p);
+SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line);
 SwProtocol *sw_protocol_find(SwiftParser *p, const char *name);
 int sw_protocol_method_index(SwProtocol *pr, const char *name);
 int sw_protocol_prop_index(SwProtocol *pr, const char *name);

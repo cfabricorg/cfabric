@@ -1519,6 +1519,18 @@ print(key(), manager.count, Manager.current)
         r = compiler("--lang=swift", "-e", source + "func bad() { " + stmt + " }")
         assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
 
+def check_identifiable():
+    source = """func identity<T: Identifiable>(_ value: T) -> T.ID { value.id }
+struct Row: Identifiable { let id: String }
+struct Index: Identifiable { let id: Int }
+print(identity(Row(id: "first")), identity(Index(id: 7)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "first 7\n", (r.stdout, r.stderr)
+    for field in ("let name: String", "let id: [Int: String]"):
+        r = compiler("--lang=swift", "-e", "struct Missing: Identifiable { " + field + " }")
+        assert r.returncode != 0 and "Identifiable" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4499,6 +4511,7 @@ def run_fast_tier(s2_cases):
     check_class_alias()
     check_main_callback()
     check_isolated_shared()
+    check_identifiable()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
