@@ -69,6 +69,7 @@ typedef enum {
     SW_T_SCALAR, SW_T_SCALAR_VIEW, SW_T_SCALAR_ARRAY, SW_T_SCALAR_SLICE,
     SW_T_STRING, SW_T_CHARACTER, SW_T_REGEX,
     SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT8, SW_T_UINT32, SW_T_UINT64, SW_T_UUID, SW_T_DATE, SW_T_URL, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES, SW_T_KEYS,
+    SW_T_STREAM, SW_T_STREAM_WRITER, SW_T_STREAM_ITERATOR,
     SW_T_CONTINUATION, SW_T_TASK, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_JSON_ENCODER, SW_T_JSON_DECODER, SW_T_DATA, SW_T_NSSTRING, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK, SW_T_MAIN_CALLBACK, SW_T_INOUT_CALLBACK, SW_T_DOUBLE,
     SW_T_ANY, SW_T_NSNULL, SW_T_USER_DEFAULTS, SW_T_NOTIFICATION_CENTER
 } SwTKind;
@@ -950,6 +951,9 @@ SwVal sw_postfix(SwiftParser *p);
 enum { SW_ASYNC = 1, SW_THROWS = 2 };
 void sw_cancel(SwiftParser *p, int line);
 SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line);
+int sw_stream_type(SwiftParser *p, int throwing, int member, int line);
+SwVal sw_make_stream(SwiftParser *p, int throwing, int line);
+SwVal sw_stream_member(SwiftParser *p, SwVal v, const char *name, int line);
 int sw_async_handle_type(SwiftParser *p, SwTKind kind, int line);
 SwVal sw_make_task(SwiftParser *p, int line);
 SwVal sw_task_member(SwiftParser *p, SwVal task, const char *name, int line);

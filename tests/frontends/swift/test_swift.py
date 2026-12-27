@@ -2583,6 +2583,48 @@ while let c = input.popFirst() {
     assert r.returncode == 0 and r.stdout == "true false true\nfalse true true\ntrue false true\nfalse true true\ntrue false true\nfalse false false\n", (r.stdout, r.stderr)
 
 
+def check_async_stream():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func read() async throws {
+    let body = AsyncThrowingStream<Data, Error>.makeStream()
+    let writer = body.continuation
+    writer.yield(Data("é".utf8))
+    var it = body.stream.makeAsyncIterator()
+    let first = try await it.next()
+    print(first!.count)
+    writer.yield(Data("abc".utf8))
+    body.continuation.yield(Data("x".utf8))
+    writer.finish()
+    writer.yield(Data("ignored".utf8))
+    while let value = try await it.next() { print(value.count) }
+    print(try await it.next() == nil)
+    let failed = AsyncThrowingStream<Int, Error>.makeStream()
+    failed.continuation.yield(7)
+    failed.continuation.finish(throwing: CancellationError())
+    failed.continuation.finish()
+    var errors = failed.stream.makeAsyncIterator()
+    let last = try await errors.next()
+    print(last!)
+    let end = try? await errors.next()
+    print(end == nil)
+    let pair = AsyncStream<String>.makeStream()
+    var text = "old"
+    pair.continuation.yield(text)
+    text = "changed"
+    pair.continuation.finish()
+    var strings = pair.stream.makeAsyncIterator()
+    let saved = await strings.next()
+    print(saved!)
+}
+try await read()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n3\n1\ntrue\n7\ntrue\nold\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("await strings.next()", "strings.next()"))
+    assert r.returncode != 0 and "requires await" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5631,6 +5673,7 @@ def run_fast_tier(s2_cases):
     check_mutating_getter()
     check_scalar_value()
     check_scalar_whitespace()
+    check_async_stream()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -300,3 +300,149 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     for (int j = 0; j < n; j++) out.w[j+1] = load_word(base, RESULT + 8*j);
     return sw_effect_result(p, out, mode, line);
 }
+
+/* A stream, its iterator and all continuation copies share a FIFO.
+ * Only an empty open stream needs a semaphore. The reader owns that
+ * semaphore until the producer detaches and signals it. */
+enum { FINISHED = 8, WAITER = 16, HEAD = 24, TAIL = 32 };
+
+int sw_stream_type(SwiftParser *p, int throwing, int member, int line) {
+    sw_expect_sym(p, "<");
+    int elem = sw_parse_type(p);
+    if (throwing) {
+        sw_expect_sym(p, ",");
+        (void)word(p, "any");
+        expect(p, "Error");
+    }
+    sw_expect_sym(p, ">");
+    SwTKind kind = SW_T_STREAM;
+    if (member && sw_accept_sym(p, ".")) {
+        if (word(p, "Iterator")) kind = SW_T_STREAM_ITERATOR;
+        else if (word(p, "Continuation")) kind = SW_T_STREAM_WRITER;
+        else sw_die(line, "expected stream Iterator or Continuation");
+    }
+    return sw_type_intern(p, kind, throwing, elem);
+}
+
+SwVal sw_make_stream(SwiftParser *p, int throwing, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "async streams require native macOS");
+    int stream = sw_stream_type(p, throwing, 0, line);
+    int elem = p->types[stream].inner;
+    if (sw_managed_type(p, elem) || sw_type_nvals(p, elem) > SW_MAX_WIRES - 2)
+        sw_die(line, "unsupported stream element type");
+    sw_expect_sym(p, ".");
+    expect(p, "makeStream");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    int types[] = {stream, sw_type_intern(p, SW_T_STREAM_WRITER, throwing, elem)};
+    char labels[][48] = {"stream", "continuation"};
+    int pair = sw_tuple_type(p, types, labels, 2, line);
+    uint16_t base = sw_alloc_words(p, 5, "AsyncStream", line);
+    /* Tail points to the next empty link, initially the head itself. */
+    store_word(base, TAIL, sw_node(OP_ADD, FLAG_PURE, 0, base, sw_const(HEAD), WIRE_NONE, 0));
+    return (SwVal){.type = pair, .n = 2, .w = {base, base}};
+}
+
+static SwVal stream_write(SwiftParser *p, SwVal v, const char *name, int line) {
+    SwType type = p->types[v.type];
+    int finish = !strcmp(name, "finish");
+    if (!finish && strcmp(name, "yield")) sw_die(line, "unsupported stream continuation method");
+    sw_expect_sym(p, "(");
+    int failed = finish && word(p, "throwing");
+    SwVal value = {0};
+    if (failed) {
+        if (!type.ref) sw_die(line, "cannot throw through AsyncStream");
+        sw_expect_sym(p, ":");
+        expect(p, "CancellationError");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+    } else if (!finish) {
+        value = sw_convert(p, sw_expr(p, 1), type.inner, line);
+    }
+    sw_expect_sym(p, ")");
+    uint16_t base = v.w[0];
+    uint32_t unlock = cf_new_label(line);
+    sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
+    sw_node(OP_BRNZ, 0, 0, load_word(base, FINISHED), WIRE_NONE, WIRE_NONE, unlock);
+    if (finish) store_word(base, FINISHED, sw_const(failed ? CANCELLED : RETURNED));
+    else {
+        value = sw_copy_aggregate_field(p, value, type.inner, line);
+        uint16_t node = sw_field_arena_alloc_words(p, sw_const(value.n + 1), line);
+        store_word(node, 0, sw_const(0));
+        for (int i = 0; i < value.n; i++) store_word(node, 8 + i * 8, value.w[i]);
+        store_word(load_word(base, TAIL), 0, node);
+        store_word(base, TAIL, node);
+    }
+    uint16_t sem = load_word(base, WAITER);
+    sw_node(OP_BRZ, 0, 0, sem, WIRE_NONE, WIRE_NONE, unlock);
+    store_word(base, WAITER, sw_const(0));
+    sw_extern_call(p, "dispatch_semaphore_signal", integer, &sem, 1, &ptr, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
+    sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
+    return sw_void_value();
+}
+
+SwVal sw_stream_member(SwiftParser *p, SwVal v, const char *name, int line) {
+    SwType type = p->types[v.type];
+    if (type.kind == SW_T_STREAM_WRITER) return stream_write(p, v, name, line);
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    if (type.kind == SW_T_STREAM) {
+        if (strcmp(name, "makeAsyncIterator")) sw_die(line, "expected makeAsyncIterator");
+        int it = sw_type_intern(p, SW_T_STREAM_ITERATOR, type.ref, type.inner);
+        return (SwVal){.type = it, .n = 1, .w = {v.w[0]}};
+    }
+    if (strcmp(name, "next")) sw_die(line, "expected next");
+    if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
+        !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))
+        sw_die(line, "next requires a mutable iterator");
+    int n = sw_type_nvals(p, type.inner);
+    if (n > SW_MAX_WIRES - 2) sw_die(line, "stream element is too wide");
+    unsigned slots[SW_MAX_WIRES];
+    for (int i = 0; i < n + 2; i++) {
+        slots[i] = sw_new_slot(p->core);
+        sw_write_slot(slots[i], sw_const(i == 0));
+    }
+    uint16_t base = v.w[0];
+    uint32_t retry = cf_new_label(line), take = cf_new_label(line);
+    uint32_t end = cf_new_label(line), unlock = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, retry);
+    sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
+    uint16_t head = load_word(base, HEAD);
+    sw_node(OP_BRNZ, 0, 0, head, WIRE_NONE, WIRE_NONE, take);
+    uint16_t status = load_word(base, FINISHED);
+    sw_node(OP_BRNZ, 0, 0, status, WIRE_NONE, WIRE_NONE, end);
+    require_wire(sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, load_word(base, WAITER),
+                         WIRE_NONE, WIRE_NONE, 0), line);
+    uint16_t zero = sw_const(0);
+    uint16_t sem = sw_extern_call(p, "dispatch_semaphore_create", ptr, &zero, 1, &integer, line);
+    require_wire(sem, line);
+    store_word(base, WAITER, sem);
+    sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
+    uint16_t args[] = {sem, sw_const(-1)};
+    CType params[] = {ptr, {.base = TY_U64}};
+    sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, retry);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, take);
+    sw_write_slot(slots[1], sw_const(1));
+    for (int i = 0; i < n; i++) sw_write_slot(slots[2+i], load_word(head, 8 + i*8));
+    uint16_t next = load_word(head, 0);
+    store_word(base, HEAD, next);
+    sw_node(OP_BRNZ, 0, 0, next, WIRE_NONE, WIRE_NONE, unlock);
+    store_word(base, TAIL, sw_node(OP_ADD, FLAG_PURE, 0, base, sw_const(HEAD), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
+    /* A terminal error is delivered once, after all buffered elements. */
+    sw_write_slot(slots[0], sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, status,
+                                   sw_const(RETURNED), WIRE_NONE, 0));
+    store_word(base, FINISHED, sw_const(RETURNED));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
+    sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
+    int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
+    int effects = SW_ASYNC | (type.ref ? SW_THROWS : 0);
+    SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, optional), .n = n + 2};
+    for (int i = 0; i < out.n; i++) out.w[i] = sw_read_slot(slots[i]);
+    return sw_effect_result(p, out, p->try_mode, line);
+}

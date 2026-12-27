@@ -2470,6 +2470,9 @@ SwVal sw_primary(SwiftParser *p) {
             }
             return sw_make_set(p, type, array, line);
         }
+        if ((!strcmp(tok.text, "AsyncStream") || !strcmp(tok.text, "AsyncThrowingStream")) &&
+            !sw_find_var(p, tok.text))
+            return sw_make_stream(p, !strcmp(tok.text, "AsyncThrowingStream"), line);
         if (p->imports_foundation && !strcmp(tok.text, "CharacterSet") && !sw_find_var(p, tok.text))
             return sw_character_set_contains(p, line);
         /* Immutable dictionary storage is already a snapshot for iteration. */
@@ -3221,6 +3224,12 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_DEFAULTS ||
                             p->types[v.type].kind == SW_T_NOTIFICATION_CENTER)) {
             v = sw_system_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_STREAM ||
+                            p->types[v.type].kind == SW_T_STREAM_ITERATOR ||
+                            p->types[v.type].kind == SW_T_STREAM_WRITER)) {
+            v = sw_stream_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK) {
