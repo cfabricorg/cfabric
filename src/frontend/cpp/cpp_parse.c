@@ -51,6 +51,8 @@ static CppTok **tok_blocks;
 static int tok_blocks_cap;
 static int tok_count, tok_pos;
 static int pending_gt;
+static int pending_gt_pos; /* token index of the '>>' that supplied the
+                            * oldest unconsumed pending '>' */
 
 static const CppTok *tok_at(int offset) {
     int idx = tok_pos + offset;
@@ -79,10 +81,11 @@ static const CppTok *tok_at(int offset) {
 static const CppTok *cur(void) { return tok_at(0); }
 static void advance(void) { if (cur()->kind != TOP_EOF) tok_pos++; }
 /* Rewind the token stream (speculative parse rollback). A partially
- * consumed '>>' (pending_gt) becomes whole again when rewound past,
- * so pending state must not survive a backward seek. */
+ * consumed '>>' (pending_gt) becomes whole again only when rewound
+ * to at or before the split token; rewinds that stay past it (e.g. a
+ * speculative probe after the split) must keep the pending '>'. */
 static void tok_seek(int pos) {
-    if (pos < tok_pos) pending_gt = 0;
+    if (pos < tok_pos && pending_gt > 0 && pos <= pending_gt_pos) pending_gt = 0;
     tok_pos = pos;
 }
 static bool accept_gt(void);
@@ -137,6 +140,7 @@ static int tpl_arg_paren_floor; /* expr_paren_depth when the innermost
 static int expr_paren_depth; /* inside () grouping/call arguments */
 static int tpl_defining_proto = -1; /* proto struct of enclosing class template */
 static int parsing_struct_id = -1; /* struct whose members are being parsed */
+static void parse_template_template_head(int line);
 
 CppType cpp_type_scalar(uint16_t base) {
     CppType t;
@@ -762,6 +766,7 @@ static CppExpr *parse_primary(void) {
             int save_lt = tok_pos;
             if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
                 e->ntpl = ntargs;
+                if (!e->extra) e->extra = 3; /* explicit <> present (even when empty) */
                 if (ntargs > 0) {
                     e->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
                     e->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
@@ -900,6 +905,7 @@ static CppExpr *parse_primary(void) {
                     if (ntargs > 0 && !isval[0]) te->type = targs[0];
                     te->extra = 1;
                     te->ntpl = ntargs;
+                    if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                     if (ntargs > 0) {
                         te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
                         te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
@@ -926,6 +932,7 @@ static CppExpr *parse_primary(void) {
                     CppExpr *te = new_expr(CE_IDENT, line);
                     snprintf(te->name, sizeof(te->name), "%s", name);
                     te->ntpl = ntargs;
+                    if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                     if (ntargs > 0) {
                         te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
                         te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
@@ -945,6 +952,7 @@ static CppExpr *parse_primary(void) {
                     CppExpr *te = new_expr(CE_IDENT, line);
                     snprintf(te->name, sizeof(te->name), "%s", name);
                     te->ntpl = ntargs;
+                    if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                     if (ntargs > 0) {
                         te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
                         te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
@@ -991,6 +999,7 @@ static CppExpr *parse_primary(void) {
                         CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
                         snprintf(te->name, sizeof(te->name), "%s", full);
                         te->ntpl = nt3;
+                        if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                         if (nt3 > 0) {
                             te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)nt3);
                             te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)nt3);
@@ -1010,6 +1019,7 @@ static CppExpr *parse_primary(void) {
                         CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
                         snprintf(te->name, sizeof(te->name), "%s", full);
                         te->ntpl = nt3;
+                        if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                         if (nt3 > 0) {
                             te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)nt3);
                             te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)nt3);
@@ -1033,6 +1043,7 @@ static CppExpr *parse_primary(void) {
                             CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
                             snprintf(te->name, sizeof(te->name), "%s", full);
                             te->ntpl = nt3;
+                            if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                             if (nt3 > 0) {
                                 te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)nt3);
                                 te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)nt3);
@@ -1073,6 +1084,7 @@ static CppExpr *parse_primary(void) {
                         snprintf(te->name, sizeof(te->name), "%s::%s", full, cur()->text);
                         te->extra = 1;
                         te->ntpl = nt3;
+                        if (!te->extra) te->extra = 3; /* explicit <> present (even when empty) */
                         if (nt3 > 0 && !isval3[0]) te->type = targs3[0];
                         if (nt3 > 0) {
                             te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)nt3);
@@ -1232,6 +1244,7 @@ static CppExpr *parse_postfix(void) {
                 if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs) &&
                     cur()->kind == TOP_LPAREN) {
                     m->ntpl = ntargs;
+                    if (!m->extra) m->extra = 3; /* explicit <> present (even when empty) */
                     if (ntargs > 0) {
                         m->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
                         m->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
@@ -1639,6 +1652,7 @@ static CppStruct *struct_new(const char *name, bool is_union) {
     s->ns_id = P->parse_cur_ns;
     s->dtor_fn = -1;
     s->dep_proto = -1;
+    s->dep_tmpl_param = -1;
     s->vtable_off = -1;
     s->vtable_gv = -1;
     s->tpl_template = -1;
@@ -1857,7 +1871,12 @@ static bool accept_gt(void) {
         return true;
     }
     if (cur()->kind == TOP_GT) { advance(); return true; }
-    if (cur()->kind == TOP_RSHIFT) { pending_gt++; advance(); return true; }
+    if (cur()->kind == TOP_RSHIFT) {
+        if (pending_gt == 0) pending_gt_pos = tok_pos;
+        pending_gt++;
+        advance();
+        return true;
+    }
     return false;
 }
 
@@ -3934,7 +3953,9 @@ static void parse_aggregate_members(int sidx) {
                     if (accept_ident("typename") || accept_ident("class")) {
                         mt.param_is_value[pi] = 0;
                     } else if (is_ident("template")) {
-                        cpp_die(mline, "template template parameters are not supported yet");
+                        parse_template_template_head(mline);
+                        mt.param_is_value[pi] = 0;
+                        mt.param_is_tpl[pi] = 1;
                     } else {
                         SpecFlags pfl;
                         memset(&pfl, 0, sizeof(pfl));
@@ -4811,6 +4832,57 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
 }
 
 
+/* Consume a template-template parameter head:
+ * `template <...> class` / `template <...> typename`. The inner
+ * parameter list is skipped (kinds only); arity is not enforced. */
+static void parse_template_template_head(int line) {
+    advance(); /* template */
+    expect(TOP_LT, "'<' in template template parameter");
+    int depth = 1;
+    while (depth > 0 && cur()->kind != TOP_EOF) {
+        if (cur()->kind == TOP_LT) depth++;
+        else if (cur()->kind == TOP_GT) {
+            depth--;
+            advance();
+            continue;
+        } else if (cur()->kind == TOP_RSHIFT) {
+            depth -= 2;
+            advance();
+            continue;
+        }
+        advance();
+    }
+    if (!accept_ident("class") && !accept_ident("typename"))
+        cpp_die(line, "expected 'class' or 'typename' after template parameter list");
+}
+
+/* Dependent instantiation headed by a template parameter, e.g.
+ * T<U, N> where T is a template-template parameter: resolved by
+ * subst_struct_id once T is bound to a concrete class template. */
+static int make_param_dep_instantiation(int param_idx, CppType *targs,
+                                        CppExpr **texprs, int nt) {
+    if (nt > 8) cpp_die(cur()->line, "too many arguments in dependent template-id");
+    char name[160];
+    snprintf(name, sizeof(name), "__cf_depinst_tpl%d_%d", param_idx, P->nstruct);
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->tpl_template = -2;
+    s->dep_proto = -1;
+    s->dep_tmpl_param = param_idx;
+    s->ntpl_args = nt;
+    s->ndep = nt;
+    for (int i = 0; i < nt && i < 8; i++) {
+        s->tpl_args[i] = targs[i];
+        s->dep_exprs[i] = texprs[i];
+    }
+    s->is_class = true;
+    s->size = 8;
+    s->align = 8;
+    register_struct_ir(s);
+    return id;
+}
+
 /* Dependent instantiation of the class template currently being
  * defined (e.g. op<v2> inside op's own member template): clone the
  * proto's fields verbatim; subst_struct_id resolves it later. */
@@ -4946,6 +5018,9 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             seen = true;
             continue;
         }
+        /* a split '>' is the virtual current token: the type ends
+         * here and the caller consumes the pending '>' */
+        if (pending_gt > 0) break;
         if (cur()->kind != TOP_IDENT) break;
         const char *w = cur()->text;
         if (!strcmp(w, "const") || !strcmp(w, "volatile") || !strcmp(w, "constexpr") ||
@@ -5036,6 +5111,23 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                 snprintf(me->name, sizeof(me->name), "%s", mname);
                                 t.dt_expr = me;
                                 for (int k = 0; k < advn; k++) advance();
+                            }
+                        }
+                        if (!tpl_active_is_value[save_pi] && !t.dt_expr &&
+                            cur()->kind == TOP_LT) {
+                            /* Param<args>: instantiation headed by a
+                             * template parameter (template-template) */
+                            CppType targs2[16];
+                            int64_t tvals2[16];
+                            uint8_t isval2[16];
+                            CppExpr *texprs2[16];
+                            int ntargs2 = 0;
+                            bool atr2 = parse_tpl_arg_list(targs2, tvals2, isval2, texprs2, &ntargs2);
+                            if (atr2) {
+                                int dep_sid2 = make_param_dep_instantiation(
+                                    save_pi, targs2, texprs2, ntargs2);
+                                t.struct_id = dep_sid2;
+                                t.template_param = -1;
                             }
                         }
                         seen = true;
@@ -7845,7 +7937,9 @@ static void parse_tu_items(bool in_block) {
                     if (accept_ident("typename") || accept_ident("class")) {
                         tmpl.param_is_value[pi] = 0;
                     } else if (is_ident("template")) {
-                        cpp_die(line, "template template parameters are not supported yet");
+                        parse_template_template_head(line);
+                        tmpl.param_is_value[pi] = 0;
+                        tmpl.param_is_tpl[pi] = 1;
                     } else {
                         SpecFlags pfl;
                         memset(&pfl, 0, sizeof(pfl));

@@ -105,6 +105,8 @@ typedef struct CppStruct {
     bool is_bitref;       /* builtin bitset proxy reference */
     bool is_typeinfo;     /* builtin std::type_info */
     int dep_proto;        /* dependent instantiation: proto struct, else -1 */
+    int dep_tmpl_param;   /* dependent instantiation headed by template
+                           * parameter pi (template-template param), else -1 */
     CppExpr *dep_exprs[8];
     int ndep;
     int64_t aux_n;        /* bitset<N>: the N, or -1 when dependent */
@@ -333,6 +335,7 @@ typedef struct CppTemplate {
     int ns_id;
     char param_names[CPP_MAX_TPL_PARAMS][128];
     int param_is_value[CPP_MAX_TPL_PARAMS]; /* 1 = non-type (integral) */
+    int param_is_tpl[CPP_MAX_TPL_PARAMS];   /* 1 = template-template parameter */
     CppType param_defaults[CPP_MAX_TPL_PARAMS];
     bool has_param_default[CPP_MAX_TPL_PARAMS];
     CppExpr *param_value_exprs[CPP_MAX_TPL_PARAMS];

@@ -2283,7 +2283,7 @@ static CppValue lower_lvalue(CppExpr *e) {
     case CE_IDENT:
     case CE_SCOPE_IDENT: {
         CppVar *v = (e->extra == 1 && e->ntpl > 0) ? lookup_template_static_expr(e) : NULL;
-        if (!v && e->ntpl > 0) {
+        if (!v && (e->ntpl > 0 || e->extra == 3)) {
             int vgi = instantiate_variable_template_expr(e);
             if (vgi >= 0) {
                 CppGlobal *gg = &TU->globals[vgi];
@@ -5550,6 +5550,7 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
             int gi = base + pi;
             if (gi >= CPP_MAX_TPL_PARAMS) break;
             synth.param_is_value[gi] = mt->param_is_value[pi];
+            synth.param_is_tpl[gi] = mt->param_is_tpl[pi];
             synth.has_param_default[gi] = mt->has_param_default[pi];
             synth.param_defaults[gi] = mt->param_defaults[pi];
             synth.param_value_exprs[gi] = mt->param_value_exprs[pi];
@@ -7897,12 +7898,34 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
     }
     if (s->tpl_template == -2) {
         int tmpl_idx = -1;
-        for (int i = 0; i < TU->ntemplate; i++)
-            if (TU->templates[i].is_class && TU->templates[i].proto_struct == s->dep_proto) {
-                tmpl_idx = i;
-                break;
-            }
-        if (tmpl_idx < 0) return sid;
+        if (s->dep_tmpl_param >= 0) {
+            /* headed by a template-template parameter: the bound
+             * argument type names the class template to instantiate */
+            int pi9 = s->dep_tmpl_param;
+            if (!sb || pi9 >= sb->tmpl->nparams || !sb->has_type[pi9]) return sid;
+            CppType bound9 = sb->types[pi9];
+            if (bound9.struct_id >= 0 && bound9.struct_id < TU->nstruct &&
+                TU->structs[bound9.struct_id].tpl_template == -2)
+                bound9 = subst_type(&bound9, sb);
+            if (bound9.struct_id < 0) return sid;
+            CppStruct *bs9 = &TU->structs[bound9.struct_id];
+            tmpl_idx = bs9->tpl_template;
+            if (tmpl_idx < 0)
+                for (int i = 0; i < TU->ntemplate; i++)
+                    if (TU->templates[i].is_class &&
+                        TU->templates[i].proto_struct == bound9.struct_id) {
+                        tmpl_idx = i;
+                        break;
+                    }
+            if (tmpl_idx < 0) return sid;
+        } else {
+            for (int i = 0; i < TU->ntemplate; i++)
+                if (TU->templates[i].is_class && TU->templates[i].proto_struct == s->dep_proto) {
+                    tmpl_idx = i;
+                    break;
+                }
+            if (tmpl_idx < 0) return sid;
+        }
         CppType at[8];
         int64_t av[8] = {0};
         bool still_dep = false;
@@ -7921,7 +7944,8 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
             }
         }
         if (still_dep) return sid;
-        return cpp_instantiate_class_template(tmpl_idx, at, av, s->ndep);
+        { int r9 = cpp_instantiate_class_template(tmpl_idx, at, av, s->ndep);
+          return r9; }
     }
     if (s->is_bitset) {
         int64_t n = s->aux_n;
@@ -8089,6 +8113,8 @@ static CppStmt *clone_stmt(CppStmt *s, const Subst *sb) {
 
 static void subst_fill_defaults(const CppTemplate *tmpl, Subst *sb, int nargs_in) {
     for (int i = nargs_in; i < tmpl->nparams; i++) {
+        if (tmpl->param_is_value[i] && sb->has_val[i]) continue;
+        if (!tmpl->param_is_value[i] && sb->has_type[i]) continue;
         if (tmpl->param_is_value[i]) {
             if (tmpl->param_value_exprs[i] && eval_subst_expr(tmpl->param_value_exprs[i], sb, &sb->vals[i]))
                 sb->has_val[i] = true;
@@ -8216,7 +8242,7 @@ static bool unify_pattern(const CppType *pat, const CppType *act, Subst *sb2,
  * instantiation global (cloned per substitution, like static members).
  * Returns the global index or -1 when `e` is not a variable template use. */
 static int instantiate_variable_template_expr(CppExpr *e) {
-    if (!e || e->ntpl <= 0) return -1;
+    if (!e) return -1;
     const char *nm = e->name;
     const char *last = nm;
     for (const char *q = nm; *q; q++)
@@ -8344,11 +8370,21 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
             sb.vals[i] = vals ? vals[i] : 0;
             sb.has_val[i] = true;
         } else {
-            sb.types[i] = args[i];
-            sb.has_type[i] = true;
+            /* callers pass nparams-sized arrays with zero-filled slots
+             * for parameters they did not bind; a memset-zero CppType
+             * (template_param==0) is never a concrete bound type */
+            const CppType *at9 = &args[i];
+            bool zeroed9 = at9->base == TY_VOID && at9->struct_id == 0 &&
+                           at9->template_param == 0 && at9->ptr == 0 &&
+                           at9->ndims == 0 && !at9->is_ref && !at9->is_auto &&
+                           !at9->dt_expr && at9->fn_sig == 0 && !at9->is_member_ptr;
+            if (!zeroed9) {
+                sb.types[i] = args[i];
+                sb.has_type[i] = true;
+            }
         }
     }
-    subst_fill_defaults(tmpl, &sb, nargs);
+    subst_fill_defaults(tmpl, &sb, 0);
     for (int i = 0; i < tmpl->nparams; i++)
         if (!tmpl->param_is_value[i] && !sb.has_type[i])
             cpp_die(0, "cpp: missing template argument for '%s'", tmpl->name);
@@ -8429,6 +8465,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
     ns->vtable_gv = -1;
     ns->dtor_fn = -1; /* memset-to-zero would fake a destructor at fn 0 */
     ns->dep_proto = -1;
+    ns->dep_tmpl_param = -1;
     ns->ns_id = proto.ns_id;
     ns->is_union = proto.is_union;
     ns->is_class = proto.is_class;
@@ -8660,11 +8697,21 @@ int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals
             sb.vals[i] = vals ? vals[i] : 0;
             sb.has_val[i] = true;
         } else {
-            sb.types[i] = args[i];
-            sb.has_type[i] = true;
+            /* callers pass nparams-sized arrays with zero-filled slots
+             * for parameters they did not bind; a memset-zero CppType
+             * (template_param==0) is never a concrete bound type */
+            const CppType *at9 = &args[i];
+            bool zeroed9 = at9->base == TY_VOID && at9->struct_id == 0 &&
+                           at9->template_param == 0 && at9->ptr == 0 &&
+                           at9->ndims == 0 && !at9->is_ref && !at9->is_auto &&
+                           !at9->dt_expr && at9->fn_sig == 0 && !at9->is_member_ptr;
+            if (!zeroed9) {
+                sb.types[i] = args[i];
+                sb.has_type[i] = true;
+            }
         }
     }
-    subst_fill_defaults(tmpl, &sb, nargs);
+    subst_fill_defaults(tmpl, &sb, 0);
     for (int i = 0; i < tmpl->nparams; i++)
         if (!tmpl->param_is_value[i] && !sb.has_type[i])
             cpp_die(0, "cpp: missing template argument for '%s'", tmpl->name);
@@ -11310,6 +11357,7 @@ static int lambda_closure_struct(CppExpr *e, int line) {
     snprintf(s->name, sizeof(s->name), "__cf_lambda_%d", sid);
     s->dtor_fn = -1;
     s->dep_proto = -1;
+    s->dep_tmpl_param = -1;
     s->vtable_off = -1;
     s->vtable_gv = -1;
     s->tpl_template = -1;
@@ -11903,7 +11951,7 @@ static CppValue lower_expr(CppExpr *e) {
     case CE_IDENT:
     case CE_SCOPE_IDENT: {
         CppVar *v = (e->extra == 1 && e->ntpl > 0) ? lookup_template_static_expr(e) : NULL;
-        if (!v && e->ntpl > 0) {
+        if (!v && (e->ntpl > 0 || e->extra == 3)) {
             int vgi = instantiate_variable_template_expr(e);
             if (vgi >= 0) {
                 CppGlobal *gg = &TU->globals[vgi];
@@ -15263,8 +15311,20 @@ static void emit_init_globals_core(void) {
                  g->type.ptr == 0 && g->type.ndims == 0);
             if (scalarish && g->init->kind != CE_LAMBDA &&
                 cpp_const_eval_expr(g->init, &v)) {
-                /* float values need bit-exact records: only integers here */
-                if (type_is_float(&g->type)) all_ok = false;
+                /* float values need bit-exact records: only integers here;
+                 * a defined converting ctor may have side effects a raw
+                 * value record would skip (route those to .init_array) */
+                bool skip_mat = false;
+                if (g->type.struct_id >= 0) {
+                    CppType pt9 = probe_expr_type(g->init).type;
+                    if (!(pt9.struct_id == g->type.struct_id && pt9.ptr == 0 &&
+                          pt9.ndims == 0)) {
+                        CppExpr *one9[1] = {g->init};
+                        CppFunction *ctor9 = resolve_ctor(g->type.struct_id, &pt9, 1, one9, 0);
+                        if (ctor9 && ctor9->defined && !ctor9->defaulted) skip_mat = true;
+                    }
+                }
+                if (type_is_float(&g->type) || skip_mat) all_ok = false;
                 else cf_record_global_initializer((GlobalInit){g->off, mk, INIT_VALUE, 0, v, 0});
             } else {
                 all_ok = false;
@@ -15392,10 +15452,26 @@ static void emit_init_globals_core(void) {
             if (g->init->kind == CE_LAMBDA) {
                 lambda_construct_into(g->init, glob_addr(g->off));
             } else if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0) {
-                CppValue iv = lower_expr(g->init);
-                uint16_t src2 = iv.lvalue ? iv.addr : iv.wire;
-                node(OP_MEM_BLOCK, 0, 0, glob_addr(g->off), src2,
-                     (int32_t)cpp_type_size(&g->type));
+                /* struct copy-init: a same-type source is block-copied,
+                 * a scalar/other source goes through a converting ctor */
+                CppValue iv = probe_expr_type(g->init);
+                bool handled_ctor = false;
+                if (!(iv.type.struct_id == g->type.struct_id && iv.type.ptr == 0 &&
+                      iv.type.ndims == 0)) {
+                    CppType at9 = iv.type;
+                    CppExpr *one9[1] = {g->init};
+                    CppFunction *ctor9 = resolve_ctor(g->type.struct_id, &at9, 1, one9, 0);
+                    if (ctor9 && ctor9->is_ctor && (ctor9->defined || ctor9->defaulted)) {
+                        (void)call_method_fn(ctor9, glob_addr(g->off), one9, 1, 0);
+                        handled_ctor = true;
+                    }
+                }
+                if (!handled_ctor) {
+                    CppValue iv2 = lower_expr(g->init);
+                    uint16_t src2 = iv2.lvalue ? iv2.addr : iv2.wire;
+                    node(OP_MEM_BLOCK, 0, 0, glob_addr(g->off), src2,
+                         (int32_t)cpp_type_size(&g->type));
+                }
             } else if (g->type.is_ref) {
                 /* reference global: store the referent's address */
                 CppValue lv = lower_lvalue(g->init);
