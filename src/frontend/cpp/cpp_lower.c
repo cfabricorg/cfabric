@@ -2831,6 +2831,19 @@ static CppValue lower_lvalue(CppExpr *e) {
                 if (!access_allowed(fowner, field->access))
                     access_die(e->line, e->name, fowner, field->access);
                 CppVar *tv = var_lookup("this");
+                if (tv && fowner == cur_this_struct) {
+                    /* In a lambda closure with a __this capture, the
+                     * later "this" var is the shadowed enclosing-object
+                     * pointer: copy-capture fields of the closure itself
+                     * must base on the original closure `this` var. */
+                    bool is_lambda9 = false;
+                    for (int fi9 = 0; fi9 < TU->structs[cur_this_struct].nfields; fi9++)
+                        if (!strcmp(TU->structs[cur_this_struct].fields[fi9].name, "__this"))
+                            is_lambda9 = true;
+                    if (is_lambda9)
+                        for (int vi = cur_local_base; vi < nvars; vi++)
+                            if (!strcmp(vars[vi].name, "this")) { tv = &vars[vi]; break; }
+                }
                 if (tv) {
                     uint16_t base = load_at(stack_addr(tv->off), &tv->type, 0);
                     uint16_t faddr = add_off(base, (int32_t)foff);
