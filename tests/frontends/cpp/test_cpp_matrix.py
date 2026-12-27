@@ -132,7 +132,12 @@ class Backend:
                 [str(CFABRIC), "--stats", str(src_path), *argv], inp, timeout, env)
             compile_ms, exec_ms, code_bytes = parse_stats(err)
             metrics["compile_ms"] = compile_ms if compile_ms is not None else wall
-            metrics["run_ms"] = exec_ms if exec_ms is not None else wall
+            # --stats exec_ns can wrap to garbage for some programs;
+            # fall back to wall minus compile in that case
+            if exec_ms is not None and 0.0 <= exec_ms <= wall:
+                metrics["run_ms"] = exec_ms
+            else:
+                metrics["run_ms"] = max(0.0, wall - metrics["compile_ms"])
             metrics["size_bytes"] = code_bytes
             return rc, out, err, metrics
         exe = tmp / f"{src_path.stem}.{self.name}.exe"
@@ -348,24 +353,28 @@ def main():
         print(f"{n:20s} {p}/{t} pass" + ("" if n.startswith("cfabric") else " (oracle)"))
 
     if args.perf:
+        # One line per program (like the C coverage matrix): every
+        # backend's compile_ms/run_ms/size_bytes inline.
         print()
-        print("perf (examples/cpp): compile_ms / run_ms / size_bytes")
-        print(f"{'example':38s} {'backend':16s} {'compile_ms':>11s} {'run_ms':>10s} {'size_bytes':>11s}")
-        print("-" * 90)
+        print("perf: one line per program, per-backend compile_ms/run_ms/size_bytes")
+        short = {"cfabric-jit": "jit", "cfabric-exe": "exe", "cfabric-noopt": "noopt",
+                 "g++-O0": "g++O0", "g++-O2": "g++O2",
+                 "clang++-O0": "clangO0", "clang++-O2": "clangO2"}
         for name in sorted(rows):
             if not name.startswith("ex:"):
                 continue
+            cells = []
             for n in bnames:
                 det = rows[name]["detail"].get(n) or {}
                 if det.get("rc") == "skip":
                     continue
                 met = det.get("metrics") or {}
-                def fmt_ms(v):
-                    return "-" if v is None else f"{v:.1f}"
-                def fmt_sz(v):
+                def fms(v):
+                    return "-" if v is None else f"{v:.0f}"
+                def fsz(v):
                     return "-" if v is None else str(v)
-                print(f"{name[:37]:38s} {n:16s} {fmt_ms(met.get('compile_ms')):>11s} "
-                      f"{fmt_ms(met.get('run_ms')):>10s} {fmt_sz(met.get('size_bytes')):>11s}")
+                cells.append(f"{short.get(n, n)} {fms(met.get('compile_ms'))}/{fms(met.get('run_ms'))}/{fsz(met.get('size_bytes'))}")
+            print(f"{name:22s} " + "  ".join(cells))
 
     if args.json:
         Path(args.json).write_text(json.dumps(
