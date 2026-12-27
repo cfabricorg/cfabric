@@ -550,6 +550,34 @@ CASES = [
      '  std::cout << firstarg(2, 40, 2) << std::endl;\n'
      '  return 0; }\n',
      "", "10\n7\n40\n", 0),
+    ("member-templates",
+     '#include <iostream>\n'
+     'template <int v>\n'
+     'struct op {\n'
+     '  static const int value = v;\n'
+     '  op() {}\n'
+     '  template <int v2> op(const op<v2> other) {}\n'
+     '  int get() { return value; }\n'
+     '  template <typename U> U cast() { return (U)value; }\n'
+     '};\n'
+     'int func(op<3> s) { return s.value; }\n'
+     'struct Box {\n'
+     '  int v;\n'
+     '  Box(int x = 0) : v(x) {}\n'
+     '  template <typename U> Box(U x) : v((int)x) {}\n'
+     '  template <typename U> U get() { return (U)v; }\n'
+     '};\n'
+     'int main() {\n'
+     '  op<6> r;\n'
+     '  std::cout << func(r) << " " << r.get() << std::endl;\n'
+     '  op<3> s = r;\n'
+     '  std::cout << s.get() << std::endl;\n'
+     '  Box b(5);\n'
+     '  std::cout << b.get<int>() << " " << b.get<double>() << std::endl;\n'
+     '  Box c(2.5);\n'
+     '  std::cout << c.v << std::endl;\n'
+     '  return 0; }\n',
+     "", "3 6\n3\n5 5\n2\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

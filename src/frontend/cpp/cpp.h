@@ -89,6 +89,9 @@ typedef struct CppStruct {
     bool is_bitset;       /* builtin std::bitset<N> (word array) */
     bool is_bitref;       /* builtin bitset proxy reference */
     bool is_typeinfo;     /* builtin std::type_info */
+    int dep_proto;        /* dependent instantiation: proto struct, else -1 */
+    CppExpr *dep_exprs[8];
+    int ndep;
     int64_t aux_n;        /* bitset<N>: the N, or -1 when dependent */
     bool is_pair;         /* builtin std::pair (first/second) */
     CppType vec_elem;
@@ -249,6 +252,7 @@ typedef struct CppGlobal {
     int nctor_args;
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
+    bool allocated;       /* storage already reserved (cloned statics) */
     int ns_id;
     int struct_id;        /* static data member: owning struct, else -1 */
     uint32_t off;
@@ -282,8 +286,15 @@ typedef struct CppTemplate {
     bool spec_is_value[8][4];
     char spec_param_names[8][4][128];
     int nspecs;
+    int member_of;        /* member templates: declaring struct, else -1 */
+    int member_param_base; /* tpl_active offset where our params started */
     CppFunction proto_fn; /* function templates: prototype signature+body */
 } CppTemplate;
+
+typedef struct {
+    char name[256];
+    CppExpr *expr;
+} CppPendingConst;
 
 typedef struct CppTU {
     CppFunction *fns;
@@ -302,6 +313,8 @@ typedef struct CppTU {
     int parse_cur_ns;     /* node id during parsing (for scoped lookup) */
     CppUsing *usings;
     int nusing, using_cap;
+    CppPendingConst *pending_consts;
+    int npending_const, pending_const_cap;
     CppTemplate *templates;
     int ntemplate, template_cap;
 } CppTU;

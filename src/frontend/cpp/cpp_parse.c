@@ -521,6 +521,7 @@ static bool eval_const(CppExpr *e, int64_t *out) {
 static CppExpr *parse_expr(bool allow_comma);
 static CppExpr *parse_assign_expr(void);
 static CppStmt *parse_stmt(void);
+static void parse_ctor_init_list(CppCtorInit *inits, int *ninits);
 static CppExpr *parse_static_assert_tail(int line, char *msg, size_t msgcap);
 static bool try_parse_conversion_type(CppType *out);
 static void check_static_assert_now(CppExpr *cond, const char *msg, int line);
@@ -933,6 +934,32 @@ static CppExpr *parse_postfix(void) {
             m->a = e;
             snprintf(m->name, sizeof(m->name), "%s%s", arrow ? "->" : ".", cur()->text);
             advance();
+            if (cur()->kind == TOP_LT) {
+                int save_t = tok_pos;
+                CppType targs[16];
+                int64_t tvals[16];
+                uint8_t isval[16];
+                CppExpr *texprs[16];
+                int ntargs = 0;
+                if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs) &&
+                    cur()->kind == TOP_LPAREN) {
+                    m->ntpl = ntargs;
+                    if (ntargs > 0) {
+                        m->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
+                        m->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
+                        m->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)ntargs);
+                        m->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)ntargs);
+                        for (int ai = 0; ai < ntargs; ai++) {
+                            m->tpl_args[ai] = targs[ai];
+                            m->tpl_vals[ai] = tvals[ai];
+                            m->tpl_is_value[ai] = isval[ai];
+                            m->tpl_exprs[ai] = texprs[ai];
+                        }
+                    }
+                } else {
+                    tok_pos = save_t;
+                }
+            }
             e = m;
         } else if (cur()->kind == TOP_INC || cur()->kind == TOP_DEC) {
             CppExpr *p = new_expr(CE_POST, line);
@@ -1213,19 +1240,47 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
         char name[256];
         snprintf(name, sizeof(name), "%s", cur()->text);
         int line = cur()->line;
+        (void)line;
         advance();
+        CppExpr *pending_e = NULL;
         if (accept(TOP_ASSIGN)) {
             CppExpr *e = parse_assign_expr();
             int64_t v;
-            if (!eval_const(e, &v)) cpp_die(line, "enumerator value is not constant");
-            next = v;
+            if (eval_const(e, &v)) {
+                next = v;
+            } else {
+                /* defer: may reference local consts; evaluated at lowering */
+                pending_e = e;
+            }
         }
         if (tag && tag[0]) {
             char full[768];
             snprintf(full, sizeof(full), "%s::%s", tag, name);
             const_add(P, full, next);
+            if (pending_e) {
+                if (P->npending_const == P->pending_const_cap) {
+                    P->pending_const_cap = P->pending_const_cap ? P->pending_const_cap * 2 : 16;
+                    P->pending_consts = realloc(P->pending_consts,
+                        (size_t)P->pending_const_cap * sizeof(CppPendingConst));
+                }
+                CppPendingConst *pc = &P->pending_consts[P->npending_const++];
+                snprintf(pc->name, sizeof(pc->name), "%s", full);
+                pc->expr = pending_e;
+            }
         }
-        if (!scoped_enum) const_add(P, name, next);
+        if (!scoped_enum) {
+            const_add(P, name, next);
+            if (pending_e) {
+                if (P->npending_const == P->pending_const_cap) {
+                    P->pending_const_cap = P->pending_const_cap ? P->pending_const_cap * 2 : 16;
+                    P->pending_consts = realloc(P->pending_consts,
+                        (size_t)P->pending_const_cap * sizeof(CppPendingConst));
+                }
+                CppPendingConst *pc = &P->pending_consts[P->npending_const++];
+                snprintf(pc->name, sizeof(pc->name), "%s", name);
+                pc->expr = pending_e;
+            }
+        }
         next++;
         if (!accept(TOP_COMMA)) break;
     }
@@ -1244,6 +1299,7 @@ static CppStruct *struct_new(const char *name, bool is_union) {
     s->is_union = is_union;
     s->ns_id = P->parse_cur_ns;
     s->dtor_fn = -1;
+    s->dep_proto = -1;
     s->vtable_off = -1;
     s->vtable_gv = -1;
     s->tpl_template = -1;
@@ -2338,7 +2394,171 @@ static void parse_aggregate_members(CppStruct *s) {
                 continue;
             }
         }
-        if (is_ident("template")) cpp_die(cur()->line, "member templates are not supported yet");
+        if (is_ident("template")) {
+            /* member template: function/ctor template inside a class */
+            int mline = cur()->line;
+            advance();
+            expect(TOP_LT, "'<' after 'template'");
+            int saved_mcnt = tpl_active_count;
+            char saved_mnames[16][128];
+            bool saved_mval[16];
+            memcpy(saved_mnames, tpl_active_names, sizeof(saved_mnames));
+            memcpy(saved_mval, tpl_active_is_value, sizeof(saved_mval));
+            CppTemplate mt;
+            memset(&mt, 0, sizeof(mt));
+            mt.proto_struct = -1;
+            mt.member_of = (int)(s - P->structs);
+            mt.member_param_base = tpl_active_count;
+            if (!accept_gt()) {
+                for (;;) {
+                    if (mt.nparams >= CPP_MAX_TPL_PARAMS)
+                        cpp_die(mline, "too many member template parameters");
+                    int pi = mt.nparams;
+                    memset(&mt.param_defaults[pi], 0, sizeof(CppType));
+                    if (accept_ident("typename") || accept_ident("class")) {
+                        mt.param_is_value[pi] = 0;
+                    } else if (is_ident("template")) {
+                        cpp_die(mline, "template template parameters are not supported yet");
+                    } else {
+                        SpecFlags pfl;
+                        memset(&pfl, 0, sizeof(pfl));
+                        bool pdef = false;
+                        mt.param_defaults[pi] = parse_decl_type(&pfl, &pdef);
+                        mt.param_is_value[pi] = 1;
+                    }
+                    if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
+                        snprintf(mt.param_names[pi], sizeof(mt.param_names[0]),
+                                 "%s", cur()->text);
+                        advance();
+                    }
+                    if (tpl_active_count < 16) {
+                        snprintf(tpl_active_names[tpl_active_count],
+                                 sizeof(tpl_active_names[0]), "%s", mt.param_names[pi]);
+                        tpl_active_is_value[tpl_active_count] = mt.param_is_value[pi] != 0;
+                        tpl_active_count++;
+                    }
+                    mt.nparams++;
+                    if (accept(TOP_ASSIGN)) {
+                        if (mt.param_is_value[pi]) {
+                            mt.param_value_exprs[pi] = parse_assign_expr();
+                        } else {
+                            bool okd = false;
+                            mt.param_defaults[pi] = parse_type_name(&okd);
+                            if (!okd) cpp_die(mline, "expected default template argument type");
+                            while (accept(TOP_STAR)) mt.param_defaults[pi].ptr++;
+                        }
+                        mt.has_param_default[pi] = true;
+                    }
+                    if (accept(TOP_COMMA)) continue;
+                    if (accept_gt()) break;
+                    cpp_die(mline, "expected ',' or '>' in member template parameter list");
+                }
+            }
+            /* declarator: [ret] name(params) or ctor */
+            SpecFlags mfl;
+            memset(&mfl, 0, sizeof(mfl));
+            bool mdef = false;
+            CppType mbase = parse_decl_type(&mfl, &mdef);
+            CppType mret = mbase;
+            bool m_is_ctor = false;
+            char mname[256] = "";
+            if (mbase.struct_id == (int)(s - P->structs) && cur()->kind == TOP_LPAREN) {
+                m_is_ctor = true;
+                snprintf(mname, sizeof(mname), "%s", s->name);
+                mret = cpp_type_scalar(TY_VOID);
+            } else {
+                while (accept(TOP_STAR)) { mret.ptr++; accept_ident("const"); }
+                if (accept(TOP_LAND)) { mret.is_ref = 1; mret.ref_kind = 2; }
+                else if (accept(TOP_AMP)) { mret.is_ref = 1; mret.ref_kind = 1; }
+                if (cur()->kind != TOP_IDENT)
+                    cpp_die(cur()->line, "expected member template name");
+                snprintf(mname, sizeof(mname), "%s", cur()->text);
+                advance();
+                if (!strcmp(mname, "operator")) {
+                    CppType ct;
+                    if (try_parse_conversion_type(&ct)) {
+                        char key[128];
+                        elem_key(&ct, key, sizeof(key));
+                        snprintf(mname, sizeof(mname), "operator#%s", key);
+                        mret = ct;
+                    } else {
+                        append_operator_name(mname, sizeof(mname));
+                    }
+                }
+                if (!strcmp(mname, s->name)) m_is_ctor = true;
+            }
+            CppParam mparams[CPP_MAX_PARAMS];
+            int mnp = 0;
+            bool mvar = false;
+            parse_params(mparams, &mnp, &mvar);
+            accept_ident("const");
+            accept_ident("volatile");
+            accept_ident("noexcept");
+            if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            accept_ident("override");
+            accept_ident("final");
+            CppCtorInit minits[32];
+            int mninits = 0;
+            memset(minits, 0, sizeof(minits));
+            if (m_is_ctor)
+                parse_ctor_init_list(minits, &mninits);
+            CppStmt *mbody = NULL;
+            bool mdefined = false, mdefaulted = false;
+            if (accept(TOP_ASSIGN)) {
+                mdefaulted = is_ident("default");
+                advance();
+                expect(TOP_SEMI, "';' after member template");
+                mdefined = mdefaulted;
+            } else if (cur()->kind == TOP_SEMI) {
+                advance();
+            } else if (cur()->kind == TOP_LBRACE) {
+                mbody = parse_stmt();
+                mdefined = true;
+            } else cpp_die(cur()->line, "expected member template body or ';'");
+            {
+                CppFunction *pf = &mt.proto_fn;
+                memset(pf, 0, sizeof(*pf));
+                pf->core = -1;
+                pf->extern_id = -1;
+                pf->is_tpl_prototype = true;
+                pf->is_ctor = m_is_ctor;
+                snprintf(pf->name, sizeof(pf->name), "%s", mname);
+                pf->ret = mret;
+                if (m_is_ctor) pf->ret = cpp_type_scalar(TY_VOID);
+                pf->ns_id = s->ns_id;
+                pf->this_struct = (int)(s - P->structs);
+                pf->access = cur_access;
+                pf->is_virtual = mfl.is_virtual;
+                pf->is_static_member = mfl.is_static;
+                pf->variadic = mvar;
+                pf->body = mbody;
+                pf->defined = mdefined;
+                pf->defaulted = mdefaulted;
+                int off = 1;
+                pf->params[0].type = cpp_type_scalar(TY_VOID);
+                pf->params[0].type.struct_id = (int)(s - P->structs);
+                pf->params[0].type.ptr = 1;
+                snprintf(pf->params[0].name, sizeof(pf->params[0].name), "%s", "this");
+                if (mfl.is_static) off = 0;
+                pf->nparams = mnp + off;
+                for (int i = 0; i < mnp; i++) pf->params[i + off] = mparams[i];
+                if (m_is_ctor) {
+                    for (int i = 0; i < mninits && i < 32; i++) pf->ctor_inits[i] = minits[i];
+                    pf->nctor_inits = mninits;
+                }
+                snprintf(mt.name, sizeof(mt.name), "%s", mname);
+                mt.is_class = false;
+                if (P->ntemplate == P->template_cap) {
+                    P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                    P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+                }
+                P->templates[P->ntemplate++] = mt;
+            }
+            tpl_active_count = saved_mcnt;
+            memcpy(tpl_active_names, saved_mnames, sizeof(saved_mnames));
+            memcpy(tpl_active_is_value, saved_mval, sizeof(saved_mval));
+            continue;
+        }
         if (is_ident("using")) {
             {
                 char qname[256] = "";
@@ -2842,6 +3062,36 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
     return false;
 }
 
+static int tpl_defining_proto = -1;
+
+/* Dependent instantiation of the class template currently being
+ * defined (e.g. op<v2> inside op's own member template): clone the
+ * proto's fields verbatim; subst_struct_id resolves it later. */
+static int make_dep_instantiation(int proto_sid, CppType *targs, CppExpr **texprs, int nt) {
+    char name[160];
+    snprintf(name, sizeof(name), "__cf_depinst_%d_%d", proto_sid, P->nstruct);
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    CppStruct *proto = &P->structs[proto_sid];
+    s->tpl_template = -2;
+    s->dep_proto = proto_sid;
+    s->ntpl_args = nt;
+    s->ndep = nt;
+    for (int i = 0; i < nt && i < 8; i++) {
+        s->tpl_args[i] = targs[i];
+        s->dep_exprs[i] = texprs[i];
+    }
+    s->is_class = proto->is_class;
+    s->ns_id = proto->ns_id;
+    s->nfields = proto->nfields;
+    for (int i = 0; i < proto->nfields; i++) s->fields[i] = proto->fields[i];
+    s->size = proto->size;
+    s->align = proto->align;
+    register_struct_ir(s);
+    return id;
+}
+
 static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     CppType t = cpp_type_scalar(TY_VOID);
     bool seen = false;
@@ -2943,6 +3193,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     self = struct_new(name[0] ? name : "", is_union);
                     self_id = (int)(self - P->structs);
                 } else self = &P->structs[self_id];
+                if (tpl_active_count > 0) tpl_defining_proto = self_id;
                 P->structs[self_id].is_class = !strcmp(w, "class");
                 int bases[16];
                 int nbases = 0;
@@ -3100,15 +3351,18 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
                     int tidx = cpp_find_class_template(sub);
                     if (tidx >= 0) {
+                        bool dep = false;
                         for (int ai = 0; ai < ntargs; ai++) {
                             if (isval[ai]) {
                                 int64_t vv;
-                                if (!eval_const(texprs[ai], &vv))
-                                    cpp_die(cur()->line, "template argument is not a compile-time constant here");
-                                tvals[ai] = vv;
+                                if (!eval_const(texprs[ai], &vv)) dep = true;
+                                else tvals[ai] = vv;
                             }
                         }
-                        int sid2 = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
+                        int sid2 = dep
+                            ? make_dep_instantiation(P->templates[tidx].proto_struct,
+                                                     targs, texprs, ntargs)
+                            : cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
                         /* nested member type: Class<Args>::name */
                         if (cur()->kind == TOP_COLONCOLON &&
                             tok_at(1)->kind == TOP_IDENT) {
@@ -3164,16 +3418,28 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 int ntargs = 0;
                 if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
                     int tidx = cpp_find_class_template(qq);
+                    if (tidx < 0 && tpl_defining_proto >= 0 &&
+                        struct_find_scoped(qq) == tpl_defining_proto) {
+                        int dep_sid = make_dep_instantiation(tpl_defining_proto, targs, texprs, ntargs);
+                        t = cpp_type_scalar(TY_VOID);
+                        t.struct_id = dep_sid;
+                        seen = true;
+                        have_type = true;
+                        continue;
+                    }
                     if (tidx >= 0) {
+                        bool dep = false;
                         for (int ai = 0; ai < ntargs; ai++) {
                             if (isval[ai]) {
                                 int64_t vv;
-                                if (!eval_const(texprs[ai], &vv))
-                                    cpp_die(cur()->line, "template argument is not a compile-time constant here");
-                                tvals[ai] = vv;
+                                if (!eval_const(texprs[ai], &vv)) dep = true;
+                                else tvals[ai] = vv;
                             }
                         }
-                        int sid2 = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
+                        int sid2 = dep
+                            ? make_dep_instantiation(P->templates[tidx].proto_struct,
+                                                     targs, texprs, ntargs)
+                            : cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
                         if (cur()->kind == TOP_COLONCOLON &&
                             tok_at(1)->kind == TOP_IDENT) {
                             const char *last = qq;
@@ -4056,8 +4322,12 @@ static CppStmt *parse_stmt(void) {
             CppStmt *s = new_stmt(CS_CASE, line);
             CppExpr *e = parse_assign_expr();
             int64_t v;
-            if (!eval_const(e, &v)) cpp_die(line, "'case' value is not constant");
-            s->case_value = v;
+            if (eval_const(e, &v)) {
+                s->case_value = v;
+            } else {
+                /* defer: may depend on local const variables */
+                s->expr = e;
+            }
             s->case_is_default = false;
             expect(TOP_COLON, "':' after case value");
             return s;
@@ -4758,10 +5028,17 @@ static void parse_tu_items(bool in_block) {
         if (accept(TOP_SEMI)) continue;
         if (is_ident("template")) {
             advance();
+            if (cur()->kind != TOP_LT) {
+                /* explicit instantiation declaration: template <decl>; */
+                while (cur()->kind != TOP_SEMI && cur()->kind != TOP_EOF) advance();
+                expect(TOP_SEMI, "';' after explicit instantiation");
+                continue;
+            }
             expect(TOP_LT, "'<' after 'template'");
             CppTemplate tmpl;
             memset(&tmpl, 0, sizeof(tmpl));
             tmpl.proto_struct = -1;
+            tmpl.member_of = -1;
             int saved_tpl_count = tpl_active_count;
             char saved_tpl_names[16][128];
             bool saved_tpl_is_value[16];
@@ -4902,7 +5179,9 @@ static void parse_tu_items(bool in_block) {
                 SpecFlags fl;
                 memset(&fl, 0, sizeof(fl));
                 bool def2 = false;
+                int saved_defp = tpl_defining_proto;
                 CppType ct = parse_decl_type(&fl, &def2);
+                tpl_defining_proto = saved_defp;
                 if (accept(TOP_SEMI)) {
                     /* definition consumed */
                 } else {
