@@ -108,6 +108,16 @@ static void sw_foundation_label(SwiftParser *p, const char *name) {
     sw_expect_sym(p, ":");
 }
 
+static SwVal sw_home_directory(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "NSHomeDirectory requires native macOS");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t home = sw_call_import(p, cf_objc_extern("NSHomeDirectory", '@', ""), NULL, 0);
+    SwVal value = sw_nsstring_copy(p, home, SW_TYPE_STRING, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return value;
+}
+
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
     int exists = !strcmp(field, "fileExists");
     SwVal path = {0};

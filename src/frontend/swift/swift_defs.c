@@ -2354,6 +2354,26 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             } else if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_URL && p->imports_foundation) {
+                sw_expect_word(p, "URL");
+                defaults->default_int[nparams] = p->lex.pos;
+                sw_expect_sym(p, "(");
+                sw_expect_word(p, "fileURLWithPath");
+                sw_expect_sym(p, ":");
+                if (p->lex.t.kind == SW_STR && !p->lex.t.interp) sw_next(&p->lex);
+                else {
+                    sw_expect_word(p, "NSHomeDirectory");
+                    sw_expect_sym(p, "(");
+                    sw_expect_sym(p, ")");
+                }
+                if (sw_accept_sym(p, ",")) {
+                    sw_expect_word(p, "isDirectory");
+                    sw_expect_sym(p, ":");
+                    if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "true") && strcmp(p->lex.t.text, "false")))
+                        sw_die(line, "expected literal directory flag");
+                    sw_next(&p->lex);
+                }
+                sw_expect_sym(p, ")");
             } else if (defaults && !is_inout && param.kind == SW_T_FILE_MANAGER) {
                 if (sw_accept_sym(p, ".")) sw_expect_word(p, "default");
                 else if (sw_native_singleton_type(p) != ptypes[nparams])

@@ -5520,6 +5520,29 @@ print(fractions.reduce(0.0) { $0 + $1 } == 1.0)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_home():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Home {
+    static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment,
+                        homeDirectory: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) -> URL {
+        homeDirectory
+    }
+}
+func root(_ url: URL = URL(fileURLWithPath: "/tmp", isDirectory: true)) -> URL { url }
+let home = Home.resolve()
+print(home.path == NSHomeDirectory(), home.hasDirectoryPath, home.path.hasPrefix("/"))
+print(Home.resolve(homeDirectory: root()).path)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true\n/tmp\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8729,6 +8752,7 @@ def run_fast_tier(s2_cases):
     check_predicate()
     check_array_overload()
     check_fold()
+    check_home()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

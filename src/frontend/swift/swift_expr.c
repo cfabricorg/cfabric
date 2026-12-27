@@ -3074,6 +3074,10 @@ SwVal sw_primary(SwiftParser *p) {
             url.type = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0);
             return url;
         }
+        if (p->imports_foundation && !strcmp(tok.text, "NSHomeDirectory") && sw_accept_sym(p, "(")) {
+            sw_expect_sym(p, ")");
+            return sw_home_directory(p, line);
+        }
         if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
             return sw_file_url(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "CodingUserInfoKey") && sw_accept_sym(p, "(")) {
