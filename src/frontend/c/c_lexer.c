@@ -3361,6 +3361,10 @@ bool cf_write_dependencies(FILE *out, const char *src, const char *path, const c
 }
 
 static LexerCursor tokenize_text(const char *base, const char *p, const char *end, LexerCursor cursor) {
+    /* Assembly preprocessing (-E on .S): the token stream is discarded,
+     * but GAS syntax must not die here -- `@progbits`, `$imm` and friends
+     * tokenize as inert punctuation/identifiers instead. */
+    bool asm_mode = find_macro(CF_STR_LIT("__ASSEMBLER__")) >= 0;
     /* `nl` counts newlines consumed from pp_buf; `line` is the ORIGINAL source
      * line the token sits on, recovered from the map the preprocessor built.
      * Without it every diagnostic in a file that uses #include is off by the
@@ -3404,7 +3408,7 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
         }
 
         /* Identifiers & Keywords */
-        if (!is_string && is_ident_start(*p)) {
+        if (!is_string && (is_ident_start(*p) || (asm_mode && *p == '$'))) {
             const char *st = p;
             while (is_ident_char(*p)) p++;
             size_t len = (size_t)(p - st);
@@ -3682,8 +3686,12 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
         case '{': emit_tok(TOK_LBRACE,  1, line, 0); break;
         case '}': emit_tok(TOK_RBRACE,  1, line, 0); break;
         case '@':
-            if (!g_cf.objc_mode) cf_die((int)line, "unexpected character '@'");
+            if (!g_cf.objc_mode && !asm_mode) cf_die((int)line, "unexpected character '@'");
             emit_tok(TOK_OBJC_AT, 1, line, 0);
+            break;
+        case '`':
+            if (!asm_mode) cf_die((int)line, "unexpected character '`'");
+            emit_tok(TOK_CARET, 1, line, 0);
             break;
         case '[': emit_tok(TOK_LBRACK,  1, line, 0); break;
         case ']': emit_tok(TOK_RBRACK,  1, line, 0); break;

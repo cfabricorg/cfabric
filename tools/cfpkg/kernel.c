@@ -8286,6 +8286,436 @@ static int gen_voffset(void) {
     return rc;
 }
 
+/* --- minimal ELF64 data-object writer (piggy / kernel_info) ---------
+ * These two compressed objects are pure data (an incbin blob plus a
+ * handful of symbols); emitting the ELF directly avoids assembling
+ * their generated .S with an external assembler. */
+
+static void buf_put_u16le(Buf *b, uint16_t v) {
+    unsigned char t[2] = {(unsigned char)v, (unsigned char)(v >> 8)};
+    buf_put(b, t, 2);
+}
+
+static void buf_put_u64le(Buf *b, uint64_t v) {
+    buf_put_u32le(b, (uint32_t)v);
+    buf_put_u32le(b, (uint32_t)(v >> 32));
+}
+
+static void buf_align(Buf *b, size_t a) {
+    while (b->len % a) {
+        unsigned char z = 0;
+        buf_put(b, &z, 1);
+    }
+}
+
+typedef struct {
+    const char *name;
+    const unsigned char *data;
+    size_t len;
+    uint64_t flags;
+} ElfObjSec;
+
+typedef struct {
+    const char *name;   /* NULL for the null symbol */
+    uint8_t bind;       /* 0 local, 1 global */
+    uint8_t type;       /* 0 notype */
+    uint16_t shndx;     /* 1-based section index, or 0xfff1 (SHN_ABS) */
+    uint64_t value;
+    uint64_t size;
+} ElfObjSym;
+
+/* One RELA entry against secs[0] (the .text section). */
+typedef struct {
+    uint32_t offset;    /* offset within secs[0] */
+    uint16_t sym;       /* symbol index */
+    uint8_t type;       /* R_X86_64_* */
+    int64_t addend;
+} ElfObjRela;
+
+/* syms[0] must be the null symbol; locals precede globals. */
+static int write_elf_data_object(const char *path, const ElfObjSec *secs, int nsecs,
+                                 const ElfObjSym *syms, int nsyms,
+                                 const ElfObjRela *relas, int nrelas) {
+    if (nsecs > 60 || nsyms > 120) {
+        fprintf(stderr, "cfpkg kernel: internal ELF object too large\n");
+        return -1;
+    }
+    Buf img = {0}, strtab = {0}, shstr = {0};
+    uint32_t sym_name_off[128] = {0};
+    uint64_t secoff[64] = {0};
+    buf_put(&strtab, "\0", 1);
+    for (int i = 1; i < nsyms; i++) {
+        if (!syms[i].name) continue;
+        sym_name_off[i] = (uint32_t)strtab.len;
+        buf_puts(&strtab, syms[i].name);
+        buf_put(&strtab, "\0", 1);
+    }
+    buf_put(&shstr, "\0", 1);
+    uint32_t sec_name_off[64] = {0};
+    for (int i = 0; i < nsecs; i++) {
+        sec_name_off[i] = (uint32_t)shstr.len;
+        buf_puts(&shstr, secs[i].name);
+        buf_put(&shstr, "\0", 1);
+    }
+    uint32_t symtab_name = (uint32_t)shstr.len;
+    buf_puts(&shstr, ".symtab");
+    buf_put(&shstr, "\0", 1);
+    uint32_t strtab_name = (uint32_t)shstr.len;
+    buf_puts(&shstr, ".strtab");
+    buf_put(&shstr, "\0", 1);
+    uint32_t shstr_name = (uint32_t)shstr.len;
+    buf_puts(&shstr, ".shstrtab");
+    buf_put(&shstr, "\0", 1);
+    uint32_t rela_name = 0;
+    if (nrelas > 0) {
+        rela_name = (uint32_t)shstr.len;
+        buf_puts(&shstr, ".rela");
+        buf_puts(&shstr, secs[0].name);
+        buf_put(&shstr, "\0", 1);
+    }
+
+    unsigned char hdr[64] = {0};
+    buf_put(&img, hdr, sizeof(hdr));
+    for (int i = 0; i < nsecs; i++) {
+        secoff[i] = img.len;
+        buf_put(&img, secs[i].data, secs[i].len);
+    }
+    buf_align(&img, 8);
+    uint64_t symtab_off = img.len;
+    uint32_t first_nonlocal = 0;
+    while (first_nonlocal < (uint32_t)nsyms && syms[first_nonlocal].bind == 0)
+        first_nonlocal++;
+    for (int i = 0; i < nsyms; i++) {
+        buf_put_u32le(&img, sym_name_off[i]);
+        unsigned char info = (unsigned char)((syms[i].bind << 4) | syms[i].type);
+        buf_put(&img, &info, 1);
+        unsigned char zero = 0;
+        buf_put(&img, &zero, 1);
+        buf_put_u16le(&img, syms[i].shndx);
+        buf_put_u64le(&img, syms[i].value);
+        buf_put_u64le(&img, syms[i].size);
+    }
+    uint64_t strtab_off = img.len;
+    buf_put(&img, strtab.data, strtab.len);
+    uint64_t shstr_off = img.len;
+    buf_put(&img, shstr.data, shstr.len);
+    buf_align(&img, 8);
+    uint64_t rela_off = 0;
+    if (nrelas > 0) {
+        rela_off = img.len;
+        for (int i = 0; i < nrelas; i++) {
+            buf_put_u64le(&img, relas[i].offset);
+            buf_put_u64le(&img, ((uint64_t)relas[i].sym << 32) | relas[i].type);
+            buf_put_u64le(&img, (uint64_t)relas[i].addend);
+        }
+        buf_align(&img, 8);
+    }
+    uint64_t shoff = img.len;
+    int nall = nsecs + 4 + (nrelas > 0 ? 1 : 0);
+    for (int s = 0; s < nall; s++) {
+        uint32_t nm = 0, typ = 0, link = 0, info = 0, align = 1, entsize = 0;
+        uint64_t flags = 0, addr = 0, off = 0, size = 0;
+        if (s >= 1 && s <= nsecs) {
+            nm = sec_name_off[s - 1];
+            typ = 1; /* PROGBITS */
+            flags = secs[s - 1].flags;
+            off = secoff[s - 1];
+            size = secs[s - 1].len;
+        } else if (s == nsecs + 1) {
+            nm = symtab_name; typ = 2; off = symtab_off;
+            size = (uint64_t)nsyms * 24;
+            link = (uint32_t)(nsecs + 2);
+            info = first_nonlocal; align = 8; entsize = 24;
+        } else if (s == nsecs + 2) {
+            nm = strtab_name; typ = 3; off = strtab_off; size = strtab.len;
+        } else if (s == nsecs + 3) {
+            nm = shstr_name; typ = 3; off = shstr_off; size = shstr.len;
+        } else if (s == nsecs + 4) {
+            nm = rela_name; typ = 4; flags = 0x40 /* SHF_INFO_LINK */;
+            off = rela_off; size = (uint64_t)nrelas * 24;
+            link = (uint32_t)(nsecs + 1); info = 1; align = 8; entsize = 24;
+        }
+        buf_put_u32le(&img, nm);
+        buf_put_u32le(&img, typ);
+        buf_put_u64le(&img, flags);
+        buf_put_u64le(&img, addr);
+        buf_put_u64le(&img, off);
+        buf_put_u64le(&img, size);
+        buf_put_u32le(&img, link);
+        buf_put_u32le(&img, info);
+        buf_put_u64le(&img, align);
+        buf_put_u64le(&img, entsize);
+    }
+    unsigned char *eh = img.data;
+    eh[0] = 0x7f; eh[1] = 'E'; eh[2] = 'L'; eh[3] = 'F';
+    eh[4] = 2; /* ELFCLASS64 */
+    eh[5] = 1; /* little endian */
+    eh[6] = 1; /* version */
+    elf_put_u32(eh + 16, 1);          /* ET_REL */
+    eh[18] = 62; eh[19] = 0;          /* EM_X86_64 */
+    elf_put_u32(eh + 20, 1);          /* version */
+    elf_put_u64(eh + 40, shoff);
+    eh[52] = 64; eh[53] = 0;          /* e_ehsize */
+    eh[58] = 64; eh[59] = 0;          /* e_shentsize */
+    eh[60] = (unsigned char)nall; eh[61] = 0;
+    eh[62] = (unsigned char)(nsecs + 3); eh[63] = 0;
+    int rc = write_whole(path, img.data, img.len);
+    free(img.data);
+    free(strtab.data);
+    free(shstr.data);
+    return rc;
+}
+
+/* piggy.o: the gzip blob plus length symbols (formerly piggy.S). */
+static int kernel_gen_piggy_object(const char *srcdir) {
+    char gz_path[CFPKG_PATH_MAX], out_path[CFPKG_PATH_MAX];
+    snprintf(gz_path, sizeof(gz_path), "%s/arch/x86/boot/compressed/vmlinux.bin.gz", srcdir);
+    snprintf(out_path, sizeof(out_path), "%s/arch/x86/boot/compressed/piggy.o", srcdir);
+    unsigned char *gz = NULL;
+    size_t gz_len = 0;
+    if (read_whole(gz_path, &gz, &gz_len) != 0 || gz_len < 4) {
+        fprintf(stderr, "cfpkg kernel: cannot read piggy input '%s'\n", gz_path);
+        free(gz);
+        return -1;
+    }
+    uint32_t olen = elf_u32(gz + gz_len - 4);
+    unsigned char ro[8];
+    elf_put_u32(ro, (uint32_t)gz_len);
+    elf_put_u32(ro + 4, olen);
+    const ElfObjSec secs[] = {
+        {".rodata..compressed", gz, gz_len, 2 /* SHF_ALLOC */},
+        {".rodata", ro, sizeof(ro), 2},
+    };
+    const ElfObjSym syms[] = {
+        {NULL, 0, 0, 0, 0, 0},
+        {"z_input_len", 1, 0, 0xfff1, gz_len, 0},
+        {"z_output_len", 1, 0, 0xfff1, olen, 0},
+        {"input_data", 1, 0, 1, 0, 0},
+        {"input_data_end", 1, 0, 1, gz_len, 0},
+        {"input_len", 1, 0, 2, 0, 4},
+        {"output_len", 1, 0, 2, 4, 4},
+    };
+    int rc = write_elf_data_object(out_path, secs, 2, syms, 7, NULL, 0);
+    free(gz);
+    return rc;
+}
+
+/* Resolve a simple `#define NAME <int-or-alias-or-(1<<N)>` chain from
+ * setup_data.h and return SETUP_TYPE_MAX, or (uint64_t)-1 on failure. */
+static uint64_t kernel_setup_type_max(const char *srcdir) {
+    char path[CFPKG_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/arch/x86/include/uapi/asm/setup_data.h", srcdir);
+    unsigned char *text = NULL;
+    size_t len = 0;
+    if (read_whole(path, &text, &len) != 0) return (uint64_t)-1;
+    /* Collect integer defines (bounded table, setup_data.h is small). */
+    char names[256][48];
+    int64_t vals[256];
+    char alias[256][48];
+    int ndef = 0;
+    char *save = NULL;
+    char *line = strtok_r((char *)text, "\n", &save);
+    while (line && ndef < 256) {
+        char nm[48], val[48];
+        if (sscanf(line, "#define %47s %47s", nm, val) == 2) {
+            char *end = NULL;
+            long v = strtol(val, &end, 0);
+            int known_int = end && *end == '\0';
+            int shift_form = val[0] == '(' && val[1] == '1';
+            if (known_int || shift_form) {
+                snprintf(names[ndef], sizeof(names[ndef]), "%s", nm);
+                vals[ndef] = known_int ? v : 0;
+                snprintf(alias[ndef], sizeof(alias[ndef]), "%s", shift_form ? val : "");
+                ndef++;
+            } else {
+                /* alias to another macro name */
+                snprintf(names[ndef], sizeof(names[ndef]), "%s", nm);
+                vals[ndef] = 0;
+                snprintf(alias[ndef], sizeof(alias[ndef]), "%s", val);
+                ndef++;
+            }
+        }
+        line = strtok_r(NULL, "\n", &save);
+    }
+    free(text);
+    /* resolve(name): follow aliases and (1<<N) forms a few hops */
+    int64_t resolved[2] = {0, 0};
+    const char *wants[2] = {"SETUP_ENUM_MAX", "SETUP_INDIRECT"};
+    for (int w = 0; w < 2; w++) {
+        const char *cur = wants[w];
+        for (int hop = 0; hop < 8; hop++) {
+            int found = -1;
+            for (int i = 0; i < ndef; i++)
+                if (!strcmp(names[i], cur)) { found = i; break; }
+            if (found < 0) return (uint64_t)-1;
+            if (alias[found][0] == '(') {
+                int sh = 0;
+                if (sscanf(alias[found], "(1<<%d)", &sh) != 1 || sh < 0 || sh > 62)
+                    return (uint64_t)-1;
+                resolved[w] = (int64_t)1 << sh;
+                break;
+            }
+            if (alias[found][0] == '\0') { resolved[w] = vals[found]; break; }
+            cur = alias[found];
+            if (hop == 7) return (uint64_t)-1;
+        }
+    }
+    return (uint64_t)(resolved[0] | resolved[1]);
+}
+
+/* kernel_info.o: fixed header blob (formerly kernel_info.S). */
+static int kernel_gen_kernel_info_object(const char *srcdir) {
+    uint64_t type_max = kernel_setup_type_max(srcdir);
+    if (type_max == (uint64_t)-1) {
+        fprintf(stderr, "cfpkg kernel: cannot resolve SETUP_TYPE_MAX\n");
+        return -1;
+    }
+    unsigned char data[16];
+    memcpy(data, "LToP", 4);
+    elf_put_u32(data + 4, 16);
+    elf_put_u32(data + 8, 16);
+    elf_put_u32(data + 12, (uint32_t)type_max);
+    char out_path[CFPKG_PATH_MAX];
+    snprintf(out_path, sizeof(out_path), "%s/arch/x86/boot/compressed/kernel_info.o", srcdir);
+    const ElfObjSec secs[] = {{".rodata.kernel_info", data, sizeof(data), 2}};
+    const ElfObjSym syms[] = {
+        {NULL, 0, 0, 0, 0, 0},
+        {"kernel_info_var_len_data", 0, 0, 1, 16, 0},
+        {"kernel_info_end", 0, 0, 1, 16, 0},
+        {"kernel_info", 1, 0, 1, 0, 0},
+    };
+    return write_elf_data_object(out_path, secs, 1, syms, 4, NULL, 0);
+}
+
+/* Offset of orig_ax in the 64-bit struct pt_regs: count the preceding
+ * 8-byte fields in the last (64-bit) definition in asm/ptrace.h. */
+static int kernel_ptregs_orig_ax_offset(const char *srcdir) {
+    char path[CFPKG_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/arch/x86/include/asm/ptrace.h", srcdir);
+    unsigned char *text = NULL;
+    size_t len = 0;
+    if (read_whole(path, &text, &len) != 0) return -1;
+    char *base = NULL;
+    for (char *p = (char *)text; (p = strstr(p, "struct pt_regs {")) != NULL; p++)
+        base = p;
+    if (!base) { free(text); return -1; }
+    int count = 0;
+    char *save = NULL;
+    char *line = strtok_r(base, "\n", &save);
+    int result = -1;
+    while (line) {
+        if (strstr(line, "orig_ax")) { result = count * 8; break; }
+        if (strstr(line, "unsigned long") && strchr(line, ';') &&
+            !strstr(line, "extern") && !strstr(line, "("))
+            count++;
+        line = strtok_r(NULL, "\n", &save);
+    }
+    free(text);
+    return result;
+}
+
+/* idt_handlers_64.o: fixed push/call/pop templates per handler
+ * (formerly idt_handlers_64.S, a GAS .macro with two instantiations). */
+static int kernel_gen_idt_handlers_object(const char *srcdir) {
+    int orig_ax = kernel_ptregs_orig_ax_offset(srcdir);
+    if (orig_ax < 0 || orig_ax > 100000) {
+        fprintf(stderr, "cfpkg kernel: cannot resolve ORIG_RAX offset\n");
+        return -1;
+    }
+    int amd = 0;
+    {
+        char cfgpath[CFPKG_PATH_MAX];
+        snprintf(cfgpath, sizeof(cfgpath), "%s/include/generated/autoconf.h", srcdir);
+        unsigned char *cfg = NULL;
+        size_t cfglen = 0;
+        if (read_whole(cfgpath, &cfg, &cfglen) == 0) {
+            amd = cfg && strstr((const char *)cfg, "#define CONFIG_AMD_MEM_ENCRYPT 1") != NULL;
+            free(cfg);
+        }
+    }
+    static const struct { const char *name, *target; int error_code; } handlers_all[] = {
+        {"boot_page_fault", "do_boot_page_fault", 1},
+        {"boot_nmi_trap", "do_boot_nmi_trap", 0},
+        {"boot_stage1_vc", "do_vc_no_ghcb", 1},
+        {"boot_stage2_vc", "do_boot_stage2_vc", 1},
+    };
+    int nh = amd ? 4 : 2;
+    static const unsigned char push_seq[] = {
+        0x57, 0x56, 0x52, 0x51, 0x50,
+        0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,
+        0x53, 0x55,
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+    };
+    static const unsigned char pop_seq[] = {
+        0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c,
+        0x5d, 0x5b,
+        0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58,
+        0x58, 0x59, 0x5a, 0x5e, 0x5f,
+    };
+    Buf text = {0};
+    ElfObjSym syms[16];
+    ElfObjRela relas[8];
+    memset(syms, 0, sizeof(syms));
+    int nsyms = 1, nrelas = 0;
+    for (int h = 0; h < nh; h++) {
+        while (text.len % 16) {
+            unsigned char nop = 0x90;
+            buf_put(&text, &nop, 1);
+        }
+        uint64_t start = text.len;
+        unsigned char endbr[4] = {0xf3, 0x0f, 0x1e, 0xfa};
+        buf_put(&text, endbr, sizeof(endbr));
+        if (!handlers_all[h].error_code) {
+            unsigned char p0[2] = {0x6a, 0x00};
+            buf_put(&text, p0, sizeof(p0));
+        }
+        buf_put(&text, push_seq, sizeof(push_seq));
+        unsigned char movrdi[3] = {0x48, 0x89, 0xe7};
+        buf_put(&text, movrdi, sizeof(movrdi));
+        if (orig_ax < 128) {
+            unsigned char m[5] = {0x48, 0x8b, 0x74, 0x24, (unsigned char)orig_ax};
+            buf_put(&text, m, sizeof(m));
+        } else {
+            unsigned char m[4] = {0x48, 0x8b, 0xb4, 0x24};
+            buf_put(&text, m, sizeof(m));
+            buf_put_u32le(&text, (uint32_t)orig_ax);
+        }
+        unsigned char callop = 0xe8;
+        buf_put(&text, &callop, 1);
+        int target_sym = nsyms + 1;
+        relas[nrelas].offset = (uint32_t)text.len;
+        relas[nrelas].sym = (uint16_t)target_sym;
+        relas[nrelas].type = 4; /* R_X86_64_PLT32 */
+        relas[nrelas].addend = -4;
+        nrelas++;
+        unsigned char zeros[4] = {0, 0, 0, 0};
+        buf_put(&text, zeros, sizeof(zeros));
+        buf_put(&text, pop_seq, sizeof(pop_seq));
+        unsigned char addsp[4] = {0x48, 0x83, 0xc4, 0x08};
+        buf_put(&text, addsp, sizeof(addsp));
+        unsigned char iret[2] = {0x48, 0xcf};
+        buf_put(&text, iret, sizeof(iret));
+        syms[nsyms].name = handlers_all[h].name;
+        syms[nsyms].bind = 1;
+        syms[nsyms].type = 2; /* STT_FUNC */
+        syms[nsyms].shndx = 1;
+        syms[nsyms].value = start;
+        syms[nsyms].size = text.len - start;
+        nsyms++;
+        syms[nsyms].name = handlers_all[h].target;
+        syms[nsyms].bind = 1;
+        syms[nsyms].type = 0;
+        syms[nsyms].shndx = 0;
+        nsyms++;
+    }
+    char out_path[CFPKG_PATH_MAX];
+    snprintf(out_path, sizeof(out_path), "%s/arch/x86/boot/compressed/idt_handlers_64.o", srcdir);
+    const ElfObjSec secs[] = {{".text", text.data, text.len, 6 /* ALLOC|EXEC */}};
+    int rc = write_elf_data_object(out_path, secs, 1, syms, nsyms, relas, nrelas);
+    free(text.data);
+    return rc;
+}
+
 static int kernel_gen_images(const char *srcdir) {
     static const char cdir[] = "arch/x86/boot/compressed";
     static const char bdir[] = "arch/x86/boot";
@@ -8358,20 +8788,10 @@ static int kernel_gen_images(const char *srcdir) {
             return -1;
         }
     }
-    /* 3. piggy.S via mkpiggy logic (internal tool, absolute incbin path) */
-    {
-        char gz_path[CFPKG_PATH_MAX], piggy_path[CFPKG_PATH_MAX];
-        char *synthetic[8];
-        snprintf(gz_path, sizeof(gz_path), "%s/%s/%s", srcdir, cdir, "vmlinux.bin.gz");
-        snprintf(piggy_path, sizeof(piggy_path), "%s/%s/%s", srcdir, cdir, "piggy.S");
-        synthetic[0] = synthetic[1] = synthetic[2] = synthetic[3] = "mkpiggy";
-        synthetic[4] = gz_path;
-        synthetic[5] = piggy_path;
-        synthetic[6] = NULL;
-        if (kernel_tool_mkpiggy(6, synthetic, 4) != 0) {
-            fprintf(stderr, "cfpkg kernel: mkpiggy failed\n");
-            return -1;
-        }
+    /* 3. piggy.o: direct ELF emission (formerly piggy.S via mkpiggy) */
+    if (kernel_gen_piggy_object(srcdir) != 0) {
+        fprintf(stderr, "cfpkg kernel: generating piggy.o failed\n");
+        return -1;
     }
     /* 4. compressed objects: C via cfabric, .S via gcc for now.  The
      * earlier blocker (absolute R_X86_64_64 against __sl_ static locals,
@@ -8399,7 +8819,7 @@ static int kernel_gen_images(const char *srcdir) {
             "misc", "string", "cmdline", "error", "cpuflags",
             "early_serial_console", "ident_map_64", "idt_64", "pgtable_64",
         };
-        static const char *const comp_objs_s[] = {"head_64", "piggy", "idt_handlers_64", "kernel_info"};
+        static const char *const comp_objs_s[] = {"head_64"};
         char *argv[96];
         char *cfabric_path = kernel_find_cfabric_path();
         if (!cfabric_path) {
@@ -8443,6 +8863,15 @@ static int kernel_gen_images(const char *srcdir) {
             }
         }
         free(cfabric_path);
+        /* kernel_info.o and idt_handlers_64.o are generated directly. */
+        if (kernel_gen_kernel_info_object(srcdir) != 0) {
+            fprintf(stderr, "cfpkg kernel: generating kernel_info.o failed\n");
+            return -1;
+        }
+        if (kernel_gen_idt_handlers_object(srcdir) != 0) {
+            fprintf(stderr, "cfpkg kernel: generating idt_handlers_64.o failed\n");
+            return -1;
+        }
         for (size_t v = 0; v < sizeof(comp_objs_s) / sizeof(comp_objs_s[0]); v++) {
             char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX];
             char define[CFPKG_PATH_MAX];

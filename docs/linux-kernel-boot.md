@@ -398,9 +398,15 @@ compressed vmlinux, setup.elf, kallsyms/final vmlinux), and gcc for
 `.S` assembly and the setup C objects. The compressed C objects are
 now compiled with cfabric (the `&sym±const` absolute fold is gated
 off under `-fPIE`, whose ABS64 relocs the `-pie` compressed link
-rejects). `-mregparm` is implemented in the IA-32 backend; `-m16`
-(code16gcc) is parsed but refused by the emitter until operand/
-address-size prefix emission lands. (The `relocs`
+rejects), and `piggy.o`/`kernel_info.o`/`idt_handlers_64.o` are
+generated directly as ELF objects by cfpkg (no assembler). `-mregparm`
+is implemented in the IA-32 backend; `-m16` (code16gcc) is parsed
+but refused by the emitter until operand/address-size prefix
+emission lands, which also blocks the setup C objects. Remaining
+`.S` files (compressed `head_64.S`, setup/realmode/vdso/kallsyms and
+main-kernel entry code) still go through GNU as: cfabric's assembler
+frontend lacks sections/data directives, expressions and relocs at
+GAS grade. (The `relocs`
 hostprog is also reimplemented internally.) Not yet replicated:
 objtool (so `.orc_unwind` sections are absent — unwinding works via
 frame pointers at a degraded level), the sorttable pass, and a
