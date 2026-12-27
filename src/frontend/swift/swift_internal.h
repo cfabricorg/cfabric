@@ -633,7 +633,7 @@ typedef struct {
     int pending_dict_line[SW_MAX_TYPES];
     unsigned json_core[SW_MAX_TYPES];
     unsigned json_object_core;
-    int checking_result, decoding_error;
+    int checking_result, decoding_error, stat_type;
     unsigned decoding_error_core, decoding_status;
     unsigned decode_core[SW_MAX_TYPES];
     unsigned array_refs[2][SW_MAX_TYPES];
@@ -1129,6 +1129,7 @@ static inline int sw_value_arg_count(int words) {
 unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int indirect, int line);
 unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int line);
 uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes);
+SwVal sw_lstat(SwiftParser *p, int line);
 SwVal sw_parse_double(SwiftParser *p, SwVal text, int line);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);

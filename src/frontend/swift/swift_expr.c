@@ -3778,6 +3778,18 @@ SwVal sw_primary(SwiftParser *p) {
         }
         return (SwVal){.type = a.type, .n = 2, .w = {start, size}};
     }
+    if (p->stat_type && tok.kind == SW_ID && !strcmp(tok.text, "stat") && !sw_find_var(p, tok.text)) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        SwVal value = {.type = p->stat_type, .n = sw_type_nvals(p, p->stat_type)};
+        for (int j = 0; j < value.n; j++) value.w[j] = sw_const(0);
+        return value;
+    }
+    if (p->stat_type && tok.kind == SW_ID && !strcmp(tok.text, "lstat") && !sw_func(p, tok.text)) {
+        sw_next(&p->lex);
+        return sw_lstat(p, line);
+    }
     if (tok.kind == SW_ID && !strcmp(tok.text, "stride") && !sw_find_var(p, tok.text) &&
         !sw_func(p, tok.text) && !sw_generic(p, tok.text)) {
         sw_next(&p->lex);

@@ -1,4 +1,7 @@
 #include "swift_internal.h"
+#if defined(__APPLE__)
+#include <sys/stat.h>
+#endif
 
 static const CType fd_type = {.base = TY_I32};
 static const CType word_type = {.base = TY_I64};
@@ -53,6 +56,43 @@ static uint16_t pack_bytes(SwiftParser *p, SwVal value, int terminated, int path
 
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
     return pack_bytes(p, value, path, path, line);
+}
+
+SwVal sw_lstat(SwiftParser *p, int line) {
+#if defined(__APPLE__)
+    sw_expect_sym(p, "(");
+    SwVal path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ",");
+    sw_expect_sym(p, "&");
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a stat variable");
+    SwVar *info = sw_var(p, p->lex.t.text, line);
+    if (!info->is_var || info->type != p->stat_type) sw_die(line, "lstat requires mutable stat storage");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ")");
+    /* Keep libc's padded native layout private and copy only the fields
+     * exposed by the Swift value. A failed call leaves the value intact. */
+    uint16_t buf = sw_stack_buffer(p, sizeof(struct stat));
+    uint16_t args[] = {sw_packed_bytes(p, path, 1, line), buf};
+    CType types[] = {pointer_type, pointer_type};
+    const char *symbol = g_cf.target_arch == ARCH_X64 ? "lstat$INODE64" : "lstat";
+    uint16_t status = sw_extern_call(p, symbol, fd_type, args, 2, types, line);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, status, WIRE_NONE, WIRE_NONE, done);
+    static const unsigned offsets[] = {offsetof(struct stat, st_dev), offsetof(struct stat, st_ino),
+        offsetof(struct stat, st_nlink), offsetof(struct stat, st_blocks), offsetof(struct stat, st_size)};
+    static const int kinds[] = {MEM_I32, MEM_I64, MEM_U16, MEM_I64, MEM_I64};
+    for (int j = 0; j < 5; j++) {
+        uint16_t field = sw_node(OP_MEM_LD, 0, MEM_AUX(kinds[j], 0), buf, WIRE_NONE, WIRE_NONE, offsets[j]);
+        sw_write_slot(info->slots[j], field);
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = sw_type_intern(p, SW_T_INT32, 0, 0), .n = 1,
+                   .w = {sw_actor_norm(status, 32, false)}};
+#else
+    (void)p;
+    sw_die(line, "lstat requires a native Darwin build");
+    return sw_void_value();
+#endif
 }
 
 SwVal sw_parse_double(SwiftParser *p, SwVal text, int line) {

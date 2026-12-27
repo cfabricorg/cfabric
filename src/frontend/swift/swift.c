@@ -111,6 +111,16 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
+    if (p.imports_foundation && strstr(source, "lstat") && !sw_struct_find(&p, "stat")) {
+        SwLexer saved = p.lex;
+        p.lex = (SwLexer){.line = 1, .src =
+            "struct stat { var st_dev: Int32; var st_ino: UInt64; var st_nlink: Int; "
+            "var st_blocks: Int64; var st_size: Int64 }"};
+        sw_next(&p.lex);
+        sw_struct_def(&p);
+        p.stat_type = p.structs[p.struct_count - 1].type_id;
+        p.lex = saved;
+    }
     if (p.imports_foundation && strstr(source, "attributesOfItem")) {
         p.has_deinit = 1;
         if (strstr(source, "FileAttributeType") && !sw_enum_find(&p, "FileAttributeType")) {
