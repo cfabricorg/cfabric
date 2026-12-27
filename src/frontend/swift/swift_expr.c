@@ -4266,6 +4266,9 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (!local && self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
+                int fi = sw_class_field_index(cd, tok.text);
+                if (fi >= 0 && sw_callable_field(p, cd->fields[fi].type))
+                    return sw_class_load_field(p, cd, fi, sw_read_slot(self->slots[0]), line);
                 int mi = sw_class_method_index(cd, tok.text);
                 if (mi >= 0 && !cd->methods[mi].is_getter)
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);

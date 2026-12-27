@@ -11848,6 +11848,26 @@ print(Factory.run(nil), Factory.run(alternate))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_class_callback():
+    if sys.platform != "darwin":
+        return
+    source = r"""final class Holder {
+    let acquire: () throws -> Int
+    init(_ f: @escaping () throws -> Int) { self.acquire = f }
+    func call() throws -> Int { try acquire() }
+}
+func answer() throws -> Int { 42 }
+let holder = Holder(answer)
+print(try! holder.call())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15394,6 +15414,7 @@ def run_fast_tier(s2_cases):
     check_write_subscript()
     check_shared_owner()
     check_static_callback()
+    check_class_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
