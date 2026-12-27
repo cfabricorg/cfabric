@@ -1,4 +1,7 @@
 #import <Foundation/Foundation.h>
+#if !__has_feature(objc_arc) || !__has_feature(objc_arc_weak)
+#error ARC feature macros missing
+#endif
 static int drops;
 @interface Token : NSObject
 @end

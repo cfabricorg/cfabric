@@ -82,6 +82,16 @@ static void oc_arc_value(const ObjLocal *locals, unsigned n, char life, unsigned
 
 static void objc_expand_arc(void) {
     oc_end = g_cf.tok_count;
+    /* Check source sends before generating retain/release calls and before
+     * skipping initializer tokens. A unary selector follows a receiver. */
+    for (unsigned j = 1; j+1 < oc_end; j++) {
+        if (oc_kind(j+1) != TOK_RBRACK ||
+            (oc_kind(j-1) != TOK_IDENT && oc_kind(j-1) != TOK_RBRACK &&
+             oc_kind(j-1) != TOK_RPAREN)) continue;
+        if (oc_is(j,"retain") || oc_is(j,"release") || oc_is(j,"autorelease") ||
+            oc_is(j,"retainCount") || oc_is(j,"dealloc"))
+            cf_die(g_cf.tokens[j].line, "explicit memory management is forbidden under ARC");
+    }
     ObjLocal locals[512];
     unsigned n = 0, depth = 0;
     oc_line = 1;

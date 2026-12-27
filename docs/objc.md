@@ -142,8 +142,12 @@ NSSize, NSRect and NSRange through Foundation invocation or arm64 register
 arguments. Callback implementations support a single NSPoint parameter.
 Other structure layouts and variadic structure messages are unsupported.
 
-Native ARC covers simple initialized or uninitialized strong locals, standalone
-assignments, direct returns of locals and lexical cleanup. Use Clang for full
+Native ARC supports single object locals with implicit or explicit `__strong`,
+`__weak`, `__unsafe_unretained` or `__autoreleasing` ownership. It handles
+standalone assignments, direct returns of strong locals, lexical cleanup,
+zeroing weak references, strong and weak ivars, and default strong object
+properties. Explicit retain, release, autorelease and dealloc sends are rejected.
+Keep assignments in separate statements inside braced scopes. Use Clang for full
 ownership inference, complex control flow, autoreleasing out parameters,
 bridging, categories, exception handling and arbitrary SDK code. Native string
 literals are autoreleased UTF-8 strings. Avoid embedded NULs.

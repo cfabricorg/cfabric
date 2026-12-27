@@ -277,6 +277,13 @@ clang -fobjc-arc -c tests/frontends/objc/block_consumer.m -o "$dir/block_consume
 "$cf" --objc-compiler=cfabric -o "$dir/captures" tests/frontends/objc/captures.m
 "$dir/captures"
 
+echo 'int main(void) { id x = nil; [x release]; return 0; }' > "$dir/manual.m"
+if "$cf" --objc-compiler=cfabric -fobjc-arc -o "$dir/manual" "$dir/manual.m" 2>"$dir/err"; then
+    echo "expected ARC to reject explicit release" >&2
+    exit 1
+fi
+grep -q 'forbidden under ARC' "$dir/err"
+
 for compiler in clang cfabric; do
     "$cf" --objc-compiler="$compiler" -fobjc-arc tests/frontends/objc/arc.m
     "$cf" --objc-compiler="$compiler" -fobjc-arc -o "$dir/arc" tests/frontends/objc/arc.m

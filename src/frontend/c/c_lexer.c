@@ -3279,6 +3279,10 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         }
     }
 
+    if (g_cf.objc_mode && find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0) {
+        DEFINE_MACRO("__cf_feature_objc_arc", "1");
+        DEFINE_MACRO("__cf_feature_objc_arc_weak", "1");
+    }
     if (cf_safe_getenv("CF_JIT_TRACE")) fprintf(stderr, "[step] pp start\n");
     preprocess_text(src, 0, cf_str_cstr(g_cf.base_dir), true);
     if (cf_safe_getenv("CF_JIT_TRACE")) {
