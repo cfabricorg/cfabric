@@ -287,6 +287,9 @@ typedef struct {
     SwSave encoder_body;
     char encoder_name[48];
     int encode_nil[SW_MAX_STRUCT_FIELDS];
+    int encode_count;
+    int encode_order[SW_MAX_ENUM_CASES]; /* stored field or -(constant key + 1) */
+    int64_t encode_integer[SW_MAX_ENUM_CASES];
     enum { SW_ENCODE_ALWAYS, SW_ENCODE_NONEMPTY, SW_ENCODE_TRUE } encode_if[SW_MAX_STRUCT_FIELDS];
     SwFunc *encode_method[SW_MAX_STRUCT_FIELDS];
     int encode_receiver[SW_MAX_STRUCT_FIELDS];

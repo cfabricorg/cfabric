@@ -3010,10 +3010,12 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
         int literal = conditional >= 0 && sd->encode_if[conditional] == SW_ENCODE_TRUE &&
                       p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "true");
         int i = literal ? conditional : sw_struct_field_index(sd, p->lex.t.text);
-        if (i < 0 || p->lex.t.kind != SW_ID)
+        int constant = conditional < 0 && !omit && p->lex.t.kind == SW_INT;
+        int64_t integer = p->lex.t.value;
+        if (!constant && (i < 0 || p->lex.t.kind != SW_ID))
             sw_die(line, "expected stored field in keyed encoding");
         sw_next(&p->lex);
-        if (sw_accept_sym(p, "?")) {
+        if (!constant && sw_accept_sym(p, "?")) {
             int opt = sd->fields[i].type;
             if (omit || conditional >= 0 || !sw_is_optional(p, opt) || !sw_is_struct(p, p->types[opt].inner))
                 sw_die(line, "expected optional struct receiver in keyed encoding");
@@ -3039,8 +3041,8 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
             sd->encode_receiver[i] = receiver;
             sw_next(&p->lex);
         }
-        if (sd->key_index[i] >= 0) sw_die(line, "repeated encoding of a field is unsupported");
-        if (!sw_derivable_field(p, sd->fields[i].type, 1))
+        if (!constant && sd->key_index[i] >= 0) sw_die(line, "repeated encoding of a field is unsupported");
+        if (!constant && !sw_derivable_field(p, sd->fields[i].type, SW_DERIVE_ENCODE))
             sw_die(line, "field '%s' is not encodable", sd->fields[i].name);
         sw_expect_sym(p, ",");
         sw_expect_word(p, "forKey");
@@ -3049,8 +3051,12 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
         if (p->lex.t.kind != SW_ID) sw_die(line, "expected coding key");
         int k = sw_enum_case_index(p, keys, p->lex.t.text, line);
         if (used[k]++) sw_die(line, "duplicate encoding key");
-        sd->key_index[i] = k;
-        sd->encode_nil[i] = !omit;
+        sd->encode_order[sd->encode_count++] = constant ? -k - 1 : i;
+        if (constant) sd->encode_integer[k] = integer;
+        else {
+            sd->key_index[i] = k;
+            sd->encode_nil[i] = !omit;
+        }
         sw_next(&p->lex);
         sw_expect_sym(p, ")");
         if (conditional >= 0) {
