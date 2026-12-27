@@ -272,7 +272,7 @@ SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t po
 }
 
 SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
-    if (!sw_lv_direct_local(p, v) || !v.lv_var->is_var)
+    if (!v.lv_mem && (!sw_lv_direct_local(p, v) || !v.lv_var->is_var))
         sw_die(line, "append requires a mutable local or isolated array field");
     SwVal updated = sw_appending_value(p, v, line);
     sw_lv_store_wires(p, v, updated, line);

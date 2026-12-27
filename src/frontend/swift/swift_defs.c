@@ -1675,6 +1675,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, "[")) {
+                sw_expect_sym(p, "]");
             } else if (defaults && !is_inout && param.kind == SW_T_STRING &&
                        p->lex.t.kind == SW_STR && !p->lex.t.interp) {
                 /* Replay from just after '=' to retain raw delimiter and escape handling. */
@@ -2860,7 +2862,8 @@ void sw_collect_extensions(SwiftParser *p) {
 
 /* Collection defaults have a known two-word layout. Actor fields live
  * independently and can also defer optional tuple and array layouts. */
-static int sw_defer_reference_field(SwiftParser *p, SwSave *site, int actor) {
+static int sw_defer_reference_field(SwiftParser *p, SwSave *site, const SwSave *class_annotation) {
+    int actor = !class_annotation;
     SwLexer look = p->lex;
     int tuple = !strcmp(look.t.text, "(");
     if (tuple ? !actor : strcmp(look.t.text, "[")) return 0;
@@ -2879,13 +2882,18 @@ static int sw_defer_reference_field(SwiftParser *p, SwSave *site, int actor) {
         p->lex = look;
         return 1;
     }
+    if (class_annotation && (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
+        (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}"))))) {
+        *site = *class_annotation;
+        p->lex = look;
+        return 1;
+    }
     if (tuple) return 0;
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) return 0;
     sw_next(&look);
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "[")) return 0;
     sw_next(&look);
     if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) sw_next(&look);
-    else if (!actor) return 0;
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "]")) return 0;
     *site = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->lex = look;
@@ -3070,9 +3078,9 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             }
         }
         if ((ac || (cd && fi < SW_MAX_FIELDS)) && p->lex.t.kind == SW_SYM &&
-            sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac != NULL)) {
+            sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac ? NULL : &annotation)) {
             if (ac) ac->has_default[fi] = 1;
-            else cd->default_mask |= 1u << fi;
+            else if (strcmp(cd->deferred_fields[fi].t.text, ":")) cd->default_mask |= 1u << fi;
             return SW_TYPE_INVALID;
         }
         type = sw_parse_type(p);
@@ -3082,10 +3090,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         return type;
     }
     if (cd && fi == SW_MAX_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
-    if (ac && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[type].kind == SW_T_SET) && sw_accept_sym(p, "[")) {
+    if (type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY ||
+                      (ac && p->types[type].kind == SW_T_SET)) && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, "]");
-        ac->has_default[fi] = 1;
+        if (ac) ac->has_default[fi] = 1;
+        if (cd) cd->default_mask |= 1u << fi;
         return type;
     }
     if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {

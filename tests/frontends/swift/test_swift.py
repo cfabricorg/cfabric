@@ -2157,6 +2157,25 @@ print(Manifest().format, Manifest().version)
     assert r.returncode == 0 and r.stdout == "chunks 3\n", (r.stdout, r.stderr)
 
 
+def check_class_array_defaults():
+    source = r"""final class Writer {
+    var chunks: [Chunk] = []
+    let previous: [Chunk]
+    init(_ previous: [Chunk] = []) { self.previous = previous }
+    func add(_ n: Int) { chunks.append(Chunk(count: n)) }
+}
+struct Chunk { let count: Int }
+let a = Writer()
+a.add(5)
+let b = Writer(a.chunks)
+a.chunks.append(Chunk(count: 6))
+print(a.chunks.count, a.previous.count, b.chunks.count, b.previous[0].count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 0 0 5\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", 'class Box { let a: [String] = [] }; let b = Box(); b.a.append("x")')
+    assert r.returncode != 0 and "append requires" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5171,6 +5190,7 @@ def run_fast_tier(s2_cases):
     check_class_equality()
     check_negative_defaults()
     check_self_field_default()
+    check_class_array_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

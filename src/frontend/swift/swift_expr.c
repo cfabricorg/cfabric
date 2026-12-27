@@ -3321,7 +3321,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 if (v.n != 1) sw_die(line, "malformed class value");
                 uint16_t obj = v.w[0];
                 v = sw_class_load_field(p, cd, fi, obj, line);
-                v.lv_mem = sw_class_setter_visible(p, cd, fi);
+                v.lv_mem = !cd->fields[fi].is_let && sw_class_setter_visible(p, cd, fi);
                 v.lv_base = obj;
                 v.lv_byte_off = cd->field_off[fi] * 8;
                 continue;
