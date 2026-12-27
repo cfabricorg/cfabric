@@ -734,6 +734,97 @@ def test_code16_assembler():
         assert bytes.fromhex("657870616e642033322d62797465206b") in hdr
 
 
+def _elf64_sections(path):
+    """(sections by name, symbol name -> value) for an ELF64 LE object."""
+    import struct as _s
+    data = Path(path).read_bytes()
+    assert data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1
+    e_shoff, = _s.unpack_from("<Q", data, 0x28)
+    e_shentsize, e_shnum, e_shstrndx = _s.unpack_from("<HHH", data, 0x3A)
+    secs = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        name, _typ = _s.unpack_from("<II", data, off)
+        secoff, secsize = _s.unpack_from("<QQ", data, off + 24)
+        secs.append((name, secoff, secsize))
+    shstr_off, shstr_size = secs[e_shstrndx][1], secs[e_shstrndx][2]
+    shstr = data[shstr_off:shstr_off + shstr_size]
+    by_name = {}
+    for (n, o, s) in secs:
+        by_name[shstr[n:shstr.index(b"\0", n)].decode()] = data[o:o + s]
+    syms = {}
+    strtab = by_name.get(".strtab", b"\0")
+    raw = by_name.get(".symtab", b"")
+    for i in range(len(raw) // 24):
+        nm, _info, _oth, _ndx, val = _s.unpack_from("<IBBHq", raw, i * 24) \
+            if False else _s.unpack_from("<I", raw, i * 24)[0], None, None, None, \
+            _s.unpack_from("<Q", raw, i * 24 + 8)[0]
+        if nm:
+            syms[strtab[nm:strtab.index(b"\0", nm)].decode()] = val
+    return by_name, syms
+
+
+def test_asm_altinstr_and_encodings():
+    # ALTERNATIVE padding pattern: GAS relational operators yield -1/0,
+    # so -(((repl-orig) > 0) * (repl-orig)) is a positive .skip count;
+    # the explicit 0x90 fill must be honored (not zero padding) and the
+    # .altinstructions lengths must match the padded field sizes.
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "alt.s"
+        src.write_text(
+            "\t.macro altinstr_entry orig alt ft orig_len alt_len\n"
+            "\t.long \\orig - .\n"
+            "\t.long \\alt - .\n"
+            "\t.word \\ft\n"
+            "\t.byte \\orig_len\n"
+            "\t.byte \\alt_len\n"
+            "\t.endm\n"
+            "\t.text\n"
+            "\t.globl f\n"
+            "f:\n"
+            "\tcall fwd\n"
+            "740:\n"
+            "741:\n"
+            "\t.skip -(((744f-743f)-(741b-740b)) > 0) * "
+            "((744f-743f)-(741b-740b)),0x90\n"
+            "742:\n"
+            "\t.pushsection .altinstructions,\"a\"\n"
+            "\taltinstr_entry 740b,743f,0x1234,742b-740b,744f-743f\n"
+            "\t.popsection\n"
+            "\t.pushsection .altinstr_replacement,\"ax\"\n"
+            "743:\n"
+            "\tmov $1, %eax\n"
+            "744:\n"
+            "\t.popsection\n"
+            "fwd:\n"
+            "\tmovzbl %sil, %ecx\n"
+            "\trdgsbase %rbx\n"
+            "\twrfsbase %rax\n"
+            "\tsysretq\n"
+            "\tret\n")
+        obj = td / "alt.o"
+        res = subprocess.run([str(CFABRIC), "--arch=x64", "-c", str(src),
+                              "-o", str(obj)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        secs, syms = _elf64_sections(obj)
+        text = secs[".text"]
+        # call fwd at offset 0 (after endbr-less entry): disp lands on fwd
+        assert text[0] == 0xE8
+        disp = int.from_bytes(text[1:5], "little", signed=True)
+        assert 5 + disp == syms["fwd"], (disp, syms)
+        # .skip padding is 0x90 nops filling orig..742, lengths agree
+        assert text[5:syms["fwd"]] == b"\x90" * (syms["fwd"] - 5)
+        alt = secs[".altinstructions"]
+        assert len(alt) == 12
+        assert alt[10] == 5 and alt[11] == 5, alt.hex()  # instr_len, repl_len
+        # movzbl %sil needs a REX byte (else it reads %dh)
+        assert b"\x40\x0f\xb6\xce" in text
+        assert b"\xf3\x48\x0f\xae\xcb" in text   # rdgsbase %rbx (/1)
+        assert b"\xf3\x48\x0f\xae\xd0" in text   # wrfsbase %rax (/2)
+        assert b"\x48\x0f\x07" in text           # sysretq (REX.W)
+
+
 def test_no_arguments():
     res = run([])
     assert res.returncode == 2, f"expected exit 2, got {res.returncode}"
@@ -5538,6 +5629,7 @@ def main():
         test_kernel_tools,
         test_pie_absolute_fold_and_regparm,
         test_code16_assembler,
+        test_asm_altinstr_and_encodings,
         test_watch_providers,
         test_build_watch,
         test_watch_build_script_input,
