@@ -1868,6 +1868,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             SwVar *v = sw_var(p, name.text, name.line);
             if (v->is_pending)
                 sw_die(name.line, "cannot assign to async let value '%s'", v->name);
+            if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_DATE_FORMATTER) {
+                sw_formatter_set(p, sw_read_var(p, v), path[0], value, path_line);
+                return;
+            }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_PROCESS) {
                 sw_process_set(p, sw_read_var(p, v), path[0], value, path_line);
                 return;

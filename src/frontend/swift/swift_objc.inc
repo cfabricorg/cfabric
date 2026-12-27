@@ -217,6 +217,34 @@ static SwVal sw_calendar_member(SwiftParser *p, SwVal cal, const char *name, int
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(same, 1, true)}};
 }
 
+void sw_formatter_set(SwiftParser *p, SwVal formatter, const char *name, SwVal value, int line) {
+    const char *selector = NULL;
+    int string = !strcmp(name, "dateFormat");
+    if (string && value.type == SW_TYPE_STRING) selector = "setDateFormat:";
+    if (!strcmp(name, "calendar") && value.type >= 0 && p->types[value.type].kind == SW_T_CALENDAR)
+        selector = "setCalendar:";
+    if (!selector) sw_die(line, "unsupported DateFormatter assignment to '%s'", name);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t arg = string ? sw_nsstring_object(p, value, line) : value.w[0];
+    sw_objc_send(p, NULL, selector, formatter.w[0], &arg, 1);
+    if (string) sw_objc_reference(p, arg, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+}
+
+static SwVal sw_format_date(SwiftParser *p, SwVal formatter, const char *field, int line) {
+    if (strcmp(field, "string")) sw_die(line, "unsupported DateFormatter member '%s'", field);
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "from");
+    SwVal value = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t date = sw_nsdate(p, value, line);
+    uint16_t text = sw_objc_send(p, NULL, "stringFromDate:", formatter.w[0], &date, 1);
+    SwVal result = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
+}
+
 static SwVal sw_home_directory(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "NSHomeDirectory requires native macOS");
@@ -539,11 +567,12 @@ static SwVal sw_timer_member(SwiftParser *p, SwVal value, const char *field, int
 
 static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
-        sw_die(line, "Process and Pipe require native macOS");
+        sw_die(line, "Foundation constructor requires native macOS");
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
     SwVal result = {.type = sw_type_intern(p, kind, 0, 0), .n = 1,
-                    .w = {sw_objc_new(p, kind == SW_T_PROCESS ? "NSTask" : "NSPipe")}};
+                    .w = {sw_objc_new(p, kind == SW_T_DATE_FORMATTER ? "NSDateFormatter" :
+                                             kind == SW_T_PROCESS ? "NSTask" : "NSPipe")}};
     sw_owned_result(p, result, line);
     return result;
 }

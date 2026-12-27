@@ -5747,6 +5747,30 @@ print(week.duration > 0, week.contains(week.end.addingTimeInterval(1)))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_date_format():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func formatter(_ format: String) -> DateFormatter {
+    let f = DateFormatter()
+    f.calendar = Calendar.current
+    f.dateFormat = format
+    return f
+}
+let d = Date(timeIntervalSince1970: 1700000000)
+let f = formatter("'fixed'")
+print(f.string(from: d))
+f.dateFormat = "'changed'"
+print(f.string(from: d))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "fixed\nchanged\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8966,6 +8990,7 @@ def run_fast_tier(s2_cases):
     check_calendar_day()
     check_calendar_math()
     check_calendar_week()
+    check_date_format()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

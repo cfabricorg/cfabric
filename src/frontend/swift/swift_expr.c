@@ -3076,6 +3076,8 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_foundation_new(p, SW_T_PROCESS, line);
         if (p->imports_foundation && !strcmp(tok.text, "Pipe") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_PIPE, line);
+        if (p->imports_foundation && !strcmp(tok.text, "DateFormatter") && !sw_find_var(p, tok.text))
+            return sw_foundation_new(p, SW_T_DATE_FORMATTER, line);
         if (p->imports_foundation && !strcmp(tok.text, "Calendar") && !sw_find_var(p, tok.text)) {
             sw_expect_sym(p, ".");
             if (strcmp(p->lex.t.text, "current")) sw_die(line, "expected Calendar.current");
@@ -4112,6 +4114,10 @@ SwVal sw_postfix(SwiftParser *p) {
                         sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lower.w[0], upper.w[0], WIRE_NONE, 0)}};
                 } else sw_die(line, "unsupported DateInterval member '%s'", field);
             }
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_FORMATTER) {
+            v = sw_format_date(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CALENDAR) {
