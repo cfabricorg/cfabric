@@ -1037,6 +1037,7 @@ uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line);
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line);
 SwVal sw_optional_function(SwiftParser *p, SwVal item, int line);
 SwFunc *sw_transform_function(SwiftParser *p, int line);
+SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line);
 SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line);
 SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line);
 SwVal sw_array_contains(SwiftParser *p, SwVal v, int line);

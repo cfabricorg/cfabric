@@ -3108,7 +3108,7 @@ static SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line) {
 
 static SwVal sw_decode_utf8_view(SwiftParser *p, int line);
 
-static SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {
+SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {
     SwType type = p->types[view.type];
     int width = sw_type_nvals(p, type.inner);
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, view.w[1], sw_const(width), WIRE_NONE, 0);

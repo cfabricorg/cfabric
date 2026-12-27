@@ -744,6 +744,9 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (v.type >= 0 && p->types[v.type].kind == SW_T_REVERSED_ARRAY &&
+        (wt->kind == SW_T_VALUE_ARRAY || wt->kind == SW_T_ARRAY))
+        return sw_convert(p, sw_collect_reversed(p, v, line), want, line);
     if (wt->kind == SW_T_VALUE_ARRAY && v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
         sw_is_protocol(p, wt->inner) && !sw_managed_type(p, want))
         return sw_protocol_array(p, v, want, line);
