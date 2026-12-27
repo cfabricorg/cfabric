@@ -3181,6 +3181,36 @@ fn main() {
 
 def test_sum_types():
     run(CFABRIC, "--lang=v", "-e", """
+struct Reading {
+    count int
+}
+struct Updated {
+    padding int
+    count int
+}
+type Event = Reading | Updated
+fn replace(mut events []Event) bool {
+    events[0] = Updated{99, 12}
+    return false
+}
+fn current(event Event) &Reading {
+    saved := voidptr(&event)
+    if event is Reading {
+        assert saved == voidptr(&event)
+        return &event
+    }
+    panic('expected Reading')
+}
+fn main() {
+    mut events := [Event(Reading{4})]
+    original := current(events[0])
+    if events[0] !is Reading || replace(mut events) || events[0].count != 12 {
+        assert false
+    }
+    assert original.count == 4
+}
+""")
+    run(CFABRIC, "--lang=v", "-e", """
 type Tree = int | []Tree
 fn main() {
     items := [Tree(1), Tree(2)]
@@ -4687,6 +4717,29 @@ fn main() { accept(size) }
 
 
 def test_optional_interface_method():
+    run(CFABRIC, "--lang=v", "-e", """
+interface Sequence[T] {
+mut:
+    next() ?T
+}
+struct Countdown {
+mut:
+    remaining int
+}
+fn (mut c Countdown) next() ?int {
+    if c.remaining == 0 { return none }
+    c.remaining--
+    return c.remaining
+}
+fn collect(seq Sequence[int]) []int {
+    mut items := []int{}
+    for item in seq { items << item }
+    return items
+}
+fn main() {
+    assert collect(Countdown{3}) == [2, 1, 0]
+}
+""")
     run(CFABRIC, "--lang=v", "-e", """
 interface Runner {
     run() ?
