@@ -2079,6 +2079,38 @@ static void resolve_array_struct_dims(int sid, int line, bool required) {
 }
 
 /* initializer stores into established storage at addr */
+static int aggregate_leaf_count(const CppType *t, int depth) {
+    if (depth > 8) return 1;
+    if (t->ndims > 0) {
+        int n = 1;
+        for (int d = 0; d < t->ndims; d++)
+            n *= t->dims[d] > 0 ? t->dims[d] : 1;
+        CppType e = elem_type(t);
+        return n * aggregate_leaf_count(&e, depth + 1);
+    }
+    if (t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0) {
+        CppStruct *s = &TU->structs[t->struct_id];
+        if (s->is_string || s->is_vector || s->is_list || s->is_set || s->is_map ||
+            s->is_pair || s->is_tuple) return 1;
+        int n = 0;
+        for (int i = 0; i < s->nfields; i++) {
+            if (s->fields[i].inherited) continue;
+            n += aggregate_leaf_count(&s->fields[i].type, depth + 1);
+        }
+        return n > 0 ? n : 1;
+    }
+    return 1;
+}
+
+static bool struct_is_aggregate_like(int sid) {
+    CppStruct *s = &TU->structs[sid];
+    for (int i = 0; i < s->nmethods; i++) {
+        CppFunction *mf = &TU->fns[s->method_ids[i]];
+        if (mf->is_ctor && mf->defined && !mf->defaulted) return false;
+    }
+    return true;
+}
+
 static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line) {
     if (!init) return;
     if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
@@ -2138,10 +2170,115 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
     if (init->kind == CE_INITLIST) {
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             CppStruct *s = &TU->structs[type->struct_id];
-            for (int i = 0; i < s->nfields; i++) {
+            if (init->nargs == 0) {
+                /* value-initialization: default ctor if one exists */
+                CppFunction *dctor9 = find_default_ctor(type->struct_id);
+                if (dctor9) {
+                    (void)call_method_fn(dctor9, addr, NULL, 0, line);
+                    return;
+                }
+            }
+            if (s->nbases > 0 && !s->is_union) {
+                /* aggregate elements map to base subobjects first, then
+                 * own fields; {} elements value-initialize their base */
+                int ai9 = 0;
+                for (int bi9 = 0; bi9 < s->nbases; bi9++) {
+                    int bsid9 = s->bases[bi9].struct_id;
+                    CppType bt9 = cpp_type_scalar(TY_VOID);
+                    bt9.struct_id = bsid9;
+                    bt9.template_param = -1;
+                    uint16_t baddr9 = add_off(addr, (int32_t)s->bases[bi9].offset);
+                    if (ai9 < init->nargs) {
+                        CppExpr *ae9 = init->args[ai9++];
+                        if (ae9->kind == CE_INITLIST) {
+                            store_init(baddr9, &bt9, ae9, line);
+                        } else {
+                            /* brace-elided: gather up to the base's leaf
+                             * field count of remaining elements */
+                            int want9 = TU->structs[bsid9].nfields;
+                            CppExpr *syn9 = cpp_alloc(sizeof(CppExpr));
+                            memset(syn9, 0, sizeof(*syn9));
+                            syn9->kind = CE_INITLIST;
+                            syn9->line = line;
+                            syn9->args = cpp_alloc(sizeof(CppExpr *) * (size_t)(want9 > 0 ? want9 : 1));
+                            syn9->args[0] = ae9;
+                            syn9->nargs = 1;
+                            while (syn9->nargs < want9 && ai9 < init->nargs &&
+                                   init->args[ai9]->kind != CE_INITLIST)
+                                syn9->args[syn9->nargs++] = init->args[ai9++];
+                            store_init(baddr9, &bt9, syn9, line);
+                        }
+                    } else {
+                        CppExpr *empty9 = cpp_alloc(sizeof(CppExpr));
+                        memset(empty9, 0, sizeof(*empty9));
+                        empty9->kind = CE_INITLIST;
+                        empty9->line = line;
+                        store_init(baddr9, &bt9, empty9, line);
+                    }
+                }
+                for (int i = 0; i < s->nfields; i++) {
+                    CppField *f = &s->fields[i];
+                    if (f->inherited) continue;
+                    if (ai9 < init->nargs)
+                        store_init(add_off(addr, (int32_t)f->offset), &f->type, init->args[ai9++], line);
+                    else if (f->def_init) {
+                        int saved_nv9 = nvars;
+                        int saved_ts9 = cur_this_struct;
+                        bool saved_nsdi9 = nsdi_mode;
+                        cur_this_struct = type->struct_id;
+                        nsdi_mode = true;
+                        CppType pt9 = cpp_type_scalar(TY_VOID);
+                        pt9.struct_id = type->struct_id;
+                        pt9.ptr = 1;
+                        pt9.template_param = -1;
+                        uint32_t slot9 = stack_alloc(8, 8);
+                        store_at(stack_addr(slot9), &pt9, 0, addr);
+                        CppVar *tv9 = var_push("this", pt9);
+                        tv9->off = slot9;
+                        apply_default_init(add_off(addr, (int32_t)f->offset), &f->type, f->def_init, line);
+                        nvars = saved_nv9;
+                        cur_this_struct = saved_ts9;
+                        nsdi_mode = saved_nsdi9;
+                    }
+                }
+                return;
+            }
+            {
+                int ai9 = 0;
+                for (int i = 0; i < s->nfields; i++) {
                 CppField *f = &s->fields[i];
-                if (i < init->nargs)
-                    store_init(add_off(addr, (int32_t)f->offset), &f->type, init->args[i], line);
+                if (ai9 < init->nargs) {
+                    CppExpr *ae9 = init->args[ai9];
+                    bool elided9 = false;
+                    if (ae9->kind != CE_INITLIST && f->type.struct_id >= 0 &&
+                        f->type.ptr == 0 && f->type.ndims == 0 &&
+                        struct_is_aggregate_like(f->type.struct_id)) {
+                        int sn9 = noemit;
+                        noemit++;
+                        CppValue pv9 = lower_expr(ae9);
+                        noemit = sn9;
+                        int cnt9 = aggregate_leaf_count(&f->type, 0);
+                        if (pv9.type.struct_id < 0 && pv9.type.ptr == 0 && cnt9 > 1 &&
+                            ai9 + 1 < init->nargs) {
+                            CppExpr *syn9 = cpp_alloc(sizeof(CppExpr));
+                            memset(syn9, 0, sizeof(*syn9));
+                            syn9->kind = CE_INITLIST;
+                            syn9->line = line;
+                            syn9->args = cpp_alloc(sizeof(CppExpr *) * (size_t)cnt9);
+                            int got9 = 0;
+                            while (got9 < cnt9 && ai9 < init->nargs &&
+                                   init->args[ai9]->kind != CE_INITLIST)
+                                syn9->args[got9++] = init->args[ai9++];
+                            syn9->nargs = got9;
+                            store_init(add_off(addr, (int32_t)f->offset), &f->type, syn9, line);
+                            elided9 = true;
+                        }
+                    }
+                    if (!elided9) {
+                        store_init(add_off(addr, (int32_t)f->offset), &f->type, ae9, line);
+                        ai9++;
+                    }
+                }
                 else if (f->def_init && !(s->is_union && init->nargs > 0)) {
                     /* NSDMI may reference sibling members (not for a
                      * union member overridden by an explicit initializer) */
@@ -2162,6 +2299,7 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
                     nvars = saved_nv9;
                     cur_this_struct = saved_ts9;
                     nsdi_mode = saved_nsdi9;
+                }
                 }
             }
             return;
