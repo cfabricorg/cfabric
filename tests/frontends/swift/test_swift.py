@@ -8010,6 +8010,19 @@ if var counter = maybe { counter.add(); print(counter.n) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_memberwise():
+    source = r"""struct Row { var x: String?; var y: Int?; let id: Int }
+let row = Row(id: 5)
+print(row.x == nil, row.y == nil, row.id)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true 5\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11355,6 +11368,7 @@ def run_fast_tier(s2_cases):
     check_alias_constructor()
     check_alias_init()
     check_local_mutation()
+    check_optional_memberwise()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

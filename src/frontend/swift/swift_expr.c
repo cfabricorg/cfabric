@@ -429,6 +429,8 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
 }
 
 SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line) {
+    if (sd->defaults[i].kind == SW_EOF && !sd->fields[i].is_let && sw_is_optional(p, sd->fields[i].type))
+        return sw_convert(p, (SwVal){.type = SW_TYPE_NIL}, sd->fields[i].type, line);
     if (sd->defaults[i].kind == SW_EOF)
         sw_die(line, "missing field '%s' in '%s' initializer", sd->fields[i].name, sd->name);
     return sw_default_value(p, sd->fields[i].type, &sd->defaults[i], line);
