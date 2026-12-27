@@ -182,7 +182,7 @@ CFPKG_SRCS      := tools/cfpkg/native.c tools/cfpkg/graph.c tools/cfpkg/features
                    tools/cfpkg/provider.c tools/cfpkg/provider_rust.c \
                    tools/cfpkg/provider_python.c tools/cfpkg/provider_generic.c \
                    tools/cfpkg/import_cargo.c tools/cfpkg/import_pyproject.c \
-                   tools/cfpkg/import_requirements.c tools/cfpkg/import_swiftpm.c src/lsp/json.c
+                   tools/cfpkg/import_requirements.c tools/cfpkg/import_swiftpm.c tools/cfpkg/kernel.c src/lsp/json.c
 CFPKG_HEADERS   := tools/cfpkg/native.h tools/cfpkg/graph.h tools/cfpkg/feature_query.h \
                    tools/cfpkg/fmt.h \
                    tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
@@ -192,7 +192,7 @@ CFPKG_HEADERS   := tools/cfpkg/native.h tools/cfpkg/graph.h tools/cfpkg/feature_
                    tools/cfpkg/provider.h tools/cfpkg/provider_rust.h \
                    tools/cfpkg/provider_python.h tools/cfpkg/languages.def \
                    tools/cfpkg/import_cargo.h tools/cfpkg/import_pyproject.h \
-                   tools/cfpkg/import_requirements.h src/lsp/json.h
+                   tools/cfpkg/import_requirements.h tools/cfpkg/kernel.h src/lsp/json.h
 CFPKG_SELFTEST  := build/cfpkg_selftest
 
 # Keep the loader ABI independent of the release patch and minor version.

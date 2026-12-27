@@ -2291,7 +2291,7 @@ static int gen_syshdr(const char *tbl_path, const char *const *abis, int n_abis,
         memcpy(guard, collapsed, strlen(collapsed) + 1);
     }
     Buf out = {0};
-    char line[CFPKG_PATH_MAX + 256];
+    char line[2 * CFPKG_PATH_MAX + 32];
     snprintf(line, sizeof(line), "#ifndef %s\n#define %s\n\n", guard, guard);
     buf_puts(&out, line);
     long max_nr = 0;
@@ -3144,7 +3144,7 @@ static int gen_kernel_headers(const char *srcdir) {
 typedef struct {
     uint64_t addr;
     char type;
-    char *name;
+    const char *name;
     unsigned seq;
 } KSym;
 
@@ -3334,7 +3334,7 @@ static int kallsyms_generate(const char *elf_path, const char *out_s_path) {
             if (kept != i) syms[kept] = syms[i];
             kept++;
         } else {
-            free(sym->name);
+            free((void *)sym->name);
         }
     }
     n_syms = kept;
@@ -3486,7 +3486,7 @@ static int kallsyms_generate(const char *elf_path, const char *out_s_path) {
     free(order);
     int rc = write_whole(out_s_path, out.data, out.len);
     free(out.data);
-    for (size_t i = 0; i < n_syms; i++) free(syms[i].name);
+    for (size_t i = 0; i < n_syms; i++) free((void *)syms[i].name);
     free(syms);
     return rc;
 }
@@ -3753,7 +3753,7 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
             snprintf(line, sizeof(line), "%016llx %c %s\n",
                      (unsigned long long)syms[i].addr, syms[i].type, syms[i].name);
             buf_puts(&map, line);
-            free(syms[i].name);
+            free((void *)syms[i].name);
         }
         free(syms);
         free(data);
@@ -4558,7 +4558,7 @@ static int gen_zoffset(const char *elf_path, const char *out_rel, uint64_t *edat
         snprintf(line, sizeof(line), "#define ZO_%s 0x%016llx\n", syms[i].name,
                  (unsigned long long)syms[i].addr);
         buf_puts(&out, line);
-        free(syms[i].name);
+        free((void *)syms[i].name);
     }
     free(syms);
     int rc = write_generated(g_srcdir, out_rel, out.data, out.len);
@@ -5055,7 +5055,7 @@ static int kernel_gen_images(const char *srcdir) {
             snprintf(src_s, sizeof(src_s), "%s/%s.S", bdir, setup_objs[v]);
             snprintf(obj, sizeof(obj), "%s/%s.o", bdir, setup_objs[v]);
             int is_asm = !file_exists_under(src_c);
-            const char *src = is_asm ? src_s : src_c;
+            char *src = is_asm ? src_s : src_c;
             int argc = 0;
             argv[argc++] = "gcc";
             if (is_asm) {
