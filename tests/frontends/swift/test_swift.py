@@ -8513,6 +8513,25 @@ print(count([.compact(1)]), check(.compact(2)))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_overload_context():
+    source = r"""enum Role { case tool }
+enum Other { case tool }
+struct Message {
+ let role: Role
+ let n: Int
+ init(role: Role, text: Int) { self.role = role; n = text }
+ init(role: Role, text: String) { self.role = role; n = text.count }
+}
+print(Message(role: .tool, text: "ok").n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11890,6 +11909,7 @@ def run_fast_tier(s2_cases):
     check_last_where()
     check_typed_insert()
     check_contextual_cases()
+    check_overload_context()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

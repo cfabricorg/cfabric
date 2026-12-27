@@ -541,10 +541,25 @@ static SwVal sw_overloaded_init(SwiftParser *p, int owner, int delegating, int l
                                 SwInitializer *list, SwInitializer *first, const char *name) {
     SwLexer start = p->lex;
     SwVal supplied[SW_MAX_STRUCT_FIELDS];
+    int expected[SW_MAX_STRUCT_FIELDS];
+    int matched = 0;
+    for (SwInitializer *it = list; it; it = it->next) {
+        uint64_t mask;
+        if (!sw_init_matches(start, it, &mask)) continue;
+        int j = 0;
+        for (int i = 0; i < it->nparams; i++) {
+            if (!(mask & (UINT64_C(1) << i))) continue;
+            if (!matched) expected[j] = it->types[i];
+            else if (expected[j] != it->types[i]) expected[j] = SW_TYPE_INVALID;
+            j++;
+        }
+        matched++;
+    }
     int count = 0;
     for (int i = 0; i < first->nparams; i++) {
         if (!sw_init_argument(&p->lex, first->labels[i])) continue;
-        supplied[count++] = sw_expr(p, 1);
+        supplied[count] = sw_typed_expr(p, expected[count]);
+        count++;
         if (!sw_accept_sym(p, ",")) break;
     }
     SwInitializer *best = NULL;
