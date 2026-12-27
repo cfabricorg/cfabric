@@ -16908,7 +16908,9 @@ static bool expr_noexcept(CppExpr *e) {
                     return !strcmp(mn, "size") || !strcmp(mn, "empty") ||
                            !strcmp(mn, "data") || !strcmp(mn, "begin") ||
                            !strcmp(mn, "end") || !strcmp(mn, "cbegin") ||
-                           !strcmp(mn, "cend") || !strcmp(mn, "front") ||
+                           !strcmp(mn, "cend") || !strcmp(mn, "rbegin") ||
+                           !strcmp(mn, "rend") || !strcmp(mn, "crbegin") ||
+                           !strcmp(mn, "crend") || !strcmp(mn, "front") ||
                            !strcmp(mn, "back") || !strcmp(mn, "swap") ||
                            !strcmp(mn, "max_size");
                 }
