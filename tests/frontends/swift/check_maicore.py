@@ -272,6 +272,24 @@ print(notes.pinnedMessages.count)
     print("MessagePinning String and Int IDs and array snapshots matched swiftc", flush=True)
 
 
+def compare_usage_sums(sources, tmp):
+    usage = (sources / "ModelUsage.swift").read_text()
+    start = usage.index("extension Array where Element == ModelUsageTotals")
+    end = usage.index("\n}", start) + 2
+    main = tmp / "main.swift"
+    main.write_text("struct ModelUsageTotals { let count: Int; let extra: Int? }\n" +
+                    usage[start:end] + r"""
+let rows = [ModelUsageTotals(count: 3, extra: nil), ModelUsageTotals(count: 4, extra: 6)]
+let empty: [ModelUsageTotals] = []
+print(rows.sum(\ModelUsageTotals.count), rows.sum(\ModelUsageTotals.extra))
+print(empty.sum(\ModelUsageTotals.count), empty.sum(\ModelUsageTotals.extra))
+""")
+    reference, result = compare_output(main, tmp, "usage-sums")
+    if result != reference or result != ["7 6", "0 0"]:
+        raise SystemExit(f"ModelUsage sums mismatch: {reference!r} vs {result!r}")
+    print("ModelUsageTotals key-path sums matched swiftc", flush=True)
+
+
 def compare_usage_merge(sources, tmp):
     models = (sources / "AgentModels.swift").read_text()
     budget = (sources / "AgentRunBudget.swift").read_text()
@@ -789,6 +807,7 @@ def main():
         compare_tool_names(core, tmp)
         compare_chat_records(core, tmp)
         compare_usage_merge(core, tmp)
+        compare_usage_sums(core, tmp)
         compare_message_pinning(core, tmp)
         if sys.platform == "darwin":
             compare_launch_gate(core, tmp)

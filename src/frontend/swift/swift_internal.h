@@ -958,7 +958,7 @@ void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index, SwVal value
 void sw_array_forget_capacity(SwiftParser *p, SwVar *v);
 SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line);
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int line);
-typedef enum { SW_MAP, SW_COMPACT_MAP, SW_FILTER, SW_FIRST_INDEX } SwTransform;
+typedef enum { SW_MAP, SW_COMPACT_MAP, SW_FILTER, SW_FIRST_INDEX, SW_REDUCE } SwTransform;
 SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line);
 SwVal sw_array_contains(SwiftParser *p, SwVal v, int line);
 SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t pos, int line);

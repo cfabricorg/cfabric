@@ -2730,7 +2730,8 @@ static SwVal sw_hasher_member(SwiftParser *p, SwVal v, const char *name, int lin
 }
 
 static int sw_array_operation(const char *name, SwTransform *op) {
-    if (!strcmp(name, "filter")) *op = SW_FILTER;
+    if (!strcmp(name, "reduce")) *op = SW_REDUCE;
+    else if (!strcmp(name, "filter")) *op = SW_FILTER;
     else if (!strcmp(name, "firstIndex")) *op = SW_FIRST_INDEX;
     else if (!strcmp(name, "map")) *op = SW_MAP;
     else if (!strcmp(name, "compactMap")) *op = SW_COMPACT_MAP;

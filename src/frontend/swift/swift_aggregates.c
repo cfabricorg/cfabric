@@ -1637,6 +1637,18 @@ static uint16_t sw_element_offset(uint16_t index, int stride) {
 /* Inline a single-expression transform. Allocate at the first produced
  * element, when both the result stride and the input count are available. */
 SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) {
+    int accumulator = SW_TYPE_INVALID;
+    unsigned result = 0;
+    if (op == SW_REDUCE) {
+        sw_expect_sym(p, "(");
+        SwVal initial = sw_expr(p, 1);
+        sw_expect_sym(p, ")");
+        accumulator = initial.type;
+        if (accumulator != SW_TYPE_INT && accumulator != SW_TYPE_BOOL && accumulator != SW_TYPE_DOUBLE)
+            sw_die(line, "reduce requires an Int, Bool or Double accumulator");
+        result = sw_new_slot(p->core);
+        sw_write_slot(result, initial.w[0]);
+    }
     int parens = sw_accept_sym(p, "(");
     if (parens && op == SW_FIRST_INDEX) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "where")) sw_die(line, "expected where:");
@@ -1659,7 +1671,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     if (sw_managed_type(p, elem)) sw_die(line, "managed map elements are unsupported");
     unsigned index = sw_new_slot(p->core), count = 0, base = 0;
     sw_write_slot(index, sw_const(0));
-    if (op != SW_FIRST_INDEX) {
+    if (op != SW_FIRST_INDEX && op != SW_REDUCE) {
         count = sw_new_slot(p->core);
         base = sw_new_slot(p->core);
         sw_write_slot(count, sw_const(0));
@@ -1688,19 +1700,31 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         value = sw_struct_field(p, item, fi);
         sw_next(&p->lex);
     } else {
-        sw_add_local(p, name, elem, item, line);
+        if (op == SW_REDUCE) {
+            SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
+            sw_add_local(p, "$0", accumulator, acc, line);
+            sw_add_local(p, "$1", elem, item, line);
+        } else sw_add_local(p, name, elem, item, line);
         value = sw_expr(p, 1);
         p->var_count = saved;
         sw_expect_sym(p, "}");
     }
     if (parens) sw_expect_sym(p, ")");
-    if (op == SW_FIRST_INDEX) {
-        uint16_t match = sw_bool_wire(p, value, "firstIndex predicate", line);
+    if (op == SW_FIRST_INDEX || op == SW_REDUCE) {
+        if (op == SW_REDUCE) {
+            value = sw_convert(p, value, accumulator, line);
+            sw_write_slot(result, value.w[0]);
+        }
         sw_cleanup_end(p, &scope, line);
-        sw_node(OP_BRNZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
+        if (op == SW_FIRST_INDEX) {
+            uint16_t match = sw_bool_wire(p, value, "firstIndex predicate", line);
+            sw_node(OP_BRNZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
+        }
         sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        if (op == SW_REDUCE)
+            return (SwVal){.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
         uint16_t pos = sw_read_slot(index);
         uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, pos, input.w[1], WIRE_NONE, 0);
         return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,

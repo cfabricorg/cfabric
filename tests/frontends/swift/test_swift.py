@@ -5505,6 +5505,21 @@ print(rows.read(\Totals.count), rows.read(\Totals.extra))
     assert r.returncode != 0 and "duplicate extension method" in r.stderr, r.stderr
 
 
+def check_fold():
+    source = r"""let values = [1, 2, 3]
+print(values.reduce(10) { $0 - $1 })
+print(values.reduce(true) { $0 && $1 > 0 })
+let fractions = [0.25, 0.75]
+print(fractions.reduce(0.0) { $0 + $1 } == 1.0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8713,6 +8728,7 @@ def run_fast_tier(s2_cases):
     check_element_write()
     check_predicate()
     check_array_overload()
+    check_fold()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
