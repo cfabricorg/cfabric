@@ -13,6 +13,7 @@ struct VComptimeField {
 typedef struct {
     const VComptimeField *binding;
     const VRecord *schema;
+    uint16_t types;
 } VSchemaGuard;
 
 static const VComptimeField *find_comptime_binding(const VParser *p, CfStr name) {
@@ -162,7 +163,7 @@ static int comptime_field_flag(const VField *field, CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("is_chan"))) return channel_type(type);
     if (cf_str_eq(name, CF_STR_LIT("is_enum"))) return enum_type(type);
     if (cf_str_eq(name, CF_STR_LIT("is_struct")))
-        return comptime_struct_type(shared_pointer(type) ? single_pointer_target(type) : type);
+        return comptime_struct_type(pointer_type(type) ? single_pointer_target(type) : type);
     if (cf_str_eq(name, CF_STR_LIT("is_alias"))) return alias_type(type) && enum_identity(type) != type;
     if (cf_str_eq(name, CF_STR_LIT("is_option"))) return option_type(field->type);
     if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return field->shared || shared_pointer(type);
@@ -469,6 +470,7 @@ static bool comptime_type_group(VType type, VToken group) {
     if (cf_str_eq(name, CF_STR_LIT("$sumtype"))) return sum_type(base);
     if (cf_str_eq(name, CF_STR_LIT("$map"))) return map_type(base);
     if (cf_str_eq(name, CF_STR_LIT("$function"))) return callback_type(base);
+    if (cf_str_eq(name, CF_STR_LIT("$voidptr"))) return base == VT_POINTER;
     if (cf_str_eq(name, CF_STR_LIT("$pointer"))) return base != VT_NIL && c_pointer(base);
     if (cf_str_eq(name, CF_STR_LIT("$interface"))) return base == VT_ERROR || interface_type(base);
     if (cf_str_eq(name, CF_STR_LIT("$array"))) return base == VT_ARRAY_VIEW || array_type(base);
@@ -785,7 +787,7 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
         v_advance(&p->lex);
         VType expected = parse_type(p);
         bool matches = attribute_matches(binding->attribute, expected);
-        if (matches) *guard = (VSchemaGuard){binding, record_of(expected)};
+        if (matches) *guard = (VSchemaGuard){.binding = binding, .schema = record_of(expected)};
         return matches != negate;
     }
     const VField *field = binding ? binding->field : NULL;
@@ -922,6 +924,28 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
     if (!negate) expect(p, V_IS, "'is' or '!is' in compile-time type check");
     bool matches;
     VToken target = token(p);
+    if (!negate && target.kind == '&' && peek(p) == V_NAME && p->bindings) {
+        VLexer name = p->lex;
+        v_advance(&name);
+        CfStr key = name.token.text;
+        if (key.len == 1 && key.ptr[0] >= 'A' && key.ptr[0] <= 'Z' &&
+            !bound_type(p, key) && !find_record(current_module(p), key)) {
+            p->lex = name;
+            v_advance(&p->lex);
+            if (!pointer_type(type)) return false;
+            VType inner = pointer_types.data[underlying(type) - VT_POINTER_BASE].pointee;
+            if (!inner) return false;
+            VTypeBindings bindings = type_bindings.data[p->bindings - 1];
+            unsigned i = bindings.params.count;
+            if (i >= sizeof(bindings.types) / sizeof(bindings.types[0]))
+                cf_die(target.line, "V: too many generic type bindings");
+            bindings.params.names[i] = key;
+            bindings.types[i] = inner;
+            bindings.params.count++;
+            guard->types = save_type_bindings(&bindings, target.line);
+            return true;
+        }
+    }
     if (target.kind == '$' || target.kind == V_CT_STRUCT) {
         v_advance(&p->lex);
         matches = cf_str_eq(target.text, CF_STR_LIT("$shared")) && field

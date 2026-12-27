@@ -552,7 +552,7 @@ static bool displayable_aggregate(VType type) {
             if (!integer_width(field) && !floating(field) && field != VT_BOOL && field != VT_POINTER) return false;
         }
     }
-    return !record->opaque_c || alias_type(type);
+    return !record->opaque_c || alias_type(type) || pointer_type(type);
 }
 
 static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at);
@@ -648,6 +648,18 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
     if (!spec.conversion || spec.conversion == 's') {
+        if (pointer_type(value.type) && !single_pointer_target(value.type)) {
+            VToken str = {.kind = V_NAME, .text = CF_STR_LIT("str"), .line = at};
+            int id = find_method(p, value, str, false);
+            VType c = declared_pointer_target(p, value.type, at);
+            if (id >= 0 && !functions[id].unsafe_call && functions[id].param_count == 1 &&
+                functions[id].result == VT_STRING && !parameter_bit(functions[id].mutable_params, 0)) {
+                value = invoke_function(p, id, &value, at);
+            } else if (record_type(c)) {
+                VToken name = {cf_str_cstr(record_of(c)->name + 2), V_NAME, at};
+                value.type = pointer_tag(name, 1, true, c);
+            }
+        }
         VValue text = scalar_reference_str(p, value, true, at);
         if (text.type) value = text;
         else if (spec.conversion == 's' && string_reference(value.type)) {
@@ -1017,6 +1029,10 @@ static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle s
         return format_string(p, style.c_field ? "&C\"%s\"" : "C\"%s\"", (VValue[4]){[3] = text}, 4, at);
     }
     VType target = single_pointer_target(value.type);
+    if (style.c_field && target == VT_BYTE) {
+        value.type = VT_POINTER;
+        return display_value(p, value, style, at);
+    }
     if (string_reference(value.type) || (target && scalar_pointer_target(value.type) && !c_pointer(target))) {
         uint16_t result = typed_slot(p, VT_STRING);
         uint32_t done = label(p);
@@ -1280,7 +1296,7 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
             value.type = target;
         }
         VType inner = record_of(target)->fields[0].type;
-        VType pointee = single_pointer_target(inner);
+        VType pointee = declared_pointer_target(p, inner, at);
         bool indirect = record_type(pointee) || string_reference(inner) ||
                         (pointee && scalar_pointer_target(inner) && !c_pointer(pointee));
         bool field = style.indent.type && !style.bare_nil;
@@ -1298,7 +1314,9 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
             else payload = load_field(p, payload, &(VField){.type = scalar_pointer_target(inner)});
         }
         if (style.bare_nil) style.indent = (VValue){0};
-        VValue args[4] = {[3] = named_element_string(p, payload, style, at)};
+        VValue text = record_type(pointee) && record_of(pointee)->opaque_c
+            ? struct_string(p, payload, style, at) : named_element_string(p, payload, style, at);
+        VValue args[4] = {[3] = text};
         write_slot(p, result, format_string(p, reference || indirect ? "&Option(%s)" : "Option(%s)", args, 4, at));
         mark(p, done);
         return read_slot(p, VT_STRING, result);
@@ -1429,7 +1447,7 @@ static VValue interpolate_string(VParser *p, VToken text) {
         int value_line = at;
         p->lex = (VLexer){.next = s + 2, .token.line = at};
         v_advance(&p->lex);
-        VValue value = narrow_option_member(p, display_expression(p));
+        VValue value = narrow_option_declaration(p, display_expression(p));
         char modifiers[22];
         VInterpolationFormat spec = {0};
         if (kind(p) == ':') {
