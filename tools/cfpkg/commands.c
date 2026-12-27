@@ -2328,7 +2328,7 @@ static void sha_hash_stat(CfPkgSha256 *ctx, const struct stat *st) {
     sha_update_text(ctx, buf);
 }
 
-static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
+static int hash_directory(CfPkgSha256 *ctx, const char *root, const DirList *ignore,
                          const char *rel, int watch, char *error,
                          size_t error_size) {
     char *dir_path = rel && rel[0] ? join_path(root, rel) : dup_text(root, strlen(root));
@@ -2391,8 +2391,15 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
             status = -1;
             break;
         }
+        int excluded = 0;
+        for (size_t j = 0; j < ignore->count; j++) {
+            if (!strcmp(child_rel, ignore->items[j])) {
+                excluded = 1;
+                break;
+            }
+        }
         struct stat st;
-        if (lstat(child_abs, &st) == 0) {
+        if (!excluded && lstat(child_abs, &st) == 0) {
             /* Follow links to files, never to directories (which can cycle). */
             if (S_ISLNK(st.st_mode)) {
                 if (stat(child_abs, &st) != 0 || !S_ISREG(st.st_mode))
@@ -2401,7 +2408,7 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
             if (S_ISDIR(st.st_mode)) {
                 sha_update_text(ctx, "D");
                 sha_update_text(ctx, child_rel);
-                status = sha_hash_tree(ctx, root, child_rel, watch, error, error_size);
+                status = hash_directory(ctx, root, ignore, child_rel, watch, error, error_size);
             } else if (S_ISREG(st.st_mode)) {
                 sha_update_text(ctx, "F");
                 sha_update_text(ctx, child_rel);
@@ -2421,11 +2428,49 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
     return status;
 }
 
+/* Prune literal package-relative paths before opening directories.
+ * The ignore file itself remains an input, including in watch mode. */
+static int sha_hash_tree(CfPkgSha256 *ctx, const char *root, int watch,
+                         char *error, size_t error_size) {
+    char *path = join_path(root, ".cfpkgignore");
+    DirList ignore = {0};
+    char *data = NULL;
+    int status = -1;
+    if (!path) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    if (cfpkg_is_regular_file(path)) {
+        size_t length;
+        if (cfpkg_read_file(path, &data, &length, error, error_size) != 0) goto done;
+        for (char *line = data, *next; line && *line; line = next) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            if (*line == '#') continue;
+            if (*line == '/') line++;
+            size_t n = strlen(line);
+            if (n && line[n - 1] == '\r') line[--n] = 0;
+            if (n && line[n - 1] == '/') line[--n] = 0;
+            if (!n || !strcmp(line, ".cfpkgignore")) continue;
+            if (dirlist_append(&ignore, line) != 0) {
+                snprintf(error, error_size, "out of memory");
+                goto done;
+            }
+        }
+    }
+    status = hash_directory(ctx, root, &ignore, "", watch, error, error_size);
+done:
+    free(path);
+    free(data);
+    dirlist_free(&ignore);
+    return status;
+}
+
 static int package_tree_checksum(const char *root_abs, char hex[65],
                                  char *error, size_t error_size) {
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
-    if (sha_hash_tree(&ctx, root_abs, "", 0, error, error_size) != 0) return -1;
+    if (sha_hash_tree(&ctx, root_abs, 0, error, error_size) != 0) return -1;
     unsigned char digest[32];
     cfpkg_sha256_final(&ctx, digest);
     cfpkg_sha256_hex(digest, hex);
@@ -6783,7 +6828,7 @@ static int watch_hash_path(CfPkgSha256 *ctx, const char *path,
     }
     if (S_ISDIR(st.st_mode)) {
         sha_update_text(ctx, "directory");
-        return sha_hash_tree(ctx, path, "", 1, error, error_size);
+        return sha_hash_tree(ctx, path, 1, error, error_size);
     }
     if (S_ISREG(st.st_mode)) sha_hash_stat(ctx, &st);
     return 0;

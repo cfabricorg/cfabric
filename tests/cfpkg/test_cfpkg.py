@@ -1783,6 +1783,31 @@ fn main() -> i32 {
             assert res.stdout == "wasm says 42\n", res.stdout
 
 
+def test_ignored_build_outputs():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_project(root, simple_manifest())
+        ignore = root / ".cfpkgignore"
+        ignore.write_text("# outputs\n/examples/build/\nexample.bin\n.cfpkgignore\n")
+        generated = root / "examples/build"
+        generated.mkdir(parents=True)
+        assert run(["build"], cwd=root).returncode == 0
+        lock = root / "cfpkg.lock"
+        original = lock.read_text()
+        (generated / "large.bin").write_bytes(b"output")
+        (root / "example.bin").write_bytes(b"output")
+        res = run(["build"], cwd=root)
+        assert res.returncode == 0 and "Fresh demo" in res.stderr, res.stderr
+        assert lock.read_text() == original
+        (root / "examples/build.rs").write_text("// tracked sibling")
+        res = run(["build"], cwd=root)
+        assert res.returncode == 0 and "Compiling demo" in res.stderr, res.stderr
+        assert lock.read_text() != original
+        ignore.write_text("# changed rules\n/examples/build/\nexample.bin\n")
+        res = run(["build"], cwd=root)
+        assert res.returncode == 0 and "Compiling demo" in res.stderr, res.stderr
+
+
 def test_cache_lockfile_and_dep_rebuild():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -5505,6 +5530,7 @@ def main():
         test_check_features,
         test_test_harness,
         test_targets_wasm_and_verilog,
+        test_ignored_build_outputs,
         test_cache_lockfile_and_dep_rebuild,
         test_graph_and_check_cache,
         test_assume_deps_checked_and_failure_progress,

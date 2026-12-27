@@ -806,6 +806,13 @@ On a cache hit `cfpkg` prints `Fresh <package> v<version> (<profile>)` and does
 not rerun compilation or build scripts. Package tree checksums include all
 files except root `target/`, root `cfpkg.lock`, and `.git`.
 
+List generated files or directories in `.cfpkgignore` at the package root
+to exclude them from tree checksums and watch scans. Use one literal
+package-relative path per line, such as `examples/demo/build/`. Leading
+and trailing slashes are optional. Lines beginning with `#` are comments.
+Globs are unsupported. Keep all source inputs tracked. Changing
+`.cfpkgignore` itself invalidates the package fingerprint.
+
 ## Build scripts
 
 `build.rs` is detected automatically, or configured with
