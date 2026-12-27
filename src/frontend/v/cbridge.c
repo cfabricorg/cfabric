@@ -389,6 +389,31 @@ static bool include_candidate(char path[PATH_MAX], const char *dir, size_t index
     return n >= 0 && n < PATH_MAX;
 }
 
+#ifdef __APPLE__
+/* SDK umbrella headers often put their prototypes in a private include.
+ * Resolve those includes against the SDK without scanning its entire tree. */
+static bool sdk_declares_name(const char *header, const char *name, bool umbrella) {
+    const char *sdk = cf_safe_getenv("SDKROOT");
+    if (!sdk || !*sdk) sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/usr/include/%s", sdk, header) >= (int)sizeof(path)) return false;
+    char *text = cf_load_source_owned(path);
+    if (!text) return false;
+    bool found = header_declares_name(text, name);
+    const char *cursor = text;
+    CfStr include;
+    bool system;
+    while (umbrella && !found && next_include(&cursor, &include, &system)) {
+        if (!system) continue;
+        char child[PATH_MAX];
+        cf_str_terminate(child, include);
+        found = sdk_declares_name(child, name, false);
+    }
+    free(text);
+    return found;
+}
+#endif
+
 static bool header_declares_name_depth(const char *path, const char *name, unsigned depth) {
     if (depth > 8) return false;
     char *text = cf_load_source_owned(path);
@@ -408,6 +433,12 @@ static bool header_declares_name_depth(const char *path, const char *name, unsig
                 found = header_declares_name_depth(cand, name, depth + 1);
         }
         if (system) {
+#ifdef __APPLE__
+            if (!found) {
+                cf_str_terminate(cand, header);
+                found = sdk_declares_name(cand, name, false);
+            }
+#endif
             static const char *const prefixes[] = {
                 "/usr/include/", "/usr/include/x86_64-linux-gnu/",
                 "/usr/include/aarch64-linux-gnu/", "/usr/include/arm-linux-gnueabihf/",
@@ -451,14 +482,7 @@ static bool bridge_name_declared(const VBridge *bridge) {
          * On Apple hosts the public headers live under the SDK root. */
         if (directive->kind != V_INSERT && directive->text[0] != '/') {
 #ifdef __APPLE__
-            const char *sdk = cf_safe_getenv("SDKROOT");
-            if (!sdk || !*sdk) sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
-            if (snprintf(path, sizeof(path), "%s/usr/include/%s", sdk, directive->text) < (int)sizeof(path)) {
-                char *text = cf_load_source_owned(path);
-                bool declared = text && header_declares_name(text, bridge->name);
-                free(text);
-                if (declared) return true;
-            }
+            if (sdk_declares_name(directive->text, bridge->name, true)) return true;
 #endif
             static const char *const prefixes[] = {
                 "/usr/include/", "/usr/include/x86_64-linux-gnu/",
@@ -491,6 +515,17 @@ static bool bridge_name_declared(const VBridge *bridge) {
             "sys/time.h", "sys/wait.h", "sys/mman.h", "sys/resource.h", "sys/uio.h",
         };
         char path[PATH_MAX];
+#ifdef __APPLE__
+        /* Match write_preamble's hosted includes. Use the SDK declarations
+         * for pointer parameters and array parameters such as pipe(int[2]). */
+        static const char *const sdk_headers[] = {
+            "stdlib.h", "signal.h", "pthread.h", "time.h", "sys/select.h",
+            "termios.h", "sys/termios.h", "unistd.h", "sys/stat.h",
+            "sys/socket.h", "netdb.h", "arpa/inet.h",
+        };
+        for (size_t i = 0; i < sizeof(sdk_headers) / sizeof(sdk_headers[0]); i++)
+            if (sdk_declares_name(sdk_headers[i], bridge->name, false)) return true;
+#endif
         for (size_t i = 0; i < sizeof(hosted) / sizeof(hosted[0]); i++) {
             if (snprintf(path, sizeof(path), "/usr/include/%s", hosted[i]) < (int)sizeof(path) &&
                 header_declares_name_depth(path, bridge->name, 0))
