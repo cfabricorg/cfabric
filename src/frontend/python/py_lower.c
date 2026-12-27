@@ -3439,6 +3439,35 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
     }
 }
 
+static bool is_root_test(const PyFnEntry *f, const PyModule *root) {
+    return f->mod == root && !f->is_method && !f->is_closure &&
+           f->arity == 0 && !strncmp(f->name, "test_", 5);
+}
+
+static uint16_t test_arg_differs(Lower *l, const char *name) {
+    uint16_t argv = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 1);
+    return call_ext_2(l, "strcmp", load_slot_i64(argv, 8), emit_str_addr(name, strlen(name)));
+}
+
+static uint16_t test_run_all(void) {
+    uint16_t argc = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    return emit_cmp_op(PY_TOK_LT, argc, emit_i64(2));
+}
+
+/* Handle discovery before any module initialization can print to stdout. */
+static void emit_test_listing(Lower *l, PyModule *root) {
+    uint32_t run = cf_new_label(0);
+    emit_node(OP_BRNZ, 0, 0, test_run_all(), WIRE_NONE, WIRE_NONE, run);
+    emit_node(OP_BRNZ, 0, 0, test_arg_differs(l, "--list"), WIRE_NONE, WIRE_NONE, run);
+    for (size_t i = 0; i < l->fn_count; i++) {
+        const PyFnEntry *f = &l->fns[i];
+        if (is_root_test(f, root))
+            call_ext_1(l, "puts", emit_str_addr(f->name, strlen(f->name)));
+    }
+    emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, run);
+}
+
 void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     int64_t parsed = cf_now_ns();
     cf_reset_ir();
@@ -3556,7 +3585,12 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
         if (l.fns[i].is_generator) l.collect_numbers = false;
 
     unsigned main_cid = g_cf.core_count++;
-    setup_core(main_cid, native_library ? "__cf_py_library_init" : "main", 0, !native_library);
+    setup_core(main_cid, native_library ? "__cf_py_library_init" : "main", prog->test_mode ? 2 : 0, !native_library);
+    if (prog->test_mode) {
+        unsigned offset = g_cf.cores[main_cid].param_offset;
+        g_cf.param_types[offset] = (CType){.base = TY_I32};
+        g_cf.param_types[offset + 1] = (CType){.base = TY_I8, .ptr_depth = 2};
+    }
     if (native_library) g_cf.cores[main_cid].is_static=true;
 
     /* Pass 2: emit all registered functions (and append any discovered closures/lambdas) */
@@ -3692,6 +3726,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     l.cur_class_idx = -1;
     l.cur_fn = NULL;
 
+    if (prog->test_mode && root) emit_test_listing(&l, root);
+
     /* Initialize all class descriptors & bind methods */
     for (size_t ci = 0; ci < l.class_count; ci++) {
         PyClassEntry *ce = &l.classes[ci];
@@ -3804,16 +3840,23 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     l.mod = root;
 
     if (prog->test_mode && root) {
+        uint32_t done = cf_new_label(0);
         for (size_t fi = 0; fi < l.fn_count; fi++) {
-            PyFnEntry *f = &l.fns[fi];
-            if (f->mod != root || f->is_method || f->is_closure) continue;
-            if (strncmp(f->name, "test_", 5) != 0 || f->arity != 0) continue;
+            const PyFnEntry *f = &l.fns[fi];
+            if (!is_root_test(f, root)) continue;
+            uint32_t run = cf_new_label(0), next = cf_new_label(0);
+            emit_node(OP_BRNZ, 0, 0, test_run_all(), WIRE_NONE, WIRE_NONE, run);
+            emit_node(OP_BRNZ, 0, 0, test_arg_differs(&l, f->name), WIRE_NONE, WIRE_NONE, next);
+            emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, run);
             emit_node(OP_CORE_CALL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)f->core_id);
             l.core->has_calls = true;
-            char line[160];
-            snprintf(line, sizeof(line), "%s\n", f->name);
-            emit_printf_str(&l, line, strlen(line));
+            emit_node(OP_BRZ, 0, 0, test_run_all(), WIRE_NONE, WIRE_NONE, done);
+            call_ext_1(&l, "puts", emit_str_addr(f->name, strlen(f->name)));
+            emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
         }
+        emit_node(OP_BRNZ, 0, 0, test_run_all(), WIRE_NONE, WIRE_NONE, done);
+        emit_node(OP_RET, 0, 0, emit_i64(2), WIRE_NONE, WIRE_NONE, 0);
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         if (l.bigint) call_ext_n(&l, "cfrt_bigint_clear", 0, NULL);
         emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
     } else if (root) {

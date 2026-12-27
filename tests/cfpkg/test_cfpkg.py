@@ -1738,6 +1738,26 @@ def test_test_artifact_isolation():
             assert result.returncode == 0 and result.stdout.strip() == "two", result
 
 
+def test_python_test_discovery():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_project(root, simple_manifest().replace('"rust"', '"python"'), None)
+        source = root / "src/main.py"
+        source.write_text('def test_a():\n    print("A")\ndef test_b():\n    print("B")\n')
+        result = run(["test"], cwd=root)
+        assert result.returncode == 0 and "2 passed; 0 failed" in result.stdout, result
+        lines = result.stdout.splitlines()
+        assert lines.count("A") == lines.count("B") == 1, result
+        runner = root / "target/host/dev/tests/demo-test"
+        assert subprocess.check_output([runner, "--list"], text=True) == "test_a\ntest_b\n"
+        assert subprocess.check_output([runner], text=True) == "A\ntest_a\nB\ntest_b\n"
+        assert subprocess.run([runner, "unknown"]).returncode != 0
+        source.write_text(source.read_text().replace('print("B")', 'assert False'))
+        result = run(["test"], cwd=root)
+        assert result.returncode != 0 and "test test_b ... FAILED" in result.stdout, result
+        assert "1 passed; 1 failed" in result.stdout, result
+
+
 def test_test_harness():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -5681,6 +5701,7 @@ def main():
         test_feature_query,
         test_check_features,
         test_test_artifact_isolation,
+        test_python_test_discovery,
         test_test_harness,
         test_targets_wasm_and_verilog,
         test_declared_inputs,
