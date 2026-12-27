@@ -1120,6 +1120,22 @@ print(await r.allocateProcess(agentID: "a"), await r.allocateProcess(agentID: "b
     assert r.returncode == 0 and r.stdout == "a b2 ready\n", (r.stdout, r.stderr)
 
 
+def check_actor_overloads():
+    source = """actor Runtime {
+    func run(agent: Int) -> Int { agent + 10 }
+    func run(_ value: Int, extra: Int = 1) -> Int { value + extra }
+    func run(_ name: String) -> String { name + "!" }
+}
+let r = Runtime()
+print(await r.run(agent: 5), await r.run(7), await r.run("a"))
+async let n = r.run(4, extra: 5)
+print(await n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "15 8 a!\n9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("run(agent: Int)", "run(_ agent: String)"))
+    assert r.returncode != 0 and "duplicate actor method" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4077,6 +4093,7 @@ def run_fast_tier(s2_cases):
     check_actor_messages()
     check_actor_late_result()
     check_actor_string_defaults()
+    check_actor_overloads()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

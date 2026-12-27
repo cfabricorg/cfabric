@@ -322,15 +322,15 @@ static int sw_match_labels(SwFunc *f, char expected[16][48], char labels[16][48]
 
 /* Arguments have already been evaluated once. Prefer exact matches to
  * optional promotion or a call that needs trailing defaults. */
-static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
+static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwActor *ac, SwFunc *first,
                                 SwVal *args, unsigned n, char labels[16][48], int line) {
     SwFunc *best = NULL;
     int score = 0, tied = 0, candidates = 0;
-    int count = sd ? sd->nmethods : (int)p->func_count;
+    int count = ac ? ac->nmethods : sd ? sd->nmethods : (int)p->func_count;
     for (int i = 0; i < count; i++) {
-        SwFunc *m = sd ? &sd->methods[i] : &p->funcs[i];
+        SwFunc *m = ac ? &ac->methods[i] : sd ? &sd->methods[i] : &p->funcs[i];
         if (m->is_getter || strcmp(first->name, m->name)) continue;
-        char (*expected)[48] = sd ? sd->method_labels[i] : p->function_labels[i];
+        char (*expected)[48] = ac ? ac->method_labels[i] : sd ? sd->method_labels[i] : p->function_labels[i];
         candidates++;
         int positions[16];
         if (!sw_match_labels(m, expected, labels, n, positions)) continue;
@@ -342,6 +342,7 @@ static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
             if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have))
                 cost++;
             else if (sw_is_array(p, want) && sw_is_array(p, have)) continue;
+            else if (p->types[want].kind == SW_T_VALUE_ARRAY && have == SW_TYPE_EMPTY_ARRAY) cost++;
             else if (p->types[want].kind == SW_T_SET &&
                      (have == SW_TYPE_EMPTY_ARRAY || (args[j].array_literal && have >= 0 &&
                       p->types[have].inner == p->types[want].inner))) cost++;
@@ -395,7 +396,7 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     char labels[16][48];
     unsigned n = 0;
     sw_labeled_args(p, args, &n, line, labels);
-    if (strchr(f->name, '.')) f = sw_select_method(p, NULL, f, args, n, labels, line);
+    if (strchr(f->name, '.')) f = sw_select_method(p, NULL, NULL, f, args, n, labels, line);
     if (f->default_mask && n < (unsigned)f->nparams) {
         int positions[16];
         if (!sw_match_labels(f, p->function_labels[f - p->funcs], labels, n, positions))
@@ -419,7 +420,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
         char labels[16][48];
         sw_labeled_args(p, args, &nargs, line, labels);
-        m = sw_select_method(p, &p->structs[p->types[type_id].ref], m, args, nargs, labels, line);
+        m = sw_select_method(p, &p->structs[p->types[type_id].ref], NULL, m, args, nargs, labels, line);
         nargs = sw_fill_defaults(p, m, args, nargs, line);
     } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
     if (m->is_mutating && p->in_value_method && !p->in_mutating_method)
@@ -1099,7 +1100,21 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
         return mi;
     }
     if (!m->is_generic) {
-        sw_parse_call_args(p, args, nargs, line);
+        char labels[16][48];
+        sw_labeled_args(p, args, nargs, line, labels);
+        m = sw_select_method(p, NULL, ac, m, args, *nargs, labels, line);
+        mi = (int)(m - ac->methods);
+        if (m->default_mask) {
+            int positions[16];
+            if (!sw_match_labels(m, ac->method_labels[mi], labels, *nargs, positions))
+                sw_die(line, "missing or mislabeled argument to '%s'", m->name);
+            unsigned n = *nargs;
+            for (int i = m->nparams - 1; i >= 0; i--) {
+                if (n && positions[n - 1] == i) args[i] = args[--n];
+                else args[i] = sw_default_argument(p, m, i, line);
+            }
+            *nargs = m->nparams;
+        }
         return mi;
     }
     SwGeneric *g = &p->generics[m->gen_index];

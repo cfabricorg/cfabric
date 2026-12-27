@@ -3196,7 +3196,10 @@ void sw_actor_def(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (sw_actor_method_index(ac, mname) >= 0 || sw_actor_field_index(ac, mname) >= 0)
+            int prev = sw_actor_method_index(ac, mname);
+            if (sw_actor_field_index(ac, mname) >= 0 || (prev >= 0 &&
+                (ac->methods[prev].is_getter || ac->methods[prev].is_generic ||
+                 (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")))))
                 sw_die(mline, "duplicate actor method '%s'", mname);
             if (ac->nmethods == SW_MAX_METHODS)
                 sw_die(mline, "too many methods in actor '%s'", ac->name);
@@ -3212,7 +3215,17 @@ void sw_actor_def(SwiftParser *p) {
             }
             unsigned nparams = 0;
             strcpy(m->name, mname);
-            m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type, mline, m, NULL, 1);
+            int mi = ac->nmethods - 1;
+            m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
+                                         mline, m, ac->method_labels[mi], 1);
+            for (int i = 0; i < mi; i++) {
+                SwFunc *other = &ac->methods[i];
+                if (strcmp(other->name, mname) || other->nparams != (int)nparams) continue;
+                unsigned j = 0;
+                while (j < nparams && m->ptypes[j] == other->ptypes[j] &&
+                       !strcmp(ac->method_labels[mi][j], ac->method_labels[i][j])) j++;
+                if (j == nparams) sw_die(mline, "duplicate actor method '%s'", mname);
+            }
             m->nparams = (int)nparams;
             m->has_result = p->sig_has_result;
             sw_actor_check_sig(p, ac, "method", m, mline);

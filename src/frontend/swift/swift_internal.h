@@ -443,6 +443,7 @@ typedef struct {
     SwSave nested[SW_MAX_FIELDS];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
+    char method_labels[SW_MAX_METHODS][16][48];
     /* Each specialized method has its own mailbox ID and type bindings. */
     int template_id[SW_MAX_METHODS]; /* one-based, zero for declarations */
     int bindings[SW_MAX_METHODS][SW_MAX_GEN_PARAMS];
