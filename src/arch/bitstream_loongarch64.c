@@ -176,6 +176,62 @@ static void call(const IPCore *c, const Node *n, const Node **args, unsigned cou
     else move(X, A0);
 }
 
+/* Spills hold raw FP bits. Use caller-saved ft0..ft2 for arithmetic. */
+static void floating(const IPCore *c, const Node *n) {
+    bool single = (n->flags & FLAG_F32) != 0;
+    load(c, X, n->in0);
+    emit(la_ins(LA_MOVGR2FR_D, 8, X, 0));
+    if (n->in1 != WIRE_NONE) {
+        load(c, Y, n->in1);
+        emit(la_ins(LA_MOVGR2FR_D, 9, Y, 0));
+    }
+    unsigned op = 0, rhs = 0;
+    switch (n->op) {
+    case OP_FADD: op = single ? LA_FADD_S : LA_FADD_D; rhs = 9; break;
+    case OP_FSUB: op = single ? LA_FSUB_S : LA_FSUB_D; rhs = 9; break;
+    case OP_FMUL: op = single ? LA_FMUL_S : LA_FMUL_D; rhs = 9; break;
+    case OP_FDIV: op = single ? LA_FDIV_S : LA_FDIV_D; rhs = 9; break;
+    case OP_FMIN: op = single ? LA_FMIN_S : LA_FMIN_D; rhs = 9; break;
+    case OP_FMAX: op = single ? LA_FMAX_S : LA_FMAX_D; rhs = 9; break;
+    case OP_FNEG: op = single ? LA_FNEG_S : LA_FNEG_D; break;
+    case OP_FABS: op = single ? LA_FABS_S : LA_FABS_D; break;
+    case OP_FSQRT: op = single ? LA_FSQRT_S : LA_FSQRT_D; break;
+    case OP_F32_TO_F64: op = LA_FCVT_D_S; break;
+    case OP_F64_TO_F32: op = LA_FCVT_S_D; break;
+    case OP_FTOI: op = single ? LA_FTINTRZ_L_S : LA_FTINTRZ_L_D; break;
+    case OP_ITOF: op = single ? LA_FFINT_S_L : LA_FFINT_D_L; break;
+    case OP_DSP_FMADD: case OP_DSP_FMSUB:
+        load(c, Z, n->in2);
+        emit(la_ins(LA_MOVGR2FR_D, 10, Z, 0));
+        emit(la_ins(single ? LA_FMUL_S : LA_FMUL_D, 9, 8, 9));
+        if (n->op == OP_DSP_FMADD) op = single ? LA_FADD_S : LA_FADD_D;
+        else op = single ? LA_FSUB_S : LA_FSUB_D;
+        emit(la_ins(op, 8, 10, 9));
+        emit(la_ins(LA_MOVFR2GR_D, X, 8, 0));
+        return;
+    case OP_FCMP: case OP_BR_FCMP: {
+        unsigned cc = n->aux;
+        bool invert = cc == CC_NE || cc >= CC_NGT;
+        if (cc >= CC_NGT) {
+            static const unsigned positive[] = {CC_GT, CC_GE, CC_LT, CC_LE};
+            cc = positive[cc - CC_NGT];
+        }
+        bool swap = cc == CC_GT || cc == CC_GE || cc == CC_HI || cc == CC_HS;
+        if (cc == CC_EQ || cc == CC_NE) op = single ? LA_FCMP_CEQ_S : LA_FCMP_CEQ_D;
+        else if (cc == CC_LE || cc == CC_GE || cc == CC_LS || cc == CC_HS)
+            op = single ? LA_FCMP_CLE_S : LA_FCMP_CLE_D;
+        else op = single ? LA_FCMP_CLT_S : LA_FCMP_CLT_D;
+        emit(la_ins(op, 0, swap ? 9 : 8, swap ? 8 : 9));
+        emit(la_ins(LA_MOVCF2GR, X, 0, 0));
+        if (invert) emit(la_ins(LA_XORI, X, X, 1));
+        return;
+    }
+    default: cf_die(0, "LoongArch64: unsupported floating operation");
+    }
+    emit(la_ins(op, 8, 8, rhs));
+    emit(la_ins(LA_MOVFR2GR_D, X, 8, 0));
+}
+
 static void emit_core(IPCore *c) {
     static const unsigned binary[] = {
         [OP_ADD] = LA_ADD_D, [OP_SUB] = LA_SUB_D, [OP_MUL] = LA_MUL_D,
@@ -216,6 +272,13 @@ static void emit_core(IPCore *c) {
                 branch(true, n->imm);
                 continue;
             }
+            break;
+        case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
+        case OP_FNEG: case OP_FABS: case OP_FMIN: case OP_FMAX: case OP_FSQRT:
+        case OP_FCMP: case OP_BR_FCMP: case OP_F32_TO_F64: case OP_F64_TO_F32:
+        case OP_ITOF: case OP_FTOI: case OP_DSP_FMADD: case OP_DSP_FMSUB:
+            floating(c, n);
+            if (n->op == OP_BR_FCMP) { branch(true, n->imm); continue; }
             break;
         case OP_CONST: constant(X, g_cf.consts[n->imm]); break;
         case OP_COPY: load(c, X, n->in0); break;
