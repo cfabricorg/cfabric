@@ -124,12 +124,47 @@ def test_import_v():
         assert dest.read_text() == saved
 
 
+def test_import_cpan():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        meta = root / "META.json"
+        meta.write_text(json.dumps({"name": "Demo-Example", "version": "1.2",
+                                    "prereqs": {"runtime": {"requires": {"Foo::Bar": ">= 2", "perl": 5}}}}))
+        lib = root / "lib/Demo"
+        lib.mkdir(parents=True)
+        (lib / "Example.pm").write_text("package Demo::Example; sub value { 42 } 1;")
+        dest = root / "cfabric.toml"
+        res = run(["import", "cpan", "--dry-run", str(meta)])
+        assert res.returncode == 0 and not dest.exists(), res
+        assert 'kind = "lib"' in res.stdout and 'path = "lib/Demo/Example.pm"' in res.stdout
+        assert 'version = "1.2.0"' in res.stdout and '# "Foo::Bar" ">= 2"' in res.stdout
+        assert '# "perl" "5"' in res.stdout
+        (root / "main.pl").write_text("use Demo::Example; print Demo::Example::value();")
+        assert run(["import", "cpan", tmp]).returncode == 0
+        assert 'language = "cfperl"' in dest.read_text()
+        res = run(["run"], root)
+        assert res.returncode == 0 and res.stdout == "42", res
+        cpan = root / "cpanfile"
+        cpan.write_text("# runtime\nrequires 'JSON', '4.0';\nrequires('DBI' => 1.2);\nrequires 'URI';")
+        assert run(["import", "cpan", "cpanfile"], root).returncode == 1
+        res = run(["import", "cpan", "--force", str(cpan)])
+        assert res.returncode == 0, res
+        saved = dest.read_text()
+        assert '# "JSON" "4.0"' in saved and '# "DBI" "1.2"' in saved and '# "URI"' in saved
+        cpan.write_text("system 'touch unexpected';")
+        assert run(["import", "cpan", "--force", "cpanfile"], root).returncode == 1
+        assert not (root / "unexpected").exists() and dest.read_text() == saved
+        meta.write_text("{")
+        assert run(["import", "cpan", "--force"], root).returncode == 1
+        assert dest.read_text() == saved
+
+
 def test_import_command():
     usage = run(["import", "--help"]).stdout
     assert run(["import"]).returncode == 2
     res = run(["import", "unknown"])
     assert res.returncode == 2 and "unknown import source 'unknown'" in res.stderr
-    for source in ("cargo", "swiftpm", "pyproject", "requirements", "v"):
+    for source in ("cargo", "swiftpm", "pyproject", "requirements", "v", "cpan"):
         assert source in usage
         res = run(["import", source, "--help"])
         assert res.returncode == 0 and not res.stderr, res
@@ -4972,6 +5007,7 @@ def main():
         test_help_command,
         test_import_command,
         test_import_v,
+        test_import_cpan,
         test_kernel_tools,
         test_watch_providers,
         test_build_watch,

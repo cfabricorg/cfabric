@@ -15,18 +15,55 @@ typedef struct {
     int deps;
 } Module;
 
-static void dependency(Module *m, const char *name) {
+static void dependency(Module *m, const char *name, const char *version) {
     if (!m->deps++)
         fputs("# External dependencies (install separately)\n", m->out);
     fputs("# ", m->out);
     json_quote(m->out, name);
+    if (version) {
+        fputc(' ', m->out);
+        json_quote(m->out, version);
+    }
     fputc('\n', m->out);
 }
 
-static char *skip(char *p) {
+static char *json_version(Json *j, size_t i) {
+    if (json_is(j, i, '"')) return json_string(j, i);
+    if (!i || !isdigit((unsigned char)j->text[j->tokens[i].start])) return NULL;
+    JsonToken t = j->tokens[i];
+    return strndup(j->text + t.start, t.end - t.start);
+}
+
+static int read_meta(Module *m, const char *text) {
+    Json j;
+    if (!json_parse(&j, text)) return 0;
+    m->name = json_string(&j, json_get(&j, 1, "name"));
+    m->version = json_version(&j, json_get(&j, 1, "version"));
+    size_t prereqs = json_get(&j, 1, "prereqs");
+    size_t runtime = json_get(&j, prereqs, "runtime");
+    size_t req = json_get(&j, runtime, "requires");
+    if (!req) req = json_get(&j, 1, "requires");
+    int ok = m->name && m->version && (!req || json_is(&j, req, '{'));
+    if (ok && req) {
+        for (size_t i = req + 1; i < j.tokens[req].next; i = j.tokens[i + 1].next) {
+            char *name = json_string(&j, i);
+            char *version = json_version(&j, i + 1);
+            ok = name && version;
+            if (ok) dependency(m, name, version);
+            free(name);
+            free(version);
+            if (!ok) break;
+        }
+    }
+    json_free(&j);
+    return ok;
+}
+
+/* Parse literal declarations only. Never run a cpanfile as Perl. */
+static char *skip(char *p, int perl) {
     for (;;) {
         while (isspace((unsigned char)*p)) p++;
-        if (strncmp(p, "//", 2)) return p;
+        if (perl ? *p != '#' : strncmp(p, "//", 2)) return p;
         p += strcspn(p, "\n");
     }
 }
@@ -49,29 +86,63 @@ static char *literal(char **cursor) {
     return start;
 }
 
+static int read_cpanfile(Module *m, char *p) {
+    while (*(p = skip(p, 1))) {
+        if (strncmp(p, "requires", 8)) return 0;
+        p = skip(p + 8, 1);
+        int parens = *p == '(';
+        if (parens) p = skip(p + 1, 1);
+        char *name = literal(&p), *version = NULL;
+        if (!name || !*name) return 0;
+        p = skip(p, 1);
+        char number[64];
+        if (*p == ',' || !strncmp(p, "=>", 2)) {
+            p = skip(p + (*p == ',' ? 1 : 2), 1);
+            version = literal(&p);
+            if (!version) {
+                size_t len = strspn(p, "0123456789.");
+                if (!isdigit((unsigned char)*p) || len >= sizeof(number)) return 0;
+                memcpy(number, p, len);
+                number[len] = 0;
+                version = number;
+                p += len;
+            }
+            p = skip(p, 1);
+        }
+        if (parens) {
+            if (*p != ')') return 0;
+            p = skip(p + 1, 1);
+        }
+        if (*p && *p != ';') return 0;
+        if (*p) p++;
+        dependency(m, name, version);
+    }
+    return 1;
+}
+
 static int read_vmod(Module *m, char *p) {
-    p = skip(p);
+    p = skip(p, 0);
     if (strncmp(p, "Module", 6)) return 0;
-    p = skip(p + 6);
+    p = skip(p + 6, 0);
     if (*p != '{') return 0;
-    p = skip(p + 1);
+    p = skip(p + 1, 0);
     while (*p != '}') {
         char *key = p;
         while (isalnum((unsigned char)*p) || *p == '_') p++;
         size_t len = p - key;
-        p = skip(p);
+        p = skip(p, 0);
         if (!len || *p != ':') return 0;
         key[len] = 0;
-        p = skip(p + 1);
+        p = skip(p + 1, 0);
         if (*p == '[') {
             if (!strcmp(key, "name") || !strcmp(key, "version")) return 0;
-            p = skip(p + 1);
+            p = skip(p + 1, 0);
             while (*p != ']') {
                 char *item = literal(&p);
                 if (!item) return 0;
-                if (!strcmp(key, "dependencies")) dependency(m, item);
-                p = skip(p);
-                if (*p == ',') p = skip(p + 1);
+                if (!strcmp(key, "dependencies")) dependency(m, item, NULL);
+                p = skip(p, 0);
+                if (*p == ',') p = skip(p + 1, 0);
                 else if (*p != ']') return 0;
             }
             p++;
@@ -83,10 +154,10 @@ static int read_vmod(Module *m, char *p) {
                 if (*field || !(*field = strdup(value))) return 0;
             }
         }
-        p = skip(p);
-        if (*p == ',') p = skip(p + 1);
+        p = skip(p, 0);
+        if (*p == ',') p = skip(p + 1, 0);
     }
-    return !*skip(p + 1);
+    return !*skip(p + 1, 0);
 }
 
 static int ends(const char *s, const char *suffix) {
@@ -94,17 +165,26 @@ static int ends(const char *s, const char *suffix) {
     return n >= len && !strcmp(s + n - len, suffix);
 }
 
-static int find_entry(char *path, const char *name) {
-    const char *defaults[] = {"main.v", "src/main.v", "src/lib.v", NULL};
+static int find_entry(char *path, const char *name, int perl) {
+    const char *defaults[] = {perl ? "main.pl" : "main.v", perl ? "src/main.pl" : "src/main.v",
+                              perl ? "app.pl" : "src/lib.v", NULL};
     for (int i = 0; defaults[i]; i++) {
         if (cfpkg_is_regular_file(defaults[i])) {
             strcpy(path, defaults[i]);
             return 1;
         }
     }
-    snprintf(path, CFPKG_PATH_MAX, "%s.v", name);
-    if (cfpkg_is_regular_file(path)) return 1;
-    const char *dirs[] = {".", "src", NULL};
+    if (perl) {
+        snprintf(path, CFPKG_PATH_MAX, "bin/%s", name);
+        if (cfpkg_is_regular_file(path)) return 1;
+        snprintf(path, CFPKG_PATH_MAX, "lib/%s.pm", name);
+        for (char *p = path; *p; p++) if (*p == '-') *p = '/';
+        if (cfpkg_is_regular_file(path)) return 1;
+    } else {
+        snprintf(path, CFPKG_PATH_MAX, "%s.v", name);
+        if (cfpkg_is_regular_file(path)) return 1;
+    }
+    const char *dirs[] = {".", perl ? "bin" : "src", perl ? "lib" : NULL, NULL};
     int count = 0;
     for (int i = 0; dirs[i]; i++) {
         DIR *dir = opendir(dirs[i]);
@@ -113,7 +193,8 @@ static int find_entry(char *path, const char *name) {
         while ((e = readdir(dir))) {
             const char *f = e->d_name;
             if (*f == '.') continue;
-            if (!ends(f, ".v") || ends(f, "_test.v")) continue;
+            if (perl ? (i != 1 && !ends(f, i == 2 ? ".pm" : ".pl"))
+                     : (!ends(f, ".v") || ends(f, "_test.v"))) continue;
             char file[CFPKG_PATH_MAX];
             if (snprintf(file, sizeof(file), "%s%s%s", i ? dirs[i] : "", i ? "/" : "", f)
                 >= (int)sizeof(file) || !cfpkg_is_regular_file(file)) continue;
@@ -125,7 +206,7 @@ static int find_entry(char *path, const char *name) {
     return count == 1;
 }
 
-static int convert(Module *m, const char *entry) {
+static int convert(Module *m, int perl, const char *entry) {
     char cwd[CFPKG_PATH_MAX], path[CFPKG_PATH_MAX];
     if (!m->name) {
         if (!getcwd(cwd, sizeof(cwd))) return 0;
@@ -138,24 +219,25 @@ static int convert(Module *m, const char *entry) {
         fprintf(stderr, "cfpkg: invalid package name '%s'\n", m->name);
         return 0;
     }
-    if (!entry && find_entry(path, m->name)) entry = path;
+    if (!entry && find_entry(path, m->name, perl)) entry = path;
     if (!entry || !cfpkg_is_regular_file(entry) || entry[0] == '-' ||
-        !ends(entry, ".v")) {
+        (!perl && !ends(entry, ".v")) || (perl && !ends(entry, ".pl") &&
+         !ends(entry, ".pm") && strncmp(entry, "bin/", 4) && strncmp(entry, "script/", 7))) {
         fputs("cfpkg: specify a single existing source with --entry PATH relative to the package\n", stderr);
         return 0;
     }
-    int lib;
-    {
+    int lib = ends(entry, ".pm");
+    if (!perl) {
         char *src, error[512];
         size_t length;
         if (cfpkg_read_file(entry, &src, &length, error, sizeof(error))) {
             fprintf(stderr, "cfpkg: %s\n", error);
             return 0;
         }
-        char *p = skip(src);
+        char *p = skip(src, 0);
         lib = !strncmp(p, "module", 6) && isspace((unsigned char)p[6]);
         if (lib) {
-            p = skip(p + 6);
+            p = skip(p + 6, 0);
             lib = strncmp(p, "main", 4) || isalnum((unsigned char)p[4]) || p[4] == '_';
         }
         free(src);
@@ -173,20 +255,22 @@ static int convert(Module *m, const char *entry) {
     if (m->deps) fputs("cfpkg: warning: external dependencies listed as comments only\n", stderr);
     const char *kind = lib ? "lib" : "bin";
     fprintf(m->out, "[package]\nname = \"%s\"\nversion = \"%s\"\nlanguage = \"%s\"\n"
-            "kind = \"%s\"\n\n[%s]\nname = \"%s\"\npath = ", m->name, version, "v", kind, kind, m->name);
+            "kind = \"%s\"\n\n[%s]\nname = \"%s\"\npath = ", m->name, version, perl ? "cfperl" : "v", kind, kind, m->name);
     json_quote(m->out, entry);
     fputc('\n', m->out);
+    if (perl && cfpkg_is_directory("lib"))
+        fputs("\n[profile.dev]\nflags = [\"-Ilib\"]\n\n[profile.release]\nflags = [\"-Ilib\"]\n", m->out);
     return 1;
 }
 
-int cfpkg_cmd_import_module(int argc, char **argv) {
+int cfpkg_cmd_import_module(int argc, char **argv, int cpan) {
     const char *file = NULL, *entry = NULL;
     int print = 0, force = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
-            printf("Usage: cfpkg import %s [--print|--dry-run] [--force] [--entry PATH] [directory|v.mod]\n"
+            printf("Usage: cfpkg import %s [--print|--dry-run] [--force] [--entry PATH] [directory|%s]\n"
                    "Select a source relative to the package. External dependencies become comments.\n",
-                   argv[1]);
+                   argv[1], cpan ? "META.json|cpanfile" : "v.mod");
             return 0;
         }
         if (!strcmp(argv[i], "--print") || !strcmp(argv[i], "--dry-run")) print = 1;
@@ -198,7 +282,7 @@ int cfpkg_cmd_import_module(int argc, char **argv) {
     if (!file) file = ".";
     if (cfpkg_is_directory(file)) {
         if (chdir(file)) { perror(file); return 1; }
-        file = "v.mod";
+        file = !cpan ? "v.mod" : cfpkg_is_regular_file("META.json") ? "META.json" : "cpanfile";
     } else {
         const char *slash = strrchr(file, '/');
         if (slash) {
@@ -222,9 +306,11 @@ int cfpkg_cmd_import_module(int argc, char **argv) {
     }
     Module m = {.out = open_memstream(&text, &len)};
     if (!m.out) { free(data); perror("cfpkg"); return 1; }
-    int ok = !memchr(data, 0, size) && read_vmod(&m, data);
-    if (!ok) fprintf(stderr, "cfpkg: invalid or unsupported %s\n", file);
-    else ok = convert(&m, entry);
+    int ok = !memchr(data, 0, size) && (!cpan ? read_vmod(&m, data) :
+             ends(file, ".json") ? read_meta(&m, data) : read_cpanfile(&m, data));
+    if (!ok) fprintf(stderr, "cfpkg: invalid or unsupported %s%s\n", file,
+                     cpan ? " (expected CPAN metadata or literal requires statements)" : "");
+    else ok = convert(&m, cpan, entry);
     free(m.name);
     free(m.version);
     free(data);

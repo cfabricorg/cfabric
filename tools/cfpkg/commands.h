@@ -3,7 +3,7 @@
 
 int cfpkg_cmd_new(int argc, char **argv);
 int cfpkg_cmd_init(int argc, char **argv);
-int cfpkg_cmd_import_module(int argc, char **argv);
+int cfpkg_cmd_import_module(int argc, char **argv, int cpan);
 int cfpkg_cmd_import_swiftpm(int argc, char **argv);
 int cfpkg_watch_build(int argc, char **argv);
 int cfpkg_cmd_build(int argc, char **argv, const char *argv0);

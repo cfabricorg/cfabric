@@ -92,6 +92,7 @@ export PATH="$PWD/target/host/dev/bin:$PATH"
 ../cfpkg import pyproject --dry-run pyproject.toml
 ../cfpkg import requirements
 ../cfpkg import v --print ../some-v-project/v.mod
+../cfpkg import cpan --print ../some-perl-project/META.json
 ```
 
 It supports Cargo-style manifests, path/registry/local-git dependencies

@@ -243,7 +243,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
-| `cfpkg import <source> [options] [path]` | Import from `cargo`, `swiftpm`, `pyproject`, `requirements` or `v`. See `cfpkg import <source> --help` for options. |
+| `cfpkg import <source> [options] [path]` | Import from `cargo`, `swiftpm`, `pyproject`, `requirements`, `v` or `cpan`. See `cfpkg import <source> --help` for options. |
 | `cfpkg help <command>` | Show command help |
 
 Common build options:
@@ -922,6 +922,23 @@ It looks for `main.v`, `src/main.v`, `src/lib.v`, a file named after the
 package, or a single non-test V source. Use `--entry path/to/file.v` relative
 to the module to select a different source. A module declaration other than
 `module main` selects a library. Only one source is imported.
+
+## CPAN projects
+
+Run `cfpkg import cpan [directory|META.json|cpanfile]` to create a `cfperl`
+manifest. A directory selects `META.json` first, then `cpanfile`. Use
+`--entry bin/my-tool` to select a script or `--entry lib/My/Tool.pm` for a
+library. Paths are relative to the project. Local `lib/` is added to the
+Perl search path for development and release builds. Use `--print` or
+`--dry-run` to preview and `--force` to replace an existing manifest.
+
+The importer reads the distribution name, version and runtime requirements
+from CPAN metadata. A standalone `cpanfile` uses the directory name and
+version `0.1.0`. It accepts literal statements such as `requires 'JSON', '4.0';`
+and rejects other Perl code without executing it. External requirements are
+recorded in comments and must be installed separately. Versions that need
+conversion are preserved in comments. Short numeric versions are padded with
+zeros when possible, with `0.0.0` as the fallback.
 
 ## import swiftpm
 
