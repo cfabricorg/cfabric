@@ -22,9 +22,10 @@ typedef struct {
     uint8_t reg;       /* REG / MEM base: 0..15 (r8-r15 need REX in 64-bit mode).
                           Segment registers use 16+segno (es=0,cs=1,ss=2,ds=3,fs=4,gs=5). */
     uint8_t size;      /* 0 = 32-bit, 1 = 8-bit, 2 = 16-bit, 3 = 64-bit (REX.W) */
-    int32_t imm;       /* IMM value or MEM displacement */
+    int64_t imm;       /* IMM value or MEM displacement */
     int64_t imm64;     /* full IMM value (movabs) */
     bool    cr;        /* `%cr0`..`%cr4` control register */
+    bool    high_byte; /* %ah/%ch/%dh/%bh (REX would change encoding) */
     uint8_t crno;
     bool    xmm;       /* %xmm0..%xmm15 register operand */
     bool    dr;        /* `%dr0`..`%dr7` debug register */
@@ -40,6 +41,8 @@ typedef struct {
     bool    no_base;   /* MEM: baseless SIB form (disp32 + index*scale, no base) */
     bool    force_disp32; /* MEM: displacement written wide; keep mod=2 */
     bool    rip_rel;   /* MEM: disp32(%rip) form, imm is the displacement */
+    bool    pc_disp;   /* MEM: displacement is a cross-section label diff
+                          (PC32 reloc with field-offset-adjusted addend) */
     bool    abs_disp;  /* MEM: absolute disp32 (SIB 0x25), imm is the displacement */
     bool    indirect;  /* '*'/indirect form (jmp/call through operand) */
     CfStr   sym;       /* LABEL: symbol name (empty for numeric labels) */
@@ -48,7 +51,7 @@ typedef struct {
 #define X86_ASM_MAX_BYTES 32
 enum X86RelocKind {
     X86_RELOC_NONE = 0, X86_RELOC_PC32, X86_RELOC_PLT32, X86_RELOC_ABS32, X86_RELOC_ABS64,
-    X86_RELOC_PC16, X86_RELOC_ABS16
+    X86_RELOC_PC16, X86_RELOC_ABS16, X86_RELOC_ABS8, X86_RELOC_PC8
 };
 typedef struct {
     uint8_t bytes[X86_ASM_MAX_BYTES];
@@ -62,7 +65,8 @@ typedef struct {
     uint8_t reloc_width;   /* placeholder field width in bytes (2 or 4) */
     uint8_t reloc_kind;    /* enum X86RelocKind */
     uint8_t reloc_irlabel; /* target is a numeric/IR label id */
-    int32_t reloc_imm;
+    bool    reloc_pc_disp; /* PC32 mem-disp diff: addend needs field_off */
+    int64_t reloc_imm;
     CfStr reloc_sym;
 } X86AsmInsn;
 
