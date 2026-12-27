@@ -44,6 +44,7 @@ int sw_managed_type(SwiftParser *p, int type) {
     }
     if (t.kind == SW_T_CLASS) return p->classes[t.ref].deinit.name[0] != 0;
     if (t.kind == SW_T_PROTOCOL) {
+        if (sw_delegate_protocol(p->protocols[t.ref].name)) return 1;
         /* Parent constraints may still be pending during owner discovery. */
         if (p->protocols[t.ref].resolution == 2 && !p->protocols[t.ref].class_only) return 0;
         for (int i = 0; i < p->class_count; i++) {
@@ -92,6 +93,14 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
         /* The second word is the class reference. Match the concrete tag
          * before touching its layout, including for nil optional payloads. */
         int managed = 0;
+        if (sw_delegate_protocol(p->protocols[t.ref].name)) {
+            /* Tag zero denotes a Foundation object without Swift field storage. */
+            uint32_t skip = cf_new_label(line);
+            sw_node(OP_BRNZ, 0, 0, words[0], WIRE_NONE, WIRE_NONE, skip);
+            sw_refs(p, sw_type_intern(p, SW_T_NATIVE_DELEGATE, 0, 0), words + 1, op, line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+            managed = 1;
+        }
         for (int i = 0; i < p->class_count; i++) {
             SwClass *cd = &p->classes[i];
             if (!cd->deinit.name[0] || !sw_type_conforms(p, cd->type_id, t.ref)) continue;

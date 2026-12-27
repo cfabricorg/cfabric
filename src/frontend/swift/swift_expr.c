@@ -6670,6 +6670,16 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_queue_label(p, v, line);
             continue;
         }
+        if (v.type >= 0 && !strcmp(field, "delegate") && (p->types[v.type].kind == SW_T_URL_SESSION ||
+            p->types[v.type].kind == SW_T_URL_TASK || p->types[v.type].kind == SW_T_URL_DATA_TASK)) {
+            int session = p->types[v.type].kind == SW_T_URL_SESSION;
+            SwProtocol *pr = sw_protocol_requirement(p, session ? "URLSessionDelegate" : "URLSessionTaskDelegate", line);
+            if (!pr) sw_die(line, "URL session delegates require Foundation");
+            uint16_t obj = sw_objc_send(p, NULL, "delegate", v.w[0], NULL, 0);
+            v = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, pr->type_id), .n = 3,
+                        .w = {sw_compare(CC_NE, obj, sw_const(0)), sw_const(0), obj}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION && !strcmp(field, "dataTask")) {
             v = sw_session_task(p, v, line);
             continue;
@@ -8350,6 +8360,21 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, status, sw_const(SW_CANCELLED))}};
     }
     /* A following ?? or ternary ? belongs to the expression. */
+    int source = sw_is_optional(p, value.type) ? p->types[value.type].inner : value.type;
+    if ((test || conditional) && sw_is_protocol(p, source) &&
+        sw_delegate_protocol(p->protocols[p->types[source].ref].name)) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any")) sw_next(&p->lex);
+        int target = sw_parse_base_type(p);
+        const char *name = sw_is_protocol(p, target) ? sw_delegate_protocol(p->protocols[p->types[target].ref].name) : NULL;
+        if (!name) sw_die(line, "expected a Foundation delegate protocol");
+        uint16_t obj = value.w[value.n - 1], tag = value.w[value.n - 2];
+        uint16_t proto = sw_objc_lookup(p, "objc_getProtocol", name);
+        uint16_t match = sw_objc_send(p, NULL, "conformsToProtocol:", obj, &proto, 1);
+        if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, target), .n = 3,
+                       .w = {match, sw_node(OP_MUX, FLAG_PURE, 0, tag, sw_const(0), match, 0),
+                             sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), match, 0)}};
+    }
     int type = sw_parse_base_type(p);
     if (!test && !conditional && type == SW_TYPE_STRING && value.type >= 0 &&
         p->types[value.type].kind == SW_T_MUTABLE_STRING)
