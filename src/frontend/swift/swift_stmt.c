@@ -1954,6 +1954,16 @@ void sw_catch_jump(SwiftParser *p, uint16_t status, int line) {
 }
 
 static void sw_do_catch(SwiftParser *p, int line) {
+    /* A plain do introduces lexical scope only. Preserve the enclosing
+     * handler and cleanup chain for every throw out of that scope. */
+    SwLexer start = p->lex;
+    sw_skip_block(p);
+    int catches = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "catch");
+    p->lex = start;
+    if (!catches) {
+        sw_block(p);
+        return;
+    }
     SwCatch handler = {.label = cf_new_label(line), .first = p->var_count,
                        .status = sw_new_slot(p->core), .cleanup = p->cleanup};
     SwCatch *outer = p->handler;
@@ -1963,11 +1973,7 @@ static void sw_do_catch(SwiftParser *p, int line) {
     int exits = sw_function_block(p, 0);
     p->handler = outer;
     p->task_failure = failure;
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "catch")) {
-        if (handler.reached) sw_die(line, "expected catch after throwing do block");
-        return;
-    }
-    sw_next(&p->lex);
+    sw_expect_word(p, "catch");
     uint32_t done = cf_new_label(line);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, handler.label);
