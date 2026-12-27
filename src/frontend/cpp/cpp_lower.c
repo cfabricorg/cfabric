@@ -7930,6 +7930,7 @@ static CppValue lower_call(CppExpr *e) {
     {
         bool functor_candidate =
             callee->kind == CE_INDEX || callee->kind == CE_CAST ||
+            callee->kind == CE_LAMBDA ||
             callee->kind == CE_CALL || callee->kind == CE_TERN ||
             (callee->kind == CE_UN && callee->op == TOP_STAR) ||
             ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
@@ -7949,6 +7950,14 @@ static CppValue lower_call(CppExpr *e) {
                 }
                 int fowner = -1;
                 CppFunction *method = find_method_full(pv.type.struct_id, "operator()", argt9, e->nargs, 0, &fowner);
+                if (!method || (method->tpl_template >= 0 &&
+                                TU->templates[method->tpl_template].member_of >= 0)) {
+                    /* a member-template operator() (generic lambda) shadows
+                     * a previously instantiated clone with another signature */
+                    CppFunction *tm = try_member_template(pv.type.struct_id, "operator()", argt9,
+                                                          e->nargs, e->args, callee, e->line);
+                    if (tm) { method = tm; fowner = pv.type.struct_id; }
+                }
                 if (!method)
                     cpp_die(e->line, "no viable operator() for this object type");
                 CppValue fv = lower_expr(callee);
@@ -8561,6 +8570,364 @@ static CppValue emit_throw(CppExpr *expr, int line) {
  * then re-lowers it, and the probe itself does the same).  Probe results
  * are only ever used for their type, and an expr node's type is fixed for
  * its lifetime, so cache it on the node (clone_expr clears the cache). */
+static uint32_t cf_align_up32(uint32_t v, uint32_t a) {
+    return a <= 1 ? v : (v + a - 1) & ~(a - 1);
+}
+
+/* ---- lambda lowering ---- */
+static CppValue lambda_ident_lvalue(const char *name, int line) {
+    CppExpr tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.kind = CE_IDENT;
+    tmp.line = line;
+    snprintf(tmp.name, sizeof(tmp.name), "%s", name);
+    return lower_lvalue(&tmp);
+}
+
+static CppType lambda_strip_ref_type(CppType t) {
+    t.is_ref = 0;
+    t.ref_kind = 0;
+    t.dt_expr = NULL;
+    t.is_decltype_auto = false;
+    return t;
+}
+
+/* effective capture list: explicit + defaults from in-scope locals.
+ * Appends defaults into e->lam_caps (capacity 64 from the parser). */
+static void lambda_collect_captures(CppExpr *e, int line) {
+    (void)line;
+    if (e->lam_default == 0) return;
+    int mode = e->lam_default == 2 ? 1 : 0;
+    for (int i = cur_local_base; i < nvars; i++) {
+        CppVar *v = &vars[i];
+        if (!v->name[0] || !strcmp(v->name, "this")) continue;
+        if (!strncmp(v->name, "__cf_", 5)) continue;
+        if (strstr(v->name, "::")) continue;
+        bool dup = false;
+        for (int c = 0; c < e->nlam_caps; c++)
+            if (!strcmp(e->lam_caps[c].name, v->name)) dup = true;
+        if (dup || e->nlam_caps >= 64) continue;
+        CppLambdaCapture *cap = &e->lam_caps[e->nlam_caps++];
+        memset(cap, 0, sizeof(*cap));
+        snprintf(cap->name, sizeof(cap->name), "%s", v->name);
+        cap->mode = mode;
+    }
+}
+
+static int lambda_closure_struct(CppExpr *e, int line) {
+    if (e->lam_sid >= 0) return e->lam_sid;
+    lambda_collect_captures(e, line);
+    /* field types per capture */
+    typedef struct { char name[128]; CppType type; } LamField;
+    LamField fields[64];
+    int nf = 0;
+    for (int c = 0; c < e->nlam_caps; c++) {
+        CppLambdaCapture *cap = &e->lam_caps[c];
+        LamField *lf = &fields[nf++];
+        memset(lf, 0, sizeof(*lf));
+        if (cap->mode == 2 || cap->mode == 3) {
+            snprintf(lf->name, sizeof(lf->name), "%s", "__this");
+            lf->type = cpp_type_scalar(TY_VOID);
+            lf->type.ptr = 1;
+            continue;
+        }
+        snprintf(lf->name, sizeof(lf->name), "%s", cap->name);
+        CppType ct;
+        if (cap->init) {
+            int saved = noemit;
+            noemit++;
+            CppValue pv = lower_expr(cap->init);
+            noemit = saved;
+            ct = pv.type;
+        } else {
+            CppValue lv = lambda_ident_lvalue(cap->name, line);
+            ct = lv.type;
+        }
+        ct = lambda_strip_ref_type(ct);
+        if (cap->mode == 1) ct.ptr++;
+        lf->type = ct;
+    }
+    if (TU->nstruct == TU->struct_cap) {
+        TU->struct_cap = TU->struct_cap ? TU->struct_cap * 2 : 32;
+        TU->structs = realloc(TU->structs, (size_t)TU->struct_cap * sizeof(CppStruct));
+    }
+    int sid = TU->nstruct++;
+    CppStruct *s = &TU->structs[sid];
+    memset(s, 0, sizeof(*s));
+    snprintf(s->name, sizeof(s->name), "__cf_lambda_%d", sid);
+    s->dtor_fn = -1;
+    s->dep_proto = -1;
+    s->vtable_off = -1;
+    s->vtable_gv = -1;
+    s->tpl_template = -1;
+    s->ns_id = cur_fn_ns;
+    s->is_class = true;
+    s->align = 1;
+    uint32_t off = 0, maxal = 1;
+    s->nfields = nf;
+    for (int i = 0; i < nf; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].name);
+        f->type = fields[i].type;
+        f->size = cpp_type_size(&fields[i].type);
+        uint32_t al = cpp_type_align(&fields[i].type);
+        if (al > maxal) maxal = al;
+        off = cf_align_up32(off, al);
+        f->offset = off;
+        off += f->size;
+    }
+    s->align = maxal;
+    s->size = cf_align_up32(off, maxal);
+    s->ir_id = (int)g_cf.struct_count++;
+    if (s->ir_id >= MAX_STRUCTS) cpp_die(line, "cpp: too many structs");
+    register_struct_ir_lower(s);
+    e->lam_sid = sid;
+    return sid;
+}
+
+static CppExpr *lambda_first_return_expr(CppStmt *top) {
+    CppStmt *stack2[256];
+    int sp = 0;
+    if (!top) return NULL;
+    stack2[sp++] = top;
+    while (sp > 0) {
+        CppStmt *cs = stack2[--sp];
+        if (cs->kind == CS_RETURN) return cs->expr; /* may be NULL (bare return) */
+        for (int bi = 0; bi < cs->nbody && sp < 256; bi++) stack2[sp++] = cs->body[bi];
+        if (sp < 256 && cs->s1) stack2[sp++] = cs->s1;
+        if (sp < 256 && cs->s2) stack2[sp++] = cs->s2;
+        if (sp < 256 && cs->s3) stack2[sp++] = cs->s3;
+    }
+    return NULL;
+}
+
+static CppType lambda_deduce_ret(CppExpr *e, int sid, int line) {
+    if (e->lam_has_ret) return e->lam_ret;
+    CppExpr *rex = lambda_first_return_expr(e->stmt);
+    if (!rex) return cpp_type_scalar(TY_VOID);
+    /* probe with a fake this + ref-capture vars in scope */
+    int saved_nvars = nvars;
+    CppType cpt = cpp_type_scalar(TY_VOID);
+    cpt.struct_id = sid;
+    cpt.ptr = 1;
+    uint32_t sz = cpp_type_size(&(CppType){.struct_id = sid});
+    uint32_t toff = stack_alloc(sz ? sz : 8, 8);
+    uint16_t taddr = stack_addr(toff);
+    uint32_t soff = stack_alloc(8, 8);
+    CppVar *tv = var_push("this", cpt);
+    tv->off = soff;
+    store_at(stack_addr(soff), &cpt, 0, taddr);
+    for (int c = 0; c < e->nlam_caps; c++) {
+        CppLambdaCapture *cap = &e->lam_caps[c];
+        if (cap->mode != 1) continue;
+        CppField *f = lookup_field(sid, cap->name, NULL, NULL, 0);
+        if (!f) continue;
+        CppType rt = f->type;
+        rt.ptr--;
+        rt.is_ref = 1;
+        rt.ref_kind = 1;
+        uint32_t slot = stack_alloc(8, 8);
+        CppVar *v = var_push(cap->name, rt);
+        v->off = slot;
+        CppType pt2 = rt;
+        pt2.is_ref = 0;
+        pt2.ptr++;
+        store_at(stack_addr(slot), &pt2, 0, const_int(0));
+    }
+    for (int i = 0; i < e->nlam_params; i++) {
+        if (!e->lam_params[i].name[0]) continue;
+        CppVar *v = var_push(e->lam_params[i].name, e->lam_params[i].type);
+        v->off = stack_alloc(8, 8);
+    }
+    int saved = noemit;
+    noemit++;
+    CppValue pv = lower_expr(rex);
+    noemit = saved;
+    nvars = saved_nvars;
+    CppType rt = pv.type;
+    rt = lambda_strip_ref_type(rt);
+    if (rt.ndims > 0) rt = decay_type(&rt);
+    (void)line;
+    return rt;
+}
+
+static void lambda_ensure_operator(CppExpr *e, int line) {
+    if (e->lam_fn >= 0 || e->lam_fn == -2) return;
+    int sid = e->lam_sid;
+    bool generic = false;
+    for (int i = 0; i < e->nlam_params; i++)
+        if (e->lam_params[i].type.is_auto) generic = true;
+    if (generic) {
+        /* register operator() as a member function template */
+        if (TU->ntemplate == TU->template_cap) {
+            TU->template_cap = TU->template_cap ? TU->template_cap * 2 : 16;
+            TU->templates = realloc(TU->templates, (size_t)TU->template_cap * sizeof(CppTemplate));
+        }
+        int tidx = TU->ntemplate++;
+        CppTemplate *mt = &TU->templates[tidx];
+        memset(mt, 0, sizeof(*mt));
+        mt->is_class = false;
+        mt->member_of = sid;
+        mt->member_param_base = 0;
+        snprintf(mt->name, sizeof(mt->name), "%s", "operator()");
+        CppFunction *pf = &mt->proto_fn;
+        memset(pf, 0, sizeof(*pf));
+        pf->core = -1;
+        pf->extern_id = -1;
+        pf->is_tpl_prototype = true;
+        pf->is_method = true;
+        pf->is_lambda_op = true;
+        pf->lam_caps = e->lam_caps;
+        pf->nlam_caps = e->nlam_caps;
+        snprintf(pf->name, sizeof(pf->name), "%s", "operator()");
+        pf->this_struct = sid;
+        pf->ns_id = TU->structs[sid].ns_id;
+        pf->body = e->stmt;
+        pf->defined = true;
+        pf->params[0].type = cpp_type_scalar(TY_VOID);
+        pf->params[0].type.struct_id = sid;
+        pf->params[0].type.ptr = 1;
+        snprintf(pf->params[0].name, sizeof(pf->params[0].name), "%s", "this");
+        int tp = 0;
+        pf->nparams = 1;
+        for (int i = 0; i < e->nlam_params; i++) {
+            CppParam *lp = &pf->params[pf->nparams++];
+            *lp = e->lam_params[i];
+            if (lp->type.is_auto) {
+                CppType tt = cpp_type_scalar(TY_VOID);
+                tt.template_param = tp;
+                tt.ptr = lp->type.ptr;
+                tt.is_ref = lp->type.is_ref;
+                tt.ref_kind = lp->type.ref_kind;
+                tt.is_const = lp->type.is_const;
+                lp->type = tt;
+                if (tp < CPP_MAX_TPL_PARAMS) {
+                    mt->param_is_value[tp] = 0;
+                    snprintf(mt->param_names[tp], sizeof(mt->param_names[0]), "auto%d", tp);
+                }
+                tp++;
+            }
+        }
+        mt->nparams = tp;
+        pf->variadic = e->lam_variadic;
+        pf->ret = e->lam_has_ret ? e->lam_ret : cpp_type_scalar(TY_VOID);
+        if (!e->lam_has_ret && pf->nparams > 1)
+            pf->ret = pf->params[1].type;
+        e->lam_fn = -2;
+        return;
+    }
+    /* concrete operator() */
+    CppType ret = lambda_deduce_ret(e, sid, line);
+    if (TU->nfn == TU->fn_cap) {
+        TU->fn_cap = TU->fn_cap ? TU->fn_cap * 2 : 32;
+        TU->fns = realloc(TU->fns, (size_t)TU->fn_cap * sizeof(CppFunction));
+    }
+    int fidx = TU->nfn++;
+    CppFunction *fn = &TU->fns[fidx];
+    memset(fn, 0, sizeof(*fn));
+    fn->core = -1;
+    fn->extern_id = -1;
+    fn->tpl_template = -1;
+    fn->this_struct = sid;
+    fn->is_method = true;
+    fn->is_lambda_op = true;
+    fn->lam_caps = e->lam_caps;
+    fn->nlam_caps = e->nlam_caps;
+    snprintf(fn->name, sizeof(fn->name), "%s", "operator()");
+    fn->ns_id = TU->structs[sid].ns_id;
+    {
+        char path[256];
+        cpp_ns_path(TU, fn->ns_id, path, sizeof(path), false);
+        if (path[0]) snprintf(fn->ns, sizeof(fn->ns), "%s::%s", path, TU->structs[sid].name);
+        else snprintf(fn->ns, sizeof(fn->ns), "%s", TU->structs[sid].name);
+    }
+    fn->ret = ret;
+    fn->body = e->stmt;
+    fn->defined = true;
+    fn->variadic = e->lam_variadic;
+    fn->params[0].type = cpp_type_scalar(TY_VOID);
+    fn->params[0].type.struct_id = sid;
+    fn->params[0].type.ptr = 1;
+    snprintf(fn->params[0].name, sizeof(fn->params[0].name), "%s", "this");
+    fn->nparams = 1 + e->nlam_params;
+    for (int i = 0; i < e->nlam_params; i++)
+        fn->params[1 + i] = e->lam_params[i];
+    cpp_mangle_function(fn, fn->mangled, sizeof(fn->mangled));
+    register_function_core(&TU->fns[fidx]);
+    TU->structs[sid].method_ids[TU->structs[sid].nmethods++] = fidx;
+    e->lam_fn = fidx;
+}
+
+static CppValue lower_lambda(CppExpr *e) {
+    int line = e->line;
+    int sid = lambda_closure_struct(e, line);
+    lambda_ensure_operator(e, line);
+    CppStruct *cs = &TU->structs[sid];
+    CppType ct = cpp_type_scalar(TY_VOID);
+    ct.struct_id = sid;
+    uint32_t sz = cpp_type_size(&ct);
+    uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&ct));
+    uint16_t addr = stack_addr(off);
+    zero_fill(addr, sz, line);
+    for (int c = 0; c < e->nlam_caps; c++) {
+        CppLambdaCapture *cap = &e->lam_caps[c];
+        const char *fname = (cap->mode >= 2) ? "__this" : cap->name;
+        CppField *f = NULL;
+        for (int i = 0; i < cs->nfields; i++)
+            if (!strcmp(cs->fields[i].name, fname)) f = &cs->fields[i];
+        if (!f) continue;
+        uint16_t dst = add_off(addr, (int32_t)f->offset);
+        if (cap->mode == 2 || cap->mode == 3) {
+            CppVar *tv = var_lookup("this");
+            if (tv) {
+                CppType pt3 = cpp_type_scalar(TY_VOID);
+                pt3.ptr = 1;
+                uint16_t pv2 = load_at(stack_addr(tv->off), &tv->type, 0);
+                store_at(dst, &pt3, 0, pv2);
+            }
+            continue;
+        }
+        if (cap->init) {
+            CppValue iv = lower_expr(cap->init);
+            if (cap->mode == 1) {
+                uint16_t paddr;
+                if (iv.lvalue) {
+                    paddr = iv.addr;
+                } else {
+                    /* materialize a temporary for the reference-init */
+                    CppType et = lambda_strip_ref_type(iv.type);
+                    uint32_t tsz2 = cpp_type_size(&et);
+                    uint32_t toff2 = stack_alloc(tsz2 ? tsz2 : 8, cpp_type_align(&et));
+                    paddr = stack_addr(toff2);
+                    zero_fill(paddr, tsz2 ? tsz2 : 8, line);
+                    if (et.struct_id >= 0 && et.ptr == 0)
+                        node(OP_MEM_BLOCK, 0, 0, paddr, iv.wire, (int32_t)(tsz2 ? tsz2 : 8));
+                    else
+                        store_at(paddr, &et, 0, convert_wire(iv.wire, &iv.type, &et, line));
+                }
+                store_at(dst, &f->type, 0, paddr);
+            } else if (f->type.struct_id >= 0 && f->type.ptr == 0 && f->type.ndims == 0) {
+                uint16_t src = iv.lvalue ? iv.addr : iv.wire;
+                node(OP_MEM_BLOCK, 0, 0, dst, src, (int32_t)cpp_type_size(&f->type));
+            } else {
+                store_at(dst, &f->type, 0, convert_wire(rvalue_of(iv), &iv.type, &f->type, line));
+            }
+            continue;
+        }
+        CppValue lv = lambda_ident_lvalue(cap->name, line);
+        if (cap->mode == 1) {
+            store_at(dst, &f->type, 0, lv.addr);
+        } else if (f->type.struct_id >= 0 && f->type.ptr == 0 && f->type.ndims == 0) {
+            node(OP_MEM_BLOCK, 0, 0, dst, lv.addr, (int32_t)cpp_type_size(&f->type));
+        } else {
+            store_at(dst, &f->type, 0,
+                     convert_wire(load_at(lv.addr, &lv.type, 0), &lv.type, &f->type, line));
+        }
+    }
+    return make_value(addr, ct);
+}
+
 static CppValue probe_expr_type(CppExpr *sub) {
     if (!sub) return make_value(WIRE_NONE, cpp_type_scalar(TY_I64));
     if (sub->probe_cached) return make_value(WIRE_NONE, sub->probe_type);
@@ -9635,6 +10002,8 @@ static CppValue lower_expr(CppExpr *e) {
             return make_value(WIRE_NONE, ilt);
         }
         cpp_die(e->line, "initializer list in this context is not supported yet");
+    case CE_LAMBDA:
+        return lower_lambda(e);
     case CE_STMTEXPR: {
         scope_push();
         if (e->stmt)
@@ -9719,8 +10088,44 @@ static int continue_floors[64];
 
 static void lower_stmt(CppStmt *s);
 
+/* Resolve a decltype/decltype(auto) type by probing its expression.
+ * Declarator suffixes (ptr/ref beyond the decltype itself) are in t. */
+static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
+    if (t.dt_expr) {
+        (void)line;
+        int saved = noemit;
+        noemit++;
+        CppValue v = lower_expr(t.dt_expr);
+        noemit = saved;
+        CppType rt = v.type;
+        rt.dt_expr = NULL;
+        rt.is_decltype_auto = false;
+        rt.ptr += t.ptr;
+        if (t.is_ref) { rt.is_ref = 1; rt.ref_kind = t.ref_kind; }
+        else if (v.lvalue) { rt.is_ref = 1; rt.ref_kind = 1; }
+        rt.is_const = t.is_const;
+        rt.is_volatile = t.is_volatile;
+        return rt;
+    }
+    if (t.is_decltype_auto && init_hint) {
+        int saved = noemit;
+        noemit++;
+        CppValue v = lower_expr(init_hint);
+        noemit = saved;
+        CppType rt = v.type;
+        rt.dt_expr = NULL;
+        rt.is_decltype_auto = false;
+        rt.is_auto = false;
+        rt.ptr += t.ptr;
+        if (t.is_ref) { rt.is_ref = 1; rt.ref_kind = t.ref_kind; }
+        else if (v.lvalue) { rt.is_ref = 1; rt.ref_kind = 1; }
+        return rt;
+    }
+    return t;
+}
+
 static void lower_one_decl(CppDeclarator *cd, int line) {
-    CppType type = cd->type;
+    CppType type = resolve_decltype_type(cd->type, cd->init, line);
     if (cd->is_static) {
         char mangled[256];
         snprintf(mangled, sizeof(mangled), "__cf_cpp_slocal_%d_%s", static_counter++, cd->name);
@@ -10841,6 +11246,52 @@ static void lower_function(CppFunction *fn) {
     fn_nlabels = 0;
     collect_labels(fn->body);
     scope_push();
+    /* resolve decltype parameter/return types (globals in scope now) */
+    for (int i = 0; i < fn->nparams; i++)
+        fn->params[i].type = resolve_decltype_type(fn->params[i].type, NULL, 0);
+    if ((fn->ret.dt_expr || fn->ret.is_decltype_auto) && !is_main) {
+        CppType resolved;
+        if (fn->ret.is_decltype_auto && !fn->ret.dt_expr) {
+            /* deduce from the first return statement, if any */
+            resolved = cpp_type_scalar(TY_VOID);
+            CppExpr *rex = NULL;
+            {
+                /* small recursive search via a stack-free walk */
+                CppStmt *stack2[128];
+                int sp = 0;
+                if (fn->body) stack2[sp++] = fn->body;
+                while (sp > 0 && !rex) {
+                    CppStmt *cs = stack2[--sp];
+                    if (cs->kind == CS_RETURN && cs->expr) { rex = cs->expr; break; }
+                    for (int bi = 0; bi < cs->nbody && sp < 128; bi++) stack2[sp++] = cs->body[bi];
+                    if (sp < 128 && cs->s1) stack2[sp++] = cs->s1;
+                    if (sp < 128 && cs->s2) stack2[sp++] = cs->s2;
+                    if (sp < 128 && cs->s3) stack2[sp++] = cs->s3;
+                }
+            }
+            if (rex) {
+                int saved_noemit6 = noemit;
+                noemit++;
+                CppValue pv = lower_expr(rex);
+                noemit = saved_noemit6;
+                resolved = pv.type;
+                if (pv.lvalue) { resolved.is_ref = 1; resolved.ref_kind = 1; }
+            }
+        } else {
+            resolved = resolve_decltype_type(fn->ret, NULL, 0);
+        }
+        fn->ret = resolved;
+        cur_ret = resolved;
+        cur_has_out = ret_by_value_struct(fn);
+        if (cur_has_out) {
+            c->ret_type = (CType){.base = TY_VOID, .ptr_depth = 1};
+            c->no_inline = true;
+        } else {
+            CppType rt = resolved;
+            if (rt.is_ref) { rt.is_ref = 0; rt.ptr++; }
+            c->ret_type = abi_type(&rt);
+        }
+    }
     /* parameter flops first: slot index == core parameter index
      * (hidden return slot, when present, is core parameter 0) */
     if (cur_has_out) {
@@ -10869,7 +11320,8 @@ static void lower_function(CppFunction *fn) {
         uint8_t fl = FLAG_PURE | (type_is_float(&p->type) ? FLAG_FLOAT : 0) |
                      (type_is_float(&p->type) && p->type.base == TY_F32 ? FLAG_F32 : 0);
         uint16_t w = node(OP_FFLOP_RD, fl, 0, WIRE_NONE, WIRE_NONE, (int32_t)param_slots[i]);
-        CppType vt = p->type;
+        CppType vt = resolve_decltype_type(p->type, NULL, 0);
+        p->type = vt;
         uint32_t sz;
         uint32_t off;
         if (vt.is_ref) {
@@ -10907,6 +11359,35 @@ static void lower_function(CppFunction *fn) {
             CppVar *v = var_push(p->name, vt);
             v->off = off;
             store_at(stack_addr(off), &vt, 0, w);
+        }
+    }
+    if (fn->is_lambda_op && fn->lam_caps) {
+        /* reference captures: bind local ref vars to the stored pointers
+         * (copy captures resolve through the this-field path instead) */
+        CppVar *tvv = var_lookup("this");
+        if (tvv) {
+            uint16_t tbase = load_at(stack_addr(tvv->off), &tvv->type, 0);
+            for (int c = 0; c < fn->nlam_caps; c++) {
+                CppLambdaCapture *cap = &fn->lam_caps[c];
+                if (cap->mode != 1) continue;
+                CppField *f = NULL;
+                for (int i = 0; i < TU->structs[fn->this_struct].nfields; i++)
+                    if (!strcmp(TU->structs[fn->this_struct].fields[i].name, cap->name))
+                        f = &TU->structs[fn->this_struct].fields[i];
+                if (!f) continue;
+                uint16_t pval = load_at(add_off(tbase, (int32_t)f->offset), &f->type, 0);
+                CppType rt = f->type;
+                rt.ptr--;
+                rt.is_ref = 1;
+                rt.ref_kind = 1;
+                uint32_t slot = stack_alloc(8, 8);
+                CppVar *v = var_push(cap->name, rt);
+                v->off = slot;
+                CppType pt2 = rt;
+                pt2.is_ref = 0;
+                pt2.ptr++;
+                store_at(stack_addr(slot), &pt2, 0, pval);
+            }
         }
     }
     if (fn_has_va_hidden(fn) && !is_main) {

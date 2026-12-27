@@ -578,6 +578,25 @@ CASES = [
      '  std::cout << c.v << std::endl;\n'
      '  return 0; }\n',
      "", "3 6\n3\n5 5\n2\n", 0),
+    ("lambdas",
+     '#include <iostream>\n'
+     'int main(){\n'
+     '  auto x1 = []() {};\n'
+     '  x1();\n'
+     '  auto x3 = []() { return 1; };\n'
+     '  std::cout << x3() << std::endl;\n'
+     '  int y = 10;\n'
+     '  auto add = [y](int z) { return y + z; };\n'
+     '  std::cout << add(5) << std::endl;\n'
+     '  auto addr = [&y](int z) { y += z; };\n'
+     '  addr(1);\n'
+     '  auto twice = [](auto v) { return v + v; };\n'
+     '  std::cout << twice(21) << " " << twice(2.5) << " " << y << std::endl;\n'
+     '  std::cout << [](int a){ return a * 3; }(7) << std::endl;\n'
+     '  auto cap = [=](int z) { return y + z; };\n'
+     '  std::cout << cap(100) << std::endl;\n'
+     '  return 0; }\n',
+     "", "1\n15\n42 5 11\n21\n111\n", 0),
     ("variable-templates",
      '#include <iostream>\n'
      'template <class T> T vt = T(123);\n'

@@ -22,6 +22,7 @@ void cpp_compile_pipeline(const char *source, const char *path);
 #define CPP_MAX_PARAMS 127
 
 typedef struct CppExpr CppExpr;
+typedef struct CppParam CppParam;
 typedef struct CppStmt CppStmt;
 
 typedef struct CppType {
@@ -40,6 +41,8 @@ typedef struct CppType {
     int32_t dims[CPP_MAX_DIMS];
     uint8_t ndims;
     CppExpr *size_expr;   /* unresolved array bound (std::array) */
+    CppExpr *dt_expr;     /* decltype(expr): resolved at lowering */
+    bool is_decltype_auto; /* decltype(auto): deduced from init/return */
 } CppType;
 
 enum CppAccess { CPP_ACC_PUBLIC = 0, CPP_ACC_PRIVATE = 1, CPP_ACC_PROTECTED = 2 };
@@ -140,8 +143,14 @@ enum CppExprKind {
     CE_INT, CE_FLOAT, CE_CHAR, CE_STR, CE_IDENT, CE_BIN, CE_UN, CE_POST,
     CE_ASSIGN, CE_CALL, CE_INDEX, CE_MEMBER, CE_CAST, CE_TERN, CE_SIZEOF,
     CE_NEW, CE_DELETE, CE_SCOPE_IDENT, CE_INITLIST, CE_THIS, CE_MEMBERPTR,
-    CE_THROW, CE_STMTEXPR, CE_TYPEID
+    CE_THROW, CE_STMTEXPR, CE_TYPEID, CE_LAMBDA
 };
+
+typedef struct {
+    char name[128];
+    int mode;        /* 0 copy, 1 reference, 2 this copy, 3 this ref */
+    CppExpr *init;   /* init-capture initializer, else NULL */
+} CppLambdaCapture;
 
 struct CppExpr {
     int kind;
@@ -165,6 +174,18 @@ struct CppExpr {
     int64_t extra;        /* array length for new[] */
     CppType probe_type;   /* memoized noemit-probe type (see probe_expr_type) */
     bool probe_cached;
+    /* lambda definition (CE_LAMBDA) */
+    CppLambdaCapture *lam_caps;
+    int nlam_caps;
+    int lam_default;      /* 0 none, 1 copy, 2 reference */
+    CppParam *lam_params;
+    int nlam_params;
+    bool lam_variadic;
+    bool lam_mutable;
+    CppType lam_ret;
+    bool lam_has_ret;
+    int lam_sid;          /* closure struct id cache, -1 = none */
+    int lam_fn;           /* operator() fn index cache, -1 = none */
 };
 
 /* statements */
@@ -204,11 +225,11 @@ struct CppStmt {
     bool using_is_namespace;
 };
 
-typedef struct CppParam {
+struct CppParam {
     char name[128];
     CppType type;
     CppExpr *deflt;
-} CppParam;
+};
 
 typedef struct CppCtorInit {
     char field[128];
@@ -233,6 +254,9 @@ typedef struct CppFunction {
     bool is_virtual;
     bool is_static_member;
     bool is_conversion;   /* operator T() */
+    bool is_lambda_op;    /* synthesized lambda operator() */
+    CppLambdaCapture *lam_caps;
+    int nlam_caps;
     uint8_t linkage;      /* 0 external, 1 internal (static/anon-ns), 2 inline */
     CppType ret;
     CppParam params[CPP_MAX_PARAMS];

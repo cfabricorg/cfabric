@@ -566,9 +566,32 @@ static bool find_variable_template(const char *qname) {
     return false;
 }
 
+static CppExpr *parse_lambda(void);
+
 static CppExpr *parse_primary(void) {
     const CppTok *t = cur();
     int line = t->line;
+    if (t->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
+        /* attribute specifier [[...]]: skipped (C++11 attributes) */
+        advance();
+        advance();
+        int depth = 1;
+        while (cur()->kind != TOP_EOF && depth > 0) {
+            if (cur()->kind == TOP_LBRACK) depth++;
+            else if (cur()->kind == TOP_RBRACK && tok_at(1)->kind == TOP_RBRACK) {
+                advance();
+                advance();
+                depth--;
+                continue;
+            }
+            advance();
+        }
+        return parse_primary();
+    }
+    if (t->kind == TOP_LBRACK) {
+        /* lambda: [captures] (params) [specs] { body } */
+        return parse_lambda();
+    }
     if (t->kind == TOP_INT) {
         CppExpr *e = new_expr(CE_INT, line);
         e->ival = t->ival;
@@ -3355,6 +3378,98 @@ static int make_dep_instantiation(int proto_sid, CppType *targs, CppExpr **texpr
     return id;
 }
 
+static CppExpr *parse_lambda(void) {
+    int line = cur()->line;
+    CppExpr *e = new_expr(CE_LAMBDA, line);
+    e->lam_sid = -1;
+    e->lam_fn = -1;
+    e->lam_caps = cpp_alloc(sizeof(CppLambdaCapture) * 64);
+    advance(); /* '[' */
+    bool first = true;
+    for (;;) {
+        if (cur()->kind == TOP_RBRACK) { advance(); break; }
+        if (cur()->kind == TOP_EOF) cpp_die(line, "unterminated lambda capture list");
+        if (first && cur()->kind == TOP_ASSIGN &&
+            (tok_at(1)->kind == TOP_RBRACK || tok_at(1)->kind == TOP_COMMA)) {
+            e->lam_default = 1;
+            advance();
+            first = false;
+            if (accept(TOP_COMMA)) continue;
+            continue;
+        }
+        if (first && cur()->kind == TOP_AMP &&
+            (tok_at(1)->kind == TOP_RBRACK || tok_at(1)->kind == TOP_COMMA)) {
+            e->lam_default = 2;
+            advance();
+            first = false;
+            if (accept(TOP_COMMA)) continue;
+            continue;
+        }
+        first = false;
+        if (e->nlam_caps >= 64) cpp_die(line, "too many lambda captures");
+        CppLambdaCapture *cap = &e->lam_caps[e->nlam_caps];
+        memset(cap, 0, sizeof(*cap));
+        cap->mode = 0;
+        if (cur()->kind == TOP_STAR) {
+            advance();
+            cap->mode = 3; /* [*this] */
+            if (!is_ident("this")) cpp_die(line, "expected 'this' in lambda capture");
+        } else if (cur()->kind == TOP_AMP) {
+            advance();
+            cap->mode = 1;
+        }
+        if (is_ident("this")) {
+            snprintf(cap->name, sizeof(cap->name), "%s", "this");
+            if (cap->mode == 0) cap->mode = 2;
+            advance();
+        } else if (cur()->kind == TOP_IDENT) {
+            snprintf(cap->name, sizeof(cap->name), "%s", cur()->text);
+            advance();
+        } else {
+            cpp_die(cur()->line, "expected capture name in lambda");
+        }
+        if (accept(TOP_ASSIGN)) {
+            cap->init = parse_assign_expr();
+        } else if (cur()->kind == TOP_LBRACE) {
+            cap->init = parse_primary();
+        }
+        e->nlam_caps++;
+        if (accept(TOP_COMMA)) continue;
+        if (cur()->kind == TOP_RBRACK) { advance(); break; }
+        cpp_die(cur()->line, "expected ',' or ']' in lambda capture list");
+    }
+    if (cur()->kind == TOP_LPAREN) {
+        e->lam_params = cpp_alloc(sizeof(CppParam) * CPP_MAX_PARAMS);
+        parse_params(e->lam_params, &e->nlam_params, &e->lam_variadic);
+    }
+    for (;;) {
+        if (is_ident("mutable")) { e->lam_mutable = true; advance(); continue; }
+        if (is_ident("constexpr")) { advance(); continue; }
+        if (is_ident("noexcept")) {
+            advance();
+            if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            continue;
+        }
+        if (is_ident("consteval")) { advance(); continue; }
+        break;
+    }
+    if (cur()->kind == TOP_ARROW) {
+        advance();
+        SpecFlags fl3;
+        memset(&fl3, 0, sizeof(fl3));
+        bool def4 = false;
+        e->lam_ret = parse_decl_type(&fl3, &def4);
+        while (accept(TOP_STAR)) { e->lam_ret.ptr++; accept_ident("const"); }
+        if (accept(TOP_LAND)) { e->lam_ret.is_ref = 1; e->lam_ret.ref_kind = 2; }
+        else if (accept(TOP_AMP)) { e->lam_ret.is_ref = 1; e->lam_ret.ref_kind = 1; }
+        e->lam_has_ret = true;
+    }
+    if (cur()->kind != TOP_LBRACE)
+        cpp_die(cur()->line, "expected lambda body");
+    e->stmt = parse_stmt();
+    return e;
+}
+
 static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     CppType t = cpp_type_scalar(TY_VOID);
     bool seen = false;
@@ -3370,6 +3485,22 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (!strcmp(w, "const")) t.is_const = 1;
             advance();
             seen = true;
+            continue;
+        }
+        if (!strcmp(w, "decltype") && tok_at(1)->kind == TOP_LPAREN && !have_type) {
+            advance();
+            advance(); /* '(' */
+            if (is_ident("auto") && tok_at(1)->kind == TOP_RPAREN) {
+                advance();
+                advance();
+                t.is_decltype_auto = true;
+                t.is_auto = true;
+            } else {
+                t.dt_expr = parse_expr(true);
+                expect(TOP_RPAREN, "')' after decltype");
+            }
+            seen = true;
+            have_type = true;
             continue;
         }
         if (!strcmp(w, "static")) { flags->is_static = true; advance(); seen = true; continue; }
@@ -4345,6 +4476,7 @@ static bool is_decl_start(void) {
     const CppTok *t = cur();
     if (t->kind != TOP_IDENT) return false;
     if (is_type_start_word(t->text)) return true;
+    if (!strcmp(t->text, "decltype") && tok_at(1)->kind == TOP_LPAREN) return true;
     if (typedef_find_scoped(t->text)) return true;
     /* qualified call `A::f(...)` is an expression, not a declaration */
     if (tok_at(1)->kind == TOP_COLONCOLON) {
@@ -4448,6 +4580,8 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         type.struct_id = base.struct_id;
         type.template_param = base.template_param;
         type.ptr += base.ptr;
+        type.dt_expr = base.dt_expr;
+        if (base.is_decltype_auto) type.is_decltype_auto = 1;
         if (base.is_auto) type.is_auto = 1;
         if (base.is_const) type.is_const = 1;
         type.ndims = d.type.ndims;
