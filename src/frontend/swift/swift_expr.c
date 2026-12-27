@@ -8390,9 +8390,20 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
         sw_delegate_protocol(p->protocols[p->types[source].ref].name)) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any")) sw_next(&p->lex);
         int target = sw_parse_base_type(p);
-        const char *name = sw_is_protocol(p, target) ? sw_delegate_protocol(p->protocols[p->types[target].ref].name) : NULL;
-        if (!name) sw_die(line, "expected a Foundation delegate protocol");
         uint16_t obj = value.w[value.n - 1], tag = value.w[value.n - 2];
+        if (sw_is_class(p, target) && p->classes[p->types[target].ref].nsobject) {
+            SwClass *cd = &p->classes[p->types[target].ref];
+            uint16_t slot = sw_glob_addr(cd->objc_class_off);
+            uint16_t cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t actual = sw_call_import(p, cf_objc_extern("object_getClass", '@', "@"), &obj, 1);
+            uint16_t match = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, sw_compare(CC_NE, cls, sw_const(0)),
+                                     sw_compare(CC_EQ, actual, cls), WIRE_NONE, 0);
+            if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
+            return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, target), .n = 2,
+                           .w = {match, sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), match, 0)}};
+        }
+        const char *name = sw_is_protocol(p, target) ? sw_delegate_protocol(p->protocols[p->types[target].ref].name) : NULL;
+        if (!name) sw_die(line, "expected a Foundation delegate protocol or NSObject subclass");
         uint16_t proto = sw_objc_lookup(p, "objc_getProtocol", name);
         uint16_t match = sw_objc_send(p, NULL, "conformsToProtocol:", obj, &proto, 1);
         if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};

@@ -3016,6 +3016,11 @@ assigned:
                 sw_store_binding(p, target, sw_components_set(p, target, path[0], value, path_line), path_line);
                 return;
             }
+            if (path_n == 1 && !strcmp(path[0], "delegate") && v->type >= 0 &&
+                (p->types[v->type].kind == SW_T_URL_DATA_TASK || p->types[v->type].kind == SW_T_URL_TASK)) {
+                sw_task_delegate_set(p, sw_read_var(p, v), value, path_line);
+                return;
+            }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_PROCESS) {
                 sw_process_set(p, sw_read_var(p, v), path[0], value, path_line);
                 return;

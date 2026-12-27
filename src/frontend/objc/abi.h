@@ -191,6 +191,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"sessionWithConfiguration:delegate:delegateQueue:", "NSURLSession", '@', "@@@", false},
         {"invalidateAndCancel", NULL, 'v', "", false},
         {"finishTasksAndInvalidate", NULL, 'v', "", false},
+        {"setDelegate:", NULL, 'v', "@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},
