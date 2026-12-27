@@ -6821,7 +6821,7 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             cpp_ns_path(TU, TU->structs[tmpl->var_owner].ns_id, path, sizeof(path), false);
             char want[384];
             const char *on = TU->structs[tmpl->var_owner].name;
-            char *lt = strchr(on, '<');
+            const char *lt = strchr(on, '<');
             char oname[192];
             snprintf(oname, sizeof(oname), "%s", on);
             if (lt) oname[lt - on] = '\0';

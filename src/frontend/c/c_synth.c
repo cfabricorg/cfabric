@@ -51,7 +51,7 @@ typedef struct {
 enum ObjectBodyKind { OBJECT_BODY_WORKER, OBJECT_BODY_STATIC, OBJECT_BODY_BARRIER, OBJECT_BODY_UNSAFE };
 
 typedef struct {
-    int      core_id;
+    uint32_t core_id;
     uint32_t body_tok;     /* Token index of '{' */
     uint32_t body_end;
     uint32_t param_scope;  /* tags declared in the parameter list */
@@ -2290,11 +2290,11 @@ static void record_glob_init(uint32_t off, uint8_t mk, int64_t val) {
     if (object && (off & 7u) + width > 8) {
         for (uint32_t i = 0; i < width; i++) {
             uint8_t byte = (uint8_t)((uint64_t)val >> (8 * i));
-            cf_record_global_initializer((GlobalInit){off + i, MEM_U8, INIT_VALUE, 0, byte});
+            cf_record_global_initializer((GlobalInit){off + i, MEM_U8, INIT_VALUE, 0, byte, 0});
         }
         return;
     }
-    cf_record_global_initializer((GlobalInit){off, mk, INIT_VALUE, 0, val});
+    cf_record_global_initializer((GlobalInit){off, mk, INIT_VALUE, 0, val, 0});
 }
 
 static int64_t parse_const_val_for_type(CType ty);
@@ -2312,7 +2312,7 @@ static void parse_global_bitfield(uint32_t off, const StructField *field) {
         if (count > width) count = width;
         uint8_t mask = (uint8_t)(bit_mask(count) << shift);
         uint8_t bits = (uint8_t)((val << shift) & mask);
-        cf_record_global_initializer((GlobalInit){off++, MEM_U8, INIT_MASKED_BYTE, mask, bits});
+        cf_record_global_initializer((GlobalInit){off++, MEM_U8, INIT_MASKED_BYTE, mask, bits, 0});
         val >>= count;
         width -= count;
         shift = 0;
@@ -2723,7 +2723,7 @@ static CF_NOINLINE void find_object_bodies(void) {
         const IPCore *core = &g_cf.cores[body->core_id];
         bool exported = g_cf.runtime_roots ? cf_function_gc_is_explicit_root(core->name)
                                            : (!core->is_static && !core->extern_inline);
-        if (exported || body->core_id == g_cf.main_core_id) {
+        if (exported || (int32_t)body->core_id == g_cf.main_core_id) {
             retain_body((uint16_t)i, s_object_queue, &count);
             continue;
         }
@@ -4187,7 +4187,7 @@ static bool fs_asm_flush_group(FsAsmGroup *g, const CfStr *globals, uint32_t ng,
             {
                 FuncBodyInfo *fb = &s_func_bodies[s_func_body_count++];
                 memset(fb, 0, sizeof(*fb));
-                fb->core_id = (int)cid;
+                fb->core_id = cid;
                 fb->body_tok = UINT32_MAX;
                 fb->body_end = 0;
             }
@@ -4598,7 +4598,7 @@ static bool fs_asm_block(CfStr asm_text) {
     while (rest.len) {
         CfStr st = asm_trim(asm_statement(&rest));
         if (st.len && st.ptr[0] == '#') continue;
-        /* Strip a /* ... *\/ comment tail within the statement. */
+        /* Strip a block comment tail within the statement. */
         for (size_t i = 0; i + 1 < st.len; i++) {
             if (st.ptr[i] == '/' && st.ptr[i + 1] == '*') {
                 const char *e = strstr(st.ptr + i + 2, "*/");

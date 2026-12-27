@@ -416,6 +416,7 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
                 cal->name, (int)cal->is_static, (int)cal->inline_hint,
                 (int)cal->always_inline, (int)cal->is_defined);
     if (!cal->is_defined || cal->is_variadic || nargs < cal->num_params) return false;
+    if (cal->no_inline) return false;
     if (cal->weak) return false; /* a strong definition elsewhere may override */
     if (ty_is_struct(cal->ret_type) || ty_is_quad(cal->ret_type) ||
         ty_is_wide_int(cal->ret_type)) return false;
@@ -482,6 +483,11 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
                 if (tx.ptr[i] == '%' && tx.ptr[i + 1] == 'c') { needs_inline = true; break; }
         }
         if (!needs_inline) {
+            /* Reserve room for the rest of large callers. Their own IR
+             * can fill the node window even without inline expansion. */
+            const FuncBodyInfo *caller = func_body_for_core(s_cur_core_id);
+            if (caller && caller->body_end - caller->body_tok > MAX_NODES / 8 &&
+                !cal->always_inline) return false;
             uint32_t span = fb->body_end - fb->body_tok;
             if (cf_safe_getenv("CF_SYNTH_INLINE_DEBUG"))
                 fprintf(stderr, "[synth-inline-tiny-check] %s span=%u ir=%u static=%d hint=%d nodes=%u\n",
@@ -1381,7 +1387,9 @@ static void synth_stmt_value(ExprVal *value) {
                     uint32_t saved_lmem = s_cur_core->local_mem_cursor;
 
                     for (int64_t t = 0; t < trips; t++) {
-                        if (t > 0 && s_cur_core->local_mem_cursor == saved_lmem) {
+                        /* Constant folding may select different branches or SIMD
+                         * templates per copy. Keep their slot types independent. */
+                        if (t > 0 && !has_branch && !has_nested && s_cur_core->local_mem_cursor == saved_lmem) {
                             for (uint16_t s = saved_nloc; s < s_cur_core->num_locals; s++) {
                                 s_var_wire[s]  = WIRE_NONE;
                                 s_var_dirty[s] = 0;
@@ -1489,7 +1497,7 @@ static void synth_stmt_value(ExprVal *value) {
                     uint32_t saved_lmem = s_cur_core->local_mem_cursor;
 
                     for (int u = 0; u < uf; u++) {
-                        if (u > 0 && s_cur_core->local_mem_cursor == saved_lmem) {
+                        if (u > 0 && !has_branch && !has_nested && s_cur_core->local_mem_cursor == saved_lmem) {
                             /* Reuse block-local Flip-Flop slots across unrolled copies (0 extra regs!) */
                             for (uint16_t s = saved_nloc; s < s_cur_core->num_locals; s++) {
                                 s_var_wire[s]  = WIRE_NONE;

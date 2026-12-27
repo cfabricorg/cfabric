@@ -1814,8 +1814,8 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
     s_asm_goto_count = 0;
     /* Strip C-style comments (CC_SET emits an output-condition comment
      * into flag-output templates). Quote-aware so .asciz text survives. */
+    char *clean = malloc(text.len + 1);
     {
-        char *clean = malloc(text.len + 1);
         if (!clean) cf_die((int)cur_line(), "out of memory");
         size_t w = 0;
         bool in_str = false;
@@ -2284,8 +2284,8 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
 
     /* Substitute constant %c/%x operands textually: label names such as
      * __get_user_%c[size] need the value spliced in before encoding. */
+    char *sub = malloc(text.len * 8 + 64);
     {
-        char *sub = malloc(text.len * 8 + 64);
         if (!sub) cf_die((int)cur_line(), "out of memory");
         size_t w = 0;
         for (size_t i = 0; i < text.len; ) {
@@ -2334,6 +2334,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
             sub[w++] = text.ptr[i++];
         }
         sub[w] = 0;
+        free(clean);
         text = cf_str(sub, w);
     }
 
@@ -3266,6 +3267,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
                     pendpads[i].insert_off >= pp->insert_off)
                     pendpads[i].insert_off += count_pad;
         }
+        free(pp->expr);
         pp->stream = -1;
     }
 
@@ -3473,6 +3475,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
         free(streams[si].buf.data);
         free(streams[si].relocs);
     }
+    free(sub);
     #undef ASMBUF_PUT
     #undef STREAM_RELOC
     #undef RESOLVE_OCC
