@@ -15320,11 +15320,22 @@ static CppValue lower_call(CppExpr *e) {
         }
         if (!method) {
             {
-                int saved_ne9 = noemit;
-                noemit++;
-                CppValue lv9 = lower_lvalue(callee->a);
-                noemit = saved_ne9;
-                fm_want_const = lv9.type.is_const ? 1 : 0;
+                CppValue pv9 = probe_expr_type(callee->a);
+                int ak9 = callee->a->kind;
+                bool lv_cap9 = pv9.lvalue ||
+                    ak9 == CE_CALL || ak9 == CE_INDEX || ak9 == CE_MEMBER ||
+                    ak9 == CE_TERN || ak9 == CE_THIS ||
+                    (ak9 == CE_UN && callee->a->op == TOP_STAR) ||
+                    (ak9 == CE_CAST && callee->a->type.is_ref);
+                if (lv_cap9) {
+                    int saved_ne9 = noemit;
+                    noemit++;
+                    CppValue lv9 = lower_lvalue(callee->a);
+                    noemit = saved_ne9;
+                    fm_want_const = lv9.type.is_const ? 1 : 0;
+                } else {
+                    fm_want_const = pv9.type.is_const ? 1 : 0;
+                }
             }
             method = find_method_full(sid, mname, argt2, e->nargs, 0, &mowner);
             fm_want_const = -1;
