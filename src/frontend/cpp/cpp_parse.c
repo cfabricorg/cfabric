@@ -7294,6 +7294,7 @@ static CppExpr *parse_lambda(void) {
         } else if (cur()->kind == TOP_LBRACE) {
             cap->init = parse_primary();
         }
+        accept(TOP_ELLIPSIS); /* pack expansion capture (elements captured individually at lowering) */
         e->nlam_caps++;
         if (accept(TOP_COMMA)) continue;
         if (cur()->kind == TOP_RBRACK) { advance(); break; }

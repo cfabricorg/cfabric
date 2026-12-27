@@ -1240,7 +1240,7 @@ CppTok cpp_next_token(void) {
                 const char *q = p + 2;
                 bool hexfloat = false;
                 while (isxdigit((unsigned char)*q)) q++;
-                if (*q == '.') hexfloat = true;
+                if (*q == '.' || *q == 'p' || *q == 'P') hexfloat = true;
                 if (!hexfloat) {
                     f->p = p + 2;
                     while (isxdigit((unsigned char)*f->p) || *f->p == '\'') f->p++;
@@ -1260,6 +1260,29 @@ CppTok cpp_next_token(void) {
                         t.ival = (int64_t)strtoull(nbuf, NULL, 0);
                     }
                     t.unsigned_lit = uns;
+                    return t;
+                }
+                /* hexfloat: 0x1.8p+3 */
+                f->p = p + 2;
+                while (isxdigit((unsigned char)*f->p) || *f->p == '\'') f->p++;
+                if (*f->p == '.') {
+                    f->p++;
+                    while (isxdigit((unsigned char)*f->p) || *f->p == '\'') f->p++;
+                }
+                if (*f->p == 'p' || *f->p == 'P') {
+                    f->p++;
+                    if (*f->p == '+' || *f->p == '-') f->p++;
+                    while (isdigit((unsigned char)*f->p) || *f->p == '\'') f->p++;
+                }
+                while (*f->p == 'f' || *f->p == 'F' || *f->p == 'l' || *f->p == 'L') f->p++;
+                {
+                    char nbuf[128];
+                    size_t ni = 0;
+                    for (const char *sp = start; sp < f->p && ni < sizeof(nbuf) - 1; sp++)
+                        if (*sp != '\'') nbuf[ni++] = *sp;
+                    nbuf[ni] = '\0';
+                    CppTok t = make_tok(TOP_FLOAT, line);
+                    t.fval = strtod(nbuf, NULL);
                     return t;
                 }
             }
