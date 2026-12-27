@@ -5886,8 +5886,9 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_array_contains(p, v, line);
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
-            (!strcmp(field, "remove") || !strcmp(field, "removeFirst") || !strcmp(field, "removeLast"))) {
+        if (v.type >= 0 && ((p->types[v.type].kind == SW_T_VALUE_ARRAY &&
+            (!strcmp(field, "remove") || !strcmp(field, "removeFirst") || !strcmp(field, "removeLast") ||
+             !strcmp(field, "popLast"))) || (p->types[v.type].kind == SW_T_DATA && !strcmp(field, "popLast")))) {
             v = sw_value_array_remove(p, v, field, line);
             continue;
         }

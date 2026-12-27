@@ -371,6 +371,18 @@ SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
 SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line) {
     if (!sw_mutable_collection(p, v)) sw_die(line, "remove requires a mutable array");
     sw_expect_sym(p, "(");
+    if (!strcmp(name, "popLast")) {
+        sw_expect_sym(p, ")");
+        SwVal view = v;
+        if (p->types[v.type].kind == SW_T_DATA)
+            view.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
+        if (sw_managed_type(p, p->types[view.type].inner))
+            sw_die(line, "popLast requires unmanaged elements");
+        SwVal last = sw_array_first_last(p, view, 1, 0, line);
+        uint16_t count = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], last.w[0], WIRE_NONE, 0);
+        sw_lv_store_wires(p, v, (SwVal){.type = v.type, .n = 2, .w = {v.w[0], count}}, line);
+        return last;
+    }
     if (strcmp(name, "remove") && !sw_accept_sym(p, ")")) {
         uint16_t count = sw_int_wire(p, sw_expr(p, 1), name, line);
         sw_expect_sym(p, ")");
