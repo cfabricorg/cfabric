@@ -673,32 +673,44 @@ int cf_cuda_unload(CfCudaKernel *kernel) {
     return 0;
 }
 
-static int gpu_cuda_launch(const char *source, uint64_t *args, unsigned nargs,
-                           unsigned char *globals, size_t globals_bytes,
-                           unsigned blocks, unsigned threads) {
-    if (nargs > 256u || !blocks || !threads || threads > 1024)
-        return cuda_error("invalid argument count or launch dimensions", -1);
+static int gpu_cuda_batch(const char *source, const CfGpuCall *calls, int count,
+                          unsigned blocks, unsigned threads) {
+    if (!source || !calls || count < 1 || count > 64 || !blocks || !threads || threads > 1024)
+        return cuda_error("invalid kernel batch or launch dimensions", -1);
+    size_t globals_bytes = 0;
+    for (int i = 0; i < count; i++) {
+        if (!calls[i].args || calls[i].nargs > 256u)
+            return cuda_error("invalid argument buffer or count", -1);
+        if (calls[i].globals_bytes > globals_bytes) globals_bytes = calls[i].globals_bytes;
+    }
     CfCudaKernel kernel = {0};
     if (cf_cuda_load(&kernel, source)) return -1;
     uint64_t d_args = 0, d_globals = 0;
-    size_t arg_bytes = (size_t)(nargs ? nargs : 256u) * 8u;
     const char *step = "allocate device buffers";
     /* Even a short argument list needs storage for the return at slot 255. */
     int rc = s_cu.mem_alloc(&d_args, 256u * 8u);
     if (rc == 0 && globals_bytes) rc = s_cu.mem_alloc(&d_globals, globals_bytes);
     if (rc != 0) goto cleanup;
-    step = "copy inputs to device";
-    rc = s_cu.h2d(d_args, args, arg_bytes);
-    if (rc == 0 && globals && d_globals) rc = s_cu.h2d(d_globals, globals, globals_bytes);
-    if (rc != 0) goto cleanup;
-    rc = cf_cuda_launch_device(&kernel, d_args, d_globals, blocks, threads, NULL);
-    if (rc) goto cleanup;
-    step = "synchronize kernel";
-    rc = s_cu.sync();
-    if (rc != 0) goto cleanup;
-    step = "copy results from device";
-    if (globals && d_globals) rc = s_cu.d2h(globals, d_globals, globals_bytes);
-    if (rc == 0) rc = s_cu.d2h(args, d_args, arg_bytes);
+    for (int i = 0; i < count; i++) {
+        const CfGpuCall *call = &calls[i];
+        size_t bytes = call->globals_bytes;
+        uint64_t slots[256] = {0};
+        size_t arg_bytes = (call->nargs ? call->nargs : 256u) * sizeof(*slots);
+        memcpy(slots, call->args, arg_bytes);
+        step = "copy inputs to device";
+        rc = s_cu.h2d(d_args, slots, sizeof(slots));
+        if (!rc && call->globals && bytes) rc = s_cu.h2d(d_globals, call->globals, bytes);
+        if (rc) break;
+        rc = cf_cuda_launch_device(&kernel, d_args, d_globals, blocks, threads, NULL);
+        if (rc) break;
+        step = "synchronize kernel";
+        rc = s_cu.sync();
+        if (rc) break;
+        step = "copy results from device";
+        if (call->globals && bytes) rc = s_cu.d2h(call->globals, d_globals, bytes);
+        if (!rc) rc = s_cu.d2h(call->args, d_args, arg_bytes);
+        if (rc) break;
+    }
 
 cleanup:
     if (d_globals) s_cu.mem_free(d_globals);
@@ -717,8 +729,10 @@ int cf_gpu_launch(const char *source, uint64_t *args, unsigned nargs,
         return -1;
     }
 
-    if (g_cf.target_arch == ARCH_CUDA)
-        return gpu_cuda_launch(source, args, nargs, globals, globals_bytes, blocks, threads);
+    if (g_cf.target_arch == ARCH_CUDA) {
+        CfGpuCall call = {args, nargs, globals, globals_bytes};
+        return gpu_cuda_batch(source, &call, 1, blocks, threads);
+    }
 
     if (g_cf.target_arch == ARCH_HIP)
         return cf_hip_launch(source, args, nargs, globals, globals_bytes, blocks, threads);
@@ -735,23 +749,27 @@ int cf_gpu_launch(const char *source, uint64_t *args, unsigned nargs,
  * target) keep working; HIP is selected by ARCH_HIP. */
 int cf_gpu_launch_batch(const char *source, const void *calls, int ncalls,
                          unsigned blocks, unsigned threads) {
+    if (g_cf.target_arch == ARCH_CUDA) return gpu_cuda_batch(source, calls, ncalls, blocks, threads);
     if (g_cf.target_arch == ARCH_HIP)
         return cf_hip_launch_batch(source, calls, ncalls, blocks, threads);
     return cf_metal_launch_batch(source, calls, ncalls, blocks, threads);
 }
 
 void *cf_gpu_args_ptr(void) {
+    if (g_cf.target_arch == ARCH_CUDA) return NULL;
     if (g_cf.target_arch == ARCH_HIP) return cf_hip_args_ptr();
     return cf_metal_args_ptr();
 }
 
 void *cf_gpu_globals_ptr(void) {
+    if (g_cf.target_arch == ARCH_CUDA) return NULL;
     if (g_cf.target_arch == ARCH_HIP) return cf_hip_globals_ptr();
     return cf_metal_globals_ptr();
 }
 
 int cf_gpu_persistent_start(const char *source, int njobs, unsigned threads_per_job,
                              size_t globals_bytes) {
+    if (g_cf.target_arch == ARCH_CUDA) return cuda_error("persistent dispatch is unavailable", -1);
     if (g_cf.target_arch == ARCH_HIP)
         return cf_hip_persistent_start(source, njobs, threads_per_job, globals_bytes);
     return cf_metal_persistent_start(source, njobs, threads_per_job, globals_bytes);
@@ -759,6 +777,7 @@ int cf_gpu_persistent_start(const char *source, int njobs, unsigned threads_per_
 
 int cf_gpu_persistent_submit(int job, const uint64_t *args,
                               const unsigned char *globals, size_t globals_bytes) {
+    if (g_cf.target_arch == ARCH_CUDA) return cuda_error("persistent dispatch is unavailable", -1);
     if (g_cf.target_arch == ARCH_HIP)
         return cf_hip_persistent_submit(job, args, globals, globals_bytes);
     return cf_metal_persistent_submit(job, args, globals, globals_bytes);
@@ -766,12 +785,14 @@ int cf_gpu_persistent_submit(int job, const uint64_t *args,
 
 int cf_gpu_persistent_wait(int job, uint64_t *args,
                             unsigned char *globals, size_t globals_bytes) {
+    if (g_cf.target_arch == ARCH_CUDA) return cuda_error("persistent dispatch is unavailable", -1);
     if (g_cf.target_arch == ARCH_HIP)
         return cf_hip_persistent_wait(job, args, globals, globals_bytes);
     return cf_metal_persistent_wait(job, args, globals, globals_bytes);
 }
 
 void cf_gpu_persistent_stop(void) {
+    if (g_cf.target_arch == ARCH_CUDA) return;
     if (g_cf.target_arch == ARCH_HIP) cf_hip_persistent_stop();
     else cf_metal_persistent_stop();
 }

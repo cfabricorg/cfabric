@@ -99,6 +99,12 @@ int main(int argc, char **argv) {
         }
         CHECK(cf_cuda_unload(&k));
     }
+    const char *ptx = cf_compile_ptx("long twice(long x) { return x * 2; }", NULL);
+    if (!ptx) return 1;
+    uint64_t first[256] = {7}, second[256] = {19};
+    CfGpuCall calls[] = {{first, 256, NULL, 0}, {second, 256, NULL, 0}};
+    CHECK(cf_gpu_launch_batch(ptx, calls, 2, 1, 1));
+    if (first[255] != 14 || second[255] != 38) return 1;
     CHECK(stream_destroy(stream));
     CHECK(free_device(device_args));
     CHECK(free_device(x));

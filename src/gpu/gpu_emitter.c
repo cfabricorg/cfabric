@@ -1896,6 +1896,8 @@ void cf_gpu_set_kernel_filter(const char *name) {
 }
 
 void cf_gpu_emit_persistent(void) {
+    if (g_cf.target_arch == ARCH_CUDA)
+        cf_die(0, "GPU/CUDA: persistent dispatch is unavailable");
     s_gpu_len = 0;
     s_ptx = false;
     s_msl = (g_cf.target_arch == ARCH_METAL);
