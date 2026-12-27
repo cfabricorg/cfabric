@@ -7168,6 +7168,86 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
     }
     int cap = 0;
     for (;;) {
+        /* structured binding: [name, ...] = init (after type and
+         * any leading pointer/reference declarator qualifiers) */
+        {
+            int off9 = 0;
+            while (tok_at(off9)->kind == TOP_STAR || tok_at(off9)->kind == TOP_AMP ||
+                   tok_at(off9)->kind == TOP_LAND) off9++;
+            if (tok_at(off9)->kind == TOP_LBRACK) {
+                CppType dtype9 = cpp_type_scalar(TY_VOID);
+                while (cur()->kind == TOP_STAR || cur()->kind == TOP_AMP ||
+                       cur()->kind == TOP_LAND) {
+                    if (cur()->kind == TOP_STAR) { dtype9.ptr++; advance(); }
+                    else if (cur()->kind == TOP_LAND) {
+                        advance();
+                        dtype9.is_ref = 1; dtype9.ref_kind = 2;
+                    } else {
+                        advance();
+                        if (cur()->kind == TOP_AMP) {
+                            advance();
+                            dtype9.is_ref = 1; dtype9.ref_kind = 2;
+                        } else {
+                            dtype9.is_ref = 1; dtype9.ref_kind = 1;
+                        }
+                    }
+                    accept_ident("const");
+                }
+                expect(TOP_LBRACK, "'[' in structured binding");
+                char sbnames[64][128];
+                int nn9 = 0;
+                for (;;) {
+                    if (cur()->kind != TOP_IDENT)
+                        cpp_die(line, "expected binding name in structured binding");
+                    if (nn9 >= 64) cpp_die(line, "too many structured bindings");
+                    snprintf(sbnames[nn9++], sizeof(sbnames[0]), "%s", cur()->text);
+                    advance();
+                    if (!accept(TOP_COMMA)) break;
+                }
+                expect(TOP_RBRACK, "']' in structured binding");
+                CppExpr *sbinit9 = NULL;
+                if (accept(TOP_ASSIGN)) sbinit9 = parse_assign_expr();
+                else if (cur()->kind == TOP_LBRACE) sbinit9 = parse_primary();
+                else cpp_die(line, "structured binding requires an initializer");
+                expect(TOP_SEMI, "';' after structured binding declaration");
+                CppType type9 = dtype9;
+                type9.base = base.base;
+                type9.struct_id = base.struct_id;
+                type9.template_param = base.template_param;
+                type9.ptr += base.ptr;
+                type9.dt_expr = base.dt_expr;
+                if (base.is_decltype_auto) type9.is_decltype_auto = 1;
+                if (base.is_auto) type9.is_auto = 1;
+                if (base.is_const) type9.is_const = 1;
+                static int sb_counter = 0;
+                char tempname9[128];
+                snprintf(tempname9, sizeof(tempname9), "__cf_sb_%d", sb_counter++);
+                /* hidden temporary holding the initializer */
+                if (s->ndecls + 1 + nn9 > cap) {
+                    cap = (s->ndecls + 1 + nn9) * 2;
+                    s->decls = realloc(s->decls, (size_t)cap * sizeof(CppDeclarator));
+                }
+                CppDeclarator *cd0 = &s->decls[s->ndecls++];
+                memset(cd0, 0, sizeof(*cd0));
+                snprintf(cd0->name, sizeof(cd0->name), "%s", tempname9);
+                cd0->type = type9;
+                cd0->init = sbinit9;
+                cd0->nctor_args = -1;
+                cd0->is_static = flags.is_static;
+                cd0->is_ref = type9.is_ref;
+                for (int bi9 = 0; bi9 < nn9; bi9++) {
+                    CppDeclarator *cd9 = &s->decls[s->ndecls++];
+                    memset(cd9, 0, sizeof(*cd9));
+                    snprintf(cd9->name, sizeof(cd9->name), "%s", sbnames[bi9]);
+                    cd9->type = type9;
+                    cd9->nctor_args = -1;
+                    cd9->is_ref = dtype9.is_ref;
+                    snprintf(cd9->sb_temp, sizeof(cd9->sb_temp), "%s", tempname9);
+                    cd9->sb_index = bi9;
+                }
+                return s->decls;
+            }
+        }
         Declarator d;
         parse_declarator(&d, false);
         if (d.is_function) cpp_die(line, "function declarations are not supported here");

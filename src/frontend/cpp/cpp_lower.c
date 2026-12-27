@@ -13888,6 +13888,83 @@ static CppFunction *resolve_fn_for_sig(const char *name, CppFnSig *sig) {
 
 static void lower_one_decl(CppDeclarator *cd, int line) {
     CppType type = resolve_decltype_type(cd->type, cd->init, line);
+    if (cd->sb_temp[0]) {
+        /* structured binding: element cd->sb_index of the hidden
+         * temporary declared just before this declarator */
+        CppVar *tv = var_lookup_scoped(cd->sb_temp);
+        if (!tv) cpp_die(line, "structured binding temporary is missing");
+        CppType tt = tv->type;
+        uint16_t taddr;
+        if (tt.is_ref) {
+            CppType pt9 = tt;
+            pt9.is_ref = 0;
+            pt9.ref_kind = 0;
+            pt9.ptr++;
+            if (pt9.ndims) { pt9.ndims = 0; pt9.dims[0] = 0; }
+            taddr = load_at(tv->is_global ? glob_addr(tv->goff) : stack_addr(tv->off), &pt9, 0);
+            tt.is_ref = 0;
+            tt.ref_kind = 0;
+        } else {
+            taddr = tv->is_global ? glob_addr(tv->goff) : stack_addr(tv->off);
+        }
+        CppType et;
+        uint16_t eaddr;
+        if (tt.ndims > 0 && tt.ptr == 0) {
+            et = tt;
+            et.ndims = 0;
+            et.dims[0] = 0;
+            eaddr = add_off(taddr, (int32_t)((uint32_t)cd->sb_index * cpp_type_size(&et)));
+        } else if (tt.ptr > 0 && tt.struct_id < 0 && tt.ndims == 0) {
+            /* decayed array temporary: pointer to the first element */
+            et = elem_type(&tt);
+            eaddr = add_off(taddr, (int32_t)((uint32_t)cd->sb_index * cpp_type_size(&et)));
+        } else if (tt.struct_id >= 0 && tt.ptr == 0) {
+            CppStruct *st9 = &TU->structs[tt.struct_id];
+            int fi9 = -1;
+            if (st9->is_tuple || st9->is_pair) {
+                fi9 = cd->sb_index;
+            } else {
+                /* direct members in declaration order */
+                int seen9 = 0;
+                for (int fi = 0; fi < st9->nfields; fi++) {
+                    if (st9->fields[fi].inherited) continue;
+                    if (seen9 == cd->sb_index) { fi9 = fi; break; }
+                    seen9++;
+                }
+            }
+            if (fi9 < 0 || fi9 >= st9->nfields)
+                cpp_die(line, "structured binding index out of range");
+            et = st9->fields[fi9].type;
+            eaddr = add_off(taddr, (int32_t)st9->fields[fi9].offset);
+        } else {
+            cpp_die(line, "structured binding on an unsupported type");
+            et = tt;
+            eaddr = taddr;
+        }
+        if (cd->is_ref) {
+            CppType rt9 = et;
+            rt9.is_ref = 1;
+            rt9.ref_kind = 1;
+            uint32_t off9 = stack_alloc(8, 8);
+            CppVar *v9 = var_push(cd->name, rt9);
+            v9->off = off9;
+            CppType pt9 = et;
+            pt9.ptr++;
+            pt9.ndims = 0;
+            pt9.dims[0] = 0;
+            store_at(stack_addr(off9), &pt9, 0, eaddr);
+        } else {
+            uint32_t sz9 = cpp_type_size(&et);
+            uint32_t off9 = stack_alloc(sz9 ? sz9 : 8, cpp_type_align(&et));
+            CppVar *v9 = var_push(cd->name, et);
+            v9->off = off9;
+            if (et.struct_id >= 0 && et.ptr == 0 && et.ndims == 0)
+                node(OP_MEM_BLOCK, 0, 0, stack_addr(off9), eaddr, (int32_t)(sz9 ? sz9 : 8));
+            else
+                store_at(stack_addr(off9), &et, 0, load_at(eaddr, &et, 0));
+        }
+        return;
+    }
     if (cd->is_static) {
         char mangled[256];
         snprintf(mangled, sizeof(mangled), "__cf_cpp_slocal_%d_%s", static_counter++, cd->name);
@@ -13975,6 +14052,49 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             v->off = off;
             zero_fill(stack_addr(off), sz, line);
             materialize_initializer_list(stack_addr(off), type.struct_id, cd->init, line);
+            return;
+        }
+        if (type.is_ref) {
+            /* auto& / auto&&: deduced reference (no decay, no copy) */
+            CppValue pv9 = probe_expr_type(cd->init);
+            CppType rt9 = pv9.type;
+            rt9.is_ref = 0;
+            rt9.ref_kind = 0;
+            uint16_t refaddr9;
+            bool lval_form9 = pv9.lvalue ||
+                cd->init->kind == CE_IDENT || cd->init->kind == CE_SCOPE_IDENT ||
+                cd->init->kind == CE_MEMBER || cd->init->kind == CE_INDEX ||
+                cd->init->kind == CE_THIS ||
+                (cd->init->kind == CE_UN && cd->init->op == TOP_STAR);
+            if (lval_form9) {
+                CppValue lv9 = lower_lvalue(cd->init);
+                refaddr9 = lv9.addr;
+                rt9 = lv9.type;
+                rt9.is_ref = 0;
+                rt9.ref_kind = 0;
+            } else {
+                CppValue iv9 = lower_expr(cd->init);
+                rt9 = decay_type(&iv9.type);
+                uint32_t tsz9 = cpp_type_size(&rt9);
+                uint32_t toff9 = stack_alloc(tsz9 ? tsz9 : 8, cpp_type_align(&rt9));
+                refaddr9 = stack_addr(toff9);
+                if (rt9.struct_id >= 0 && rt9.ptr == 0 && rt9.ndims == 0)
+                    node(OP_MEM_BLOCK, 0, 0, refaddr9, iv9.wire, (int32_t)(tsz9 ? tsz9 : 8));
+                else
+                    store_at(refaddr9, &rt9, 0, convert_wire(rvalue_of(iv9), &iv9.type, &rt9, line));
+            }
+            if (cd->type.is_const) rt9.is_const = 1;
+            if (cd->type.is_volatile) rt9.is_volatile = 1;
+            rt9.is_ref = 1;
+            rt9.ref_kind = type.ref_kind ? type.ref_kind : 1;
+            uint32_t off9 = stack_alloc(8, 8);
+            CppVar *v9 = var_push(cd->name, rt9);
+            v9->off = off9;
+            CppType pt9 = rt9;
+            pt9.is_ref = 0;
+            pt9.ref_kind = 0;
+            pt9.ptr++;
+            store_at(stack_addr(off9), &pt9, 0, refaddr9);
             return;
         }
         CppValue iv = lower_expr(cd->init);

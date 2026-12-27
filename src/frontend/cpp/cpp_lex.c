@@ -462,6 +462,11 @@ static void lex_directive(LexFrame *f) {
                 content = lex_read_file(hdr);
                 if (content) snprintf(resolved, sizeof(resolved), "%s", hdr);
             }
+            for (int di = 0; !content && di < g_cf.inc_dir_count; di++) {
+                snprintf(cand, sizeof(cand), "%s/%s", g_cf.inc_dirs[di], hdr);
+                content = lex_read_file(cand);
+                if (content) snprintf(resolved, sizeof(resolved), "%s", cand);
+            }
             if (!content)
                 cpp_die(dir_line, "include file '%s' not found", hdr);
             char ndir[1024];
@@ -470,8 +475,10 @@ static void lex_directive(LexFrame *f) {
             lex_frames[lex_nframes - 1].bol = true;
         }
         /* push the self-hosted prelude for known STL headers */
+        bool prelude_matched = false;
         for (int i = 0; cf_preludes[i].header; i++) {
             if (strcmp(hdr, cf_preludes[i].header)) continue;
+            prelude_matched = true;
             /* also treat <algorithm> as including <utility> */
             if (!macro_find(cf_preludes[i].guard)) {
                 /* do not pre-set the guard: the prelude's own #ifndef
@@ -482,6 +489,23 @@ static void lex_directive(LexFrame *f) {
                 lex_frames[lex_nframes - 1].bol = true;
             }
             break;
+        }
+        if (!quoted && !prelude_matched && hdr[0] != '/') {
+            /* angle include from an -I search path */
+            char cand[1200];
+            char *content = NULL;
+            char resolved[1200] = "";
+            for (int di = 0; di < g_cf.inc_dir_count; di++) {
+                snprintf(cand, sizeof(cand), "%s/%s", g_cf.inc_dirs[di], hdr);
+                content = lex_read_file(cand);
+                if (content) { snprintf(resolved, sizeof(resolved), "%s", cand); break; }
+            }
+            if (content) {
+                char ndir[1024];
+                lex_path_dir(resolved, ndir, sizeof(ndir));
+                lex_push_frame_dir(content, content, "", 1, ndir);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
         }
         /* <bitset> transitively provides std::hash in libstdc++ */
         if (!strcmp(hdr, "bitset") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {

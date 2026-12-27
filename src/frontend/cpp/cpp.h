@@ -231,6 +231,8 @@ struct CppDeclarator {
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
     bool is_ref;          /* deduced from parsed declarator (&) */
+    char sb_temp[128];    /* structured binding: hidden temp name */
+    int sb_index;         /* structured binding: element index */
 };
 
 struct CppStmt {
