@@ -2393,13 +2393,8 @@ ppc_spill_only:;
             n_active++;
             if (chosen + width > next_idx) next_idx = chosen + width;
         }
-        /* Slots never marked used are never referenced by any node, so
-         * they can all share one trailing dummy index instead of
-         * consuming a fresh slot each (there can be ~1000 of them). */
-        for (uint16_t s = 0; s < core->num_locals; s++) {
-            if (core->slots[s].phys != REG_SPILLED || slot_used[s]) continue;
-            core->slots[s].spill_idx = (uint16_t)next_idx;
-        }
+        /* Unused slots retain their initial index 0. The backend checks
+         * vector alignment even for these slots, and next_idx may be odd. */
         if (next_idx == 0) next_idx = 1; /* keep a valid dummy slot */
         if (next_idx <= orig_extra) {
             core->num_extra_flops = (uint16_t)next_idx;
