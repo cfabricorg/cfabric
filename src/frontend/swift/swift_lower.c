@@ -1080,6 +1080,7 @@ SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
     if (sw_is_array(p, type)) {
         if (!sw_is_array(p, v->type) || arg.n != 2)
             sw_die(line, "inout parameter %u of '%s' requires an array variable", i, f->name);
+        if (!v->is_var) sw_die(line, "inout array requires a mutable variable");
         /* Whole-array replacement invalidates the literal capacity. */
         v->type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
     } else if (v->type != type || !v->is_var) {

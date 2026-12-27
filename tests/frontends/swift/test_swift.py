@@ -8263,6 +8263,8 @@ def run_fast_tier(s2_cases):
          "'inout' parameters are only supported on free functions"),
         ("func f(_ n: inout Int) { }; let n = 1; f(&n)",
          "inout Int requires a mutable variable"),
+        ("func f(_ a: inout [Int]) { a[0] = 4 }; let a = [1]; f(&a)",
+         "inout array requires a mutable variable"),
         ("func f(_ a: inout [Int]) { }; var n = 1; f(&n)",
          "requires an array variable"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(a)",
