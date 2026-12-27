@@ -372,16 +372,16 @@ def main():
         def cell(mets, idx):
             toks = []
             for comp, val in enumerate(mets[idx]):
-                txt = "-" if val is None else (f"{val:.0f}" if comp < 2 else human_sz(val))
+                txt = "-" if val is None else (f"{val:.2f}" if comp < 2 else human_sz(val))
                 best = min((m[comp] for m in mets if m[comp] is not None), default=None)
                 if use_color and val is not None and best is not None and val == best:
                     txt = win(txt)
                 toks.append(txt)
-            plain = "/".join("-" if v is None else (f"{v:.0f}" if c < 2 else human_sz(v))
+            plain = "/".join("-" if v is None else (f"{v:.2f}" if c < 2 else human_sz(v))
                              for c, v in enumerate(mets[idx]))
-            return " " * max(0, 15 - len(plain)) + "/".join(toks)
+            return " " * max(0, 18 - len(plain)) + "/".join(toks)
         print()
-        hdr = (f"{'program':24s} {'result':7s} {'cfabric-jit':>15s} {'g++-O2':>15s} {'clang++-O2':>15s}")
+        hdr = (f"{'program':24s} {'result':7s} {'cfabric-jit':>18s} {'g++-O2':>18s} {'clang++-O2':>18s}")
         print("compile/run/size per backend (ms, bytes); bold green = row winner:")
         print(hdr)
         print("-" * len(hdr))
