@@ -4207,6 +4207,35 @@ static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
     return sw_materialize_field_payload(p, view, type, line);
 }
 
+SwVal sw_optional_function(SwiftParser *p, SwVal item, int line) {
+    SwToken owner = p->lex.t;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (!strcmp(look.t.text, ".")) {
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
+            int type = sw_named_type(p, owner.text);
+            SwInitializer *list = NULL;
+            if (sw_is_enum(p, type)) list = p->enums[p->types[type].ref].initializers;
+            if (sw_is_struct(p, type)) list = p->structs[p->types[type].ref].initializers;
+            p->lex = look;
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            SwToken label = p->lex.t;
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            for (SwInitializer *init = list; init; init = init->next)
+                if (init->nparams == 1 && init->types[0] == item.type && !strcmp(init->labels[0], label.text))
+                    return sw_call_initializer(p, type, 0, line, list, init, owner.text, &item, 1);
+            sw_die(line, "no matching unary initializer for '%s'", owner.text);
+        }
+    }
+    SwFunc *f = sw_transform_function(p, line);
+    if (f->nparams != 1 || f->inout_mask || f->isolated_param || f->ptypes[0] != item.type)
+        sw_die(line, "expected a function of one optional payload");
+    return sw_call(p, f, &item, 1, line);
+}
+
 SwFunc *sw_transform_function(SwiftParser *p, int line) {
     SwToken name = p->lex.t;
     if (name.kind != SW_ID) sw_die(line, "expected a named function");

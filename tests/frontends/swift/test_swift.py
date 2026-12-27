@@ -9267,6 +9267,31 @@ print("éCOLE in PROGRESS".capitalized)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_initializer():
+    source = r"""enum Mode {
+    case fast, slow
+    init?(name: String) {
+        if name == "fast" { self = .fast } else { return nil }
+    }
+}
+func speed(_ name: String?) -> Int {
+    switch name.flatMap(Mode.init(name:)) ?? .slow {
+    case .fast: return 1
+    case .slow: return 2
+    }
+}
+print(speed("fast"))
+print(speed("bad"))
+print(speed(nil))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n2\n2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12686,6 +12711,7 @@ def run_fast_tier(s2_cases):
     check_utf8_prefix()
     check_reverse_array()
     check_capitalized()
+    check_optional_initializer()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

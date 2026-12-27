@@ -1853,9 +1853,6 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
         result.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, result.w[1], sw_const(0), result.w[0], 0);
         return result;
     }
-    sw_expect_sym(p, "{");
-    char name[48] = "$0";
-    int declared = sw_transform_parameter(p, name);
     int elem = p->types[input.type].inner;
     uint32_t none = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, input.w[0], WIRE_NONE, WIRE_NONE, none);
@@ -1864,11 +1861,18 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     sw_cleanup_begin(p, &scope);
     SwVal item = {.type = elem, .n = input.n - 1};
     for (int j = 0; j < item.n; j++) item.w[j] = input.w[j+1];
-    sw_transform_binding(p, name, item, line);
-    SwVal value = sw_typed_expr(p, declared);
-    if (declared >= 0) value = sw_convert(p, value, declared, line);
-    p->var_count = saved;
-    sw_expect_sym(p, "}");
+    SwVal value;
+    if (parens && p->lex.t.kind == SW_ID) value = sw_optional_function(p, item, line);
+    else {
+        sw_expect_sym(p, "{");
+        char name[48] = "$0";
+        int declared = sw_transform_parameter(p, name);
+        sw_transform_binding(p, name, item, line);
+        value = sw_typed_expr(p, declared);
+        if (declared >= 0) value = sw_convert(p, value, declared, line);
+        p->var_count = saved;
+        sw_expect_sym(p, "}");
+    }
     if (parens) sw_expect_sym(p, ")");
     if (value.type < 0) sw_die(line, "expected an optional transform result");
     if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
