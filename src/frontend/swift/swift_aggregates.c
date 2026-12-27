@@ -1927,10 +1927,9 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int declared = SW_TYPE_INVALID;
     SwLexer look = p->lex;
     sw_next(&look);
-    if ((source.kind == SW_T_ENUMERATED || op == SW_REDUCE) && p->lex.t.kind == SW_ID && !strcmp(look.t.text, ",")) {
-        if (op != SW_MAP && op != SW_COMPACT_MAP && op != SW_REDUCE)
+    if (!function && !path && p->lex.t.kind == SW_ID && !strcmp(look.t.text, ",")) {
+        if (source.kind == SW_T_ENUMERATED && op != SW_MAP && op != SW_COMPACT_MAP && op != SW_REDUCE)
             sw_die(line, "expected map or compactMap on enumerated elements");
-        if (p->lex.t.kind != SW_ID) sw_die(line, "expected an offset binding");
         snprintf(name, sizeof(name), "%s", p->lex.t.text);
         sw_next(&p->lex);
         sw_expect_sym(p, ",");
@@ -2032,6 +2031,12 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
             sw_add_local(p, name, accumulator, acc, line);
             sw_transform_binding(p, second[0] ? second : "$1", item, line);
+        } else if (second[0] && source.kind != SW_T_ENUMERATED) {
+            if (!sw_is_struct(p, elem) || !p->structs[p->types[elem].ref].is_tuple ||
+                p->structs[p->types[elem].ref].nfields != 2)
+                sw_die(line, "two transform parameters require a pair");
+            sw_transform_binding(p, name, sw_struct_field(p, item, 0), line);
+            sw_transform_binding(p, second, sw_struct_field(p, item, 1), line);
         } else if (second[0]) {
             SwVal offset = {.type = SW_TYPE_INT, .n = 1, .w = {i}};
             sw_transform_binding(p, name, offset, line);
