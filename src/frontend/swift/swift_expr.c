@@ -2545,6 +2545,12 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
         if (data.type < 0 || p->types[data.type].kind != SW_T_DATA) sw_die(line, "expected Data");
     }
     sw_expect_sym(p, ")");
+    if (cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+        if (p->types[receiver.type].kind == SW_T_SINGLE_DECODING)
+            return json_checked_read(p, receiver.w[0], type, line);
+        if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
+            return json_checked_read(p, json_parse_data(p, data, line), type, line);
+    }
     if (init) {
         if (!init->throwing) sw_die(line, "custom JSON decoding requires a throwing initializer");
         int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);

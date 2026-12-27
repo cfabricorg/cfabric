@@ -1,6 +1,5 @@
-/* Typed reads over Foundation's native JSON tree. Keep the Decoder's
- * original byte pair for single-value witnesses. Keyed containers borrow
- * the parsed dictionary for the duration of init(from:). */
+/* Darwin Decoder and its containers borrow nodes of one parsed Foundation
+ * JSON tree. Recursive Decodable calls pass the child object directly. */
 static uint16_t json_is_kind(SwiftParser *p, uint16_t obj, const char *name) {
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
     return sw_objc_send(p, NULL, "isKindOfClass:", obj, &cls, 1);
@@ -87,7 +86,15 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
         if (!sd->decodable) sw_die(line, "expected Decodable struct '%s'", sd->name);
-        if (sw_decoder_initializer(p, sd)) sw_die(line, "nested custom decoder requires a Decoder");
+        SwInitializer *init = sw_decoder_initializer(p, sd);
+        if (init) {
+            if (init->failable) sw_die(line, "Decodable requires a non-failable initializer");
+            int result = init->throwing ? sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type) : type;
+            SwVal decoded = sw_call_flat(p, init->core, &obj, 1, result, NULL, 0, line);
+            if (init->throwing) json_require(decoded.w[0], fail);
+            for (int j = 0; j < out.n; j++) out.w[j] = decoded.w[j + !!init->throwing];
+            return out;
+        }
         if (!sd->decode_core) {
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many JSON decoders");
             sd->decode_core = g_cf.core_count++;
@@ -189,7 +196,8 @@ static SwVal json_keyed_member(SwiftParser *p, SwVal receiver, const char *field
     if (p->types[receiver.type].kind == SW_T_DECODER) {
         int type = json_key_type(p, line);
         sw_expect_sym(p, ")");
-        return json_checked_read(p, json_parse_data(p, receiver, line), type, line);
+        if (receiver.n != 1) sw_die(line, "keyed JSON decoding requires native macOS");
+        return json_checked_read(p, receiver.w[0], type, line);
     }
     int type = -1;
     int contains = !strcmp(field, "contains"), nil = !strcmp(field, "decodeNil");
