@@ -6,6 +6,8 @@ project('cfabric', 'c',
   default_options: [
     'c_std=c99,c11',
     'warning_level=2',
+    # Keep recursive parser frames small on 256 KiB embedder stacks.
+    'optimization=1',
   ],
 )
 
@@ -36,6 +38,7 @@ else
 endif
 c_args += [
   '-DCF_FRONTEND_C=1',
+  '-DCF_FRONTEND_CPP=0',
   '-DCF_FRONTEND_FAB=0',
   '-DCF_FRONTEND_VALA=0',
   '-DCF_FRONTEND_V=0',

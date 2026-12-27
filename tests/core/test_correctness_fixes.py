@@ -38,6 +38,22 @@ CF = os.path.join(ROOT, "cfabric")
 CF_X64 = os.path.join(ROOT, "cfabric-x64")
 
 
+# These object checks inspect x86-64 ELF even on Mach-O hosts.
+def elf_tool(name):
+    if sys.platform == "darwin":
+        for prefix in ("/opt/homebrew", "/usr/local"):
+            tool = shutil.which(os.path.join(prefix, "opt", "llvm", "bin", "llvm-" + name))
+            if tool:
+                return tool
+        return shutil.which("llvm-" + name) or shutil.which("g" + name)
+    return shutil.which(name)
+
+
+NM = elf_tool("nm")
+OBJDUMP = elf_tool("objdump")
+READELF = elf_tool("readelf")
+
+
 def run(cmd, cwd=None, timeout=300):
     return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout)
 
@@ -2336,6 +2352,10 @@ def main():
     if not os.path.exists(CF):
         print("  [SKIP] cfabric not built")
         return 0
+    if not (READELF and NM and OBJDUMP):
+        print("  [FAIL] ELF object checks require readelf, nm and objdump (install LLVM on macOS)")
+        return 1
+
     have_clang = shutil.which("clang") is not None
     fails = 0
     checked = 0
@@ -2354,7 +2374,7 @@ def main():
         # evaluation synth-inlines the asm, the second stays a call, and
         # no sound CSE equates them.  (An earlier expectation of elimination
         # here rested on asm-goto arms being pruned as unreachable.)
-        if shutil.which("nm"):
+        if NM:
             pure_hdr = r"""
                 static unsigned char cap_byte;
                 static __attribute__((always_inline, pure)) int use_it(void) {
@@ -2390,7 +2410,7 @@ def main():
                 path = os.path.join(td, name + ".c")
                 obj = os.path.join(td, name + ".o")
                 open(path, "w").write(src)
-                got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+                got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
                 checked += 1
                 if got.returncode != 0:
                     print("  [FAIL] %s: rc=%d err=%r"
@@ -2398,7 +2418,7 @@ def main():
                              (got.stderr or got.stdout).strip()[:160]))
                     fails += 1
                     continue
-                nmout = run(["nm", obj], cwd=td).stdout
+                nmout = run([NM, obj], cwd=td).stdout
                 has_ref = re.search(r"\bU\s+convert_from_faked\b", nmout) is not None
                 if has_ref != want_ref:
                     print("  [FAIL] %s: convert_from_faked reference=%s want=%s"
@@ -2411,7 +2431,7 @@ def main():
         # arithmetic assumes); plain movzx/movsx forms must encode with
         # the destination register's size, and movsxb must not be eaten
         # by the string-op matcher (it emitted `movsw`).
-        if shutil.which("objdump"):
+        if OBJDUMP:
             asm_cases = (
                 ("movabs_imm64", r"""
                     unsigned long f(void) {
@@ -2436,7 +2456,7 @@ def main():
                 path = os.path.join(td, name + ".c")
                 obj = os.path.join(td, name + ".o")
                 open(path, "w").write(src)
-                got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+                got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
                 checked += 1
                 if got.returncode != 0:
                     print("  [FAIL] %s: rc=%d err=%r"
@@ -2444,7 +2464,7 @@ def main():
                              (got.stderr or got.stdout).strip()[:160]))
                     fails += 1
                     continue
-                dis = run(["objdump", "-d", obj], cwd=td).stdout
+                dis = run([OBJDUMP, "-d", obj], cwd=td).stdout
                 hexbytes = " ".join(re.findall(r":\s+((?:[0-9a-f]{2} )+[0-9a-f]{2})\s", dis))
                 if wanthex not in hexbytes:
                     print("  [FAIL] %s: encoding %s not found in %r"
@@ -2485,7 +2505,7 @@ def main():
         # offset search misattribute a reference to a custom-section
         # neighbour, emitting .text relocations against the discarded
         # .discard.addressable section (a hard link error in vmlinux).
-        if shutil.which("objdump"):
+        if OBJDUMP:
             src = r"""
                 typedef unsigned long uintptr_t;
                 struct Empty { };
@@ -2499,7 +2519,7 @@ def main():
             path = os.path.join(td, "zglob.c")
             obj = os.path.join(td, "zglob.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] zglob: rc=%d err=%r"
@@ -2507,7 +2527,7 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                dis = run(["objdump", "-dr", obj], cwd=td).stdout
+                dis = run([OBJDUMP, "-dr", obj], cwd=td).stdout
                 bad = len(re.findall(r"R_X86_64_PC32\s+\.discard\.addressable", dis))
                 if bad:
                     print("  [FAIL] zglob: %d .text references to "
@@ -2519,7 +2539,7 @@ def main():
         # (the kernel ALTERNATIVE_TERNARY/_static_cpu_has shape) must emit
         # a PC32 reloc with addend label_off-4; emitting label_off landed
         # 4 bytes into the aux stub at boot (#UD in sync_core).
-        if shutil.which("readelf"):
+        if READELF:
             src = r"""
                 static unsigned char capbyte;
                 __attribute__((used)) int f(void) {
@@ -2539,7 +2559,7 @@ def main():
             path = os.path.join(td, "aux6.c")
             obj = os.path.join(td, "aux6.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] aux6: rc=%d err=%r"
@@ -2547,7 +2567,7 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                rel = run(["readelf", "-r", obj], cwd=td).stdout
+                rel = run([READELF, "-r", obj], cwd=td).stdout
                 m = re.search(r"R_X86_64_PC32\s+\S+\s+\.altinstr_aux\s+([+-])\s+(\d+)",
                               rel)
                 addend = (int(m.group(2)) if m.group(1) == "+" else -int(m.group(2))) \
@@ -2560,7 +2580,7 @@ def main():
         # --- $1f numeric-label immediates and iretq encoding ---
         # `pushq $1f` must push the address of label 1 (imm32 + ABS32
         # reloc), not the literal 1; `iretq` must carry REX.W (48 cf).
-        if shutil.which("objdump"):
+        if OBJDUMP:
             src = r"""
                 __attribute__((used)) void do_iret(void) {
                     unsigned int tmp;
@@ -2581,7 +2601,7 @@ def main():
             path = os.path.join(td, "push1f.c")
             obj = os.path.join(td, "push1f.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] push1f: rc=%d err=%r"
@@ -2589,8 +2609,8 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                dis = run(["objdump", "-dr", obj], cwd=td).stdout
-                ok_push = re.search(r"push\s+\$0x0\s*\n\s*\d+:\s+R_X86_64_32S?\s+\.text\+0x[0-9a-f]+", dis) is not None
+                dis = run([OBJDUMP, "-dr", obj], cwd=td).stdout
+                ok_push = re.search(r"pushq?\s+\$0x0\s*\n\s*\d+:\s+R_X86_64_32S?\s+\.text\+0x[0-9a-f]+", dis) is not None
                 ok_iret = re.search(r"\b48 cf\b.*\biretq\b", dis) is not None
                 if not (ok_push and ok_iret):
                     print("  [FAIL] push1f: push_abs32=%s iretq_rexw=%s"
@@ -2601,7 +2621,7 @@ def main():
         # An inline-asm `call extfunc` (the ALTERNATIVE popcnt shape) emits
         # a PC32 reloc against the external symbol; without the -4 the
         # linked call lands 4 bytes into the callee (__sw_hweight64).
-        if shutil.which("readelf"):
+        if READELF:
             src = r"""
                 extern unsigned long extfunc(unsigned long);
                 __attribute__((used)) unsigned long f(unsigned long w) {
@@ -2613,7 +2633,7 @@ def main():
             path = os.path.join(td, "asmext.c")
             obj = os.path.join(td, "asmext.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] asmext: rc=%d err=%r"
@@ -2621,7 +2641,7 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                rel = run(["readelf", "-r", obj], cwd=td).stdout
+                rel = run([READELF, "-r", obj], cwd=td).stdout
                 mm = re.search(r"R_X86_64_PC32\s+\S+\s+extfunc\s+-\s*(\d+)", rel)
                 if not mm or int(mm.group(1)) != 4:
                     print("  [FAIL] asmext: extfunc PC32 addend=%r want=-4"
@@ -2635,7 +2655,7 @@ def main():
         # template calls irq_enter_rcu first, clobbering RAX, so the kernel
         # jumped through irq_enter_rcu's leftover return value instead of
         # __common_interrupt (RIP=&memblock_memory garbage).
-        if shutil.which("readelf"):
+        if READELF:
             src = r"""
                 extern void extfunc(void);
                 extern void clobber(void);
@@ -2649,7 +2669,7 @@ def main():
             path = os.path.join(td, "callc.c")
             obj = os.path.join(td, "callc.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] callc: rc=%d err=%r"
@@ -2657,10 +2677,10 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                dis = run(["objdump", "-d", obj], cwd=td).stdout if shutil.which("objdump") else ""
-                rel = run(["readelf", "-r", obj], cwd=td).stdout
+                dis = run([OBJDUMP, "-d", obj], cwd=td).stdout if OBJDUMP else ""
+                rel = run([READELF, "-r", obj], cwd=td).stdout
                 mm = re.search(r"R_X86_64_PC32\s+\S+\s+extfunc\s+-\s*(\d+)", rel)
-                ind = re.search(r"call\s+\*%r(a|b|c|d)", dis)
+                ind = re.search(r"callq?\s+\*%r(a|b|c|d)", dis)
                 # extfunc must be called directly (PC32 -4) and never via a register
                 if not mm or int(mm.group(1)) != 4 or ind:
                     print("  [FAIL] callc: pc32=%r indirect=%r want direct -4 only"
@@ -2715,7 +2735,7 @@ def main():
         # sections (.altinstr_replacement), where the staged register is
         # garbage (alt_reloc_selftest's lea called into .data).  Object
         # output must encode disp32(%rip) with a PC32 reloc instead.
-        if shutil.which("readelf") and shutil.which("objdump"):
+        if READELF and OBJDUMP:
             src = r"""
                 static int cell;
                 __attribute__((used)) void g(void) {
@@ -2725,10 +2745,10 @@ def main():
             path = os.path.join(td, "symm.c")
             obj = os.path.join(td, "symm.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
-            dis = run(["objdump", "-d", obj], cwd=td).stdout if got.returncode == 0 else ""
-            rel = run(["readelf", "-r", obj], cwd=td).stdout if got.returncode == 0 else ""
+            dis = run([OBJDUMP, "-d", obj], cwd=td).stdout if got.returncode == 0 else ""
+            rel = run([READELF, "-r", obj], cwd=td).stdout if got.returncode == 0 else ""
             if got.returncode != 0 or "(%rip)" not in dis or "cell" not in rel:
                 print("  [FAIL] symm: rc=%d riprel=%s cellreloc=%s err=%r"
                       % (got.returncode, "(%rip)" in dis, "cell" in rel,
@@ -2847,7 +2867,7 @@ def main():
                 fails += 1
 
         # --- prel32 fs-asm fixups and numeric-label addends ---
-        if shutil.which("readelf"):
+        if READELF:
             prel_src = r"""
                 __attribute__((used)) int foo(void) { return 1; }
                 __asm__(".section \".initcall4.init\",\"a\"\n"
@@ -2859,7 +2879,7 @@ def main():
             path = os.path.join(td, "prel.c")
             obj = os.path.join(td, "prel.o")
             open(path, "w").write(prel_src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] prel32: rc=%d err=%r"
@@ -2867,7 +2887,7 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                rel = run(["readelf", "-rW", obj], cwd=td).stdout
+                rel = run([READELF, "-rW", obj], cwd=td).stdout
                 sec = rel[rel.find(".rela.initcall4.init"):]
                 sec = sec[:sec.find("\n\n")] if "\n\n" in sec else sec
                 if "R_X86_64_PC32" not in sec or "R_X86_64_PC64" not in sec \
@@ -2895,7 +2915,7 @@ def main():
             path = os.path.join(td, "numlbl.c")
             obj = os.path.join(td, "numlbl.o")
             open(path, "w").write(numlbl_src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] numlbl: rc=%d err=%r"
@@ -2903,7 +2923,7 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                rel = run(["readelf", "-rW", obj], cwd=td).stdout
+                rel = run([READELF, "-rW", obj], cwd=td).stdout
                 sec = rel[rel.find(".rela.altinstructions"):]
                 sec = sec[:sec.find("\n\n")] if "\n\n" in sec else sec
                 wild = [a for a in re.findall(r"\+\s*([0-9a-f]+)\s*$", sec, re.M)
@@ -2923,7 +2943,7 @@ def main():
             path = os.path.join(td, "extaddr.c")
             obj = os.path.join(td, "extaddr.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] extaddr: rc=%d err=%r"
@@ -2931,7 +2951,7 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                rel = run(["readelf", "-rW", obj], cwd=td).stdout
+                rel = run([READELF, "-rW", obj], cwd=td).stdout
                 if "ext_fn" not in rel or re.search(r"\.text \+ ffffff[0-9a-f]{2}\b", rel):
                     print("  [FAIL] extaddr: bad relocs in %r" % rel[:200])
                     fails += 1
@@ -2951,7 +2971,7 @@ def main():
             path = os.path.join(td, "custcall.c")
             obj = os.path.join(td, "custcall.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] custcall: rc=%d err=%r"
@@ -2959,11 +2979,11 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                rel = run(["readelf", "-rW", obj], cwd=td).stdout
-                dis = run(["objdump", "-dr", obj], cwd=td).stdout
+                rel = run([READELF, "-rW", obj], cwd=td).stdout
+                dis = run([OBJDUMP, "-dr", obj], cwd=td).stdout
                 if "R_X86_64_64" not in rel or "_text + 80000000" not in rel \
-                        or dis.count("call   *%r11") < 2 \
-                        or "call   0 <head_fn>" in dis:
+                        or len(re.findall(r"\bcallq?\s+\*%r11\b", dis)) < 2 \
+                        or re.search(r"\bcallq?\s+(?:0x)?0+ <head_fn>", dis):
                     print("  [FAIL] custcall: bad relocs/disasm in %r" % rel[:200])
                     fails += 1
 
@@ -2977,7 +2997,7 @@ def main():
             path = os.path.join(td, "inladdr.c")
             obj = os.path.join(td, "inladdr.o")
             open(path, "w").write(src)
-            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
             checked += 1
             if got.returncode != 0:
                 print("  [FAIL] inladdr: rc=%d err=%r"
@@ -2985,7 +3005,7 @@ def main():
                          (got.stderr or got.stdout).strip()[:160]))
                 fails += 1
             else:
-                nmout = run(["nm", obj], cwd=td).stdout
+                nmout = run([NM, obj], cwd=td).stdout
                 if not re.search(r"\bt\s+inl_fn\b", nmout) \
                         or re.search(r"\bU\s+inl_fn\b", nmout):
                     print("  [FAIL] inladdr: local body missing in %r" % nmout[:200])
@@ -3002,7 +3022,7 @@ def main():
         path = os.path.join(td, "weakhook.c")
         obj = os.path.join(td, "weakhook.o")
         open(path, "w").write(src)
-        got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+        got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
         checked += 1
         if got.returncode != 0:
             print("  [FAIL] weakhook: rc=%d err=%r"
@@ -3010,9 +3030,9 @@ def main():
                      (got.stderr or got.stdout).strip()[:160]))
             fails += 1
         else:
-            rel = run(["readelf", "-rW", obj], cwd=td).stdout
-            nmout = run(["nm", obj], cwd=td).stdout
-            dis = run(["objdump", "-d", obj], cwd=td).stdout
+            rel = run([READELF, "-rW", obj], cwd=td).stdout
+            nmout = run([NM, obj], cwd=td).stdout
+            dis = run([OBJDUMP, "-d", obj], cwd=td).stdout
             m = re.search(r"<call_hook>:(.*?)(?=\n\n|\Z)", dis, re.S)
             body = m.group(1) if m else ""
             if not re.search(r"\bW\s+hook\b", nmout) or "hook" not in rel \
@@ -3032,7 +3052,7 @@ def main():
         path = os.path.join(td, "align4096.c")
         obj = os.path.join(td, "align4096.o")
         open(path, "w").write(src)
-        got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+        got = run([CF, "--target=x86_64-linux", "-c", path, "-o", obj], cwd=td)
         checked += 1
         if got.returncode != 0:
             print("  [FAIL] align4096: rc=%d err=%r"
@@ -3040,7 +3060,7 @@ def main():
                      (got.stderr or got.stdout).strip()[:160]))
             fails += 1
         else:
-            sec = run(["readelf", "-SW", obj], cwd=td).stdout
+            sec = run([READELF, "-SW", obj], cwd=td).stdout
             m = re.search(r"\.data\.\.ro_after_init .*?(\d+)\s*$", sec, re.M)
             if not m or int(m.group(1)) != 4096:
                 print("  [FAIL] align4096: section alignment lost in %r" % sec[:300])
