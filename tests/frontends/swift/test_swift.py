@@ -3985,6 +3985,22 @@ print(try await session.matches(other: URLSession.shared), "a".matches(other: "b
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_class_conformance():
+    source = r"""extension Source: @unchecked Sendable, Readable {}
+protocol Readable { func read() -> Int }
+final class Source {
+    func read() -> Int { 42 }
+}
+func accept<T: Sendable>(_ value: T) -> Bool { true }
+let source = Source()
+let reader: any Readable = source
+print(accept(source), reader.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("Sendable, Readable", "Sendable, Readable, Readable"))
+    assert r.returncode != 0 and "duplicate conformance" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7105,6 +7121,7 @@ def run_fast_tier(s2_cases):
     check_protocol_getter()
     check_session_shared()
     check_builtin_extension()
+    check_class_conformance()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -3430,6 +3430,13 @@ static void sw_declare_extension(SwiftParser *p) {
         sw_actor_members(p, ac, line, 1);
         return;
     }
+    SwClass *cd = sw_class_find(p, pname);
+    if (cd && sw_accept_sym(p, ":")) {
+        sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
+        sw_expect_sym(p, "{");
+        sw_expect_sym(p, "}");
+        return;
+    }
     SwProtocol *pr = sw_protocol_find(p, pname);
     if (!pr) {
         if (sw_class_find(p, pname))
@@ -5142,6 +5149,11 @@ void sw_extension_functions(SwiftParser *p) {
     }
     if (look.t.kind == SW_ID && sw_actor_find(p, look.t.text)) {
         /* The actor dispatcher emits the collected extension members. */
+        sw_skip_definition(p);
+        return;
+    }
+    if (look.t.kind == SW_ID && sw_class_find(p, look.t.text)) {
+        /* Only empty conformance bodies pass the declaration check. */
         sw_skip_definition(p);
         return;
     }
