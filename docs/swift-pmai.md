@@ -30,7 +30,7 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
 compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, at `0d250fe1`.
+used a changing local checkout of pmai, at `4f23c1cd`.
 
 ## Reproduce the build probes
 
@@ -48,12 +48,12 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `LFMToolCallParser.swift:49` uses `ArraySlice<Unicode.Scalar>`. |
+| MaiCore | 147 | `ProviderHTTPTransport.swift:79` stores a Foundation `Process?`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
 Across all 15 local Swift targets, 0 compiled as complete units. Ten stopped
-at an unsupported module import. The 395 Swift files alone occupy 4.90 MB,
+at an unsupported module import. The 395 Swift files alone occupy 4.91 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
 
@@ -73,11 +73,22 @@ getters even when the extension precedes the actor. Compiling just
 `AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
-The first declaration diagnostic moved from `ChunkedChatStore.swift:88`
-to `LFMToolCallParser.swift:49`. The latter stores an
-`ArraySlice<Unicode.Scalar>` and consumes it with `first` and `dropFirst()`.
-This position measures declaration scanning only. Resolving types and
-compiling method bodies can still fail in earlier files.
+The first declaration diagnostic moved from `LFMToolCallParser.swift:49`
+to `ProviderHTTPTransport.swift:79`, file 112 in sorted order. This
+position measures declaration scanning only. Resolving types and compiling
+method bodies can still fail in earlier files.
+
+The comparison suite runs the original `LiteralParser` initializer,
+whitespace loop, mutating end check and token consumer on copied slices
+with multibyte input. The rest of the literal parser, including JSON
+decoding, remains outside that test. A second probe uses the complete
+`MaiArchiveSection` enum to check the order of `allCases`, set membership,
+insertion, removal and copying.
+
+Native tests for the types used in `LinuxURLSessionBytes.swift` cover
+buffered stream delivery, terminal errors, byte indexing and response
+metadata. They do not run a URL session or a concurrent producer.
+See the [Swift subset](swift.md) for the limits of stream support.
 
 Two comparisons exercise complete classes from MaiCore. The
 `ChatTranscriptPin` probe substitutes a logging implementation of
@@ -222,7 +233,8 @@ union of current, renamed and legacy tool names against Apple Swift.
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
-   allow 1,024 interned types, 512 structs, 256 enums, 32 actor types and
+   allow 1,024 interned types, 512 structs, 256 enums, 64 classes,
+   64 protocols, 32 actor types and
    1,024 free or static functions per unit. MaiCore alone has over 250 struct
    declarations in the source before conditional compilation. The REPL
    also needs growing collections, long strings and managed lifetimes for

@@ -58,7 +58,11 @@ helpers. There is no executor hopping. Actors also support nonisolated
 static functions without a mailbox send.
 Classes support nested concrete classes and enums, stored string literals, restricted
 `private(set)` writes and fields whose simple type name is declared later.
-Structs support read-only single-index subscripts.
+Structs support read-only single-index subscripts and mutating getters.
+For `@dynamicMemberLookup`, a read-only generic subscript can directly
+forward `base[keyPath: key]` through a stored or computed struct property.
+Declared members take precedence. General key path expressions and custom
+forwarding bodies remain unsupported.
 On macOS, the Foundation bridge supports `UserDefaults.standard.bool(forKey:)`.
 Importing `UserNotifications` exposes `UNAuthorizationStatus` cases and raw
 values, `UNUserNotificationCenter.current()` and `supportsContentExtensions`.
@@ -76,7 +80,7 @@ Power assertion functions remain unsupported.
 `Identifiable.ID` witness. Refined protocols can bind an inherited associated
 type used by property requirements, as in `where ID == UUID`.
 
-Structs and enums can nest concrete structs and enums. Use a qualified
+Structs and enums can nest concrete structs, enums and classes. Use a qualified
 name such as `Tools.View` outside the enclosing type. Static methods and
 initializers can use the short name inside it.
 Concrete enums, classes and structs support static functions and read-only
@@ -84,7 +88,7 @@ computed properties such as `static var next: Int { current + 1 }`. Each
 read evaluates the getter. Stored mutable static properties and setters
 are unsupported. The same types support
 `static let` constants with integer, Double, Boolean and plain string literals,
-string arrays, string-to-string dictionaries and direct constructors such as `static let shared = Store()`.
+integer and string arrays, string-to-string dictionaries and direct constructors such as `static let shared = Store()`.
 Typed array literals can contain constructors and sibling constants, including
 arrays of structs declared in later files. Trailing commas are accepted.
 A static array can map a sibling array with a named closure parameter,
@@ -314,7 +318,10 @@ bindings and exhaustive `if`/`else` chains. Each path must finish with
 assigning `self`.
 
 Payload-free enums declaring `CaseIterable` synthesize `allCases` in
-declaration order. Foundation's `LocalizedError` supplies nil defaults
+declaration order. Structs can supply an explicit `static let allCases`
+array of their own type. Sets accept payload-free enums and enums whose
+associated values support derived `Hashable` conformance.
+Foundation's `LocalizedError` supplies nil defaults
 for its four optional string properties. Concrete getters can override them.
 
 String-backed enums support implicit and explicit case values, `rawValue`
@@ -322,7 +329,9 @@ and failable `init(rawValue:)`. A nested `enum CodingKeys: String, CodingKey`
 can rename encoded fields or omit fields that have defaults. String coding
 keys support `stringValue` and return `nil` for `intValue`.
 
-Foundation `Date()` and `Date.now` read the macOS wall clock. Dates support
+Foundation `Date()` and `Date.now` read the macOS wall clock.
+`Date.distantPast` and `Date.distantFuture` use the Darwin reference
+intervals. Dates support
 comparison, construction and conversion using `timeIntervalSince1970` or
 `timeIntervalSinceReferenceDate`, plus `addingTimeInterval(_:)`,
 `timeIntervalSince(_:)` and `timeIntervalSinceNow`. `TimeInterval` is a
@@ -368,7 +377,8 @@ resolution still require the target to be known. Generic aliases are unsupported
 
 ## Function references on macOS
 
-Named, noncapturing free functions can take zero or one argument and
+Named, noncapturing free functions can take up to 16 arguments within
+the flattened call limit and
 return scalar or flattened values, other callbacks or `Void`. Stored callback
 fields can be invoked directly. Async references such as
 `@Sendable (ProviderEvent) async -> Void` require `await`.
@@ -385,6 +395,23 @@ function references.
 Free and static functions may default a zero-argument `async -> Void`
 callback to `{}`. Argument labels let callers omit this or a `nil` default
 before a required parameter.
+
+## Async streams on macOS
+
+`AsyncStream<Element>.makeStream()` and
+`AsyncThrowingStream<Element, Error>.makeStream()` return a stream and
+continuation sharing one FIFO. Use `yield` as a statement, then `finish()`
+or `finish(throwing: CancellationError())`. A mutable iterator drains
+buffered values before observing completion or the terminal error.
+An empty open queue blocks the calling thread on a semaphore. Only one
+waiting reader is supported. The queue uses the bounded field arena and
+does not reclaim drained nodes. Managed elements, termination handlers,
+automatic task cancellation and buffering policies remain unsupported.
+
+`Data` supports checked integer subscripts, `startIndex`, `endIndex` and
+appending a typed `UInt8`. `URLResponse` stores an immutable URL, MIME type,
+expected content length and text encoding. A stream preserves response
+identity. This subset does not implement `URLSession` networking.
 
 ## Task handles on macOS
 
@@ -685,6 +712,9 @@ S2 additions:
   and can outlast the final Swift reference. Each construction site gets its own
   hardware instance (up to four per actor declaration and eight total).
   A unit can declare 32 actor types with up to 64 fields per actor.
+  An additional initializer with distinct labels can delegate directly to
+  the designated initializer using `self.init(...)`. A generic method can
+  share its name with concrete overloads. Exact concrete matches take priority.
   Each field has its own slots, so reading a member only loads that field.
   Actor values carry the instance id, aliases (`let b = a`) share that instance, and
   each instance has a dedicated mailbox and flattened state slots in the shared
@@ -854,6 +884,10 @@ S2 additions:
   `String.Index` is distinct from Int. The start and end indices,
   `index(after:)`, `index(before:)`, character subscripts and range
   slices use scalar boundaries. Convert a slice with `String(slice)`.
+  `Array(text.unicodeScalars)[...]` snapshots UTF-8 once. Copies of the
+  resulting `ArraySlice<Unicode.Scalar>` advance independently through
+  `dropFirst()` and `popFirst()`. Scalar values expose `value` as `UInt32`.
+  Darwin Foundation whitespace and newline sets support `contains`.
   `.first` returns an optional `Character` holding a copy of the first scalar.
   `Character` literals and `Set<Character>` elements support one Unicode scalar
   per character. Extended grapheme clusters are unsupported.
@@ -897,18 +931,18 @@ S2 additions:
   added by S10a/S10b below.
 - generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
   unconstrained type parameters, monomorphized per call-site type vector.
-  Parameter and return types may be a bare type parameter or a concrete type
-  (array/optional/tuple patterns containing a type parameter, `inout T`,
-  constraints, explicit `f<Int>(...)` type arguments, generic methods and
-  generic types are diagnosed). Type arguments are inferred from the concrete
+  Parameter and return types may include `T`, `T?` and `T.Type`. Passing
+  `UInt8.self` to a metatype parameter binds `T` to `UInt8`. Supported
+  constraints include `StringProtocol` and `FixedWidthInteger`. Generic
+  tuple patterns, `inout T` and explicit `f<Int>(...)` arguments remain
+  unsupported. Type arguments are inferred from the concrete
   argument types, conflicting or unbound parameters are diagnosed, and
   instances are memoized per `(generic function, type vector)` with a cap of
   64 instances. Generic functions may call other generics, recurse, and use a
   type parameter anywhere a type is allowed inside the body (`var y: T`,
   `[T]` when `T` is `Int`, etc.), with existing per-instantiation rules applying
-  to the substituted type. Because Swift's generic constraints are not in the
-  subset, operators and members are checked per instantiation rather than at
-  the generic declaration (for example `func twice<T>(_ x: T) -> T { return x + x }`
+  to the substituted type. Operators and members are checked per
+  instantiation (for example `func twice<T>(_ x: T) -> T { return x + x }`
   works for `Int` and `String` instances and fails for `Bool` through the
   existing `+` diagnostic; `swiftc` would require a constraint on `T`). Each
   instance is an ordinary core in the netlist, so native and RTL need no special
