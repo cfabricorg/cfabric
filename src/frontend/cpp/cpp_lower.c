@@ -14907,9 +14907,36 @@ static CppValue lower_call(CppExpr *e) {
         }
     }
     if (callee->kind != CE_IDENT && callee->kind != CE_SCOPE_IDENT) {
-        /* function pointers etc */
-        CppValue cv = lower_expr(callee);
-        (void)cv;
+        /* computed callee: lambda closure prvalue (immediately-invoked
+         * lambda chains like (lambda(1))(2)) */
+        int saved_noemit8 = noemit;
+        noemit++;
+        CppValue pv0 = lower_expr(callee);
+        noemit = saved_noemit8;
+        if (pv0.type.struct_id >= 0 && pv0.type.ptr == 0 && pv0.type.ndims == 0 &&
+            !strncmp(TU->structs[pv0.type.struct_id].name, "__cf_lambda_", 12)) {
+            int sid9 = pv0.type.struct_id;
+            CppType argt9[128];
+            for (int i = 0; i < e->nargs && i < 128; i++) {
+                int sn9 = noemit;
+                noemit++;
+                CppValue av9 = lower_expr(e->args[i]);
+                noemit = sn9;
+                argt9[i] = av9.type;
+            }
+            CppFunction *method9 = find_method_full(sid9, "operator()", argt9, e->nargs, 0, NULL);
+            if (!method9)
+                method9 = try_member_template(sid9, "operator()", argt9, e->nargs,
+                                              e->args, callee, e->line);
+            if (method9) {
+                if (noemit > 0) return make_value(WIRE_NONE, method9->ret);
+                CppValue cv9 = lower_expr(callee);
+                uint16_t caddr9 = cv9.lvalue ? cv9.addr : cv9.wire;
+                return wrap_call_result(method9,
+                                        call_method_fn_sid(method9, caddr9, e->args, e->nargs, e->line, sid9),
+                                        e->line);
+            }
+        }
         cpp_die(e->line, "calling a function pointer or computed callee is not supported yet");
     }
     const char *full = callee->name;
