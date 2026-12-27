@@ -274,6 +274,8 @@ static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
 static SwVal sw_format_uuid(SwiftParser *p, SwVal uuid, int lower, int persistent, int line);
 
 static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
+    if (sd->from_generic && !sd->initializers && p->gen_types[sd->gen_tpl].has_init)
+        sw_specialize_initializer(p, sd, &p->gen_types[sd->gen_tpl], line);
     sw_expect_sym(p, "(");
     if (sd->option_set && sw_accept_sym(p, ")"))
         return sw_option_value(p, sd->type_id, sw_const(0), line);

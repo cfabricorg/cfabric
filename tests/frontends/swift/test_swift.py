@@ -7969,6 +7969,24 @@ print(box.value)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_alias_init():
+    source = r"""struct Box<T> {
+ let value: T
+ let n: Int
+ init(_ value: T, plus: Int = 3) { self.value = value; self.n = plus + 1 }
+}
+typealias IntBox = Box<Int>
+let box = IntBox(8)
+print(box.value, box.n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8 4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11312,6 +11330,7 @@ def run_fast_tier(s2_cases):
     check_file_paths()
     check_directory_flag()
     check_alias_constructor()
+    check_alias_init()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
