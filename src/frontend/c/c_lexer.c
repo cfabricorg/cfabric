@@ -3016,6 +3016,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("nil", "((void *)0)");
         cf_pp_emit_str("typedef unsigned char BOOL; typedef void *id; typedef void *instancetype; typedef void *Class; typedef void *SEL; "
                        "typedef void NSString; typedef void NSNumber; typedef void NSArray; typedef void NSObject; "
+                       "typedef void NSDictionary; typedef void NSMutableDictionary; typedef void NSMutableArray;  "
                        "typedef long NSInteger; typedef unsigned long NSUInteger; ");
     }
     DEFINE_MACRO("__STDC__", "1");

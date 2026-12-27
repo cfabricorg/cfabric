@@ -12,12 +12,28 @@ static bool objc_class(Token *token) {
     CfStr name = tok_name(token);
     if (cf_str_eq(name, CF_STR_LIT("NSString")) || cf_str_eq(name, CF_STR_LIT("NSNumber")) ||
         cf_str_eq(name, CF_STR_LIT("NSArray")) || cf_str_eq(name, CF_STR_LIT("NSObject"))) return true;
+    if (cf_str_eq(name, CF_STR_LIT("NSDictionary")) || cf_str_eq(name, CF_STR_LIT("NSMutableDictionary")) ||
+        cf_str_eq(name, CF_STR_LIT("NSMutableArray"))) return true;
     for (unsigned i = 0; i < objc_class_count; i++)
         if (cf_str_eq(name, cf_str_cstr(objc_classes[i]))) return true;
     return false;
 }
 
 static const CfObjcMethod *objc_method(const char *selector, const char *cls) {
+    static const CfObjcMethod collection[] = {
+        {"dictionaryWithObjects:forKeys:count:", "NSDictionary", '@', "@@Q", false},
+        {"dictionary", "NSMutableDictionary", '@', "", false},
+        {"array", "NSMutableArray", '@', "", false},
+        {"addObject:", NULL, 'v', "@", false},
+        {"objectForKey:", NULL, '@', "@", false},
+        {"numberWithUnsignedLong:", "NSNumber", '@', "Q", false},
+        {"boolValue", NULL, 'B', "", false},
+    };
+    for (unsigned i = 0; i < sizeof(collection)/sizeof(*collection); i++) {
+        const CfObjcMethod *m = collection + i;
+        if (!strcmp(m->selector, selector) &&
+            (cls ? m->class_name && !strcmp(cls, m->class_name) : !m->class_name)) return m;
+    }
     const CfObjcMethod *builtin = cf_objc_method(selector, cls);
     if (builtin) return builtin;
     if (cls && (!strcmp(selector, "alloc") || !strcmp(selector, "new") || !strcmp(selector, "class")))

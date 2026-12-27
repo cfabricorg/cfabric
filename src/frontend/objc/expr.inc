@@ -48,18 +48,7 @@ static unsigned objc_selector(char *selector, size_t size, ExprVal *args) {
 
 #include "decl.inc"
 
-static ExprVal objc_array(void) {
-    cf_token_pos++; /* '[' */
-    ExprVal values[MAX_CALL_ARGS];
-    unsigned n = 0;
-    while (peek_kind() != TOK_RBRACK) {
-        if (n == MAX_CALL_ARGS) cf_die(cur_line(), "too many Objective-C array elements");
-        values[n] = synth_assign();
-        if (!values[n++].type.ptr_depth) cf_die(cur_line(), "expected object in Objective-C array");
-        if (peek_kind() != TOK_COMMA) break;
-        cf_token_pos++;
-    }
-    expect_tok(TOK_RBRACK, "']' after Objective-C array");
+static ExprVal objc_objects(ExprVal *values, unsigned n) {
     uint16_t address = emit_const_int(0);
     if (n) {
         CType storage = cf_objc_type('@');
@@ -70,10 +59,48 @@ static ExprVal objc_array(void) {
         for (unsigned i = 0; i < n; i++)
             emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), address, WIRE_NONE, values[i].wire, i * 8);
     }
-    const CfObjcMethod *m = cf_objc_method("arrayWithObjects:count:", "NSArray");
-    ExprVal args[] = {objc_lookup("objc_getClass", "NSArray"), objc_lookup("sel_registerName", m->selector),
-                      {address, cf_objc_type('@')}, {emit_const_int(n), cf_objc_type('Q')}};
-    return objc_call(cf_objc_dispatch(m), args);
+    return (ExprVal){address, cf_objc_type('@')};
+}
+
+static ExprVal objc_collection(bool dictionary) {
+    cf_token_pos++;
+    ExprVal values[MAX_CALL_ARGS], keys[MAX_CALL_ARGS];
+    unsigned n = 0;
+    int end = dictionary ? TOK_RBRACE : TOK_RBRACK;
+    while (peek_kind() != end) {
+        if (n == MAX_CALL_ARGS) cf_die(cur_line(), "too many Objective-C collection elements");
+        if (dictionary) {
+            keys[n] = synth_assign();
+            if (!keys[n].type.ptr_depth) cf_die(cur_line(), "expected Objective-C key");
+            expect_tok(TOK_COLON, "':' after dictionary key");
+        }
+        values[n] = synth_assign();
+        if (!values[n++].type.ptr_depth) cf_die(cur_line(), "expected object in Objective-C collection");
+        if (peek_kind() != TOK_COMMA) break;
+        cf_token_pos++;
+    }
+    expect_tok(end, "end of Objective-C collection");
+    const char *cls = dictionary ? "NSDictionary" : "NSArray";
+    const char *sel = dictionary ? "dictionaryWithObjects:forKeys:count:" : "arrayWithObjects:count:";
+    ExprVal args[5] = {objc_lookup("objc_getClass", cls), objc_lookup("sel_registerName", sel)};
+    args[2] = objc_objects(values, n);
+    if (dictionary) args[3] = objc_objects(keys, n);
+    args[dictionary ? 4 : 3] = (ExprVal){emit_const_int(n), cf_objc_type('Q')};
+    return objc_call(cf_objc_dispatch(objc_method(sel, cls)), args);
+}
+
+static ExprVal objc_box(void) {
+    ExprVal value;
+    if (peek_kind() == TOK_LPAREN) {
+        cf_token_pos++;
+        value = synth_expr();
+        expect_tok(TOK_RPAREN, "')' after boxed value");
+    } else value = synth_postfix(NULL, false);
+    if (value.type.ptr_depth || ty_is_struct(value.type)) cf_die(cur_line(), "expected numeric boxed value");
+    const char *sel = ty_is_float(value.type) ? "numberWithDouble:" :
+                      value.type.base == TY_U64 ? "numberWithUnsignedLong:" : "numberWithLong:";
+    ExprVal args[] = {objc_lookup("objc_getClass", "NSNumber"), objc_lookup("sel_registerName", sel), value};
+    return objc_call(cf_objc_dispatch(objc_method(sel, "NSNumber")), args);
 }
 
 static ExprVal objc_expression(void) {
@@ -98,7 +125,10 @@ static ExprVal objc_expression(void) {
             expect_tok(TOK_RPAREN, "')' after protocol name");
             return objc_lookup("objc_getProtocol", cls);
         }
-        if (peek_kind() == TOK_LBRACK) return objc_array();
+        if (peek_kind() == TOK_LBRACK || peek_kind() == TOK_LBRACE)
+            return objc_collection(peek_kind() == TOK_LBRACE);
+        if (peek_kind() == TOK_LPAREN || peek_kind() == TOK_INT || peek_kind() == TOK_FLOAT ||
+            peek_kind() == TOK_CHAR) return objc_box();
         if (peek_kind() != TOK_STR) cf_die(cur_line(), "expected string, array or @selector");
         strcpy(cls, "NSString");
         strcpy(selector, "stringWithUTF8String:");
