@@ -1975,6 +1975,13 @@ static void skip_balanced(int open_kind, int close_kind) {
     }
 }
 
+static void skip_throw_spec(void) {
+    if (is_ident("throw") && tok_at(1)->kind == TOP_LPAREN) {
+        advance();
+        skip_balanced(TOP_LPAREN, TOP_RPAREN);
+    }
+}
+
 static bool is_type_start_word(const char *s) {
     static const char *words[] = {
         "void", "bool", "char", "short", "int", "long", "float", "double",
@@ -5539,6 +5546,7 @@ static void parse_aggregate_members(int sidx) {
                 accept_ident("const");
                 bool fnoex = accept_ident("noexcept");
                 if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+                skip_throw_spec();
                 CppStmt *fbody = NULL;
                 bool fdefined = false;
                 if (accept(TOP_ASSIGN)) { advance(); expect(TOP_SEMI, "';' after friend declaration"); }
@@ -5765,6 +5773,7 @@ static void parse_aggregate_members(int sidx) {
             accept_ident("volatile");
             accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            skip_throw_spec();
             accept_ident("override");
             accept_ident("final");
             CppCtorInit minits[32];
@@ -6025,6 +6034,7 @@ static void parse_aggregate_members(int sidx) {
             parse_params(params, &np, &var);
             bool dnoex = accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            skip_throw_spec();
             CppStmt *body = NULL;
             bool is_defined = false;
             if (accept(TOP_ASSIGN)) { advance(); expect(TOP_SEMI, "';' after destructor"); }
@@ -6054,6 +6064,7 @@ static void parse_aggregate_members(int sidx) {
             parse_params(params, &np, &var);
             accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            skip_throw_spec();
             CppCtorInit inits[32];
             int ninits;
             parse_ctor_init_list(inits, &ninits);
@@ -6203,6 +6214,7 @@ static void parse_aggregate_members(int sidx) {
             accept_ident("volatile");
             bool mnoex = accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            skip_throw_spec();
             accept_ident("override");
             accept_ident("final");
             if (cur()->kind == TOP_ARROW) {
@@ -9895,6 +9907,7 @@ suffixes:
                 P->fn_sigs[d->fn_sig - 1].is_noexcept = true;
         }
         if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN); /* noexcept(...) */
+        skip_throw_spec();
         accept_ident("override");
         accept_ident("final");
         if (is_ident("decltype")) { advance(); if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN); }
@@ -11696,6 +11709,7 @@ static void parse_tu_items(bool in_block) {
                     accept_ident("volatile");
                     accept_ident("noexcept");
                     if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+                    skip_throw_spec();
                     CppStmt *sbody = NULL;
                     bool sdef = false;
                     if (accept(TOP_ASSIGN)) { advance(); expect(TOP_SEMI, "';' after specialization"); }
@@ -12000,6 +12014,7 @@ static void parse_tu_items(bool in_block) {
                             accept_ident("volatile");
                             accept_ident("noexcept");
                             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+                            skip_throw_spec();
                             CppStmt *body2 = NULL;
                             bool defd2 = false, deflt2 = false;
                             if (accept(TOP_ASSIGN)) {
@@ -12354,6 +12369,41 @@ static void parse_tu_items(bool in_block) {
                         } else {
                             *et9 = tmpl;
                         }
+                        merged9 = 1;
+                        break;
+                    }
+                }
+                if (!merged9 && !tmpl.is_class) {
+                    /* forward declaration followed by definition (or a
+                     * repeat declaration): merge into the existing entry
+                     * so instantiation sees the body */
+                    for (int ti9 = 0; ti9 < P->ntemplate; ti9++) {
+                        CppTemplate *et9 = &P->templates[ti9];
+                        if (et9->is_class || strcmp(et9->name, tmpl.name) ||
+                            et9->ns_id != tmpl.ns_id ||
+                            et9->member_of != tmpl.member_of ||
+                            et9->nparams != tmpl.nparams)
+                            continue;
+                        bool same9 = true;
+                        for (int pi9 = 0; pi9 < tmpl.nparams; pi9++) {
+                            if (et9->param_is_value[pi9] != tmpl.param_is_value[pi9] ||
+                                et9->param_is_pack[pi9] != tmpl.param_is_pack[pi9] ||
+                                et9->param_is_tpl[pi9] != tmpl.param_is_tpl[pi9]) { same9 = false; break; }
+                        }
+                        if (same9 && et9->proto_fn.nparams == tmpl.proto_fn.nparams) {
+                            for (int pi9 = 0; pi9 < tmpl.proto_fn.nparams; pi9++) {
+                                CppType *aa9 = &et9->proto_fn.params[pi9].type;
+                                CppType *bb9 = &tmpl.proto_fn.params[pi9].type;
+                                if (aa9->base != bb9->base || aa9->ptr != bb9->ptr ||
+                                    aa9->struct_id != bb9->struct_id ||
+                                    aa9->template_param != bb9->template_param ||
+                                    aa9->ndims != bb9->ndims ||
+                                    aa9->is_ref != bb9->is_ref ||
+                                    aa9->fn_sig != bb9->fn_sig) { same9 = false; break; }
+                            }
+                        }
+                        if (!same9) continue;
+                        if (tmpl.proto_fn.body) *et9 = tmpl;
                         merged9 = 1;
                         break;
                     }
