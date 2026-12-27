@@ -348,7 +348,8 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
 static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
     SwType type = p->types[item->type];
     int line = item->literal.line;
-    if (type.kind != SW_T_CALLBACK && type.kind != SW_T_C_CALLBACK && type.kind != SW_T_MAIN_CALLBACK)
+    if (type.kind != SW_T_CALLBACK && type.kind != SW_T_C_CALLBACK &&
+        type.kind != SW_T_INOUT_CALLBACK && type.kind != SW_T_MAIN_CALLBACK)
         sw_die(line, "static closure requires a function type");
     int types[16], count = 0, width = 0;
     char params[16][48] = {{0}};
@@ -390,7 +391,7 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
     int result = type.inner;
     if (p->types[result].kind == SW_T_EFFECT_RESULT) result = p->types[result].inner;
     sw_emit_function_body(p, name, name, item->init_core, params, types, count, type.inner,
-                          type.kind == SW_T_C_CALLBACK ? count : width, 0,
+                          type.kind == SW_T_C_CALLBACK ? count : width, type.kind == SW_T_INOUT_CALLBACK,
                           p->types[result].kind != SW_T_UNIT, line, NULL, 0, type.kind == SW_T_C_CALLBACK);
     p->static_owner = owner;
     p->in_main_actor = isolated;

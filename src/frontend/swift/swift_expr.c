@@ -4538,6 +4538,19 @@ SwVal sw_primary(SwiftParser *p) {
                 }
             }
             SwVar *self = sw_find_var(p, "self");
+            if (self && sw_is_struct(p, self->type) && p->lex.t.kind == SW_SYM &&
+                !strcmp(p->lex.t.text, "{")) {
+                SwStruct *sd = &p->structs[p->types[self->type].ref];
+                int mi = sw_methods_find(sd->methods, sd->nmethods, tok.text, 1);
+                if (mi >= 0 && !sd->methods[mi].is_generic) {
+                    SwFunc *method = &sd->methods[mi];
+                    int type = method->ptypes[0];
+                    if (p->types[type].kind == SW_T_INOUT_CALLBACK || p->types[type].kind == SW_T_CALLBACK) {
+                        SwVal arg = sw_closure_value(p, type, line);
+                        return sw_invoke_value_method(p, sd->name, method, sw_read_var(p, self), &arg, 1, line);
+                    }
+                }
+            }
             if (self && sw_is_protocol(p, self->type)) {
                 SwProtocol *pr = &p->protocols[p->types[self->type].ref];
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
