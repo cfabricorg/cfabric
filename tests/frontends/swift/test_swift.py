@@ -11806,6 +11806,27 @@ print(before["fast"] ?? "-", settings["fast"] == nil)
     bad = compiler("--lang=swift", "-e", source.replace("var settings =", "let settings ="))
     assert bad.returncode != 0 and "immutable" in bad.stderr, bad.stderr
 
+def check_shared_owner():
+    source = r"""final class Store {
+    static let shared = Store()
+    var count = 0
+    init() { print("init") }
+    deinit { print("released") }
+    func increment() { count += 1 }
+}
+func bump() { let store = Store.shared; store.increment() }
+bump()
+bump()
+print(Store.shared.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "init\n2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15350,6 +15371,7 @@ def run_fast_tier(s2_cases):
     check_keyed_corruption()
     check_utf8_predicate()
     check_write_subscript()
+    check_shared_owner()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

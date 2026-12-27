@@ -442,6 +442,8 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
+    SwCleanup scope;
+    sw_cleanup_begin(p, &scope);
     SwVal value = source ? sw_static_map(p, source, body, item->type, line)
                        : body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
                        : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
@@ -457,8 +459,12 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     }
     if (value.type != item->type || value.n != n)
         sw_die(line, "static let initializer type mismatch");
+    /* The cache owns its payload for the process lifetime, independently
+     * of temporary owners created while evaluating the initializer. */
+    sw_retain_value(p, value, line);
     for (int i = 0; i < n; i++)
         sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, value.w[i], 8 * (i + 1));
+    sw_cleanup_end(p, &scope, line);
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(1), 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
     sw_node(OP_RET, 0, 0, sw_glob_addr(off), WIRE_NONE, WIRE_NONE, 0);
