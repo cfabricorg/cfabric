@@ -411,6 +411,12 @@ SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line)
     } else if (!strcmp(name, "removeFirst")) index.w[0] = sw_const(0);
     else index.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1), WIRE_NONE, 0);
     uint16_t i = sw_value_array_index(p, v, index, line);
+    if (p->types[v.type].kind == SW_T_DATA) {
+        uint16_t addr = sw_array_elem_addr(p, v.w[0], i, line);
+        uint16_t byte = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        sw_lv_store_wires(p, v, (SwVal){.type = v.type, .n = 2, .w = {v.w[0], i}}, line);
+        return (SwVal){.type = sw_type_intern(p, SW_T_UINT8, 0, 0), .n = 1, .w = {byte}};
+    }
     int elem = p->types[v.type].inner;
     SwVal removed = {.type = elem, .n = sw_type_nvals(p, elem)};
     uint16_t width = sw_const(removed.n);

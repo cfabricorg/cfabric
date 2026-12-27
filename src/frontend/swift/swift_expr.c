@@ -6390,6 +6390,9 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_collection_clear(p, v, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA &&
+            (!strcmp(field, "first") || !strcmp(field, "last")))
+            v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES ||
                             ((p->types[v.type].kind == SW_T_DICT || p->types[v.type].kind == SW_T_SET) &&
@@ -6510,7 +6513,8 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && ((p->types[v.type].kind == SW_T_VALUE_ARRAY &&
             (!strcmp(field, "remove") || !strcmp(field, "removeFirst") || !strcmp(field, "removeLast") ||
-             !strcmp(field, "popLast"))) || (p->types[v.type].kind == SW_T_DATA && !strcmp(field, "popLast")))) {
+             !strcmp(field, "popLast"))) || (p->types[v.type].kind == SW_T_DATA &&
+             (!strcmp(field, "popLast") || !strcmp(field, "removeLast"))))) {
             v = sw_value_array_remove(p, v, field, line);
             continue;
         }
