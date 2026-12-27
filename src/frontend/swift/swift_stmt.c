@@ -1607,7 +1607,7 @@ void sw_for(SwiftParser *p) {
                 for (unsigned j = before_bind; j < p->var_count; j++) p->vars[j].is_var = mutable;
             }
         } else if (pat.nodes[root].kind != 2) {
-            int type = utf8 ? sw_type_intern(p, SW_T_UINT8, 0, 0) :
+            int type = data ? sw_type_intern(p, SW_T_UINT8, 0, 0) :
                        (values || typed) ? p->types[iter.type].inner : SW_TYPE_INT;
             if (dict) {
                 int types[] = {p->types[iter.type].ref, type};
@@ -2079,6 +2079,23 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
 
 static void sw_statement_body(SwiftParser *p, int implicit_return) {
     SwToken tok = p->lex.t;
+    if (tok.kind == SW_ID) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+            sw_next(&look);
+            if (look.t.kind == SW_ID && (!strcmp(look.t.text, "while") || !strcmp(look.t.text, "repeat") ||
+                !strcmp(look.t.text, "for") || !strcmp(look.t.text, "switch"))) {
+                int depth = p->break_depth;
+                if (depth == SW_MAX_BREAK) sw_die(tok.line, "too many nested statements");
+                p->break_names[depth] = tok.text;
+                p->lex = look;
+                sw_statement_body(p, 0);
+                p->break_names[depth] = NULL;
+                return;
+            }
+        }
+    }
     if (tok.kind == SW_ID && !strcmp(tok.text, "defer")) {
         if (p->in_top_level && !p->break_depth) sw_die(tok.line, "expected a local defer scope");
         if (p->var_count >= SW_MAX_VARS) sw_die(tok.line, "too many deferred blocks");
@@ -2301,10 +2318,17 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
     if (tok.kind == SW_ID && (!strcmp(tok.text, "break") || !strcmp(tok.text, "continue"))) {
         int next = !strcmp(tok.text, "continue");
         sw_next(&p->lex);
-        (void)sw_accept_sym(p, ";");
         int depth = (int)p->break_depth - 1;
-        if (next)
+        if (p->lex.t.kind == SW_ID && p->lex.t.line == tok.line) {
+            while (depth >= p->break_floor &&
+                   (!p->break_names[depth] || strcmp(p->break_names[depth], p->lex.t.text))) depth--;
+            if (depth < p->break_floor || (next && !p->continue_labels[depth]))
+                sw_die(tok.line, "invalid target label '%s'", p->lex.t.text);
+            sw_next(&p->lex);
+        } else if (next) {
             while (depth >= p->break_floor && !p->continue_labels[depth]) depth--;
+        }
+        (void)sw_accept_sym(p, ";");
         if (depth < p->break_floor)
             sw_die(tok.line, next ? "'continue' outside a loop" : "'break' outside a loop or switch");
         if (p->has_deinit)

@@ -720,6 +720,7 @@ typedef struct {
     int standard_handles_ready;
     uint32_t standard_handles;
     uint32_t field_arena_off[2];
+    const char *break_names[SW_MAX_BREAK];
     uint32_t break_labels[SW_MAX_BREAK];
     uint32_t continue_labels[SW_MAX_BREAK];
     SwCleanup *break_cleanup[SW_MAX_BREAK];
