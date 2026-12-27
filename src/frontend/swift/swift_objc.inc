@@ -149,6 +149,15 @@ static uint16_t sw_date_seconds(SwiftParser *p, uint16_t date) {
 }
 
 static SwVal sw_calendar_member(SwiftParser *p, SwVal cal, const char *name, int line) {
+    if (!strcmp(name, "timeZone")) {
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t zone = sw_objc_send(p, NULL, "timeZone", cal.w[0], NULL, 0);
+        sw_objc_reference(p, zone, 1);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        SwVal value = {.type = sw_type_intern(p, SW_T_TIME_ZONE, 0, 0), .n = 1, .w = {zone}};
+        sw_owned_result(p, value, line);
+        return value;
+    }
     if (!strcmp(name, "dateInterval")) {
         sw_expect_sym(p, "(");
         sw_foundation_label(p, "of");
@@ -223,6 +232,10 @@ void sw_formatter_set(SwiftParser *p, SwVal formatter, const char *name, SwVal v
     if (string && value.type == SW_TYPE_STRING) selector = "setDateFormat:";
     if (!strcmp(name, "calendar") && value.type >= 0 && p->types[value.type].kind == SW_T_CALENDAR)
         selector = "setCalendar:";
+    if (!strcmp(name, "timeZone") && value.type >= 0 && p->types[value.type].kind == SW_T_TIME_ZONE)
+        selector = "setTimeZone:";
+    if (!strcmp(name, "locale") && value.type >= 0 && p->types[value.type].kind == SW_T_LOCALE)
+        selector = "setLocale:";
     if (!selector) sw_die(line, "unsupported DateFormatter assignment to '%s'", name);
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t arg = string ? sw_nsstring_object(p, value, line) : value.w[0];

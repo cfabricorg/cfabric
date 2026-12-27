@@ -3076,6 +3076,19 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_foundation_new(p, SW_T_PROCESS, line);
         if (p->imports_foundation && !strcmp(tok.text, "Pipe") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_PIPE, line);
+        if (p->imports_foundation && !strcmp(tok.text, "Locale") && sw_accept_sym(p, "(")) {
+            sw_foundation_label(p, "identifier");
+            SwVal identifier = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+            sw_expect_sym(p, ")");
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSLocale");
+            uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+            uint16_t text = sw_nsstring_object(p, identifier, line);
+            obj = sw_objc_send(p, NULL, "initWithLocaleIdentifier:", obj, &text, 1);
+            sw_objc_reference(p, text, 0);
+            SwVal result = {.type = sw_type_intern(p, SW_T_LOCALE, 0, 0), .n = 1, .w = {obj}};
+            sw_owned_result(p, result, line);
+            return result;
+        }
         if (p->imports_foundation && !strcmp(tok.text, "DateFormatter") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_DATE_FORMATTER, line);
         if (p->imports_foundation && !strcmp(tok.text, "Calendar") && !sw_find_var(p, tok.text)) {

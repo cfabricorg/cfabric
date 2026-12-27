@@ -328,6 +328,26 @@ print(missing.merging(a)!.totalTokens, b.merging(missing)!.totalTokens, missing.
     print("Optional TokenUsage merging matched swiftc", flush=True)
 
 
+def compare_chat_dates(sources, tmp):
+    main = tmp / "main.swift"
+    main.write_text((sources / "ChatDatePresentation.swift").read_text() + """
+let now = Date(timeIntervalSince1970: 1700000000)
+let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)!
+let before = Calendar.current.date(byAdding: .weekOfYear, value: -1, to: now)!
+print(ChatDatePresentation.groupTitle(for: now, relativeTo: now))
+print(ChatDatePresentation.groupTitle(for: yesterday, relativeTo: now))
+print(ChatDatePresentation.groupTitle(for: before, relativeTo: now))
+print(ChatDatePresentation.groupTitle(for: Date(timeIntervalSince1970: 0), relativeTo: now))
+print(ChatDatePresentation.timestamp(now))
+print(ChatDatePresentation.compactTimestamp(now, relativeTo: now))
+print(ChatDatePresentation.compactTimestamp(before, relativeTo: now))
+""")
+    reference, result = compare_output(main, tmp, "chat-dates")
+    if result != reference or result[:3] != ["Today", "Yesterday", "Last week"]:
+        raise SystemExit(f"ChatDatePresentation mismatch: {reference!r} vs {result!r}")
+    print("ChatDatePresentation groups and timestamps matched swiftc", flush=True)
+
+
 def compare_launch_gate(sources, tmp):
     tools = (sources / "AgentRuntime+Tools.swift").read_text()
     start = tools.index("private final class LaunchGate")
@@ -829,6 +849,7 @@ def main():
         compare_message_pinning(core, tmp)
         if sys.platform == "darwin":
             compare_launch_gate(core, tmp)
+            compare_chat_dates(core, tmp)
             compare_redaction_rule(core, tmp)
             compare_execution_scope(core, tmp)
         if args.scan:

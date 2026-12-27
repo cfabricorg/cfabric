@@ -1367,10 +1367,15 @@ void sw_parse_noop(SwiftParser *p, int type, int line) {
 }
 
 int sw_locale_identifier_expr(SwiftParser *p) {
+    SwLexer saved = p->lex;
     if (!p->imports_foundation || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Locale")) return 0;
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(p->lex.t.line, "Locale.current.identifier requires native macOS");
     sw_next(&p->lex);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        p->lex = saved;
+        return 0;
+    }
     sw_expect_sym(p, ".");
     sw_expect_word(p, "current");
     sw_expect_sym(p, ".");
