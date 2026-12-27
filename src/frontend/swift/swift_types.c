@@ -1076,7 +1076,8 @@ int sw_parse_base_type(SwiftParser *p) {
         if (sw_accept_sym(p, ":")) {
             int value = sw_parse_type(p);
             sw_expect_sym(p, "]");
-            t = sw_dict_type(p, elem, value, line);
+            t = p->generic_decl >= 0 && sw_type_has_param(p, value)
+                ? sw_type_intern(p, SW_T_DICT, elem, value) : sw_dict_type(p, elem, value, line);
         } else {
             sw_expect_sym(p, "]");
             if ((p->generic_type_decl >= 0 || p->generic_decl >= 0) && sw_is_param(p, elem)) {
@@ -1352,12 +1353,13 @@ int sw_parse_base_type(SwiftParser *p) {
                     sw_die(line, "'%s' is not a generic type", name);
                 sw_next(&p->lex);
                 int args[SW_MAX_GEN_PARAMS];
-                int nargs = 0;
+                int nargs = 0, dependent = 0;
                 for (;;) {
                     if (nargs == SW_MAX_GEN_PARAMS)
                         sw_die(line, "too many type arguments");
                     int at = sw_parse_type(p);
-                    if (sw_type_has_param(p, at))
+                    dependent |= sw_type_has_param(p, at);
+                    if (dependent && p->generic_decl < 0)
                         sw_die(line,
                                "generic type argument containing a type parameter is not in the S8c subset");
                     args[nargs++] = at;
@@ -1368,7 +1370,11 @@ int sw_parse_base_type(SwiftParser *p) {
                     sw_die(line,
                            "generic type '%s' expects %d type arguments, got %d",
                            gt->name, gt->ntypes, nargs);
-                t = sw_instantiate_generic_type(p, gt, args, nargs, line);
+                /* Keep the application symbolic until the method's own
+                 * type arguments have been inferred at a call site. */
+                t = dependent ? sw_type_intern(p, SW_T_APPLICATION, (int)(gt - p->gen_types),
+                                               sw_callback_parameters(p, args, nargs) - 1)
+                              : sw_instantiate_generic_type(p, gt, args, nargs, line);
             } else if (gt) {
                 sw_die(line,
                        "generic type '%s' requires type arguments in the S8c subset",

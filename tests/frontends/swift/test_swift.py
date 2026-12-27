@@ -6526,6 +6526,28 @@ if true {
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_generic_dictionary():
+    source = r"""actor Registry {
+    struct Entry<T: Sendable>: Sendable { let value: T }
+    func record<T: Sendable>(_ entry: T, into items: inout [String: Entry<T>]) throws {
+        items["key"] = Entry(value: entry)
+    }
+}
+let registry = Registry()
+if true {
+    var items: [String: Registry.Entry<Int>] = [:]
+    try! await registry.record(42, into: &items)
+    print(items["key"]!.value)
+}
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9782,6 +9804,7 @@ def run_fast_tier(s2_cases):
     check_actor_async_handles()
     check_optional_enum_default()
     check_generic_actor_writeback()
+    check_generic_dictionary()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -10192,7 +10215,7 @@ def run_fast_tier(s2_cases):
          "expects 1 type arguments, got 2"),
         ("struct Box<T> { var value: T }\n"
          "func f<T>(_ x: Box<T>) -> T { return x.value }\nprint(1)",
-         "generic type argument containing a type parameter is not in the S8c subset"),
+         "cannot infer generic type parameter 'T' for 'f'"),
         ("class C { init<T>(_ x: Int) {} }\nprint(1)",
          "cannot infer generic type parameter 'T' for 'init'"),
         ("protocol P { func f() -> Int }; struct N {}; "

@@ -3562,7 +3562,10 @@ void sw_resolve_protocols(SwiftParser *p) {
             p->lex.t = m->body_tok;
             char name[48];
             snprintf(name, sizeof(name), "%s", m->name);
+            int scope = p->type_scope;
+            p->type_scope = ac->type_id;
             sw_declare_generic_method(p, m, name, SW_GENERIC_ACTOR, ai, mi, 0, m->body_line);
+            p->type_scope = scope;
             SwGeneric *g = &p->generics[m->gen_index];
             memcpy(ac->method_labels[mi], g->param_labels, sizeof(g->param_labels));
             m->default_mask = g->nil_defaults;

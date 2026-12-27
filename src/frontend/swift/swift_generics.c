@@ -14,7 +14,8 @@ int sw_generic_infer_actual(SwiftParser *p, int actual) {
 
 int sw_type_has_param(SwiftParser *p, int type) {
     if (type < 0) return 0;
-    if (sw_is_param(p, type)) return 1;
+    if (sw_is_param(p, type) || p->types[type].kind == SW_T_APPLICATION) return 1;
+    if (p->types[type].kind == SW_T_DICT) return sw_type_has_param(p, p->types[type].inner);
     if (p->types[type].kind == SW_T_KEY_PATH)
         return sw_type_has_param(p, p->types[type].ref) || sw_type_has_param(p, p->types[type].inner);
     if (p->types[type].kind == SW_T_ASSOC ||
@@ -179,6 +180,20 @@ int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
         if (at < 0)
             sw_die(0, "type does not provide associated type '%s'", aname);
         return at;
+    }
+    if (p->types[t].kind == SW_T_APPLICATION) {
+        SwGenericType *gt = &p->gen_types[p->types[t].ref];
+        int list = p->types[t].inner, concrete[SW_MAX_GEN_PARAMS];
+        for (int i = 0; i < gt->ntypes; i++) {
+            int pattern = i + 1 == gt->ntypes ? list : p->types[list].ref;
+            concrete[i] = sw_subst_type(p, pattern, args, nargs);
+            if (i + 1 < gt->ntypes) list = p->types[list].inner;
+        }
+        return sw_instantiate_generic_type(p, gt, concrete, gt->ntypes, p->lex.t.line);
+    }
+    if (p->types[t].kind == SW_T_DICT && sw_type_has_param(p, p->types[t].inner)) {
+        int value = sw_subst_type(p, p->types[t].inner, args, nargs);
+        return sw_dict_type(p, p->types[t].ref, value, p->lex.t.line);
     }
     if (p->types[t].kind == SW_T_KEY_PATH) {
         int root = sw_subst_type(p, p->types[t].ref, args, nargs);
