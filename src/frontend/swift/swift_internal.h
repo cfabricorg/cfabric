@@ -651,6 +651,8 @@ typedef struct {
     uint32_t standard_handles;
     uint32_t field_arena_off[2];
     uint32_t break_labels[SW_MAX_BREAK];
+    uint32_t continue_labels[SW_MAX_BREAK];
+    SwCleanup *break_cleanup[SW_MAX_BREAK];
     int break_depth;
     int nest_depth;
     int cur_ret_type;

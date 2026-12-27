@@ -959,6 +959,8 @@ void sw_switch(SwiftParser *p) {
     if (p->break_depth == SW_MAX_BREAK)
         sw_die(line, "nested switch/while too deep");
     p->break_vars[p->break_depth] = p->var_count;
+    p->break_cleanup[p->break_depth] = p->cleanup;
+    p->continue_labels[p->break_depth] = 0;
     p->break_labels[p->break_depth++] = end_label;
     sw_expect_sym(p, "{");
     int saw_default = 0;
@@ -1161,6 +1163,8 @@ void sw_for(SwiftParser *p) {
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(line, "nested loop/switch too deep");
         p->break_vars[p->break_depth] = p->var_count;
+        p->break_cleanup[p->break_depth] = p->cleanup;
+        p->continue_labels[p->break_depth] = cf_new_label(line);
         p->break_labels[p->break_depth++] = end_label;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)start_label);
@@ -1170,8 +1174,12 @@ void sw_for(SwiftParser *p) {
                                 cur, hi, WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
                 (int32_t)end_label);
+        p->loop_depth++;
         sw_block(p);
+        p->loop_depth--;
         p->break_depth--;
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)p->continue_labels[p->break_depth]);
         uint16_t cur2 = sw_read_slot(iv->slots[0]);
         uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, cur2, sw_const(1),
                                 WIRE_NONE, 0);
@@ -1196,6 +1204,8 @@ void sw_for(SwiftParser *p) {
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(line, "nested loop/switch too deep");
         p->break_vars[p->break_depth] = p->var_count;
+        p->break_cleanup[p->break_depth] = p->cleanup;
+        p->continue_labels[p->break_depth] = cf_new_label(line);
         p->break_labels[p->break_depth++] = end_label;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)start_label);
@@ -1217,10 +1227,14 @@ void sw_for(SwiftParser *p) {
                                      WIRE_NONE, WIRE_NONE, (offset + j) * 8);
             sw_add_local(p, name, type, item, line);
         }
+        p->loop_depth++;
         sw_block(p);
+        p->loop_depth--;
         p->break_depth--;
         sw_release_locals(p, before_bind, line);
         p->var_count = before_bind;
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)p->continue_labels[p->break_depth]);
         uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
                                 WIRE_NONE, 0);
         sw_write_slot(idx_slot, next);
@@ -1454,13 +1468,33 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             sw_die(p->lex.t.line, "expected else after guard conditions");
         sw_next(&p->lex);
         sw_expect_sym(p, "{");
-        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "return") && strcmp(p->lex.t.text, "throw")))
-            sw_die(p->lex.t.line, "guard else requires a single return or throw statement");
-        /* Bindings are visible only on the success path. */
+        /* Keep the success slots intact while compiling failure-path locals.
+         * Hidden bindings own no references on the failure path. */
         unsigned bound = p->var_count;
-        p->var_count = before;
-        sw_stmt(p);
-        sw_expect_sym(p, "}");
+        char initial[SW_MAX_VARS];
+        int owned[SW_MAX_VARS];
+        for (unsigned i = before; i < bound; i++) {
+            initial[i] = p->vars[i].name[0];
+            owned[i] = p->vars[i].owns_refs;
+            p->vars[i].name[0] = 0;
+            p->vars[i].owns_refs = 0;
+        }
+        sw_nest_enter(p, tok.line);
+        int exits = 0;
+        while (!sw_accept_sym(p, "}")) {
+            if (p->lex.t.kind == SW_EOF) sw_die(tok.line, "unterminated guard else");
+            if (sw_accept_sym(p, ";")) continue;
+            exits = p->lex.t.kind == SW_ID &&
+                    (!strcmp(p->lex.t.text, "return") || !strcmp(p->lex.t.text, "throw") ||
+                     !strcmp(p->lex.t.text, "break") || !strcmp(p->lex.t.text, "continue"));
+            sw_stmt(p);
+        }
+        sw_nest_leave(p);
+        if (!exits) sw_die(tok.line, "guard else must exit its enclosing scope");
+        for (unsigned i = before; i < bound; i++) {
+            p->vars[i].name[0] = initial[i];
+            p->vars[i].owns_refs = owned[i];
+        }
         p->var_count = bound;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)success);
         return;
@@ -1474,14 +1508,21 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         sw_switch(p);
         return;
     }
-    if (tok.kind == SW_ID && !strcmp(tok.text, "break")) {
+    if (tok.kind == SW_ID && (!strcmp(tok.text, "break") || !strcmp(tok.text, "continue"))) {
+        int next = !strcmp(tok.text, "continue");
         sw_next(&p->lex);
         (void)sw_accept_sym(p, ";");
-        if (p->break_depth == 0)
-            sw_die(tok.line, "'break' outside a loop or switch");
-        sw_release_locals(p, p->break_vars[p->break_depth - 1], tok.line);
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                (int32_t)p->break_labels[p->break_depth - 1]);
+        int depth = (int)p->break_depth - 1;
+        if (next)
+            while (depth >= 0 && !p->continue_labels[depth]) depth--;
+        if (depth < 0)
+            sw_die(tok.line, next ? "'continue' outside a loop" : "'break' outside a loop or switch");
+        if (p->has_deinit)
+            for (SwCleanup *s = p->cleanup; s && s != p->break_cleanup[depth]; s = s->outer)
+                sw_release_temps(p, s, tok.line);
+        sw_release_locals(p, p->break_vars[depth], tok.line);
+        uint32_t target = next ? p->continue_labels[depth] : p->break_labels[depth];
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)target);
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "for")) {
@@ -1498,12 +1539,16 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(tok.line, "nested switch/while too deep");
         p->break_vars[p->break_depth] = saved;
+        p->break_cleanup[p->break_depth] = p->cleanup;
+        p->continue_labels[p->break_depth] = cf_new_label(tok.line);
         p->break_labels[p->break_depth++] = end;
         p->loop_depth++;
         sw_block(p);
         p->loop_depth--;
         p->break_depth--;
         sw_release_locals(p, saved, tok.line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                (int32_t)p->continue_labels[p->break_depth]);
         if (p->has_deinit) sw_release_temps(p, p->cleanup, tok.line);
         p->var_count = saved;
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);

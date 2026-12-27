@@ -3735,6 +3735,57 @@ print(Other.ordered(items[1],items[0]), items[0].id)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_guard_continue():
+    source = r"""func count(_ values: [Int]) -> Int {
+    var byID: [Int: Int] = [:]
+    var total = 0
+    for value in values {
+        guard let old = byID[value] else {
+            let first = value + 1
+            byID[value] = first
+            continue
+        }
+        total = total + old
+    }
+    return total
+}
+print(count([1, 2, 1, 3, 2]))
+var sum = 0
+for i in 1...4 {
+    switch i {
+    case 2: continue
+    default: sum = sum + i
+    }
+}
+var n = 0
+while n < 4 {
+    n = n + 1
+    if n == 3 { continue }
+    sum = sum + n
+}
+print(sum)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\n15\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("continue", "print(first)", 1))
+    assert r.returncode != 0 and "guard else must exit" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "continue")
+    assert r.returncode != 0 and "outside a loop" in r.stderr, r.stderr
+    cleanup = """
+final class Item {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
+}
+for i in 1...3 {
+    let item = Item(i)
+    if i == 2 { continue }
+    print(item.n)
+}
+"""
+    r = compiler("--lang=swift", "-e", cleanup)
+    assert r.returncode == 0 and r.stdout == "1\n1\n2\n3\n3\n", (r.stdout, r.stderr)
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6845,6 +6896,7 @@ def run_fast_tier(s2_cases):
     check_struct_ext()
     check_swift_result()
     check_protocol_static()
+    check_guard_continue()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
