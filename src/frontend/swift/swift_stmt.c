@@ -18,12 +18,23 @@ static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain,
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
 
+static int sw_managed_case(SwiftParser *p, const SwEnumCase *ec) {
+    for (int i = 0; i < ec->nfields; i++)
+        if (sw_managed_type(p, ec->field_types[i])) return 1;
+    return 0;
+}
+
 int sw_managed_type(SwiftParser *p, int type) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
     if (t.kind == SW_T_CLASS) return p->classes[t.ref].deinit.name[0] != 0;
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT)
         return sw_managed_type(p, t.inner);
+    if (t.kind == SW_T_ENUM) {
+        SwEnum *en = &p->enums[t.ref];
+        for (int i = 0; i < en->ncases; i++)
+            if (sw_managed_case(p, &en->cases[i])) return 1;
+    }
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
         for (int i = 0; i < sd->nfields; i++)
@@ -40,6 +51,25 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT) {
         /* Absent optionals carry a zero-filled payload. */
         return sw_refs(p, t.inner, words + 1, op, line);
+    }
+    if (t.kind == SW_T_ENUM) {
+        /* Cases share payload words. Only the active tag tells us which
+         * words hold references. Temporary masks follow the same branch. */
+        SwEnum *en = &p->enums[t.ref];
+        int managed = 0;
+        for (int i = 0; i < en->ncases; i++) {
+            SwEnumCase *ec = &en->cases[i];
+            if (!sw_managed_case(p, ec)) continue;
+            uint32_t skip = cf_new_label(line);
+            uint16_t active = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                      words[0], sw_const(ec->value), WIRE_NONE, 0);
+            sw_node(OP_BRZ, 0, 0, active, WIRE_NONE, WIRE_NONE, skip);
+            for (int j = 0; j < ec->nfields; j++)
+                sw_refs(p, ec->field_types[j], words + 1 + ec->field_off[j], op, line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+            managed = 1;
+        }
+        return managed;
     }
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];

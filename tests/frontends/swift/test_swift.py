@@ -2436,6 +2436,30 @@ run()
     assert r.returncode == 0 and r.stdout == "1\n9\n0\n2\n", (r.stdout, r.stderr)
 
 
+def check_class_enum_release():
+    source = r"""final class Pin {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
+}
+enum Entry { case number(Int), held(Pin), pair(Int, Pin) }
+func make(_ n: Int) -> Entry { return Entry.pair(42, Pin(n)) }
+func run() {
+    var a = Entry.held(Pin(1))
+    let copy = a
+    a = make(2)
+    print(9)
+    a = Entry.number(123)
+    print(8)
+    switch copy { case .held(let p): print(p.n); default: print(0) }
+    switch a { case .number(let n): print(n); default: print(0) }
+}
+run()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "9\n2\n8\n1\n123\n1\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5475,6 +5499,7 @@ def run_fast_tier(s2_cases):
     check_string_index()
     check_default_predicate()
     check_class_implicit_release()
+    check_class_enum_release()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
