@@ -723,6 +723,29 @@ int sw_pattern_assign_ahead(const SwLexer *lex) {
 
 
 
+static void sw_initialize_local(SwiftParser *p, SwVar *receiver, SwVal value, int line) {
+    int type = receiver->type;
+    int repeated = receiver->is_var && p->break_depth > 0 &&
+                   p->repeat_exits[p->break_depth - 1] && receiver->declaration_loop + 1 == p->loop_depth;
+    if ((!receiver->is_var && receiver->deferred != SW_LOCAL_EMPTY) ||
+        (!repeated && receiver->declaration_loop != p->loop_depth))
+        sw_die(line, "constant '%s' may only be initialized once", receiver->name);
+    if (receiver->is_var && sw_is_array(p, type)) {
+        uint16_t base = sw_glob_addr(sw_array_alloc_site(p, SW_MAX_ARRAY, "array local", line));
+        sw_array_copy_count(p, base, value.w[0], value.w[1], SW_MAX_ARRAY, line);
+        value.w[0] = base;
+        sw_write_var(p, receiver, value);
+    } else if (receiver->is_var && sw_is_string(p, type)) {
+        uint32_t off = sw_string_alloc_site(p, p->string_limit, "string local", line);
+        sw_write_slot(receiver->slots[0], sw_glob_addr(off));
+        sw_string_store(p, receiver, value, line);
+    } else if (receiver->owns_refs) {
+        SwVal target = {.type = type, .n = receiver->n, .lv_var = receiver};
+        sw_store_binding(p, target, value, line);
+    } else sw_write_var(p, receiver, sw_copy_aggregate_field(p, value, type, line));
+    receiver->deferred = SW_LOCAL_SET;
+}
+
 void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
                               SwVal value, int type, int line) {
     const SwPatNode *n = &pat->nodes[node];
@@ -732,6 +755,19 @@ void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
         if (v->is_pending)
             sw_die(n->line, "cannot assign to async let value '%s'", v->name);
         SwVal cv = sw_convert(p, value, v->type, n->line);
+        if (v->deferred != SW_LOCAL_READY && !(v->is_var && v->deferred == SW_LOCAL_SET)) {
+            sw_initialize_local(p, v, cv, n->line);
+            return;
+        }
+        if (!v->is_var) sw_die(n->line, "cannot assign to immutable value '%s'", v->name);
+        if (sw_is_string(p, v->type)) {
+            sw_string_store(p, v, cv, n->line);
+            return;
+        }
+        if (v->owns_refs) {
+            sw_store_binding(p, sw_read_var(p, v), cv, n->line);
+            return;
+        }
         if (sw_is_array(p, v->type)) {
             sw_array_store(p, v, cv, n->line);
             (void)line;
@@ -2686,7 +2722,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         (void)sw_accept_sym(p, ";");
         if (value.type < 0)
             sw_die(tok.line, "cannot assign an untyped optional value");
+        /* An early store may release a reference needed by a later target. */
+        sw_retain_value(p, value, tok.line);
         sw_assign_pattern(p, &pat, root, value, value.type, tok.line);
+        sw_release_value(p, value, tok.line);
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "_")) {
@@ -2712,29 +2751,11 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
-            int repeated = receiver->is_var && p->break_depth > 0 &&
-                           p->repeat_exits[p->break_depth - 1] && receiver->declaration_loop + 1 == p->loop_depth;
-            if ((!receiver->is_var && receiver->deferred != SW_LOCAL_EMPTY) ||
-                (!repeated && receiver->declaration_loop != p->loop_depth))
-                sw_die(tok.line, "constant '%s' may only be initialized once", tok.text);
             p->lex = look;
             sw_next(&p->lex);
             int type = receiver->type;
             SwVal value = sw_convert(p, sw_typed_expr(p, type), type, tok.line);
-            if (receiver->is_var && sw_is_array(p, type)) {
-                uint16_t base = sw_glob_addr(sw_array_alloc_site(p, SW_MAX_ARRAY, "array local", tok.line));
-                sw_array_copy_count(p, base, value.w[0], value.w[1], SW_MAX_ARRAY, tok.line);
-                value.w[0] = base;
-                sw_write_var(p, receiver, value);
-            } else if (receiver->is_var && sw_is_string(p, type)) {
-                uint32_t off = sw_string_alloc_site(p, p->string_limit, "string local", tok.line);
-                sw_write_slot(receiver->slots[0], sw_glob_addr(off));
-                sw_string_store(p, receiver, value, tok.line);
-            } else if (receiver->owns_refs) {
-                SwVal target = {.type = type, .n = receiver->n, .lv_var = receiver};
-                sw_store_binding(p, target, value, tok.line);
-            } else sw_write_var(p, receiver, sw_copy_aggregate_field(p, value, type, tok.line));
-            receiver->deferred = SW_LOCAL_SET;
+            sw_initialize_local(p, receiver, value, tok.line);
             (void)sw_accept_sym(p, ";");
             return;
         }
