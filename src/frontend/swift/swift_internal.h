@@ -456,6 +456,7 @@ typedef struct {
     SwSave deferred_fields[SW_MAX_ACTOR_FIELDS];
     int has_init;
     SwFunc init;
+    SwInitializer *delegating_inits;
     SwSave init_defaults[16];
     char init_labels[16][48];
     SwSave deinit_body;

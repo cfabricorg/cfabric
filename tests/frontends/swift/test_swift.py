@@ -2851,6 +2851,25 @@ print(r.count, r.doubled, Ledger().count, Ledger().doubled)
     r = compiler("--lang=swift", "-e", source.replace("let sums: Totals", "let sums: Int"))
     assert r.returncode != 0 and "KeyPath root" in r.stderr, r.stderr
 
+def check_actor_delegation():
+    source = r"""actor Counter {
+    let n: Int
+    init(double x: Int) { self.init(value: x * 2) }
+    init(value: Int = 1) { self.n = value }
+    init(offset: Int) { self.init(value: offset + 10) }
+    func read() -> Int { return n }
+}
+let x = 123
+let a = Counter(double: 4)
+let b = Counter()
+let c = Counter(offset: 5)
+print(await a.read(), await b.read(), await c.read(), x)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8 1 15 123\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "actor A { init(x: Int) { self.init(x: x) } }")
+    assert r.returncode != 0 and "designated initializer" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5914,6 +5933,7 @@ def run_fast_tier(s2_cases):
     check_multi_callback()
     check_distant_dates()
     check_dynamic_member()
+    check_actor_delegation()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

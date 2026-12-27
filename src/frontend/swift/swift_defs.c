@@ -3630,6 +3630,8 @@ static void sw_skip_actor_signature(SwiftParser *p) {
 }
 
 static void sw_resolve_actor_init(SwiftParser *p, SwActor *ac) {
+    if (!ac->has_init && ac->delegating_inits)
+        sw_die(ac->delegating_inits->signature.line, "actor delegation requires a designated initializer");
     if (!ac->has_init) return;
     p->type_scope = ac->type_id;
     p->lex.pos = ac->init.body_pos;
@@ -3653,6 +3655,23 @@ static void sw_resolve_actor_init(SwiftParser *p, SwActor *ac) {
     ac->init.body_pos = body.pos;
     ac->init.body_line = body.line;
     ac->init.body_tok = body.t;
+    for (SwInitializer *d = ac->delegating_inits; d; d = d->next) {
+        p->lex.pos = d->signature.pos;
+        p->lex.line = d->signature.line;
+        p->lex.t = d->signature.t;
+        unsigned n = 0;
+        int ret;
+        sw_signature(p, d->names, d->types, &n, &ret, d->signature.line, NULL, d->labels, 0);
+        if (p->sig_inout_mask || p->sig_has_result)
+            sw_die(d->signature.line, "invalid actor delegation signature");
+        d->nparams = (int)n;
+        if (d->nparams == init->nparams && !memcmp(d->labels, ac->init_labels, n * sizeof(d->labels[0])))
+            sw_die(d->signature.line, "actor delegation requires distinct argument labels");
+        for (SwInitializer *other = ac->delegating_inits; other != d; other = other->next)
+            if (other->nparams == d->nparams && !memcmp(d->labels, other->labels, n * sizeof(d->labels[0])))
+                sw_die(d->signature.line, "duplicate delegating actor initializer");
+        sw_expect_sym(p, "{");
+    }
     if (ac->ninstances && ac->has_init &&
         (ac->init.default_mask != (1u << ac->init.nparams) - 1 ||
          p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
@@ -3866,15 +3885,39 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             if (extension) sw_die(line, "actor initializers in extensions are unsupported");
             int iline = p->lex.t.line;
-            if (ac->has_init)
-                sw_die(iline, "duplicate init in actor '%s'", ac->name);
             sw_next(&p->lex);
-            ac->has_init = 1;
-            ac->init.body_pos = p->lex.pos;
-            ac->init.body_line = p->lex.line;
-            ac->init.body_tok = p->lex.t;
+            SwSave signature = {p->lex.pos, p->lex.line, p->lex.t};
             sw_skip_actor_signature(p);
-            sw_skip_block(p);
+            SwLexer look = p->lex;
+            sw_next(&look);
+            int delegate = look.t.kind == SW_ID && !strcmp(look.t.text, "self");
+            if (delegate) {
+                sw_next(&look);
+                delegate = look.t.kind == SW_SYM && !strcmp(look.t.text, ".");
+                sw_next(&look);
+                delegate = delegate && look.t.kind == SW_ID && !strcmp(look.t.text, "init");
+            }
+            if (delegate) {
+                if (p->initializer_count == SW_MAX_STRUCTS) sw_die(iline, "too many initializers");
+                SwInitializer *d = &p->initializers[p->initializer_count++];
+                memset(d, 0, sizeof(*d));
+                d->signature = signature;
+                d->next = ac->delegating_inits;
+                ac->delegating_inits = d;
+                p->lex = look;
+                sw_next(&p->lex);
+                d->body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+                sw_skip_parameters(p);
+                (void)sw_accept_sym(p, ";");
+                sw_expect_sym(p, "}");
+            } else {
+                if (ac->has_init) sw_die(iline, "duplicate init in actor '%s'", ac->name);
+                ac->has_init = 1;
+                ac->init.body_pos = signature.pos;
+                ac->init.body_line = signature.line;
+                ac->init.body_tok = signature.t;
+                sw_skip_block(p);
+            }
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
             if (ac->deinit_body.line) sw_die(p->lex.t.line, "duplicate deinit in actor '%s'", ac->name);

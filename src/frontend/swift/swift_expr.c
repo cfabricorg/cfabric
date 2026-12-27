@@ -1423,6 +1423,37 @@ static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
     return (SwVal){0};
 }
 
+/* Evaluate a direct self.init argument list once on the caller. The
+ * designated initializer remains the sole message sent to the actor. */
+static void sw_delegate_arguments(SwiftParser *p, SwActor *ac, SwVal *args,
+                                  unsigned *count, char labels[16][48], int line) {
+    for (SwInitializer *d = ac->delegating_inits; d; d = d->next) {
+        if (d->nparams != (int)*count) continue;
+        int i = 0;
+        while (i < d->nparams && !strcmp(d->labels[i], labels[i])) i++;
+        if (i != d->nparams) continue;
+        SwLexer saved = p->lex;
+        unsigned first = p->var_count;
+        int scope = p->type_scope;
+        p->type_scope = ac->type_id;
+        for (i = 0; i < d->nparams; i++) {
+            SwVal arg = sw_convert(p, args[i], d->types[i], line);
+            sw_add_local(p, d->names[i], d->types[i], (SwVal){.type = SW_TYPE_INVALID}, line);
+            SwVar *binding = &p->vars[p->var_count - 1];
+            if (arg.n != binding->n) sw_die(line, "invalid actor initializer argument");
+            for (int j = 0; j < arg.n; j++) sw_write_slot(binding->slots[j], arg.w[j]);
+        }
+        p->lex.pos = d->body.pos;
+        p->lex.line = d->body.line;
+        p->lex.t = d->body.t;
+        sw_labeled_args(p, args, count, d->body.line, labels);
+        p->lex = saved;
+        p->var_count = first;
+        p->type_scope = scope;
+        return;
+    }
+}
+
 SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     if (!p->in_top_level)
         sw_die(line, "actor construction is only supported at top level in the S5b subset");
@@ -1432,11 +1463,12 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     SwVal args[64];
     unsigned nargs = 0;
     SwFunc *init = ac->has_init ? &ac->init : NULL;
-    if (init && init->default_mask) {
+    if (init && (init->default_mask || ac->delegating_inits)) {
         char labels[16][48];
         SwVal supplied[16];
         unsigned count, next = 0;
         sw_labeled_args(p, supplied, &count, line, labels);
+        sw_delegate_arguments(p, ac, supplied, &count, labels, line);
         for (int i = 0; i < init->nparams; i++) {
             if (next < count && !strcmp(ac->init_labels[i], labels[next]))
                 args[nargs++] = supplied[next++];
