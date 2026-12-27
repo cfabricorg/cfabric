@@ -2310,7 +2310,15 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         p->lex.t = m->body_tok;
         unsigned nparams = 0;
         m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                     m->body_line, m, NULL, 1);
+                                     m->body_line, m, i < 0 ? NULL : cd->method_labels[i], 1);
+        for (int j = 0; j < i; j++) {
+            SwFunc *other = &cd->methods[j];
+            if (strcmp(other->name, m->name) || other->nparams != (int)nparams) continue;
+            unsigned k = 0;
+            while (k < nparams && m->ptypes[k] == other->ptypes[k] &&
+                   !strcmp(cd->method_labels[i][k], cd->method_labels[j][k])) k++;
+            if (k == nparams) sw_die(m->body_line, "duplicate method '%s'", m->name);
+        }
         m->nparams = (int)nparams;
         m->has_result = p->sig_has_result;
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
@@ -3376,7 +3384,9 @@ void sw_class_def(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (sw_class_method_index(cd, mname) >= 0)
+            int prior = sw_class_method_index(cd, mname);
+            if (prior >= 0 && (cd->methods[prior].is_generic || cd->methods[prior].is_getter ||
+                (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
                 sw_die(mline, "duplicate method '%s'", mname);
             if (cd->nmethods == SW_MAX_METHODS)
                 sw_die(mline, "too many methods in class '%s'", cd->name);
@@ -4357,6 +4367,9 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     if (gen_idx >= 0)
         snprintf(core->name, sizeof(core->name), "__generic_%s_%s_%d",
                  cd->name, f->name, gen_idx);
+    else if (sw_class_method_index(cd, f->name) >= 0 &&
+             f != &cd->methods[sw_class_method_index(cd, f->name)])
+        snprintf(core->name, sizeof(core->name), "%s_%s_%u", cd->name, f->name, f->core);
     else
         snprintf(core->name, sizeof(core->name), "%s_%s", cd->name, f->name);
     core->is_defined = true;
@@ -4454,6 +4467,7 @@ void sw_class_functions(SwiftParser *p) {
             sw_next(&p->lex);
     }
     p->type_scope = cd->type_id;
+    int next_method = 0;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
@@ -4528,9 +4542,10 @@ void sw_class_functions(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            int mi = sw_class_method_index(cd, mname);
-            if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
-            SwFunc *m = &cd->methods[mi];
+            while (next_method < cd->nmethods && cd->methods[next_method].is_getter) next_method++;
+            if (next_method >= cd->nmethods || strcmp(cd->methods[next_method].name, mname))
+                sw_die(mline, "undeclared method '%s'", mname);
+            SwFunc *m = &cd->methods[next_method++];
             if (m->is_generic) {
                 sw_parse_generic_skip(p);
                 continue;

@@ -2294,6 +2294,21 @@ print(a.id != b.id, a.nonce != b.nonce, before == a.nonce, a.nonce.count)
     assert r.returncode == 0 and r.stdout == "true true true 32\n", (r.stdout, r.stderr)
 
 
+def check_class_overload():
+    source = r"""final class Store {
+    func lookup(_ n: Int) -> Int { lookup(key: n) }
+    func lookup(key n: Int) -> Int { n + 2 }
+    func lookup(_ value: String) -> Int { value.count }
+    func lookup(_ flag: Bool = false, number: Int) -> Int { flag ? 1 : number }
+}
+let s = Store()
+print(s.lookup(3), s.lookup(key: 6), s.lookup("a"), s.lookup(number: 7))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 8 1 7\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "class X {func f(_ x: Int) {} func f(_ y: Int) {}}")
+    assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5326,6 +5341,7 @@ def run_fast_tier(s2_cases):
     check_static_alias()
     check_class_nested_record()
     check_uuid_field()
+    check_class_overload()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

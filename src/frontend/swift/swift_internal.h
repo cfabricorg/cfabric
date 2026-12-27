@@ -386,6 +386,7 @@ typedef struct {
     SwFunc deinit;
     SwFunc init;
     int nmethods;
+    char method_labels[SW_MAX_METHODS][16][48];
     SwFunc methods[SW_MAX_METHODS];
     int nproto;
     int protos[SW_MAX_PROTOCOLS];
