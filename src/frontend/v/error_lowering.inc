@@ -108,7 +108,11 @@ static VValue pack_record_error(VParser *p, VValue value, int at) {
     VType target = single_pointer_target(value.type);
     if (scalar_error_type(target)) tag = target;
     if (!record_type(tag) && !scalar_error_type(tag)) return (VValue){0};
-    bool inherited = embeds_error(tag);
+    VField embedded = {0};
+    bool message = record_type(tag) && select_field(record_of(tag),
+        (VToken){CF_STR_LIT("MessageError"), V_NAME, at}, &embedded) &&
+        embedded.embedded && embedded.type == VT_MESSAGE_ERROR;
+    bool inherited = message || embeds_error(tag);
     int msg, code;
     if (!error_method(p, tag, CF_STR_LIT("msg"), VT_STRING, inherited, &msg) ||
         !error_method(p, tag, CF_STR_LIT("code"), VT_INT, inherited, &code)) return (VValue){0};
@@ -138,6 +142,13 @@ static VValue pack_record_error(VParser *p, VValue value, int at) {
         .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, msg)};
     VValue code_fn = code < 0 ? constant(p, VT_POINTER, 0) : (VValue){.type = VT_POINTER,
         .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, code)};
+    if (message) {
+        VValue base = load_field(p, value, &embedded);
+        const VRecord *record = record_of(VT_MESSAGE_ERROR);
+        VValue text = load_field(p, base, &record->fields[0]);
+        VValue number = load_field(p, base, &record->fields[1]);
+        return new_error(p, tag, value, text, number, msg_fn, code_fn, at);
+    }
     return new_error(p, tag, value, string_constant(p, ""), constant(p, VT_INT, 0), msg_fn, code_fn, at);
 }
 

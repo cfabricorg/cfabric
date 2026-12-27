@@ -447,7 +447,19 @@ static bool bridge_name_declared(const VBridge *bridge) {
                 continue;
             if (header_declares_name_depth(path, bridge->name, 0)) return true;
         }
-        if (directive->kind == V_SYSTEM_HEADER) {
+        /* Quoted includes also fall back to the system search path.
+         * On Apple hosts the public headers live under the SDK root. */
+        if (directive->kind != V_INSERT && directive->text[0] != '/') {
+#ifdef __APPLE__
+            const char *sdk = cf_safe_getenv("SDKROOT");
+            if (!sdk || !*sdk) sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+            if (snprintf(path, sizeof(path), "%s/usr/include/%s", sdk, directive->text) < (int)sizeof(path)) {
+                char *text = cf_load_source_owned(path);
+                bool declared = text && header_declares_name(text, bridge->name);
+                free(text);
+                if (declared) return true;
+            }
+#endif
             static const char *const prefixes[] = {
                 "/usr/include/", "/usr/include/x86_64-linux-gnu/",
                 "/usr/include/aarch64-linux-gnu/", "/usr/include/arm-linux-gnueabihf/",

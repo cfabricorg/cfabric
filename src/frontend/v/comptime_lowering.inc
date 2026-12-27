@@ -165,7 +165,7 @@ static int comptime_field_flag(const VField *field, CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("is_alias"))) return alias_type(type) && enum_identity(type) != type;
     if (cf_str_eq(name, CF_STR_LIT("is_option"))) return option_type(field->type);
     if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return field->shared;
-    if (cf_str_eq(name, CF_STR_LIT("is_atomic"))) return false;
+    if (cf_str_eq(name, CF_STR_LIT("is_atomic"))) return field->atomic_cell;
     return -1;
 }
 

@@ -18,6 +18,38 @@ The previous 30 fixes are in
 The 31 example programs for those findings produced matching output with
 Clang, native ARM64 and CFabric on macOS ARM64.
 
+## Language suite on V `2893a7cc8c`
+
+On December 27, 2026, we ran the native language tests from
+[V `2893a7cc8c`](https://github.com/vlang/v/commit/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3)
+on macOS ARM64 with CFabric. The checkout differs from the older suite
+below, so the comparison uses the preceding run on the same revision.
+
+```sh
+python3 tests/frontends/v/run_upstream.py --compiler ./cfabric --vroot ../v \
+    --jobs 8 --timeout 60 --report build/v-repair4.jsonl --report-only
+```
+
+| Run | Passed | Failed | Timed out | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| Previous results including four permission retries | 2,366 | 230 | 2 | 114 |
+| Full run | 2,383 | 215 | 0 | 114 |
+| Full run with 28 focused results replaced | 2,392 | 206 | 0 | 114 |
+
+After follow-up SQLite and constant inference fixes, we reran files whose
+names start with `orm_`, `sql_statement_`, `comptime_string_`,
+`cached_declarations_` or `websocket_const_`. Of these, 17 passed and
+11 failed. Nine changed from failing to passing. The combined result is
+**2,392 of 2,598 executed files (92.07%)**. The other files were not
+rerun after those fixes. All 2,366 previous passes held in the comparison.
+The two cache tests that previously timed out passed with access to
+the checkout for temporary build outputs.
+
+Remaining failures include compile-time evaluation, generic and interface
+methods, nested sum types, concurrency, and SQL relationships and joins.
+These results track CFabric compatibility. No new reference compiler
+defect was confirmed in this run.
+
 ## Language suite on V `b4ad92c93d`
 
 On macOS ARM64, `make test-v-upstream VROOT=/path/to/v V_TEST_JOBS=8 V_TEST_TIMEOUT=60`

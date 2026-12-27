@@ -133,7 +133,7 @@ typedef struct {
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
     uint16_t range_start, range_end; /* Constant bound wires plus one for immutable range counters. */
-    bool volatile_cell, implicit, initializer_index, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
+    bool volatile_cell, atomic_cell, implicit, initializer_index, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
     bool mutable_parameter, array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
 
@@ -330,7 +330,7 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record, reference_parameter;
-    bool volatile_cell, has_default, reference, unsafe_call, interface_field, sized_string, reflected_write, captured_cell;
+    bool volatile_cell, atomic_cell, has_default, reference, unsafe_call, interface_field, sized_string, reflected_write, captured_cell;
     bool packed_int; /* C fields and internal 32-bit metadata exposed as V int. */
     VScalar initial;
 } VField;
@@ -1793,8 +1793,14 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     }
     uint8_t memory = field->packed_int ? MEM_I32 : field_memory(field->type);
     if (field->volatile_cell) memory |= MEM_AUX_VOLATILE;
-    uint16_t wire = emit(p, OP_MEM_LD, (field->volatile_cell ? 0 : FLAG_PURE) | flags(field->type), memory,
-                         base.wire, WIRE_NONE, WIRE_NONE, (int32_t)field->offset);
+    uint16_t wire;
+    if (field->atomic_cell) {
+        VValue address = record_at(p, base, VT_POINTER, field->offset);
+        wire = emit(p, OP_ATOMIC_LD, 0, memory, address.wire, WIRE_NONE, WIRE_NONE, ATOMIC_SEQ_CST);
+    } else {
+        wire = emit(p, OP_MEM_LD, (field->volatile_cell ? 0 : FLAG_PURE) | flags(field->type), memory,
+                    base.wire, WIRE_NONE, WIRE_NONE, (int32_t)field->offset);
+    }
     bool reference = array_type(field->type) || record_type(single_pointer_target(field->type));
     VValue value = {.type = field->type, .wire = wire,
                     .writable = reference && base.writable && field->mutable};
@@ -1847,6 +1853,11 @@ static void store_field(VParser *p, VValue base, const VField *field, VValue val
     }
     uint8_t memory = field->packed_int ? MEM_I32 : field_memory(field->type);
     if (field->volatile_cell) memory |= MEM_AUX_VOLATILE;
+    if (field->atomic_cell) {
+        VValue address = record_at(p, base, VT_POINTER, field->offset);
+        emit(p, OP_ATOMIC_ST, 0, memory, address.wire, value.wire, WIRE_NONE, ATOMIC_SEQ_CST);
+        return;
+    }
     emit(p, OP_MEM_ST, flags(field->type), memory, base.wire,
          WIRE_NONE, value.wire, (int32_t)field->offset);
     if (field->sized_string) {
@@ -2526,7 +2537,7 @@ static void init_scalar_local(VParser *p, uint16_t index, VValue value, bool exp
     VLocal *local = &p->locals[index];
     local->scalar_offset = reserve_stack(p, size, size) + 1;
     VValue address = stack_value(p, VT_POINTER, local->scalar_offset - 1);
-    store_field(p, address, &(VField){.type = value.type, .volatile_cell = local->volatile_cell}, value);
+    store_field(p, address, &(VField){.type = value.type, .volatile_cell = local->volatile_cell, .atomic_cell = local->atomic_cell}, value);
     if (explicit_address && has_runtime()) {
         uint16_t storage = typed_slot(p, VT_POINTER);
         write_slot(p, storage, address);
@@ -2545,7 +2556,7 @@ static VValue local_value(VParser *p, int index) {
         cf_die(line(p), "V: a local array element reference can only be dereferenced");
     if (local->scalar_offset) {
         VValue address = scalar_local_address(p, local);
-        VValue value = load_field(p, address, &(VField){.type = local->type, .volatile_cell = local->volatile_cell});
+        VValue value = load_field(p, address, &(VField){.type = local->type, .volatile_cell = local->volatile_cell, .atomic_cell = local->atomic_cell});
         value.pointer_identity = local->reference_parameter;
         if (local->mutable && alias_type(local->type)) value.scalar_address = address.wire + 1;
         value.writable = local->mutable;
@@ -8664,7 +8675,10 @@ static CfStr comptime_string(VParser *p, VToken tok) {
 static bool assignment_path(VLexer *lex);
 static VValue assignment_with_value(VParser *p, VAssignment context, VValue supplied);
 
+#include "sql_lowering.inc"
+
 static VValue operand(VParser *p) {
+    if (sql_start(p)) return sql_expression(p);
     if (kind(p) == V_NAME) {
         VLexer path = p->lex;
         v_advance(&path);
@@ -13121,6 +13135,7 @@ static bool reference_field_root(VLexer *lex) {
 
 static bool assignment_start(VParser *p) {
     if (kind(p) == V_MUT || shared_modifier(p) || array_append_start(p)) return true;
+    if (kind(p) == V_NAME && peek(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("atomic"))) return true;
     VLexer after = p->lex;
     if (kind(p) == '*') {
         do v_advance(&after); while (after.token.kind == '*');
@@ -14381,14 +14396,16 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
     }
     VToken names[V_MAX_TUPLE_ITEMS];
     VLexer paths[V_MAX_TUPLE_ITEMS] = {0};
+    bool atomic_cell[V_MAX_TUPLE_ITEMS];
     bool shared[V_MAX_TUPLE_ITEMS], mutable[V_MAX_TUPLE_ITEMS], vol[V_MAX_TUPLE_ITEMS];
     VValue roots[V_MAX_TUPLE_ITEMS] = {0};
     unsigned count = 0;
     do {
         if (count == V_MAX_TUPLE_ITEMS) cf_die(line(p), "V: too many assignment targets");
         shared[count] = shared_modifier(p);
-        if (shared[count]) v_advance(&p->lex);
-        mutable[count] = shared[count] || take(p, V_MUT) || (count && mutable[0] && !shared[0]);
+        atomic_cell[count] = kind(p) == V_NAME && peek(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("atomic"));
+        if (shared[count] || atomic_cell[count]) v_advance(&p->lex);
+        mutable[count] = shared[count] || atomic_cell[count] || take(p, V_MUT) || (count && mutable[0] && !shared[0]);
         vol[count] = mutable[count] && !shared[count] && kind(p) == V_NAME && peek(p) == V_NAME &&
             cf_str_eq(token(p).text, CF_STR_LIT("volatile"));
         if (vol[count]) v_advance(&p->lex);
@@ -14471,10 +14488,13 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             VType callback = single_pointer_target(value.type);
             if (value.pointer_identity && callback_type(callback) && !translated_file(p))
                 value = callback_reference(p, load_field(p, value, &(VField){.type = callback}), name.line);
-            if (vol[i]) {
+            if (vol[i] || atomic_cell[i]) {
+                if (atomic_cell[i] && !integer_width(underlying(value.type)))
+                    cf_die(name.line, "V: expected atomic integer local");
                 if (!uses_mutable_cell(value.type)) cf_die(name.line, "V: volatile requires a scalar local");
                 uint16_t slot = add_local(p, name, value.type, true);
-                p->locals[slot].volatile_cell = true;
+                p->locals[slot].volatile_cell = vol[i];
+                p->locals[slot].atomic_cell = atomic_cell[i];
                 init_scalar_local(p, slot, value, addressed_name(name.text) != NULL);
             } else if (shared[i]) store_shared(p, name, value);
             else store_local(p, name, mutable[i] || context == V_FOR_INIT, value);
@@ -14664,6 +14684,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
         } else if (local->scalar_offset || local->element_ref || underlying(local->type) == VT_STRING) {
             storage.type = local->type;
             storage.volatile_cell = local->volatile_cell;
+            storage.atomic_cell = local->atomic_cell;
             field = &storage;
             base = local->scalar_offset ? scalar_local_address(p, local) : read_slot(p, VT_POINTER, index);
             base.element_owner = local->element_owner;
@@ -14736,6 +14757,24 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
         bool map = map_type(target);
         bool local_array = array_type(target) && !field && !local->borrowed_array;
         if (arithmetic) {
+            if (field && field->atomic_cell) {
+                unsigned operation;
+                switch (arithmetic) {
+                case OP_ADD: operation = ATOMIC_RMW_ADD; break;
+                case OP_SUB: operation = ATOMIC_RMW_ADD; break;
+                case OP_AND: operation = ATOMIC_RMW_AND; break;
+                case OP_OR: operation = ATOMIC_RMW_OR; break;
+                case OP_XOR: operation = ATOMIC_RMW_XOR; break;
+                default: cf_die(oper.line, "V: unsupported atomic update");
+                }
+                VValue address = record_at(p, base, VT_POINTER, field->offset);
+                value = coerce(p, target, value, oper.line, false);
+                if (arithmetic == OP_SUB) value.wire = op(p, OP_NEG, value.wire, WIRE_NONE);
+                uint16_t old = emit(p, OP_ATOMIC_RMW, 0, field_memory(target), address.wire, value.wire,
+                                    WIRE_NONE, ATOMIC_SEQ_CST | (operation << ATOMIC_ORDER_BITS));
+                *previous = (VValue){.type = target, .wire = old};
+                continue;
+            }
             if (map) cf_die(oper.line, "V: a map assignment requires '='");
             VValue before = field && (!local || has_path) ? load_field(p, base, field) : local_value(p, index);
             *previous = before;
@@ -17493,7 +17532,7 @@ static bool statement(VParser *p) {
     if (tok.kind == V_NAME) v_advance(&after_name);
     if (parenthesized_index_update(p, true)) return false;
     if (assignment_start(p)) assignment(p, V_ASSIGN_STATEMENT);
-    else if (tok.kind == V_FN || tok.kind == '[' ||
+    else if (sql_start(p) || tok.kind == V_FN || tok.kind == '[' ||
              (tok.kind == V_NAME && (peek(p) == '{' || peek(p) == '?' || peek(p) == '!')) ||
              tok.kind == V_ARROW || (tok.kind == '(' && v_skip_group(&after_name, '(') &&
              (after_name.token.kind == '.' || after_name.token.kind == '(')) ||
@@ -19290,9 +19329,11 @@ static void layout_fields(VParser *p, VRecord *record) {
              (kind(p) == '[' && !array_field)));
         if (embedded) p->lex = start;
         bool shared = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("shared"));
-        if (shared) v_advance(&p->lex);
+        bool atomic_cell = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("atomic"));
+        if (shared || atomic_cell) v_advance(&p->lex);
         CfStr spelling = token(p).text;
         VType type = parse_type(p);
+        if (atomic_cell && !integer_width(underlying(type))) cf_die(field.line, "V: expected atomic integer field");
         if (record->explicit_layout) {
             if (alias_type(type) || (!c_abi_scalar(type) && !int128_type(type)))
                 cf_die(field.line, "V: explicit layout requires primitive fields");
@@ -19308,7 +19349,7 @@ static void layout_fields(VParser *p, VRecord *record) {
                 ? generic_records.data[nested->generic - 1].name : cf_str_cstr(type_name(type));
         }
         named_fields |= !embedded;
-        VField member = {.type = type, .shared = shared, .public = field_public || (embedded && nested && nested->public), .mutable = field_mutable || embedded,
+        VField member = {.type = type, .shared = shared, .atomic_cell = atomic_cell, .public = field_public || (embedded && nested && nested->public), .mutable = field_mutable || embedded,
                          .embedded = embedded && !record->is_union, .name = field.text, .volatile_cell = volatile_field};
         if (take(p, '=')) {
             if (record->is_union && !record->union_default) {
@@ -19957,6 +19998,8 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
     VToken name = expect(p, V_NAME, "a constant initializer");
     int module = -1;
     const VConstant *local = current_module_constant(p, name.text, &p->lex);
+    if (!local && kind(p) == '.' && v_find_import(scope, name.text, false) < 0)
+        local = find_constant(current_module(p), name.text);
     if (local) {
         type = infer_constant_type(p, &constants.data[local - constants.data]);
         goto suffix;

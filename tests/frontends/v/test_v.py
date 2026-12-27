@@ -1292,6 +1292,61 @@ pub fn selected() string { return 'c-choice' }
         )
 
 
+def test_sqlite_bound_values(vroot):
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        main.write_text("""module main
+import db.sqlite
+
+@[table: 'quoted items']
+struct Item {
+    id int @[primary; sql: serial]
+    name string
+}
+fn main() {
+    mut db := sqlite.connect(':memory:')!
+    defer { db.close() or { panic(err) } }
+    sql db { create table Item }!
+    name := "O'Brien"
+    item := Item{name: name}
+    sql db { insert item into Item }!
+    rows := sql db { select from Item where name == name }!
+    assert rows.len == 1
+    assert rows[0].name == name
+    assert rows[0].id == 1
+    sql db { drop table Item }!
+    empty := sql db { select from Item } or { []Item{} }
+    assert empty.len == 0
+}
+""")
+        env = dict(os.environ, VROOT=str(vroot.resolve()), VLIBROOT=str(vroot.resolve() / "vlib"))
+        run(CFABRIC, "--grow-buffers", main, env=env)
+
+
+def test_atomic_integer_updates():
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        main.write_text("""module main
+struct Counter {
+mut:
+    prefix int
+    count atomic int
+}
+fn main() {
+    mut counter := Counter{prefix: 7}
+    counter.count = 4
+    counter.count++
+    counter.count -= 2
+    assert counter.count == 3
+    assert counter.prefix == 7
+    atomic n := 1
+    n += 3
+    assert n == 4
+}
+""")
+        run(CFABRIC, main)
+
+
 def test_nested_sum_and_fixed_row():
     with tempfile.TemporaryDirectory() as tmp:
         main = Path(tmp) / "main.v"
@@ -7980,6 +8035,7 @@ def main():
     test_arch_source_overrides()
     test_reachable_imports()
     test_platform_conditions()
+    test_atomic_integer_updates()
     test_nested_sum_and_fixed_row()
     test_generic_receiver_and_comptime_iteration()
     test_constant_strings_and_method_attributes()
@@ -8089,6 +8145,8 @@ def main():
     if args.v3d:
         test_v3d(args.v3d)
     if args.vroot:
+        if sys.platform == "darwin" and (args.vroot[0] / "vlib/db/sqlite").is_dir():
+            test_sqlite_bound_values(args.vroot[0])
         suites = [root / "vlib/v/tests" for root in args.vroot]
         for suite in suites:
             if not suite.is_dir():
