@@ -1303,6 +1303,11 @@ static bool shared_pointer(VType type) {
 }
 
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
+    if (translated_file(p) && underlying(type) == VT_INT && underlying(value.type) == VT_U32) {
+        value.wire = op(p, OP_SXTW, value.wire, WIRE_NONE);
+        value.type = type;
+        return value;
+    }
     if (shared_pointer(type) && single_pointer_target(type) == value.type) {
         VValue payload = shared_payload(p, value, at);
         payload.type = type;
@@ -1506,7 +1511,22 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         }
     }
     if (option_type(type)) return pack_option(p, type, value, at);
-    if (sum_type(type)) return pack_sum(p, type, value, at);
+    if (sum_type(type)) {
+        /* An explicit conversion can project a single-field wrapper.
+         * A declared variant always takes precedence over projection. */
+        if (explicit && record_type(value.type) && !sum_type(value.type) &&
+            record_of(value.type)->field_count == 1 &&
+            sum_variant_index(record_of(type), value.type, value.numeric_spelling) < 0) {
+            const VField *field = record_of(value.type)->fields;
+            if (underlying(field->type) == underlying(type) &&
+                (field->public || record_of(value.type)->module == current_module(p))) {
+                value = load_field(p, value, field);
+                value.type = type;
+                return value;
+            }
+        }
+        return pack_sum(p, type, value, at);
+    }
     if (interface_type(type)) {
         bool borrow = explicit && value.writable && value.stable_record && interface_has_mutable_field(record_of(type));
         return pack_interface(p, type, value, at, borrow);
@@ -11246,7 +11266,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         if (reflected_call) v_advance(&p->lex);
         else member = field_selector(p, "a member name", &reflected);
         value = narrow_option_member(p, value);
-        value = narrow_variant_value(p, value, member.line);
+        /* A mutable call may have retagged the sum after a guard. A
+         * common field can always be read through the current tag. */
+        VField common;
+        bool uniform_field = true;
+        if (!sum_type(value.type) || kind(p) == '(' ||
+            !common_sum_field(record_of(value.type), member, &common, &uniform_field, 0))
+            value = narrow_variant_value(p, value, member.line);
         while (pointer_type(value.type) && !alias_type(value.type)) {
             VType inner = pointer_types.data[underlying(value.type) - VT_POINTER_BASE].pointee;
             if (!pointer_type(inner)) break;
@@ -16013,6 +16039,14 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
             type = parse_type(p);
             if (count == V_MAX_SUM_VARIANTS) cf_die(at, "V: too many patterns in match arm");
             inner[count] = -1;
+            if (sum && !count && !covered && alias_type(subject.type) && type != subject.type &&
+                underlying(type) == underlying(subject.type) && kind(p) == '{') {
+                /* A pattern naming the alias parent covers the entire sum. */
+                bool exits = block(p, join);
+                expect(p, '}', "'}' after exhaustive alias match");
+                mark(p, end);
+                return exits;
+            }
             if (sum) {
                 variant = sum_variant_index(sum, type, spelling);
                 if (variant < 0) {
