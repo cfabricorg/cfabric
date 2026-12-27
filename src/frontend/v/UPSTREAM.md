@@ -86,14 +86,15 @@ explicitly expects that output. This checkout predates the fix in
 ### December 28, 2026
 
 CFabric passed **2,474 of 2,598 executed files (95.23%)** on macOS ARM64.
-The full run at `7713d32a4` recorded 124 failures, no timeouts and 114
+The full run recorded 124 failures, no timeouts and 114
 skips. All 2,392 previous passes held and 82 additional files passed.
 The skip list was unchanged. Including skips, 2,474 of 2,712 discovered
-files passed (91.22%).
+files passed (91.22%). A second full run after indexing C bridge declarations
+produced the same status for every file.
 
 ```sh
 python3 tests/frontends/v/run_upstream.py --compiler ./cfabric --vroot ../v \
-    --jobs 8 --timeout 120 --report build/v-repair5.jsonl --report-only
+    --jobs 8 --timeout 120 --report build/v-repair5-indexed.jsonl --report-only
 ```
 
 The largest remaining groups include 14 files in `comptime/`, 10 in
