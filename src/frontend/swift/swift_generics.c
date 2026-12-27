@@ -239,6 +239,7 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
     f->flat_arity = flat;
     f->is_mutating = gm->is_mutating;
     f->has_result = gm->has_result;
+    f->is_getter = gm->is_getter;
     f->default_mask = gm->default_mask;
     memcpy(f->default_int, gm->default_int, sizeof(f->default_int));
     if (g_cf.core_count >= MAX_CORES)
@@ -1266,24 +1267,30 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
         if (gt->kind == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
             int line = p->lex.t.line;
             sw_next(&p->lex);
-            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
-                sw_die(line, "expected computed static var in generic struct");
+            int function = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func");
+            if (!function && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")))
+                sw_die(line, "expected static func or computed var in generic struct");
             sw_next(&p->lex);
             if (gt->nmethods == SW_MAX_METHODS) sw_die(line, "too many generic struct members");
             SwGenMethod *gm = &gt->methods[gt->nmethods];
-            /* Keep static getters out of instance and protocol lookup. */
+            /* Keep static members out of instance and protocol lookup. */
             if (p->lex.t.kind != SW_ID ||
                 snprintf(gm->name, sizeof(gm->name), "$%s", p->lex.t.text) >= (int)sizeof(gm->name))
-                sw_die(line, "expected a static property name");
+                sw_die(line, "expected a static member name");
             for (int j = 0; j < gt->nmethods; j++)
                 if (!strcmp(gt->methods[j].name, gm->name))
-                    sw_die(line, "duplicate static property '%s'", p->lex.t.text);
+                    sw_die(line, "duplicate static member '%s'", p->lex.t.text);
             gt->nmethods++;
             gm->line = line;
             sw_next(&p->lex);
-            sw_expect_sym(p, ":");
-            gm->ret_type = sw_parse_type(p);
-            gm->has_result = 1;
+            if (function) {
+                sw_template_signature(p, gm, line);
+            } else {
+                gm->is_getter = 1;
+                sw_expect_sym(p, ":");
+                gm->ret_type = sw_parse_type(p);
+                gm->has_result = 1;
+            }
             gm->body_pos = p->lex.pos;
             gm->body_line = p->lex.line;
             gm->body_tok = p->lex.t;
@@ -2102,11 +2109,11 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
             p->lex.t = m->body_tok;
             if (m->name[0] == '$') {
                 char name[48];
-                snprintf(name, sizeof(name), "__swift_get_%u", m->core);
+                snprintf(name, sizeof(name), "__swift_static_method_%u", m->core);
                 int saved_owner = p->static_owner;
                 p->static_owner = sd->type_id;
                 sw_emit_free_function_body(p, name, name, m->core, m->pnames, m->ptypes,
-                                           0, m->ret_type, 0, 0, 1, m->body_line, NULL);
+                                           m->nparams, m->ret_type, m->flat_arity, 0, m->has_result, m->body_line, NULL);
                 p->static_owner = saved_owner;
             } else {
                 sw_emit_value_callable(p, sd->name, sd->type_id, m, m->pnames,

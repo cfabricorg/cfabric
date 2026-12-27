@@ -1732,6 +1732,22 @@ print(try! s.decode(from: 4), try! s.decode(at: 4), s.save(replacing: false))
     r = compiler("--lang=swift", "-e", source.replace("decode(at value", "decode(from value"))
     assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
 
+def check_template_static_func():
+    source = """struct Store<T> {
+    static var suffix: String { "json" }
+    static func name(in folder: String) -> String { folder + suffix }
+    static func keep(_ x: T) -> T { x }
+    let item: T
+    func name() -> String { Self.name(in: "live.") }
+}
+let s = Store(item: 3)
+print(s.name(), Store<String>.name(in: "test."), Store<Int>.keep(8))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "live.json test.json 8\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace('name(in: "test.")', 'name(at: "test.")'))
+    assert r.returncode != 0 and "incorrect arguments" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4725,6 +4741,7 @@ def run_fast_tier(s2_cases):
     check_generic_defaults()
     check_template_arrays()
     check_template_overloads()
+    check_template_static_func()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
