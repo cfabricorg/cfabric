@@ -1842,7 +1842,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             (sw_is_struct(p, rootv->type) || sw_is_enum(p, rootv->type)))
             sw_die(tok.line,
                    "mutating self in struct/enum methods requires 'mutating'");
-        if (rootv && !rootv->is_var && lv.lv_var && saw_field &&
+        if (rootv && !rootv->is_var && lv.lv_var == rootv && saw_field &&
             !(p->in_mutating_method && !strcmp(rootv->name, "self")))
             sw_die(tok.line, "cannot assign to immutable value '%s'", tok.text);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
