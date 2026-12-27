@@ -3154,6 +3154,21 @@ print(await first.counter.next())
     assert r.returncode == 0 and r.stdout == "1\n1\n2\n", (r.stdout, r.stderr)
 
 
+def check_scoped_alias():
+    source = r"""enum Scope {
+    typealias Handler = @Sendable (Int) async throws -> Int
+    @TaskLocal static var execute: Handler?
+}
+struct Entry {
+    typealias ID = Int
+    let value: ID
+}
+print(Scope.execute == nil, Entry(value: 5).value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 5\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6232,6 +6247,7 @@ def run_fast_tier(s2_cases):
     check_async_default()
     check_class_children()
     check_class_actor()
+    check_scoped_alias()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

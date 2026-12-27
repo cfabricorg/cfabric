@@ -68,10 +68,8 @@ void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
 }
 
 int sw_named_type(SwiftParser *p, const char *name) {
-    if (p->types[p->type_scope].kind == SW_T_ACTOR || p->types[p->type_scope].kind == SW_T_CLASS) {
-        int alias = sw_find_alias_type(p, p->type_scope, name);
-        if (alias >= 0) return alias;
-    }
+    int alias = sw_find_alias_type(p, p->type_scope, name);
+    if (alias >= 0) return alias;
     char scoped[48];
     if (sw_nested_name(p, name, scoped)) name = scoped;
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
