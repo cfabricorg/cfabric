@@ -2855,7 +2855,8 @@ assigned:
                 sw_expect_sym(p, "]");
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
                     sw_next(&p->lex);
-                    SwVal value = sw_expr(p, 1);
+                    SwType collection = p->types[av->type];
+                    SwVal value = sw_typed_expr(p, collection.kind == SW_T_DICT ? collection.inner : SW_TYPE_INT);
                     (void)sw_accept_sym(p, ";");
                     if (p->types[av->type].kind == SW_T_DICT) {
                         sw_dict_access(p, sw_read_var(p, av), index, &value, sline);
