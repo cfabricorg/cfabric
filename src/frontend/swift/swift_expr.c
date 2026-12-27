@@ -2239,6 +2239,38 @@ static uint16_t sw_scalar_code(SwiftParser *p, SwVal scalar, int line) {
     return sw_read_slot(result);
 }
 
+static SwVal sw_character_set_contains(SwiftParser *p, int line) {
+    sw_expect_sym(p, ".");
+    int both = !strcmp(p->lex.t.text, "whitespacesAndNewlines");
+    int spaces = both || !strcmp(p->lex.t.text, "whitespaces");
+    int lines = both || !strcmp(p->lex.t.text, "newlines");
+    if (!spaces && !lines) sw_die(line, "unsupported CharacterSet");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "contains"))
+        sw_die(line, "expected CharacterSet.contains");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    SwVal scalar = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_SCALAR, 0, 0), line);
+    sw_expect_sym(p, ")");
+    uint16_t code = sw_scalar_code(p, scalar, line);
+    /* Foundation on Darwin includes U+200B in whitespaces. */
+    static const struct { int lo, hi, newline; } ranges[] = {
+        {9, 9, 0}, {10, 13, 1}, {32, 32, 0}, {0x85, 0x85, 1}, {0xa0, 0xa0, 0},
+        {0x1680, 0x1680, 0}, {0x2000, 0x200b, 0}, {0x2028, 0x2029, 1},
+        {0x202f, 0x202f, 0}, {0x205f, 0x205f, 0}, {0x3000, 0x3000, 0}
+    };
+    uint16_t hit = sw_const(0);
+    for (unsigned i = 0; i < sizeof(ranges) / sizeof(*ranges); i++) {
+        if (ranges[i].newline ? !lines : !spaces) continue;
+        int lo = ranges[i].lo, hi = ranges[i].hi;
+        uint16_t delta = sw_node(OP_SUB, FLAG_PURE, 0, code, sw_const(lo), WIRE_NONE, 0);
+        uint16_t inside = sw_compare(CC_LS, delta, sw_const(hi - lo));
+        hit = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, hit, inside, WIRE_NONE, 0);
+    }
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {hit}};
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -2438,6 +2470,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
             return sw_make_set(p, type, array, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "CharacterSet") && !sw_find_var(p, tok.text))
+            return sw_character_set_contains(p, line);
         /* Immutable dictionary storage is already a snapshot for iteration. */
         if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {
             SwVal values = sw_expr(p, 1);
