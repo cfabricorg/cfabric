@@ -18,7 +18,12 @@ typedef struct {
     int loc; /* register, negative frame offset or zero (rematerialize) */
 } Wire;
 
+typedef struct { uint64_t offset, info; } Rel;
+
 typedef struct {
+    const GlobalVar *map, *license;
+    Rel *rel;
+    unsigned nrel, nargs;
     Insn *code;
     unsigned count, cap;
     Wire *w;
@@ -109,6 +114,22 @@ static void memory(Bpf *b, const Node *n) {
     }
 }
 
+static int helper(const char *name, unsigned nargs) {
+    static const struct { const char *name; int id, args; } helpers[] = {
+        {"bpf_map_lookup_elem", 1, 2}, {"bpf_map_update_elem", 2, 4},
+        {"bpf_map_delete_elem", 3, 2}, {"bpf_ktime_get_ns", 5, 0},
+        {"bpf_get_prandom_u32", 7, 0}, {"bpf_get_smp_processor_id", 8, 0},
+        {"bpf_get_current_pid_tgid", 14, 0}, {"bpf_get_current_uid_gid", 15, 0},
+        {"bpf_get_current_comm", 16, 2}, {"bpf_redirect", 23, 2},
+        {"bpf_redirect_map", 51, 3}
+    };
+    for (unsigned i = 0; i < sizeof(helpers)/sizeof(*helpers); i++)
+        if (!strcmp(name, helpers[i].name) && nargs == (unsigned)helpers[i].args)
+            return helpers[i].id;
+    cf_die(0, "bpf: unknown helper or incorrect argument count for '%s'", name);
+    return 0;
+}
+
 static void lower(Bpf *b, const Node *n) {
     static const uint8_t alu[OP_COUNT] = {
         [OP_ADD]=0x0f, [OP_SUB]=0x1f, [OP_MUL]=0x2f, [OP_UDIV]=0x3f,
@@ -130,6 +151,24 @@ static void lower(Bpf *b, const Node *n) {
     case OP_FFLOP_WR:
         load(b, 0, n->in0);
         emit(b, 0x7b, 10, 0, -8 * (n->imm + 1), 0);
+        break;
+    case OP_ARG:
+        if (b->nargs >= 5) cf_die(0, "bpf: too many arguments");
+        load(b, ++b->nargs, n->in0);
+        break;
+    case OP_EXTERN_CALL:
+        if (n->aux != b->nargs) cf_die(0, "bpf: invalid argument sequence");
+        emit(b, 0x85, 0, 0, 0, helper(g_cf.externs[n->imm].name, b->nargs));
+        b->nargs = 0;
+        break;
+    case OP_GLOB_ADDR:
+        if (!b->map || b->map->data_off != (unsigned)n->imm)
+            cf_die(0, "bpf: expected a .maps reference");
+        /* R_BPF_64_64 against the map symbol at index 2. The loader
+         * replaces this double-word immediate with a map descriptor. */
+        b->rel[b->nrel++] = (Rel){b->count * sizeof(Insn), (2ULL << 32) | 1};
+        emit(b, 0x18, 0, 0, 0, 0);
+        emit(b, 0, 0, 0, 0, 0);
         break;
     case OP_STACK_ADDR:
         emit(b, 0xbf, 0, 10, 0, 0);
@@ -189,6 +228,10 @@ static void program(Bpf *b, const IPCore *c) {
         cf_die(0, "bpf: frame exceeds 512 bytes");
     b->frame = -8 * (int)(c->num_locals + (c->local_mem_bytes + 7) / 8);
     b->slots = 4 + (512 + b->frame) / 8;
+    if (b->map) {
+        b->rel = calloc(c->end_node - c->start_node, sizeof(Rel));
+        if (!b->rel) cf_die(0, "bpf: out of memory");
+    }
     b->w = calloc(g_cf.node_count + 1, sizeof(Wire));
     b->labels = calloc(g_cf.label_count + 1, sizeof(unsigned));
     if (!b->w || !b->labels) cf_die(0, "bpf: out of memory");
@@ -280,18 +323,77 @@ static void write_image(Image *e, const char *path) {
     free(buf);
 }
 
+static void initializer(const GlobalVar *g, void *data, size_t size) {
+    uint32_t count;
+    const GlobalInit *inits = cf_global_initializers(&count);
+    if (!g->byte_size || g->byte_size > size) cf_die(0, "bpf: invalid size for '%s'", g->name);
+    for (unsigned i = 0; i < count; i++) {
+        const GlobalInit *v = &inits[i];
+        unsigned off = v->data_off - g->data_off;
+        if (off >= g->byte_size) continue;
+        unsigned width = cf_mem_width(v->mem_kind);
+        if (v->sym_kind != INIT_VALUE || width > g->byte_size - off)
+            cf_die(0, "bpf: expected scalar initializers for '%s'", g->name);
+        memcpy((char *)data + off, &v->val, width);
+    }
+}
+
+/* libbpf's __uint(field, n) is a pointer to an array of n integers.
+ * Encode the four properties as types, leaving the ELF .maps data zeroed. */
+static size_t map_btf(const GlobalVar *map, uint32_t *buf) {
+    uint32_t props[4] = {0};
+    initializer(map, props, sizeof(props));
+    if (map->byte_size != sizeof(props) || !props[0] || !props[2] || !props[3])
+        cf_die(0, "bpf: expected map type, key size, value size and capacity");
+    static const char names[] = "\0int\0type\0key_size\0value_size\0max_entries\0.maps";
+    static const unsigned field[] = {5, 10, 19, 30};
+    uint32_t *t = buf + 6;
+    /* Type 1 is signed int. Types 2..9 are array/pointer pairs. */
+    uint32_t integer[] = {1, 1<<24, 4, (1<<24)|32};
+    memcpy(t, integer, sizeof(integer));
+    t += 4;
+    for (unsigned i = 0; i < 4; i++) {
+        uint32_t pair[] = {0, 3<<24, 0, 1, 1, props[i], 0, 2<<24, 2 + i*2};
+        memcpy(t, pair, sizeof(pair));
+        t += 9;
+    }
+    *t++ = 0; *t++ = (4<<24)|4; *t++ = 32; /* struct, type 10 */
+    for (unsigned i = 0; i < 4; i++) {
+        *t++ = field[i]; *t++ = 3 + i*2; *t++ = i*64;
+    }
+    uint32_t tail[] = {sizeof(names), 14<<24, 10, 1, /* global VAR */
+                       42, (15<<24)|1, 32, 11, 0, 32}; /* DATASEC */
+    memcpy(t, tail, sizeof(tail));
+    t += 10;
+    unsigned types = (t - buf - 6)*4;
+    unsigned strings = sizeof(names) + strlen(map->name) + 1;
+    uint32_t header[] = {0x1eb9f, 24, 0, types, types, strings};
+    memcpy(buf, header, sizeof(header));
+    memcpy(t, names, sizeof(names));
+    strcpy((char *)t + sizeof(names), map->name);
+    return 24 + types + strings;
+}
+
 void cf_bpf_write(const char *path) {
     const uint16_t endian = 1;
     if (!*(const uint8_t *)&endian) cf_die(0, "bpf: little-endian host required");
     const IPCore *entry = NULL;
     for (unsigned i = 0; i < g_cf.core_count; i++) {
         const IPCore *c = &g_cf.cores[i];
+        if ((int)i == g_cf.init_core_id) continue;
         if (!cf_core_has_body(c) || c->state == CF_CORE_PRUNED) continue;
         if (entry) cf_die(0, "bpf: expected a single function definition");
         entry = c;
     }
     if (!entry) cf_die(0, "bpf: missing program");
     Bpf b = {0};
+    for (unsigned i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *g = &g_cf.globals[i];
+        const char *sec = g->section ? g_cf.str_pool + g->section - 1 : "";
+        if (!strcmp(sec, ".maps") && !b.map) b.map = g;
+        else if (!strcmp(sec, "license") && !b.license) b.license = g;
+        else cf_die(0, "bpf: unsupported or duplicate global '%s'", g->name);
+    }
     program(&b, entry);
     Image e = {.used=1, .size=sizeof(Elf64_Ehdr), .hdr={
         .e_ident={0x7f,'E','L','F',ELFCLASS64,ELFDATA2LSB,EV_CURRENT},
@@ -300,12 +402,37 @@ void cf_bpf_write(const char *path) {
     const char *name = entry->section ? g_cf.str_pool + entry->section - 1 : ".text";
     size_t bytes = b.count * sizeof(Insn);
     unsigned text = section(&e, name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 8, b.code, bytes);
-    Elf64_Sym symbols[] = {{0}, {.st_name=string(&e, entry->name), .st_info=(STB_GLOBAL<<4)|STT_FUNC,
+    Elf64_Sym symbols[3] = {{0}, {.st_name=string(&e, entry->name), .st_info=(STB_GLOBAL<<4)|STT_FUNC,
                                      .st_shndx=text, .st_size=bytes}};
-    unsigned sym = section(&e, ".symtab", SHT_SYMTAB, 0, 8, symbols, sizeof(symbols));
+    char license[128] = {0};
+    if (b.license) {
+        initializer(b.license, license, sizeof(license));
+        if (!license[0] || license[b.license->byte_size-1]) cf_die(0, "bpf: invalid license");
+        section(&e, "license", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 1, license, b.license->byte_size);
+    }
+    uint32_t btf[128 + CF_IDENT_SIZE];
+    uint64_t map[4] = {0};
+    unsigned rel = 0;
+    if (b.map) {
+        unsigned idx = section(&e, ".maps", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 8, map, sizeof(map));
+        symbols[2] = (Elf64_Sym){.st_name=string(&e, b.map->name), .st_info=(STB_GLOBAL<<4)|STT_OBJECT,
+                                  .st_shndx=idx, .st_size=sizeof(map)};
+        section(&e, ".BTF", SHT_PROGBITS, 0, 4, btf, map_btf(b.map, btf));
+        if (b.nrel) {
+            char relname[256];
+            if (snprintf(relname, sizeof(relname), ".rel%s", name) >= (int)sizeof(relname))
+                cf_die(0, "bpf: section name too long");
+            rel = section(&e, relname, 9, SHF_INFO_LINK, 8, b.rel, b.nrel * sizeof(Rel));
+            e.sh[rel].sh_info = text;
+            e.sh[rel].sh_entsize = sizeof(Rel);
+        }
+    }
+    unsigned sym = section(&e, ".symtab", SHT_SYMTAB, 0, 8, symbols, (b.map ? 3 : 2)*sizeof(Elf64_Sym));
+    if (rel) e.sh[rel].sh_link = sym;
     e.sh[sym].sh_info = 1;
     e.sh[sym].sh_entsize = sizeof(Elf64_Sym);
     e.sh[sym].sh_link = e.hdr.e_shnum;
     write_image(&e, path);
+    free(b.rel);
     free(b.code);
 }

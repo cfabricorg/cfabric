@@ -40,6 +40,17 @@ def test_linux(out):
     for pc, (op, _, off, _) in enumerate(code):
         if op & 7 == 5 and op != 0x95:
             assert pc < pc+off+1 < len(code)
+    run("--arch=bpf", ROOT / "examples/bpf/count.c", "-o", out)
+    sections = elf(out)
+    assert sections["license"] == b"MIT\0"
+    assert sections[".maps"] == bytes(32)
+    assert sections[".BTF"].startswith(b"\x9f\xeb\x01\0")
+    assert b"packets\0" in sections[".BTF"]
+    offset, info = struct.unpack("<QQ", sections[".relxdp"])
+    assert info == (2 << 32) | 1 and sections["xdp"][offset] == 0x18
+    assert (0x85, 0, 0, 1) in struct.iter_unpack("<BBhi", sections["xdp"])
+    assert "unknown helper" in run("--arch=bpf", "-o", out, "-e",
+                                   "extern int foo(void); int p(void){return foo();}", fail=True)
     for source in ["double f(void){return 1.0;}", "int f(int *p){int a[300]; a[*p]=2; return a[0];}",
                    "int a(void){return 1;} int b(void){return 2;}"]:
         assert "bpf:" in run("--arch=bpf", "-o", out, "-e", source, fail=True)
