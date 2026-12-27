@@ -355,7 +355,7 @@ static void print_usage(void) {
         "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
         "  --arch=arm32            ARM 32-bit (ARMv7-A A32, AAPCS); requires --bare-metal\n"
-        "  --arch=loongarch64      LA64 LP64D (QEMU virt ELF64 or --target=loongarch64-linux)\n"
+        "  --arch=loongarch64      LA64 LP64D (QEMU virt ELF64, -c or --target=loongarch64-linux)\n"
         "  --arch=rv32             RISC-V 32-bit (RV32IMAFD, ILP32); requires --bare-metal\n"
         "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
         "  --arch=mips32           MIPS32 (big-endian O32); requires --bare-metal\n"
@@ -1379,6 +1379,7 @@ static bool self_contained_elf32_exe(void) {
 
 static bool native_object_target(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
+           g_cf.target_arch == ARCH_LOONGARCH64 ||
            g_cf.target_arch == ARCH_X86 || elf32_arch() || g_cf.target_arch == ARCH_S390X ||
            (g_cf.target_arch == ARCH_RV64 && !uses_macho_objects());
 }
@@ -1956,6 +1957,7 @@ static int write_hosted_object(const char *path) {
                : g_cf.target_arch == ARCH_PPC32 ? write_ppc32_object(path)
                : g_cf.target_arch == ARCH_MIPS32 ? write_mips32_object(path)
                : g_cf.target_arch == ARCH_OR1K ? write_or1k_object(path)
+               : g_cf.target_arch == ARCH_LOONGARCH64 ? cf_la_write_object(path)
                : g_cf.target_arch == ARCH_S390X ? cf_s390x_write_elf_object(path)
                : g_cf.target_arch == ARCH_RV64 && !uses_macho_objects()
                  ? cf_rv64_write_elf_object(path)
@@ -4946,8 +4948,9 @@ static int run_cli(int argc, char **argv) {
         cf_die(0, "z/OS requires s390x (use --target=s390x-zos)");
     if (g_cf.target_arch == ARCH_LOONGARCH64) {
         if (g_cf.target_os != CF_OS_LINUX || link_mode || native_inputs || shared ||
-            g_cf.par_threads || (g_cf.cli_flags & CLI_HOSTED))
-            cf_die(0, "LoongArch64 requires a single source and bare-metal or Linux ELF output");
+            g_cf.par_threads || (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_PIC | CLI_DEBUG)))
+            cf_die(0, "LoongArch64 accepts one source for bare-metal, Linux or -c ELF output");
+        if (g_cf.cli_flags & CLI_HOSTED_OBJ) g_cf.cli_flags &= ~CLI_BARE_METAL;
     }
     if (g_cf.target_arch == ARCH_S390X &&
         !((g_cf.target_os == CF_OS_LINUX && g_os_sel == OS_SEL_LINUX) ||
