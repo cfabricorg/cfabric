@@ -247,7 +247,26 @@ and cancelling them. Network delivery remains untested.
 
 Stored struct fields support typed key paths and reads via `[keyPath:]`.
 Generic free functions taking `inout [T]` write back the array storage
-and count. Arrays support inline `map` and `compactMap` transforms.
+and count. Arrays support inline `map`, `compactMap`, `filter` and
+`firstIndex(where:)`. A stored Boolean field can serve as a filter key
+path. `reduce` supports a scalar Int, Double or Bool accumulator with a
+single expression using `$0` and `$1`. Integer arrays also support
+`min()` and `max()`, returning nil for an empty array.
+
+Value arrays of unmanaged structs support index-preserving `ArraySlice`
+views with full, suffix and bounded ranges. Read-only slices support
+iteration, subscripting, count, emptiness and start and end indices.
+Assigning a mutable stored field through a local array subscript copies
+the array storage, preserving earlier values and slices.
+
+Free and static functions may end in one variadic parameter without
+defaults or overloads. Calls accept up to 16 total arguments and pack
+the variadic tail into an array, including optional and tuple elements.
+Callback types can include local names such as `(_ id: Int) -> Void`.
+Function defaults can use payload-free enum cases or shared actor
+instances. On native macOS, file URL defaults accept literal paths or
+`NSHomeDirectory()`.
+
 `Decodable` and `Encodable` have independent checks for stored fields and
 generic constraints. These checks do not expand the JSON decoder's set
 of supported values.
@@ -296,8 +315,11 @@ from Swift's randomized implementation.
 
 Concrete extensions such as `extension Optional where Wrapped == Int`
 and `extension Array where Element == Part` support instance methods,
-including private helpers and file-scoped methods. Protocol constraints
-on these built-in types remain unsupported. Generic struct methods and
+including private helpers, file-scoped methods and overloads. For
+`extension Array where Element: P`, the frontend specializes getters
+and methods for conforming structs known after protocol validation.
+Associated types such as `Element.ID` resolve separately per struct.
+Generic struct methods and
 their constrained extensions can use labeled defaults, throwing calls
 and nonmutating methods with `inout` arguments. The compiler checks
 the supported `inout` types after substituting generic parameters.
@@ -497,6 +519,12 @@ execute inline. The implementation uses one binding per
 key. Actor instances can read immutable defaults. Dynamic bindings
 require inline execution without actor instances. Uninstantiated actor
 declarations can coexist with bindings.
+
+Free and static functions with one `isolated` actor parameter can be
+called with top-level `await`. A synchronous nonthrowing body runs in a
+single dispatcher case. It can access the receiver’s fields and call
+its synchronous methods directly. Calls from other actors, nested actor
+method calls and generic isolated methods remain unsupported.
 
 ## Async functions and checked continuations
 

@@ -30,7 +30,7 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
 compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, at `cd773257`.
+used a changing local checkout of pmai, at `78f3a802`.
 
 ## Reproduce the build probes
 
@@ -48,16 +48,19 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `MessagePinning.swift:6` requires `extension Array where Element: PinnableMessage`. |
-| MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
+| MaiCore | 147 | `ChatDatePresentation.swift:10` requires Foundation’s `Calendar`. |
+| MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
 Across all 15 local Swift targets, 0 compiled as complete units. Eleven stopped
-at an unsupported module import. The 395 Swift files alone occupy 4.91 MB,
+at an unsupported module import. The 396 Swift files alone occupy 4.92 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
 
-Four MaiCore files compiled in isolation. On macOS, the comparison suite
+Five MaiCore files compiled in isolation. The comparison suite runs
+`MessagePinning.swift` unchanged with two conforming structs. It checks
+String and Int identifiers, missing messages, filtered order and copies
+made before mutation. On macOS, the suite also
 runs the complete `AgentExecutionScope.swift` and verifies the default
 working directory, a temporary task-local override and its restoration.
 The Swift reference build needs the Swift macro server for `@TaskLocal`.
@@ -69,7 +72,7 @@ messages longer than the default string buffer.
 the script and compares all 2,871 output bytes with Apple Swift. The other five
 accepted files across the package were four Windows implementations and an
 AVFoundation implementation with their bodies excluded by conditional
-compilation. Of the 119 MaiCLI files, 110 stopped at imports. These are first
+compilation. Of the 120 MaiCLI files, 111 stopped at imports. These are first
 errors only. For example, 18 MaiCore files refer to `AgentRuntime` in an
 extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. CFabric collects actor extension methods and
@@ -78,13 +81,22 @@ getters even when the extension precedes the actor. Compiling just
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 CFabric collects top-level declarations across all 147 files and lays out
-the stored fields in `AgentRuntime.RunState`. It stops during constrained
-extension resolution. CFabric can register methods on a specific element
-type such as `Array where Element == ContentPart`. The extension in
-`MessagePinning.swift` needs specialization for every conforming type,
-a computed property, key-path filtering and mutation by `Element.ID`.
-Many signatures and bodies still await compilation. No MaiCore object is
-produced.
+the stored fields in `AgentRuntime.RunState`. It now stops during
+function signature resolution at the default calendar in
+`ChatDatePresentation.groupTitle`. The body needs day comparisons,
+calendar arithmetic and week intervals. The file also uses `DateFormatter`
+for localized timestamps. Many signatures and bodies still await compilation.
+No MaiCore object is produced.
+
+The probe compares both original `ModelUsageTotals` key-path sum
+overloads using a reduced two-field model. It also checks the unchanged
+`ContextUsage.effectiveWindow` function with absent, nonpositive and
+competing limits. A separate actor regression runs a synchronous
+`isolated` function on two different instances. The complete
+`AgentProcessTools.setPaused` body and its call from another actor still
+need support. The slice tests preserve message indices and snapshots
+across a return. The full prompt builder also needs optional and array
+`flatMap` and reverse predicate lookup.
 
 The comparison suite exercises the original `Optional<TokenUsage>` merge
 methods with the stored fields, initializer and estimate factory from
