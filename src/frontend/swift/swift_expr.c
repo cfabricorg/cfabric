@@ -1915,8 +1915,7 @@ static SwVal sw_actor_invoke(SwiftParser *p, SwActor *ac, int message, SwFunc *m
     uint16_t flat[MAX_CALL_ARGS];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
-    if (ac->ninstances == 0)
-        sw_die(line, "actor '%s' has no constructed instances", ac->name);
+    if (!ac->ninstances) sw_actor_reserve_receiver(p, ac, line);
     uint16_t token = sw_const(SW_MAX_PENDING + 1);
     sw_actor_send_method(p, ac, message, handle, flat, words, token, line);
     uint16_t ret = sw_actor_await_token(p, token, line);

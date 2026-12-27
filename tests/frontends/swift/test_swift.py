@@ -8625,6 +8625,23 @@ print(await run(c))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_parameter():
+    source = r"""actor Counter {
+    func increment(_ value: Int) -> Int { value + 1 }
+}
+func run(_ counter: Counter) async -> Int {
+    await counter.increment(41)
+}
+print(10)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "10\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12008,6 +12025,7 @@ def run_fast_tier(s2_cases):
     check_escaping_initializer()
     check_protocol_array_map()
     check_actor_async_function()
+    check_actor_parameter()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

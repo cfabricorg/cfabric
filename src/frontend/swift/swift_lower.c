@@ -1264,6 +1264,13 @@ static void sw_actor_reserve_children(SwiftParser *p, SwActor *ac, SwActorInstan
     }
 }
 
+void sw_actor_reserve_receiver(SwiftParser *p, SwActor *ac, int line) {
+    if (p->in_top_level || p->in_actor_method || g_cf.cores[p->actor_dispatch_core].is_defined)
+        sw_die(line, "actor '%s' has no constructed instances", ac->name);
+    SwActorInstance *inst = sw_actor_reserve(p, ac, line);
+    sw_actor_reserve_children(p, ac, inst);
+}
+
 /* Discovery runs before lowering. Inspect only outer argument labels so
  * explicit handles consume no mailbox for their unused default. */
 static unsigned sw_actor_supplied_mask(SwLexer look, SwActor *ac) {

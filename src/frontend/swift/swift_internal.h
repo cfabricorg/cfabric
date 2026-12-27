@@ -1244,6 +1244,7 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name, int type_id, 
 void sw_struct_functions(SwiftParser *p);
 void sw_enum_functions(SwiftParser *p);
 SwActorInstance *sw_actor_reserve(SwiftParser *p, SwActor *ac, int line);
+void sw_actor_reserve_receiver(SwiftParser *p, SwActor *ac, int line);
 void sw_actor_discover_instances(SwiftParser *p);
 void sw_actor_send_reply(SwiftParser *p, uint16_t token, uint16_t value, int line);
 int sw_actor_collect_instances(SwiftParser *p, SwActorInstance **insts);

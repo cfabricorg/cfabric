@@ -162,7 +162,9 @@ void swift_compile_pipeline(const char *source, const char *path) {
     }
     sw_trace_phase("actors");
     sw_actor_discover_instances(&p);
-    int defer_dispatch = 0;
+    /* A library can receive an actor without constructing it at top level.
+     * Finish discovering those receivers before fixing the dispatch table. */
+    int defer_dispatch = p.actor_count && !sw_actor_total_instances(&p);
     for (int i = 0; i < p.generic_count; i++)
         if (p.generics[i].owner_kind == SW_GENERIC_ACTOR) defer_dispatch = 1;
     if (sw_actor_total_instances(&p) > 0) {
