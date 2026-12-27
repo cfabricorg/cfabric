@@ -1893,7 +1893,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_expect_sym(p, ":");
     }
     int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
-    if (!path) sw_expect_sym(p, "{");
+    SwFunc *function = parens && !path && p->lex.t.kind == SW_ID ? sw_transform_function(p, line) : NULL;
+    if (!path && !function) sw_expect_sym(p, "{");
     char name[48] = "$0";
     SwType source = p->types[input.type];
     char second[48] = "";
@@ -1912,7 +1913,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_next(&p->lex);
         if (sw_accept_sym(p, "->")) declared = sw_parse_type(p);
         sw_expect_word(p, "in");
-    } else declared = sw_transform_parameter(p, name);
+    } else if (!function) declared = sw_transform_parameter(p, name);
     int range = source.kind == SW_T_RANGE;
     if (range) {
         if (source.ref != SW_TYPE_INT || source.inner)
@@ -1963,7 +1964,12 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     sw_cleanup_begin(p, &scope);
     uint32_t rejected = UINT32_MAX;
     SwVal value;
-    if (path) {
+    if (function) {
+        if (function->nparams != 1 || function->inout_mask || function->isolated_param ||
+            function->ptypes[0] != elem || op == SW_REDUCE)
+            sw_die(line, "expected a function of one collection element");
+        value = sw_call(p, function, &item, 1, line);
+    } else if (path) {
         sw_expect_sym(p, ".");
         SwToken member = p->lex.t;
         sw_next(&p->lex);

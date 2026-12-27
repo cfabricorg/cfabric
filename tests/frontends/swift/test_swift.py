@@ -8967,6 +8967,23 @@ print(Row(true).count == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_named_transform():
+    source = r"""enum Rules {
+    static func keep(_ x: Int) -> Bool { x > 2 }
+}
+func double(_ x: Int) -> Int { x * 2 }
+let values = [1,3,4].filter(Rules.keep).map(double)
+print(values[0])
+print(values[1])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "6\n8\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12368,6 +12385,7 @@ def run_fast_tier(s2_cases):
     check_natural_sort()
     check_nested_constant()
     check_optional_field_init()
+    check_named_transform()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

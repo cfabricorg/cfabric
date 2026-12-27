@@ -4064,12 +4064,9 @@ static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
     return sw_materialize_field_payload(p, view, type, line);
 }
 
-static SwFunc *sw_sort_comparator(SwiftParser *p, int elem, int line) {
-    sw_expect_sym(p, "(");
-    sw_expect_word(p, "by");
-    sw_expect_sym(p, ":");
+SwFunc *sw_transform_function(SwiftParser *p, int line) {
     SwToken name = p->lex.t;
-    if (name.kind != SW_ID) sw_die(line, "expected a named comparator");
+    if (name.kind != SW_ID) sw_die(line, "expected a named function");
     sw_next(&p->lex);
     char qualified[SW_FUNCTION_NAME_SIZE];
     if (sw_accept_sym(p, ".")) {
@@ -4078,11 +4075,20 @@ static SwFunc *sw_sort_comparator(SwiftParser *p, int elem, int line) {
         sw_static_name(qualified, sizeof(qualified), name.text, &p->lex.t);
         sw_next(&p->lex);
     } else snprintf(qualified, sizeof(qualified), "%s", name.text);
-    sw_expect_sym(p, ")");
     SwFunc *f = sw_func(p, qualified);
-    if (!f || f->nparams != 2 || f->ptypes[0] != elem || f->ptypes[1] != elem ||
+    if (!f) sw_die(line, "unknown function '%s'", qualified);
+    return f;
+}
+
+static SwFunc *sw_sort_comparator(SwiftParser *p, int elem, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "by");
+    sw_expect_sym(p, ":");
+    SwFunc *f = sw_transform_function(p, line);
+    sw_expect_sym(p, ")");
+    if (f->nparams != 2 || f->ptypes[0] != elem || f->ptypes[1] != elem ||
         f->ret_type != SW_TYPE_BOOL || f->inout_mask || f->is_extern || f->isolated_param)
-        sw_die(line, "expected a synchronous (Element, Element) -> Bool comparator '%s'", qualified);
+        sw_die(line, "expected a synchronous (Element, Element) -> Bool comparator '%s'", f->name);
     if (f->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "comparator requires main actor isolation");
     return f;
