@@ -1070,8 +1070,8 @@ int sw_parse_base_type(SwiftParser *p) {
             }
             if (effects) result = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, result);
             /* Zero means no parameter. Int itself has type id zero. */
-            if (byref && (n != 1 || !sw_is_struct(p, parts[0])))
-                sw_die(line, "inout callback requires a concrete struct");
+            if (byref && (n != 1 || (!sw_is_struct(p, parts[0]) && p->types[parts[0]].kind != SW_T_DICT)))
+                sw_die(line, "inout callback requires a concrete struct or dictionary");
             if (isolated && byref) sw_die(line, "inout main actor callbacks are unsupported");
             t = sw_type_intern(p, byref ? SW_T_INOUT_CALLBACK : isolated ? SW_T_MAIN_CALLBACK : SW_T_CALLBACK,
                                sw_callback_parameters(p, parts, n), result);

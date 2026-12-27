@@ -4935,6 +4935,30 @@ print(values.remove(3) ?? 0, values.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dict_callback():
+    if sys.platform != "darwin":
+        return
+    source = r"""func change(_ values: inout [String: String]) throws {
+    values["new"] = "two"
+}
+func update(_ edit: (inout [String: String]) throws -> Void) throws -> Int {
+    var values = ["old": "one"]
+    let saved = values
+    try edit(&values)
+    print(saved.count, values["new"] ?? "missing")
+    return values.count
+}
+let count = try? update(change)
+print(count ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 two\n2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8099,6 +8123,7 @@ def run_fast_tier(s2_cases):
     check_named_default()
     check_overload_init()
     check_int_set()
+    check_dict_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

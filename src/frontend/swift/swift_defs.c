@@ -2216,8 +2216,9 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (p->generic_decl >= 0 && sw_is_param(p, ptypes[nparams]))
                 sw_die(line, "inout generic type parameters are not in the S8a subset");
             if (!sw_is_array(p, ptypes[nparams]) && p->types[ptypes[nparams]].kind != SW_T_VALUE_ARRAY &&
-                !sw_is_struct(p, ptypes[nparams]) && ptypes[nparams] != SW_TYPE_INT)
-                sw_die(line, "inout requires Int, an array or a concrete struct");
+                p->types[ptypes[nparams]].kind != SW_T_DICT && !sw_is_struct(p, ptypes[nparams]) &&
+                ptypes[nparams] != SW_TYPE_INT)
+                sw_die(line, "inout requires Int, an array, a dictionary or a concrete struct");
             inout_mask |= 1u << nparams;
         }
         int default_pos = p->lex.pos;

@@ -51,7 +51,7 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     sw_die(aline, "unknown variable '%s'", vname.text);
                 if (bv->is_pending)
                     sw_die(aline, "cannot pass async let value '%s' inout", vname.text);
-                if (bv->type != SW_TYPE_INT && !sw_is_array(p, bv->type) &&
+                if (bv->type != SW_TYPE_INT && !sw_is_array(p, bv->type) && p->types[bv->type].kind != SW_T_DICT &&
                     p->types[bv->type].kind != SW_T_VALUE_ARRAY && (!sw_is_struct(p, bv->type) ||
                     (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))))
                     sw_die(aline, "'&' requires an array variable in the S6d subset");
@@ -3312,7 +3312,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
             SwFunc *fn = sw_func(p, tok.text);
             if (fn && !fn->is_extern &&
-                (!fn->inout_mask || (fn->nparams == 1 && sw_is_struct(p, fn->ptypes[0])))) {
+                (!fn->inout_mask || (fn->nparams == 1 && (sw_is_struct(p, fn->ptypes[0]) ||
+                                      p->types[fn->ptypes[0]].kind == SW_T_DICT)))) {
                 SwType ret = p->types[fn->ret_type];
                 int effectful = ret.kind == SW_T_EFFECT_RESULT;
                 int result = !effectful && !fn->has_result ? sw_type_intern(p, SW_T_UNIT, 0, 0) : fn->ret_type;
