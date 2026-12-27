@@ -7386,11 +7386,20 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
         return (SwVal){.type = type, .n = 2, .w = {value.w[0], value.w[1]}};
     if (!test && !conditional && p->types[type].kind == SW_T_ANY)
         return sw_convert(p, value, type, line);
+    uint16_t present = WIRE_NONE;
+    if (value.type >= 0 && p->types[value.type].kind == SW_T_OPTIONAL &&
+        p->types[p->types[value.type].inner].kind == SW_T_ANY) {
+        present = value.w[0];
+        value.type = p->types[value.type].inner;
+        memmove(value.w, value.w + 1, (--value.n) * sizeof(value.w[0]));
+    }
     if (value.type < 0 || p->types[value.type].kind != SW_T_ANY ||
         !sw_any_payload(p, type) || (!test && !conditional && !forced))
         sw_die(line, "expected an Any type check or conditional cast");
     uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
                              sw_const(type), WIRE_NONE, 0);
+    if (present != WIRE_NONE)
+        match = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, present, match, WIRE_NONE, 0);
     if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
     if (forced) {
         uint32_t valid = cf_new_label(line);

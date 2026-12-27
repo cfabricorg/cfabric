@@ -11647,6 +11647,20 @@ print(n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_any_cast():
+    source = r"""let info: [String: Any] = ["due": 2.5, "title": "test"]
+print(info["due"] as? Double == 2.5, info["title"] is String)
+print(info["missing"] is Int, info["title"] as? Int == nil)
+print(info["title"] as! String)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\nfalse true\ntest\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15185,6 +15199,7 @@ def run_fast_tier(s2_cases):
     check_conditional_concat()
     check_task_sleep()
     check_repeat_while()
+    check_optional_any_cast()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
