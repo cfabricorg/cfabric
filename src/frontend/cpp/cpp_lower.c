@@ -853,7 +853,7 @@ static void global_init_recurse(const CppType *type, CppExpr *init, uint32_t off
 }
 
 static uint32_t alloc_global_storage(const char *mangled, const CppType *type,
-                                     CppExpr *init, int line) {
+                                     CppExpr *init, int line, bool exported) {
     uint32_t size = cpp_type_size(type);
     uint32_t align = cpp_type_align(type);
     if (size == 0) size = 8;
@@ -873,7 +873,7 @@ static uint32_t alloc_global_storage(const char *mangled, const CppType *type,
     gv->byte_size = size;
     gv->alignment = align;
     gv->has_init = 1;
-    gv->is_static = true;
+    gv->is_static = !exported;
     g_cf.data_used = off + size;
     global_init_recurse(type, init, off, line);
     return off;
@@ -2685,7 +2685,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
     if (cd->is_static) {
         char mangled[256];
         snprintf(mangled, sizeof(mangled), "__cf_cpp_slocal_%d_%s", static_counter++, cd->name);
-        uint32_t off = alloc_global_storage(mangled, &type, cd->init, line);
+        uint32_t off = alloc_global_storage(mangled, &type, cd->init, line, false);
         CppVar *v = var_push(cd->name, type);
         v->is_global = true;
         v->goff = off;
@@ -3192,6 +3192,9 @@ static void register_function_core(CppFunction *fn) {
     snprintf(c->name, sizeof(c->name), "%s", fn->mangled);
     c->is_defined = fn->defined;
     c->is_variadic = fn->variadic;
+    if (fn->linkage == 1) c->is_static = true;
+    for (int ns = fn->ns_id; ns > 0; ns = TU->namespaces[ns].parent)
+        if (TU->namespaces[ns].is_anonymous) c->is_static = true;
     bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
     if (fn->ret.base == 0xFFFE)
         cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
@@ -3405,7 +3408,9 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
         cpp_mangle_global(g, mangled, sizeof(mangled));
         snprintf(g->mangled, sizeof(g->mangled), "%s", mangled);
         g->size = cpp_type_size(type);
-        g->off = alloc_global_storage(mangled, type, g->init, 0);
+        bool exported = !g->is_static &&
+                        !(g->ns_id > 0 && TU->namespaces[g->ns_id].is_anonymous);
+        g->off = alloc_global_storage(mangled, type, g->init, 0, exported);
     }
     for (int i = 0; i < tu->nfn; i++)
         register_function_core(&tu->fns[i]);

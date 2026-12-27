@@ -2300,11 +2300,53 @@ static CppStmt *parse_stmt(void) {
     }
 }
 
-/* ---- mangling (internal, Itanium-flavoured) ---- */
+/* ---- mangling (Itanium subset) ---- */
+static void mangle_struct_name(int sid, char *out, size_t cap) {
+    CppStruct *s = &P->structs[sid];
+    char path[256];
+    cpp_ns_path(P, s->ns_id, path, sizeof(path), true);
+    out[0] = '\0';
+    strncat(out, "N", cap - strlen(out) - 1);
+    char *copy = path;
+    while (copy && *copy) {
+        char *sep = strstr(copy, "::");
+        if (sep) *sep = '\0';
+        char seg[160];
+        snprintf(seg, sizeof(seg), "%zu%s", strlen(copy), copy);
+        strncat(out, seg, cap - strlen(out) - 1);
+        copy = sep ? sep + 2 : NULL;
+    }
+    char seg[160];
+    snprintf(seg, sizeof(seg), "%zu%s", strlen(s->name), s->name);
+    strncat(out, seg, cap - strlen(out) - 1);
+    strncat(out, "E", cap - strlen(out) - 1);
+}
+
 static void mangle_type(const CppType *t, char *out, size_t cap) {
-    char tmp[256];
-    const char *code = "?";
-    const char *sname = NULL;
+    if (t->ptr > 0 || t->ndims > 0) {
+        CppType inner = *t;
+        if (t->ptr > 0) inner.ptr--;
+        inner.ndims = 0;
+        inner.is_const = 0;
+        char innerbuf[256];
+        mangle_type(&inner, innerbuf, sizeof(innerbuf));
+        snprintf(out, cap, "P%s%s", t->is_const ? "K" : "", innerbuf);
+        return;
+    }
+    if (t->is_ref) {
+        CppType inner = *t;
+        inner.is_ref = 0;
+        inner.ref_kind = 0;
+        char innerbuf[256];
+        mangle_type(&inner, innerbuf, sizeof(innerbuf));
+        snprintf(out, cap, "%s%s", t->ref_kind == 2 ? "O" : "R", innerbuf);
+        return;
+    }
+    if (t->struct_id >= 0 && P && t->struct_id < P->nstruct) {
+        mangle_struct_name(t->struct_id, out, cap);
+        return;
+    }
+    const char *code = "v";
     switch (t->base) {
     case TY_VOID: code = "v"; break;
     case TY_BOOL: code = "b"; break;
@@ -2320,40 +2362,39 @@ static void mangle_type(const CppType *t, char *out, size_t cap) {
     case TY_F64: code = "d"; break;
     default: code = "v"; break;
     }
-    if (t->struct_id >= 0 && P && t->struct_id < P->nstruct) {
-        sname = P->structs[t->struct_id].name;
-        snprintf(tmp, sizeof(tmp), "%zu%s", strlen(sname), sname);
-        code = tmp;
-    }
-    if (t->ptr > 0 || t->ndims > 0) {
-        /* one encoding level is enough for our internal ABI */
-        CppType inner = *t;
-        inner.ptr = t->ptr > 0 ? t->ptr - 1 : 0;
-        inner.ndims = 0;
-        char innerbuf[128];
-        mangle_type(&inner, innerbuf, sizeof(innerbuf));
-        snprintf(out, cap, "P%s%s", t->is_const ? "" : "", innerbuf);
-        return;
-    }
-    if (t->is_ref) {
-        CppType inner = *t;
-        inner.is_ref = 0;
-        char innerbuf[128];
-        mangle_type(&inner, innerbuf, sizeof(innerbuf));
-        snprintf(out, cap, "R%s", innerbuf);
-        return;
-    }
     snprintf(out, cap, "%s", code);
+}
+
+/* append one length-prefixed segment */
+static void mangle_seg(char *out, size_t cap, const char *seg) {
+    char buf[300];
+    snprintf(buf, sizeof(buf), "%zu%s", strlen(seg), seg);
+    strncat(out, buf, cap - strlen(out) - 1);
+}
+
+/* append the namespace path segments of ns_id (mangle form) */
+static void mangle_ns_segments(int ns_id, char *out, size_t cap) {
+    char path[256];
+    cpp_ns_path(P, ns_id, path, sizeof(path), true);
+    char *copy = path;
+    while (copy && *copy) {
+        char *sep = strstr(copy, "::");
+        if (sep) *sep = '\0';
+        mangle_seg(out, cap, copy);
+        copy = sep ? sep + 2 : NULL;
+    }
 }
 
 static void mangle_params(const CppFunction *fn, char *out, size_t cap) {
     out[0] = '\0';
-    if (fn->nparams == 0 && !fn->variadic) {
+    int first = fn->is_method ? 1 : 0; /* skip implicit this */
+    int nexplicit = fn->nparams - first;
+    if (nexplicit <= 0 && !fn->variadic) {
         snprintf(out, cap, "v");
         return;
     }
-    for (int i = 0; i < fn->nparams; i++) {
-        char buf[160];
+    for (int i = first; i < fn->nparams; i++) {
+        char buf[384];
         mangle_type(&fn->params[i].type, buf, sizeof(buf));
         strncat(out, buf, cap - strlen(out) - 1);
     }
@@ -2361,26 +2402,75 @@ static void mangle_params(const CppFunction *fn, char *out, size_t cap) {
 }
 
 void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
-    if (!strcmp(fn->name, "main") || fn->extern_id == -2) {
+    if (!strcmp(fn->name, "main") && !fn->is_method && fn->ns_id == 0) {
         snprintf(out, cap, "%s", fn->name);
         return;
     }
-    char params[512];
+    if (fn->extern_id == -2) {
+        snprintf(out, cap, "%s", fn->name);
+        return;
+    }
+    char params[768];
     mangle_params(fn, params, sizeof(params));
-    if (fn->ns[0])
-        snprintf(out, cap, "_Z%zu%s%zu%s%s", strlen(fn->ns), fn->ns,
-                 strlen(fn->name), fn->name, params);
-    else
-        snprintf(out, cap, "_Z%zu%s%s", strlen(fn->name), fn->name, params);
+    /* count segments first: global-scope names use the plain _Z form */
+    int nseg = fn->is_method ? 1 : 0;
+    if (fn->ns_id > 0) {
+        char path[256];
+        cpp_ns_path(P, fn->ns_id, path, sizeof(path), true);
+        if (path[0]) {
+            nseg++;
+            for (const char *q = path; *q; q++)
+                if (q[0] == ':' && q[1] == ':') nseg++;
+        }
+    }
+    out[0] = '\0';
+    if (nseg == 0) {
+        strncat(out, "_Z", cap - strlen(out) - 1);
+        mangle_seg(out, cap, fn->name);
+        strncat(out, params, cap - strlen(out) - 1);
+        return;
+    }
+    strncat(out, "_ZN", cap - strlen(out) - 1);
+    mangle_ns_segments(fn->ns_id, out, cap);
+    if (fn->is_method && fn->this_struct >= 0 && fn->this_struct < P->nstruct)
+        mangle_seg(out, cap, P->structs[fn->this_struct].name);
+    mangle_seg(out, cap, fn->name);
+    strncat(out, "E", cap - strlen(out) - 1);
+    strncat(out, params, cap - strlen(out) - 1);
 }
 
 void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap) {
-    if (g->is_static)
-        snprintf(out, cap, "__cf_cpp_static_%s_%s", g->ns, g->name);
-    else if (g->ns[0])
-        snprintf(out, cap, "_Z%zu%s%zu%s", strlen(g->ns), g->ns, strlen(g->name), g->name);
-    else
-        snprintf(out, cap, "_Z%zu%s", strlen(g->name), g->name);
+    if (g->is_static) {
+        snprintf(out, cap, "__cf_cpp_static_%d_%s", g->ns_id, g->name);
+        return;
+    }
+    out[0] = '\0';
+    {
+        char path[256];
+        cpp_ns_path(P, g->ns_id, path, sizeof(path), true);
+        if (g->ns_id == 0 && path[0] == '\0' && g->ns[0] == '\0') {
+            strncat(out, "_Z", cap - strlen(out) - 1);
+            mangle_seg(out, cap, g->name);
+            return;
+        }
+    }
+    strncat(out, "_ZN", cap - strlen(out) - 1);
+    if (g->ns_id > 0 || g->ns[0] == '\0') {
+        mangle_ns_segments(g->ns_id, out, cap);
+    } else {
+        /* legacy string path fallback */
+        char copy[192];
+        snprintf(copy, sizeof(copy), "%s", g->ns);
+        char *p = copy;
+        while (p && *p) {
+            char *sep = strstr(p, "::");
+            if (sep) *sep = '\0';
+            mangle_seg(out, cap, p);
+            p = sep ? sep + 2 : NULL;
+        }
+    }
+    mangle_seg(out, cap, g->name);
+    strncat(out, "E", cap - strlen(out) - 1);
 }
 
 /* ---- TU parsing ---- */
@@ -2517,7 +2607,11 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     {
         CppFunction probe;
         memset(&probe, 0, sizeof(probe));
-        probe.this_struct = -1;
+        probe.this_struct = this_sid;
+        probe.is_method = is_out_method;
+        probe.ns_id = is_out_method && this_sid >= 0 ? P->structs[this_sid].ns_id
+                      : (qns[0] ? cpp_ns_resolve(P, qns, P->parse_cur_ns) : P->parse_cur_ns);
+        if (probe.ns_id < 0) probe.ns_id = P->parse_cur_ns;
         snprintf(probe.name, sizeof(probe.name), "%s", shortname);
         if (qns[0]) snprintf(probe.ns, sizeof(probe.ns), "%s", qns);
         else snprintf(probe.ns, sizeof(probe.ns), "%s", cur_ns);
