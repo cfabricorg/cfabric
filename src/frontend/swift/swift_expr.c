@@ -3224,6 +3224,14 @@ SwVal sw_primary(SwiftParser *p) {
             if (values.type >= 0 && p->types[values.type].kind == SW_T_SCALAR_VIEW)
                 return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0),
                                .n = 2, .w = {values.w[0], values.w[1]}};
+            if (values.type >= 0 && p->types[values.type].kind == SW_T_VALUE_SLICE) {
+                int elem = p->types[values.type].inner;
+                uint16_t start = values.w[2];
+                uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, values.w[1], start, WIRE_NONE, 0);
+                uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, start, sw_const(sw_type_nvals(p, elem)), WIRE_NONE, 0);
+                uint16_t base = sw_array_elem_addr(p, values.w[0], offset, line);
+                return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, size}};
+            }
             if (values.type < 0 || p->types[values.type].kind != SW_T_VALUES)
                 sw_die(line, "Array conversion requires dictionary values");
             return values;
