@@ -1940,6 +1940,46 @@ suffix %s %c\n", TEXT, symbol);
             return 0;
         }
     """
+    # CONST - 0 must keep CONST: the synth identity fold for OP_SUB with a
+    # zero RHS returned the RHS wire when the LHS was also constant
+    # (`16384 - 0` folded to 0), which dropped THREAD_SIZE from
+    # task_pt_regs() and put every thread stack one allocation low.
+    out["const_sub_zero"] = r"""
+        #include <stdio.h>
+        static unsigned long f1(unsigned long x) { x += 16384 - 0; return x; }
+        static unsigned long f2(unsigned long x) { return x + (5 - 0); }
+        static unsigned long f3(unsigned long x) { unsigned long y = 977 - 0; return x + y; }
+        static long f4(long x) { x -= 0 - 977; return x; }
+        static unsigned long f5(unsigned long x) { x += 0 - 0; return x; }
+        int main(void) {
+            printf("%lu %lu %lu %ld %lu", f1(1UL), f2(2UL), f3(3UL), f4(4L), f5(5UL));
+            return 0;
+        }
+    """
+
+    # __cleanup__ on a for-init variable (the scoped_guard shape) must run
+    # on loop fallthrough exit, not only on return: device_links_check_
+    # suppliers leaked fwnode_link_lock on the fallthrough path and the
+    # second probe deadlocked.
+    out["for_cleanup_fallthrough"] = r"""
+        #include <stdio.h>
+        static int depth;
+        static void myunlock(int **p) { (void)p; depth--; }
+        static int *acquire(void) { depth++; return (int *)1; }
+        static int test_loop(int early) {
+            for (int *g __attribute__((cleanup(myunlock))) = acquire(); g; ) {
+                if (early) return depth;
+                break;
+            }
+            return depth;
+        }
+        int main(void) {
+            int a = test_loop(0);
+            int b = test_loop(1);
+            printf("%d %d %d", a, b, depth);
+            return 0;
+        }
+    """
     return out
 
 
@@ -2319,6 +2359,52 @@ def main():
                 if has_ref != want_ref:
                     print("  [FAIL] %s: convert_from_faked reference=%s want=%s"
                           % (name, has_ref, want_ref))
+                    fails += 1
+
+        # --- inline-asm immediate and extend encodings (object level) ---
+        # A 64-bit "i" immediate that does not fit imm32 must use movabs
+        # (the runtime_const_ptr placeholder layout the fixup section
+        # arithmetic assumes); plain movzx/movsx forms must encode with
+        # the destination register's size, and movsxb must not be eaten
+        # by the string-op matcher (it emitted `movsw`).
+        if shutil.which("objdump"):
+            asm_cases = (
+                ("movabs_imm64", r"""
+                    unsigned long f(void) {
+                        unsigned long r;
+                        __asm__ volatile("mov %1,%0\n1:" : "=r"(r)
+                                         : "i"((unsigned long)0x0123456789abcdefULL));
+                        return r;
+                    }
+                """, "ef cd ab 89 67 45 23 01"),
+                ("movsxb_dest16", r"""
+                    void f(void) {
+                        __asm__ volatile("movsxb (%%rax), %%dx" ::: "memory");
+                    }
+                """, "66 0f be"),
+                ("movzx_plain", r"""
+                    void f(void) {
+                        __asm__ volatile("movzx %%al, %%si" ::: "memory");
+                    }
+                """, "66 0f b6"),
+            )
+            for name, src, wanthex in asm_cases:
+                path = os.path.join(td, name + ".c")
+                obj = os.path.join(td, name + ".o")
+                open(path, "w").write(src)
+                got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+                checked += 1
+                if got.returncode != 0:
+                    print("  [FAIL] %s: rc=%d err=%r"
+                          % (name, got.returncode,
+                             (got.stderr or got.stdout).strip()[:160]))
+                    fails += 1
+                    continue
+                dis = run(["objdump", "-d", obj], cwd=td).stdout
+                hexbytes = " ".join(re.findall(r":\s+((?:[0-9a-f]{2} )+[0-9a-f]{2})\s", dis))
+                if wanthex not in hexbytes:
+                    print("  [FAIL] %s: encoding %s not found in %r"
+                          % (name, wanthex, hexbytes[:120]))
                     fails += 1
 
         # --- zero-size globals must keep unique arena offsets ---

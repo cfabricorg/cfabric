@@ -1317,6 +1317,7 @@ static void synth_stmt_value(ExprVal *value) {
                 if (try_synth_simd_blit(in_s, in_e, body_pos, iv_loc,
                                         bound_is_const, bound_c, bound_loc)) {
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -1331,6 +1332,7 @@ static void synth_stmt_value(ExprVal *value) {
                 try_synth_range_sum(in_s, in_e, iv_loc, right, bound_loc, &guarded_sum)) {
                 if (guarded_sum) goto generic_for;
                 cf_token_pos = body_end;
+                emit_cleanup_calls(prev_locals);
                 s_local_count = prev_locals;
                 return;
             }
@@ -1352,6 +1354,7 @@ static void synth_stmt_value(ExprVal *value) {
                 if (try_synth_simd_for(in_s, in_e, body_pos, iv_name, iv_loc,
                                        bound_is_const, bound_c, bound_loc)) {
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -1403,6 +1406,7 @@ static void synth_stmt_value(ExprVal *value) {
                     emit_block_label(lbl_end);
 
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -1428,6 +1432,7 @@ static void synth_stmt_value(ExprVal *value) {
                 no_trips) {
                 flush_dirty_flops();
                 cf_token_pos = body_end;
+                emit_cleanup_calls(prev_locals);
                 s_local_count = prev_locals;
                 return;
             }
@@ -1517,6 +1522,7 @@ static void synth_stmt_value(ExprVal *value) {
                     emit_label(lbl_end);
 
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -1530,6 +1536,7 @@ static void synth_stmt_value(ExprVal *value) {
                 if (try_synth_simd_shift_max_for(in_s, in_e, body_pos, iv_name, iv_loc,
                                                  bound_is_const, bound_c, bound_loc)) {
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -1544,6 +1551,7 @@ static void synth_stmt_value(ExprVal *value) {
                     try_synth_simd_minmax_reduce_for(in_s, in_e, body_pos, iv_name, iv_loc,
                                                      bound_is_const, bound_c, bound_loc)) {
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -1567,6 +1575,7 @@ static void synth_stmt_value(ExprVal *value) {
                     try_synth_simd_for(in_s, in_e, body_pos, iv_name, iv_loc,
                                        bound_is_const, bound_c, bound_loc)) {
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -1689,6 +1698,7 @@ static void synth_stmt_value(ExprVal *value) {
                         emit_label(lbl_end);
 
                         cf_token_pos = body_end;
+                        emit_cleanup_calls(prev_locals);
                         s_local_count = prev_locals;
                         return;
                     }
@@ -1783,6 +1793,7 @@ static void synth_stmt_value(ExprVal *value) {
                         emit_label(lbl_end);
 
                         cf_token_pos = body_end;
+                        emit_cleanup_calls(prev_locals);
                         s_local_count = prev_locals;
                         return;
                     }
@@ -1902,6 +1913,7 @@ static void synth_stmt_value(ExprVal *value) {
                         emit_label(lbl_end);
 
                         cf_token_pos = body_end;
+                        emit_cleanup_calls(prev_locals);
                         s_local_count = prev_locals;
                         return;
                     }
@@ -1914,6 +1926,7 @@ static void synth_stmt_value(ExprVal *value) {
                                            inclusive, dynamic_start, prev_locals, true)) {
                     if (report) report->site = &s_par_sites[s_par_site_count-1];
                     cf_token_pos = body_end;
+                    emit_cleanup_calls(prev_locals);
                     s_local_count = prev_locals;
                     return;
                 }
@@ -2021,6 +2034,7 @@ static void synth_stmt_value(ExprVal *value) {
                 emit_label(lbl_end);
 
                 cf_token_pos = body_end;
+                emit_cleanup_calls(prev_locals);
                 s_local_count = prev_locals;
                 return;
             }
@@ -2045,6 +2059,7 @@ generic_for: ;
             try_synth_unroll_for(body_pos, body_end, iv_loc,
                                  bound_is_const, bound_c, bound_loc,
                                  step_c, par_unroll_lanes)) {
+            emit_cleanup_calls(prev_locals);
             s_local_count = prev_locals;
             return;
         }
@@ -2057,6 +2072,7 @@ generic_for: ;
                                    init_c0, step_c, inclusive, dynamic_start, prev_locals, false)) {
             if (report) report->site = &s_par_sites[s_par_site_count-1];
             cf_token_pos = body_end;
+            emit_cleanup_calls(prev_locals);
             s_local_count = prev_locals;
             return;
         }
@@ -2116,6 +2132,7 @@ generic_for: ;
         cf_token_pos = after_body;
         emit_label(lbl_end);
 
+        emit_cleanup_calls(prev_locals);
         s_local_count = prev_locals;
         return;
     }

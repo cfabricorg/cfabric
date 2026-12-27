@@ -4920,7 +4920,7 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
             case OP_OR:  if (c == 0) take_other = true; else if (c == -1) { take_const = true; cr = -1; } break;
             case OP_XOR: if (c == 0) take_other = true; break;
             case OP_ADD: if (c == 0) take_other = true; break;
-            case OP_SUB: if (rk && rc == 0) take_other = true; break;
+            case OP_SUB: if (rk && rc == 0) { take_other = true; other = lw; } break;
             case OP_MUL: if (c == 0) { take_const = true; cr = 0; } else if (c == 1) take_other = true; break;
             case OP_SHL: case OP_LSR: case OP_ASR:
                 if (rk && rc == 0 && !lk) take_other = true;

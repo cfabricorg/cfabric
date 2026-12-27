@@ -662,6 +662,7 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
     /* Memory form: [disp] '(' ref [',' ref scale] ')' */
     int32_t mem_disp = 0;
     bool mem_has_disp = false;
+    bool mem_force_disp32 = false;
     {
         CfStr probe = *text;
         int64_t dv = 0;
@@ -672,12 +673,14 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
                 if (tmp.len && tmp.ptr[0] == '(') {
                     mem_disp = (int32_t)dv;
                     mem_has_disp = true;
+                    mem_force_disp32 = dv < -2147483648LL || dv > 4294967295LL;
                     *text = tmp;
                 } else if (!tmp.len) {
                     /* Bare absolute address: `0x28`, `%fs:0x28`. */
                     out->kind = X86A_MEM;
                     out->seg = seg;
                     out->abs_disp = true;
+                    out->imm64 = dv;
                     out->imm = (int32_t)dv;
                     out->has_disp = true;
                     out->indirect = indirect;
@@ -694,6 +697,8 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
         X86AsmArg lit0, lit1;
         bool islit0 = false, islit1 = false;
         bool rip_base = false;
+        bool no_base = false;
+        asm_skip_space(text);
         if (text->len >= 5 && !memcmp(text->ptr, "%rip)", 5)) {
             rip_base = true;
             text->ptr += 4;
@@ -702,6 +707,8 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
             rip_base = true;
             text->ptr += 5;
             text->len -= 5;
+        } else if (text->len && text->ptr[0] == ',') {
+            no_base = true;   /* baseless SIB: (,index,scale) */
         } else if (!x86_asm_parse_ref(text, ops, count, &index0, &lit0, &islit0)) return false;
         asm_skip_space(text);
         uint8_t scale = 1;
@@ -709,20 +716,42 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
             text->ptr++;
             text->len--;
             asm_skip_space(text);
-            if (!x86_asm_parse_ref(text, ops, count, &index1, &lit1, &islit1)) return false;
+            {
+                CfStr save_idx = *text;
+                if (!x86_asm_parse_ref(text, ops, count, &index1, &lit1, &islit1)) {
+                    /* (,disp) or (,scale) form: no base/index.  A bare 1/2/4/8
+                     * is the scale (GAS), anything else is the displacement. */
+                    *text = save_idx;
+                    int64_t dv2 = 0;
+                    if (!no_base || !asm_disp_expr(text, &dv2, 1)) return false;
+                    if (dv2 == 1 || dv2 == 2 || dv2 == 4 || dv2 == 8) {
+                        scale = (uint8_t)dv2;
+                    } else {
+                        mem_disp = (int32_t)dv2;
+                        mem_has_disp = true;
+                    }
+                }
+            }
             asm_skip_space(text);
             if (text->len && text->ptr[0] == ',') {
                 text->ptr++;
                 text->len--;
                 asm_skip_space(text);
-                if (!text->len || !asm_digit(*text)) return false;
-                scale = 0;
-                while (text->len && asm_digit(*text)) {
-                    scale = (uint8_t)(scale * 10u + (unsigned)(*text->ptr - '0'));
-                    text->ptr++;
-                    text->len--;
+                CfStr save_sc = *text;
+                int64_t sv = 0;
+                if (asm_disp_expr(text, &sv, 1) && (sv == 1 || sv == 2 || sv == 4 || sv == 8)) {
+                    scale = (uint8_t)sv;
+                } else {
+                    *text = save_sc;
+                    if (!text->len || !asm_digit(*text)) return false;
+                    scale = 0;
+                    while (text->len && asm_digit(*text)) {
+                        scale = (uint8_t)(scale * 10u + (unsigned)(*text->ptr - '0'));
+                        text->ptr++;
+                        text->len--;
+                    }
+                    if (scale != 1 && scale != 2 && scale != 4 && scale != 8) return false;
                 }
-                if (scale != 1 && scale != 2 && scale != 4 && scale != 8) return false;
             }
         }
         asm_skip_space(text);
@@ -731,7 +760,8 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
         text->len--;
         out->kind = X86A_MEM;
         out->seg = seg;
-        out->reg = islit0 ? lit0.reg : ops[index0].arg.reg;
+        out->no_base = no_base;
+        out->reg = no_base ? 5 : islit0 ? lit0.reg : ops[index0].arg.reg;
         if (islit0 && (lit0.cr || lit0.dr)) return false;
         if (index1 >= 0 || islit1) {
             out->has_index = true;
@@ -741,8 +771,14 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
         }
         out->imm = mem_disp;
         out->has_disp = mem_has_disp;
+        out->force_disp32 = mem_force_disp32;
         out->rip_rel = rip_base;
         out->indirect = indirect;
+        out->addr_size = 3;
+        if (islit0 && lit0.size == 0) out->addr_size = 1;
+        if (!islit0 && index0 >= 0 && ops[index0].arg.size == 0) out->addr_size = 1;
+        if (islit1 && lit1.size == 0) out->addr_size = 1;
+        if (!islit1 && index1 >= 0 && ops[index1].arg.size == 0) out->addr_size = 1;
         return true;
     }
 
@@ -973,8 +1009,8 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
             out->kind = X86A_REG;
             out->seg = seg;
             out->indirect = indirect;
-            if (!size && !(lit.cr || lit.dr || lit.reg >= 16)) out->size = lit.size;
-            else out->size = size;
+            if (lit.cr || lit.dr || lit.reg >= 16) out->size = size;
+            else out->size = lit.size;
             return true;
         }
         *out = ops[index].arg;

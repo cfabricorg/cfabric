@@ -33,6 +33,9 @@ typedef struct {
     uint8_t scale;     /* MEM index scale 1/2/4/8 */
     bool    has_index;
     bool    has_disp;
+    uint8_t addr_size; /* MEM: 1 = 32-bit addressing (0x67 prefix in 64-bit mode), 3 = 64-bit, 0 = unspecified */
+    bool    no_base;   /* MEM: baseless SIB form (disp32 + index*scale, no base) */
+    bool    force_disp32; /* MEM: displacement written wide; keep mod=2 */
     bool    rip_rel;   /* MEM: disp32(%rip) form, imm is the displacement */
     bool    abs_disp;  /* MEM: absolute disp32 (SIB 0x25), imm is the displacement */
     bool    indirect;  /* '*'/indirect form (jmp/call through operand) */

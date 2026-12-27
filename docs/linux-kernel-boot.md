@@ -1,12 +1,12 @@
 # Booting a CFabric-compiled x86-64 Linux kernel
 
 Status as of the December 2026 session: a purely CFabric-compiled
-`allnoconfig` x86-64 bzImage (hybrid build, see below) boots through
-decompression, `setup_arch`, memblock/SLUB init, scheduler and kthreadd
-startup, and into PID 1's initcalls. It currently dies there calling a
-NULL initcall pointer right after `init_hw_perf_events` (which also
-returns with interrupts disabled — an open bug, see below). The GCC
-oracle build of the same config reaches the VFS panic.
+`allnoconfig` x86-64 bzImage (hybrid build, see below) boots all the way
+to `VFS: Unable to mount root fs` (the expected endpoint without an
+initrd) with a CFabric banner. With an initramfs it reaches
+`Run /init as init process` and then fails execve with `-EFAULT` in the
+copy_strings/get_arg_page area — the current open bug (the GCC oracle
+build with the same initrd prints the init's `CFABRIC BOOT OK`).
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -92,10 +92,46 @@ timeout 20 qemu-system-x86_64 \
 * **PnR slot-overlap checks** added to the remaining wire-assignment
   paths (two-operand tying, Belady eviction, FP-pair allocation).
 
+Bugs found in the follow-up session (boot now reaches the VFS panic):
+
+* **`CONST - 0` folded to 0**: the synth identity fold for `OP_SUB`
+  returned the RHS wire when the LHS was also constant, so
+  `THREAD_SIZE - TOP_OF_KERNEL_STACK_PADDING` lost `THREAD_SIZE` in
+  `task_pt_regs()` and every thread stack was computed one allocation
+  (16 KiB) low — PID1's stack landed on a live SLUB page, and a
+  `memset` there zeroed its own return address. Fixed in
+  `c_synth_expr.inc` (the optimizer's version was already guarded by
+  `k0 != k1`).
+* **64-bit `"i"` immediates truncated to imm32 in inline asm**: the
+  assembler emitted `mov imm32` (C7) for `mov $imm64, %reg` instead of
+  `movabs`, breaking the `runtime_const_ptr` placeholder layout whose
+  fixup offsets assume a 10-byte movabs — the runtime fixup then wrote
+  the `d_hash` base 4 bytes into the instruction and corrupted
+  `__d_lookup`. Fixed in `src/frontend/assembly.c` (movabs when the
+  value does not fit imm32; range checks elsewhere now fail loudly
+  instead of silently truncating).
+* **`__cleanup__` on for-init variables never ran on loop fallthrough
+  exit**: `scoped_guard` is a for-loop scope; cf emitted the destructor
+  only on return paths, leaking `fwnode_link_lock` in
+  `device_links_check_suppliers` and deadlocking the second probe.
+  Fixed by emitting cleanups at every for-loop exit path in
+  `c_synth_stmt.inc`.
+* **Assembler audit vs the GAS testsuite** (`x86_64.s`, `movz.s`,
+  `movs.s`, `lea64.s`, `sib.s`, `movx64.s` — all clean where cf claims
+  support): string-op matcher was eating `movsx` as `movsw` (any
+  trailing char counted as a size suffix); plain `movzx/movsx/movsxd`
+  forms unsupported; the frontend overrode literal-register sizes with
+  the mnemonic suffix size (breaking `movsxb ..., %dx` dest width);
+  `cmovb` hardcoded 32-bit; missing `0x67` address-size prefix for
+  32-bit addressing in 64-bit mode; baseless SIB forms `(,idx,scale)`
+  and scale expressions unsupported; moffs accumulator forms now match
+  GAS's choice rule. Details in the commit message.
+
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
-(247 checks), including object-level checks for the `%c[func]` direct
+(252 checks), including object-level checks for the `%c[func]` direct
 call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
-`__aligned(256)` sizing, and `__cleanup__` exit paths.
+`__aligned(256)` sizing, `__cleanup__` exit paths, `CONST - 0` folds,
+for-loop cleanup fallthrough, and the asm encodings above.
 
 ## Debugging techniques that worked
 
@@ -116,14 +152,18 @@ call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
 
 ## Open issues
 
-* Boot dies in PID 1 after `init_hw_perf_events` (which itself returns
-  with interrupts disabled): the next initcall pointer passed to
-  `do_one_initcall` is NULL. `initcall_levels[]` contents are correct
-  in both builds, so suspicion is on the inlined `do_initcall_level`
-  loop in `kernel_init` (fn pointer computation / register allocation
-  across the loop). Next step: breakpoint the inlined indirect call
-  and inspect the fn wire.
-* `__cleanup__` on break/continue/goto exits is not yet emitted.
+* With an initramfs, boot reaches `Run /init as init process` and execve
+  fails with `-EFAULT` (no ELF-loader error marker fires; the fault is
+  in the copy_strings/get_arg_page area of `fs/exec.c`, and perturbed
+  builds instead crash in the exec error cleanup or hang around
+  `mark_readonly`). The GCC oracle kernel with the same initrd runs
+  `/init` fine. Next step: instrument `get_arg_page`'s
+  `expand_downwards`/`get_user_pages_remote` results in a clean build.
+* Several initcalls return with interrupts disabled (the
+  `do_one_initcall` WARNING) — the `irqs_disabled()` checks via
+  pushf/popf inline asm are suspect, but boots proceed regardless.
+* `__cleanup__` on break/continue/goto exits is not yet emitted
+  (for-init variables at loop fallthrough and return paths are).
 * Plain `%[op]` (no `%c`) symbolic `"i"` operands in replacement
   sections still stage into a register; no kernel site appears to rely
   on it, but it is the same flaw class as the fixed `%c` case.
