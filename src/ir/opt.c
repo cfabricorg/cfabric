@@ -3477,17 +3477,9 @@ static void pass_dce(uint32_t start, uint32_t end) {
         }
     }
 
-    uint32_t dead = 0;
     for (uint32_t i = start; i < end; i++) {
         Node *n = &g_cf.nodes[i];
-        if (!(n->flags & FLAG_LIVE)) {
-            n->flags |= FLAG_DEAD;
-            dead++;
-        }
-    }
-    if (g_cf.cli_flags & CLI_DUMP_STATS) {
-        g_cf.stat_dead_pruned += dead;
-        g_cf.stat_nodes_live += end - start - dead;
+        if (!(n->flags & FLAG_LIVE)) n->flags |= FLAG_DEAD;
     }
 }
 
@@ -3936,9 +3928,7 @@ void cf_opt_netlist(void) {
         /* Reachability pruning also for ordinary cores: the CFG peephole
          * drops no labels at all when the core contains any SWITCH_TBL,
          * which would otherwise keep folded-away switch arms (and their
-         * trap calls) alive forever.  (No extra DCE here: pruned nodes are
-         * already FLAG_DEAD, and a second DCE pass would double-count the
-         * live-node telemetry.) */
+         * trap calls) alive forever. */
         pass_prune_unreachable(core);
     }
 
@@ -4104,8 +4094,16 @@ void cf_opt_netlist(void) {
                 !core->has_checked_memory && !core->has_volatile_memory)
                 OPT_PASS(P_PAIR, pass_pair_const_stores(core));
             core->state = CF_CORE_OPTIMIZED;
+            /* DCE can run repeatedly and inlining can replace whole ranges.
+             * Count each surviving node once in the final netlist. */
+            if (g_cf.cli_flags & CLI_DUMP_STATS) {
+                for (uint32_t i = core->start_node; i < core->end_node; i++)
+                    if (!(g_cf.nodes[i].flags & FLAG_DEAD)) g_cf.stat_nodes_live++;
+            }
         }
     }
+    if (g_cf.cli_flags & CLI_DUMP_STATS)
+        g_cf.stat_dead_pruned = g_cf.node_count - g_cf.stat_nodes_live;
     cf_unit_transition(CF_UNIT_OPTIMIZED);
 #undef RUN_CAS_IF_DIRTY
 

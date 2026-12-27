@@ -897,7 +897,8 @@ def test_standalone_assembler(td):
     probes = [
         ("arm64", "mov w0, #42; add x0, x0, x1 // comment\nbrk #0xf0\ndmb ish; ret",
          ["52800540", "8b010000", "d4201e00", "d5033bbf", "d65f03c0"]),
-        ("x64", "pause; lfence # comment\nint3; ret", ["f3 90 0f ae e8 cc c3"]),
+        ("x64", "pause; lfence # comment\nint3; ret\n.byte '#'; .ascii \"#\" # comment",
+         ["f3 90 0f ae e8 cc c3 23 23"]),
         ("rv64", "nop; fence; ebreak; ret", ["00000013", "0ff0000f", "00100073", "00008067"]),
     ]
     for arch, assembly, encodings in probes:
@@ -1716,7 +1717,8 @@ def main():
         r = run([CF, "--stats", src])
         m = re.search(r"\[CFabric (?:ARM64|x86-64)\] compile=([\d.]+) us .*?nodes=(\d+) "
                       r"live=(\d+) dead=(\d+) fold=(\d+)", r.stderr)
-        ok = m is not None and int(m.group(2)) >= int(m.group(3))
+        ok = (m is not None and int(m.group(3)) == len(node_lines) and
+              int(m.group(2)) == int(m.group(3)) + int(m.group(4)))
         print(f"  [{'PASS' if ok else 'FAIL'}] --stats: "
               f"{'nodes=' + m.group(2) + ' live=' + m.group(3) if m else r.stderr.strip()[:120]}")
         if not ok:

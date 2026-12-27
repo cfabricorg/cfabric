@@ -1742,7 +1742,8 @@ static bool asm_x86_strip_comment(CfStr *text) {
             continue;
         }
         if (c == '"') { in_str = true; continue; }
-        if (c == '\'') { in_chr = false; continue; }
+        if (c == '\'') { in_chr = true; continue; }
+        if (c == '#') { text->len = i; return true; }
         if (c == '/' && i + 1 < text->len && text->ptr[i + 1] == '/') { text->len = i; return true; }
         if (c == '/' && i + 1 < text->len && text->ptr[i + 1] == '*') {
             const char *close = strstr(text->ptr + i + 2, "*/");
