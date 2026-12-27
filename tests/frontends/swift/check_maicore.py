@@ -55,6 +55,27 @@ def compare_output(main, tmp, label):
     return outputs
 
 
+def compare_archive_sections(sources, tmp):
+    source = (sources / "MaiArchive.swift").read_text()
+    start = source.index("public enum MaiArchiveSection")
+    end = source.index("\n}", start) + 2
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + source[start:end] + """
+let sections = Set(MaiArchiveSection.allCases)
+var selected: Set<MaiArchiveSection> = []
+for section in MaiArchiveSection.allCases {
+    print(section.rawValue, sections.contains(section), selected.insert(section).inserted)
+}
+let copy = selected
+print(selected.insert(.providers).inserted)
+print(selected.remove(.chats) == .chats, selected.count, copy.count)
+""")
+    reference, result = compare_output(main, tmp, "archive_sections")
+    if result != reference:
+        raise SystemExit(f"archive_sections mismatch: expected {reference!r}, got {result!r}")
+    print("MaiArchiveSection cases, set membership and copied selection matched swiftc", flush=True)
+
+
 def compare_literal_parser(sources, tmp):
     source = (sources / "LFMToolCallParser.swift").read_text()
     start = source.index("  private struct LiteralParser")
@@ -625,6 +646,7 @@ def main():
         compare_history_changes(core, tmp)
         compare_transcript_pin(core, tmp)
         compare_literal_parser(core, tmp)
+        compare_archive_sections(core, tmp)
         compare_fragments(core, tmp)
         compare_titles(core, tmp)
         compare_enums(core, tmp)
