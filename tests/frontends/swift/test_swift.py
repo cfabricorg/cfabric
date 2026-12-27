@@ -4767,6 +4767,31 @@ print(await a.host.increment(), await b.host.increment(), await c.host.increment
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_getter_callback():
+    source = r"""struct Listing {
+    let item: ProcessInfo
+    func line(describe: (ProcessInfo) -> String = \.summaryLine) -> String {
+        describe(item)
+    }
+}
+struct ProcessInfo {
+    let title: String
+    var summaryLine: String { title + "!" }
+}
+func alternate(_ item: ProcessInfo) -> String { item.title }
+let l = Listing(item: ProcessInfo(title: "running"))
+print(l.line(), l.line(describe: alternate))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "running! running\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source.replace('String { title + "!" }', 'Int { 3 }'))
+    assert r.returncode != 0 and "does not match callback type" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7917,6 +7942,7 @@ def run_fast_tier(s2_cases):
     check_member_default()
     check_method_init_default()
     check_shared_default()
+    check_getter_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

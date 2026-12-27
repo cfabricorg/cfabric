@@ -1046,7 +1046,7 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     if (type == SW_TYPE_INT || type == SW_TYPE_BOOL || type == SW_TYPE_DOUBLE)
         return (SwVal){.type = type, .n = 1, .w = {sw_const(f->default_int[index])}};
     if (p->types[type].kind == SW_T_CALLBACK) {
-        if (!p->types[type].ref && p->types[type].inner == SW_TYPE_BOOL) {
+        if (f->default_int[index]) {
             uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                        WIRE_NONE, WIRE_NONE, f->default_int[index]);
             return (SwVal){.type = type, .n = 1, .w = {address}};

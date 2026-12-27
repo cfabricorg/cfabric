@@ -2104,6 +2104,19 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 /* No-op callbacks never load their arguments. Share a core per ABI width. */
+/* A concrete nonmutating getter already has the callback ABI. Its
+ * result type may still be pending when a different type declares the
+ * default, so check the signature after resolving forward references. */
+void sw_check_getter_defaults(SwiftParser *p) {
+    for (int i = 0; i < p->getter_default_count; i++) {
+        SwFunc *getter = p->getter_defaults[i].getter;
+        SwType callback = p->types[p->getter_defaults[i].callback];
+        if (getter->ret_type != callback.inner || getter->is_mutating ||
+            sw_type_nvals(p, callback.ref - 1) > MAX_CALL_ARGS)
+            sw_die(p->getter_defaults[i].line, "getter '%s' does not match callback type", getter->name);
+    }
+}
+
 void sw_emit_pending_noops(SwiftParser *p) {
     SwLexer saved = p->lex;
     unsigned char emitted[MAX_CALL_ARGS + 1] = {0};
@@ -2246,6 +2259,20 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_next(&p->lex);
                 sw_expect_sym(p, "(");
                 sw_expect_sym(p, ")");
+            } else if (defaults && !is_inout && param.kind == SW_T_CALLBACK &&
+                       param.ref && sw_is_struct(p, param.ref - 1) && sw_accept_sym(p, "\\")) {
+                SwStruct *root = &p->structs[p->types[param.ref - 1].ref];
+                sw_expect_sym(p, ".");
+                int mi = sw_struct_member_index(root, p->lex.t.text, 1);
+                if (mi < 0 || p->lex.t.kind != SW_ID)
+                    sw_die(line, "expected a computed property of '%s'", root->name);
+                if (p->getter_default_count == SW_MAX_FUNCS) sw_die(line, "too many getter defaults");
+                int d = p->getter_default_count++;
+                p->getter_defaults[d].getter = &root->methods[mi];
+                p->getter_defaults[d].callback = ptypes[nparams];
+                p->getter_defaults[d].line = line;
+                defaults->default_int[nparams] = root->methods[mi].core;
+                sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_CALLBACK &&
                        !param.ref && param.inner == SW_TYPE_BOOL && sw_accept_sym(p, "{")) {
                 if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "true") && strcmp(p->lex.t.text, "false")))
