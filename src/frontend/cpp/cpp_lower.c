@@ -4542,6 +4542,16 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
         uint16_t off = scale_index(vec_load_size(addr), cpp_type_size(elem));
         return make_value(node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem), off, 0), ept);
     }
+    if ((!strcmp(mname, "rbegin") || !strcmp(mname, "crbegin")) && nargs == 0) {
+        uint16_t esz = const_int((int64_t)cpp_type_size(elem));
+        uint16_t endp = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem),
+                             scale_index(vec_load_size(addr), cpp_type_size(elem)), 0);
+        return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, endp, esz, 0), elem, line);
+    }
+    if ((!strcmp(mname, "rend") || !strcmp(mname, "crend")) && nargs == 0) {
+        uint16_t esz = const_int((int64_t)cpp_type_size(elem));
+        return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, vec_load_data(addr, elem), esz, 0), elem, line);
+    }
     if (!strcmp(mname, "front") && nargs == 0)
         return make_lvalue(vec_load_data(addr, elem), *elem);
     if (!strcmp(mname, "back") && nargs == 0) {
@@ -5070,14 +5080,14 @@ static CppValue lower_vector_method_call(int sid, uint16_t addr, const char *mna
             uint16_t w = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem), off, 0);
             return make_value(w, ept);
         }
-        if (!strcmp(mname, "rbegin") && nargs == 0) {
+        if ((!strcmp(mname, "rbegin") || !strcmp(mname, "crbegin")) && nargs == 0) {
             uint16_t off = const_int((int64_t)cpp_type_size(elem));
             uint16_t endp = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem),
                                  scale_index(vec_load_size(addr), cpp_type_size(elem)), 0);
             uint16_t rp = node(OP_SUB, FLAG_PURE, 0, endp, off, 0);
             return make_reviter_value(rp, elem, line);
         }
-        if (!strcmp(mname, "rend") && nargs == 0) {
+        if ((!strcmp(mname, "rend") || !strcmp(mname, "crend")) && nargs == 0) {
             uint16_t off = const_int((int64_t)cpp_type_size(elem));
             uint16_t rp = node(OP_SUB, FLAG_PURE, 0, vec_load_data(addr, elem), off, 0);
             return make_reviter_value(rp, elem, line);
@@ -6310,6 +6320,96 @@ static CppType subst_type(const CppType *t, const Subst *sb);
 
 static int subst_struct_id(int sid, const Subst *sb, int line);
 
+
+/* Dependent member type lookup on a concrete base type (for
+ * Param::member types resolved at instantiation). */
+static bool member_type_of(CppType base, const char *mname, CppType *out) {
+    if (base.ptr > 0) {
+        CppType inner = base;
+        inner.ptr--;
+        return member_type_of(inner, mname, out);
+    }
+    if (base.struct_id < 0) return false;
+    CppStruct *s = &TU->structs[base.struct_id];
+    CppType elem = s->vec_elem;
+    bool is_seq = s->is_vector || s->is_list || s->is_set || s->is_map ||
+                  s->is_forward_list || s->is_initializer_list || s->is_string ||
+                  s->is_array || s->is_valarray;
+    if (is_seq) {
+        CppType e2 = elem;
+        e2.ptr = 0;
+        e2.ndims = 0;
+        e2.is_ref = 0;
+        e2.ref_kind = 0;
+        e2.template_param = -1;
+        if (!strcmp(mname, "value_type")) { *out = e2; return true; }
+        if (!strcmp(mname, "reference")) { e2.is_ref = 1; e2.ref_kind = 1; *out = e2; return true; }
+        if (!strcmp(mname, "const_reference")) { e2.is_const = 1; e2.is_ref = 1; e2.ref_kind = 1; *out = e2; return true; }
+        if (!strcmp(mname, "pointer")) { e2.ptr = 1; *out = e2; return true; }
+        if (!strcmp(mname, "const_pointer")) { e2.is_const = 1; e2.ptr = 1; *out = e2; return true; }
+        if (!strcmp(mname, "iterator") || !strcmp(mname, "reverse_iterator")) { e2.ptr = 1; *out = e2; return true; }
+        if (!strcmp(mname, "const_iterator") || !strcmp(mname, "const_reverse_iterator")) { e2.is_const = 1; e2.ptr = 1; *out = e2; return true; }
+        if (!strcmp(mname, "size_type")) { *out = cpp_type_scalar(TY_U64); return true; }
+        if (!strcmp(mname, "difference_type")) { *out = cpp_type_scalar(TY_I64); return true; }
+        if (!strcmp(mname, "key_type")) {
+            if (s->is_map) *out = TU->structs[elem.struct_id].vec_elem;
+            else *out = e2;
+            return true;
+        }
+        if (!strcmp(mname, "mapped_type") && s->is_map) { *out = s->vec_elem2; return true; }
+        if (!strcmp(mname, "allocator_type")) { *out = e2; return true; }
+    }
+    if (s->is_pair) {
+        if (!strcmp(mname, "first_type")) { *out = s->vec_elem; return true; }
+        if (!strcmp(mname, "second_type")) { *out = s->vec_elem2; return true; }
+    }
+    if (s->is_complex && !strcmp(mname, "value_type")) { *out = elem; return true; }
+    /* nested typedef registered as Struct::member */
+    {
+        char qn[384];
+        snprintf(qn, sizeof(qn), "%s::%s", s->name, mname);
+        for (int i = 0; i < TU->ntypedef; i++) {
+            if (!strcmp(TU->typedefs[i].name, qn)) {
+                CppType tt = TU->typedefs[i].type;
+                if (tt.template_param >= 0 && tt.template_param < s->ntpl_args) {
+                    CppType sub = s->tpl_args[tt.template_param];
+                    sub.ptr += tt.ptr;
+                    if (tt.is_ref) { sub.is_ref = 1; sub.ref_kind = tt.ref_kind; }
+                    tt = sub;
+                }
+                *out = tt;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool dep_member_resolve(CppType base, CppExpr *dt, CppType *out) {
+    const char *chain[8];
+    int nch = 0;
+    CppExpr *ce = dt;
+    while (ce && ce->kind == CE_MEMBER && nch < 8) {
+        chain[nch++] = ce->name;
+        ce = ce->a;
+    }
+    if (nch == 0) return false;
+    CppType cur = base;
+    cur.ptr = 0;
+    cur.is_ref = 0;
+    cur.ref_kind = 0;
+    for (int ci = nch - 1; ci >= 0; ci--) {
+        const char *mn = chain[ci];
+        if (mn[0] == '-') mn += 2;
+        else if (mn[0] == '.') mn += 1;
+        CppType nxt;
+        if (!member_type_of(cur, mn, &nxt)) return false;
+        cur = nxt;
+    }
+    *out = cur;
+    return true;
+}
+
 static CppType subst_type(const CppType *t, const Subst *sb) {
     CppType r = *t;
     if (r.template_param >= 0) {
@@ -6319,6 +6419,13 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
         }
         CppType base = sb->types[idx];
         int32_t save_mc = r.member_class;
+        if (r.dt_expr && r.dt_expr->kind == CE_MEMBER) {
+            CppType resolved;
+            if (!dep_member_resolve(base, r.dt_expr, &resolved))
+                cpp_die(0, "cpp: unsupported dependent member type");
+            base = resolved;
+            r.dt_expr = NULL;
+        }
         base.ptr += r.ptr;
         if (r.is_ref) base.is_ref = 1;
         if (r.ref_kind) base.ref_kind = r.ref_kind;
@@ -7196,6 +7303,19 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
     if (pattern->template_param >= 0) {
         int idx = pattern->template_param;
         if (idx >= tmpl->nparams || tmpl->param_is_value[idx]) return false;
+        if (pattern->dt_expr && pattern->dt_expr->kind == CE_MEMBER) {
+            /* dependent member type Param::member: verify against the
+             * already-bound base, or defer to other parameters */
+            if (!has[idx]) return true;
+            CppType want;
+            if (!dep_member_resolve(bound[idx], pattern->dt_expr, &want)) return false;
+            CppType awant = *actual;
+            awant.ptr -= pattern->ptr;
+            if (pattern->is_ref && awant.is_ref) { awant.is_ref = 0; awant.ref_kind = 0; }
+            /* the dependent type is a non-deduced context: arguments only
+             * need to be convertible to it (literals are I64 here) */
+            return arg_type_score(&want, &awant) < 100;
+        }
         if (has[idx] && !type_same_key(&bound[idx], actual)) return false;
         bound[idx] = *actual;
         has[idx] = true;
@@ -8411,9 +8531,14 @@ static CppValue lower_call(CppExpr *e) {
         emit_label(ok);
         return make_value(const_int(0), cpp_type_scalar(TY_VOID));
     }
-    if ((!strcmp(plain, "begin") || !strcmp(plain, "end")) && e->nargs == 1 &&
+    if ((!strcmp(plain, "begin") || !strcmp(plain, "end") ||
+         !strcmp(plain, "cbegin") || !strcmp(plain, "cend") ||
+         !strcmp(plain, "rbegin") || !strcmp(plain, "rend") ||
+         !strcmp(plain, "crbegin") || !strcmp(plain, "crend")) && e->nargs == 1 &&
         (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT)) {
-        bool want_end = !strcmp(plain, "end");
+        bool want_end = !strcmp(plain, "end") || !strcmp(plain, "cend") ||
+                        !strcmp(plain, "rend") || !strcmp(plain, "crend");
+        bool want_rev = plain[0] == 'r' || (plain[0] == 'c' && plain[1] == 'r');
         CppValue av;
         if (e->args[0]->kind == CE_IDENT || e->args[0]->kind == CE_SCOPE_IDENT ||
             e->args[0]->kind == CE_INDEX || e->args[0]->kind == CE_MEMBER ||
@@ -8442,18 +8567,38 @@ static CppValue lower_call(CppExpr *e) {
             CppType *elem = &TU->structs[at.struct_id].vec_elem;
             uint16_t vaddr = av.lvalue ? av.addr : av.wire;
             CppType ept2 = vec_data_type(elem);
-            if (!want_end) return make_value(vec_load_data(vaddr, elem), ept2);
+            uint16_t data = vec_load_data(vaddr, elem);
+            if (want_rev) {
+                uint16_t esz = const_int((int64_t)cpp_type_size(elem));
+                if (!want_end) {
+                    uint16_t endp = node(OP_ADD, FLAG_PURE, 0, data,
+                                         scale_index(vec_load_size(vaddr), cpp_type_size(elem)), 0);
+                    return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, endp, esz, 0), elem, e->line);
+                }
+                return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, data, esz, 0), elem, e->line);
+            }
+            if (!want_end) return make_value(data, ept2);
             uint16_t off = scale_index(vec_load_size(vaddr), cpp_type_size(elem));
-            return make_value(node(OP_ADD, FLAG_PURE, 0, vec_load_data(vaddr, elem), off, 0), ept2);
+            return make_value(node(OP_ADD, FLAG_PURE, 0, data, off, 0), ept2);
         }
         if (at.struct_id >= 0 && at.ptr == 0 && TU->structs[at.struct_id].is_vector) {
             CppType *elem = &TU->structs[at.struct_id].vec_elem;
             uint16_t vaddr = av.lvalue ? av.addr : av.wire;
             CppType ept2 = vec_data_type(elem);
             cur_core_uses_vector = true;
-            if (!want_end) return make_value(vec_load_data(vaddr, elem), ept2);
+            uint16_t data = vec_load_data(vaddr, elem);
+            if (want_rev) {
+                uint16_t esz = const_int((int64_t)cpp_type_size(elem));
+                if (!want_end) {
+                    uint16_t endp = node(OP_ADD, FLAG_PURE, 0, data,
+                                         scale_index(vec_load_size(vaddr), cpp_type_size(elem)), 0);
+                    return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, endp, esz, 0), elem, e->line);
+                }
+                return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, data, esz, 0), elem, e->line);
+            }
+            if (!want_end) return make_value(data, ept2);
             uint16_t off = scale_index(vec_load_size(vaddr), cpp_type_size(elem));
-            return make_value(node(OP_ADD, FLAG_PURE, 0, vec_load_data(vaddr, elem), off, 0), ept2);
+            return make_value(node(OP_ADD, FLAG_PURE, 0, data, off, 0), ept2);
         }
         if (at.struct_id >= 0 && at.ptr == 0 && TU->structs[at.struct_id].is_array) {
             CppStruct *as = &TU->structs[at.struct_id];
@@ -8461,6 +8606,13 @@ static CppValue lower_call(CppExpr *e) {
             CppType *elem = &as->vec_elem;
             uint16_t base = av.lvalue ? av.addr : av.wire;
             CppType ept2 = vec_data_type(elem);
+            if (want_rev) {
+                int32_t tot = (int32_t)cpp_type_size(&at);
+                int32_t esz = (int32_t)cpp_type_size(elem);
+                if (!want_end)
+                    return make_reviter_value(add_off(base, tot - esz), elem, e->line);
+                return make_reviter_value(add_off(base, -esz), elem, e->line);
+            }
             if (!want_end) return make_value(base, ept2);
             return make_value(add_off(base, (int32_t)cpp_type_size(&at)), ept2);
         }
@@ -8690,6 +8842,12 @@ static CppValue lower_call(CppExpr *e) {
             }
             int score = 0;
             for (int i = 0; i < e->nargs && i < proto->nparams; i++) {
+                /*-dependent-member parameters are non-deduced contexts:
+                 * they do not participate in deduction scoring */
+                if (proto->params[i].type.template_param >= 0 &&
+                    proto->params[i].type.dt_expr &&
+                    proto->params[i].type.dt_expr->kind == CE_MEMBER)
+                    continue;
                 CppType sp = subst_type(&proto->params[i].type, &sbx);
                 score += arg_type_score(&sp, &argt[i]);
             }

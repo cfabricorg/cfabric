@@ -4064,11 +4064,43 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             for (int pi = 0; pi < tpl_active_count; pi++) {
                 if (tpl_active_names[pi][0] && !strcmp(w, tpl_active_names[pi])) {
                     t.template_param = pi;
-                    advance();
-                    seen = true;
-                    have_type = true;
-                    matched_param = true;
-                    break;
+                    {
+                        /* dependent nested type: Param::member[::member...]
+                         * (also Param::template member) -> dt_expr chain,
+                         * resolved by subst_type at instantiation */
+                        int save_pi = pi;
+                        char pname2[128];
+                        snprintf(pname2, sizeof(pname2), "%s", w);
+                        advance();
+                        if (!tpl_active_is_value[save_pi]) {
+                            while (cur()->kind == TOP_COLONCOLON &&
+                                   tok_at(1)->kind == TOP_IDENT) {
+                                const char *mname = tok_at(1)->text;
+                                int advn = 2;
+                                if (!strcmp(mname, "template") &&
+                                    tok_at(2)->kind == TOP_IDENT) {
+                                    mname = tok_at(2)->text;
+                                    advn = 3;
+                                }
+                                CppExpr *base_e;
+                                if (t.dt_expr) {
+                                    base_e = t.dt_expr;
+                                } else {
+                                    base_e = new_expr(CE_IDENT, cur()->line);
+                                    snprintf(base_e->name, sizeof(base_e->name), "%s", pname2);
+                                }
+                                CppExpr *me = new_expr(CE_MEMBER, cur()->line);
+                                me->a = base_e;
+                                snprintf(me->name, sizeof(me->name), "%s", mname);
+                                t.dt_expr = me;
+                                for (int k = 0; k < advn; k++) advance();
+                            }
+                        }
+                        seen = true;
+                        have_type = true;
+                        matched_param = true;
+                        break;
+                    }
                 }
             }
             if (matched_param) continue;
