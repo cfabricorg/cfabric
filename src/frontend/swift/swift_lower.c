@@ -179,7 +179,13 @@ void sw_array_check_index(SwiftParser *p, int capacity, SwVal index,
 
 
 uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
-    return sw_alloc_words(p, cd->total_nvals, cd->name, line);
+    /* Keep field offsets stable. The trailing word owns the temporary
+     * reference until its enclosing statement finishes. */
+    int managed = cd->deinit.name[0] != 0;
+    uint16_t obj = sw_alloc_words(p, cd->total_nvals + managed, cd->name, line);
+    if (managed)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, sw_const(1), cd->total_nvals * 8);
+    return obj;
 }
 
 
@@ -224,6 +230,7 @@ static SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target,
         r.n = nret;
         r.w[0] = call;
     }
+    sw_owned_result(p, r, line);
     return r;
 }
 

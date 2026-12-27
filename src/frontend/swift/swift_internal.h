@@ -362,6 +362,7 @@ struct SwVar {
     int is_var;
     int is_pending;
     int pending_id;
+    int owns_refs;
     int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
 };
@@ -379,6 +380,7 @@ typedef struct {
     int64_t defaults[SW_MAX_FIELDS];
     SwSave deferred_fields[SW_MAX_FIELDS];
     int has_init;
+    SwFunc deinit;
     SwFunc init;
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
@@ -483,6 +485,15 @@ typedef struct {
 } SwPat;
 
 
+/* A statement can construct temporaries on only one arm of a branch. */
+typedef struct SwCleanup {
+    struct SwCleanup *outer;
+    IPCore *core;
+    unsigned mask, count;
+    unsigned slots[32];
+    SwClass *classes[32];
+} SwCleanup;
+
 typedef struct {
     SwLexer lex;
     IPCore *core;
@@ -551,6 +562,9 @@ typedef struct {
     int module_alias_types[SW_MAX_MODULE_ALIASES];
     int enum_count;
     SwEnum *enums;
+    int has_deinit;
+    SwCleanup *cleanup;
+    unsigned break_vars[SW_MAX_BREAK];
     int class_count;
     SwClass classes[SW_MAX_CLASSES];
     int protocol_count, collecting_declarations;
@@ -947,6 +961,9 @@ SwVal sw_expr(SwiftParser *p, int minprec);
 SwVal sw_typed_expr(SwiftParser *p, int type);
 int sw_is_option_set(SwiftParser *p, int type);
 SwVal sw_option_value(SwiftParser *p, int type, uint16_t bits, int line);
+void sw_cleanup_begin(SwiftParser *p, SwCleanup *scope);
+void sw_cleanup_end(SwiftParser *p, SwCleanup *scope, int line);
+void sw_owned_result(SwiftParser *p, SwVal value, int line);
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);
 void sw_block(SwiftParser *p);
 void sw_function_block(SwiftParser *p, int has_result);

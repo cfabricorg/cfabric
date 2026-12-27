@@ -2,10 +2,115 @@
 
 
 
+/* Borrow parameters and self. Bindings and returned values each own one
+ * reference per managed field, including copies of the enclosing struct. */
+static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain, int line) {
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, done);
+    int off = cd->total_nvals * 8;
+    uint16_t n = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, off);
+    n = sw_node(retain ? OP_ADD : OP_SUB, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, n, off);
+    if (!retain) {
+        sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, done);
+        sw_call_raw(p, cd->deinit.core, &obj, 1, line);
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+}
+
+enum SwOwnership { SW_RETAIN, SW_RELEASE, SW_TEMPORARY };
+
+static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwnership op, int line) {
+    if (!p->has_deinit || type < 0) return 0;
+    SwType t = p->types[type];
+    if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT) {
+        /* Absent optionals carry a zero-filled payload. */
+        return sw_refs(p, t.inner, words + 1, op, line);
+    }
+    if (t.kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[t.ref];
+        int managed = 0;
+        for (int i = 0; i < sd->nfields; i++)
+            managed |= sw_refs(p, sd->fields[i].type, words + sd->field_off[i], op, line);
+        return managed;
+    }
+    if (t.kind != SW_T_CLASS) return 0;
+    SwClass *cd = &p->classes[t.ref];
+    if (!cd->deinit.name[0]) return 0;
+    if (op != SW_TEMPORARY) {
+        sw_ref_change(p, cd, *words, op == SW_RETAIN, line);
+        return 1;
+    }
+    SwCleanup *scope = p->cleanup;
+    if (!scope || scope->core != p->core)
+        sw_die(line, "managed class result outside a cleanup scope");
+    if (scope->count == 32) sw_die(line, "too many temporary references in one statement");
+    unsigned i = scope->count++;
+    scope->classes[i] = cd;
+    scope->slots[i] = sw_new_slot(p->core);
+    sw_write_slot(scope->slots[i], *words);
+    sw_write_slot(scope->mask, sw_node(OP_OR, FLAG_PURE, 0, sw_read_slot(scope->mask),
+                                       sw_const(1LL << i), WIRE_NONE, 0));
+    return 1;
+}
+
+void sw_owned_result(SwiftParser *p, SwVal value, int line) {
+    sw_refs(p, value.type, value.w, SW_TEMPORARY, line);
+}
+
+void sw_cleanup_begin(SwiftParser *p, SwCleanup *scope) {
+    if (!p->has_deinit) return;
+    scope->outer = p->cleanup;
+    scope->core = p->core;
+    scope->count = 0;
+    scope->mask = sw_new_slot(p->core);
+    sw_write_slot(scope->mask, sw_const(0));
+    p->cleanup = scope;
+}
+
+static void sw_release_temps(SwiftParser *p, SwCleanup *scope, int line) {
+    for (unsigned i = scope->count; i-- > 0;) {
+        uint32_t done = cf_new_label(line);
+        uint16_t live = sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(scope->mask),
+                                sw_const(1LL << i), WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, live, WIRE_NONE, WIRE_NONE, done);
+        sw_ref_change(p, scope->classes[i], sw_read_slot(scope->slots[i]), 0, line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    }
+    if (scope->count) sw_write_slot(scope->mask, sw_const(0));
+}
+
+void sw_cleanup_end(SwiftParser *p, SwCleanup *scope, int line) {
+    if (!p->has_deinit) return;
+    sw_release_temps(p, scope, line);
+    p->cleanup = scope->outer;
+}
+
+static void sw_release_locals(SwiftParser *p, unsigned first, int line) {
+    if (!p->has_deinit) return;
+    for (unsigned i = p->var_count; i-- > first;) {
+        SwVar *v = &p->vars[i];
+        if (!v->owns_refs) continue;
+        SwVal old = sw_read_var(p, v);
+        sw_refs(p, old.type, old.w, SW_RELEASE, line);
+    }
+}
+
+static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
+    if (!p->has_deinit) return;
+    /* Secure the result before dropping aliases. Run user code before
+     * writing the shared return buffer, which a deinitializer can reuse. */
+    sw_refs(p, result.type, result.w, SW_RETAIN, line);
+    for (SwCleanup *s = p->cleanup; s && s->core == p->core; s = s->outer)
+        sw_release_temps(p, s, line);
+    sw_release_locals(p, 0, line);
+}
+
 /* Struct returns use a transient global return buffer: the callee stores the
  * flattened fields and returns its address; the caller immediately loads them
  * into SSA wires, so a later call can reuse the buffer safely. */
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
+    if (p->cur_ret_type == SW_TYPE_VOID && has_value) sw_die(line, "deinit cannot return a value");
     if (p->in_mutating_method) {
         int self_n = p->mut_self_n;
         int ret_n = sw_type_nvals(p, p->cur_ret_type);
@@ -23,6 +128,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
             for (int i = 0; i < ret_n; i++) v.w[i] = sw_const(0);
         }
         sw_ensure_retbuf(p);
+        sw_leave_function(p, v, line);
         uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT);
         for (int i = 0; i < self_n; i++) {
             uint16_t base = sw_retbuf_addr(p);
@@ -63,6 +169,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
             value = sw_convert(p, value, p->cur_ret_type, line);
             if (value.n != nret) sw_die(line, "actor return has the wrong shape");
         }
+        sw_leave_function(p, value, line);
         for (int i = 0; i < nret; i++)
             sw_write_slot(p->actor_ret_slots[i], has_value ? value.w[i] : sw_const(0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)p->actor_ret_label);
@@ -83,6 +190,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
             v.n = nret;
             for (int i = 0; i < nret; i++) v.w[i] = sw_const(0);
         }
+        sw_leave_function(p, v, line);
         uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT);
         for (int i = 0; i < nret; i++) {
             uint16_t base = sw_retbuf_addr(p);
@@ -113,6 +221,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         v.n = 1;
         v.w[0] = sw_const(0);
     }
+    sw_leave_function(p, v, line);
     sw_node(OP_RET, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
 }
 
@@ -136,6 +245,7 @@ void sw_function_block(SwiftParser *p, int has_result) {
         has_result = 0;
     }
     sw_expect_sym(p, "}");
+    sw_release_locals(p, saved, line);
     p->var_count = saved;
     sw_nest_leave(p);
 }
@@ -229,6 +339,10 @@ void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
         return;
     }
     sw_write_var(p, v, value);
+    if (p->has_deinit) {
+        SwVal bound = sw_read_var(p, v);
+        v->owns_refs = sw_refs(p, type, bound.w, SW_RETAIN, line);
+    }
 }
 
 
@@ -364,7 +478,23 @@ void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node,
 
 
 
+/* A later clause may fail after earlier optional bindings acquired owners. */
+static void sw_condition_check(SwiftParser *p, uint16_t test, uint32_t fail,
+                               unsigned before, int line) {
+    for (unsigned i = before; i < p->var_count; i++) {
+        if (!p->vars[i].owns_refs) continue;
+        uint32_t pass = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, test, WIRE_NONE, WIRE_NONE, pass);
+        sw_release_locals(p, before, line);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, pass);
+        return;
+    }
+    sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, fail);
+}
+
 void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
+    unsigned before = p->var_count;
     for (;;) {
         int line = p->lex.t.line;
         if (p->lex.t.kind == SW_ID &&
@@ -402,8 +532,7 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
             int inner_n = sw_type_nvals(p, inner);
             if (optval.n != 1 + inner_n)
                 sw_die(line, "optional value has the wrong shape");
-            sw_node(OP_BRZ, 0, 0, optval.w[0], WIRE_NONE, WIRE_NONE,
-                    (int32_t)fail_label);
+            sw_condition_check(p, optval.w[0], fail_label, before, line);
             SwVal bound;
             memset(&bound, 0, sizeof(bound));
             bound.type = inner;
@@ -413,7 +542,7 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
         } else {
             SwVal cond = sw_expr(p, 1);
             uint16_t cw = sw_cond(p, cond, line);
-            sw_node(OP_BRZ, 0, 0, cw, WIRE_NONE, WIRE_NONE, (int32_t)fail_label);
+            sw_condition_check(p, cw, fail_label, before, line);
         }
         if (!sw_accept_sym(p, ",")) break;
     }
@@ -428,6 +557,7 @@ void sw_if(SwiftParser *p) {
     unsigned saved = p->var_count;
     sw_condition_clauses(p, else_label);
     sw_block(p);
+    sw_release_locals(p, saved, line);
     p->var_count = saved;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "else")) {
         sw_next(&p->lex);
@@ -743,6 +873,7 @@ void sw_switch(SwiftParser *p) {
     uint32_t end_label = cf_new_label(line);
     if (p->break_depth == SW_MAX_BREAK)
         sw_die(line, "nested switch/while too deep");
+    p->break_vars[p->break_depth] = p->var_count;
     p->break_labels[p->break_depth++] = end_label;
     sw_expect_sym(p, "{");
     int saw_default = 0;
@@ -795,6 +926,7 @@ void sw_switch(SwiftParser *p) {
                     sw_die(cline, "unterminated case");
                 sw_stmt(p);
             }
+            sw_release_locals(p, saved_vars, cline);
             p->var_count = saved_vars;
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
@@ -805,6 +937,7 @@ void sw_switch(SwiftParser *p) {
             saw_default = 1;
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
+            unsigned before_default = p->var_count;
             while (!(p->lex.t.kind == SW_ID &&
                      (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
                    !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -812,6 +945,8 @@ void sw_switch(SwiftParser *p) {
                     sw_die(line, "unterminated default");
                 sw_stmt(p);
             }
+            sw_release_locals(p, before_default, line);
+            p->var_count = before_default;
             continue;
         }
         sw_die(p->lex.t.line, "expected 'case' or 'default' in switch");
@@ -940,6 +1075,7 @@ void sw_for(SwiftParser *p) {
         uint32_t end_label = cf_new_label(line);
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(line, "nested loop/switch too deep");
+        p->break_vars[p->break_depth] = p->var_count;
         p->break_labels[p->break_depth++] = end_label;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)start_label);
@@ -974,6 +1110,7 @@ void sw_for(SwiftParser *p) {
         uint32_t end_label = cf_new_label(line);
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(line, "nested loop/switch too deep");
+        p->break_vars[p->break_depth] = p->var_count;
         p->break_labels[p->break_depth++] = end_label;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)start_label);
@@ -997,6 +1134,7 @@ void sw_for(SwiftParser *p) {
         }
         sw_block(p);
         p->break_depth--;
+        sw_release_locals(p, before_bind, line);
         p->var_count = before_bind;
         uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
                                 WIRE_NONE, 0);
@@ -1161,7 +1299,16 @@ static void sw_check_default_integer(SwiftParser *p, SwVal value, int line) {
         sw_die(line, "integer literal is too large for Int");
 }
 
+static void sw_statement_body(SwiftParser *p, int implicit_return);
+
 static void sw_statement(SwiftParser *p, int implicit_return) {
+    SwCleanup scope;
+    sw_cleanup_begin(p, &scope);
+    sw_statement_body(p, implicit_return);
+    sw_cleanup_end(p, &scope, p->lex.t.line);
+}
+
+static void sw_statement_body(SwiftParser *p, int implicit_return) {
     SwToken tok = p->lex.t;
     if (CF_DEBUG) cf_debug_location(NULL, tok.line);
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
@@ -1247,6 +1394,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         (void)sw_accept_sym(p, ";");
         if (p->break_depth == 0)
             sw_die(tok.line, "'break' outside a loop or switch");
+        sw_release_locals(p, p->break_vars[p->break_depth - 1], tok.line);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)p->break_labels[p->break_depth - 1]);
         return;
@@ -1264,11 +1412,14 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         sw_condition_clauses(p, end);
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(tok.line, "nested switch/while too deep");
+        p->break_vars[p->break_depth] = saved;
         p->break_labels[p->break_depth++] = end;
         p->loop_depth++;
         sw_block(p);
         p->loop_depth--;
         p->break_depth--;
+        sw_release_locals(p, saved, tok.line);
+        if (p->has_deinit) sw_release_temps(p, p->cleanup, tok.line);
         p->var_count = saved;
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
@@ -1711,8 +1862,13 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
             if (value.n != vn)
                 sw_die(path_line, "assigned value has the wrong shape");
             value = sw_copy_aggregate_field(p, value, cur_type, path_line);
+            SwVal old = {0};
+            int replacing = v->owns_refs && sw_refs(p, cur_type, value.w, SW_RETAIN, path_line);
+            if (replacing)
+                for (int j = 0; j < vn; j++) old.w[j] = sw_read_slot(v->slots[off + j]);
             for (int j = 0; j < vn; j++)
                 sw_write_slot(v->slots[off + j], value.w[j]);
+            if (replacing) sw_refs(p, cur_type, old.w, SW_RELEASE, path_line);
             return;
         }
         if (ok && p->lex.t.kind == SW_SYM &&

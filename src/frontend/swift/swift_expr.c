@@ -150,6 +150,7 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
     out.type = cd->type_id;
     out.n = 1;
     out.w[0] = obj;
+    sw_owned_result(p, out, line);
     return out;
 }
 

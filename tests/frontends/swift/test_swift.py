@@ -2004,6 +2004,67 @@ print(await left.doubled)
     r = compiler("--lang=swift", "-e", "actor Bad {}; extension Bad { var data: Int = 1 }")
     assert r.returncode != 0 and "stored properties" in r.stderr, r.stderr
 
+def check_class_release():
+    source = r"""final class Pin {
+    let id: Int
+    init(_ id: Int) { self.id = id }
+    deinit { print("drop", id) }
+}
+func borrow(_ pin: Pin) { print(pin.id) }
+func test() {
+    var p: Pin? = Pin(4)
+    if let skipped = p, skipped.id == 0 { print(999) }
+    if let copy = p {
+        p = nil
+        borrow(copy)
+    }
+    borrow(Pin(6))
+    var i = 0
+    while i < 3 {
+        let q = Pin(i)
+        borrow(q)
+        if i == 1 { break }
+        i = i + 1
+    }
+    print("done")
+}
+test()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\ndrop 4\n6\ndrop 6\n0\ndrop 0\n1\ndrop 1\ndone\n", (r.stdout, r.stderr)
+
+
+def check_class_deinit():
+    source = r"""final class Pin {
+    let id: Int
+    init(_ id: Int) { self.id = id }
+    deinit { print("drop", id) }
+}
+struct Page { let pin: Pin }
+func make(_ id: Int) -> Page {
+    let p = Pin(id)
+    return Page(pin: p)
+}
+func run(_ early: Bool) {
+    var a = make(1)
+    let b = a
+    a = make(2)
+    print(b.pin.id, a.pin.id)
+    if early { return }
+    a = b
+    print("end")
+}
+run(true)
+run(false)
+print("done")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 2\ndrop 1\ndrop 2\n1 2\ndrop 2\nend\ndrop 1\ndone\n", (r.stdout, r.stderr)
+    for body, error in (("deinit {} deinit {}", "duplicate deinit"),
+                        ("deinit { return 1 }", "deinit cannot return a value")):
+        r = compiler("--lang=swift", "-e", "class X { " + body + " }")
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5012,6 +5073,8 @@ def run_fast_tier(s2_cases):
     check_wide_string()
     check_enum_all_cases()
     check_actor_extension()
+    check_class_release()
+    check_class_deinit()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

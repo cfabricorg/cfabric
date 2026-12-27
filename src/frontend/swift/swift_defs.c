@@ -3244,6 +3244,15 @@ void sw_class_def(SwiftParser *p) {
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             cd->deferred_fields[fi].t.line = fline;
             (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
+            int dline = p->lex.t.line;
+            if (cd->deinit.name[0]) sw_die(dline, "duplicate deinit in class '%s'", cd->name);
+            if (g_cf.core_count >= MAX_CORES) sw_die(dline, "too many class methods");
+            sw_store_callable(&cd->deinit, "deinit", g_cf.core_count++, NULL, NULL, 0, SW_TYPE_VOID, 0);
+            p->has_deinit = 1;
+            sw_next(&p->lex);
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
             if (cd->has_init) sw_die(iline, "duplicate init in class '%s'", cd->name);
@@ -4012,7 +4021,12 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
         sw_enum_init_path(p, ret_type, 0);
         sw_expect_sym(p, "}");
         p->static_owner = saved_owner;
-    } else if (initializer) sw_initializer_body(p, &p->structs[p->types[ret_type].ref], line);
+    } else if (initializer) {
+        SwCleanup scope;
+        sw_cleanup_begin(p, &scope);
+        sw_initializer_body(p, &p->structs[p->types[ret_type].ref], line);
+        sw_cleanup_end(p, &scope, line);
+    }
     else sw_function_block(p, has_result);
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
@@ -4269,6 +4283,8 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         sw_copy_value_param(p, v, ptypes[i], line);
     }
     if (f->is_getter) {
+        SwCleanup scope;
+        sw_cleanup_begin(p, &scope);
         sw_expect_sym(p, "{");
         int explicit_get = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get");
         if (explicit_get) {
@@ -4278,6 +4294,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
         SwVal value = sw_expr(p, 1);
         sw_emit_return(p, 1, value, line);
+        sw_cleanup_end(p, &scope, line);
         (void)sw_accept_sym(p, ";");
         if (explicit_get) sw_expect_sym(p, "}");
         sw_expect_sym(p, "}");
@@ -4349,6 +4366,11 @@ void sw_class_functions(SwiftParser *p) {
                     sw_die(field.line, "undeclared getter '%s'", field.text);
                 sw_emit_class_callable(p, cd, &cd->methods[mi], NULL, NULL, 0, field.line, -1);
             }
+            (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
+            int dline = p->lex.t.line;
+            sw_next(&p->lex);
+            sw_emit_class_callable(p, cd, &cd->deinit, NULL, NULL, 0, dline, -1);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
