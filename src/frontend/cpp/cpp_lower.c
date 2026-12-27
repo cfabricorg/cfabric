@@ -3217,30 +3217,28 @@ static CppValue lower_lvalue(CppExpr *e) {
             uint16_t maddr2 = base.lvalue ? base.addr : base.wire;
             CppValue idx = lower_expr(e->b);
             uint16_t iw = convert_wire(rvalue_of(idx), &idx.type, &u64z, e->line);
-            uint16_t so = load_at(add_off(maddr2, 32), &u64z, 0);
-            /* so/eo arrays are indexed: load via computed address */
             {
                 uint16_t sobase = add_off(maddr2, 32);
                 uint16_t eobase = add_off(maddr2, 160);
-                so = load_at(node(OP_ADD, FLAG_PURE, 0, sobase, scale_index(iw, 8), 0), &u64z, 0);
+                uint16_t so = load_at(node(OP_ADD, FLAG_PURE, 0, sobase, scale_index(iw, 8), 0), &u64z, 0);
                 uint16_t eo = load_at(node(OP_ADD, FLAG_PURE, 0, eobase, scale_index(iw, 8), 0), &u64z, 0);
-                uint16_t len9 = node(OP_SUB, FLAG_PURE, 0, eo, so, 0);
-                uint32_t toff = stack_alloc(24, 8);
+                extern int cpp_make_sub_match_for(CppType iter);
+                CppType sub_t = cpp_type_scalar(TY_VOID);
+                sub_t.struct_id = cpp_make_sub_match_for(TU->structs[base.type.struct_id].vec_elem);
+                sub_t.template_param = -1;
+                uint32_t toff = stack_alloc(32, 8);
                 uint16_t taddr = stack_addr(toff);
-                zero_fill(taddr, 24, e->line);
-                vec_reserve(taddr, &uchart, node(OP_ADD, FLAG_PURE, 0, len9, const_int(1), 0), e->line);
-                uint16_t srcp = node(OP_ADD, FLAG_PURE, 0, vec_load_data(maddr2, &uchart), so, 0);
-                uint16_t maws[3] = {vec_load_data(taddr, &uchart), srcp, len9};
-                CppType mats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64z};
-                mats[0].ptr = 1;
-                mats[1].ptr = 1;
-                emit_extern_call("memcpy", maws, mats, 3, e->line);
-                vec_set_size(taddr, len9);
-                str_terminate(taddr);
-                CppType rt9 = cpp_type_scalar(TY_VOID);
-                rt9.struct_id = cpp_make_string_struct_for();
-                rt9.template_param = -1;
-                return make_lvalue(taddr, rt9);
+                zero_fill(taddr, 32, e->line);
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                uint16_t sdata = vec_load_data(maddr2, &uchart);
+                store_at(taddr, &pt9, 0, node(OP_ADD, FLAG_PURE, 0, sdata, so, 0));
+                store_at(add_off(taddr, 8), &pt9, 0, node(OP_ADD, FLAG_PURE, 0, sdata, eo, 0));
+                uint16_t matched9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, so, const_int(-1), 0);
+                CppType boolt9 = cpp_type_scalar(TY_BOOL);
+                store_at(add_off(taddr, 16), &boolt9, 0, matched9);
+                store_at(add_off(taddr, 24), &u64z, 0, so);
+                return make_lvalue(taddr, sub_t);
             }
         }
         if (type_is_smart_ptr(&base.type)) {
@@ -15096,6 +15094,56 @@ static CppValue lower_call(CppExpr *e) {
             }
             cpp_die(e->line, "unsupported regex member '%s'", mname);
         }
+        if (TU->structs[sid].is_sub_match) {
+            CppStruct *sms9 = &TU->structs[sid];
+            CppType *elem9 = &sms9->vec_elem;
+            CppType u64z = cpp_type_scalar(TY_U64);
+            uint16_t matched9 = load_at(add_off(addr, 16), &u64z, 0);
+            if (!strcmp(mname, "ready") && e->nargs == 0)
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, matched9, const_int(0), 0),
+                                  cpp_type_scalar(TY_BOOL));
+            if (!strcmp(mname, "length") && e->nargs == 0) {
+                uint16_t f9 = load_at(addr, &u64z, 0);
+                uint16_t s9 = load_at(add_off(addr, 8), &u64z, 0);
+                uint16_t diff = node(OP_SUB, FLAG_PURE, 0, s9, f9, 0);
+                uint32_t esz9 = cpp_type_size(elem9);
+                uint16_t len9 = esz9 > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz9), 0) : diff;
+                uint16_t nz9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, matched9, const_int(0), 0);
+                uint16_t res9 = node3(OP_MUX, FLAG_PURE, 0, len9, const_int(0), nz9, 0);
+                return make_value(res9, u64z);
+            }
+            if (!strcmp(mname, "position") && e->nargs == 0)
+                return make_value(load_at(add_off(addr, 24), &u64z, 0), u64z);
+            if (!strcmp(mname, "str") && e->nargs == 0) {
+                CppType chart9 = str_elem_type();
+                uint32_t toff9 = stack_alloc(24, 8);
+                uint16_t taddr9 = stack_addr(toff9);
+                zero_fill(taddr9, 24, e->line);
+                uint16_t f9 = load_at(addr, &u64z, 0);
+                uint16_t s9 = load_at(add_off(addr, 8), &u64z, 0);
+                uint16_t diff = node(OP_SUB, FLAG_PURE, 0, s9, f9, 0);
+                uint32_t matched_lab = cf_new_label(e->line);
+                uint32_t end_lab = cf_new_label(e->line);
+                uint16_t nz9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, matched9, const_int(0), 0);
+                node(OP_BRNZ, 0, 0, nz9, WIRE_NONE, (int32_t)matched_lab);
+                emit_jump(end_lab);
+                emit_label(matched_lab);
+                vec_reserve(taddr9, &chart9, node(OP_ADD, FLAG_PURE, 0, diff, const_int(1), 0), e->line);
+                uint16_t maws[3] = {vec_load_data(taddr9, &chart9), f9, diff};
+                CppType mats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64z};
+                mats[0].ptr = 1;
+                mats[1].ptr = 1;
+                emit_extern_call("memcpy", maws, mats, 3, e->line);
+                vec_set_size(taddr9, diff);
+                str_terminate(taddr9);
+                emit_label(end_lab);
+                CppType srt9 = cpp_type_scalar(TY_VOID);
+                srt9.struct_id = cpp_make_string_struct_for();
+                srt9.template_param = -1;
+                return make_lvalue(taddr9, srt9);
+            }
+            cpp_die(e->line, "unsupported sub_match member '%s'", mname);
+        }
         if (TU->structs[sid].is_match_results) {
             CppType u64z = cpp_type_scalar(TY_U64);
             if (!strcmp(mname, "size") && e->nargs == 0)
@@ -15115,9 +15163,56 @@ static CppValue lower_call(CppExpr *e) {
                 node(OP_MEM_BLOCK, 0, 0, oa, ta, 288);
                 return make_value(const_int(0), cpp_type_scalar(TY_VOID));
             }
-            if ((!strcmp(mname, "str") || !strcmp(mname, "operator[]")) && e->nargs >= 1) {
-                /* handled in CE_INDEX / below via index arg forms */
-                cpp_die(e->line, "match_results::str(i) is not supported yet");
+            if (!strcmp(mname, "str") && e->nargs >= 1) {
+                CppType chart9 = str_elem_type();
+                CppType u64z2 = cpp_type_scalar(TY_U64);
+                CppValue idx9 = lower_expr(e->args[0]);
+                uint16_t iw = convert_wire(rvalue_of(idx9), &idx9.type, &u64z2, e->line);
+                uint16_t sobase = add_off(addr, 32);
+                uint16_t eobase = add_off(addr, 160);
+                uint16_t so9 = load_at(node(OP_ADD, FLAG_PURE, 0, sobase, scale_index(iw, 8), 0), &u64z2, 0);
+                uint16_t eo9 = load_at(node(OP_ADD, FLAG_PURE, 0, eobase, scale_index(iw, 8), 0), &u64z2, 0);
+                uint16_t len9 = node(OP_SUB, FLAG_PURE, 0, eo9, so9, 0);
+                uint32_t toff9 = stack_alloc(24, 8);
+                uint16_t taddr9 = stack_addr(toff9);
+                zero_fill(taddr9, 24, e->line);
+                vec_reserve(taddr9, &chart9, node(OP_ADD, FLAG_PURE, 0, len9, const_int(1), 0), e->line);
+                uint16_t srcp9 = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, &chart9), so9, 0);
+                uint16_t maws9[3] = {vec_load_data(taddr9, &chart9), srcp9, len9};
+                CppType mats9[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64z2};
+                mats9[0].ptr = 1;
+                mats9[1].ptr = 1;
+                emit_extern_call("memcpy", maws9, mats9, 3, e->line);
+                vec_set_size(taddr9, len9);
+                str_terminate(taddr9);
+                CppType srt9 = cpp_type_scalar(TY_VOID);
+                srt9.struct_id = cpp_make_string_struct_for();
+                srt9.template_param = -1;
+                return make_lvalue(taddr9, srt9);
+            }
+            if (!strcmp(mname, "str") && e->nargs == 0) {
+                /* str() == str(0) */
+                CppType chart9 = str_elem_type();
+                CppType u64z2 = cpp_type_scalar(TY_U64);
+                uint16_t so9 = load_at(add_off(addr, 32), &u64z2, 0);
+                uint16_t eo9 = load_at(add_off(addr, 160), &u64z2, 0);
+                uint16_t len9 = node(OP_SUB, FLAG_PURE, 0, eo9, so9, 0);
+                uint32_t toff9 = stack_alloc(24, 8);
+                uint16_t taddr9 = stack_addr(toff9);
+                zero_fill(taddr9, 24, e->line);
+                vec_reserve(taddr9, &chart9, node(OP_ADD, FLAG_PURE, 0, len9, const_int(1), 0), e->line);
+                uint16_t srcp9 = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, &chart9), so9, 0);
+                uint16_t maws9[3] = {vec_load_data(taddr9, &chart9), srcp9, len9};
+                CppType mats9[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64z2};
+                mats9[0].ptr = 1;
+                mats9[1].ptr = 1;
+                emit_extern_call("memcpy", maws9, mats9, 3, e->line);
+                vec_set_size(taddr9, len9);
+                str_terminate(taddr9);
+                CppType srt9 = cpp_type_scalar(TY_VOID);
+                srt9.struct_id = cpp_make_string_struct_for();
+                srt9.template_param = -1;
+                return make_lvalue(taddr9, srt9);
             }
             cpp_die(e->line, "unsupported match_results member '%s'", mname);
         }

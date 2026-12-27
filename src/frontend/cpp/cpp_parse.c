@@ -3225,6 +3225,62 @@ static int make_chrono_struct(const char *dname) {
 int cpp_make_regex_struct_for(void) { return make_regex_struct(); }
 int cpp_make_match_results_for(CppType iter) { return make_match_results_struct(iter); }
 
+/* std::sub_match<Iter>: {first, second, matched, position} */
+static int make_sub_match_struct(CppType iter) {
+    char k1[128], name[320];
+    elem_key(&iter, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_sub_match_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_sub_match = true;
+    CppType vt = iter;
+    vt.is_ref = 0;
+    vt.ref_kind = 0;
+    if (vt.ptr > 0) vt.ptr = 0;
+    else if (vt.ndims > 0) { vt.ndims = 0; vt.dims[0] = 0; }
+    else if (vt.struct_id >= 0 && P->structs[vt.struct_id].is_reviter)
+        vt = P->structs[vt.struct_id].vec_elem;
+    vt.is_const = 0;
+    s->vec_elem = vt;
+    s->nfields = 4;
+    struct { const char *n; CppType t; uint32_t off; uint32_t sz; } fields[4];
+    fields[0].n = "first"; fields[0].t = iter; fields[0].off = 0; fields[0].sz = 8;
+    fields[1].n = "second"; fields[1].t = iter; fields[1].off = 8; fields[1].sz = 8;
+    fields[2].n = "matched"; fields[2].t = cpp_type_scalar(TY_BOOL); fields[2].off = 16; fields[2].sz = 8;
+    fields[3].n = "position"; fields[3].t = cpp_type_scalar(TY_U64); fields[3].off = 24; fields[3].sz = 8;
+    for (int i = 0; i < 4; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].n);
+        f->type = fields[i].t;
+        f->size = fields[i].sz;
+        f->offset = fields[i].off;
+    }
+    s->align = 8;
+    s->size = 32;
+    register_struct_ir(s);
+    {
+        char qn[384], qn2[384];
+        snprintf(qn, sizeof(qn), "%s::iterator", name);
+        typedef_add(qn, iter);
+        snprintf(qn2, sizeof(qn2), "%s::value_type", name);
+        typedef_add(qn2, vt);
+        CppType st9 = cpp_type_scalar(TY_VOID);
+        st9.struct_id = cpp_make_string_struct_for();
+        st9.template_param = -1;
+        snprintf(qn2, sizeof(qn2), "%s::string_type", name);
+        typedef_add(qn2, st9);
+        snprintf(qn2, sizeof(qn2), "%s::difference_type", name);
+        typedef_add(qn2, cpp_type_scalar(TY_I64));
+    }
+    return id;
+}
+
+int cpp_make_sub_match_for(CppType iter) { return make_sub_match_struct(iter); }
+
 /* ---- conditional/common type and integer_sequence makers ---- */
 static CppType decay_type_simple(CppType t) {
     t.is_ref = 0;
@@ -8717,6 +8773,18 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "sub_match") && cur()->kind == TOP_LT && !have_type) {
+                int ln9 = cur()->line;
+                advance();
+                CppType it9 = parse_tpl_component_type(ln9);
+                if (!accept_gt()) cpp_die(ln9, "expected '>' after sub_match argument");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_sub_match_struct(it9);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "cmatch") && !have_type) {
                 CppType it = cpp_type_scalar(TY_I8);
                 it.is_const = 1;
@@ -9391,6 +9459,19 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     t.struct_id = msid;
                     t.template_param = -1;
                 }
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "sub_match") && tok_at(1)->kind == TOP_LT && !have_type) {
+                int ln9 = cur()->line;
+                advance();
+                advance();
+                CppType it9 = parse_tpl_component_type(ln9);
+                if (!accept_gt()) cpp_die(ln9, "expected '>' after sub_match argument");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_sub_match_struct(it9);
+                t.template_param = -1;
                 seen = true;
                 have_type = true;
                 continue;
