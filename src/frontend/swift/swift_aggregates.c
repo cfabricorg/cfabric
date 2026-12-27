@@ -1823,7 +1823,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
     }
-    int path = parens && (op == SW_FILTER || op == SW_MAP) && sw_accept_sym(p, "\\");
+    int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     if (!path) sw_expect_sym(p, "{");
     char name[48] = "$0";
     sw_transform_parameter(p, name);
@@ -1860,15 +1860,23 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     SwVal value;
     if (path) {
         sw_expect_sym(p, ".");
-        if (!sw_is_struct(p, elem)) sw_die(line, "collection key path requires a struct");
-        SwStruct *sd = &p->structs[p->types[elem].ref];
-        int fi = sw_struct_field_index(sd, p->lex.t.text);
-        int mi = fi < 0 ? sw_struct_method_index(sd, p->lex.t.text) : -1;
+        SwToken member = p->lex.t;
         sw_next(&p->lex);
-        if (fi >= 0) value = sw_struct_field(p, item, fi);
-        else if (mi >= 0 && sd->methods[mi].is_getter)
-            value = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], item, line);
-        else sw_die(line, "unknown collection key path");
+        if (sw_is_enum(p, elem)) {
+            SwEnum *en = &p->enums[p->types[elem].ref];
+            int mi = sw_enum_method_index(en, member.text);
+            if (mi < 0 || !en->methods[mi].is_getter) sw_die(line, "unknown enum key path");
+            value = sw_value_call_method(p, elem, en->name, &en->methods[mi], item, line);
+        } else {
+            if (!sw_is_struct(p, elem)) sw_die(line, "collection key path requires a struct or enum");
+            SwStruct *sd = &p->structs[p->types[elem].ref];
+            int fi = sw_struct_field_index(sd, member.text);
+            int mi = fi < 0 ? sw_struct_method_index(sd, member.text) : -1;
+            if (fi >= 0) value = sw_struct_field(p, item, fi);
+            else if (mi >= 0 && sd->methods[mi].is_getter)
+                value = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], item, line);
+            else sw_die(line, "unknown collection key path");
+        }
     } else {
         if (op == SW_REDUCE) {
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};

@@ -8144,6 +8144,24 @@ print(choose(1), choose(2), choose(3))
         bad = compiler("--lang=swift", "-e", src)
         assert bad.returncode != 0 and message in bad.stderr, bad.stderr
 
+def check_compact_keypath():
+    source = r"""struct Row { let text: String? }
+let rows = [Row(text: "x"), Row(text: nil), Row(text: "y")]
+print(rows.compactMap(\.text).joined())
+enum Kind {
+ case a, b
+ var text: String? { self == .a ? "a" : nil }
+}
+print([Kind.a,Kind.b].compactMap(\.text).joined())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "xy\na\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11497,6 +11515,7 @@ def run_fast_tier(s2_cases):
     check_values_predicate()
     check_array_indices()
     check_deferred_let()
+    check_compact_keypath()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
