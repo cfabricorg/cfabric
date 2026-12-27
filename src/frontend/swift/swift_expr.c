@@ -1241,14 +1241,16 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
     uint16_t flat[MAX_CALL_ARGS];
     SwFunc *f = &ac->init;
     if (ac->has_init) {
-        while (nargs < (unsigned)f->nparams && (f->default_mask & (1u << nargs))) {
-            SwSave site = ac->init_defaults[nargs];
-            if (site.line && sw_is_actor(p, f->ptypes[nargs])) {
-                int type = f->ptypes[nargs];
-                int child = ac->inst[id].default_id[nargs];
+        for (unsigned index = 0; index < (unsigned)f->nparams; index++) {
+            if (index < nargs && args[index].type != SW_TYPE_INVALID) continue;
+            if (!(f->default_mask & (1u << index))) sw_die(line, "missing actor initializer argument");
+            SwSave site = ac->init_defaults[index];
+            if (site.line && sw_is_actor(p, f->ptypes[index])) {
+                int type = f->ptypes[index];
+                int child = ac->inst[id].default_id[index];
                 SwVal empty[16];
                 (void)sw_actor_initialize(p, &p->actors[p->types[type].ref], child, empty, 0, site.line);
-                args[nargs] = (SwVal){.type = type, .n = 1, .w = {sw_const(child)}};
+                args[index] = (SwVal){.type = type, .n = 1, .w = {sw_const(child)}};
             } else if (site.line) {
                 SwLexer saved = p->lex;
                 int scope = p->type_scope;
@@ -1256,11 +1258,11 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
                 p->lex.pos = site.pos;
                 p->lex.line = site.line;
                 p->lex.t = site.t;
-                args[nargs] = sw_primary(p);
+                args[index] = sw_primary(p);
                 p->lex = saved;
                 p->type_scope = scope;
-            } else args[nargs] = sw_default_argument(p, f, nargs, line);
-            nargs++;
+            } else args[index] = sw_default_argument(p, f, index, line);
+            if (index >= nargs) nargs++;
         }
     }
     unsigned words = sw_actor_prepare_args(p, ac, ac->has_init ? &ac->init : NULL,
@@ -1297,8 +1299,21 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     int id = ac->next_construct++;
     SwVal args[64];
     unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, line);
     SwFunc *init = ac->has_init ? &ac->init : NULL;
+    if (init && init->default_mask) {
+        char labels[16][48];
+        SwVal supplied[16];
+        unsigned count, next = 0;
+        sw_labeled_args(p, supplied, &count, line, labels);
+        for (int i = 0; i < init->nparams; i++) {
+            if (next < count && !strcmp(ac->init_labels[i], labels[next]))
+                args[nargs++] = supplied[next++];
+            else if (init->default_mask & (1u << i))
+                args[nargs++] = (SwVal){.type = SW_TYPE_INVALID};
+            else sw_die(line, "expected actor initializer argument '%s'", ac->init_labels[i]);
+        }
+        if (next != count) sw_die(line, "unexpected actor initializer argument '%s'", labels[next]);
+    } else sw_parse_call_args(p, args, &nargs, line);
     uint16_t status = sw_actor_initialize(p, ac, id, args, nargs, line);
     if (init && p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
         /* The caller owns the instance ID. Only the success tag crosses

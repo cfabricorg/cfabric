@@ -1001,6 +1001,42 @@ print(await x.tick(), await y.tick(), await z.tick(), await s.tick())
     r = compiler("--lang=swift", "-e", "actor A { init(a: A = A()) {} }")
     assert r.returncode != 0 and "recursive actor default" in r.stderr, r.stderr
 
+def check_runtime_labels():
+    source = """protocol ApprovalHandler: Sendable { func approve() -> Bool }
+struct Deny: ApprovalHandler {
+    var allowed: Bool = false
+    func approve() -> Bool { allowed }
+}
+actor Runtime {
+    let handler: any ApprovalHandler
+    nonisolated let supervisor: Supervisor
+    let paused: Bool
+    init(handler: any ApprovalHandler = Deny(), supervisor: Supervisor = Supervisor(), paused: Bool = false) {
+        self.handler = handler
+        self.supervisor = supervisor
+        self.paused = paused
+    }
+    func check() -> Bool { paused || handler.approve() }
+}
+actor Supervisor {
+    var count = 0
+    func tick() -> Int { self.count = count + 1; return count }
+}
+let s = Supervisor()
+let a = Runtime(supervisor: s)
+let b = Runtime(paused: true)
+let c = Runtime(handler: Deny(allowed: true), supervisor: s)
+let x = a.supervisor
+let y = b.supervisor
+let z = c.supervisor
+print(await a.check(), await b.check(), await c.check())
+print(await x.tick(), await y.tick(), await z.tick())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false true true\n1 1 2\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("Runtime(paused: true)", "Runtime(unknown: true)"))
+    assert r.returncode != 0 and "unexpected actor initializer argument" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3952,6 +3988,7 @@ def run_fast_tier(s2_cases):
     check_actor_protocol_input()
     check_approval_default()
     check_supervisor_default()
+    check_runtime_labels()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

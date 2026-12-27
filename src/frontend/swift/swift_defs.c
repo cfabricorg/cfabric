@@ -2930,7 +2930,7 @@ static void sw_resolve_actor_init(SwiftParser *p, SwActor *ac) {
     SwFunc *init = &ac->init;
     strcpy(init->name, "init");
     init->flat_arity = sw_signature(p, init->pnames, init->ptypes, &nparams,
-                                    &init->ret_type, iline, init, NULL, 1);
+                                    &init->ret_type, iline, init, ac->init_labels, 1);
     init->nparams = (int)nparams;
     int ret_type = init->ret_type;
     if (p->sig_has_result)
