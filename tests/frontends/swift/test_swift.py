@@ -12735,7 +12735,7 @@ def run_fast_tier(s2_cases):
          "func f(_ a: inout [Int]) {}; f(&s.a); print(1)",
          "only whole variables can be passed inout"),
         ("struct S { var a: [Int] }; var s = S(a: [1]); s.a[0] += 1; print(1)",
-         "array element compound assignment is not in the S6a subset"),
+         "compound assignment requires a typed array element"),
         ("var a = [1, 2, 3]; print(a.count())",
          "array count is a property, not a method"),
         ("let p = ([1, 2], 3); print(1)",
