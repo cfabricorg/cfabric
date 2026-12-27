@@ -4667,7 +4667,12 @@ SwFunc *sw_transform_function(SwiftParser *p, int line) {
             sw_type_display(p, p->type_scope, name.text, sizeof(name.text));
         sw_static_name(qualified, sizeof(qualified), name.text, &p->lex.t);
         sw_next(&p->lex);
-    } else snprintf(qualified, sizeof(qualified), "%s", name.text);
+    } else {
+        SwFunc *method = sw_static_callable(p, &name, NULL);
+        if (!method && p->static_owner) method = sw_protocol_static(p, p->static_owner, &name);
+        if (method) return method;
+        snprintf(qualified, sizeof(qualified), "%s", name.text);
+    }
     SwFunc *f = sw_func(p, qualified);
     if (!f) sw_die(line, "unknown function '%s'", qualified);
     return f;

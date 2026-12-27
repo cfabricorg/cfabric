@@ -10916,6 +10916,28 @@ print("¾٣".allSatisfy(\.isNumber))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_static_transform():
+    source = r"""func describe(_ x: Int) -> String { "global" }
+enum Formatter {
+    static func describe(_ x: Int) -> String {
+        if x == 0 { return "end" }
+        return [x - 1].map(describe).joined()
+    }
+    static func names(_ input: [Int]) -> String {
+        input.map(describe).joined(separator: ",")
+    }
+}
+print(Formatter.names([0, 1, 2]))
+print([1].map(describe).joined())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "end,end,end\nglobal\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14422,6 +14444,7 @@ def run_fast_tier(s2_cases):
     check_tuple_empty()
     check_string_last()
     check_unicode_name()
+    check_static_transform()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
