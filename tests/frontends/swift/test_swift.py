@@ -3039,6 +3039,26 @@ check(Box(name: "present"))
     assert r.returncode == 0 and r.stdout == "missing\nfile\nempty\nread\nempty\nread\npresent\n", (r.stdout, r.stderr)
 
 
+def check_url_protocol():
+    source = r"""import Foundation
+final class LocalProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        (request.url?.scheme ?? "") == "http"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
+}
+let request = URLRequest(url: URL(fileURLWithPath: "/tmp/example"))
+print(LocalProtocol.canInit(with: request))
+print(LocalProtocol.canonicalRequest(for: request).url?.path ?? "")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false\n/tmp/example\n", (r.stdout, r.stderr)
+    invalid = source.replace("with request:", "from request:")
+    r = compiler("--lang=swift", "-e", invalid)
+    assert r.returncode != 0 and "with" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6111,6 +6131,7 @@ def run_fast_tier(s2_cases):
     check_pipe_test()
     check_request_test()
     check_chain_test()
+    check_url_protocol()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -97,6 +97,7 @@ static uint16_t sw_make_lock(SwiftParser *p, int type, int line) {
 }
 
 static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
+    if (cd->url_protocol) sw_die(line, "URLProtocol instance construction requires Foundation runtime dispatch");
     sw_check_class_isolation(p, cd, line);
     SwFunc *init = cd->has_init ? &cd->init : NULL;
     if (init && init->is_generic)

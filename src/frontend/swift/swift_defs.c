@@ -397,20 +397,24 @@ static void sw_negative_literal(SwiftParser *p, int type) {
     else sw_die(t->line, "expected numeric literal after '-'");
 }
 
+static void sw_static_function(SwiftParser *p, int owner, const char *name, int declare) {
+    if (declare) sw_declare_function(p, name);
+    else {
+        int saved = p->static_owner;
+        p->static_owner = owner;
+        sw_function(p, name);
+        (void)sw_accept_sym(p, ";");
+        p->static_owner = saved;
+    }
+}
+
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@"))
         return sw_task_local_decl(p, owner, declare);
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
-        if (declare) sw_declare_function(p, name);
-        else {
-            int saved = p->static_owner;
-            p->static_owner = owner;
-            sw_function(p, name);
-            (void)sw_accept_sym(p, ";");
-            p->static_owner = saved;
-        }
+        sw_static_function(p, owner, name, declare);
         return 1;
     }
     sw_expect_word(p, "let");
@@ -3419,12 +3423,47 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     return setter;
 }
 
+/* Check the supported Foundation signatures before the normal two-pass
+ * method parser takes over. Only concrete class calls can be dispatched. */
+static int sw_url_override(SwiftParser *p, SwClass *cd) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "override")) return 0;
+    int line = p->lex.t.line;
+    if (!cd->url_protocol) sw_die(line, "override requires a supported superclass");
+    sw_next(&p->lex);
+    int meta = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class");
+    if (meta) sw_next(&p->lex);
+    SwLexer start = p->lex;
+    sw_expect_word(p, "func");
+    int can = !strcmp(p->lex.t.text, "canInit");
+    if (p->lex.t.kind != SW_ID || (meta ? !can && strcmp(p->lex.t.text, "canonicalRequest")
+        : strcmp(p->lex.t.text, "startLoading") && strcmp(p->lex.t.text, "stopLoading")))
+        sw_die(line, "unsupported URLProtocol override '%s'", p->lex.t.text);
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    if (meta) {
+        sw_expect_word(p, can ? "with" : "for");
+        if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        sw_expect_word(p, "URLRequest");
+    }
+    sw_expect_sym(p, ")");
+    if (meta) {
+        sw_expect_sym(p, "->");
+        sw_expect_word(p, can ? "Bool" : "URLRequest");
+    } else if (sw_accept_sym(p, "->")) sw_expect_word(p, "Void");
+    sw_expect_sym(p, "{");
+    p->lex = start;
+    return meta;
+}
+
 static int sw_class_static(SwiftParser *p, SwClass *cd, int declare, int isolated) {
     int saved = p->in_main_actor;
     int constants = p->nstatic_lets, generics = p->generic_count;
     unsigned functions = p->func_count;
     p->in_main_actor = isolated;
-    int found = sw_static_member(p, cd->type_id, cd->name, declare);
+    int found = sw_url_override(p, cd);
+    if (found) sw_static_function(p, cd->type_id, cd->name, declare);
+    else found = sw_static_member(p, cd->type_id, cd->name, declare);
     p->in_main_actor = saved;
     if (found && declare && isolated) {
         if (p->generic_count != generics)
@@ -3467,8 +3506,13 @@ void sw_class_def(SwiftParser *p) {
     snprintf(cd->name, sizeof(cd->name), "%s", cname);
     cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
     p->class_count++;
-    if (sw_accept_sym(p, ":"))
-        sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
+    if (sw_accept_sym(p, ":")) {
+        cd->url_protocol = p->imports_foundation && p->lex.t.kind == SW_ID &&
+                           !strcmp(p->lex.t.text, "URLProtocol") && !sw_class_find(p, "URLProtocol");
+        if (cd->url_protocol) sw_next(&p->lex);
+        if (!cd->url_protocol || sw_accept_sym(p, ","))
+            sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
+    }
     p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {

@@ -379,7 +379,7 @@ struct SwVar {
 
 typedef struct {
     char name[48];
-    int main_actor, observable;
+    int main_actor, observable, url_protocol;
     int type_id;
     int nfields;
     int total_nvals;
