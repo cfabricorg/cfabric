@@ -2902,6 +2902,22 @@ static int sw_transformed_literal(SwLexer look) {
            !strcmp(look.t.text, "map") || !strcmp(look.t.text, "flatMap"));
 }
 
+/* A parenthesized expression only introduces tuple elements when a
+ * comma appears outside nested calls, closures and collection literals. */
+static int sw_tuple_literal(SwLexer look) {
+    int depth = 1;
+    while (depth) {
+        sw_next(&look);
+        if (look.t.kind == SW_EOF) return 0;
+        if (look.t.kind != SW_SYM) continue;
+        const char *sym = look.t.text;
+        if (depth == 1 && !strcmp(sym, ",")) return 1;
+        if (!strcmp(sym, "(") || !strcmp(sym, "[") || !strcmp(sym, "{")) depth++;
+        if (!strcmp(sym, ")") || !strcmp(sym, "]") || !strcmp(sym, "}")) depth--;
+    }
+    return 0;
+}
+
 SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_URL_ERROR_CODE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
@@ -2909,6 +2925,31 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
     int target = type;
     while (sw_is_optional(p, target)) target = p->types[target].inner;
+    if (sw_is_struct(p, target) && p->structs[p->types[target].ref].is_tuple &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") && sw_tuple_literal(p->lex)) {
+        int line = p->lex.t.line;
+        sw_nest_enter(p, line);
+        sw_next(&p->lex);
+        SwStruct *tuple = &p->structs[p->types[target].ref];
+        SwVal value = {.type = target, .n = tuple->total_nvals};
+        char labels[SW_MAX_FIELDS][48];
+        for (int i = 0; i < tuple->nfields; i++) {
+            if (i) sw_expect_sym(p, ",");
+            sw_tuple_label(p, labels, i);
+            const char *name = tuple->fields[i].name;
+            if (sw_is_id_start(labels[i][0]) && sw_is_id_start(name[0]) && strcmp(labels[i], name))
+                sw_die(line, "tuple element type or label mismatch");
+            int field = tuple->fields[i].type;
+            SwVal part = sw_convert(p, sw_typed_expr(p, field), field, line);
+            part = sw_copy_aggregate_field(p, part, field, line);
+            if (part.n != sw_type_nvals(p, field)) sw_die(line, "tuple element has the wrong shape");
+            for (int j = 0; j < part.n; j++) value.w[tuple->field_off[i] + j] = part.w[j];
+        }
+        sw_expect_sym(p, ")");
+        value = sw_expr_tail(p, value, 1, type, line);
+        sw_nest_leave(p);
+        return value;
+    }
     if (target >= 0 && p->types[target].kind == SW_T_CALLBACK &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))
         return sw_closure_value(p, target, p->lex.t.line);
