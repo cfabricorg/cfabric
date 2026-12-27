@@ -2284,12 +2284,21 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 else if (sw_native_singleton_type(p) != ptypes[nparams])
                     sw_die(line, "expected FileManager.default");
             } else if (defaults && !is_inout && param.kind == SW_T_STRUCT && sw_accept_sym(p, ".")) {
-                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
-                    sw_die(line, "expected .init() for struct default");
-                defaults->default_int[nparams] = p->lex.pos;
-                sw_next(&p->lex);
-                sw_expect_sym(p, "(");
-                sw_expect_sym(p, ")");
+                if (p->lex.t.kind != SW_ID) sw_die(line, "expected struct default member");
+                if (!strcmp(p->lex.t.text, "init")) {
+                    defaults->default_int[nparams] = p->lex.pos;
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, "(");
+                    sw_expect_sym(p, ")");
+                } else {
+                    SwStaticLet *item = sw_static_let(p, ptypes[nparams], p->lex.t.text);
+                    if (!item || item->task_local || item->type != ptypes[nparams])
+                        sw_die(line, "expected a static constant of the parameter type");
+                    /* Negative values distinguish a static binding from the
+                     * source position of an .init() default. */
+                    defaults->default_int[nparams] = -1 - (item - p->static_lets);
+                    sw_next(&p->lex);
+                }
             } else if (defaults && !is_inout && param.kind == SW_T_DICT &&
                        param.ref == SW_TYPE_STRING && param.inner == SW_TYPE_STRING && sw_environment_expr(p)) {
                 defaults->default_int[nparams] = 1;
@@ -2303,7 +2312,11 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 defaults->default_int[nparams] = 0;
                 if (sw_accept_sym(p, "[")) sw_expect_sym(p, "]");
                 else {
-                    SwStaticLet *item = sw_static_let(p, p->type_scope, p->lex.t.text);
+                    SwStaticLet *item = p->lex.t.kind == SW_ID ? sw_qualified_default(p, NULL) : NULL;
+                    if (item) {
+                        sw_next(&p->lex);
+                        sw_expect_sym(p, ".");
+                    } else item = sw_static_let(p, p->type_scope, p->lex.t.text);
                     if (p->lex.t.kind != SW_ID || !item || item->type != ptypes[nparams] || item->task_local)
                         sw_die(line, "expected matching static array default");
                     defaults->default_int[nparams] = (item - p->static_lets) + 1;

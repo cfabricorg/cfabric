@@ -5137,6 +5137,49 @@ print(archive.exists("/dev/null/nonexistent", fileManager: manager))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_context_static():
+    source = r"""struct Coding {
+    let count: Int
+    static let `default` = Coding(count: 12)
+}
+struct Record {
+    let value: Int
+    func encoded(coding: Coding = .default) -> Int { value + coding.count }
+}
+let item = Record(value: 3)
+print(item.encoded(), item.encoded(coding: Coding(count: 4)), item.encoded())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "15 7 15\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source.replace("= .default", "= .missing"))
+    assert r.returncode != 0 and "static constant" in r.stderr, r.stderr
+
+def check_qualified_array_default():
+    source = r"""struct Report {
+    struct Metric {
+        let rank: Int
+        static let first = Metric(rank: 4)
+        static let second = Metric(rank: 2)
+        static let displayCases = [first, second]
+    }
+    func runs(metrics: [Metric] = Metric.displayCases) -> Int { metrics[0].rank }
+}
+let report = Report()
+print(report.runs(), report.runs(metrics: [Report.Metric.second]))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8309,6 +8352,8 @@ def run_fast_tier(s2_cases):
     check_outer_alias()
     check_stored_data()
     check_file_manager()
+    check_context_static()
+    check_qualified_array_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
