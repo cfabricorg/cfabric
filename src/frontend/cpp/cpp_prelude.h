@@ -23,7 +23,7 @@ static const char cf_prelude_utility[] =
     "#ifndef __CF_PRELUDE_UTILITY\n"
     "#define __CF_PRELUDE_UTILITY 1\n"
     "namespace std {\n"
-    "template <typename T> void swap(T &a, T &b) noexcept { T t = a; a = b; b = t; }\n"
+    "template <typename T> void swap(T &a, T &b) noexcept { T t = std::move(a); a = std::move(b); b = std::move(t); }\n"
     "template <typename T> T &move(T &x) { return x; }\n"
     "template <typename T> T &&forward(T &x) { return (T &&)x; }\n"
     "template <typename T, typename U> T exchange(T &obj, U &&nv) { T old = obj; obj = (T)nv; return old; }\n"

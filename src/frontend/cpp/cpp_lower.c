@@ -2256,7 +2256,8 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
             return;
         }
         if (as2->is_vector || as2->is_list || as2->is_set || as2->is_map ||
-            as2->is_forward_list || as2->is_deque) {
+            as2->is_forward_list || as2->is_deque || as2->is_queue || as2->is_stack ||
+            as2->is_priority_queue) {
             CppValue fv = lower_expr(init);
             if (fv.type.struct_id == type->struct_id)
                 vec_copy_assign(addr, fv.lvalue ? fv.addr : fv.wire, &as2->vec_elem, line);
@@ -19220,6 +19221,35 @@ static CppFunction *resolve_fn_for_sig(const char *name, CppFnSig *sig) {
     return best;
 }
 
+
+/* move construction from a builtin container steals its buffer:
+ * drain the source's data/size/capacity fields after the copy */
+static void drain_move_source(const CppType *type, CppDeclarator *cd, uint16_t src, int line) {
+    (void)line;
+    if (!type || type->struct_id < 0 || type->ptr > 0 || type->ndims > 0) return;
+    if (src == WIRE_NONE) return;
+    bool mv = sp_rhs_is_move(cd->init);
+    if (!mv && cd->nctor_args >= 1 && cd->ctor_args)
+        mv = sp_rhs_is_move(cd->ctor_args[0]);
+    if (!mv) return;
+    CppStruct *ms9 = &TU->structs[type->struct_id];
+    if (!(ms9->is_vector || ms9->is_list || ms9->is_set || ms9->is_map ||
+          ms9->is_forward_list || ms9->is_deque || ms9->is_string ||
+          ms9->is_queue || ms9->is_stack || ms9->is_priority_queue ||
+          ms9->is_initializer_list))
+        return;
+    for (int fi9 = 0; fi9 < ms9->nfields; fi9++) {
+        CppField *fld9 = &ms9->fields[fi9];
+        if (!strcmp(fld9->name, "data") || !strcmp(fld9->name, "size") ||
+            !strcmp(fld9->name, "capacity")) {
+            CppType zt9 = fld9->type;
+            zt9.is_ref = 0;
+            zt9.ref_kind = 0;
+            store_at(add_off(src, (int32_t)fld9->offset), &zt9, 0, const_int(0));
+        }
+    }
+}
+
 static void lower_one_decl(CppDeclarator *cd, int line) {
     CppType type = resolve_decltype_type(cd->type, cd->init, line);
     if (type.struct_id >= 0 &&
@@ -19756,7 +19786,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     noemit = saved_noemit;
                     if (type_is_string(&probe.type)) {
                         CppValue sv = lower_expr(cd->ctor_args[0]);
-                        vec_copy_assign(addr, sv.lvalue ? sv.addr : sv.wire, &chart, line);
+                        { vec_copy_assign(addr, sv.lvalue ? sv.addr : sv.wire, &chart, line); drain_move_source(&type, cd, (sv.lvalue ? sv.addr : sv.wire), line); }
                     } else if (probe.type.ptr > 0 || probe.type.ndims > 0) {
                         CppValue pv = lower_expr(cd->ctor_args[0]);
                         str_assign_cstr(addr, rvalue_of(pv), line);
@@ -19821,7 +19851,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     noemit = saved_noemit;
                     if (type_is_string(&probe.type)) {
                         CppValue sv = lower_expr(init2);
-                        vec_copy_assign(addr, sv.lvalue ? sv.addr : sv.wire, &chart, line);
+                        { vec_copy_assign(addr, sv.lvalue ? sv.addr : sv.wire, &chart, line); drain_move_source(&type, cd, (sv.lvalue ? sv.addr : sv.wire), line); }
                     } else if (probe.type.ptr > 0 || probe.type.ndims > 0) {
                         CppValue pv = lower_expr(init2);
                         str_assign_cstr(addr, rvalue_of(pv), line);
@@ -19834,7 +19864,9 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         }
         if (TU->structs[type.struct_id].is_list || TU->structs[type.struct_id].is_set ||
             TU->structs[type.struct_id].is_map || TU->structs[type.struct_id].is_forward_list ||
-            TU->structs[type.struct_id].is_deque) {
+            TU->structs[type.struct_id].is_deque || TU->structs[type.struct_id].is_queue ||
+            TU->structs[type.struct_id].is_stack ||
+            TU->structs[type.struct_id].is_priority_queue) {
             cur_core_uses_vector = true;
             CppStruct *cs2 = &TU->structs[type.struct_id];
             CppType *elem = &cs2->vec_elem;
@@ -19850,7 +19882,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     noemit--;
                     if (probe.type.struct_id == type.struct_id) {
                         CppValue srcv = lower_expr(cd->ctor_args[0]);
-                        vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line);
+                        { vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line); drain_move_source(&type, cd, (srcv.lvalue ? srcv.addr : srcv.wire), line); }
                     } else {
                         cpp_die(line, "unsupported container constructor argument");
                     }
@@ -19890,7 +19922,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     if (probe.type.struct_id != type.struct_id)
                         cpp_die(line, "container initializer must be a braced list or the same container type");
                     CppValue srcv = lower_expr(init2);
-                    vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line);
+                    { vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line); drain_move_source(&type, cd, (srcv.lvalue ? srcv.addr : srcv.wire), line); }
                 }
             }
             return;
@@ -19910,7 +19942,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     noemit--;
                     if (type_is_vector(&probe.type)) {
                         CppValue srcv = lower_expr(cd->ctor_args[0]);
-                        vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line);
+                        { vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line); drain_move_source(&type, cd, (srcv.lvalue ? srcv.addr : srcv.wire), line); }
                     } else {
                         CppValue nv = lower_expr(cd->ctor_args[0]);
                         vec_resize(addr, elem, convert_wire(rvalue_of(nv), &nv.type, &u64t2, line),
@@ -19959,7 +19991,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     CppValue srcv = lower_expr(init2);
                     if (!type_is_vector(&srcv.type))
                         cpp_die(line, "vector initializer must be a braced list or another vector");
-                    vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line);
+                    { vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line); drain_move_source(&type, cd, (srcv.lvalue ? srcv.addr : srcv.wire), line); }
                 }
             }
             return;
@@ -20046,11 +20078,11 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                 else if (at9.struct_id == type.struct_id && at9.ptr == 0) {
                     /* copy/move construction from another stringstream */
                     uint16_t ssrc9 = av.lvalue ? av.addr : av.wire;
-                    vec_copy_assign(addr, ssrc9, &chart3, line);
+                    { vec_copy_assign(addr, ssrc9, &chart3, line); drain_move_source(&type, cd, (ssrc9), line); }
                     node(OP_MEM_BLOCK, 0, 0, add_off(addr, 24), add_off(ssrc9, 24), 24);
                 }
                 else if (type_is_string(&av.type))
-                    vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart3, line);
+                    { vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart3, line); drain_move_source(&type, cd, (av.lvalue ? av.addr : av.wire), line); }
                 else if (av.type.ptr > 0 || av.type.ndims > 0)
                     str_assign_cstr(addr, rvalue_of(av), line);
                 else
@@ -20152,9 +20184,31 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     if (type_is_bind_builtin(&type))
                         function_deep_copy_into(addr, addr, line);
                     if (src_lvalue) {
-                        if (sp_rhs_is_move(init))
+                        if (sp_rhs_is_move(init)) {
                             deep_smart_zero(&type, src, 0);
-                        else
+                            /* move construction steals the buffer: drain
+                             * data/size/capacity of the source container */
+                            if (type.struct_id >= 0 && type.ptr == 0 && type.ndims == 0) {
+                                CppStruct *ms9 = &TU->structs[type.struct_id];
+                                if (ms9->is_vector || ms9->is_list || ms9->is_set ||
+                                    ms9->is_map || ms9->is_forward_list || ms9->is_deque ||
+                                    ms9->is_string || ms9->is_queue || ms9->is_stack ||
+                                    ms9->is_priority_queue || ms9->is_initializer_list) {
+                                    for (int fi9 = 0; fi9 < ms9->nfields; fi9++) {
+                                        CppField *fld9 = &ms9->fields[fi9];
+                                        if (!strcmp(fld9->name, "data") ||
+                                            !strcmp(fld9->name, "size") ||
+                                            !strcmp(fld9->name, "capacity")) {
+                                            CppType zt9 = fld9->type;
+                                            zt9.is_ref = 0;
+                                            zt9.ref_kind = 0;
+                                            store_at(add_off(src, (int32_t)fld9->offset),
+                                                     &zt9, 0, const_int(0));
+                                        }
+                                    }
+                                }
+                            }
+                        } else
                             deep_smart_incref(&type, addr, line, 0);
                     }
                 }
