@@ -5363,6 +5363,23 @@ SwVal sw_postfix(SwiftParser *p) {
                     SwLexer look = p->lex;
                     sw_next(&look);
                     SwStruct *sd = &p->structs[p->types[elem].ref];
+                    int fi = sw_struct_field_index(sd, look.t.text);
+                    if (fi >= 0 && p->types[sd->fields[fi].type].kind == SW_T_VALUE_ARRAY) {
+                        SwLexer member = look;
+                        sw_next(&member);
+                        if (!strcmp(member.t.text, ".")) {
+                            sw_next(&member);
+                            if (member.t.kind == SW_ID && !strcmp(member.t.text, "append")) {
+                                if (sd->fields[fi].is_let || !sw_struct_setter_visible(p, sd, fi, line) || sd->did_set[fi])
+                                    sw_die(line, "nested append requires a writable unobserved array field");
+                                p->lex = member;
+                                sw_next(&p->lex);
+                                uint16_t off = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(sd->field_off[fi]), WIRE_NONE, 0);
+                                v = sw_nested_array_append(p, v, sw_struct_field(p, out, fi), off, line);
+                                continue;
+                            }
+                        }
+                    }
                     int mi = sw_struct_method_index(sd, look.t.text);
                     if (mi >= 0 && sd->methods[mi].is_mutating) {
                         /* Give the method ordinary self slots, then publish its

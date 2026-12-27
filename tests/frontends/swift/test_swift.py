@@ -11163,6 +11163,28 @@ print((2..<8).last(where: { $0 < 5 }) ?? 0)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_nested_field_append():
+    source = r"""struct Row {
+    let name: String
+    var items: [String]
+    let tag: Int
+}
+var rows = [Row(name: "a", items: [], tag: 1), Row(name: "b", items: ["x"], tag: 2)]
+let before = rows
+rows[1].items.append("y")
+print(rows[1].items.joined())
+print(before[1].items.joined())
+print(rows[0].items.count)
+print(rows[1].tag)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "xy\nx\n0\n2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14681,6 +14703,7 @@ def run_fast_tier(s2_cases):
     check_dict_default_read()
     check_dict_compact()
     check_range_bounds()
+    check_nested_field_append()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

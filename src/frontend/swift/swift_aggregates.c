@@ -328,10 +328,11 @@ static SwVal sw_inserting_value(SwiftParser *p, SwVal v, int insert, int line) {
 /* Both levels are immutable snapshots. Replace only the selected pair of
  * words in a fresh outer array, sharing the other rows. */
 SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t pos, int line) {
-    if (!sw_lv_direct_local(p, outer) || !outer.lv_var->is_var)
+    if (!sw_mutable_collection(p, outer))
         sw_die(line, "nested append requires a mutable array");
     SwVal updated = sw_inserting_value(p, row, 0, line);
-    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, outer.w[1], sw_const(2), WIRE_NONE, 0);
+    int width = sw_type_nvals(p, p->types[outer.type].inner);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, outer.w[1], sw_const(width), WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     sw_array_copy_dynamic(p, base, outer.w[0], words, line);
     uint16_t addr = sw_array_elem_addr(p, base, pos, line);
