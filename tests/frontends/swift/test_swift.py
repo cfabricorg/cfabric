@@ -4160,6 +4160,26 @@ print(await reader.read())
     r = compiler("--lang=swift", "-e", source.replace(": @unchecked Sendable", ""))
     assert r.returncode != 0 and "must conform to Sendable" in r.stderr, r.stderr
 
+def check_optional_protocol():
+    source = r"""protocol Persistence: Sendable { func count() -> Int }
+struct Memory: Persistence {
+    let n: Int
+    func count() -> Int { n }
+}
+actor Store {
+    let persistence: (any Persistence)?
+    init(persistence: (any Persistence)? = nil) { self.persistence = persistence }
+    func count() -> Int { persistence?.count() ?? 0 }
+}
+let left = Store()
+let right = Store(persistence: Memory(n: 9))
+print(await left.count(), await right.count())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("Persistence: Sendable", "Persistence"))
+    assert r.returncode != 0 and "must inherit Sendable" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7288,6 +7308,7 @@ def run_fast_tier(s2_cases):
     check_actor_optional_url()
     check_isolated_class()
     check_actor_sendable_class()
+    check_optional_protocol()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
