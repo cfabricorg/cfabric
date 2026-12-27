@@ -4053,7 +4053,7 @@ static void sw_bind_inout(SwiftParser *p, SwVar *v, int line) {
 
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
                                        const char *core_name, unsigned core_id,
-                                       char params[16][48], int ptypes[16],
+                                       char params[][48], int ptypes[],
                                        unsigned nparams, int ret_type, int flat,
                                        unsigned inout_mask, int has_result, int line, SwInitializer *initializer) {
     if (sw_type_nvals(p, ret_type) > 1) sw_ensure_retbuf(p);
@@ -4097,7 +4097,7 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
-        if ((inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
+        if (!initializer && ((inout_mask >> i) & 1u)) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }
     if (initializer && sw_is_enum(p, ret_type)) {

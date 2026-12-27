@@ -1042,7 +1042,7 @@ SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name);
 SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line);
 void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);
-void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line, SwInitializer *initializer);
+void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[][48], int ptypes[], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line, SwInitializer *initializer);
 int sw_emit_generic_type_pending(SwiftParser *p);
 void sw_emit_generic_instance(SwiftParser *p, int idx);
 void sw_function(SwiftParser *p, const char *owner);

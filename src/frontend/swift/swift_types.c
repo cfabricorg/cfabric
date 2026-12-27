@@ -137,8 +137,11 @@ int sw_type_nvals(SwiftParser *p, int type) {
         if (sd->pending_layout) sw_layout_struct(p, sd);
         return sd->total_nvals;
     }
-    if (t->kind == SW_T_OPTIONAL || t->kind == SW_T_EFFECT_RESULT)
-        return 1 + sw_type_nvals(p, t->inner);
+    if (t->kind == SW_T_OPTIONAL || t->kind == SW_T_EFFECT_RESULT) {
+        int n = sw_type_nvals(p, t->inner);
+        if (n >= SW_MAX_WIRES) sw_die(p->lex.t.line, "tagged payload exceeds the flattened wire limit");
+        return 1 + n;
+    }
     if (t->kind == SW_T_ANY) return 3; /* concrete type and up to two payload words */
     if (t->kind == SW_T_PROTOCOL) return 2;
     if (t->kind == SW_T_ENUM) {
@@ -409,8 +412,7 @@ int sw_is_param(SwiftParser *p, int type) {
 
 
 SwVal sw_optional_none(SwiftParser *p, int want, int line) {
-    SwType *wt = &p->types[want];
-    int inner_n = sw_type_nvals(p, wt->inner);
+    int inner_n = sw_type_nvals(p, want) - 1;
     SwVal r;
     memset(&r, 0, sizeof(r));
     r.type = want;
@@ -457,7 +459,7 @@ SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line) {
     if (wt->kind != SW_T_OPTIONAL)
         sw_die(line, "'.some(...)' requires an optional type");
     int inner = wt->inner;
-    int inner_n = sw_type_nvals(p, inner);
+    int inner_n = sw_type_nvals(p, want) - 1;
     SwVal payload;
     if (v.some_depth <= 1) {
         SwVal base;
@@ -684,7 +686,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return r;
     }
     if (wt->kind == SW_T_OPTIONAL) {
-        int inner_n = sw_type_nvals(p, wt->inner);
+        int inner_n = sw_type_nvals(p, want) - 1;
         if (sw_is_optional(p, v.type)) {
             if (p->types[v.type].inner == wt->inner) { v.type = want; return v; }
             if (v.type == wt->inner) {

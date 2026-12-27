@@ -2816,7 +2816,18 @@ print(record.name)
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "42\ntest\n", (r.stdout, r.stderr)
-    fields = "; ".join(f"let n{i}: Int" for i in range(32))
+    fields = "; ".join(f"let n{i}: String" for i in range(48))
+    params = ", ".join(f'_ p{i}: String = "value{i}"' for i in range(48))
+    stores = "; ".join(f"self.n{i} = p{i}" for i in range(48))
+    source = f"struct Wide {{ {fields}; init({params}) {{ {stores} }} }}"
+    r = compiler("--lang=swift", "-e", source + """
+func make() -> Wide { Wide() }
+let x = make()
+print(x.n0, x.n32, x.n47)
+""")
+    assert r.returncode == 0 and r.stdout == "value0 value32 value47\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "; let tooWide: Wide? = nil")
+    assert r.returncode != 0 and "wire limit" in r.stderr, r.stderr
     r = compiler("--lang=swift", "-e", "struct Large { " + fields +
                  " }\nclass Table { var values: [Int: Large] = [:] }")
     assert r.returncode != 0 and "unsupported dictionary value type" in r.stderr, r.stderr
@@ -4210,8 +4221,8 @@ print(a.active)
 
 
 def check_field_defaults():
-    fields = "; ".join(f"var f{i} = {i}" for i in range(32))
-    r = compiler("--lang=swift", "-e", f"struct Wide {{ {fields} }}; print(Wide(f31: 77).f31)")
+    fields = "; ".join(f"var f{i} = {i}" for i in range(64))
+    r = compiler("--lang=swift", "-e", f"struct Wide {{ {fields} }}; print(Wide(f63: 77).f63)")
     assert r.returncode == 0 and r.stdout == "77\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", f"struct TooWide {{ {fields}; var extra = 0 }}")
     assert r.returncode != 0 and "too many fields" in r.stderr, r.stderr
