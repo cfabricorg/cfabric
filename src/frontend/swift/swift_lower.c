@@ -182,7 +182,8 @@ uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
     /* Keep field offsets stable. The trailing word owns the temporary
      * reference until its enclosing statement finishes. */
     int managed = cd->deinit.name[0] != 0;
-    uint16_t obj = sw_alloc_words(p, cd->total_nvals + managed, cd->name, line);
+    uint16_t obj = cd->nsobject ? sw_objc_instance(p, cd, line)
+                                : sw_alloc_words(p, cd->total_nvals + managed, cd->name, line);
     if (managed)
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, sw_const(1), cd->total_nvals * 8);
     return obj;

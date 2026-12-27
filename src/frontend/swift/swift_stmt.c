@@ -19,6 +19,7 @@ static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain,
     if (!retain) {
         sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, done);
         sw_call_raw(p, cd->deinit.core, &obj, 1, line);
+        if (cd->nsobject) sw_objc_reference(p, obj, 0);
     }
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }

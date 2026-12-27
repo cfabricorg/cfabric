@@ -4278,6 +4278,36 @@ await run()
         r = compiler("--lang=swift", "-e", source.replace(old, new))
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
+def check_ns_subclass():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+final class Item: NSObject {
+    let code: Int
+    init(_ n: Int) { self.code = n }
+    deinit { print("released", code) }
+}
+final class Box: NSObject {
+    let item: Item
+    init(_ item: Item) { self.item = item }
+}
+func check() {
+    let a = Item(17)
+    let b = Item(23)
+    let box = Box(a)
+    print(a.isEqual(box.item), a.isEqual(b), a.hash == box.item.hash)
+    print(box.item.code, b.code)
+}
+check()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false true\n17 23\nreleased 23\nreleased 17\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7411,6 +7441,7 @@ def run_fast_tier(s2_cases):
     check_decodable()
     check_mutating_async()
     check_async_sequence()
+    check_ns_subclass()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

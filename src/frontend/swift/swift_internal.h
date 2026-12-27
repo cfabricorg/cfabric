@@ -381,7 +381,8 @@ struct SwVar {
 
 typedef struct {
     char name[48];
-    int main_actor, observable, url_protocol;
+    int main_actor, observable, url_protocol, nsobject;
+    uint32_t objc_class_off;
     int type_id;
     int nfields;
     int total_nvals;
@@ -996,6 +997,7 @@ unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int l
 uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);
+uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line);
 void sw_objc_reference(SwiftParser *p, uint16_t object, int retain);
 void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value, int line);
 SwVal sw_file_handle(SwiftParser *p, int line);

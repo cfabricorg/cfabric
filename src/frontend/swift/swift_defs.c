@@ -3778,7 +3778,13 @@ void sw_resolve_reference_fields(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         sw_resolve_saved_fields(p, cd->type_id, cd->fields, cd->deferred_fields, cd->nfields);
-        cd->total_nvals = 0;
+        /* The native NSObject header occupies the first word. */
+        cd->total_nvals = cd->nsobject;
+        if (cd->nsobject) {
+            char slot[48];
+            snprintf(slot, sizeof(slot), "__cf_sw_objc_class_%d", cd->type_id);
+            cd->objc_class_off = sw_global_alloc(p, slot, 8, 8, (CType){.base = TY_I64});
+        }
         for (int j = 0; j < cd->nfields; j++) {
             int width = sw_type_nvals(p, cd->fields[j].type);
             if (width > SW_MAX_WIRES - cd->total_nvals)
@@ -3794,13 +3800,13 @@ void sw_resolve_reference_fields(SwiftParser *p) {
         for (int i = 0; i < p->class_count; i++) {
             SwClass *cd = &p->classes[i];
             if (cd->deinit.name[0]) continue;
-            for (int j = 0; j < cd->nfields; j++) {
-                if (!sw_managed_type(p, cd->fields[j].type)) continue;
-                if (g_cf.core_count >= MAX_CORES) sw_die(saved.line, "too many class methods");
-                sw_store_callable(&cd->deinit, "deinit", g_cf.core_count++, NULL, NULL, 0, SW_TYPE_VOID, 0);
-                cd->implicit_deinit = changed = 1;
-                break;
-            }
+            int managed = cd->nsobject;
+            for (int j = 0; !managed && j < cd->nfields; j++)
+                managed = sw_managed_type(p, cd->fields[j].type);
+            if (!managed) continue;
+            if (g_cf.core_count >= MAX_CORES) sw_die(saved.line, "too many class methods");
+            sw_store_callable(&cd->deinit, "deinit", g_cf.core_count++, NULL, NULL, 0, SW_TYPE_VOID, 0);
+            cd->implicit_deinit = changed = 1;
         }
     }
     for (int i = 0; i < p->actor_count; i++) {
@@ -4125,8 +4131,16 @@ void sw_class_def(SwiftParser *p) {
     if (sw_accept_sym(p, ":")) {
         cd->url_protocol = p->imports_foundation && p->lex.t.kind == SW_ID &&
                            !strcmp(p->lex.t.text, "URLProtocol") && !sw_class_find(p, "URLProtocol");
-        if (cd->url_protocol) sw_next(&p->lex);
-        if (!cd->url_protocol || sw_accept_sym(p, ","))
+        cd->nsobject = p->imports_foundation && p->lex.t.kind == SW_ID &&
+                       !strcmp(p->lex.t.text, "NSObject") && !sw_class_find(p, "NSObject");
+        if (cd->nsobject) {
+            if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+                sw_die(line, "NSObject subclasses require native macOS");
+            p->has_deinit = 1;
+        }
+        int superclass = cd->url_protocol || cd->nsobject;
+        if (superclass) sw_next(&p->lex);
+        if (!superclass || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
     }
     p->type_scope = cd->type_id;

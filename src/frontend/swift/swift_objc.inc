@@ -173,6 +173,40 @@ void sw_objc_reference(SwiftParser *p, uint16_t object, int retain) {
     sw_objc_send(p, NULL, retain ? "retain" : "release", object, NULL, 0);
 }
 
+static void sw_require_objc(uint16_t value, int line) {
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, value, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+}
+
+/* No Objective-C ivars or overrides. class_createInstance zeroes the extra
+ * storage after NSObject for the Swift fields and their ownership count. */
+uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {
+    char name[96];
+    snprintf(name, sizeof(name), "CFabricSwift_%d_%s", cd->type_id, cd->name);
+    uint16_t slot = sw_glob_addr(cd->objc_class_off);
+    uint16_t cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+    uint32_t ready = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, cls, WIRE_NONE, WIRE_NONE, ready);
+    uint32_t off = cf_store_literal(name, strlen(name) + 1);
+    uint16_t args[] = {sw_objc_lookup(p, "objc_getClass", "NSObject"),
+                       sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off),
+                       sw_const(0)};
+    cls = sw_call_import(p, cf_objc_extern("objc_allocateClassPair", '@', "@*Q"), args, 3);
+    sw_require_objc(cls, line);
+    sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
+    uint16_t size = sw_call_import(p, cf_objc_extern("class_getInstanceSize", 'Q', "@"), &cls, 1);
+    sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, size, sw_const(8), WIRE_NONE, 0), line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, cls, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+    cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t alloc[] = {cls, sw_const(cd->total_nvals * 8)};
+    uint16_t obj = sw_call_import(p, cf_objc_extern("class_createInstance", '@', "@Q"), alloc, 2);
+    sw_require_objc(obj, line);
+    return sw_objc_send(p, NULL, "init", obj, NULL, 0);
+}
+
 static uint16_t sw_objc_new(SwiftParser *p, const char *name) {
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
     return sw_objc_send(p, "NSObject", "new", cls, NULL, 0);

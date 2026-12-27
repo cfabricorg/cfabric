@@ -4055,6 +4055,21 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
+            if (mi < 0 && cd->nsobject && !strcmp(field, "hash")) {
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1,
+                            .w = {sw_objc_send(p, NULL, "hash", v.w[0], NULL, 0)}};
+                continue;
+            }
+            if (mi < 0 && cd->nsobject && !strcmp(field, "isEqual")) {
+                sw_expect_sym(p, "(");
+                SwVal other = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (!sw_is_class(p, other.type) || !p->classes[p->types[other.type].ref].nsobject)
+                    sw_die(line, "isEqual requires an NSObject subclass");
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1,
+                            .w = {sw_objc_send(p, NULL, "isEqual:", v.w[0], other.w, 1)}};
+                continue;
+            }
             if (mi >= 0 && cd->methods[mi].is_getter) {
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
                     sw_die(line, "computed property '%s' is not callable", field);
