@@ -5435,16 +5435,18 @@ let store = Store<Chat>(saved: Chat(id: 19))
 try! store.restore(to: &chat)
 var number = 0
 try! Store<Int>(saved: 5).restore(to: &number)
-print(chat.id, number)
+var text = "old"
+try! Store<String>(saved: "new").restore(to: &text)
+print(chat.id, number, text)
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "19 5\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "19 5 new\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-    r = compiler("--lang=swift", "-e", source + 'let other = Store<String>(saved: "x")')
+    r = compiler("--lang=swift", "-e", source + 'let other = Store<Bool>(saved: true)')
     assert r.returncode != 0 and "unsupported specialized inout" in r.stderr, r.stderr
 
 
