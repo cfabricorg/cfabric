@@ -587,6 +587,18 @@ SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line) {
 }
 
 /* mode: await, try?, try!, or propagating try. */
+static uint16_t wait_deadline(SwiftParser *p, int line) {
+    uint16_t deadline = current_deadline(p, task_key(p, line), line);
+    uint16_t now = sw_clock_now(p, line).w[0];
+    uint16_t delta = sw_node(OP_SUB, FLAG_PURE, 0, deadline, now, WIRE_NONE, 0);
+    uint16_t future = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, deadline, now, WIRE_NONE, 0);
+    uint16_t delay = sw_node(OP_MUX, FLAG_PURE, 0, delta, sw_const(0), future, 0);
+    uint16_t time_args[] = {sw_const(0), delay};
+    CType time_types[] = {{.base = TY_U64}, integer};
+    uint16_t until = sw_extern_call(p, "dispatch_time", time_types[0], time_args, 2, time_types, line);
+    return sw_node(OP_MUX, FLAG_PURE, 0, until, sw_const(-1), deadline, 0);
+}
+
 SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "checked continuations require native macOS");
@@ -669,15 +681,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
         expect(p, "onCancel");
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "{");
-        uint16_t deadline = current_deadline(p, task_key(p, line), line);
-        uint16_t now = sw_clock_now(p, line).w[0];
-        uint16_t delta = sw_node(OP_SUB, FLAG_PURE, 0, deadline, now, WIRE_NONE, 0);
-        uint16_t future = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, deadline, now, WIRE_NONE, 0);
-        uint16_t delay = sw_node(OP_MUX, FLAG_PURE, 0, delta, sw_const(0), future, 0);
-        uint16_t time_args[] = {sw_const(0), delay};
-        CType time_types[] = {{.base = TY_U64}, integer};
-        uint16_t until = sw_extern_call(p, "dispatch_time", time_types[0], time_args, 2, time_types, line);
-        uint16_t timed[] = {sem, sw_node(OP_MUX, FLAG_PURE, 0, until, sw_const(-1), deadline, 0)};
+        uint16_t timed[] = {sem, wait_deadline(p, line)};
         uint16_t timeout = sw_extern_call(p, "dispatch_semaphore_wait", integer, timed, 2, params, line);
         uint32_t done = cf_new_label(line);
         sw_node(OP_BRZ, 0, 0, timeout, WIRE_NONE, WIRE_NONE, done);
@@ -831,9 +835,20 @@ SwVal sw_stream_next(SwiftParser *p, SwVal v, int line) {
     require_wire(sem, line);
     store_word(base, WAITER, sem);
     sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
-    uint16_t args[] = {sem, sw_const(-1)};
+    uint16_t args[] = {sem, wait_deadline(p, line)};
     CType params[] = {ptr, {.base = TY_U64}};
-    sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    uint16_t timeout = sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    uint32_t release = cf_new_label(line), lost = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, timeout, WIRE_NONE, WIRE_NONE, release);
+    /* A producer may already have signalled while the wait timed out.
+     * Only the owner of the installed waiter may terminate the stream. */
+    sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
+    sw_node(OP_BRZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, load_word(base, WAITER), sem, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, lost);
+    store_word(base, WAITER, zero);
+    store_word(base, FINISHED, sw_const(RETURNED));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, lost);
+    sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, release);
     sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, retry);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, take);
