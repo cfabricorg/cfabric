@@ -998,6 +998,12 @@ int sw_parse_base_type(SwiftParser *p) {
         }
         if (!resolved && p->protocol_decl >= 0) {
             SwProtocol *pr = &p->protocols[p->protocol_decl];
+            for (int i = 0; i < pr->nbindings; i++)
+                if (!strcmp(name, pr->binding_names[i])) {
+                    t = pr->binding_types[i];
+                    resolved = 1;
+                    break;
+                }
             for (int i = 0; i < pr->nassocs; i++)
                 if (!strcmp(name, pr->assoc_names[i])) {
                     t = sw_type_intern(p, SW_T_ASSOC, p->protocol_decl, i);

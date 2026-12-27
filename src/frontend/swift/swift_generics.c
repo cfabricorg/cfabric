@@ -1666,6 +1666,13 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                                     int *alias_types, int line) {
     for (int pi = 0; pi < nproto; pi++) {
         SwProtocol *pr = &p->protocols[protos[pi]];
+        for (int k = 0; k < pr->nbindings; k++) {
+            int j = 0;
+            while (j < naliases && strcmp(alias_names[j], pr->binding_names[k])) j++;
+            if (j == naliases || alias_types[j] != pr->binding_types[k])
+                sw_die(line, "%s '%s' violates same-type constraint for '%s'",
+                       kind, name, pr->binding_names[k]);
+        }
         for (int ai = 0; ai < pr->nassocs; ai++) {
             int found = -1;
             for (int k = 0; k < naliases; k++)

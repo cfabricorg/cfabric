@@ -1756,16 +1756,28 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
     if (pr->resolution == 2) return;
     if (pr->resolution == 1) sw_die(pr->decl_line, "protocol inheritance cycle at '%s'", pr->name);
     pr->resolution = 1;
+    int used[SW_MAX_TYPEALIASES] = {0};
     for (int i = 0; i < pr->nparents; i++) {
         SwProtocol *base = &p->protocols[pr->parents[i]];
         sw_resolve_parent(p, base);
         pr->inherits[pr->parents[i]] = 1;
         for (int j = 0; j < p->protocol_count; j++)
             pr->inherits[j] |= base->inherits[j];
-        if (base->nassocs)
-            sw_die(pr->decl_line, "inheriting associated types is unsupported");
+        if (base->nassocs && base->nmethods)
+            sw_die(pr->decl_line, "inherited associated method requirements are unsupported");
+        for (int a = 0; a < base->nassocs; a++) {
+            int k = 0;
+            while (k < pr->nbindings && strcmp(pr->binding_names[k], base->assoc_names[a])) k++;
+            if (k == pr->nbindings)
+                sw_die(pr->decl_line, "missing same-type constraint for '%s'", base->assoc_names[a]);
+            used[k] = 1;
+        }
         for (int j = 0; j < base->nprops; j++) {
-            SwProtoProp *prop = &base->props[j];
+            SwProtoProp inherited = base->props[j];
+            if (base->nassocs)
+                inherited.type = sw_subst_protocol_type(p, inherited.type, pr->nbindings,
+                                                        pr->binding_names, pr->binding_types, pr->decl_line);
+            SwProtoProp *prop = &inherited;
             int k = sw_protocol_prop_index(pr, prop->name);
             if (k >= 0) {
                 if (pr->props[k].type != prop->type)
@@ -1796,6 +1808,8 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
             pr->methods[pr->nmethods++] = *m;
         }
     }
+    for (int k = 0; k < pr->nbindings; k++)
+        if (!used[k]) sw_die(pr->decl_line, "unknown inherited associated type '%s'", pr->binding_names[k]);
     pr->resolution = 2;
 }
 
@@ -2443,6 +2457,22 @@ void sw_protocol_def(SwiftParser *p) {
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, pr->parents, &pr->nparents, "protocol", pname, line);
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
+        sw_next(&p->lex);
+        do {
+            if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= 48)
+                sw_die(line, "expected inherited associated type after where");
+            if (pr->nbindings == SW_MAX_TYPEALIASES) sw_die(line, "too many protocol constraints");
+            for (int j = 0; j < pr->nbindings; j++)
+                if (!strcmp(pr->binding_names[j], p->lex.t.text))
+                    sw_die(line, "duplicate associated type constraint");
+            int k = pr->nbindings++;
+            strcpy(pr->binding_names[k], p->lex.t.text);
+            sw_next(&p->lex);
+            sw_expect_sym(p, "==");
+            pr->binding_types[k] = sw_parse_type(p);
+        } while (sw_accept_sym(p, ","));
+    }
     sw_expect_sym(p, "{");
     int saved_protocol_decl = p->protocol_decl;
     p->protocol_decl = idx;

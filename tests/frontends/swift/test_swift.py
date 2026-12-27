@@ -1533,6 +1533,22 @@ print(identity(Row(id: "first")), identity(Index(id: 7)))
         r = compiler("--lang=swift", "-e", "struct Plain { let x: Int }; struct Missing: Identifiable { " + field + " }")
         assert r.returncode != 0 and "Identifiable" in r.stderr, r.stderr
 
+def check_refined_id():
+    source = """protocol Record: Identifiable where ID == String {
+    var count: Int { get }
+}
+struct Entry: Record { let id: String; let count: Int }
+func show(_ row: any Record) { print(row.id, row.count) }
+show(Entry(id: "chat", count: 3))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "chat 3\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "protocol Row: Identifiable where ID == String {} ; struct Wrong: Row { let id: Int }")
+    assert r.returncode != 0 and "same-type constraint" in r.stderr, r.stderr
+    if sys.platform == "darwin":
+        r = compiler("--lang=swift", "-e", "import Foundation; protocol Row: Identifiable where ID == UUID {} ; struct Value: Row { let id: UUID }; let x = Value(id: UUID()); print(x.id == x.id)")
+        assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4514,6 +4530,7 @@ def run_fast_tier(s2_cases):
     check_main_callback()
     check_isolated_shared()
     check_identifiable()
+    check_refined_id()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
