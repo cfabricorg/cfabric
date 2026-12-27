@@ -88,6 +88,28 @@ print("finished")
     print("ChatTranscriptPin matched swiftc with logged storage calls across snapshot copies", flush=True)
 
 
+def compare_history_changes(sources, tmp):
+    source = (sources / "ChunkedChatStore.swift").read_text()
+    start = source.index("public final class ChatHistoryChanges")
+    end = source.index("\n}", start) + 2
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + source[start:end] + """
+let changes = ChatHistoryChanges()
+let path = URL(fileURLWithPath: "/tmp/sample")
+let revision = UUID()
+print(changes.isCommitted(count: 0))
+changes.committed(to: path, revision: revision, count: 8)
+let snapshot = changes.copy()
+changes.changed(from: 3)
+print(snapshot == changes, snapshot === changes)
+print(changes.start(in: path, revision: revision), snapshot.isCommitted(count: 8))
+""")
+    reference, result = compare_output(main, tmp, "history_changes")
+    if result != reference:
+        raise SystemExit(f"history_changes mismatch: expected {reference!r}, got {result!r}")
+    print("ChatHistoryChanges copy, equality and dirty range matched swiftc", flush=True)
+
+
 def compare_provider_policy(sources, tmp):
     main = tmp / "main.swift"
     main.write_text((sources / "ProviderPolicyError.swift").read_text() + """
@@ -582,6 +604,7 @@ def main():
         core = sources / "MaiCore"
         compare(core, tmp)
         compare_provider_policy(core, tmp)
+        compare_history_changes(core, tmp)
         compare_transcript_pin(core, tmp)
         compare_fragments(core, tmp)
         compare_titles(core, tmp)
