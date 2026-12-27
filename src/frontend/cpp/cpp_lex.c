@@ -488,6 +488,11 @@ static void lex_directive(LexFrame *f) {
             char *fcopy = strdup(cf_prelude_functional);
             lex_push_frame(fcopy, fcopy, "", f->line);
             lex_frames[lex_nframes - 1].bol = true;
+            if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
+                char *tcopy = strdup(cf_prelude_type_traits);
+                lex_push_frame(tcopy, tcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
         }
         /* <algorithm>/<vector>/<string> transitively provide std::swap
          * and std::move in libstdc++; mirror that with <utility>, which
@@ -498,7 +503,8 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "array") || !strcmp(hdr, "tuple") || !strcmp(hdr, "mutex") ||
             !strcmp(hdr, "thread") || !strcmp(hdr, "memory") ||
             !strcmp(hdr, "valarray") || !strcmp(hdr, "typeindex") ||
-            !strcmp(hdr, "complex") || !strcmp(hdr, "utility")) {
+            !strcmp(hdr, "complex") || !strcmp(hdr, "utility") ||
+            !strcmp(hdr, "functional")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);
                 lex_push_frame(tcopy, tcopy, "", f->line);

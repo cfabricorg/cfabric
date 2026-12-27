@@ -913,7 +913,8 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             "is_void", "is_array",
             "is_null_pointer", "is_member_pointer", "is_abstract",
             "is_polymorphic", "is_same", "is_lvalue_reference",
-            "is_rvalue_reference", "is_const", "is_volatile", "is_base_of", NULL
+            "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
+            "is_placeholder", "is_nothrow_default_constructible", NULL
         };
         bool is_builtin = false;
         for (int i = 0; builtin_traits[i]; i++)
@@ -1217,6 +1218,18 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
             if (!e->a || e->a->kind != CE_TYPEID) return false;
             CppType bt2 = resolve_decltype_type(e->a->type, NULL, e->line);
             *out = is_base_of_types(at, bt2) ? 1 : 0;
+            return true;
+        }
+        if (!strcmp(e->name, "is_placeholder")) {
+            int64_t pv2 = 0;
+            if (at.struct_id >= 0 && !at.ptr && !at.ndims) {
+                CppStruct *ps2 = &TU->structs[at.struct_id];
+                if (strstr(ps2->name, "integral_constant") && ps2->ntpl_args >= 2 &&
+                    (ps2->tpl_args[0].base == TY_I32 || ps2->tpl_args[0].base == TY_I64) &&
+                    ps2->tpl_vals[1] >= 1 && ps2->tpl_vals[1] <= 10)
+                    pv2 = ps2->tpl_vals[1];
+            }
+            *out = pv2;
             return true;
         }
         if (!strcmp(e->name, "is_same")) {
@@ -9060,22 +9073,58 @@ static CppValue lower_call(CppExpr *e) {
         int tidx = cpp_find_function_template(tplain);
         if (tidx < 0)
             cpp_die(e->line, "no function template '%s' for explicit instantiation", tplain);
-        CppType targs[16];
-        int64_t tvals[16];
-        for (int i = 0; i < callee->ntpl && i < 16; i++) {
+        const CppTemplate *tmpl = &TU->templates[tidx];
+        CppFunction *proto = (CppFunction *)&tmpl->proto_fn;
+        CppType bound[CPP_MAX_TPL_PARAMS];
+        bool has[CPP_MAX_TPL_PARAMS] = {0};
+        int64_t bvals[CPP_MAX_TPL_PARAMS] = {0};
+        bool bound_val[CPP_MAX_TPL_PARAMS] = {0};
+        memset(bound, 0, sizeof(bound));
+        for (int i = 0; i < callee->ntpl && i < 16 && i < tmpl->nparams; i++) {
             if (callee->tpl_is_value && callee->tpl_is_value[i]) {
                 int64_t vv;
                 CppExpr *ve = callee->tpl_exprs ? callee->tpl_exprs[i] : NULL;
                 if (!ve || !const_eval_local(ve, &vv))
                     cpp_die(e->line, "template argument is not a compile-time constant here");
-                tvals[i] = vv;
-                targs[i] = cpp_type_scalar(TY_I64);
+                bvals[i] = vv;
+                bound_val[i] = true;
+                bound[i] = cpp_type_scalar(TY_I64);
+                has[i] = true;
             } else {
-                targs[i] = callee->tpl_args[i];
-                tvals[i] = 0;
+                bound[i] = callee->tpl_args[i];
+                has[i] = true;
             }
         }
-        int fidx = cpp_instantiate_function_template(tidx, targs, tvals, callee->ntpl);
+        /* deduce any remaining parameters from the arguments */
+        for (int i = 0; i < e->nargs && i < proto->nparams; i++) {
+            const CppType *pat = &proto->params[i].type;
+            if (pat->template_param >= 0 && tmpl->param_is_value[pat->template_param]) {
+                int pi = pat->template_param;
+                if (bound_val[pi]) continue;
+                int64_t vv;
+                if (!const_eval_local(e->args[i], &vv)) continue;
+                bvals[pi] = vv;
+                bound_val[pi] = true;
+                continue;
+            }
+            if (pat->template_param >= 0 && has[pat->template_param] &&
+                pat->template_param < tmpl->nparams && !tmpl->param_is_value[pat->template_param])
+                continue;
+            {
+                noemit++;
+                CppValue av = lower_expr(e->args[i]);
+                noemit--;
+                CppType at2 = av.type;
+                if (at2.ptr > 0 && at2.ndims == 0 &&
+                    (e->args[i]->kind == CE_IDENT || e->args[i]->kind == CE_SCOPE_IDENT)) {
+                    CppVar *vv2 = var_lookup_scoped(e->args[i]->name);
+                    if (vv2 && vv2->type.ndims > 0 && !vv2->type.is_decayed)
+                        at2 = vv2->type;
+                }
+                (void)bind_tpl_pattern_v(pat, &at2, bound, has, tmpl, bvals, bound_val);
+            }
+        }
+        int fidx = cpp_instantiate_function_template(tidx, bound, bvals, tmpl->nparams);
         uint16_t w = invoke_free_exprs(&TU->fns[fidx], e->args, e->nargs, 0, false, e->line);
         return wrap_call_result(&TU->fns[fidx], w, e->line);
     }

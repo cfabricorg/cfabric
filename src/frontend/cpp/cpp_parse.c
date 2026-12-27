@@ -93,6 +93,7 @@ static int tpl_active_count;
 static char tpl_active_names[16][128];
 static bool tpl_active_is_value[16];
 static int make_complex_struct(CppType elem);
+static int make_placeholder_struct(CppType arg);
 static CppType parse_tpl_component_type(int line);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
@@ -224,7 +225,7 @@ static void const_add(CppTU *tu, const char *name, int64_t value) {
 }
 
 static CppTypedef *typedef_find(const char *name) {
-    for (int i = 0; i < P->ntypedef; i++)
+    for (int i = P->ntypedef - 1; i >= 0; i--)
         if (!strcmp(P->typedefs[i].name, name)) return &P->typedefs[i];
     return NULL;
 }
@@ -396,7 +397,7 @@ static void using_record(int in_ns, const char *qname, bool is_namespace) {
  * then legacy any-namespace fallback. */
 static CppTypedef *typedef_find_in_ns(int ns, const char *name, int depth) {
     if (depth > 8 || ns < 0) return NULL;
-    for (int i = 0; i < P->ntypedef; i++)
+    for (int i = P->ntypedef - 1; i >= 0; i--)
         if (P->typedefs[i].ns_id == ns && !strcmp(P->typedefs[i].name, name))
             return &P->typedefs[i];
     /* inline children */
@@ -2411,7 +2412,8 @@ static bool trait_name_is_builtin(const char *n) {
         "is_void", "is_array",
         "is_null_pointer", "is_member_pointer", "is_abstract",
         "is_polymorphic", "is_same", "is_lvalue_reference",
-        "is_rvalue_reference", "is_const", "is_volatile", "is_base_of", NULL
+        "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
+        "is_placeholder", "is_nothrow_default_constructible", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -2456,6 +2458,27 @@ static bool trait_compute(const char *n, const CppType *a) {
     if (!strcmp(n, "is_volatile")) return a->is_volatile != 0;
     if (!strcmp(n, "is_null_pointer"))
         return a->is_nullptr_t;
+    if (!strcmp(n, "is_nothrow_default_constructible")) {
+        if (a->ptr || a->ndims || a->is_ref) return false;
+        if (a->struct_id < 0) return trait_is_integral_t(a) || trait_is_floating_t(a);
+        {
+            CppStruct *s = &P->structs[a->struct_id];
+            /* a throwing destructor or a required-args-only ctor defeats it */
+            if (s->dtor_fn >= 0 && !P->fns[s->dtor_fn].is_noexcept &&
+                P->fns[s->dtor_fn].defined)
+                return false;
+            bool any_ctor = false, any_default = false;
+            for (int i = 0; i < s->nmethods; i++) {
+                CppFunction *mf = &P->fns[s->method_ids[i]];
+                if (!mf->is_ctor) continue;
+                any_ctor = true;
+                int req = mf->nparams - (mf->is_method ? 1 : 0);
+                while (req > 0 && mf->params[req - 1 + (mf->is_method ? 1 : 0)].deflt) req--;
+                if (req == 0) any_default = true;
+            }
+            return any_default || !any_ctor;
+        }
+    }
     if (!strcmp(n, "is_member_pointer"))
         return a->is_member_ptr != 0;
     if (!strcmp(n, "is_polymorphic"))
@@ -2480,12 +2503,71 @@ int cpp_make_trait_struct_same_for(CppType a1, CppType a2);
 
 int cpp_make_trait_struct_for(const char *tname, CppType arg) {
     /* recompute the same struct parse_trait_type would create */
-    bool dummy = false;
-    (void)dummy;
+    if (!strcmp(tname, "is_placeholder"))
+        return make_placeholder_struct(arg);
     return make_trait_struct(tname, arg, trait_compute(tname, &arg));
 }
 
 static bool type_is_at_least_base(CppType base, CppType derived);
+
+static int64_t placeholder_value(CppType a) {
+    if (a.struct_id < 0 || a.ptr || a.ndims) return 0;
+    CppStruct *s = &P->structs[a.struct_id];
+    if (!strstr(s->name, "integral_constant")) return 0;
+    if (s->ntpl_args < 2) return 0;
+    /* integral_constant<int, K> instantiation */
+    if (s->tpl_args[0].base != TY_I32 && s->tpl_args[0].base != TY_I64) return 0;
+    int64_t k = s->tpl_vals[1];
+    return (k >= 1 && k <= 10) ? k : 0;
+}
+
+static int make_placeholder_struct(CppType arg) {
+    char k1[128], name[512];
+    elem_key(&arg, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_is_placeholder_%s", k1);
+    if (arg.dt_expr || arg.is_decltype_auto) {
+        char suffix[64];
+        snprintf(suffix, sizeof(suffix), "_dt%p", (void *)arg.dt_expr);
+        strncat(name, suffix, sizeof(name) - strlen(name) - 1);
+    }
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    int64_t val = placeholder_value(arg);
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    {
+        CppGlobal *g = global_register();
+        char sq[256];
+        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
+        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
+        else snprintf(g->ns, sizeof(g->name), "%s", s->name);
+        snprintf(g->name, sizeof(g->name), "%s", "value");
+        g->type = cpp_type_scalar(TY_I32);
+        CppExpr *ie = cpp_alloc(sizeof(CppExpr));
+        memset(ie, 0, sizeof(*ie));
+        if (arg.dt_expr || arg.is_decltype_auto) {
+            ie->kind = CE_TRAITVAL;
+            snprintf(ie->name, sizeof(ie->name), "%s", "is_placeholder");
+            ie->type = arg;
+        } else {
+            ie->kind = CE_INT;
+            ie->ival = val;
+            ie->type = cpp_type_scalar(TY_I32);
+        }
+        g->init = ie;
+        g->struct_id = id;
+        g->ns_id = s->ns_id;
+        g->nctor_args = -1;
+        g->is_static = true;
+    }
+    return id;
+}
+
+int cpp_make_placeholder_for(CppType arg) { return make_placeholder_struct(arg); }
 
 static int make_is_base_of_struct(CppType base, CppType derived) {
     char k1[128], k2[128], name[512];
@@ -2694,6 +2776,24 @@ static CppType parse_trait_type(const char *tname) {
         }
         expect(TOP_RBRACK, "']' in trait array argument");
         if (arg.ndims < CPP_MAX_DIMS) arg.dims[arg.ndims++] = (int32_t)dimv;
+    }
+    if (!strcmp(tname, "is_placeholder")) {
+        tpl_arg_depth--;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        CppType t = cpp_type_scalar(TY_VOID);
+        t.struct_id = make_placeholder_struct(arg);
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            CppType out;
+            if (apply_seq_suffix(t, tok_at(1)->text, &out)) {
+                advance();
+                advance();
+                return out;
+            }
+            if (!strcmp(tok_at(1)->text, "value")) {
+                /* ::value in a type context is not a type; leave for caller */
+            }
+        }
+        return t;
     }
     if (!strcmp(tname, "is_base_of") && accept(TOP_COMMA)) {
         CppType arg2 = parse_tpl_component_type(line);
@@ -5208,7 +5308,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
         }
         CppTypedef *td = typedef_find_scoped(w);
-        if (td) {
+        if (td && !have_type) {
             CppType base = td->type;
             advance();
             if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {

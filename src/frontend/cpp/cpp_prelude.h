@@ -166,6 +166,18 @@ static const char cf_prelude_functional[] =
     "template <typename T> struct logical_or { bool operator()(const T &a, const T &b) const { return a || b; } };\n"
     "template <typename T> struct logical_not { bool operator()(const T &a) const { return !a; } };\n"
     "template <typename T> struct hash { typedef T argument_type; typedef unsigned long result_type; unsigned long operator()(const T &x) const { return 0; } };\n"
+    "namespace placeholders {\n"
+    "integral_constant<int, 1> _1;\n"
+    "integral_constant<int, 2> _2;\n"
+    "integral_constant<int, 3> _3;\n"
+    "integral_constant<int, 4> _4;\n"
+    "integral_constant<int, 5> _5;\n"
+    "integral_constant<int, 6> _6;\n"
+    "integral_constant<int, 7> _7;\n"
+    "integral_constant<int, 8> _8;\n"
+    "integral_constant<int, 9> _9;\n"
+    "integral_constant<int, 10> _10;\n"
+    "}\n"
     "}\n"
     "#endif\n";
 
@@ -363,6 +375,28 @@ static const char cf_prelude_locale[] =
     "}\n"
     "#endif\n";
 
+static const char cf_prelude_system_error[] =
+    "#ifndef __CF_PRELUDE_SYSTEM_ERROR\n"
+    "#define __CF_PRELUDE_SYSTEM_ERROR 1\n"
+    "namespace std {\n"
+    "class error_category {\n"
+    "public:\n"
+    "  virtual ~error_category() {}\n"
+    "  virtual const char *name() const noexcept { return \"\"; }\n"
+    "  virtual string message(int) const { return string(); }\n"
+    "  bool operator==(const error_category &o) const { return this == &o; }\n"
+    "  bool operator!=(const error_category &o) const { return this != &o; }\n"
+    "};\n"
+    "struct error_code {\n"
+    "  int ev;\n"
+    "  const error_category *cat;\n"
+    "  error_code() : ev(0), cat(0) {}\n"
+    "  error_code(int e, const error_category &c) : ev(e), cat(&c) {}\n"
+    "  const string &message() const;\n"
+    "};\n"
+    "}\n"
+    "#endif\n";
+
 static const CfPrelude cf_preludes[] = {
     {"cstdlib", "__CF_PRELUDE_CSTDLIB", cf_prelude_cstdlib},
     {"cstdio", "__CF_PRELUDE_CSTDIO", cf_prelude_cstdio},
@@ -380,6 +414,7 @@ static const CfPrelude cf_preludes[] = {
     {"cerrno", "__CF_PRELUDE_CERRNO", cf_prelude_cerrno},
     {"stdexcept", "__CF_PRELUDE_STDEXCEPT", cf_prelude_stdexcept},
     {"locale", "__CF_PRELUDE_LOCALE", cf_prelude_locale},
+    {"system_error", "__CF_PRELUDE_SYSTEM_ERROR", cf_prelude_system_error},
     {"errno.h", "__CF_PRELUDE_CERRNO", cf_prelude_cerrno},
     {NULL, NULL, NULL}
 };
