@@ -8322,6 +8322,24 @@ print(a.joined(), b.joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_all_satisfy():
+    source = r"""enum Part { case text(String), other }
+func good(_ parts: [Part]) -> Bool {
+  parts.allSatisfy({ part in
+    guard case .text(let s) = part else { return false }
+    return !s.isEmpty
+  })
+}
+print(good([]), good([.text("x")]), good([.text("x"), .other]), good([.text("")]))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true false false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11687,6 +11705,7 @@ def run_fast_tier(s2_cases):
     check_range_search()
     check_enumerated_map()
     check_array_snapshot()
+    check_all_satisfy()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
