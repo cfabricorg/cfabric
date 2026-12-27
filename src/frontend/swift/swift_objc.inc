@@ -443,6 +443,7 @@ static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
             sw_expect_sym(p, ".");
             if (!strcmp(p->lex.t.text, "caseInsensitive")) flags |= 1;
             else if (!strcmp(p->lex.t.text, "literal")) flags &= ~16;
+            else if (!strcmp(p->lex.t.text, "diacriticInsensitive")) flags |= 128;
             else if (!strcmp(p->lex.t.text, "backwards")) flags |= 4;
             else if (!strcmp(p->lex.t.text, "anchored")) flags |= 8;
             else sw_die(line, "unsupported String search option");
