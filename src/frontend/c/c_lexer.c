@@ -3715,6 +3715,7 @@ static void concat_string_tokens(void) {
 }
 
 #include "frontend/objc/classes.inc"
+#include "frontend/objc/types.inc"
 #include "frontend/objc/enumeration.inc"
 #include "frontend/objc/captures.inc"
 #include "frontend/objc/arc.inc"
@@ -3757,6 +3758,7 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     cursor = tokenize_text(base, base + start, base + s_pp_output.len, cursor);
     concat_string_tokens();
     if (g_cf.objc_mode) {
+        objc_prepare_types();
         if (find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0) objc_expand_arc();
         objc_expand_classes();
         objc_expand_enumeration();

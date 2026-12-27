@@ -271,3 +271,7 @@ done
 
 "$cf" --objc-compiler=cfabric --linker=cfabric -o "$dir/cocoa" tests/frontends/objc/cocoa.m
 "$dir/cocoa"
+
+"$cf" --objc-compiler=cfabric tests/frontends/objc/types.m
+"$cf" --objc-compiler=cfabric -o "$dir/types" tests/frontends/objc/types.m
+"$dir/types"

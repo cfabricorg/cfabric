@@ -136,6 +136,7 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
     oc_emit("__cf_imp_%u(id self, SEL _cmd", index);
     i = r + 1;
     unsigned n = 3;
+    char point[64] = "";
     do {
         size_t used = strlen(m->selector);
         oc_name(i++, m->selector + used, sizeof(m->selector) - used);
@@ -144,6 +145,17 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
             cf_die(oc_line, "Objective-C signature too long");
         strcat(m->selector, ":");
         unsigned e = oc_close(++i, TOK_LPAREN, TOK_RPAREN);
+        /* NSPoint is two floating-point register arguments on Darwin LP64. */
+        if (oc_is(i+1,"NSPoint") && e == i+2) {
+            if (*point || n + sizeof("{CGPoint=dd}") > sizeof(m->encoding))
+                cf_die(oc_line, "unsupported additional point argument");
+            oc_name(e+1, point, sizeof(point));
+            strcpy(m->encoding+n, "{CGPoint=dd}");
+            n += strlen(m->encoding+n);
+            oc_emit(", double __cf_x, double __cf_y");
+            i = e+2;
+            continue;
+        }
         m->encoding[n++] = oc_encoding(i + 1, e);
         oc_emit(",");
         oc_copy(i + 1, e);
@@ -154,7 +166,8 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
     m->body = i;
     m->end = oc_close(i, TOK_LBRACE, TOK_RBRACE) + 1;
     oc_emit(")");
-    for (unsigned j = m->body; j < m->end; j++) {
+    if (*point) oc_emit("{ NSPoint %s = {__cf_x,__cf_y};",point);
+    for (unsigned j = m->body + (*point != 0); j < m->end; j++) {
         if (j == m->end-1 && !strcmp(m->selector,"dealloc") && find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0)
             oc_emit("[__cf_super instance %s self dealloc];", cls->parent);
         if (oc_kind(j) == TOK_LBRACK && oc_is(j+1, "super")) {
