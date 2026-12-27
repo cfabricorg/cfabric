@@ -925,10 +925,8 @@ int sw_parse_base_type(SwiftParser *p) {
                 result = sw_type_intern(p, SW_T_UNIT, 0, 0);
             } else {
                 result = sw_parse_type(p);
-                if (result != SW_TYPE_BOOL && result != SW_TYPE_INT && result != SW_TYPE_STRING &&
-                    p->types[result].kind != SW_T_CALLBACK && p->types[result].kind != SW_T_MAIN_CALLBACK &&
-                    !sw_is_param(p, result))
-                    sw_die(line, "unsupported callback result");
+                /* Layout may still be pending for a later value type.
+                 * Validate the result buffer when emitting the call. */
             }
             if (effects) result = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, result);
             /* Zero means no parameter. Int itself has type id zero. */

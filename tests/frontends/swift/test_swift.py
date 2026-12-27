@@ -1549,6 +1549,26 @@ show(Entry(id: "chat", count: 3))
         r = compiler("--lang=swift", "-e", "import Foundation; protocol Row: Identifiable where ID == UUID {} ; struct Value: Row { let id: UUID }; let x = Value(id: UUID()); print(x.id == x.id)")
         assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
 
+def check_factory_results():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Factories {
+    let makeEncoder: @Sendable () -> JSONEncoder
+}
+struct Pair { let x: Int; let y: Int }
+func encoder() -> JSONEncoder { JSONEncoder() }
+func pair() -> Pair { Pair(x: 4, y: 7) }
+let f = Factories(makeEncoder: encoder)
+let create: () -> Pair = pair
+let p = create()
+let data = try! f.makeEncoder().encode(p.x + p.y)
+FileHandle.standardOutput.write(data)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "11", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4531,6 +4551,7 @@ def run_fast_tier(s2_cases):
     check_isolated_shared()
     check_identifiable()
     check_refined_id()
+    check_factory_results()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

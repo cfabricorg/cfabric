@@ -2588,11 +2588,7 @@ SwVal sw_primary(SwiftParser *p) {
                 (!fn->inout_mask || sw_is_struct(p, fn->ptypes[0]))) {
                 SwType ret = p->types[fn->ret_type];
                 int effectful = ret.kind == SW_T_EFFECT_RESULT;
-                int inner = effectful ? ret.inner : fn->ret_type;
                 int result = !effectful && !fn->has_result ? sw_type_intern(p, SW_T_UNIT, 0, 0) : fn->ret_type;
-                if (fn->has_result && inner != SW_TYPE_BOOL && inner != SW_TYPE_INT && inner != SW_TYPE_STRING &&
-                    p->types[inner].kind != SW_T_CALLBACK && p->types[inner].kind != SW_T_MAIN_CALLBACK)
-                    sw_die(line, "unsupported callback result for '%s'", tok.text);
                 if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
                     sw_die(line, "function references require native macOS");
                 int param = fn->nparams ? fn->ptypes[0] + 1 : 0;
@@ -2622,6 +2618,8 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
     if (p->types[type].kind == SW_T_MAIN_CALLBACK && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "calling a @MainActor callback requires main actor isolation");
     int result = p->types[type].inner;
+    if (sw_type_nvals(p, result) > SW_MAX_WIRES)
+        sw_die(line, "callback result exceeds the wire limit");
     unsigned slot = 0;
     uint32_t done = 0;
     if (optional) {
@@ -2658,14 +2656,18 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
                    .n = 2, .w = {value.w[0], sw_read_slot(slot)}};
 }
 
+static int sw_callable_field(SwiftParser *p, int type) {
+    SwTKind kind = p->types[type].kind;
+    return kind == SW_T_CALLBACK || kind == SW_T_MAIN_CALLBACK || kind == SW_T_INOUT_CALLBACK;
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     SwVal v = sw_primary(p);
     for (;;) {
         if (v.type >= 0 && p->lex.t.kind == SW_SYM) {
             int optional = sw_is_optional(p, v.type);
             int type = optional ? p->types[v.type].inner : v.type;
-            if ((p->types[type].kind == SW_T_CALLBACK || p->types[type].kind == SW_T_MAIN_CALLBACK ||
-                 p->types[type].kind == SW_T_INOUT_CALLBACK) &&
+            if (sw_callable_field(p, type) &&
                 !strcmp(p->lex.t.text, optional ? "?" : "(")) {
                 v = sw_invoke_callback(p, v, optional, p->lex.t.line);
                 continue;
@@ -3111,7 +3113,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (sw_is_class(p, v.type)) {
             SwClass *cd = &p->classes[p->types[v.type].ref];
             int fi = sw_class_field_index(cd, field);
-            if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+            if (fi >= 0 && (sw_callable_field(p, cd->fields[fi].type) || !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
                 if (v.n != 1) sw_die(line, "malformed class value");
                 uint16_t obj = v.w[0];
                 v = sw_class_load_field(p, cd, fi, obj, line);
@@ -3192,7 +3194,7 @@ SwVal sw_postfix(SwiftParser *p) {
             sw_die(line, "member access on a non-struct value");
         SwStruct *sd = &p->structs[p->types[v.type].ref];
         int fi = sw_struct_field_index(sd, field);
-        if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+        if (fi >= 0 && (sw_callable_field(p, sd->fields[fi].type) || !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
             v = sw_struct_field(p, v, fi);
             continue;
         }
