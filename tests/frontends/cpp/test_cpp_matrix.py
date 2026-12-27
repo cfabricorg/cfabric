@@ -12,8 +12,13 @@ Runs every example corpus cell-by-cell across backends:
 Corpora (single source of truth, no duplication):
   * CASES / FAIL_CASES imported from test_cpp.py (baked expected output),
   * tests/programs-cpp/*.cpp (optional <stem>.in stdin sidecar),
-  * examples/cpp/*.cpp big examples (optional <stem>.in stdin and
-    <stem>.timeout sidecars; default timeout 60s).
+  * examples/cpp/*.cpp big examples (optional <stem>.in stdin,
+    <stem>.args argv, and <stem>.timeout sidecars; default timeout 60s).
+
+Perf (--perf): per-backend compile time, artifact/code size and run time.
+CFabric numbers come from `--stats` telemetry (stderr, stdout untouched);
+host numbers are wall-clock build/run times and the executable file size.
+JIT/noopt report code bytes as size (no artifact file exists).
 
 Oracle: for corpus examples without baked expectations, the two host
 compilers are the oracle — they must agree with each other (else the
@@ -28,8 +33,11 @@ import argparse
 import importlib.util
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -68,12 +76,40 @@ def run(cmd, inp, timeout, env_extra=None):
         env.update(env_extra)
     try:
         r = subprocess.run(cmd, input=inp, capture_output=True, text=True,
-                           timeout=timeout, env=env)
+                           timeout=timeout, env=env, cwd=ROOT)
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired:
         return "timeout", "", ""
     except Exception as e:  # noqa: BLE001
         return f"error:{e}", "", ""
+
+
+def run_timed(cmd, inp, timeout, env_extra=None):
+    t0 = time.perf_counter()
+    rc, out, err = run(cmd, inp, timeout, env_extra)
+    return rc, out, err, (time.perf_counter() - t0) * 1000.0
+
+
+def parse_stats(err):
+    """Extract (compile_ms, exec_ms, code_bytes) from CFabric `--stats`."""
+    m = re.search(r"compile=([\d.]+)\s*(us|ms|s)", err or "")
+    compile_ms = None
+    if m:
+        compile_ms = float(m.group(1)) * {"us": 0.001, "ms": 1.0, "s": 1000.0}[m.group(2)]
+    m = re.search(r"exec=([\d.]+)\s*(us|ms|s)", err or "")
+    exec_ms = None
+    if m:
+        exec_ms = float(m.group(1)) * {"us": 0.001, "ms": 1.0, "s": 1000.0}[m.group(2)]
+    m = re.search(r"code=(\d+)\s*B", err or "")
+    code_bytes = int(m.group(1)) if m else None
+    return compile_ms, exec_ms, code_bytes
+
+
+def sidecar_args(path):
+    af = path.with_suffix(".args")
+    if af.is_file():
+        return shlex.split(af.read_text())
+    return []
 
 
 class Backend:
@@ -88,21 +124,36 @@ class Backend:
             return self.cxx is not None
         return CFABRIC.is_file()
 
-    def build_and_run(self, src_path, inp, timeout, tmp):
-        if self.kind == "jit":
-            return run([str(CFABRIC), str(src_path)], inp, timeout)
-        if self.kind == "noopt":
-            return run([str(CFABRIC), str(src_path)], inp, timeout,
-                       {"CF_NO_OPT": "1"})
+    def build_and_run(self, src_path, inp, timeout, tmp, argv=()):
+        metrics = {"compile_ms": None, "run_ms": None, "size_bytes": None}
+        if self.kind in ("jit", "noopt"):
+            env = {"CF_NO_OPT": "1"} if self.kind == "noopt" else None
+            rc, out, err, wall = run_timed(
+                [str(CFABRIC), "--stats", str(src_path), *argv], inp, timeout, env)
+            compile_ms, exec_ms, code_bytes = parse_stats(err)
+            metrics["compile_ms"] = compile_ms if compile_ms is not None else wall
+            metrics["run_ms"] = exec_ms if exec_ms is not None else wall
+            metrics["size_bytes"] = code_bytes
+            return rc, out, err, metrics
         exe = tmp / f"{src_path.stem}.{self.name}.exe"
         if self.kind == "exe":
-            rc, out, err = run([str(CFABRIC), "-o", str(exe), str(src_path)], "", timeout)
+            rc, out, err, wall = run_timed(
+                [str(CFABRIC), "--stats", "-o", str(exe), str(src_path)], "", timeout)
+            compile_ms, _exec_ms, code_bytes = parse_stats(err)
+            metrics["compile_ms"] = compile_ms if compile_ms is not None else wall
+            metrics["code_bytes"] = code_bytes
         else:  # host
-            rc, out, err = run([self.cxx, "-std=c++17", "-w", f"-O{self.opt}",
-                                "-o", str(exe), str(src_path)], "", timeout)
+            rc, out, err, wall = run_timed(
+                [self.cxx, "-std=c++17", "-w", f"-O{self.opt}",
+                 "-o", str(exe), str(src_path)], "", timeout)
+            metrics["compile_ms"] = wall
         if rc != 0:
-            return rc, out, err
-        return run([str(exe)], inp, timeout)
+            return rc, out, err, metrics
+        if exe.is_file():
+            metrics["size_bytes"] = exe.stat().st_size
+        rc, out, err, wall = run_timed([str(exe), *argv], inp, timeout)
+        metrics["run_ms"] = wall
+        return rc, out, err, metrics
 
 
 def backends():
@@ -124,7 +175,8 @@ def collect_examples(only, suite):
         if only and only not in f"case:{name}":
             continue
         examples.append({"name": f"case:{name}", "kind": "case", "src_text": src,
-                         "stdin": inp, "expected": (out, code), "timeout": 30})
+                         "stdin": inp, "expected": (out, code), "timeout": 30,
+                         "argv": []})
     if PROGRAMS_DIR.is_dir():
         for path in sorted(PROGRAMS_DIR.glob("*.cpp")):
             if only and only not in f"prog:{path.stem}":
@@ -133,7 +185,8 @@ def collect_examples(only, suite):
             inp = inp_file.read_text() if inp_file.is_file() else ""
             examples.append({"name": f"prog:{path.stem}", "kind": "program",
                              "src_path": path, "stdin": inp, "expected": None,
-                             "timeout": sidecar_timeout(path, 60)})
+                             "timeout": sidecar_timeout(path, 60),
+                             "argv": sidecar_args(path)})
     if EXAMPLES_DIR.is_dir():
         for path in sorted(EXAMPLES_DIR.glob("*.cpp")):
             if only and only not in f"ex:{path.stem}":
@@ -142,7 +195,8 @@ def collect_examples(only, suite):
             inp = inp_file.read_text() if inp_file.is_file() else ""
             examples.append({"name": f"ex:{path.stem}", "kind": "example",
                              "src_path": path, "stdin": inp, "expected": None,
-                             "timeout": sidecar_timeout(path, 60)})
+                             "timeout": sidecar_timeout(path, 60),
+                             "argv": sidecar_args(path)})
     return examples
 
 
@@ -155,10 +209,11 @@ def check_example(ex, bks, tmp):
     results = {}
     for bk in bks:
         if not bk.available():
-            results[bk.name] = ("skip", "", "")
+            results[bk.name] = ("skip", "", "", {})
             continue
-        rc, out, err = bk.build_and_run(src_path, ex["stdin"], ex["timeout"], tmp)
-        results[bk.name] = (rc, out, err)
+        rc, out, err, metrics = bk.build_and_run(
+            src_path, ex["stdin"], ex["timeout"], tmp, ex.get("argv", ()))
+        results[bk.name] = (rc, out, err, metrics)
     return results
 
 
@@ -172,12 +227,12 @@ def verdicts_for(ex, results, bnames):
     if ex["expected"] is not None:
         exp_out, exp_code = ex["expected"]
         consensus = (exp_code, exp_out)
-        for n, (rc, out, err) in host_results.items():
+        for n, (rc, out, err, _m) in host_results.items():
             if (rc, out) != consensus:
                 notes.append(f"{n} disagrees with baked expectation")
                 quarantined = True
     elif host_results:
-        vals = {(rc, out) for rc, out, _ in host_results.values()}
+        vals = {(rc, out) for rc, out, _e, _m in host_results.values()}
         if len(vals) == 1:
             consensus = next(iter(vals))
         else:
@@ -191,7 +246,7 @@ def verdicts_for(ex, results, bnames):
                     break
     verdict = {}
     for n in bnames:
-        rc, out, err = results[n]
+        rc, out, err = results[n][0], results[n][1], results[n][2]
         if rc == "skip":
             verdict[n] = "skip"
         elif consensus is None:
@@ -210,6 +265,8 @@ def main():
     ap.add_argument("--json", default="", help="write JSON report to this path")
     ap.add_argument("--timeout", type=int, default=0,
                     help="per-run timeout seconds (0 = per-example default)")
+    ap.add_argument("--perf", action="store_true",
+                    help="print compile/run time and size table for examples/cpp")
     args = ap.parse_args()
 
     assert CFABRIC.is_file(), "run `make cfabric` first"
@@ -233,7 +290,8 @@ def main():
         verdict, quarantined, notes, consensus = verdicts_for(ex, results, bnames)
         return ex["name"], verdict, quarantined, notes, {
             n: {"rc": str(results[n][0]), "stdout": results[n][1][:2000],
-                "stderr": results[n][2][:2000]} for n in bnames}
+                "stderr": results[n][2][:2000],
+                "metrics": results[n][3]} for n in bnames}
 
     if args.jobs > 1 and len(examples) > 1:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -288,6 +346,26 @@ def main():
     for n in bnames:
         p, t = totals[n]
         print(f"{n:20s} {p}/{t} pass" + ("" if n.startswith("cfabric") else " (oracle)"))
+
+    if args.perf:
+        print()
+        print("perf (examples/cpp): compile_ms / run_ms / size_bytes")
+        print(f"{'example':38s} {'backend':16s} {'compile_ms':>11s} {'run_ms':>10s} {'size_bytes':>11s}")
+        print("-" * 90)
+        for name in sorted(rows):
+            if not name.startswith("ex:"):
+                continue
+            for n in bnames:
+                det = rows[name]["detail"].get(n) or {}
+                if det.get("rc") == "skip":
+                    continue
+                met = det.get("metrics") or {}
+                def fmt_ms(v):
+                    return "-" if v is None else f"{v:.1f}"
+                def fmt_sz(v):
+                    return "-" if v is None else str(v)
+                print(f"{name[:37]:38s} {n:16s} {fmt_ms(met.get('compile_ms')):>11s} "
+                      f"{fmt_ms(met.get('run_ms')):>10s} {fmt_sz(met.get('size_bytes')):>11s}")
 
     if args.json:
         Path(args.json).write_text(json.dumps(

@@ -4870,7 +4870,10 @@ static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
                 types[nw].ptr = 1;
             } else if (p->type.ndims > 0) {
                 CppValue lv = lower_lvalue(args[ai]);
-                wires[nw] = lv.addr;
+                /* a decayed array parameter forwards its pointee: the slot
+                 * holds a pointer value, not the array itself */
+                wires[nw] = lv.type.is_decayed ? load_at(lv.addr, &lv.type, 0)
+                                               : lv.addr;
                 types[nw] = decay_type(&p->type);
             } else {
                 CppValue v = lower_expr(args[ai]);
@@ -7464,7 +7467,10 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
                 nw++;
             } else if (p->type.ndims > 0) {
                 CppValue lv = lower_lvalue(args[ai]);
-                wires[nw] = lv.addr;
+                /* a decayed array parameter forwards its pointee: the slot
+                 * holds a pointer value, not the array itself */
+                wires[nw] = lv.type.is_decayed ? load_at(lv.addr, &lv.type, 0)
+                                               : lv.addr;
                 types[nw] = decay_type(&p->type);
                 nw++;
             } else {
