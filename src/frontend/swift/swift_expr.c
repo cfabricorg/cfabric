@@ -944,10 +944,14 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         sw_die(line, "malformed %s self value", type_name);
     SwVal args[64];
     unsigned nargs = 0;
-    if (!strcmp(m->name, "[]")) {
+    if (!strcmp(m->name, "[]") || !strcmp(m->name, "[]=")) {
         sw_expect_sym(p, "[");
         args[nargs++] = sw_typed_expr(p, m->ptypes[0]);
         sw_expect_sym(p, "]");
+        if (m->is_mutating) {
+            sw_expect_sym(p, "=");
+            args[nargs++] = sw_typed_expr(p, m->ptypes[1]);
+        }
     } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
         char labels[16][48];
         SwStruct *sd = &p->structs[p->types[type_id].ref];

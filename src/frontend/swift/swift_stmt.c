@@ -2506,8 +2506,15 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         }
     }
     int typed_array = receiver && receiver->type >= 0 && p->types[receiver->type].kind == SW_T_VALUE_ARRAY;
+    int subscript_setter = 0;
+    if (receiver && sw_is_struct(p, receiver->type)) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        subscript_setter = !strcmp(look.t.text, "[") &&
+            sw_struct_method_index(&p->structs[p->types[receiver->type].ref], "[]=") >= 0;
+    }
     if (tok.kind == SW_ID && sw_assignment_ahead(&p->lex,
-            observed_path || typed_array || (!receiver && sw_find_var(p, "self")))) {
+            subscript_setter || observed_path || typed_array || (!receiver && sw_find_var(p, "self")))) {
         int saw_field = 0, saw_bang = 0;
         uint32_t missing = UINT32_MAX;
         SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang, &missing);
@@ -2522,6 +2529,17 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             !(p->in_mutating_method && !strcmp(rootv->name, "self")))
             sw_die(tok.line, "cannot assign to immutable value '%s'", tok.text);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+            if (sw_is_struct(p, lv.type)) {
+                SwStruct *sd = &p->structs[p->types[lv.type].ref];
+                int si = sw_struct_method_index(sd, "[]=");
+                if (si < 0) sw_die(tok.line, "cannot assign to a read-only subscript");
+                if (rootv && !rootv->is_var && lv.lv_var == rootv &&
+                    !(p->in_mutating_method && !strcmp(rootv->name, "self")))
+                    sw_die(tok.line, "cannot assign to immutable value '%s'", tok.text);
+                sw_value_call_method(p, lv.type, sd->name, &sd->methods[si], lv, tok.line);
+                (void)sw_accept_sym(p, ";");
+                goto assigned;
+            }
             int line = p->lex.t.line;
             sw_next(&p->lex);
             SwVal index = sw_expr(p, 1);

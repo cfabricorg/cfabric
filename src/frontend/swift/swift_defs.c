@@ -3401,6 +3401,28 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             m->body_tok = p->lex.t;
         }
         sw_expect_sym(p, "{");
+        if (!strcmp(m->name, "[]") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get")) {
+            sw_next(&p->lex);
+            sw_skip_block(p);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
+                if (sd->nmethods == SW_MAX_STRUCT_METHODS || g_cf.core_count >= MAX_CORES)
+                    sw_die(sig.line, "too many struct methods");
+                sw_next(&p->lex);
+                char params[16][48] = {{0}, "newValue"};
+                strcpy(params[0], m->pnames[0]);
+                if (sw_accept_sym(p, "(")) {
+                    if (p->lex.t.kind != SW_ID) sw_die(sig.line, "expected setter parameter");
+                    snprintf(params[1], sizeof(params[1]), "%s", p->lex.t.text);
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, ")");
+                }
+                int types[16] = {m->ptypes[0], m->ret_type};
+                SwFunc *setter = &sd->methods[sd->nmethods++];
+                sw_store_callable(setter, "[]=", g_cf.core_count++, params, types, 2, SW_TYPE_VOID,
+                                  m->flat_arity + sw_value_arg_count(sw_type_nvals(p, m->ret_type)));
+                setter->is_mutating = 1;
+            }
+        }
     }
     p->type_scope = outer;
     p->lex = saved;
@@ -6752,8 +6774,29 @@ void sw_struct_functions(SwiftParser *p) {
             p->lex.pos = m->body_pos;
             p->lex.line = m->body_line;
             p->lex.t = m->body_tok;
+            SwLexer look = p->lex;
+            sw_next(&look);
+            int accessors = !strcmp(mname, "[]") && look.t.kind == SW_ID && !strcmp(look.t.text, "get");
+            if (accessors) {
+                sw_expect_sym(p, "{");
+                sw_expect_word(p, "get");
+            }
             sw_emit_value_callable(p, sd->name, sd->type_id, m, m->pnames, m->ptypes,
                                    m->nparams, mline, -1);
+            if (accessors) {
+                int si = sw_struct_method_index(sd, "[]=");
+                if (si >= 0) {
+                    SwFunc *setter = &sd->methods[si];
+                    sw_expect_word(p, "set");
+                    if (sw_accept_sym(p, "(")) {
+                        sw_expect_word(p, setter->pnames[1]);
+                        sw_expect_sym(p, ")");
+                    }
+                    sw_emit_value_callable(p, sd->name, sd->type_id, setter, setter->pnames,
+                                           setter->ptypes, setter->nparams, mline, -1);
+                }
+                sw_expect_sym(p, "}");
+            }
             (void)sw_accept_sym(p, ";");
         } else {
             sw_die(p->lex.t.line, "expected a field or func in struct '%s'", sd->name);

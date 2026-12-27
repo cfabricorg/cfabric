@@ -11782,6 +11782,30 @@ print(valid("a-z_9"), valid("A"), valid("ç"), valid(""))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_write_subscript():
+    source = r"""struct Settings {
+    var profiles: [String: String] = [:]
+    subscript(profile: String) -> String? {
+        get { profiles[profile] }
+        set { profiles[profile] = newValue }
+    }
+}
+var settings = Settings()
+settings["fast"] = "small"
+let before = settings
+settings["fast"] = nil
+print(before["fast"] ?? "-", settings["fast"] == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "small true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    bad = compiler("--lang=swift", "-e", source.replace("var settings =", "let settings ="))
+    assert bad.returncode != 0 and "immutable" in bad.stderr, bad.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15325,6 +15349,7 @@ def run_fast_tier(s2_cases):
     check_foundation_rounding()
     check_keyed_corruption()
     check_utf8_predicate()
+    check_write_subscript()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
