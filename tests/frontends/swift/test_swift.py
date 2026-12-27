@@ -10736,6 +10736,27 @@ print(String(decoding: s.utf8.suffix(0), as: UTF8.self).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_init_array_field():
+    source = r"""struct Row { var text: String }
+struct List {
+    var rows: [Row]
+    init(_ input: [Row]) {
+        rows = input
+        for i in rows.indices { rows[i].text = rows[i].text + "!" }
+    }
+}
+let input = [Row(text: "a"), Row(text: "b")]
+let list = List(input)
+print(list.rows[1].text, input[1].text)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "b! b\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14234,6 +14255,7 @@ def run_fast_tier(s2_cases):
     check_set_contains_function()
     check_reversed_enumerated()
     check_utf8_suffix()
+    check_init_array_field()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

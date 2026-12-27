@@ -1031,6 +1031,7 @@ uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words, int line);
 void sw_array_receiver_ok(SwiftParser *p, SwVal v, const char *name, int line, SwArrayMut *m);
 void sw_array_mut_commit(SwiftParser *p, SwArrayMut *m, int line);
 uint16_t sw_value_array_index(SwiftParser *p, SwVal v, SwVal index, int line);
+void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line);
 void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index, SwVal value, int line);
 void sw_array_forget_capacity(SwiftParser *p, SwVar *v);
 SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line);

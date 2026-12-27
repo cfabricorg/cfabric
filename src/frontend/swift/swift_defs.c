@@ -1885,12 +1885,16 @@ int sw_initializer_assignment(SwiftParser *p) {
         sw_next(&p->lex);
         SwVal key = sw_expr(p, 1);
         sw_expect_sym(p, "]");
-        sw_expect_sym(p, "=");
-        SwVal value = sw_typed_expr(p, p->types[type].inner);
         /* Alias just this initialized field. Stored-property observers
          * become active only after initialization completes. */
         SwVal dest = {.type = type, .n = 2, .lv_var = self, .lv_off = sd->field_off[i]};
         for (int j = 0; j < 2; j++) dest.w[j] = sw_read_slot(self->slots[dest.lv_off + j]);
+        if (p->types[type].kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, ".")) {
+            sw_assign_element_field(p, dest, key, line);
+            return 1;
+        }
+        sw_expect_sym(p, "=");
+        SwVal value = sw_typed_expr(p, p->types[type].inner);
         if (p->types[type].kind == SW_T_DICT) sw_dict_access(p, dest, key, &value, line);
         else sw_array_assign_lvalue(p, dest, key, value, line);
         return 1;

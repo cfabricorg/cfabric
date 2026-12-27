@@ -1622,7 +1622,7 @@ void sw_for(SwiftParser *p) {
  * existing direct-variable assignment fast paths. */
 /* Value arrays share snapshots. Copy the live words once, then use the
  * ordinary field store on the new element before publishing the array. */
-static void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line) {
+void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line) {
     int elem = p->types[array.type].inner;
     if (!sw_is_struct(p, elem)) sw_die(line, "expected a struct array element");
     if (!array.lv_var || (!array.lv_var->is_var &&
