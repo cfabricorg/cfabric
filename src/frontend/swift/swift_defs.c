@@ -1504,10 +1504,16 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             }
             inout_mask |= 1u << nparams;
         }
+        int default_pos = p->lex.pos;
         if ((defaults || actor) && sw_accept_sym(p, "=")) {
             SwType param = p->types[ptypes[nparams]];
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+                sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_STRING &&
+                       p->lex.t.kind == SW_STR && !p->lex.t.interp) {
+                /* Replay from just after '=' to retain raw delimiter and escape handling. */
+                defaults->default_int[nparams] = default_pos;
                 sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_INT &&
                        (p->lex.t.kind == SW_INT || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "-")))) {

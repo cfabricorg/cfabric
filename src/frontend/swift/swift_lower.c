@@ -995,6 +995,14 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
 
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
+    if (type == SW_TYPE_STRING) {
+        SwLexer literal = p->lex;
+        literal.pos = (int)f->default_int[index];
+        literal.line = line;
+        sw_next(&literal);
+        if (literal.t.kind != SW_STR || literal.t.interp) sw_die(line, "invalid string default");
+        return sw_literal_value(p, &literal.t, line);
+    }
     if (type == SW_TYPE_INT || type == SW_TYPE_BOOL)
         return (SwVal){.type = type, .n = 1, .w = {sw_const(f->default_int[index])}};
     if (p->types[type].kind == SW_T_CALLBACK) {

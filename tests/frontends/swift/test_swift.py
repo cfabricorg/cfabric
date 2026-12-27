@@ -1108,6 +1108,18 @@ print(result.model.id)
     assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
 
 
+def check_actor_string_defaults():
+    source = """actor Runtime {
+    func allocateProcess(agentID: String, task: String = "") -> String { agentID + task }
+}
+func status(_ label: String = "ready") -> String { label }
+let r = Runtime()
+print(await r.allocateProcess(agentID: "a"), await r.allocateProcess(agentID: "b", task: "2"), status())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "a b2 ready\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4064,6 +4076,7 @@ def run_fast_tier(s2_cases):
     check_actor_noop()
     check_actor_messages()
     check_actor_late_result()
+    check_actor_string_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
