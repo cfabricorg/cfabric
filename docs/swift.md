@@ -227,12 +227,12 @@ Inheriting associated types or generic requirements is unsupported.
 
 ## Value structs and JSON on macOS
 
-Concrete structs can contain up to 32 stored fields within the 32-word
+Concrete structs can contain up to 64 stored fields within the 96-word
 flattened value limit and up to 32 instance methods including getters. An explicit initializer accepts named parameters and
 a sequence of `self.field = expression` assignments. Parameter names, order
 and types can differ from the stored fields. Defaults include integer, string
-and Boolean literals, static constants, `nil`, `[]`, `UUID()` and no-argument
-class construction. Typed fields and initializer parameters can also default
+and Boolean literals, static constants, `nil`, `[]`, `UUID()` and constructor
+calls with supported arguments. Typed fields and initializer parameters can also default
 to a payload-free enum case such as `status: Status = .active`. Omitted
 constructor arguments create fresh instances.
 Concrete structs conforming to `ExpressibleByStringLiteral` can implement
@@ -301,8 +301,8 @@ Enum payloads can refer to concrete types declared in later files.
 Arrays and dictionaries can break cycles between structs and enums.
 Recursive inline storage is rejected.
 
-Free functions and nonmutating concrete struct and enum methods accept
-`inout` struct parameters. Pass a whole mutable variable with `&`. The
+Free functions, class methods and nonmutating concrete struct and enum
+methods accept `inout` struct and `inout Int` parameters. Pass a whole mutable variable with `&`. The
 caller copies the fields in and writes them back on return. Passing the
 same variable twice as `inout` in one call is rejected.
 
@@ -576,8 +576,8 @@ S2 additions:
   fallbacks, and printing quotes nested String payloads. S12a extends this to
   arbitrary nested optional chains (`String??`, `[Int]??`, including
   `.some(nil)`/`.some(.some(v))`, nested bindings and equality) with recursive
-  tag storage and payload copy masks. Native actors also support optional
-  string fields. Assignments snapshot the live bytes in the field arena.
+  tag storage and payload copy masks. Native actors support String and optional
+  String fields. Assignment and append preserve earlier reply snapshots.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
   field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
@@ -590,11 +590,20 @@ S2 additions:
 - reference classes (S4a): `class Name { var field: Type; init(...) { self.field = ... }
   func method(...) -> T { ... } }`, implicit `self`, field reads/writes, method
   calls, aliasing with reference mutation (`let b = a; b.field = 10` affects
-  `a.field`), class optionals, and identity `===` / `!==`. Objects are allocated
-  from a bounded 512-word bump arena in the global data segment, with field
-  access through the existing volatile 64-bit memory path; there is no
-  deallocation or ARC. Class fields can default to nonnegative integer
-  literals, Bool literals or a fresh macOS `NSLock()`. A class with defaults
+  `a.field`), class optionals, and identity `===` / `!==`.
+  Instance methods support overloads by labels, arguments and defaults.
+  Classes can implement `Equatable` with an explicit `static func ==`.
+  Objects use a bounded 512-word bump arena. Reference counts track
+  classes with `deinit` and classes owning those references. Parameters
+  and `self` borrow their arguments. Local copies, returns, stored fields,
+  optionals, structs and active enum payloads retain managed references.
+  The last release calls `deinit` before releasing the stored fields.
+  Destruction does not reclaim arena space or break strong cycles.
+  General ARC remains incomplete. Collection insertion and conversions
+  to `Any` or protocol boxes reject managed references.
+  Field defaults include signed integers, booleans and fresh macOS
+  `NSLock()` and `UUID()` values. Foundation `Data` fields can snapshot
+  UTF-8 bytes and append data or a byte literal. A class with defaults
   for every field can omit its initializer. Read-only computed properties
   accept a single expression or return statement, optionally inside `get`.
   Unqualified field references resolve to the instance after local lookup. Inheritance and class methods
@@ -812,7 +821,7 @@ S2 additions:
   callee can change the length, a variable that has been passed `&` loses its
   literal capacity for later constant-index and slice diagnostics; those checks
   stay best-effort. Element borrows (`&a[i]`), overlapping `&a, &a` in one call,
-  scalar inout types, and `inout [Int]` on methods, protocol requirements or
+  scalar inout types other than Int, and `inout [Int]` on methods, protocol requirements or
   actors remain diagnosed. Recursive functions that only borrow their array
   through `inout` parameters work, because the callee allocates no per-site
   storage of its own. S6e adds the dynamic members `isEmpty`, `first`/`last`
@@ -842,6 +851,9 @@ S2 additions:
   and `joined(separator:)`. Each join measures the output and allocates it
   once in the same bounded arena. `.utf8.count` counts bytes.
   `.count` counts Unicode scalars, so combined graphemes can differ from Swift.
+  `String.Index` is distinct from Int. The start and end indices,
+  `index(after:)`, `index(before:)`, character subscripts and range
+  slices use scalar boundaries. Convert a slice with `String(slice)`.
   `.first` returns an optional `Character` holding a copy of the first scalar.
   `Character` literals and `Set<Character>` elements support one Unicode scalar
   per character. Extended grapheme clusters are unsupported.
@@ -1046,7 +1058,8 @@ S2 additions:
   space-separated. Nested struct values use CFabric's canonical `Point(...)`
   spelling without Swift's module-qualified reflection prefix.
 
-Struct/tuple/optional flattening is capped at 16 fields / 32 wires.
+Flattened values including optional tags are limited to 96 words. Concrete
+structs allow 64 fields and enums allow 64 cases.
 
 ## RTL lowering
 

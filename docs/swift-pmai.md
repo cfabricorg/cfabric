@@ -30,7 +30,7 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
 compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, at `29080836`.
+used a changing local checkout of pmai, at `0d250fe1`.
 
 ## Reproduce the build probes
 
@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `ChunkedChatStore.swift:88` declares a class `deinit`. |
+| MaiCore | 147 | `LFMToolCallParser.swift:49` uses `ArraySlice<Unicode.Scalar>`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -73,12 +73,18 @@ getters even when the extension precedes the actor. Compiling just
 `AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
-The declaration scan reaches `ChunkedChatStore.swift`, the 74th sorted
-file. This measures the first diagnostic only. The compiler still needs
-to resolve the declarations and compile the method bodies.
-`ChatTranscriptPin.deinit` releases file pins. Calling it correctly requires
-tracking the last reference, including references copied into other values.
-The current class arena does not provide that lifetime information.
+The first declaration diagnostic moved from `ChunkedChatStore.swift:88`
+to `LFMToolCallParser.swift:49`. The latter stores an
+`ArraySlice<Unicode.Scalar>` and consumes it with `first` and `dropFirst()`.
+This position measures declaration scanning only. Resolving types and
+compiling method bodies can still fail in earlier files.
+
+Two comparisons exercise complete classes from MaiCore. The
+`ChatTranscriptPin` probe substitutes a logging implementation of
+`ChatStorageAccess` and copies a reduced snapshot. Clearing the first copy
+leaves the pin alive. Releasing the last copy calls `unpin` exactly once.
+The `ChatHistoryChanges` probe checks copying, equality and dirty ranges
+using the class's lock and Foundation values.
 
 Reduced native tests cover nested lock owners, recursive locking, integer
 range bounds and generic `rethrows` functions. They do not execute the
