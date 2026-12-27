@@ -1462,6 +1462,22 @@ print(handle, level, kIOPMAssertionLevelOff, kIOReturnSuccess)
     r = compiler("--lang=swift", "-e", "import IOKit.other")
     assert r.returncode != 0 and "IOKit.pwr_mgt" in r.stderr, r.stderr
 
+def check_class_alias():
+    source = """final class Store {
+    typealias Key = String
+    typealias Name = Key
+    let name: Name
+    init(name: Name) { self.name = name }
+    func read() -> Key { name }
+}
+let key: Store.Key = "example"
+let value: Store.Name = Store(name: key).read()
+print(value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "example\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4439,6 +4455,7 @@ def run_fast_tier(s2_cases):
     check_observable_model()
     check_uint32_checked()
     check_power()
+    check_class_alias()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

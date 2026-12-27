@@ -57,7 +57,7 @@ void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
 }
 
 int sw_named_type(SwiftParser *p, const char *name) {
-    if (p->types[p->type_scope].kind == SW_T_ACTOR) {
+    if (p->types[p->type_scope].kind == SW_T_ACTOR || p->types[p->type_scope].kind == SW_T_CLASS) {
         int alias = sw_find_alias_type(p, p->type_scope, name);
         if (alias >= 0) return alias;
     }
@@ -1036,10 +1036,12 @@ int sw_parse_base_type(SwiftParser *p) {
         if (!resolved) sw_qualify_type(p, name, sizeof(name));
         if (!resolved && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
             SwActor *actor = sw_actor_find(p, name);
-            if (actor) {
+            SwClass *cd = sw_class_find(p, name);
+            if (actor || cd) {
+                int owner = actor ? actor->type_id : cd->type_id;
                 SwLexer look = p->lex;
                 sw_next(&look);
-                int alias = look.t.kind == SW_ID ? sw_find_alias_type(p, actor->type_id, look.t.text) : -1;
+                int alias = look.t.kind == SW_ID ? sw_find_alias_type(p, owner, look.t.text) : -1;
                 if (alias >= 0) {
                     t = alias;
                     resolved = 1;
