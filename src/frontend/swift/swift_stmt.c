@@ -68,6 +68,30 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
     return 1;
 }
 
+/* Read the displaced value after RHS evaluation. Publish all new words
+ * before releasing the old references, since deinit can observe the store. */
+void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line) {
+    if (!lv.lv_mem && (lv.lv_off < 0 || lv.lv_off + lv.n > SW_MAX_WIRES))
+        sw_die(line, "lvalue slot offset is out of bounds");
+    int replacing = (lv.lv_mem || lv.lv_var->owns_refs) &&
+                    sw_refs(p, lv.type, value.w, SW_RETAIN, line);
+    uint16_t old[SW_MAX_WIRES];
+    uint8_t aux = sw_mem_aux_i64();
+    for (int j = 0; j < lv.n; j++) {
+        if (lv.lv_mem) {
+            int off = lv.lv_byte_off + j * 8;
+            if (replacing)
+                old[j] = sw_node(OP_MEM_LD, 0, aux, lv.lv_base, WIRE_NONE, WIRE_NONE, off);
+            sw_node(OP_MEM_ST, 0, aux, lv.lv_base, WIRE_NONE, value.w[j], off);
+        } else {
+            int slot = lv.lv_var->slots[lv.lv_off + j];
+            if (replacing) old[j] = sw_read_slot(slot);
+            sw_write_slot(slot, value.w[j]);
+        }
+    }
+    if (replacing) sw_refs(p, lv.type, old, SW_RELEASE, line);
+}
+
 void sw_owned_result(SwiftParser *p, SwVal value, int line) {
     sw_refs(p, value.type, value.w, SW_TEMPORARY, line);
 }
@@ -1860,16 +1884,9 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 if (value.n != vn)
                     sw_die(path_line, "assigned value has the wrong shape");
                 value = sw_copy_aggregate_field(p, value, cur_type, path_line);
-                uint8_t aux = sw_mem_aux_i64();
-                uint16_t old[SW_MAX_WIRES];
-                int replacing = sw_refs(p, cur_type, value.w, SW_RETAIN, path_line);
-                if (replacing)
-                    for (int j = 0; j < vn; j++)
-                        old[j] = sw_node(OP_MEM_LD, 0, aux, base, WIRE_NONE, WIRE_NONE, byte_off + j * 8);
-                for (int j = 0; j < vn; j++)
-                    sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, value.w[j],
-                            byte_off + j * 8);
-                if (replacing) sw_refs(p, cur_type, old, SW_RELEASE, path_line);
+                SwVal target = {.type = cur_type, .n = vn, .lv_mem = 1,
+                                .lv_base = base, .lv_byte_off = byte_off};
+                sw_lv_store_wires(p, target, value, path_line);
                 return;
             }
             int off = 0;
@@ -1891,13 +1908,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             if (value.n != vn)
                 sw_die(path_line, "assigned value has the wrong shape");
             value = sw_copy_aggregate_field(p, value, cur_type, path_line);
-            SwVal old = {0};
-            int replacing = v->owns_refs && sw_refs(p, cur_type, value.w, SW_RETAIN, path_line);
-            if (replacing)
-                for (int j = 0; j < vn; j++) old.w[j] = sw_read_slot(v->slots[off + j]);
-            for (int j = 0; j < vn; j++)
-                sw_write_slot(v->slots[off + j], value.w[j]);
-            if (replacing) sw_refs(p, cur_type, old.w, SW_RELEASE, path_line);
+            SwVal target = {.type = cur_type, .n = vn, .lv_var = v, .lv_off = off};
+            sw_lv_store_wires(p, target, value, path_line);
             return;
         }
         if (ok && p->lex.t.kind == SW_SYM &&

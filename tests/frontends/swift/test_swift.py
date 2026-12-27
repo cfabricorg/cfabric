@@ -2418,6 +2418,24 @@ print(Store().accepted(), Test().accepts())
     assert r.returncode == 0 and r.stdout == "true false\n", (r.stdout, r.stderr)
 
 
+def check_class_implicit_release():
+    source = r"""class Pin {
+    var n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
+}
+class Box {
+    var pin: Pin
+    init() { self.pin = Pin(1) }
+    func update() { pin = Pin(2); print(9) }
+}
+func run() { let b = Box(); b.update(); print(0) }
+run()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n9\n0\n2\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5456,6 +5474,7 @@ def run_fast_tier(s2_cases):
     check_record_field_calls()
     check_string_index()
     check_default_predicate()
+    check_class_implicit_release()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

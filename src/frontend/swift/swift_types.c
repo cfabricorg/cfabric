@@ -1348,17 +1348,7 @@ void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line) {
         sw_lv_store_wires(p, owner, updated, line);
         return;
     }
-    if (lv.lv_mem) {
-        uint8_t aux = sw_mem_aux_i64();
-        for (int j = 0; j < lv.n; j++)
-            sw_node(OP_MEM_ST, 0, aux, lv.lv_base, WIRE_NONE, value.w[j],
-                    lv.lv_byte_off + j * 8);
-        return;
-    }
-    if (lv.lv_off < 0 || lv.lv_off + lv.n > SW_MAX_WIRES)
-        sw_die(line, "lvalue slot offset is out of bounds");
-    for (int j = 0; j < lv.n; j++)
-        sw_write_slot(lv.lv_var->slots[lv.lv_off + j], value.w[j]);
+    sw_store_binding(p, lv, value, line);
 }
 
 
