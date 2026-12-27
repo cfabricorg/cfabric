@@ -4504,14 +4504,41 @@ static SwVal sw_string_walk(SwiftParser *p, SwVal text, int distance, int line) 
     return (SwVal){.type = distance ? SW_TYPE_INT : index, .n = 1, .w = {distance ? n : pos}};
 }
 
-/* A prefix of a Swift UTF-8 view is valid except possibly at its last
- * scalar. Decode an incomplete trailing sequence as one U+FFFD. */
+/* Advance only over the maximal valid prefix of a malformed sequence.
+ * The first offending byte starts another decoding attempt. */
+static void sw_validate_utf8_sequence(SwiftParser *p, SwVal bytes, unsigned offset,
+                                      uint16_t lead, uint16_t end, uint32_t invalid, int line) {
+    uint32_t valid = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LO, lead, sw_const(0x80)), WIRE_NONE, WIRE_NONE, valid);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LO, lead, sw_const(0xc2)), WIRE_NONE, WIRE_NONE, invalid);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_HI, lead, sw_const(0xf4)), WIRE_NONE, WIRE_NONE, invalid);
+    for (int i = 0; i < 3; i++) {
+        uint16_t pos = sw_read_slot(offset);
+        if (i) sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, pos, end), WIRE_NONE, WIRE_NONE, valid);
+        sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, pos, bytes.w[1]), WIRE_NONE, WIRE_NONE, invalid);
+        uint16_t byte = sw_index_byte(p, bytes, pos, line);
+        uint16_t lo = sw_const(0x80), hi = sw_const(0xbf);
+        if (!i) {
+            /* Exclude overlong forms, surrogates and values above U+10FFFF. */
+            lo = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0xa0), lo, sw_compare(CC_EQ, lead, sw_const(0xe0)), 0);
+            lo = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0x90), lo, sw_compare(CC_EQ, lead, sw_const(0xf0)), 0);
+            hi = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0x9f), hi, sw_compare(CC_EQ, lead, sw_const(0xed)), 0);
+            hi = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0x8f), hi, sw_compare(CC_EQ, lead, sw_const(0xf4)), 0);
+        }
+        sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LO, byte, lo), WIRE_NONE, WIRE_NONE, invalid);
+        sw_node(OP_BRNZ, 0, 0, sw_compare(CC_HI, byte, hi), WIRE_NONE, WIRE_NONE, invalid);
+        sw_write_slot(offset, sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(1), WIRE_NONE, 0));
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
+}
+
 static SwVal sw_decode_utf8_view(SwiftParser *p, int line) {
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
     SwVal bytes = sw_expr(p, 1);
-    if (bytes.type < 0 || p->types[bytes.type].kind != SW_T_UTF8)
-        sw_die(line, "expected a String UTF-8 view");
+    int data = bytes.type >= 0 && p->types[bytes.type].kind == SW_T_DATA;
+    if (!data && (bytes.type < 0 || p->types[bytes.type].kind != SW_T_UTF8))
+        sw_die(line, "expected Data or a String UTF-8 view");
     sw_expect_sym(p, ",");
     sw_expect_word(p, "as");
     sw_expect_sym(p, ":");
@@ -4519,13 +4546,14 @@ static SwVal sw_decode_utf8_view(SwiftParser *p, int line) {
     sw_expect_sym(p, ".");
     sw_expect_word(p, "self");
     sw_expect_sym(p, ")");
-    /* The source is valid UTF-8 except at slice boundaries. Each leading
+    /* A String view is valid UTF-8 except at slice boundaries. Each leading
      * continuation byte needs a replacement. A truncated final scalar
      * forms one maximal invalid subsequence. */
     unsigned offset = sw_new_slot(p->core), written = sw_new_slot(p->core);
     sw_write_slot(offset, sw_const(0));
     sw_write_slot(written, sw_const(0));
-    uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, bytes.w[1], sw_const(8), WIRE_NONE, 0);
+    uint16_t capacity = data ? sw_node(OP_MUL, FLAG_PURE, 0, bytes.w[1], sw_const(3), WIRE_NONE, 0) :
+        sw_node(OP_ADD, FLAG_PURE, 0, bytes.w[1], sw_const(8), WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, capacity, line);
     uint32_t loop = cf_new_label(line), invalid = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
@@ -4533,12 +4561,17 @@ static SwVal sw_decode_utf8_view(SwiftParser *p, int line) {
     sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, bytes.w[1]), WIRE_NONE, WIRE_NONE, done);
     uint16_t lead = sw_index_byte(p, bytes, pos, line);
     uint16_t dest = sw_array_elem_addr(p, base, sw_read_slot(written), line);
-    uint16_t boundary = sw_scalar_boundary(lead);
     uint16_t end = sw_utf8_next(pos, lead);
     uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(1), WIRE_NONE, 0);
-    sw_write_slot(offset, sw_node(OP_MUX, FLAG_PURE, 0, end, next, boundary, 0));
-    sw_node(OP_BRZ, 0, 0, boundary, WIRE_NONE, WIRE_NONE, invalid);
-    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_HI, end, bytes.w[1]), WIRE_NONE, WIRE_NONE, invalid);
+    if (data) {
+        sw_write_slot(offset, next);
+        sw_validate_utf8_sequence(p, bytes, offset, lead, end, invalid, line);
+    } else {
+        uint16_t boundary = sw_scalar_boundary(lead);
+        sw_write_slot(offset, sw_node(OP_MUX, FLAG_PURE, 0, end, next, boundary, 0));
+        sw_node(OP_BRZ, 0, 0, boundary, WIRE_NONE, WIRE_NONE, invalid);
+        sw_node(OP_BRNZ, 0, 0, sw_compare(CC_HI, end, bytes.w[1]), WIRE_NONE, WIRE_NONE, invalid);
+    }
     uint16_t width = sw_node(OP_SUB, FLAG_PURE, 0, end, pos, WIRE_NONE, 0);
     sw_array_copy_dynamic(p, dest, sw_array_elem_addr(p, bytes.w[0], pos, line), width, line);
     sw_write_slot(written, sw_node(OP_ADD, FLAG_PURE, 0, sw_read_slot(written), width, WIRE_NONE, 0));

@@ -202,6 +202,7 @@ def check_data_files():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         (path / ".hidden").touch()
+        (path / "invalid").write_bytes(bytes.fromhex("c3a9 f09f9880 eda080 e282 41 c080 f4908080 f09080"))
         payload = bytes(range(256)) * 5
         (path / "input").write_bytes(payload)
         source = r"""import Foundation
@@ -210,6 +211,8 @@ try! FileManager.default.createDirectory(at: url.deletingLastPathComponent(), wi
 let missing = try? Data(contentsOf: url)
 print(missing == nil)
 let bytes = try! Data(contentsOf: URL(fileURLWithPath: "ROOT/input"))
+let invalid = try! Data(contentsOf: URL(fileURLWithPath: "ROOT/invalid"))
+print(String(decoding: invalid, as: UTF8.self) == "é😀����A�������")
 let note = URL(fileURLWithPath: "ROOT/note")
 let atomic = true
 try! "café🌍".write(to: note, atomically: atomic, encoding: .utf8)
@@ -231,7 +234,7 @@ print(urls.contains(where: { $0.lastPathComponent == "nested" && $0.hasDirectory
 print(!urls.contains(where: { $0.lastPathComponent == ".hidden" }))
 """.replace("ROOT", tmp)
         r = compiler("--lang=swift", "-e", source)
-        assert r.returncode == 0 and r.stdout == "true\n" * 6, (r.stdout, r.stderr)
+        assert r.returncode == 0 and r.stdout == "true\n" * 7, (r.stdout, r.stderr)
         output = path / "nested/file"
         assert (path / "note").read_text() == "café🌍"
         assert output.read_bytes() == payload
