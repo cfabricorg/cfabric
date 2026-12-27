@@ -191,7 +191,7 @@ typedef struct {
     VDefer function_defers[V_MAX_DEPTH], root_defers[V_MAX_DEPTH];
     VLabel labels[MAX_LOCALS];
     unsigned defer_count, function_defer_count, root_defer_count, label_count, depth, block_depth, guard_depth;
-    unsigned pointer_argument_depth, discard_expression_depth, expected_branch_depth, match_subject_depth;
+    unsigned mutable_argument_depth, pointer_argument_depth, discard_expression_depth, expected_branch_depth, match_subject_depth;
     unsigned result_return_depth, display_depth;
     const char *assignment_selector;
     uint32_t narrowing;
@@ -7479,7 +7479,10 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             }
         }
         bool short_record = argument.kind == '&' && !mutable && short_record_borrow(p, borrow, i, 0);
+        unsigned outer_mutable = p->mutable_argument_depth;
+        p->mutable_argument_depth = mutable ? p->depth + 1 : 0;
         VValue value = call_argument(p, type, short_record);
+        p->mutable_argument_depth = outer_mutable;
         if (!tuple_type(type) && tuple_type(value.type) && fixed - i > 1) {
             const VRecord *tuple = record_of(value.type);
             if (tuple->field_count > (unsigned)(fixed - i)) cf_die(at, "V: too many arguments from tuple");
@@ -10260,6 +10263,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_a
         const VRecord *owner = select_field(record_of(path.base.type), member, &path.field);
         if (!owner) cf_die(member.line, "V: unknown field '%.*s'", CF_STR_FMT(member.text));
         reflected_field = check_reflected_field_access(p, owner, &path.field, reflected, member.line);
+        if (mutable_argument && reflected_field) path.field.mutable = true;
         resolve_interface_field(p, &path.base, &path.field);
     }
     if (option_type(path.field.type)) {
@@ -11912,7 +11916,16 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 value = bound;
                 continue;
             }
-            check_reflected_field_access(p, owner, &field, reflected, member.line);
+            bool reflected_write = check_reflected_field_access(p, owner, &field, reflected, member.line);
+            /* A mutable argument can initialize a reflected field or fill
+             * a private array buffer inside its defining module. The base
+             * still has to be writable. */
+            if (p->mutable_argument_depth == p->depth &&
+                (reflected_write || (owner->module == current_module(p) && !field.public &&
+                                     array_type(field.type) && !array_of(field.type).length)))
+                field.mutable = true;
+            if (p->unsafe && owner->module == current_module(p) && value.writable)
+                field.mutable = true;
             if (owner->is_union && !p->unsafe) {
                 v_warning(p, member.line, "reading a union field requires unsafe");
             }
@@ -15021,7 +15034,14 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             VLexer after = p->lex;
             p->lex = paths[i];
             while (kind(p) == '.' || kind(p) == '[' || kind(p) == '?' || kind(p) == '#') {
-                if (field) base = load_field(p, base, field);
+                if (field) {
+                    base = load_field(p, base, field);
+                    /* Immutable array fields store a descriptor pointer.
+                     * An unsafe header update must reach that descriptor. */
+                    if (p->unsafe && base.writable && array_type(base.type) &&
+                        !array_of(base.type).length && !field->array_binding && !base.array_slot)
+                        base.array_binding = base.wire + 1;
+                }
                 if (take(p, '?')) {
                     base = unwrap_assignment_target(p, base, name.line);
                     field = NULL;
@@ -15117,6 +15137,9 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                     storage = (VField){.type = array_flags_type, .offset = V_ARRAY_FLAGS};
                 } else {
                     storage = mutable_field(p, &base, member, reflected);
+                    if (p->unsafe && array_type(storage.type) && !array_of(storage.type).length &&
+                        record_type(base.type) && record_of(base.type)->module == current_module(p))
+                        base.writable = true;
                 }
             }
             p->lex = after;
