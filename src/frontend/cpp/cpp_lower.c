@@ -14854,8 +14854,28 @@ static CppValue lower_call(CppExpr *e) {
                 CppType tt9 = cpp_type_scalar(TY_VOID);
                 tt9.struct_id = sid;
                 tt9.template_param = -1;
-                if (ss9->is_shared_ptr) sp_decref_shared_addr(addr, &tt9, e->line);
-                else if (ss9->is_weak_ptr) sp_decref_weak_addr(addr, &tt9, e->line);
+                if (ss9->is_shared_ptr) {
+                    /* reset(newptr, deleter[, alloc]): when newptr is the
+                     * already-owned pointer, ownership stays (the new
+                     * deleter takes over disposal) */
+                    CppValue av9 = lower_expr(e->args[0]);
+                    uint16_t newp9 = rvalue_of(av9);
+                    uint16_t curp9 = sp_load_ptr_field(addr);
+                    uint32_t same9 = cf_new_label(e->line);
+                    uint32_t done9 = cf_new_label(e->line);
+                    uint16_t eq9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, newp9, curp9, 0);
+                    node(OP_BRNZ, 0, 0, eq9, WIRE_NONE, (int32_t)same9);
+                    sp_decref_shared_addr(addr, &tt9, e->line);
+                    sp_store_ptr_field(addr, const_int(0));
+                    sp_store_ctrl(addr, const_int(0));
+                    smart_adopt_ptr(addr, &tt9, newp9, e->line);
+                    emit_jump(done9);
+                    emit_label(same9);
+                    emit_label(done9);
+                    for (int ai9 = 1; ai9 < e->nargs; ai9++) (void)lower_expr(e->args[ai9]);
+                    return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+                }
+                if (ss9->is_weak_ptr) sp_decref_weak_addr(addr, &tt9, e->line);
                 else sp_destroy_unique_addr(addr, &tt9, e->line);
                 sp_store_ptr_field(addr, const_int(0));
                 sp_store_ctrl(addr, const_int(0));
