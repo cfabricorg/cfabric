@@ -1915,8 +1915,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     } else declared = sw_transform_parameter(p, name);
     int range = source.kind == SW_T_RANGE;
     if (range) {
-        if (source.ref != SW_TYPE_INT || source.inner || !search)
-            sw_die(line, "expected a half-open Int range for predicate search");
+        if (source.ref != SW_TYPE_INT || source.inner)
+            sw_die(line, "expected a half-open Int range for collection transform");
         input.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, input.w[1], input.w[0], WIRE_NONE, 0);
     }
     int dict = source.kind == SW_T_DICT;
