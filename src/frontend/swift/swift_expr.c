@@ -5253,6 +5253,12 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_value_array_insert(p, v, !strcmp(field, "insert"), line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SET &&
+            (!strcmp(field, "intersection") || !strcmp(field, "subtracting") || !strcmp(field, "subtract") ||
+             !strcmp(field, "isSubset") || !strcmp(field, "isSuperset") || !strcmp(field, "formUnion"))) {
+            v = sw_set_operation(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "isDisjoint")) {
             sw_expect_sym(p, "(");
             sw_expect_word(p, "with");

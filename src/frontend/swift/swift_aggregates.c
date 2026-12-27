@@ -2494,23 +2494,25 @@ SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) 
 
 /* Compact unique keys into one fresh block. Value arrays already own
  * immutable snapshots of their elements. */
-static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int disjoint, int line);
+typedef enum { SW_UNION, SW_DISJOINT, SW_INTERSECTION, SW_SUBTRACT, SW_SUBSET } SwSetOp;
+static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, SwSetOp op, int line);
 
 SwVal sw_set_disjoint(SwiftParser *p, SwVal set, SwVal other, int line) {
-    return sw_extend_set(p, set.type, &set, other, 1, line);
+    return sw_extend_set(p, set.type, &set, other, SW_DISJOINT, line);
 }
 
 SwVal sw_set_union(SwiftParser *p, SwVal set, SwVal other, int line) {
-    return sw_extend_set(p, set.type, &set, other, 0, line);
+    return sw_extend_set(p, set.type, &set, other, SW_UNION, line);
 }
 
 SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line) {
-    return sw_extend_set(p, type, NULL, array, 0, line);
+    return sw_extend_set(p, type, NULL, array, SW_UNION, line);
 }
 
-static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int disjoint, int line) {
+static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, SwSetOp op, int line) {
+    int test = op == SW_DISJOINT || op == SW_SUBSET;
     if (array.type == SW_TYPE_EMPTY_ARRAY) {
-        if (disjoint) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(1)}};
+        if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(1)}};
         if (prefix) return *prefix;
         if (type < 0) sw_die(line, "cannot infer Set element type");
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
@@ -2524,9 +2526,9 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     if (p->types[type].inner != elem) sw_die(line, "Set element type mismatch");
     int stride = sw_type_nvals(p, elem);
     int source_stride = stride + (input.kind == SW_T_KEYS ? sw_type_nvals(p, input.inner) : 0);
-    uint16_t initial = prefix ? prefix->w[1] : sw_const(0);
+    uint16_t initial = prefix && op == SW_UNION ? prefix->w[1] : sw_const(0);
     uint16_t base;
-    if (disjoint) base = prefix->w[0];
+    if (test) base = prefix->w[0];
     else {
         uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, initial, array.w[1], WIRE_NONE, 0);
         uint16_t words = sw_element_offset(capacity, stride);
@@ -2535,7 +2537,7 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     }
     unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
     sw_write_slot(index, sw_const(0));
-    if (prefix && !disjoint) sw_array_copy_dynamic(p, base, prefix->w[0], sw_element_offset(initial, stride), line);
+    if (prefix && op == SW_UNION) sw_array_copy_dynamic(p, base, prefix->w[0], sw_element_offset(initial, stride), line);
     sw_write_slot(count, initial);
     uint32_t loop = cf_new_label(line), next = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
@@ -2548,11 +2550,11 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
         key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
     uint16_t n = sw_read_slot(count);
     SwVal set = {.type = type, .n = 2, .w = {base, n}};
-    uint16_t found = sw_dict_access(p, set, key, NULL, line).w[0];
-    if (disjoint) {
-        sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
+    uint16_t found = sw_dict_access(p, op == SW_UNION ? set : *prefix, key, NULL, line).w[0];
+    if (test) {
+        sw_node(op == SW_SUBSET ? OP_BRZ : OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
     } else {
-        sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
+        sw_node(op == SW_INTERSECTION ? OP_BRZ : OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
         uint16_t dst = sw_array_elem_addr(p, base, sw_element_offset(n, stride), line);
         for (int j = 0; j < stride; j++)
             sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, key.w[j], j*8);
@@ -2562,12 +2564,36 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    if (disjoint) {
+    if (test) {
         uint16_t exhausted = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sw_read_slot(index), array.w[1], WIRE_NONE, 0);
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {exhausted}};
     }
     set.w[1] = sw_read_slot(count);
     return set;
+}
+
+SwVal sw_set_operation(SwiftParser *p, SwVal set, const char *member, int line) {
+    int mutate = !strcmp(member, "formUnion") || !strcmp(member, "subtract");
+    if (mutate && !sw_mutable_collection(p, set)) sw_die(line, "Set mutation requires a mutable receiver");
+    int subset = !strcmp(member, "isSubset"), superset = !strcmp(member, "isSuperset");
+    sw_expect_sym(p, "(");
+    if (subset || superset) {
+        sw_expect_word(p, "of");
+        sw_expect_sym(p, ":");
+    }
+    SwVal other = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (superset) return sw_extend_set(p, set.type, &set, other, SW_SUBSET, line);
+    SwVal result;
+    if (!strcmp(member, "formUnion")) result = sw_set_union(p, set, other, line);
+    else {
+        if (other.type != set.type) other = sw_make_set(p, set.type, other, line);
+        SwSetOp op = subset ? SW_SUBSET : !strcmp(member, "intersection") ? SW_INTERSECTION : SW_SUBTRACT;
+        result = sw_extend_set(p, set.type, &other, set, op, line);
+    }
+    if (!mutate) return result;
+    sw_lv_store_value(p, set, result, line);
+    return sw_void_value();
 }
 
 SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
