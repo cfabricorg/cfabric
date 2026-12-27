@@ -412,6 +412,11 @@ typedef struct {
     int64_t vals[CPP_MAX_TPL_PARAMS];
     bool has_type[CPP_MAX_TPL_PARAMS];
     bool has_val[CPP_MAX_TPL_PARAMS];
+    /* bound parameter pack (one pack per instantiation) */
+    CppType *pack_types;
+    int64_t *pack_vals;
+    int pack_n;
+    int pack_idx;
 } Subst;
 static CppType subst_type(const CppType *t, const Subst *sb);
 static CppExpr *clone_expr(CppExpr *e, const Subst *sb);
@@ -5585,6 +5590,7 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
             if (gi >= CPP_MAX_TPL_PARAMS) break;
             synth.param_is_value[gi] = mt->param_is_value[pi];
             synth.param_is_tpl[gi] = mt->param_is_tpl[pi];
+            synth.param_is_pack[gi] = mt->param_is_pack[pi];
             synth.has_param_default[gi] = mt->has_param_default[pi];
             synth.param_defaults[gi] = mt->param_defaults[pi];
             synth.param_value_exprs[gi] = mt->param_value_exprs[pi];
@@ -7960,25 +7966,40 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
                 }
             if (tmpl_idx < 0) return sid;
         }
-        CppType at[8];
-        int64_t av[8] = {0};
+        CppType at[16];
+        int64_t av[16] = {0};
         bool still_dep = false;
+        int oi = 0;
         for (int i = 0; i < s->ndep && i < 8; i++) {
+            /* pack expansion: Types... splices the bound pack in place */
+            if (s->tpl_args[i].is_pack_expansion && sb && sb->pack_types &&
+                s->tpl_args[i].template_param == sb->pack_idx) {
+                for (int pi9 = 0; pi9 < sb->pack_n && oi < 16; pi9++) {
+                    at[oi] = sb->pack_types[pi9];
+                    at[oi].ptr += s->tpl_args[i].ptr;
+                    if (s->tpl_args[i].is_ref) { at[oi].is_ref = 1; at[oi].ref_kind = s->tpl_args[i].ref_kind; }
+                    av[oi] = sb->pack_vals ? sb->pack_vals[pi9] : 0;
+                    oi++;
+                }
+                continue;
+            }
             int64_t v;
             if (s->dep_exprs[i]) {
                 if (eval_subst_expr(s->dep_exprs[i], sb, &v)) {
-                    at[i] = cpp_type_scalar(TY_I64);
-                    av[i] = v;
+                    at[oi] = cpp_type_scalar(TY_I64);
+                    av[oi] = v;
+                    oi++;
                 } else still_dep = true;
             } else if (s->tpl_args[i].template_param >= 0 &&
                        sb && !sb->has_type[s->tpl_args[i].template_param]) {
                 still_dep = true;
-            } else {
-                at[i] = subst_type(&s->tpl_args[i], sb);
+            } else if (oi < 16) {
+                at[oi] = subst_type(&s->tpl_args[i], sb);
+                oi++;
             }
         }
         if (still_dep) return sid;
-        { int r9 = cpp_instantiate_class_template(tmpl_idx, at, av, s->ndep);
+        { int r9 = cpp_instantiate_class_template(tmpl_idx, at, av, oi);
           return r9; }
     }
     if (s->is_bitset) {
@@ -8355,6 +8376,7 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                 for (int pi9 = 0; pi9 < vbase && pi9 < ct9->nparams && pi9 < CPP_MAX_TPL_PARAMS; pi9++) {
                     synth.param_is_value[pi9] = ct9->param_is_value[pi9];
                     synth.param_is_tpl[pi9] = ct9->param_is_tpl[pi9];
+                    synth.param_is_pack[pi9] = ct9->param_is_pack[pi9];
                     synth.param_defaults[pi9] = ct9->param_defaults[pi9];
                     synth.has_param_default[pi9] = ct9->has_param_default[pi9];
                     synth.param_value_exprs[pi9] = ct9->param_value_exprs[pi9];
@@ -8365,6 +8387,7 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                     if (gi9 >= CPP_MAX_TPL_PARAMS) break;
                     synth.param_is_value[gi9] = tmpl->param_is_value[pi9];
                     synth.param_is_tpl[gi9] = tmpl->param_is_tpl[pi9];
+                    synth.param_is_pack[gi9] = tmpl->param_is_pack[pi9];
                     synth.param_defaults[gi9] = tmpl->param_defaults[pi9];
                     synth.has_param_default[gi9] = tmpl->has_param_default[pi9];
                     synth.param_value_exprs[gi9] = tmpl->param_value_exprs[pi9];
@@ -8376,7 +8399,46 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         Subst sb;
         memset(&sb, 0, sizeof(sb));
         sb.tmpl = bind_tmpl;
+        CppType packbuf[16];
+        int64_t packvbuf[16];
+        int packn = 0;
+        bool pack_bound = false;
         for (int i = 0; i < e->ntpl && i < bind_tmpl->nparams; i++) {
+            if (bind_tmpl->param_is_pack[i]) {
+                /* collect the remaining use arguments as the pack */
+                pack_bound = true;
+                sb.pack_idx = i;
+                bool pack_is_value9 = false;
+                for (int ai = i; ai < e->ntpl && packn < 16; ai++) {
+                    if (bind_tmpl->param_is_value[i]) {
+                        int64_t vv = 0;
+                        bool okv = true;
+                        if (e->tpl_is_value && e->tpl_is_value[ai]) {
+                            if (!e->tpl_exprs || !e->tpl_exprs[ai] ||
+                                !const_eval_local(e->tpl_exprs[ai], &vv)) okv = false;
+                        } else vv = e->tpl_vals ? e->tpl_vals[ai] : 0;
+                        if (!okv) continue;
+                        packbuf[packn] = cpp_type_scalar(TY_I64);
+                        packvbuf[packn] = vv;
+                        pack_is_value9 = true;
+                    } else {
+                        packbuf[packn] = e->tpl_args ? e->tpl_args[ai] : cpp_type_scalar(TY_VOID);
+                        packvbuf[packn] = e->tpl_vals ? e->tpl_vals[ai] : 0;
+                    }
+                    packn++;
+                }
+                sb.pack_types = packbuf;
+                sb.pack_vals = pack_is_value9 ? packvbuf : NULL;
+                sb.pack_n = packn;
+                if (bind_tmpl->param_is_value[i]) {
+                    sb.vals[i] = packn ? packvbuf[0] : 0;
+                    sb.has_val[i] = true;
+                } else {
+                    sb.types[i] = packn ? packbuf[0] : cpp_type_scalar(TY_VOID);
+                    sb.has_type[i] = true;
+                }
+                break;
+            }
             if (bind_tmpl->param_is_value[i]) {
                 int64_t vv = 0;
                 if (e->tpl_is_value && e->tpl_is_value[i]) {
@@ -8393,10 +8455,25 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                 sb.has_type[i] = true;
             }
         }
+        if (!pack_bound) {
+            /* empty pack: no use arguments reached the pack parameter */
+            for (int i = 0; i < bind_tmpl->nparams; i++)
+                if (bind_tmpl->param_is_pack[i]) {
+                    pack_bound = true;
+                    sb.pack_idx = i;
+                    sb.pack_types = packbuf;
+                    sb.pack_vals = NULL;
+                    sb.pack_n = 0;
+                    if (bind_tmpl->param_is_value[i]) { sb.vals[i] = 0; sb.has_val[i] = true; }
+                    else { sb.types[i] = cpp_type_scalar(TY_VOID); sb.has_type[i] = true; }
+                    break;
+                }
+        }
         subst_fill_defaults(bind_tmpl, &sb, e->ntpl);
         for (int i = 0; i < bind_tmpl->nparams; i++)
-            if (!bind_tmpl->param_is_value[i] && !sb.has_type[i])
+            if (!bind_tmpl->param_is_value[i] && !bind_tmpl->param_is_pack[i] && !sb.has_type[i])
                 cpp_die(e->line, "cpp: missing template argument for '%s'", tmpl->name);
+        int total_args9 = bind_tmpl->nparams + (pack_bound && packn > 0 ? packn - 1 : 0);
         /* dedup (prefer a global carrying an initializer: an explicit
          * specialization definition over a bare declaration) */
         int found_gi = -1;
@@ -8404,7 +8481,7 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             CppGlobal *g = &TU->globals[gi];
             if (g->var_tmpl != ti || g->var_owner != tmpl->var_owner) continue;
             if (gi == tmpl->proto_global) continue;
-            if (g->var_nargs != bind_tmpl->nparams) continue;
+            if (g->var_nargs != total_args9) continue;
             bool same = true;
             for (int i = 0; i < bind_tmpl->nparams; i++) {
                 if (bind_tmpl->param_is_value[i]) {
@@ -8413,6 +8490,15 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                     same = false;
                 }
             }
+            if (same && pack_bound)
+                for (int ai = 1; ai < packn; ai++) {
+                    int idx9 = bind_tmpl->nparams + ai - 1;
+                    if (bind_tmpl->param_is_value[sb.pack_idx]) {
+                        if (g->var_vals[idx9] != packvbuf[ai]) same = false;
+                    } else if (!type_same_key(&g->var_args[idx9], &packbuf[ai])) {
+                        same = false;
+                    }
+                }
             if (same) {
                 if (g->init) return gi;
                 if (found_gi < 0) found_gi = gi;
@@ -8518,11 +8604,16 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         ng->init = clone_expr(proto.init, &sb);
         ng->var_tmpl = ti;
         ng->var_owner = tmpl->var_owner;
-        ng->var_nargs = bind_tmpl->nparams;
+        ng->var_nargs = total_args9;
         for (int i = 0; i < bind_tmpl->nparams && i < 8; i++) {
             ng->var_args[i] = sb.types[i];
             ng->var_vals[i] = sb.vals[i];
         }
+        if (pack_bound)
+            for (int ai = 1; ai < packn && bind_tmpl->nparams + ai - 1 < 8; ai++) {
+                ng->var_args[bind_tmpl->nparams + ai - 1] = packbuf[ai];
+                ng->var_vals[bind_tmpl->nparams + ai - 1] = packvbuf[ai];
+            }
         {
             char key[512];
             snprintf(key, sizeof(key), "%s", "__cf_vartpl");
@@ -8572,7 +8663,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
     }
     subst_fill_defaults(tmpl, &sb, 0);
     for (int i = 0; i < tmpl->nparams; i++)
-        if (!tmpl->param_is_value[i] && !sb.has_type[i])
+        if (!tmpl->param_is_value[i] && !tmpl->param_is_pack[i] && !sb.has_type[i])
             cpp_die(0, "cpp: missing template argument for '%s'", tmpl->name);
     /* dedup */
     for (int i = 0; i < TU->nstruct; i++) {
@@ -8903,7 +8994,7 @@ int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals
     }
     subst_fill_defaults(tmpl, &sb, 0);
     for (int i = 0; i < tmpl->nparams; i++)
-        if (!tmpl->param_is_value[i] && !sb.has_type[i])
+        if (!tmpl->param_is_value[i] && !tmpl->param_is_pack[i] && !sb.has_type[i])
             cpp_die(0, "cpp: missing template argument for '%s'", tmpl->name);
     /* dedup among concrete instantiations */
     for (int i = 0; i < TU->nfn; i++) {

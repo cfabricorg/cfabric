@@ -46,6 +46,7 @@ typedef struct CppType {
     int fn_sig;           /* function-pointer signature index + 1, 0 = none */
     bool ptr_to_array;    /* int (*)[N]: pointer whose element is an array */
     bool is_nullptr_t;    /* std::nullptr_t / decltype(nullptr) */
+    bool is_pack_expansion; /* Types... in a template argument list */
 } CppType;
 
 typedef struct {
@@ -337,6 +338,7 @@ typedef struct CppTemplate {
     char param_names[CPP_MAX_TPL_PARAMS][128];
     int param_is_value[CPP_MAX_TPL_PARAMS]; /* 1 = non-type (integral) */
     int param_is_tpl[CPP_MAX_TPL_PARAMS];   /* 1 = template-template parameter */
+    int param_is_pack[CPP_MAX_TPL_PARAMS];  /* 1 = parameter pack */
     CppType param_defaults[CPP_MAX_TPL_PARAMS];
     bool has_param_default[CPP_MAX_TPL_PARAMS];
     CppExpr *param_value_exprs[CPP_MAX_TPL_PARAMS];

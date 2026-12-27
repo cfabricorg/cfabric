@@ -4105,6 +4105,10 @@ static void parse_aggregate_members(int sidx) {
                         mt.param_defaults[pi] = parse_decl_type(&pfl, &pdef);
                         mt.param_is_value[pi] = 1;
                     }
+                    if (cur()->kind == TOP_ELLIPSIS) {
+                        advance();
+                        mt.param_is_pack[pi] = 1;
+                    }
                     if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
                         snprintf(mt.param_names[pi], sizeof(mt.param_names[0]),
                                  "%s", cur()->text);
@@ -4911,6 +4915,10 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                 expect(TOP_RBRACK, "']' in template argument array type");
                 if (tt.ndims < CPP_MAX_DIMS) tt.dims[tt.ndims++] = (int32_t)d;
             }
+        }
+        if (ok && cur()->kind == TOP_ELLIPSIS) {
+            advance();
+            tt.is_pack_expansion = true;
         }
         bool type_ok = ok && (pending_gt > 0 || cur()->kind == TOP_COMMA ||
                               cur()->kind == TOP_GT || cur()->kind == TOP_RSHIFT);
@@ -8288,6 +8296,10 @@ static void parse_tu_items(bool in_block) {
                         bool pdef = false;
                         tmpl.param_defaults[pi] = parse_decl_type(&pfl, &pdef);
                         tmpl.param_is_value[pi] = 1;
+                    }
+                    if (cur()->kind == TOP_ELLIPSIS) {
+                        advance();
+                        tmpl.param_is_pack[pi] = 1;
                     }
                     if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
                         snprintf(tmpl.param_names[pi], sizeof(tmpl.param_names[0]),
