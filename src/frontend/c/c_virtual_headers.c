@@ -2164,7 +2164,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_MACRO("LONG_MAX",   "9223372036854775807L");
             DEFINE_MACRO("ULONG_MAX",  "18446744073709551615UL");
             DEFINE_MACRO("SIZE_MAX",   "18446744073709551615ULL");
-            if (cf_target_8086()) {
+            if (cf_target_int16()) {
                 /* ILP16: 16-bit int and pointers, 32-bit long. */
                 DEFINE_MACRO("INT_MAX",    "32767");
                 DEFINE_MACRO("INT_MIN",    "(-32768)");

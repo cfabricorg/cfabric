@@ -247,6 +247,7 @@
 #define ARCH_65816        22  /* WDC 65C816: 16-bit 6502-compatible, ILP16 */
 #define ARCH_6809         23  /* Motorola 6809: 16-bit big-endian, Vectrex */
 #define ARCH_SH2          24  /* Hitachi SuperH SH-2 (SH7604): 32-bit big-endian ILP32 */
+#define ARCH_AVR          25  /* AVR5, ATmega328P */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1459,7 +1460,7 @@ static inline void cf_core_mark_dirty(IPCore *core) {
  * `size_t`) while the POSIX 64-bit targets are LP64.  Keep those decisions in
  * one place so the type system, struct layout and ABI cannot disagree. */
 static inline bool cf_target_ilp16(void) {
-    return g_cf.target_arch == ARCH_Z80 || g_cf.target_arch == ARCH_6502 ||
+    return g_cf.target_arch == ARCH_AVR || g_cf.target_arch == ARCH_Z80 || g_cf.target_arch == ARCH_6502 ||
            g_cf.target_arch == ARCH_65816 || g_cf.target_arch == ARCH_6809 ||
            g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11;
 }
@@ -1471,6 +1472,10 @@ static inline bool cf_target_pdp11(void) {
 }
 static inline bool cf_target_8086(void) {
     return g_cf.target_arch == ARCH_I8086;
+}
+/* Targets with a 16-bit C int and a two-word long. */
+static inline bool cf_target_int16(void) {
+    return cf_target_8086() || g_cf.target_arch == ARCH_AVR;
 }
 /* MS-DOS defaults to the 80386 instruction set; --cpu=8086 requests the
  * strict 8086 encodings for machines and emulators without a 386. */
@@ -1529,7 +1534,7 @@ static inline bool cf_target_saturn(void) {
  * (low limb first on little-endian targets) so it aliases a native scalar. */
 static inline bool ty_is_wide_int(CType t) {
     if (t.ptr_depth > 0 || t.is_array) return false;
-    if (g_cf.target_arch == ARCH_I8086)
+    if (cf_target_int16())
         return t.base == TY_I32 || t.base == TY_U32;
     return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
             g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
@@ -1540,7 +1545,7 @@ static inline bool ty_is_wide_int(CType t) {
 
 /* Geometry of wide integers on this target: 32 bits (two 16-bit limbs) on the
  * 8086, otherwise 64 bits (two 32-bit limbs). */
-static inline uint32_t cf_wide_bits(void) { return cf_target_8086() ? 32u : 64u; }
+static inline uint32_t cf_wide_bits(void) { return cf_target_int16() ? 32u : 64u; }
 static inline uint32_t cf_wide_limb_bits(void) { return cf_wide_bits() / 2u; }
 static inline uint32_t cf_wide_bytes(void) { return cf_wide_bits() / 8u; }
 static inline uint32_t cf_wide_limb_bytes(void) { return cf_wide_limb_bits() / 8u; }
@@ -1637,7 +1642,7 @@ static inline bool cf_target_llp64(void) {
 }
 static inline uint32_t cf_ptr_size(void) { return cf_target_ilp16() ? 2u : (cf_target_ilp32() ? 4u : 8u); }
 static inline uint32_t cf_long_size(void) {
-    return (cf_target_ilp32() || cf_target_llp64() || cf_target_8086() ||
+    return (cf_target_ilp32() || cf_target_llp64() || cf_target_int16() ||
             cf_target_pdp11() || g_cf.target_arch == ARCH_6809) ? 4u : 8u;
 }
 /* As the platform's C ABI has them: Windows has a 16-bit unsigned wchar_t
@@ -1648,7 +1653,7 @@ static inline bool cf_target_aapcs64_unsigned(void) {
     return g_cf.target_arch == ARCH_ARM64 && g_cf.target_os == CF_OS_LINUX;
 }
 static inline uint32_t cf_wchar_size(void) {
-    if (cf_target_windows() || cf_target_ilp32() || cf_target_8086() ||
+    if (cf_target_windows() || cf_target_ilp32() || cf_target_int16() ||
         cf_target_pdp11()) return 2u;
     return 4u;
 }

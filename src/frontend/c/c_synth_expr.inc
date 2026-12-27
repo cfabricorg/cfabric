@@ -642,7 +642,7 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     if (ty_is_wide_int(to)) {
         if (ty_is_float(from)) {
             bool signed_wide = !ty_is_unsigned(to);
-            if (signed_wide && !cf_target_8086() && g_cf.target_arch != ARCH_X86 &&
+            if (signed_wide && !cf_target_int16() && g_cf.target_arch != ARCH_X86 &&
                 g_cf.target_arch != ARCH_RV32)
                 cf_die((int)cur_line(), "signed wide integer from floating point is not implemented yet");
             /* hi = trunc(d / 2^lb); lo = trunc(d - hi*2^lb).  Both halves are
@@ -693,7 +693,7 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     if (ty_is_wide_int(from)) {
         if (to.base == TY_BOOL) return wide_truth(w);
         if (ty_is_float(to)) {
-            if (cf_target_8086()) {
+            if (cf_target_int16()) {
                 /* 32-bit long on the 8086: signed/unsigned high limb * 2^16
                  * plus the unsigned low limb is exact as a double. */
                 uint16_t lo = wide_ld(w, 0), hi = wide_ld(w, hi_off);
@@ -1477,7 +1477,7 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
     /* A wide integer result is an address.  On IA-32 the call writes the pair to
      * the hidden result slot and leaves nothing in a register, so the slot is
      * the value; elsewhere the call's own result wire already carries it. */
-    ExprVal r = { ((g_cf.target_arch == ARCH_X86 || cf_target_8086()) && wide != WIRE_NONE) ? wide
+    ExprVal r = { ((g_cf.target_arch == ARCH_X86 || cf_target_int16()) && wide != WIRE_NONE) ? wide
                    : result != WIRE_NONE ? result : normalize_incoming(call_w, sig->ret_type), sig->ret_type };
     return r;
 }
@@ -4090,7 +4090,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         /* A wide integer result is an address.  On IA-32 the call writes the pair to
      * the hidden result slot and leaves nothing in a register, so the slot is
      * the value; elsewhere the call's own result wire already carries it. */
-    ExprVal r = { ((g_cf.target_arch == ARCH_X86 || cf_target_8086()) && wide != WIRE_NONE) ? wide
+    ExprVal r = { ((g_cf.target_arch == ARCH_X86 || cf_target_int16()) && wide != WIRE_NONE) ? wide
                    : result != WIRE_NONE ? result : normalize_incoming(call_w, cal->ret_type), cal->ret_type };
         if (ty_is_struct(cal->ret_type) && result == WIRE_NONE) {
             /* The callee returns the address of its own frame object. Copy it into a
@@ -4167,7 +4167,7 @@ static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, 
     /* A wide integer result is an address.  On IA-32 the call writes the pair to
      * the hidden result slot and leaves nothing in a register, so the slot is
      * the value; elsewhere the call's own result wire already carries it. */
-    ExprVal r = { ((g_cf.target_arch == ARCH_X86 || cf_target_8086()) && wide != WIRE_NONE) ? wide
+    ExprVal r = { ((g_cf.target_arch == ARCH_X86 || cf_target_int16()) && wide != WIRE_NONE) ? wide
                    : quad != WIRE_NONE ? quad : normalize_incoming(call_w, ef->ret_type), ef->ret_type };
     return r;
 }

@@ -3080,7 +3080,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__PTRDIFF_TYPE__", "long long");
         DEFINE_MACRO("__UINTPTR_TYPE__", "unsigned long long");
         DEFINE_MACRO("__INTPTR_TYPE__", "long long");
-    } else if (cf_target_8086() || cf_target_pdp11() || g_cf.target_arch == ARCH_6809) {
+    } else if (cf_target_int16() || cf_target_pdp11() || g_cf.target_arch == ARCH_6809) {
         /* 16-bit targets: 16-bit pointers and size_t. */
         DEFINE_MACRO("__SIZE_TYPE__", "unsigned short");
         DEFINE_MACRO("__PTRDIFF_TYPE__", "short");
@@ -3242,14 +3242,18 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__SIZEOF_DOUBLE__", "8");
         DEFINE_MACRO("__SIZEOF_LONG_DOUBLE__", "8");
         DEFINE_MACRO("__SIZEOF_WCHAR_T__", "2");
-    } else if (g_cf.target_arch == ARCH_I8086) {
-        /* Intel 8086 / MS-DOS real mode: little-endian, ILP16 -- 16-bit int,
-         * 32-bit long and 16-bit pointers. */
-        DEFINE_MACRO("__i8086__", "1");
-        DEFINE_MACRO("__i8086", "1");
-        DEFINE_MACRO("__8086__", "1");
-        DEFINE_MACRO("__MSDOS__", "1");
-        DEFINE_MACRO("__DOS__", "1");
+    } else if (cf_target_int16()) {
+        if (g_cf.target_arch == ARCH_AVR) {
+            DEFINE_MACRO("__AVR__", "1");
+            DEFINE_MACRO("__AVR_ARCH__", "5");
+            DEFINE_MACRO("__AVR_ATmega328P__", "1");
+        } else {
+            DEFINE_MACRO("__i8086__", "1");
+            DEFINE_MACRO("__i8086", "1");
+            DEFINE_MACRO("__8086__", "1");
+            DEFINE_MACRO("__MSDOS__", "1");
+            DEFINE_MACRO("__DOS__", "1");
+        }
         DEFINE_MACRO("__SIZEOF_INT__", "2");
         DEFINE_MACRO("__SIZEOF_LONG__", "4");
         DEFINE_MACRO("__SIZEOF_LONG_LONG__", "8");

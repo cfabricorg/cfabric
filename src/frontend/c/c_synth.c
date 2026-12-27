@@ -223,7 +223,7 @@ static uint32_t s_static_literal_count;
  * ============================================================================ */
 static uint8_t type_to_mem_kind(CType t) {
     if (t.ptr_depth > 0) {
-        if (cf_target_8086()) return MEM_U16;
+        if (cf_target_int16()) return MEM_U16;
         return cf_target_ilp32() ? MEM_U32 : MEM_I64;
     }
     switch (t.base) {
@@ -1197,7 +1197,7 @@ static CType usual_arith_type(CType a, CType b) {
     if (a.unsupported_long_double || b.unsupported_long_double) return long_double_type();
     if (a.base == TY_F64 || b.base == TY_F64) return make_type(TY_F64);
     if (a.base == TY_F32 || b.base == TY_F32) return make_type(TY_F32);
-    if (cf_target_8086()) {
+    if (cf_target_int16()) {
         /* Integer promotion first: char, bool and signed short promote to
          * 16-bit int; unsigned short (and unsigned int) stays unsigned.
          * Then long (32-bit) wins over int; unsigned wins within a rank. */
@@ -1291,7 +1291,7 @@ typedef struct {
 static CType int_literal_type(const Token *t) {
     bool u = (t->len & 1) != 0;
     bool l = (t->len & 2) != 0;
-    if (cf_target_8086()) {
+    if (cf_target_int16()) {
         /* 16-bit int, 32-bit long.  Hex/octal/binary literals may take the
          * unsigned type at each rank (C99 6.4.4.1). */
         bool nondec = (t->len & 4) != 0;
@@ -1559,7 +1559,7 @@ bool cf_const_expr_in_array_bound(bool enable) {
 
 /* int, or the type of an L'', u'' or U'' literal. */
 static CType char_literal_type(const Token *t) {
-    return make_type(t->len > 1 ? (uint16_t)(t->len - 1) : (cf_target_8086() ? TY_I16 : TY_I32));
+    return make_type(t->len > 1 ? (uint16_t)(t->len - 1) : (cf_target_int16() ? TY_I16 : TY_I32));
 }
 
 static void skip_const_generic_assoc(void) {
@@ -2497,7 +2497,7 @@ no_address:
 }
 
 static void parse_glob_scalar_init(uint32_t off, CType ty) {
-    uint8_t addr_mk = ((ty.fn_sig || ty.ptr_depth) && cf_target_8086()) ? MEM_U16
+    uint8_t addr_mk = ((ty.fn_sig || ty.ptr_depth) && cf_target_int16()) ? MEM_U16
                     : ((ty.fn_sig || ty.ptr_depth) && cf_target_ilp32()) ? MEM_U32 : MEM_I64;
     GlobalInit init = {.data_off = off, .mem_kind = addr_mk};
     CType address_type = {0};
@@ -5567,9 +5567,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
             uint16_t ga = emit_node(OP_GLOB_ADDR, FLAG_PURE, 1,
                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)init->data_off);
             uint8_t mk = init->mem_kind;
-            if (cf_target_8086() && init->sym_kind == INIT_VALUE &&
+            if (cf_target_int16() && init->sym_kind == INIT_VALUE &&
                 (mk == MEM_I32 || mk == MEM_U32)) {
-                /* 8086 has no 32-bit store: wide `long` globals are
+                /* No 32-bit store: wide `long` globals are
                  * initialised as two little-endian 16-bit words. */
                 uint16_t lo = emit_const_int((int16_t)(init->val & 0xFFFF));
                 uint16_t hi = emit_const_int((int16_t)(((uint64_t)init->val >> 16) & 0xFFFF));

@@ -139,7 +139,7 @@ static bool lookup_typedef(CfStr name, CType *type) {
                     base = TY_I32;
                 else if (cf_str_eq(name, CF_STR_LIT("wchar_t")))
                     base = TY_I16;
-            } else if (cf_target_8086() || cf_target_pdp11() ||
+            } else if (cf_target_int16() || cf_target_pdp11() ||
                        g_cf.target_arch == ARCH_6809) {
                 /* 16-bit targets: size_t and pointers are 16 bits wide. */
                 if (cf_str_eq(name, CF_STR_LIT("size_t")) ||
@@ -688,7 +688,7 @@ static bool resolve_virtual_type(VirtualDeclType spec, CType *type) {
     };
     if (spec.base < TY_STRUCT_BASE) {
         /* Virtual prototypes spell plain `int`/`unsigned int` as TY_I32/TY_U32. */
-        if (cf_target_8086() && (spec.base == TY_I32 || spec.base == TY_U32))
+        if (cf_target_int16() && (spec.base == TY_I32 || spec.base == TY_U32))
             *type = cf_int_type(spec.base == TY_U32);
         else
             *type = make_type(spec.base);
@@ -1253,8 +1253,8 @@ void cf_parse_static_assert(void) {
 /* MSVC makes every enum int; GCC and Clang, also MinGW's, take unsigned int
  * where no enumerator is negative, and wider types where needed. */
 static CType enum_type(int64_t min, int64_t max) {
-    if (cf_target_8086()) {
-        /* DOS int is 16 bits: an enumerator range that fits int uses it, a
+    if (cf_target_int16()) {
+        /* When int is 16 bits: an enumerator range that fits int uses it, a
          * non-negative range up to 65535 uses unsigned int, and larger values
          * widen to long (32-bit). */
         if (min >= -32768 && max <= 32767) return make_type(TY_I16);
@@ -1611,14 +1611,14 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
     else if (long_cnt >= 1) {
         /* LP64: `long` is 64-bit.  ILP32 (Xtensa), LLP64 (Windows x64) and
          * ILP16 (8086 DOS): `long` is 32-bit and only `long long` is 64-bit. */
-        if (cf_target_8086() && long_cnt >= 2)
-            cf_die((int)cur_line(), "8086: 64-bit 'long long' is not supported yet");
+        if (cf_target_int16() && long_cnt >= 2)
+            cf_die((int)cur_line(), "16-bit target: 64-bit 'long long' is not supported yet");
         bool wide = long_cnt >= 2 || cf_long_size() == 8;
         if (wide) res = make_type(is_unsigned ? TY_U64 : TY_I64);
         else      res = make_type(is_unsigned ? TY_U32 : TY_I32);
     }
-    else                res = is_unsigned ? make_type(cf_target_8086() ? TY_U16 : TY_U32)
-                                           : make_type(cf_target_8086() ? TY_I16 : TY_I32);
+    else                res = is_unsigned ? make_type(cf_target_int16() ? TY_U16 : TY_U32)
+                                           : make_type(cf_target_int16() ? TY_I16 : TY_I32);
     if (atomic) qualify_atomic(&res);
     if (is_volatile) cf_qualify_volatile(&res);
     if (is_const) cf_qualify_const(&res);
