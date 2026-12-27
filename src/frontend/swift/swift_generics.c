@@ -90,6 +90,20 @@ int sw_find_param_assoc(SwiftParser *p, int ncon,
 
 
 
+/* Generic aliases can be instantiated before protocol layouts and their
+ * transitive inheritance tables have been resolved. Walk the declarations
+ * once without marking them resolved or suppressing later cycle checks. */
+static int sw_refines(SwiftParser *p, int index, int target, unsigned char *seen) {
+    if (index == target) return 1;
+    if (seen[index]) return 0;
+    seen[index] = 1;
+    SwProtocol *pr = &p->protocols[index];
+    if (pr->resolution == 2) return pr->inherits[target];
+    for (int i = 0; i < pr->nparents; i++)
+        if (sw_refines(p, pr->parents[i], target, seen)) return 1;
+    return 0;
+}
+
 int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     if (type_id < 0) return 0;
     const char *name = p->protocols[proto_idx].name;
@@ -127,8 +141,9 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     } else {
         return 0;
     }
+    unsigned char seen[SW_MAX_PROTOCOLS] = {0};
     for (int i = 0; i < nproto; i++)
-        if (protos[i] == proto_idx) return 1;
+        if (sw_refines(p, protos[i], proto_idx, seen)) return 1;
     return 0;
 }
 
