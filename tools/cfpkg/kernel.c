@@ -3114,10 +3114,14 @@ static long file_size_of(const char *path) {
 
 static int kernel_gen_images(const char *srcdir);
 
+static void kern_phase_begin(const char *name);
+static void kern_phase_end(void);
+
 static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
     (void)cfabric_path;
     char error[512];
     char path[CFPKG_PATH_MAX];
+    kern_phase_begin("archive");
     /* built-in.a: composite objects once (in TU order), then leaves */
     {
         char **members = NULL;
@@ -3157,6 +3161,8 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
         free(abs_members);
         if (rc != 0) return 1;
     }
+    kern_phase_end();
+    kern_phase_begin("vmlinux-lds");
     /* vmlinux.lds from vmlinux.lds.S */
     {
         char *argv[48];
@@ -3198,6 +3204,8 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
     snprintf(kallsyms_o, sizeof(kallsyms_o), "%s/.tmp_kallsyms.o", srcdir);
     snprintf(dummy_s, sizeof(dummy_s), "%s/.tmp_kallsyms0.S", srcdir);
     snprintf(dummy_o, sizeof(dummy_o), "%s/.tmp_kallsyms0.o", srcdir);
+    kern_phase_end();
+    kern_phase_begin("kallsyms-passes");
     if (kallsyms_generate(NULL, dummy_s) != 0) return 1;
     {
         char *argv[32];
@@ -3273,6 +3281,8 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
         prev_size = size;
         if (pass == 3) break;
     }
+    kern_phase_end();
+    kern_phase_begin("final-link");
     /* final link */
     {
         char *argv[32];
@@ -3370,7 +3380,13 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
         free(map.data);
     }
     (void)error;
-    if (kernel_gen_images(srcdir) != 0) return 1;
+    kern_phase_end();
+    kern_phase_begin("images");
+    {
+        int images_rc = kernel_gen_images(srcdir);
+        kern_phase_end();
+        if (images_rc != 0) return 1;
+    }
     return 0;
 }
 
@@ -4245,6 +4261,26 @@ static int run_tool_objcopy_binary(const char *srcdir, const char *in_rel, const
 }
 
 
+static int g_kern_timing;
+static struct timespec g_kern_phase_start;
+static const char *g_kern_phase_name;
+
+static void kern_phase_begin(const char *name) {
+    if (!g_kern_timing) return;
+    clock_gettime(CLOCK_MONOTONIC, &g_kern_phase_start);
+    g_kern_phase_name = name;
+}
+
+static void kern_phase_end(void) {
+    if (!g_kern_timing || !g_kern_phase_name) return;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double elapsed = (double)(now.tv_sec - g_kern_phase_start.tv_sec) +
+                     (double)(now.tv_nsec - g_kern_phase_start.tv_nsec) / 1e9;
+    fprintf(stderr, "cfpkg kernel: [phase] %-16s %8.3fs\n", g_kern_phase_name, elapsed);
+    g_kern_phase_name = NULL;
+}
+
 static int gen_voffset(void) {
     char elf_path[CFPKG_PATH_MAX];
     snprintf(elf_path, sizeof(elf_path), "%s/vmlinux", g_srcdir);
@@ -4762,6 +4798,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
     }
     g_srcdir = srcdir;
     g_argv0 = argv[0];
+    g_kern_timing = getenv("CFPKG_KERNEL_TIMING") != NULL;
     setenv("CFABRIC_GCC_VERSION", "14.2.0", 0);
 
     /* config vars from .config (y/m only, as make sees them via auto.conf) */
@@ -4877,11 +4914,19 @@ static int kernel_linux_build(int argc, char **argv, int first) {
         }
     }
 
+    kern_phase_begin("enumerate");
     walk_build_dir("");
+    kern_phase_end();
     char *cfabric_path = NULL;
     if (!dry_run) {
-        if (kernel_linux_config(srcdir) != 0) return 1;
-        if (gen_kernel_headers(srcdir) != 0) return 1;
+        kern_phase_begin("config");
+        int config_rc = kernel_linux_config(srcdir);
+        kern_phase_end();
+        if (config_rc != 0) return 1;
+        kern_phase_begin("headers");
+        int headers_rc = gen_kernel_headers(srcdir);
+        kern_phase_end();
+        if (headers_rc != 0) return 1;
         {
             char error[512];
             cfabric_path = cfpkg_find_cfabric(NULL, argv[0], error, sizeof(error));
@@ -4895,16 +4940,28 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                 cfabric_path = xstrdup(resolved);
             }
         }
-        if (kernel_gen_vdso_image(srcdir, cfabric_path) != 0) {
-            free(cfabric_path);
-            return 1;
+        kern_phase_begin("vdso-image");
+        {
+            int vdso_rc = kernel_gen_vdso_image(srcdir, cfabric_path);
+            kern_phase_end();
+            if (vdso_rc != 0) {
+                free(cfabric_path);
+                return 1;
+            }
         }
-        if (kernel_gen_realmode_image(srcdir) != 0) {
-            free(cfabric_path);
-            return 1;
+        kern_phase_begin("realmode");
+        {
+            int rm_rc = kernel_gen_realmode_image(srcdir);
+            kern_phase_end();
+            if (rm_rc != 0) {
+                free(cfabric_path);
+                return 1;
+            }
         }
     }
+    kern_phase_begin("collect-tus");
     build_collect_tus();
+    kern_phase_end();
 
     if (dry_run) {
         for (size_t i = 0; i < g_tu_count; i++) {
@@ -4938,6 +4995,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             tu_add_flag(&extra, "-D__KBUILD_MODNAME=kmod_version_timestamp");
             tu_push(&g_tus, &g_tu_count, &g_tu_cap, &extra);
         }
+        kern_phase_begin("compile-tus");
         struct stat autoconf_st;
         time_t autoconf_mtime = 0;
         {
@@ -5044,12 +5102,14 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             }
         }
         free(running);
+        kern_phase_end();
         fprintf(stderr, "cfpkg kernel: compiled %zu TUs (%zu skipped up-to-date, %d failed)\n",
                 built, skipped, failures);
         if (failures) {
             free(cfabric_path);
             return 1;
         }
+        kern_phase_begin("composites");
         /* composites: ld -r constituents into the composite object */
         for (size_t i = 0; i < g_tu_count; i++) {
             if (!g_tus[i].comp_obj) continue;
@@ -5081,7 +5141,11 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                 return 1;
             }
         }
-        if (kernel_linux_link(srcdir, cfabric_path) != 0) {
+        kern_phase_end();
+        kern_phase_begin("link");
+        int link_rc = kernel_linux_link(srcdir, cfabric_path);
+        kern_phase_end();
+        if (link_rc != 0) {
             free(cfabric_path);
             return 1;
         }
