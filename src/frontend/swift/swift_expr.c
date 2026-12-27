@@ -2813,6 +2813,25 @@ static uint16_t sw_scalar_code(SwiftParser *p, SwVal scalar, int line) {
     return sw_read_slot(result);
 }
 
+static uint16_t sw_whitespace(uint16_t code, int spaces, int lines, int foundation) {
+    /* Foundation on Darwin includes U+200B in whitespaces. */
+    static const struct { int lo, hi, newline; } ranges[] = {
+        {9, 9, 0}, {10, 13, 1}, {32, 32, 0}, {0x85, 0x85, 1}, {0xa0, 0xa0, 0},
+        {0x1680, 0x1680, 0}, {0x2000, 0x200b, 0}, {0x2028, 0x2029, 1},
+        {0x202f, 0x202f, 0}, {0x205f, 0x205f, 0}, {0x3000, 0x3000, 0}
+    };
+    uint16_t hit = sw_const(0);
+    for (unsigned i = 0; i < sizeof(ranges) / sizeof(*ranges); i++) {
+        if (ranges[i].newline ? !lines : !spaces) continue;
+        int lo = ranges[i].lo, hi = ranges[i].hi;
+        if (!foundation && hi == 0x200b) hi--;
+        uint16_t delta = sw_node(OP_SUB, FLAG_PURE, 0, code, sw_const(lo), WIRE_NONE, 0);
+        uint16_t inside = sw_compare(CC_LS, delta, sw_const(hi - lo));
+        hit = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, hit, inside, WIRE_NONE, 0);
+    }
+    return hit;
+}
+
 static SwVal sw_character_set_contains(SwiftParser *p, int line) {
     sw_expect_sym(p, ".");
     int both = !strcmp(p->lex.t.text, "whitespacesAndNewlines");
@@ -2828,20 +2847,7 @@ static SwVal sw_character_set_contains(SwiftParser *p, int line) {
     SwVal scalar = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_SCALAR, 0, 0), line);
     sw_expect_sym(p, ")");
     uint16_t code = sw_scalar_code(p, scalar, line);
-    /* Foundation on Darwin includes U+200B in whitespaces. */
-    static const struct { int lo, hi, newline; } ranges[] = {
-        {9, 9, 0}, {10, 13, 1}, {32, 32, 0}, {0x85, 0x85, 1}, {0xa0, 0xa0, 0},
-        {0x1680, 0x1680, 0}, {0x2000, 0x200b, 0}, {0x2028, 0x2029, 1},
-        {0x202f, 0x202f, 0}, {0x205f, 0x205f, 0}, {0x3000, 0x3000, 0}
-    };
-    uint16_t hit = sw_const(0);
-    for (unsigned i = 0; i < sizeof(ranges) / sizeof(*ranges); i++) {
-        if (ranges[i].newline ? !lines : !spaces) continue;
-        int lo = ranges[i].lo, hi = ranges[i].hi;
-        uint16_t delta = sw_node(OP_SUB, FLAG_PURE, 0, code, sw_const(lo), WIRE_NONE, 0);
-        uint16_t inside = sw_compare(CC_LS, delta, sw_const(hi - lo));
-        hit = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, hit, inside, WIRE_NONE, 0);
-    }
+    uint16_t hit = sw_whitespace(code, spaces, lines, 1);
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {hit}};
 }
 
@@ -3874,8 +3880,56 @@ static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int lin
                    .w = {v.w[0], end, start}};
 }
 
-static SwVal sw_string_drop(SwiftParser *p, SwVal s, int back, int line) {
-    uint16_t count = sw_slice_count(p, 1, line);
+static SwVal sw_split_whitespace(SwiftParser *p, SwVal s, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "whereSeparator");
+    sw_expect_sym(p, ":");
+    sw_expect_sym(p, "\\");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "isWhitespace");
+    sw_expect_sym(p, ")");
+    /* Nonempty pieces need at most ceil(byteCount/2) pointer-length pairs. */
+    uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, s.w[1], sw_const(1), WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    unsigned cursor = sw_new_slot(p->core), start = sw_new_slot(p->core), count = sw_new_slot(p->core);
+    sw_write_slot(cursor, sw_const(0));
+    sw_write_slot(start, sw_const(0));
+    sw_write_slot(count, sw_const(0));
+    uint32_t loop = cf_new_label(line), emit = cf_new_label(line), next = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t pos = sw_read_slot(cursor);
+    uint16_t end = sw_compare(CC_EQ, pos, s.w[1]);
+    sw_node(OP_BRNZ, 0, 0, end, WIRE_NONE, WIRE_NONE, emit);
+    uint16_t addr = sw_array_elem_addr(p, s.w[0], pos, line);
+    uint16_t lead = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t width = sw_utf8_next(sw_const(0), lead);
+    uint16_t after = sw_node(OP_ADD, FLAG_PURE, 0, pos, width, WIRE_NONE, 0);
+    sw_index_check(sw_compare(CC_LS, after, s.w[1]), line);
+    sw_write_slot(cursor, after);
+    SwVal scalar = {.n = 2, .w = {addr, width}};
+    uint16_t space = sw_whitespace(sw_scalar_code(p, scalar, line), 1, 1, 0);
+    sw_node(OP_BRZ, 0, 0, space, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, emit);
+    uint16_t first = sw_read_slot(start);
+    uint16_t len = sw_node(OP_SUB, FLAG_PURE, 0, pos, first, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, len, WIRE_NONE, WIRE_NONE, next);
+    uint16_t n = sw_read_slot(count);
+    uint16_t offset = sw_node(OP_ADD, FLAG_PURE, 0, n, n, WIRE_NONE, 0);
+    uint16_t dest = sw_array_elem_addr(p, base, offset, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, sw_array_elem_addr(p, s.w[0], first, line), 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, len, 8);
+    sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+    sw_write_slot(start, sw_read_slot(cursor));
+    sw_node(OP_BRZ, 0, 0, end, WIRE_NONE, WIRE_NONE, loop);
+    int elem = sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
+    return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, sw_read_slot(count)}};
+}
+
+static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int line) {
+    int drop = field[0] == 'd';
+    int back = !strcmp(field, "dropLast") || !strcmp(field, "suffix");
+    uint16_t count = sw_slice_count(p, drop, line);
     unsigned cursor = sw_new_slot(p->core), remaining = sw_new_slot(p->core);
     sw_write_slot(cursor, back ? s.w[1] : sw_const(0));
     sw_write_slot(remaining, count);
@@ -3890,6 +3944,7 @@ static SwVal sw_string_drop(SwiftParser *p, SwVal s, int back, int line) {
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     pos = sw_read_slot(cursor);
+    if (!drop) back = !back;
     return sw_string_view(p, s, back ? sw_const(0) : pos, back ? pos : s.w[1], SW_T_SUBSTRING, line);
 }
 
@@ -4183,7 +4238,8 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
-            p->types[v.type].inner == SW_TYPE_STRING && !strcmp(field, "joined")) {
+            (p->types[v.type].inner == SW_TYPE_STRING || p->types[p->types[v.type].inner].kind == SW_T_SUBSTRING) &&
+            !strcmp(field, "joined")) {
             sw_expect_sym(p, "(");
             SwVal sep = {.type = SW_TYPE_STRING, .n = 2, .w = {sw_const(0), sw_const(0)}};
             if (!sw_accept_sym(p, ")")) {
@@ -4520,8 +4576,13 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
-            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) {
-            v = sw_string_drop(p, v, !strcmp(field, "dropLast"), line);
+            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast") ||
+             !strcmp(field, "prefix") || !strcmp(field, "suffix"))) {
+            v = sw_string_window(p, v, field, line);
+            continue;
+        }
+        if (sw_is_string(p, v.type) && !strcmp(field, "split")) {
+            v = sw_split_whitespace(p, v, line);
             continue;
         }
         if (sw_is_string(p, v.type)) {

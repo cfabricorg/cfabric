@@ -7644,6 +7644,20 @@ print(chat.goal!.status)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_whitespace_split():
+    source = r"""let s = "  a\t bé　 c\n".split(whereSeparator: \.isWhitespace).joined(separator: " ")
+print(s)
+print(String(s.prefix(4)), String(s.suffix(3)))
+print("    ".split(whereSeparator: \.isWhitespace).count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "a bé c\na bé é c\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10969,6 +10983,7 @@ def run_fast_tier(s2_cases):
     check_collection_clear()
     check_field_initializer()
     check_optional_assignment()
+    check_whitespace_split()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
