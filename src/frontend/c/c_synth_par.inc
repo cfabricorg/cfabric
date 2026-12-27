@@ -435,8 +435,16 @@ static bool par_candidate_accesses(ParSite *ps) {
             return false;
         ps->arrays[ps->narrays++] = cap;
     }
-    if (ps->narrays && (ps->iv_type.base != TY_I32 ||
-        (!ps->bound_is_const && ps->caps[0].type.base != TY_I32))) return false;
+    if (ps->narrays) {
+        if (!ps->bound_is_const && ps->caps[0].type.base != TY_I32) return false;
+        /* Fab uses i64 indices. A zero-based unit range below an i32
+         * extent fits the affine proof domain without narrowing the IV. */
+        if (ps->iv_type.base != TY_I32 &&
+            !(ps->iv_type.base == TY_I64 && !ps->dynamic_start && ps->init_c == 0 &&
+              ps->step_c == 1 && !ps->inclusive &&
+              (!ps->bound_is_const || (ps->bound_c >= 0 && ps->bound_c <= INT32_MAX))))
+            return false;
+    }
     const Token *t = g_cf.tokens;
     uint32_t end = ps->body_end;
     if (ident_modified_in_tokens(ps->body_pos, end, ps->iv_name) ||

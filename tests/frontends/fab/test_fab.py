@@ -574,6 +574,44 @@ main():
     print("  [PASS] .fab defer & comptime (defer free(buf), comptime 20 + 22)")
 
 
+def test_parallel_relu():
+    # The i64 loop variable fits the affine proof domain for an i32 extent.
+    code = """
+extern malloc(sz: u64) -> *f32
+extern free(p: *f32)
+relu(x: *f32, n: i32):
+    for i in 0..<n:
+        if x[i] < 0.0:
+            x[i] = 0.0
+main() -> i32:
+    n: i32 = 1048579
+    x: *f32 = malloc(4*n)
+    for i in 0..<n:
+        x[i] = i % 31 - 15
+    relu(x, n)
+    for i in 0..<n:
+        expected: f32 = i % 31 - 15
+        if expected < 0.0:
+            expected = 0.0
+        if x[i] != expected:
+            return 1
+    free(x)
+    return 0
+"""
+    for width in ("i32", "i64"):
+        src = code.replace("n: i32", "n: " + width)
+        result = subprocess.run(
+            [CFABRIC, "--parallel=4", "--explain-parallel", "--lang=fab", "-e", src],
+            capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+        if width == "i32":
+            assert "[dispatch] chunks=32 " in result.stderr, result.stderr
+        else:
+            assert "unproven pointer independence" in result.stderr, result.stderr
+            assert "[dispatch]" not in result.stderr, result.stderr
+    print("  [PASS] .fab parallel ReLU with bounded indices and wide fallback")
+
+
 def test_stack():
     code = """
 main():
@@ -607,6 +645,7 @@ if __name__ == "__main__":
     test_indexed_sum()
     test_natural_types()
     test_half_open_ranges()
+    test_parallel_relu()
     test_loops()
     test_modules()
     test_destructuring()
