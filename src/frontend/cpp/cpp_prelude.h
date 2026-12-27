@@ -264,7 +264,8 @@ static const char cf_prelude_memory[] =
     "template <typename T> void undeclare_no_pointers(T *p, unsigned long n) { (void)p; (void)n; }\n"
     "template <typename T> T *undeclare_reachable(T *p) { return p; }\n"
     "template <typename A> struct allocator_traits {\n"
-    "  static unsigned long max_size(const A &) noexcept { return 18446744073709551615UL; }\n"
+    "  typedef typename A::value_type value_type;\n"
+    "  static unsigned long max_size(const A &) noexcept { return (unsigned long)-1 / sizeof(value_type); }\n"
     "};\n"
     "}\n"
     "#endif\n";

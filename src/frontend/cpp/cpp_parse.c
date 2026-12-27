@@ -6110,6 +6110,111 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 t.template_param = -1;
                 continue;
             }
+            /* allocator_traits<Alloc>::nested defaults (pointer,
+             * difference_type, is_always_equal, propagate_*) */
+            {
+                CppStruct *bs9 = &P->structs[t.struct_id];
+                int at_idx9 = bs9->tpl_template;
+                if (at_idx9 == -2 && bs9->dep_proto >= 0) {
+                    for (int ti9 = 0; ti9 < P->ntemplate; ti9++)
+                        if (P->templates[ti9].is_class &&
+                            P->templates[ti9].proto_struct == bs9->dep_proto) { at_idx9 = ti9; break; }
+                }
+                const char *mem9 = tok_at(1)->text;
+                if (at_idx9 >= 0 && !strcmp(P->templates[at_idx9].name, "allocator_traits") &&
+                    (!strcmp(mem9, "pointer") || !strcmp(mem9, "difference_type") ||
+                     !strcmp(mem9, "is_always_equal") || !strcmp(mem9, "value_type") ||
+                     !strncmp(mem9, "propagate_on_container_", 23))) {
+                    CppType alloc9 = bs9->ntpl_args > 0 ? bs9->tpl_args[0]
+                                                       : cpp_type_scalar(TY_VOID);
+                    CppType result9;
+                    bool have9 = false;
+                    /* Alloc's own nested typedef wins */
+                    if (alloc9.struct_id >= 0) {
+                        char abase[256];
+                        snprintf(abase, sizeof(abase), "%s", P->structs[alloc9.struct_id].name);
+                        char *lt9 = strchr(abase, '<');
+                        if (lt9) *lt9 = '\0';
+                        char qn9[512];
+                        snprintf(qn9, sizeof(qn9), "%s::%s", abase, mem9);
+                        /* exact qualified match only: typedef_find_qname
+                         * would fall back to any same-named member typedef */
+                        CppTypedef *ntd9 = NULL;
+                        for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
+                            if (!strcmp(P->typedefs[ti9].name, qn9)) { ntd9 = &P->typedefs[ti9]; break; }
+                        if (ntd9) {
+                            result9 = ntd9->type;
+                            int it9 = P->structs[alloc9.struct_id].tpl_template;
+                            if (it9 >= 0 && P->structs[alloc9.struct_id].ntpl_args > 0)
+                                result9 = cpp_subst_template_type(result9, it9,
+                                    P->structs[alloc9.struct_id].tpl_args,
+                                    P->structs[alloc9.struct_id].tpl_vals,
+                                    P->structs[alloc9.struct_id].ntpl_args);
+                            have9 = true;
+                        }
+                    }
+                    if (!have9 && !strcmp(mem9, "pointer")) {
+                        CppType vt9 = alloc9;
+                        if (alloc9.struct_id >= 0) {
+                            char abase[256];
+                            snprintf(abase, sizeof(abase), "%s", P->structs[alloc9.struct_id].name);
+                            char *lt9 = strchr(abase, '<');
+                            if (lt9) *lt9 = '\0';
+                            char qn9[512];
+                            snprintf(qn9, sizeof(qn9), "%s::value_type", abase);
+                            CppTypedef *ntd9 = NULL;
+                            for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
+                                if (!strcmp(P->typedefs[ti9].name, qn9)) { ntd9 = &P->typedefs[ti9]; break; }
+                            if (ntd9) {
+                                vt9 = ntd9->type;
+                                int it9 = P->structs[alloc9.struct_id].tpl_template;
+                                if (it9 >= 0 && P->structs[alloc9.struct_id].ntpl_args > 0)
+                                    vt9 = cpp_subst_template_type(vt9, it9,
+                                        P->structs[alloc9.struct_id].tpl_args,
+                                        P->structs[alloc9.struct_id].tpl_vals,
+                                        P->structs[alloc9.struct_id].ntpl_args);
+                            }
+                        }
+                        result9 = vt9;
+                        result9.is_ref = 0;
+                        result9.ref_kind = 0;
+                        result9.ptr++;
+                        have9 = true;
+                    } else if (!have9 && !strcmp(mem9, "difference_type")) {
+                        result9 = cpp_type_scalar(TY_I64);
+                        have9 = true;
+                    } else if (!have9 && !strcmp(mem9, "value_type")) {
+                        result9 = alloc9;
+                        result9.ptr = 0;
+                        result9.is_ref = 0;
+                        result9.ref_kind = 0;
+                        have9 = true;
+                    } else if (!have9) {
+                        bool empty9 = alloc9.struct_id >= 0 &&
+                                      P->structs[alloc9.struct_id].nfields == 0;
+                        const char *want9 = (!strncmp(mem9, "propagate_on_container_", 23) || !empty9)
+                                                ? "false_type" : "true_type";
+                        CppTypedef *tt9 = typedef_find_qname(want9);
+                        if (!tt9) {
+                            char qn9[128];
+                            snprintf(qn9, sizeof(qn9), "std::%s", want9);
+                            tt9 = typedef_find_qname(qn9);
+                        }
+                        if (tt9) {
+                            result9 = tt9->type;
+                            have9 = true;
+                        }
+                    }
+                    if (have9) {
+                        advance();
+                        advance();
+                        t = result9;
+                        seen = true;
+                        have_type = true;
+                        continue;
+                    }
+                }
+            }
             int child9 = find_child_struct(t.struct_id, tok_at(1)->text);
             if (child9 < 0 &&
                 ((!P->structs[t.struct_id].is_tpl_prototype &&
@@ -6189,6 +6294,108 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 }
             }
             if (child9 < 0) {
+                /* allocator_traits<Alloc>::nested defaults (fallback path) */
+                {
+                    CppStruct *bs9 = &P->structs[t.struct_id];
+                    int at_idx9 = bs9->tpl_template;
+                    if (at_idx9 == -2 && bs9->dep_proto >= 0) {
+                        for (int ti9 = 0; ti9 < P->ntemplate; ti9++)
+                            if (P->templates[ti9].is_class &&
+                                P->templates[ti9].proto_struct == bs9->dep_proto) { at_idx9 = ti9; break; }
+                    }
+                    const char *mem9 = tok_at(1)->text;
+                    if (at_idx9 >= 0 && !strcmp(P->templates[at_idx9].name, "allocator_traits") &&
+                        (!strcmp(mem9, "pointer") || !strcmp(mem9, "difference_type") ||
+                         !strcmp(mem9, "is_always_equal") || !strcmp(mem9, "value_type") ||
+                         !strncmp(mem9, "propagate_on_container_", 23))) {
+                        CppType alloc9 = bs9->ntpl_args > 0 ? bs9->tpl_args[0]
+                                                           : cpp_type_scalar(TY_VOID);
+                        CppType result9;
+                        bool have9 = false;
+                        if (alloc9.struct_id >= 0) {
+                            char abase[256];
+                            snprintf(abase, sizeof(abase), "%s", P->structs[alloc9.struct_id].name);
+                            char *lt9 = strchr(abase, '<');
+                            if (lt9) *lt9 = '\0';
+                            const char *want9 = mem9;
+                            char qn9[512];
+                            snprintf(qn9, sizeof(qn9), "%s::%s", abase, want9);
+                            CppTypedef *ntd9 = NULL;
+                            for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
+                                if (!strcmp(P->typedefs[ti9].name, qn9)) { ntd9 = &P->typedefs[ti9]; break; }
+                            if (ntd9) {
+                                result9 = ntd9->type;
+                                int it9 = P->structs[alloc9.struct_id].tpl_template;
+                                if (it9 >= 0 && P->structs[alloc9.struct_id].ntpl_args > 0)
+                                    result9 = cpp_subst_template_type(result9, it9,
+                                        P->structs[alloc9.struct_id].tpl_args,
+                                        P->structs[alloc9.struct_id].tpl_vals,
+                                        P->structs[alloc9.struct_id].ntpl_args);
+                                have9 = true;
+                            }
+                        }
+                        if (!have9 && !strcmp(mem9, "difference_type")) {
+                            result9 = cpp_type_scalar(TY_I64);
+                            have9 = true;
+                        } else if (!have9 && !strcmp(mem9, "pointer")) {
+                            CppType vt9 = alloc9;
+                            if (alloc9.struct_id >= 0) {
+                                char abase[256];
+                                snprintf(abase, sizeof(abase), "%s", P->structs[alloc9.struct_id].name);
+                                char *lt9 = strchr(abase, '<');
+                                if (lt9) *lt9 = '\0';
+                                char qn9[512];
+                                snprintf(qn9, sizeof(qn9), "%s::value_type", abase);
+                                CppTypedef *ntd9 = NULL;
+                                for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
+                                    if (!strcmp(P->typedefs[ti9].name, qn9)) { ntd9 = &P->typedefs[ti9]; break; }
+                                if (ntd9) {
+                                    vt9 = ntd9->type;
+                                    int it9 = P->structs[alloc9.struct_id].tpl_template;
+                                    if (it9 >= 0 && P->structs[alloc9.struct_id].ntpl_args > 0)
+                                        vt9 = cpp_subst_template_type(vt9, it9,
+                                            P->structs[alloc9.struct_id].tpl_args,
+                                            P->structs[alloc9.struct_id].tpl_vals,
+                                            P->structs[alloc9.struct_id].ntpl_args);
+                                }
+                            }
+                            result9 = vt9;
+                            result9.is_ref = 0;
+                            result9.ref_kind = 0;
+                            result9.ptr++;
+                            have9 = true;
+                        } else if (!have9 && !strcmp(mem9, "value_type")) {
+                            result9 = alloc9;
+                            result9.ptr = 0;
+                            result9.is_ref = 0;
+                            result9.ref_kind = 0;
+                            have9 = true;
+                        } else if (!have9) {
+                            bool empty9 = alloc9.struct_id >= 0 &&
+                                          P->structs[alloc9.struct_id].nfields == 0;
+                            const char *want9 = (!strncmp(mem9, "propagate_on_container_", 23) || !empty9)
+                                                    ? "false_type" : "true_type";
+                            CppTypedef *tt9 = typedef_find_qname(want9);
+                            if (!tt9) {
+                                char qn9[128];
+                                snprintf(qn9, sizeof(qn9), "std::%s", want9);
+                                tt9 = typedef_find_qname(qn9);
+                            }
+                            if (tt9) {
+                                result9 = tt9->type;
+                                have9 = true;
+                            }
+                        }
+                        if (have9) {
+                            advance();
+                            advance();
+                            t = result9;
+                            seen = true;
+                            have_type = true;
+                            continue;
+                        }
+                    }
+                }
                 /* nested typedef of an instantiation: Engine::result_type */
                 char base9[256];
                 int base_sid9 = t.struct_id;
@@ -7112,12 +7319,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                 if (q2[0] == ':' && q2[1] == ':') last = q2 + 2;
                             char qn2[300];
                             snprintf(qn2, sizeof(qn2), "%s::%s", last, tok_at(1)->text);
-                            CppTypedef *ntd = typedef_find_qname(qn2);
-                            if (!ntd) ntd = typedef_find_scoped(tok_at(1)->text);
-                            if (!ntd) {
-                                for (int ti9 = 0; ti9 < P->ntypedef; ti9++)
-                                    if (!strcmp(P->typedefs[ti9].name, qn2)) { ntd = &P->typedefs[ti9]; break; }
-                            }
+                            /* exact qualified match only: plain-name
+                             * fallbacks would match another class's
+                             * same-named member typedef */
+                            CppTypedef *ntd = NULL;
+                            for (int ti9 = 0; ti9 < P->ntypedef; ti9++)
+                                if (!strcmp(P->typedefs[ti9].name, qn2)) { ntd = &P->typedefs[ti9]; break; }
                             if (ntd) {
                                 t = cpp_subst_template_type(ntd->type, tidx, targs, tvals, ntargs);
                                 advance();
