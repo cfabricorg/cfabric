@@ -754,7 +754,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         int flat = 0;
         for (int i = 0; i < rg->nparams; i++) {
             spec.ptypes[i] = sw_subst_type(p, rg->ptypes[i], types, rg->ntypes);
-            flat += sw_type_nvals(p, spec.ptypes[i]);
+            flat += sw_value_arg_count(sw_type_nvals(p, spec.ptypes[i]));
         }
         spec.ret_type = sw_subst_type(p, rg->ret_type, types, rg->ntypes);
         if (flat + 2 > MAX_CALL_ARGS)
@@ -776,11 +776,9 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         SwVal a = sw_convert(p, args[i], req->ptypes[i], line);
         if (a.n != sw_type_nvals(p, req->ptypes[i]))
             sw_die(line, "protocol method argument %u has the wrong shape", i);
-        for (int j = 0; j < a.n; j++) {
-            if (narg + 1 >= MAX_CALL_ARGS)
-                sw_die(line, "too many flattened protocol arguments");
-            argflat[narg++] = a.w[j];
-        }
+        if (narg + sw_value_arg_count(a.n) >= MAX_CALL_ARGS)
+            sw_die(line, "too many flattened protocol arguments");
+        narg += sw_value_args(p, &a, argflat + narg, line);
     }
     int nret = sw_type_nvals(p, req->ret_type);
     if (nret > SW_MAX_WIRES) sw_die(line, "protocol return exceeds the wire limit");

@@ -2144,7 +2144,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         for (unsigned i = 0; i < nparams; i++) {
             int width = sw_type_nvals(p, ptypes[i]);
             flat += width;
-            operands += value_method ? sw_value_arg_count(width) : width;
+            operands += (value_method || (!defaults && p->protocol_decl >= 0)) ? sw_value_arg_count(width) : width;
         }
         if (operands > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
     }
