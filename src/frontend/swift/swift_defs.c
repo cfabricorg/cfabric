@@ -3046,17 +3046,23 @@ static void sw_resolve_functions(SwiftParser *p, unsigned first) {
 
 static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner_type, int declare);
 
-/* The receiver is a concrete tagged value. Keep methods on distinct
- * Wrapped types separate, including their generated core names. */
-static void sw_optional_extension(SwiftParser *p, int declare) {
-    sw_expect_word(p, "Optional");
+/* Use concrete receiver types and distinct core names for each
+ * equality-constrained standard library extension. */
+static int sw_concrete_receiver(const char *name) {
+    return !strcmp(name, "Optional") || !strcmp(name, "Array");
+}
+
+static void sw_concrete_extension(SwiftParser *p, int declare) {
+    SwToken base = p->lex.t;
+    int array = !strcmp(base.text, "Array");
+    sw_next(&p->lex);
     sw_expect_word(p, "where");
-    sw_expect_word(p, "Wrapped");
+    sw_expect_word(p, array ? "Element" : "Wrapped");
     sw_expect_sym(p, "==");
-    int wrapped = sw_parse_type(p);
-    int owner = sw_type_intern(p, SW_T_OPTIONAL, 0, wrapped);
+    int inner = sw_parse_type(p);
+    int owner = array ? sw_array_type(p, inner, base.line) : sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
     char name[48];
-    snprintf(name, sizeof(name), "Optional_%d", wrapped);
+    snprintf(name, sizeof(name), "%s_%d", array ? "Array" : "Optional", inner);
     int saved = p->type_scope;
     p->type_scope = owner;
     sw_builtin_members(p, name, owner, declare);
@@ -3071,8 +3077,8 @@ static void sw_resolve_extensions(SwiftParser *p) {
         p->lex.line = ext.line;
         p->lex.t = ext.t;
         sw_next(&p->lex);
-        if (!strcmp(p->lex.t.text, "Optional")) {
-            sw_optional_extension(p, 1);
+        if (sw_concrete_receiver(p->lex.t.text)) {
+            sw_concrete_extension(p, 1);
             continue;
         }
         SwGenericType *gt = sw_gen_type_find(p, p->lex.t.text);
@@ -3634,12 +3640,12 @@ static int sw_constrained_extension(SwiftParser *p, int declare) {
     SwLexer look = p->lex;
     sw_next(&look);
     if (look.t.kind != SW_ID) return 0;
-    int optional = !strcmp(look.t.text, "Optional");
+    int concrete = sw_concrete_receiver(look.t.text);
     sw_next(&look);
     if (look.t.kind != SW_ID || strcmp(look.t.text, "where")) return 0;
-    if (!declare && optional) {
+    if (!declare && concrete) {
         sw_next(&p->lex);
-        sw_optional_extension(p, 0);
+        sw_concrete_extension(p, 0);
         return 1;
     }
     if (declare) {
@@ -3671,30 +3677,35 @@ int sw_builtin_extension(SwiftParser *p, const char *name) {
 }
 
 static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner_type, int declare) {
+    SwTKind kind = p->types[owner_type].kind;
+    int concrete = kind == SW_T_OPTIONAL || kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY;
     sw_expect_sym(p, "{");
     while (!sw_accept_sym(p, "}")) {
         int file = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "fileprivate")
                    ? sw_source_file(p->lex.t.line) : 0;
         int restricted = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private");
-        if (restricted && p->types[owner_type].kind != SW_T_OPTIONAL)
+        if (restricted && !concrete)
             sw_die(p->lex.t.line, "private built-in extension members are unsupported");
         sw_access_modifier(p);
-        if (!file && p->types[owner_type].kind != SW_T_OPTIONAL && sw_static_member(p, owner_type, owner_name, declare)) continue;
-        if (!file && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+        if (!file && !concrete && sw_static_member(p, owner_type, owner_name, declare)) continue;
+        if ((!file || concrete) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             sw_next(&p->lex);
             SwToken method = p->lex.t;
             if (method.kind != SW_ID || strlen(method.text) >= 48)
                 sw_die(method.line, "expected extension method name");
             sw_next(&p->lex);
+            if (restricted) file = sw_source_file(method.line);
             int i = 0;
             while (i < p->builtin_method_count && (p->builtin_method_owner[i] != owner_type ||
+                   (file && p->builtin_method_file[i] && file != p->builtin_method_file[i]) ||
                    strcmp(p->builtin_methods[i].name, method.text))) i++;
             if (declare) {
                 if (i < p->builtin_method_count) sw_die(method.line, "duplicate extension method '%s'", method.text);
                 if (i == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
                     sw_die(method.line, "too many built-in extension methods");
                 p->builtin_method_owner[i] = owner_type;
-                p->builtin_private_file[i] = restricted ? sw_source_file(method.line) : 0;
+                p->builtin_method_file[i] = file;
+                p->builtin_private[i] = restricted;
                 SwFunc *m = &p->builtin_methods[p->builtin_method_count++];
                 sw_store_callable(m, method.text, g_cf.core_count++, NULL, NULL, 0, 0, 0);
                 unsigned count;
@@ -3712,7 +3723,9 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
                 p->lex.pos = m->body_pos;
                 p->lex.line = m->body_line;
                 p->lex.t = m->body_tok;
-                sw_emit_value_callable(p, owner_name, owner_type, m, m->pnames, m->ptypes,
+                char scoped[64];
+                if (file) snprintf(scoped, sizeof(scoped), "%s_%d", owner_name, file);
+                sw_emit_value_callable(p, file ? scoped : owner_name, owner_type, m, m->pnames, m->ptypes,
                                        m->nparams, method.line, -1);
             }
             (void)sw_accept_sym(p, ";");

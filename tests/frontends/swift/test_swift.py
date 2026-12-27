@@ -5367,8 +5367,36 @@ print(a.merging(7) ?? -1, a.merging(b) ?? -1, b.merging(a) ?? -1, c.merging(true
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
     r = compiler("--lang=swift", "-e", source + "print(a.sum(2, 4))")
-    assert r.returncode != 0 and "private Optional method" in r.stderr, r.stderr
+    assert r.returncode != 0 and "private extension method" in r.stderr, r.stderr
 
+
+def check_array_ext():
+    source = r"""struct Part { let id: Int }
+extension Array where Element == Part {
+    fileprivate func total(plus extra: Int) -> Int {
+        var result = extra
+        for part in self { result += part.id }
+        return result
+    }
+}
+let parts = [Part(id: 5), Part(id: 9)]
+print(parts.total(plus: 2))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "16\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+        first, second = Path(tmp) / "First.swift", Path(tmp) / "main.swift"
+        first.write_text(source.split("print")[0])
+        second.write_text("print(parts.total(plus: 2))")
+        r = compiler(first, second)
+        assert r.returncode != 0 and "total" in r.stderr, r.stderr
+        second.write_text("extension Array where Element == Part { fileprivate func total(plus extra: Int) -> Int { extra } }\nprint(parts.total(plus: 2))")
+        r = compiler(first, second)
+        assert r.returncode == 0 and r.stdout == "2\n", (r.stdout, r.stderr)
 
 def check_actor_clock():
     if sys.platform != "darwin":
@@ -8572,6 +8600,7 @@ def run_fast_tier(s2_cases):
     check_constrained()
     check_template_inout()
     check_opt_ext()
+    check_array_ext()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

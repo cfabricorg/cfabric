@@ -301,6 +301,17 @@ SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line) {
 
 static SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line);
 
+static SwFunc *sw_builtin_method(SwiftParser *p, int owner, const char *name, int line) {
+    for (int i = 0; i < p->builtin_method_count; i++) {
+        if (p->builtin_method_owner[i] != owner || strcmp(p->builtin_methods[i].name, name)) continue;
+        if (p->builtin_method_file[i] && p->builtin_method_file[i] != sw_source_file(line)) continue;
+        if (p->builtin_private[i] && p->type_scope != owner)
+            sw_die(line, "private extension method '%s'", name);
+        return &p->builtin_methods[i];
+    }
+    return NULL;
+}
+
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
     if (p->types[type].kind == SW_T_FILE_MANAGER)
         return (SwVal){.type = type, .n = 1, .w = {sw_system_singleton(p, SW_T_FILE_MANAGER, line)}};
@@ -3275,14 +3286,12 @@ SwVal sw_primary(SwiftParser *p) {
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
             SwVar *self = sw_find_var(p, "self");
-            if (!local && self && self->type >= 0 && p->types[self->type].kind == SW_T_OPTIONAL) {
-                for (int i = 0; i < p->builtin_method_count; i++) {
-                    if (p->builtin_method_owner[i] != self->type || strcmp(p->builtin_methods[i].name, tok.text))
-                        continue;
-                    if (p->builtin_private_file[i] && p->builtin_private_file[i] != sw_source_file(line))
-                        sw_die(line, "private Optional method '%s'", tok.text);
-                    return sw_value_call_method(p, self->type, "Optional", &p->builtin_methods[i],
-                                                sw_read_var(p, self), line);
+            if (!local && self) {
+                SwFunc *method = sw_builtin_method(p, self->type, tok.text, line);
+                if (method) {
+                    char owner[48];
+                    sw_type_display(p, self->type, owner, sizeof(owner));
+                    return sw_value_call_method(p, self->type, owner, method, sw_read_var(p, self), line);
                 }
             }
             if (!local && self && sw_is_protocol(p, self->type)) {
@@ -3809,16 +3818,11 @@ SwVal sw_postfix(SwiftParser *p) {
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-            int i = 0;
-            while (i < p->builtin_method_count && (p->builtin_method_owner[i] != v.type ||
-                   strcmp(p->builtin_methods[i].name, field))) i++;
-            if (i < p->builtin_method_count) {
-                if (p->builtin_private_file[i] && (p->type_scope != v.type ||
-                    p->builtin_private_file[i] != sw_source_file(line)))
-                    sw_die(line, "private Optional method '%s'", field);
+            SwFunc *method = sw_builtin_method(p, v.type, field, line);
+            if (method) {
                 char owner[48];
                 sw_type_display(p, v.type, owner, sizeof(owner));
-                v = sw_value_call_method(p, v.type, owner, &p->builtin_methods[i], v, line);
+                v = sw_value_call_method(p, v.type, owner, method, v, line);
                 continue;
             }
         }
