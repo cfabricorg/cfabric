@@ -1270,6 +1270,8 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     }
     case V_INTEGER: {
         int64_t integer = signed_integer_literal(value, false, VT_USIZE);
+        if (translated_file(p) && (uint64_t)integer > UINT32_MAX)
+            return (VNumericOperand){integer < 0 ? VT_USIZE : VT_I64, true, integer};
         return (VNumericOperand){VT_INT, (uint64_t)integer <= (cf_target_dos32() ? INT32_MAX : INT64_MAX), integer};
     }
     case V_FLOAT: return (VNumericOperand){VT_F64, true, 0};
@@ -1314,6 +1316,9 @@ static VNumericOperand infer_infix_result(VParser *p, VLexer *argument, int min_
                  flag_bit_operation(arith_op(op))) type = lhs.type;
         else if ((op == V_SHL || op == V_SHR || op == V_USHR) && int128_type(lhs.type))
             type = op == V_USHR ? VT_U128 : lhs.type;
+        else if (translated_file(p) && op == V_USHR &&
+                 (lhs.type == VT_INT || enum_type(lhs.type) || lhs.type == VT_BOOL || narrow_integer(lhs.type)))
+            type = VT_U32;
         else if (op == V_USHR && lhs.type == VT_INT && lhs.constant) type = VT_U32;
         else if (lhs.type == array_flags_type ||
                  ((op == V_SHL || op == V_SHR || op == V_USHR) && integer_width(lhs.type)))

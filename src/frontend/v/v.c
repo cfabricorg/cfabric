@@ -3568,6 +3568,10 @@ static VValue float_op(VParser *p, uint8_t code, VValue a, uint16_t b) {
 
 static VValue shift_integer(VParser *p, uint8_t code, VValue a, VValue b, int at) {
     /* V uses u32 for >>> on a bare integer literal, even with 64-bit int. */
+    if (translated_file(p) && (a.type == VT_INT || a.type == VT_BOOL || enum_type(a.type) || narrow_integer(a.type))) {
+        a.type = VT_I32;
+        a = normalize_register(p, a);
+    }
     if (code == OP_LSR && a.type == VT_INT && a.numeric_literal) a.type = VT_U32;
     unsigned width = integer_width(a.type);
     if (!width || !integer_width(b.type)) cf_die(at, "V: shift requires integer operands");
@@ -7945,6 +7949,7 @@ static VValue parse_type_member(VParser *p, uint16_t module, VToken owner) {
 static bool take_wide_integer_literal(VParser *p, VType type, int64_t *value);
 
 static VValue cast_operand(VParser *p, VType type) {
+    if (kind(p) == '.' && enum_type(type)) return typed_expression(p, 1, type);
     if (c_pointer(type) && kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil")) &&
         v_is_c_file(p->program->files[p->file].path)) {
         v_advance(&p->lex);
@@ -8753,6 +8758,15 @@ static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
 
 static VValue runtime_integer_literal(VParser *p, VToken tok, bool negative) {
     VType type = p->expected_integer;
+    if (translated_file(p)) {
+        uint64_t magnitude = (uint64_t)integer_magnitude(tok, VT_USIZE, UINT64_MAX);
+        bool prefixed = tok.text.len > 2 && tok.text.ptr[0] == '0' && strchr("xXoObB", tok.text.ptr[1]);
+        if (magnitude > INT32_MAX) {
+            type = prefixed && magnitude <= UINT32_MAX ? VT_U32 : magnitude > INT64_MAX ? VT_USIZE : VT_I64;
+            uint64_t bits = negative ? 0 - magnitude : magnitude;
+            return constant(p, type, type == VT_U32 ? (uint32_t)bits : (int64_t)bits);
+        }
+    }
     if (!type || (negative && unsigned_integer(type))) type = VT_INT;
     int64_t value = signed_integer_literal(tok, negative, type);
     if (value >= INT32_MIN && value <= INT32_MAX && (!unsigned_integer(type) || value >= 0))
@@ -12292,6 +12306,10 @@ static VValue prefix(VParser *p) {
             return int128_value(p, arg.type, bits);
         }
         arg.type = numeric_base(arg.type);
+        if (translated_file(p)) {
+            if (enum_type(arg.type)) arg.type = underlying(arg.type);
+            if (arg.type == VT_BOOL || narrow_integer(arg.type)) arg.type = VT_INT;
+        }
         if (tok.kind == '+') {
             if (!integer_width(arg.type) && !floating(arg.type))
                 cf_die(tok.line, "V: unary + requires a numeric operand");
@@ -12953,6 +12971,10 @@ static VValue expression(VParser *p, int min_prec) {
         if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
         nil_left = false;
         uint8_t arithmetic = arith_op(tok.kind);
+        if (int128_type(lhs.type) && alias_type(rhs.type) && floating(numeric_base(rhs.type))) {
+            rhs.type = numeric_base(rhs.type);
+            rhs = coerce(p, lhs.type, rhs, tok.line, true);
+        }
         if (int128_type(lhs.type) && floating(rhs.type)) lhs = coerce(p, rhs.type, lhs, tok.line, false);
         if (int128_type(rhs.type) && floating(lhs.type)) rhs = coerce(p, lhs.type, rhs, tok.line, false);
         if ((int128_type(lhs.type) && (int128_type(rhs.type) || integer_width(numeric_base(rhs.type)))) ||
@@ -12999,6 +13021,7 @@ static VValue expression(VParser *p, int min_prec) {
         if (reference_comparison &&
             underlying(method_receiver_type(lhs.type)) == underlying(method_receiver_type(rhs.type)))
             comparison_method = find_comparison_method(p, lhs, tok);
+        VType left_type = lhs.type, right_type = rhs.type;
         if (comparison_method < 0 && tok.kind != V_IN && tok.kind != V_NOT_IN) {
             lhs.type = numeric_base(lhs.type);
             rhs.type = numeric_base(rhs.type);
@@ -13133,6 +13156,12 @@ static VValue expression(VParser *p, int min_prec) {
                 }
             }
             bool shift = tok.kind == V_SHL || tok.kind == V_SHR || tok.kind == V_USHR;
+            if (translated_file(p)) {
+                if (enum_type(lhs.type)) lhs.type = underlying(lhs.type);
+                if (enum_type(rhs.type)) rhs.type = underlying(rhs.type);
+                if (lhs.type == VT_BOOL) lhs.type = shift ? VT_I32 : VT_INT;
+                if (rhs.type == VT_BOOL) rhs.type = VT_INT;
+            }
             if (!shift && lhs.untyped_integer && rhs.untyped_integer && lhs.type == VT_INT && rhs.type == VT_INT &&
                 g_cf.nodes[lhs.wire].op == OP_CONST && g_cf.nodes[rhs.wire].op == OP_CONST) {
                 VStaticValue a = {.type = VT_INT, .value.integer = g_cf.consts[g_cf.nodes[lhs.wire].imm]};
@@ -13143,9 +13172,18 @@ static VValue expression(VParser *p, int min_prec) {
                     continue;
                 }
             }
+            if (tok.kind == '%' && integer_width(lhs.type) && alias_type(right_type) && floating(rhs.type))
+                rhs = coerce(p, lhs.type, rhs, tok.line, true);
             VType type = lhs.type == array_flags_type || (shift && integer_width(lhs.type))
                 ? lhs.type : numeric_width(lhs, rhs);
             if (translated_file(p) && narrow_integer(type)) type = VT_INT;
+            /* A typed left operand keeps its alias when arithmetic does
+             * not widen it. An integer literal can adopt the right alias. */
+            VType result = type;
+            if (alias_type(left_type) && lhs.type == type &&
+                !(p->bindings && floating(type) && integer_width(rhs.type))) result = left_type;
+            else if (lhs.untyped_integer && alias_type(right_type) && rhs.type == type)
+                result = right_type;
             bool mixed_word = integer_width(lhs.type) && integer_width(rhs.type) &&
                               (lhs.type == VT_USIZE || rhs.type == VT_USIZE);
             lhs = coerce(p, type, lhs, tok.line, mixed_word || (unsigned_word(type) && integer_width(lhs.type)));
@@ -13154,6 +13192,7 @@ static VValue expression(VParser *p, int min_prec) {
             {
                 bool both_untyped = lhs.untyped_integer && rhs.untyped_integer;
                 lhs = numeric_op(p, arith_op(tok.kind), lhs, rhs, tok.line);
+                if (alias_type(result) && lhs.type == type) lhs.type = result;
                 lhs.untyped_integer = both_untyped;
             }
         }
