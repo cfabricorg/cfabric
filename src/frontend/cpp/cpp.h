@@ -351,25 +351,25 @@ typedef struct CppTemplate {
     int nparams;
     int proto_struct;     /* class templates: prototype struct index */
     /* partial/explicit specializations of this class template */
-    int spec_protos[8];
-    CppType spec_patterns[8][4];
-    int spec_npatterns[8];
-    int spec_nparams[8];
-    bool spec_is_value[8][4];
-    char spec_param_names[8][4][128];
+    int spec_protos[32];
+    CppType spec_patterns[32][4];
+    int spec_npatterns[32];
+    int spec_nparams[32];
+    bool spec_is_value[32][4];
+    char spec_param_names[32][4][128];
     int nspecs;
     /* variable-template partial specializations (spec_protos[si] is
      * the prototype global index; patterns unify against use args) */
     int var_nspecs;
-    uint8_t var_spec_pat_isval[8][4];
-    CppExpr *var_spec_pat_exprs[8][4];
-    CppType var_spec_defaults[8][4];
-    bool var_spec_hasdef[8][4];
+    uint8_t var_spec_pat_isval[32][4];
+    CppExpr *var_spec_pat_exprs[32][4];
+    CppType var_spec_defaults[32][4];
+    bool var_spec_hasdef[32][4];
     /* fixed enclosing-class arguments (class-spec partial specs) */
-    CppType var_spec_class_args[8][4];
-    int64_t var_spec_class_vals[8][4];
-    uint8_t var_spec_class_isval[8][4];
-    int var_spec_class_nargs[8];
+    CppType var_spec_class_args[32][4];
+    int64_t var_spec_class_vals[32][4];
+    uint8_t var_spec_class_isval[32][4];
+    int var_spec_class_nargs[32];
     int member_of;        /* member templates: declaring struct, else -1 */
     int member_param_base; /* tpl_active offset where our params started */
     CppFunction proto_fn; /* function templates: prototype signature+body */

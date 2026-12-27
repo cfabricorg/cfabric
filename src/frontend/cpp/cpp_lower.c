@@ -732,7 +732,7 @@ static bool resolve_scalar_text(const char *s, CppType *out) {
     struct { const char *n; uint16_t b; } tab[] = {
         {"void", TY_VOID}, {"bool", TY_BOOL}, {"char", TY_I8},
         {"signed char", TY_I8}, {"unsigned char", TY_U8},
-        {"wchar_t", TY_U32}, {"char16_t", TY_U32}, {"char32_t", TY_U32},
+        {"wchar_t", TY_I32}, {"char16_t", TY_U16}, {"char32_t", TY_U32},
         {"short", TY_I16}, {"short int", TY_I16}, {"unsigned short", TY_U16},
         {"unsigned short int", TY_U16},
         {"int", TY_I32}, {"signed", TY_I32}, {"signed int", TY_I32},
@@ -882,6 +882,20 @@ static bool resolve_type_text(const char *text_in, CppType *out) {
                         base = TU->typedefs[i].type;
                         ok = true;
                         break;
+                    }
+                }
+                if (!ok) {
+                    /* last-segment typedef (e.g. "std::mt19937" for a
+                     * typedef registered plainly in namespace std) */
+                    const char *lastseg2 = s;
+                    for (const char *q = s; *q; q++)
+                        if (q[0] == ':' && q[1] == ':') lastseg2 = q + 2;
+                    for (int i = TU->ntypedef - 1; i >= 0; i--) {
+                        if (!strcmp(TU->typedefs[i].name, lastseg2)) {
+                            base = TU->typedefs[i].type;
+                            ok = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -1694,6 +1708,7 @@ static const KnownExtern known_externs[] = {
     {"sin", TY_F64, 0, 1, false}, {"cos", TY_F64, 0, 1, false},
     {"tan", TY_F64, 0, 1, false}, {"exp", TY_F64, 0, 1, false},
     {"log", TY_F64, 0, 1, false}, {"log10", TY_F64, 0, 1, false},
+    {"lgamma", TY_F64, 0, 1, false}, {"round", TY_F64, 0, 1, false},
     {"time", TY_I64, 0, 1, false}, {"clock", TY_I64, 0, 0, false},
     {"rand", TY_I32, 0, 0, false}, {"srand", TY_VOID, 0, 1, false},
     {"qsort", TY_VOID, 0, 4, false}, {"bsearch", TY_VOID, 1, 5, false},
@@ -7932,6 +7947,19 @@ static void type_key_rec(const CppType *t, char *out, size_t cap, int depth) {
             strncat(out, path, cap - strlen(out) - 1);
             strncat(out, "::", cap - strlen(out) - 1);
         }
+        {
+            /* enclosing-class chain: same-named nested types of
+             * different enclosing classes must key distinctly */
+            int chain9[16];
+            int n9 = 0;
+            for (int ps9 = s->parent_struct; ps9 >= 0 && n9 < 16;
+                 ps9 = TU->structs[ps9].parent_struct)
+                chain9[n9++] = ps9;
+            for (int ci9 = n9 - 1; ci9 >= 0; ci9--) {
+                strncat(out, TU->structs[chain9[ci9]].name, cap - strlen(out) - 1);
+                strncat(out, "::", cap - strlen(out) - 1);
+            }
+        }
         strncat(out, s->name, cap - strlen(out) - 1);
         return;
     }
@@ -11294,6 +11322,60 @@ static CppValue lower_call(CppExpr *e) {
         cpp_die(e->line, "std::%s on this argument type is not supported yet", plain);
     }
     if (callee->ntpl > 0 && (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT)) {
+        /* qualified static call on a class template instantiation:
+         * Class<args>::fn(...) (extra==1 marks the class-scope form) */
+        if (callee->extra == 1) {
+            const char *lastsep9 = NULL;
+            for (const char *p9 = callee->name; *p9; p9++)
+                if (p9[0] == ':' && p9[1] == ':') lastsep9 = p9;
+            if (lastsep9) {
+                char prefix9[384];
+                size_t pl9 = (size_t)(lastsep9 - callee->name);
+                if (pl9 < sizeof(prefix9)) {
+                    memcpy(prefix9, callee->name, pl9);
+                    prefix9[pl9] = '\0';
+                    int ctidx9 = cpp_find_class_template(prefix9);
+                    if (ctidx9 >= 0) {
+                        CppType targs9[16];
+                        int64_t vals9[16];
+                        for (int i = 0; i < callee->ntpl && i < 16; i++) {
+                            targs9[i] = callee->tpl_args ? callee->tpl_args[i]
+                                                         : cpp_type_scalar(TY_VOID);
+                            if (nvars > 0 && targs9[i].dt_expr)
+                                targs9[i] = resolve_decltype_type(targs9[i], NULL, e->line);
+                            vals9[i] = callee->tpl_vals ? callee->tpl_vals[i] : 0;
+                            if (callee->tpl_is_value && callee->tpl_is_value[i] &&
+                                callee->tpl_exprs && callee->tpl_exprs[i]) {
+                                int64_t vv9;
+                                if (cpp_const_eval_expr(callee->tpl_exprs[i], &vv9))
+                                    vals9[i] = vv9;
+                            }
+                        }
+                        int sid9 = cpp_instantiate_class_template(ctidx9, targs9, vals9,
+                                                                  callee->ntpl);
+                        if (sid9 >= 0) {
+                            CppType argt9[128];
+                            for (int i = 0; i < e->nargs && i < 128; i++) {
+                                int saved_noemit9 = noemit;
+                                noemit++;
+                                CppValue av9 = lower_expr(e->args[i]);
+                                noemit = saved_noemit9;
+                                argt9[i] = av9.type;
+                            }
+                            CppFunction *sm9 = find_method_full(sid9, lastsep9 + 2, argt9,
+                                                                e->nargs, 0, NULL);
+                            if (sm9 && sm9->is_static_member) {
+                                if (noemit > 0)
+                                    return make_value(WIRE_NONE, sm9->ret);
+                                uint16_t w9 = invoke_free_exprs(sm9, e->args, e->nargs, 0,
+                                                                false, e->line);
+                                return wrap_call_result(sm9, w9, e->line);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         const char *tplain = last_component(callee->name);
         int tidx = cpp_find_function_template(tplain);
         if (tidx < 0)
@@ -11506,6 +11588,12 @@ static CppValue lower_call(CppExpr *e) {
     if (!best && cur_this_struct >= 0 && !strstr(full, "::")) {
         int mowner2 = -1;
         CppFunction *method = find_method_full(cur_this_struct, plain, argt, e->nargs, 0, &mowner2);
+        if (!method) {
+            /* bare call to a member template of the enclosing class */
+            method = try_member_template(cur_this_struct, plain, argt, e->nargs,
+                                         e->args, callee, e->line);
+            if (method) mowner2 = cur_this_struct;
+        }
         if (method) {
             CppVar *tv = var_lookup("this");
             if (tv) {
@@ -12861,7 +12949,8 @@ static CppValue lower_expr(CppExpr *e) {
                                       posw, e->op == TOP_LSHIFT ? 1 : -1, e->line);
                     return make_value(taddr, lt2);
                 }
-                if (type_is_seq(&lt2) && type_is_seq(&rt2) &&
+                if ((type_is_seq(&lt2) || type_is_vector(&lt2)) &&
+                    (type_is_seq(&rt2) || type_is_vector(&rt2)) &&
                     lt2.struct_id == rt2.struct_id &&
                     (e->op == TOP_EQ || e->op == TOP_NE)) {
                     if (saved_noemit > 0)

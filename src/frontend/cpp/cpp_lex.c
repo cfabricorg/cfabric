@@ -535,6 +535,11 @@ static void lex_directive(LexFrame *f) {
                 lex_push_frame(tcopy, tcopy, "", f->line);
                 lex_frames[lex_nframes - 1].bol = true;
             }
+            if (!macro_find("__CF_PRELUDE_LIMITS")) {
+                char *lcopy = strdup(cf_prelude_limits);
+                lex_push_frame(lcopy, lcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
             if (!macro_find("__CF_PRELUDE_UTILITY")) {
                 char *ucopy = strdup(cf_prelude_utility);
                 lex_push_frame(ucopy, ucopy, "", f->line);

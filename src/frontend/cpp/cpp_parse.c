@@ -1052,7 +1052,22 @@ static CppExpr *parse_primary(void) {
                     append_member_tpl_args(te, line);
                     return te;
                 }
-                if (cur()->kind == TOP_LPAREN) {
+                /* Root<args>(...) is a template-id call only for a
+                 * plausible template root; otherwise this is a
+                 * comparison chain (a < b || a > (cast)...) whose '<'
+                 * speculation consumed the comparison '>' */
+                bool tpl_call9 = cpp_find_function_template(name) >= 0 ||
+                    cpp_find_class_template(name) >= 0 ||
+                    trait_name_is_builtin(name) || is_stl_name(name) ||
+                    struct_find_scoped(name) >= 0 ||
+                    (tpl_defining_proto >= 0 &&
+                     struct_find_scoped(name) == tpl_defining_proto);
+                if (!tpl_call9) {
+                    for (int pi9 = 0; pi9 < tpl_active_count; pi9++)
+                        if (!tpl_active_is_value[pi9] &&
+                            !strcmp(tpl_active_names[pi9], name)) tpl_call9 = true;
+                }
+                if (cur()->kind == TOP_LPAREN && tpl_call9) {
                     CppExpr *te = new_expr(CE_IDENT, line);
                     snprintf(te->name, sizeof(te->name), "%s", name);
                     te->ntpl = ntargs;
@@ -5268,6 +5283,90 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         if (t.struct_id >= 0 && t.ptr == 0 && !t.is_ref &&
             cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
             int child9 = find_child_struct(t.struct_id, tok_at(1)->text);
+            if (child9 < 0 && !P->structs[t.struct_id].is_tpl_prototype &&
+                P->structs[t.struct_id].tpl_template >= 0 &&
+                P->structs[t.struct_id].tpl_template < P->ntemplate) {
+                /* nested type of a class-template instantiation: the
+                 * child is registered under the prototype; instantiate
+                 * the synthetic nested template with the enclosing
+                 * arguments (plus any own <args> for nested templates) */
+                int tidx9 = P->structs[t.struct_id].tpl_template;
+                int proto9 = P->templates[tidx9].proto_struct;
+                int pchild9 = proto9 >= 0 ? find_child_struct(proto9, tok_at(1)->text) : -1;
+                if (pchild9 >= 0) {
+                    int ct9 = -1;
+                    for (int ti9 = 0; ti9 < P->ntemplate; ti9++)
+                        if (P->templates[ti9].is_class &&
+                            P->templates[ti9].proto_struct == pchild9 &&
+                            P->templates[ti9].member_of == proto9) { ct9 = ti9; break; }
+                    if (ct9 >= 0) {
+                        CppStruct inst9 = P->structs[t.struct_id];
+                        CppType cargs9[16];
+                        int64_t cvals9[16];
+                        int nc9 = 0;
+                        for (int ai9 = 0; ai9 < inst9.ntpl_args && nc9 < 16; ai9++) {
+                            cargs9[nc9] = inst9.tpl_args[ai9];
+                            cvals9[nc9] = inst9.tpl_vals[ai9];
+                            nc9++;
+                        }
+                        advance();
+                        advance();
+                        if (cur()->kind == TOP_LT &&
+                            P->templates[ct9].member_param_base > 0) {
+                            CppType ta9[16];
+                            int64_t tv9[16];
+                            uint8_t ti9v[16];
+                            CppExpr *te9[16];
+                            int nt9 = 0;
+                            if (parse_tpl_arg_list(ta9, tv9, ti9v, te9, &nt9)) {
+                                for (int ai9 = 0; ai9 < nt9 && nc9 < 16; ai9++) {
+                                    cargs9[nc9] = ta9[ai9];
+                                    cvals9[nc9] = tv9[ai9];
+                                    nc9++;
+                                }
+                            }
+                        }
+                        int nid9 = cpp_instantiate_class_template(ct9, cargs9, cvals9, nc9);
+                        if (nid9 >= 0) {
+                            t.struct_id = nid9;
+                            t.template_param = -1;
+                            t.dt_expr = NULL;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (child9 < 0) {
+                /* nested typedef of an instantiation: Engine::result_type */
+                char base9[256];
+                snprintf(base9, sizeof(base9), "%s", P->structs[t.struct_id].name);
+                char *lt9 = strchr(base9, '<');
+                if (lt9) *lt9 = '\0';
+                char qn9[512];
+                snprintf(qn9, sizeof(qn9), "%s::%s", base9, tok_at(1)->text);
+                CppTypedef *ntd9 = typedef_find_qname(qn9);
+                if (!ntd9) {
+                    /* member typedefs are registered under the plain
+                     * "<Struct>::<member>" name (not a namespace path) */
+                    for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
+                        if (!strcmp(P->typedefs[ti9].name, qn9)) { ntd9 = &P->typedefs[ti9]; break; }
+                }
+                if (ntd9) {
+                    CppType nt9 = ntd9->type;
+                    int it9 = P->structs[t.struct_id].tpl_template;
+                    if (it9 >= 0 && P->structs[t.struct_id].ntpl_args > 0)
+                        nt9 = cpp_subst_template_type(nt9, it9,
+                            P->structs[t.struct_id].tpl_args,
+                            P->structs[t.struct_id].tpl_vals,
+                            P->structs[t.struct_id].ntpl_args);
+                    advance();
+                    advance();
+                    t = nt9;
+                    seen = true;
+                    have_type = true;
+                    continue;
+                }
+            }
             if (child9 >= 0) {
                 advance();
                 advance();
@@ -5425,9 +5524,18 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (matched_param) continue;
         }
         /* nested type of the enclosing struct referenced by its bare
-         * name (preferred over same-named nested types elsewhere) */
-        if (parsing_struct_id >= 0 && cur()->kind == TOP_IDENT) {
-            int child9 = find_child_struct(parsing_struct_id, w);
+         * name (preferred over same-named nested types elsewhere);
+         * walk the enclosing chain so that e.g. `param_type` inside
+         * DistB::param_type refers to DistB's own nested type, not an
+         * earlier-registered same-named nested type of another class */
+        if (parsing_struct_id >= 0 && cur()->kind == TOP_IDENT &&
+            tok_at(1)->kind != TOP_LT) {
+            int child9 = -1;
+            for (int anc9 = parsing_struct_id; anc9 >= 0 && child9 < 0;
+                 anc9 = P->structs[anc9].parent_struct) {
+                if (!strcmp(P->structs[anc9].name, w)) child9 = anc9;
+                else child9 = find_child_struct(anc9, w);
+            }
             if (child9 >= 0) {
                 advance();
                 t.struct_id = child9;
@@ -5445,7 +5553,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (!strcmp(w, "char")) { chars = true; advance(); seen = true; have_type = true; continue; }
             if (!strcmp(w, "char8_t")) { chars = true; advance(); seen = true; continue; }
             if (!strcmp(w, "char16_t") || !strcmp(w, "char32_t") || !strcmp(w, "wchar_t")) {
-                t.base = TY_U32;
+                /* distinct bases: values coincide with unsigned short /
+                 * unsigned int / int on this platform, which keeps
+                 * template-specialization matching (keyed on the base)
+                 * correct for wide-character types too */
+                t.base = !strcmp(w, "wchar_t") ? TY_I32
+                         : !strcmp(w, "char16_t") ? TY_U16 : TY_U32;
                 advance();
                 seen = true;
                 continue;
@@ -7815,6 +7928,23 @@ static CppStmt *parse_stmt(void) {
 }
 
 /* ---- mangling (Itanium subset) ---- */
+/* enclosing-class segments for a nested struct (outermost first), so
+ * same-named nested types of different enclosing classes (e.g. several
+ * distributions' param_type<double>) mangle distinctly */
+static void mangle_parent_segments(int sid, char *out, size_t cap) {
+    int chain[16];
+    int n = 0;
+    for (int s = P->structs[sid].parent_struct; s >= 0 && n < 16;
+         s = P->structs[s].parent_struct)
+        chain[n++] = s;
+    for (int i = n - 1; i >= 0; i--) {
+        char seg[256];
+        snprintf(seg, sizeof(seg), "%zu%s", strlen(P->structs[chain[i]].name),
+                 P->structs[chain[i]].name);
+        strncat(out, seg, cap - strlen(out) - 1);
+    }
+}
+
 static void mangle_struct_name(int sid, char *out, size_t cap) {
     CppStruct *s = &P->structs[sid];
     char path[256];
@@ -7830,6 +7960,7 @@ static void mangle_struct_name(int sid, char *out, size_t cap) {
         strncat(out, seg, cap - strlen(out) - 1);
         copy = sep ? sep + 2 : NULL;
     }
+    mangle_parent_segments(sid, out, cap);
     char seg[160];
     snprintf(seg, sizeof(seg), "%zu%s", strlen(s->name), s->name);
     strncat(out, seg, cap - strlen(out) - 1);
@@ -7987,8 +8118,10 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
     }
     strncat(out, "_ZN", cap - strlen(out) - 1);
     mangle_ns_segments(fn->ns_id, out, cap);
-    if (fn->is_method && fn->this_struct >= 0 && fn->this_struct < P->nstruct)
+    if (fn->is_method && fn->this_struct >= 0 && fn->this_struct < P->nstruct) {
+        mangle_parent_segments(fn->this_struct, out, cap);
         mangle_seg(out, cap, P->structs[fn->this_struct].name);
+    }
     mangle_seg(out, cap, fn->name);
     if (tpl_suffix) mangle_tpl_suffix(fn, out, cap);
     strncat(out, "E", cap - strlen(out) - 1);
@@ -8001,6 +8134,7 @@ void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap) {
         out[0] = '\0';
         strncat(out, "_ZN", cap - strlen(out) - 1);
         mangle_ns_segments(st->ns_id, out, cap);
+        mangle_parent_segments(g->struct_id, out, cap);
         mangle_seg(out, cap, st->name);
         mangle_seg(out, cap, g->name);
         strncat(out, "E", cap - strlen(out) - 1);
@@ -8601,7 +8735,7 @@ static void parse_tu_items(bool in_block) {
                         parse_aggregate_members(sp_id);
                         {
                             CppTemplate *prim = &P->templates[pidx];
-                            if (prim->nspecs >= 8)
+                            if (prim->nspecs >= 32)
                                 cpp_die(line, "too many template specializations");
                             int si = prim->nspecs++;
                             prim->spec_protos[si] = sp_id;
@@ -9055,7 +9189,7 @@ static void parse_tu_items(bool in_block) {
                         if (pti < 0)
                             cpp_die(line, "partial specialization of unknown variable template '%s'", shortname2);
                         CppTemplate *prim = &P->templates[pti];
-                        if (prim->var_nspecs >= 8)
+                        if (prim->var_nspecs >= 32)
                             cpp_die(line, "too many variable template partial specializations");
                         int si9 = prim->var_nspecs++;
                         prim->spec_npatterns[si9] = d.tpl_pat_n;
@@ -9113,7 +9247,7 @@ static void parse_tu_items(bool in_block) {
                         }
                         if (pti >= 0) {
                             CppTemplate *prim = &P->templates[pti];
-                            if (prim->var_nspecs >= 8)
+                            if (prim->var_nspecs >= 32)
                                 cpp_die(line, "too many variable template partial specializations");
                             int si9 = prim->var_nspecs++;
                             prim->spec_npatterns[si9] = 0;
