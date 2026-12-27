@@ -167,6 +167,14 @@ static const char cf_prelude_functional[] =
     "}\n"
     "#endif\n";
 
+static const char cf_prelude_stdarg[] =
+    "#ifndef __CF_PRELUDE_STDARG\n"
+    "#define __CF_PRELUDE_STDARG 1\n"
+    "struct __cf_va_list { unsigned int gp_offset; unsigned int fp_offset; void *gp_base; void *fp_base; };\n"
+    "typedef __cf_va_list va_list;\n"
+    "namespace std { using ::va_list; }\n"
+    "#endif\n";
+
 static const char cf_prelude_type_traits[] =
     "#ifndef __CF_PRELUDE_TYPE_TRAITS\n"
     "#define __CF_PRELUDE_TYPE_TRAITS 1\n"
@@ -227,6 +235,8 @@ static const CfPrelude cf_preludes[] = {
     {"iterator", "__CF_PRELUDE_ITERATOR", cf_prelude_iterator},
     {"functional", "__CF_PRELUDE_FUNCTIONAL", cf_prelude_functional},
     {"type_traits", "__CF_PRELUDE_TYPE_TRAITS", cf_prelude_type_traits},
+    {"stdarg.h", "__CF_PRELUDE_STDARG", cf_prelude_stdarg},
+    {"cstdarg", "__CF_PRELUDE_STDARG", cf_prelude_stdarg},
     {NULL, NULL, NULL}
 };
 

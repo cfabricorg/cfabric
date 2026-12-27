@@ -879,7 +879,24 @@ static CppExpr *parse_postfix(void) {
             if (cur()->kind != TOP_RPAREN) {
                 for (;;) {
                     if (call->nargs >= 127) cpp_die(line, "too many call arguments");
-                    call->args[call->nargs++] = parse_assign_expr();
+                    /* va_arg(ap, T): second argument is a type name */
+                    bool is_va_arg = false;
+                    if (call->nargs == 1 &&
+                        (e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT)) {
+                        const char *last = e->name;
+                        for (const char *q = e->name; *q; q++)
+                            if (q[0] == ':' && q[1] == ':') last = q + 2;
+                        if (!strcmp(last, "va_arg")) is_va_arg = true;
+                    }
+                    if (is_va_arg) {
+                        bool ok = false;
+                        CppType tt = parse_type_name(&ok);
+                        CppExpr *te = new_expr(CE_CAST, line);
+                        te->type = tt;
+                        call->args[call->nargs++] = te;
+                    } else {
+                        call->args[call->nargs++] = parse_assign_expr();
+                    }
                     if (!accept(TOP_COMMA)) break;
                 }
             }

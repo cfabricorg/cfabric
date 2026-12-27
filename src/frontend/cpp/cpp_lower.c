@@ -415,6 +415,7 @@ static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
                                      int nargs, int depth, int *owner_out);
 static uint16_t adjust_this(uint16_t addr, int sid, int owner);
 static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
+static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line);
 static void apply_default_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
 static void zero_fill(uint16_t addr, uint32_t size, int line);
 static uint16_t rvalue_of(CppValue v);
@@ -2428,7 +2429,11 @@ static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line) {
             uint32_t off2 = stack_alloc(sz, cpp_type_align(&rt));
             uint16_t addr2 = stack_addr(off2);
             node(OP_MEM_BLOCK, 0, 0, addr2, addr, (int32_t)sz);
-            return addr2;
+            uint32_t poff = stack_alloc(8, 8);
+            CppType vpt = cpp_type_scalar(TY_VOID);
+            vpt.ptr = 1;
+            store_at(stack_addr(poff), &vpt, 0, addr2);
+            return load_at(stack_addr(poff), &vpt, 0);
         }
     }
     CppValue v = lower_expr(arg);
@@ -2440,7 +2445,56 @@ static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line) {
     } else {
         store_init(addr, &rt, arg, line);
     }
-    return addr;
+    /* fresh temp + copy: reusing the store-base wire as the call
+     * argument misallocates in PnR (arg never reaches its register) */
+    {
+        uint32_t off2 = stack_alloc(sz, cpp_type_align(&rt));
+        uint16_t addr2 = stack_addr(off2);
+        node(OP_MEM_BLOCK, 0, 0, addr2, addr, (int32_t)sz);
+        uint32_t poff = stack_alloc(8, 8);
+        CppType vpt = cpp_type_scalar(TY_VOID);
+        vpt.ptr = 1;
+        store_at(stack_addr(poff), &vpt, 0, addr2);
+        return load_at(stack_addr(poff), &vpt, 0);
+    }
+}
+
+static bool fn_has_va_hidden(const CppFunction *fn) {
+    return fn->variadic && fn->defined && !fn->defaulted;
+}
+
+typedef struct { uint16_t wire; CppType type; } VaTail;
+
+static void build_va_areas(VaTail *tails, int ntails, int line,
+                           uint16_t *gp_out, uint16_t *fp_out) {
+    CppType u64t = cpp_type_scalar(TY_U64);
+    CppType f64t = cpp_type_scalar(TY_F64);
+    int ngp = 0, nfp = 0;
+    for (int i = 0; i < ntails; i++) {
+        CppType pt = tails[i].type;
+        if (type_is_float(&pt)) nfp++;
+        else ngp++;
+    }
+    uint32_t gp_off = stack_alloc((uint32_t)(ngp > 0 ? ngp : 1) * 8, 8);
+    uint32_t fp_off = stack_alloc((uint32_t)(nfp > 0 ? nfp : 1) * 8, 8);
+    uint16_t gp_area = stack_addr(gp_off);
+    uint16_t fp_area = stack_addr(fp_off);
+    int gi = 0, fi = 0;
+    for (int i = 0; i < ntails; i++) {
+        CppType pt = tails[i].type;
+        uint16_t w = tails[i].wire;
+        if (type_is_float(&pt)) {
+            store_at(add_off(fp_area, fi * 8), &f64t, 0,
+                     convert_wire(w, &pt, &f64t, line));
+            fi++;
+        } else {
+            store_at(add_off(gp_area, gi * 8), &u64t, 0,
+                     convert_wire(w, &pt, &u64t, line));
+            gi++;
+        }
+    }
+    *gp_out = gp_area;
+    *fp_out = fp_area;
 }
 
 static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
@@ -2497,11 +2551,33 @@ static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
         }
         nw++;
     }
-    for (int i = fn->nparams - 1; i < nargs; i++) {
-        CppValue v = lower_expr(args[i]);
-        wires[nw] = rvalue_of(v);
-        types[nw] = v.type;
-        nw++;
+    {
+        VaTail tails[128];
+        int ntails = 0;
+        bool vah = fn_has_va_hidden(fn);
+        for (int i = fn->nparams - 1; i < nargs; i++) {
+            if (vah) {
+                CppValue v = lower_expr(args[i]);
+                uint16_t tw = v.lvalue ? v.addr : v.wire;
+                if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0 && !v.lvalue) tw = v.wire;
+                tails[ntails].wire = tw;
+                tails[ntails].type = v.type;
+                ntails++;
+            } else {
+                CppValue v = lower_expr(args[i]);
+                wires[nw] = rvalue_of(v);
+                types[nw] = v.type;
+                nw++;
+            }
+        }
+        if (vah) {
+            uint16_t gpa, fpa;
+            build_va_areas(tails, ntails, line, &gpa, &fpa);
+            CppType vpt = cpp_type_scalar(TY_VOID);
+            vpt.ptr = 1;
+            wires[nw] = gpa; types[nw] = vpt; nw++;
+            wires[nw] = fpa; types[nw] = vpt; nw++;
+        }
     }
     CppType ret = fn->ret;
     if (fn->is_ctor) ret = cpp_type_scalar(TY_VOID);
@@ -2857,11 +2933,33 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
             nw++;
         }
     }
-    for (int i = (has_first ? argi + 1 : fn->nparams); i < nargs; i++) {
-        CppValue v = lower_expr(args[i]);
-        wires[nw] = rvalue_of(v);
-        types[nw] = v.type;
-        nw++;
+    {
+        VaTail tails[128];
+        int ntails = 0;
+        bool vah = fn_has_va_hidden(fn);
+        for (int i = (has_first ? argi + 1 : fn->nparams); i < nargs; i++) {
+            if (vah) {
+                CppValue v = lower_expr(args[i]);
+                uint16_t tw = v.lvalue ? v.addr : v.wire;
+                if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0 && !v.lvalue) tw = v.wire;
+                tails[ntails].wire = tw;
+                tails[ntails].type = v.type;
+                ntails++;
+            } else {
+                CppValue v = lower_expr(args[i]);
+                wires[nw] = rvalue_of(v);
+                types[nw] = v.type;
+                nw++;
+            }
+        }
+        if (vah) {
+            uint16_t gpa, fpa;
+            build_va_areas(tails, ntails, line, &gpa, &fpa);
+            CppType vpt = cpp_type_scalar(TY_VOID);
+            vpt.ptr = 1;
+            wires[nw] = gpa; types[nw] = vpt; nw++;
+            wires[nw] = fpa; types[nw] = vpt; nw++;
+        }
     }
     CppType ret = fn->ret;
     if (fn->is_ctor) ret = cpp_type_scalar(TY_VOID);
@@ -6670,6 +6768,84 @@ static CppValue lower_call(CppExpr *e) {
     }
     const char *full = callee->name;
     const char *plain = last_component(full);
+    if (!strcmp(plain, "va_start") && e->nargs == 2) {
+        CppValue apv = lower_lvalue(e->args[0]);
+        CppVar *gpv = var_lookup("__cf_va_gp");
+        CppVar *fpv = var_lookup("__cf_va_fp");
+        if (!gpv || !cur_fn)
+            cpp_die(e->line, "va_start outside a variadic function");
+        /* overflow areas hold tail arguments only: offsets start at 0 */
+        int ngp = 0, nfp = 0;
+        (void)cur_fn;
+        CppStruct *aps = &TU->structs[apv.type.struct_id];
+        CppType u32t = cpp_type_scalar(TY_U32);
+        CppType pt2 = cpp_type_scalar(TY_VOID);
+        pt2.ptr = 1;
+        for (int fi = 0; fi < aps->nfields; fi++) {
+            CppField *fld = &aps->fields[fi];
+            uint16_t fa = add_off(apv.addr, (int32_t)fld->offset);
+            if (!strcmp(fld->name, "gp_offset"))
+                store_at(fa, &u32t, 0, const_int(ngp));
+            else if (!strcmp(fld->name, "fp_offset"))
+                store_at(fa, &u32t, 0, const_int(nfp));
+            else if (!strcmp(fld->name, "gp_base"))
+                store_at(fa, &pt2, 0, load_at(stack_addr(gpv->off), &pt2, 0));
+            else if (!strcmp(fld->name, "fp_base"))
+                store_at(fa, &pt2, 0, load_at(stack_addr(fpv->off), &pt2, 0));
+        }
+        return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
+    if (!strcmp(plain, "va_arg") && e->nargs == 2) {
+        CppType tt = e->args[1]->type;
+        bool targ_ref = tt.is_ref != 0;
+        tt.is_ref = 0;
+        tt.ref_kind = 0;
+        CppValue apv = lower_lvalue(e->args[0]);
+        CppStruct *aps = &TU->structs[apv.type.struct_id];
+        CppType u32t = cpp_type_scalar(TY_U32);
+        CppType pt2 = cpp_type_scalar(TY_VOID);
+        pt2.ptr = 1;
+        CppType u64t = cpp_type_scalar(TY_U64);
+        uint32_t go_off = 0, fo_off = 0, gb_off = 0, fb_off = 0;
+        for (int fi = 0; fi < aps->nfields; fi++) {
+            if (!strcmp(aps->fields[fi].name, "gp_offset")) go_off = aps->fields[fi].offset;
+            else if (!strcmp(aps->fields[fi].name, "fp_offset")) fo_off = aps->fields[fi].offset;
+            else if (!strcmp(aps->fields[fi].name, "gp_base")) gb_off = aps->fields[fi].offset;
+            else if (!strcmp(aps->fields[fi].name, "fp_base")) fb_off = aps->fields[fi].offset;
+        }
+        uint16_t res;
+        if (type_is_float(&tt)) {
+            uint16_t idx = load_at(add_off(apv.addr, (int32_t)fo_off), &u32t, 0);
+            uint16_t base = load_at(add_off(apv.addr, (int32_t)fb_off), &pt2, 0);
+            CppType f64t = cpp_type_scalar(TY_F64);
+            uint16_t ea = node(OP_ADD, FLAG_PURE, 0, base, scale_index(idx, 8), 0);
+            uint16_t raw = load_at(ea, &f64t, 0);
+            store_at(add_off(apv.addr, (int32_t)fo_off), &u32t, 0,
+                     node(OP_ADD, FLAG_PURE, 0, idx, const_int(1), 0));
+            res = convert_wire(raw, &f64t, &tt, e->line);
+        } else {
+            uint16_t idx = load_at(add_off(apv.addr, (int32_t)go_off), &u32t, 0);
+            uint16_t base = load_at(add_off(apv.addr, (int32_t)gb_off), &pt2, 0);
+            uint16_t ea = node(OP_ADD, FLAG_PURE, 0, base, scale_index(idx, 8), 0);
+            uint16_t raw = load_at(ea, &u64t, 0);
+            store_at(add_off(apv.addr, (int32_t)go_off), &u32t, 0,
+                     node(OP_ADD, FLAG_PURE, 0, idx, const_int(1), 0));
+            if (tt.struct_id >= 0 && tt.ptr == 0 && tt.ndims == 0)
+                return make_value(raw, tt);
+            res = convert_wire(raw, &u64t, &tt, e->line);
+        }
+        if (targ_ref) return make_lvalue(res, tt);
+        return make_value(res, tt);
+    }
+    if (!strcmp(plain, "va_copy") && e->nargs == 2) {
+        CppValue dv = lower_lvalue(e->args[0]);
+        CppValue sv = lower_lvalue(e->args[1]);
+        node(OP_MEM_BLOCK, 0, 0, dv.addr, sv.addr, (int32_t)cpp_type_size(&dv.type));
+        return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
+    if (!strcmp(plain, "va_end") && e->nargs == 1) {
+        return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
     if (!strcmp(plain, "assert") && e->nargs == 1) {
         CppValue cond = lower_expr(e->args[0]);
         uint16_t tw = truth_wire(cond, e->line);
@@ -9231,7 +9407,8 @@ static void register_function_core(CppFunction *fn) {
         c->ret_type = abi_type(&rt);
     }
     {
-        int core_params = fn->nparams + (ret_by_value_struct(fn) && !is_main ? 1 : 0);
+        int core_params = fn->nparams + (ret_by_value_struct(fn) && !is_main ? 1 : 0) +
+                          (!is_main && fn_has_va_hidden(fn) ? 2 : 0);
         c->num_params = (uint8_t)core_params;
         c->param_offset = cf_reserve_param_types(core_params > 0 ? core_params : 1);
         if (ret_by_value_struct(fn) && !is_main)
@@ -9255,6 +9432,13 @@ static void register_function_core(CppFunction *fn) {
             pt.ptr = 1; /* by-value structs travel as pointer-to-copy */
         }
         g_cf.param_types[c->param_offset + core_i] = abi_type(&pt);
+    }
+    if (!is_main && fn_has_va_hidden(fn)) {
+        int base_i = fn->nparams + (ret_by_value_struct(fn) ? 1 : 0);
+        CppType vpt = cpp_type_scalar(TY_VOID);
+        vpt.ptr = 1;
+        g_cf.param_types[c->param_offset + base_i] = abi_type(&vpt);
+        g_cf.param_types[c->param_offset + base_i + 1] = abi_type(&vpt);
     }
 }
 
@@ -9378,6 +9562,19 @@ static void lower_function(CppFunction *fn) {
             CppVar *v = var_push(p->name, vt);
             v->off = off;
             store_at(stack_addr(off), &vt, 0, w);
+        }
+    }
+    if (fn_has_va_hidden(fn) && !is_main) {
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.ptr = 1;
+        const char *va_names[2] = {"__cf_va_gp", "__cf_va_fp"};
+        for (int k = 0; k < 2; k++) {
+            uint16_t slot = alloc_slot(&pt);
+            uint16_t w = node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+            uint32_t off = stack_alloc(8, 8);
+            CppVar *v = var_push(va_names[k], pt);
+            v->off = off;
+            store_at(stack_addr(off), &pt, 0, w);
         }
     }
     /* constructor member initializers run before the body */
