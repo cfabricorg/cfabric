@@ -7873,6 +7873,20 @@ static SwVal sw_shift(SwiftParser *p, SwVal value, SwVal count, int left, int li
                    .shifted_literal = value.integer_literal > 0};
 }
 
+static uint16_t sw_identity_reference(SwiftParser *p, SwVal value, int line) {
+    if (value.type == SW_TYPE_NIL) return sw_const(0);
+    int optional = sw_is_optional(p, value.type);
+    int type = optional ? p->types[value.type].inner : value.type;
+    int boxed = sw_is_protocol(p, type) && p->protocols[p->types[type].ref].class_only;
+    if (type < 0 || (!boxed && !sw_is_class(p, type) && p->types[type].kind != SW_T_URL_RESPONSE &&
+        p->types[type].kind != SW_T_HTTP_RESPONSE && p->types[type].kind != SW_T_FILE_MANAGER &&
+        !sw_objc_kind(p->types[type].kind)))
+        sw_die(line, "identity comparison requires two values of the same class type");
+    if (value.n != 1 + boxed + optional) sw_die(line, "malformed class value");
+    uint16_t obj = value.w[value.n - 1];
+    return optional ? sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), value.w[0], 0) : obj;
+}
+
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
     if (!strcmp(op, "+") && left.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY) {
@@ -7992,22 +8006,10 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         return r;
     }
     if (!strcmp(op, "===") || !strcmp(op, "!==")) {
-        if (left.type != right.type || left.type < 0 ||
-            (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE &&
-             p->types[left.type].kind != SW_T_HTTP_RESPONSE &&
-             p->types[left.type].kind != SW_T_FILE_MANAGER &&
-             p->types[left.type].kind != SW_T_URL_SESSION &&
-             !sw_objc_kind(p->types[left.type].kind)))
-            sw_die(line, "identity comparison requires two values of the same class type");
-        if (left.n != 1 || right.n != 1)
-            sw_die(line, "malformed class value");
+        uint16_t lhs = sw_identity_reference(p, left, line);
+        uint16_t rhs = sw_identity_reference(p, right, line);
         uint8_t cc = !strcmp(op, "===") ? CC_EQ : CC_NE;
-        SwVal r;
-        memset(&r, 0, sizeof(r));
-        r.type = SW_TYPE_BOOL;
-        r.n = 1;
-        r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, left.w[0],
-                         right.w[0], WIRE_NONE, 0);
+        SwVal r = {.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(cc, lhs, rhs)}};
         return r;
     }
     int is_eq = !strcmp(op, "==") || !strcmp(op, "!=");
