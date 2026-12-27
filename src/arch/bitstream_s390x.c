@@ -769,6 +769,103 @@ static void emit_mem(const IPCore *core, const Node *n, uint32_t node_index) {
     store_wire(core, (uint16_t)node_index, S0);
 }
 
+static void atomic_load(unsigned dst, unsigned addr, unsigned width) {
+    switch (width) {
+    case 1: m_llgc(dst, addr, 0); break;
+    case 2: m_llgh(dst, addr, 0); break;
+    case 4: m_llgf(dst, addr, 0); break;
+    default: m_lg(dst, addr, 0); break;
+    }
+}
+
+static void atomic_store(unsigned src, unsigned addr, unsigned width) {
+    switch (width) {
+    case 1: m_stc(src, addr, 0); break;
+    case 2: m_sth(src, addr, 0); break;
+    case 4: m_sty(src, addr, 0); break;
+    default: m_stg(src, addr, 0); break;
+    }
+}
+
+static void emit_atomic(const IPCore *core, unsigned i) {
+    enum { ADDR = 2, VAL = 3, OLD = 4, NEXT = 5, WORD = 1,
+           SHIFT = 7, KEEP = 8, EXPECT = 9, WANT = 10 };
+    const Node *n = &g_cf.nodes[i];
+    unsigned width = cf_mem_width(n->aux);
+    bool cas = n->op == OP_ATOMIC_CAS;
+    load_wire(core, ADDR, n->in0);
+    if (n->op != OP_ATOMIC_LD) load_wire(core, VAL, cas ? n->in2 : n->in1);
+    m_bcr(15, 0);
+    if (n->op == OP_ATOMIC_LD) {
+        atomic_load(OLD, ADDR, width);
+    } else if (n->op == OP_ATOMIC_ST) {
+        atomic_store(VAL, ADDR, width);
+    } else {
+        /* No calls in this sequence. Preserve nonvolatile scratch registers
+         * in the outgoing save area. CSY/CSG refresh WORD on contention. */
+        for (unsigned r = SHIFT; r <= WANT; r++) m_stg(r, S390X_SP, r * 8);
+        if (cas) {
+            load_wire(core, EXPECT, n->in1);
+            atomic_load(WANT, EXPECT, width);
+        }
+        if (width < 4) {
+            /* Big endian: byte zero is at bit 24, halfword zero at bit 16. */
+            m_lghi(SHIFT, 4 - width);
+            m_lghi(KEEP, 3);
+            m_ngr(KEEP, ADDR);
+            m_sgr(SHIFT, KEEP);
+            m_sllg(SHIFT, SHIFT, 3);
+            m_lghi(KEEP, -4);
+            m_ngr(ADDR, KEEP);
+            li64(KEEP, width == 1 ? 255 : 65535);
+            m_sllg_reg(KEEP, KEEP, SHIFT);
+            m_lghi(NEXT, -1);
+            m_xgr(KEEP, NEXT);
+        }
+        atomic_load(WORD, ADDR, width < 4 ? 4 : width);
+        uint32_t retry = s_off, mismatch = 0;
+        if (width < 4) m_srlg_reg(OLD, WORD, SHIFT);
+        extend_reg(OLD, width < 4 ? OLD : WORD, width * 8, false);
+        if (cas) {
+            m_clgr(OLD, WANT);
+            mismatch = m_brcl(7);
+        }
+        m_lgr(NEXT, VAL);
+        unsigned rmw = cas ? ATOMIC_RMW_EXCHANGE : (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+        switch (rmw) {
+        case ATOMIC_RMW_EXCHANGE: break;
+        case ATOMIC_RMW_AND: m_ngr(NEXT, OLD); break;
+        case ATOMIC_RMW_OR: m_ogr(NEXT, OLD); break;
+        case ATOMIC_RMW_XOR: m_xgr(NEXT, OLD); break;
+        default: m_agr(NEXT, OLD); break;
+        }
+        if (width < 4) {
+            extend_reg(NEXT, NEXT, width * 8, false);
+            m_sllg_reg(NEXT, NEXT, SHIFT);
+            m_lgr(0, WORD);
+            m_ngr(0, KEEP);
+            m_ogr(NEXT, 0);
+        }
+        i_rsy(width == 8 ? 0x30 : 0x14, WORD, NEXT, ADDR, 0);
+        uint32_t again = m_brcl(7);
+        patch32(again, (uint32_t)(((int32_t)retry - (int32_t)(again - 2)) / 2));
+        if (cas) {
+            m_lghi(OLD, 1);
+            uint32_t done = m_brcl(15);
+            branch_here(mismatch);
+            atomic_store(OLD, EXPECT, width);
+            m_lghi(OLD, 0);
+            branch_here(done);
+        }
+        for (unsigned r = SHIFT; r <= WANT; r++) m_lg(r, S390X_SP, r * 8);
+    }
+    m_bcr(15, 0);
+    if (n->op == OP_ATOMIC_ST) return;
+    if (!cas && (n->aux == MEM_I8 || n->aux == MEM_I16 || n->aux == MEM_I32))
+        extend_reg(OLD, OLD, width * 8, true);
+    store_wire(core, i, OLD);
+}
+
 static void emit_core(uint32_t core_index) {
     IPCore *core = &g_cf.cores[core_index];
     if (!cf_core_has_body(core)) return;
@@ -941,7 +1038,7 @@ static void emit_core(uint32_t core_index) {
         case OP_ATOMIC_ADD:
         case OP_ATOMIC_RMW:
         case OP_ATOMIC_CAS:
-            cf_die(0, "s390x: atomics are not implemented yet");
+            emit_atomic(core, i);
             break;
         case OP_STACK_ADDR:
             m_lay(S0, S390X_FP, (int32_t)(s_local_base + (uint32_t)n->imm));
