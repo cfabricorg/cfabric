@@ -17281,8 +17281,8 @@ static CppValue lower_expr(CppExpr *e) {
                 return make_value(lv.addr, plv.type);
             }
             if (type_is_bitref(&plv.type) && e->op == TOP_ASSIGN) {
-                CppValue lv = lower_lvalue(e->a);
                 CppValue rv = lower_expr(e->b);
+                CppValue lv = lower_lvalue(e->a);
                 uint16_t tw = truth_wire(rv, e->line);
                 CppType pt2 = cpp_type_scalar(TY_VOID);
                 pt2.ptr = 1;
@@ -17376,6 +17376,27 @@ static CppValue lower_expr(CppExpr *e) {
                 }
             }
         }
+        CppValue rv_pre9;
+        bool have_rv9 = false;
+        if (e->op == TOP_ASSIGN && e->b->kind != CE_INITLIST && noemit == 0) {
+            /* C++17: the RHS of built-in assignment is sequenced before
+             * the LHS address computation (arr[i] = i-- uses the old i
+             * for the index). Construct-from-expression targets are
+             * excluded: they lower the RHS themselves. */
+            CppType plt9;
+            {
+                int sn9 = noemit;
+                noemit++;
+                CppValue pv9 = lower_lvalue(e->a);
+                noemit = sn9;
+                plt9 = pv9.type;
+            }
+            if (!type_is_refwrap(&plt9) && !type_is_function_or_packaged(&plt9) &&
+                !type_is_insert_iter(&plt9) && !type_is_smart_ptr(&plt9)) {
+                rv_pre9 = lower_expr(e->b);
+                have_rv9 = true;
+            }
+        }
         CppValue lv = lower_lvalue(e->a);
         CppType lt = lv.type;
         if (e->op == TOP_ASSIGN) {
@@ -17398,7 +17419,7 @@ static CppValue lower_expr(CppExpr *e) {
                 store_init(lv.addr, &lt, e->b, e->line);
                 return make_value(lv.addr, lt);
             }
-            CppValue rv = lower_expr(e->b);
+            CppValue rv = have_rv9 ? rv_pre9 : lower_expr(e->b);
             if (type_is_insert_iter(&lt)) {
                 insert_iter_assign(lv.addr, &lt, &rv, e->line);
                 return make_value(lv.addr, lt);
