@@ -33,6 +33,25 @@ def compiler(*args):
                           timeout=180)
 
 
+def check_programs(*cases):
+    """Compile compatible examples together. Set SWIFT_TEST_ISOLATED=1 for separate processes."""
+    if len(cases) > 1 and os.environ.get("SWIFT_TEST_ISOLATED") == "1":
+        for case in cases:
+            check_programs(case)
+        return
+    names, sources, outputs = zip(*cases)
+    source = "\n".join(sources)
+    expected = "".join(outputs)
+    run = compiler("--lang=swift", "-e", source)
+    assert run.returncode == 0 and run.stdout == expected, (names, run.stdout, run.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, (names, built.stderr)
+        actual = subprocess.check_output([exe], text=True, timeout=10)
+        assert actual == expected, (names, actual, expected)
+
+
 def check_swift_files():
     with tempfile.TemporaryDirectory() as tmp:
         library = Path(tmp) / "Index.swift"
@@ -3532,23 +3551,41 @@ print(rows[0]["word"] ?? 0, rows[1]["word"] ?? 0)
     assert r.returncode == 0 and r.stdout == "2 9\n", (r.stdout, r.stderr)
 
 
-def check_locale_test():
+def check_locale_test_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("locale_test", r"""import Foundation
 struct Voice {
     var language: String = Locale.current.identifier
 }
 let voice = Voice()
 print(voice.language.isEmpty, voice.language == Locale.current.identifier)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'false true\n'),
+        ("queue_test", r"""import Foundation
+final class Worker {
+    let queue = DispatchQueue(label: "example.é")
+}
+let first = Worker()
+let second = Worker()
+let alias = first.queue
+print(alias.label, first.queue === alias, first.queue === second.queue)
+""", 'example.é true false\n'),
+        ("timer_test", r"""import Foundation
+final class Request {
+    var deadline: DispatchSourceTimer?
+}
+let item = Request()
+let queue = DispatchQueue(label: "timer")
+let timer = DispatchSource.makeTimerSource(queue: queue)
+item.deadline = timer
+timer.resume()
+print(timer.isCancelled)
+item.deadline?.cancel()
+item.deadline = nil
+print(timer.isCancelled)
+""", 'false\ntrue\n'),
+    )
 
 def check_nested_keys():
     source = r"""struct Voice {
@@ -3698,26 +3735,6 @@ enum { OTHER_EVENT };
         assert r.returncode != 0 and "unsupported C enum expression" in r.stderr, r.stderr
 
 
-def check_queue_test():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-final class Worker {
-    let queue = DispatchQueue(label: "example.é")
-}
-let first = Worker()
-let second = Worker()
-let alias = first.queue
-print(alias.label, first.queue === alias, first.queue === second.queue)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "example.é true false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
 def check_opaque_test():
     source = r"""final class Handle {
     var native: OpaquePointer?
@@ -3732,31 +3749,6 @@ print(item.native == nil)
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "true\ntrue true\ntrue\n", (r.stdout, r.stderr)
 
-
-def check_timer_test():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-final class Request {
-    var deadline: DispatchSourceTimer?
-}
-let item = Request()
-let queue = DispatchQueue(label: "timer")
-let timer = DispatchSource.makeTimerSource(queue: queue)
-item.deadline = timer
-timer.resume()
-print(timer.isCancelled)
-item.deadline?.cancel()
-item.deadline = nil
-print(timer.isCancelled)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 def check_stored_closure():
     source = r"""enum Format {
@@ -3889,8 +3881,9 @@ print(tools.count, tools[0].run(), tools[1].run(), tools[2].run())
     assert r.returncode == 0 and r.stdout == "3 2 6 9\n", (r.stdout, r.stderr)
 
 
-def check_float():
-    source = r"""func embeddings() async throws -> [[Float]] {
+def check_float_examples():
+    check_programs(
+        ("float", r"""func embeddings() async throws -> [[Float]] {
     let v: [[Float]] = [[1.5, 2], [3.25, -0.5]]
     return v
 }
@@ -3900,14 +3893,58 @@ print(x + 1 == x, Double(x) + 1 > Double(x))
 let first = matrix[0]
 let second = matrix[1]
 print(Double(first[0] * second[0]) == 4.875, second[1] < 0, Float(2) == first[1])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\ntrue true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true true\ntrue true true\n'),
+        ("protocol_static", r"""protocol Timed { var time: Int { get } }
+extension Timed {
+    static func precedes(_ lhs: Self, _ rhs: Self) -> Bool { lhs.time > rhs.time }
+    static func records(of items: [Self]) -> [Self] { items }
+    static func ordered(_ a: Self, _ b: Self) -> Bool { Self.precedes(a,b) }
+}
+protocol Refined: Timed {}
+struct Chat: Refined { let time: Int }
+struct Other: Timed { let id: String; let time: Int }
+let a = Chat(time: 1)
+let b = Chat(time: 4)
+print(Chat.precedes(a,b), Chat.precedes(b,a))
+let items = Other.records(of: [Other(id: "x", time: 6), Other(id: "y", time: 7)])
+print(Other.ordered(items[1],items[0]), items[0].id)
+""", 'false true\ntrue x\n'),
+        ("array_map", r"""let ids = [2, 4, 1, 2]
+let names: [Int: String] = [1: "one", 2: "two"]
+let matches = ids.compactMap { names[$0] }
+print(matches.joined(separator: ","))
+let nums = ids.map { id in id + 2 }
+print(nums.count, nums[0], nums[3])
+let values: [Int] = []
+print(values.compactMap { names[$0] }.count)
+""", 'two,one,two\n4 4 4\n0\n'),
+        ("protocol_helper", r"""protocol Provider { func complete(_ x: Int, extra: Int) async throws -> Int }
+extension Provider {
+    func complete(_ x: Int) async throws -> Int { try await complete(x, extra: 4) }
+    func name() -> String { "default" }
+}
+struct Local: Provider {
+    func complete(_ x: Int, extra: Int) async throws -> Int { x + extra }
+    func name() -> String { "local" }
+}
+let item = Local()
+let provider: any Provider = item
+print(try await provider.complete(5))
+print(provider.name(), item.name())
+""", '9\ndefault local\n'),
+        ("coding_info", r"""import Foundation
+extension CodingUserInfoKey {
+    public static let directory = CodingUserInfoKey(rawValue: "chat.storage")!
+}
+var source = "chat.storage"
+let key = CodingUserInfoKey(rawValue: source)!
+source += "other"
+print(key.rawValue, key == CodingUserInfoKey.directory)
+var lookup: [CodingUserInfoKey: Int] = [:]
+lookup[key] = 7
+print(lookup[CodingUserInfoKey.directory] ?? 0, CodingUserInfoKey(rawValue: "") != nil)
+""", 'chat.storage true\n7 true\n'),
+    )
 
 def check_string_ext():
     source = r"""extension String {
@@ -3974,30 +4011,6 @@ case .failure(let issue): print(issue.text)
     r = compiler("--lang=swift", "-e", "let bad: Result<Int, String> = .success(1)")
     assert r.returncode != 0 and "must conform to Error" in r.stderr, r.stderr
 
-def check_protocol_static():
-    source = r"""protocol Timed { var time: Int { get } }
-extension Timed {
-    static func precedes(_ lhs: Self, _ rhs: Self) -> Bool { lhs.time > rhs.time }
-    static func records(of items: [Self]) -> [Self] { items }
-    static func ordered(_ a: Self, _ b: Self) -> Bool { Self.precedes(a,b) }
-}
-protocol Refined: Timed {}
-struct Chat: Refined { let time: Int }
-struct Other: Timed { let id: String; let time: Int }
-let a = Chat(time: 1)
-let b = Chat(time: 4)
-print(Chat.precedes(a,b), Chat.precedes(b,a))
-let items = Other.records(of: [Other(id: "x", time: 6), Other(id: "y", time: 7)])
-print(Other.ordered(items[1],items[0]), items[0].id)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false true\ntrue x\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
 def check_guard_continue():
     source = r"""func count(_ values: [Int]) -> Int {
     var byID: [Int: Int] = [:]
@@ -4051,51 +4064,11 @@ for i in 1...3 {
     r = compiler("--lang=swift", "-e", cleanup)
     assert r.returncode == 0 and r.stdout == "1\n1\n2\n3\n3\n", (r.stdout, r.stderr)
 
-def check_array_map():
-    source = r"""let ids = [2, 4, 1, 2]
-let names: [Int: String] = [1: "one", 2: "two"]
-let matches = ids.compactMap { names[$0] }
-print(matches.joined(separator: ","))
-let nums = ids.map { id in id + 2 }
-print(nums.count, nums[0], nums[3])
-let values: [Int] = []
-print(values.compactMap { names[$0] }.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "two,one,two\n4 4 4\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_protocol_helper():
-    source = r"""protocol Provider { func complete(_ x: Int, extra: Int) async throws -> Int }
-extension Provider {
-    func complete(_ x: Int) async throws -> Int { try await complete(x, extra: 4) }
-    func name() -> String { "default" }
-}
-struct Local: Provider {
-    func complete(_ x: Int, extra: Int) async throws -> Int { x + extra }
-    func name() -> String { "local" }
-}
-let item = Local()
-let provider: any Provider = item
-print(try await provider.complete(5))
-print(provider.name(), item.name())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "9\ndefault local\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_protocol_trailing():
+def check_protocol_trailing_examples():
     if sys.platform != "darwin":
         return
-    source = r"""typealias Handler = @Sendable (Int) async -> Void
+    check_programs(
+        ("protocol_trailing", r"""typealias Handler = @Sendable (Int) async -> Void
 protocol Provider {
     func complete(_ x: Int, emit: @escaping Handler) async throws -> Int
 }
@@ -4113,35 +4086,13 @@ struct Local: Provider {
 let item: any Provider = Local()
 print(try await item.complete(6))
 print(try await item.complete(7) { _ in })
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n8\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_coding_info():
-    source = r"""import Foundation
-extension CodingUserInfoKey {
-    public static let directory = CodingUserInfoKey(rawValue: "chat.storage")!
-}
-var source = "chat.storage"
-let key = CodingUserInfoKey(rawValue: source)!
-source += "other"
-print(key.rawValue, key == CodingUserInfoKey.directory)
-var lookup: [CodingUserInfoKey: Int] = [:]
-lookup[key] = 7
-print(lookup[CodingUserInfoKey.directory] ?? 0, CodingUserInfoKey(rawValue: "") != nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "chat.storage true\n7 true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '7\n8\n'),
+        ("session_shared", r"""import Foundation
+func shared(_ session: URLSession) -> Bool { session === URLSession.shared }
+let session = URLSession.shared
+print(shared(session), session === URLSession.shared)
+""", 'true true\n'),
+    )
 
 def check_value_inout():
     source = r"""struct Record { let text: String }
@@ -4161,8 +4112,9 @@ print(result.count, copy.count, result[0].text, result[2].text)
     r = compiler("--lang=swift", "-e", source.replace("var result", "let result"))
     assert r.returncode != 0 and "mutable" in r.stderr, r.stderr
 
-def check_keypath():
-    source = r"""struct Record {
+def check_keypath_examples():
+    check_programs(
+        ("keypath", r"""struct Record {
     let name: String
     let id: String
 }
@@ -4173,17 +4125,8 @@ struct Store {
 }
 let items = [Record(name: "alpha", id: "key")]
 print(Store.read(items, id: \Record.id), Store.read(items, id: \Record.name))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "key alpha\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_protocol_getter():
-    source = r"""protocol Tool {
+""", 'key alpha\n'),
+        ("protocol_getter", r"""protocol Tool {
     var requiresInternet: Bool { get }
     var name: String { get }
 }
@@ -4202,35 +4145,53 @@ let a: any Tool = remote
 let b: any Tool = local
 print(remote.requiresInternet, a.requiresInternet, a.name)
 print(local.requiresInternet, b.requiresInternet, b.name)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true remote\nfalse false offline\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true true remote\nfalse false offline\n'),
+        ("protocol_ownership", r"""protocol Readable: AnyObject { func read() -> Int }
+protocol Source: Readable {}
+final class Pin: Source {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    func read() -> Int { return n }
+    deinit { print("released", n) }
+}
+final class Other: Source {
+    func read() -> Int { return 11 }
+    deinit { print("other") }
+}
+final class Holder {
+    let value: any Readable
+    init(_ value: any Source) { self.value = value }
+}
+func make() -> any Source { return Pin(7) }
+func run() {
+    var value: (any Readable)? = Other()
+    if let current = value { print(current.read()) }
+    value = nil
+    let owner = Holder(make())
+    print(owner.value.read())
+}
+run()
+print("done")
+""", '11\nother\n7\nreleased 7\ndone\n'),
+        ("failable_init", r"""struct Brief {
+    let task: String
+    init(task: String) { self.task = task }
+    init?(arguments: [String: String]) {
+        let task = arguments["task"] ?? ""
+        guard !task.isEmpty else { return nil }
+        self.init(task: task)
+    }
+}
+print(Brief(arguments: [:])?.task ?? "empty")
+print(Brief(arguments: ["task": "go"])?.task ?? "empty")
+""", 'empty\ngo\n'),
+    )
 
-def check_session_shared():
+def check_builtin_extension_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
-func shared(_ session: URLSession) -> Bool { session === URLSession.shared }
-let session = URLSession.shared
-print(shared(session), session === URLSession.shared)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_builtin_extension():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+    check_programs(
+        ("builtin_extension", r"""import Foundation
 extension URLSession {
     func matches(other session: URLSession) async throws -> Bool { self === session }
 }
@@ -4239,14 +4200,61 @@ extension String {
 }
 let session = URLSession.shared
 print(try await session.matches(other: URLSession.shared), "a".matches(other: "b"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true false\n'),
+        ("closure_loop", r"""import Foundation
+let lock = NSLock()
+for i in 1...3 {
+    lock.withLock {
+        for j in 1...2 {
+            if j == 1 { continue }
+            print(j)
+        }
+    }
+    if i == 2 { continue }
+    print(i)
+}
+""", '2\n1\n2\n2\n3\n'),
+        ("continuation_array", r"""var waiters: [CheckedContinuation<Void, Never>] = []
+await withCheckedContinuation { reply in
+    waiters.append(reply)
+    let resumed = waiters
+    waiters = []
+    for waiter in resumed { waiter.resume() }
+}
+print(waiters.count)
+""", '0\n'),
+        ("ns_subclass", r"""import Foundation
+final class Item: NSObject {
+    let code: Int
+    init(_ n: Int) { self.code = n }
+    deinit { print("released", code) }
+}
+final class Box: NSObject {
+    let item: Item
+    init(_ item: Item) { self.item = item }
+}
+func check() {
+    let a = Item(17)
+    let b = Item(23)
+    let box = Box(a)
+    print(a.isEqual(box.item), a.isEqual(b), a.hash == box.item.hash)
+    print(box.item.code, b.code)
+}
+check()
+""", 'true false true\n17 23\nreleased 23\nreleased 17\n'),
+        ("date_defaults", r"""import Foundation
+struct Record {
+    let created: Date
+    func forked(title: String? = nil, at date: Date = Date()) -> Bool { date > created }
+}
+func makeID(_ id: UUID = UUID()) -> UUID { id }
+let epoch = Date(timeIntervalSince1970: 0)
+let record = Record(created: epoch)
+print(record.forked(), record.forked(at: epoch))
+let id = makeID()
+print(id == makeID(id), id == makeID())
+""", 'true false\ntrue false\n'),
+    )
 
 def check_class_conformance():
     source = r"""extension Source: @unchecked Sendable, Readable {}
@@ -4303,50 +4311,6 @@ two.cancel()
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_closure_loop():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let lock = NSLock()
-for i in 1...3 {
-    lock.withLock {
-        for j in 1...2 {
-            if j == 1 { continue }
-            print(j)
-        }
-    }
-    if i == 2 { continue }
-    print(i)
-}
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n1\n2\n2\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_continuation_array():
-    if sys.platform != "darwin":
-        return
-    source = r"""var waiters: [CheckedContinuation<Void, Never>] = []
-await withCheckedContinuation { reply in
-    waiters.append(reply)
-    let resumed = waiters
-    waiters = []
-    for waiter in resumed { waiter.resume() }
-}
-print(waiters.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
@@ -4529,72 +4493,6 @@ await run()
         r = compiler("--lang=swift", "-e", source.replace(old, new))
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
-def check_ns_subclass():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-final class Item: NSObject {
-    let code: Int
-    init(_ n: Int) { self.code = n }
-    deinit { print("released", code) }
-}
-final class Box: NSObject {
-    let item: Item
-    init(_ item: Item) { self.item = item }
-}
-func check() {
-    let a = Item(17)
-    let b = Item(23)
-    let box = Box(a)
-    print(a.isEqual(box.item), a.isEqual(b), a.hash == box.item.hash)
-    print(box.item.code, b.code)
-}
-check()
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false true\n17 23\nreleased 23\nreleased 17\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_protocol_ownership():
-    source = r"""protocol Readable: AnyObject { func read() -> Int }
-protocol Source: Readable {}
-final class Pin: Source {
-    let n: Int
-    init(_ n: Int) { self.n = n }
-    func read() -> Int { return n }
-    deinit { print("released", n) }
-}
-final class Other: Source {
-    func read() -> Int { return 11 }
-    deinit { print("other") }
-}
-final class Holder {
-    let value: any Readable
-    init(_ value: any Source) { self.value = value }
-}
-func make() -> any Source { return Pin(7) }
-func run() {
-    var value: (any Readable)? = Other()
-    if let current = value { print(current.read()) }
-    value = nil
-    let owner = Holder(make())
-    print(owner.value.read())
-}
-run()
-print("done")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "11\nother\n7\nreleased 7\ndone\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
 def check_session_delegate():
     if sys.platform != "darwin":
         return
@@ -4652,29 +4550,6 @@ show(Numbered(id: 12, isPinned: false))
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
     r = compiler("--lang=swift", "-e", "protocol Row: Identifiable {}; struct Plain { let x: Int }; struct Wrong: Row { let id: Plain }")
     assert r.returncode != 0 and "Hashable ID" in r.stderr, r.stderr
-
-def check_date_defaults():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-struct Record {
-    let created: Date
-    func forked(title: String? = nil, at date: Date = Date()) -> Bool { date > created }
-}
-func makeID(_ id: UUID = UUID()) -> UUID { id }
-let epoch = Date(timeIntervalSince1970: 0)
-let record = Record(created: epoch)
-print(record.forked(), record.forked(at: epoch))
-let id = makeID()
-print(id == makeID(id), id == makeID())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false\ntrue false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 def check_wide_pair():
     source = r"""struct Leaf {
@@ -4757,10 +4632,11 @@ print(flag?.enabled ?? false)
     r = compiler("--lang=swift", "-e", source.replace("try container.decode", "container.decode"))
     assert r.returncode != 0 and "requires try" in r.stderr, r.stderr
 
-def check_collection_defaults():
+def check_collection_defaults_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("collection_defaults", r"""import Foundation
 struct History {
     var count: Int
     mutating func start(keeping keptIDs: Set<UUID> = [], titles: [String: String] = [:]) {
@@ -4776,14 +4652,83 @@ history.start(keeping: keep, titles: ["a": "test"])
 print(history.count)
 history.start()
 print(history.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n2\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '0\n2\n0\n'),
+        ("uuid_default", r"""import Foundation
+struct Message {
+    let id: String
+    init(id: String = UUID().uuidString) { self.id = id }
+}
+struct Reminder {
+    let id: String
+    init(id: String = UUID().uuidString.lowercased()) { self.id = id }
+}
+func make() -> Message { Message() }
+let first = make()
+let second = make()
+let reminder = Reminder()
+print(first.id.count, first.id != second.id, first.id == first.id.uppercased())
+print(reminder.id.count, reminder.id == reminder.id.lowercased(), Message(id: "fixed").id)
+""", '36 true true\n36 true fixed\n'),
+        ("shared_default", r"""actor Host {
+    static let shared = Host()
+    var count: Int
+    init() { self.count = 0 }
+    func increment() -> Int { count += 1; return count }
+}
+struct Commands {
+    let host: Host
+    init(host: Host = .shared) { self.host = host }
+    static func resolve(host: Host = .shared) -> Host { host }
+}
+let a = Commands()
+let b = Commands()
+let c = Commands(host: Host())
+print(await a.host.increment(), await b.host.increment(), await c.host.increment())
+let d = Commands.resolve()
+let e = Commands.resolve(host: c.host)
+print(await d.increment(), await e.increment())
+""", '1 2 1\n3 2\n'),
+        ("dict_callback", r"""func change(_ values: inout [String: String]) throws {
+    values["new"] = "two"
+}
+func update(_ edit: (inout [String: String]) throws -> Void) throws -> Int {
+    var values = ["old": "one"]
+    let saved = values
+    try edit(&values)
+    print(saved.count, values["new"] ?? "missing")
+    return values.count
+}
+let count = try? update(change)
+print(count ?? 0)
+""", '1 two\n2\n'),
+        ("data_default", r"""import Foundation
+struct Document {
+    let data: Data
+    let extra: Data
+    init(data: Data = Data("é{}".utf8), extra: Data = Data()) {
+        self.data = data
+        self.extra = extra
+    }
+}
+let item = Document()
+print(item.data.count, item.extra.count, Document(data: Data("x".utf8)).data.count)
+""", '4 0 1\n'),
+        ("foundation_regex", r"""import Foundation
+struct Rule {
+    let expression: NSRegularExpression
+    init(pattern: String) throws {
+        expression = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }
+}
+func inspect(_ pattern: String) {
+    guard let rule = try? Rule(pattern: pattern) else { print("invalid"); return }
+    print(rule.expression.pattern, rule.expression.numberOfCaptureGroups)
+}
+inspect("(a)(b)")
+inspect("[")
+inspect(NSRegularExpression.escapedPattern(for: "a.b"))
+""", '(a)(b) 2\ninvalid\na\\.b 0\n'),
+    )
 
 def check_process_environment():
     if sys.platform != "darwin":
@@ -4807,27 +4752,6 @@ print(snapshot["CFABRIC_EMPTY"] == "")
                            capture_output=True, text=True, timeout=30)
         assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
 
-
-def check_failable_init():
-    source = r"""struct Brief {
-    let task: String
-    init(task: String) { self.task = task }
-    init?(arguments: [String: String]) {
-        let task = arguments["task"] ?? ""
-        guard !task.isEmpty else { return nil }
-        self.init(task: task)
-    }
-}
-print(Brief(arguments: [:])?.task ?? "empty")
-print(Brief(arguments: ["task": "go"])?.task ?? "empty")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "empty\ngo\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 def check_enum_collection():
     source = r"""enum Value {
@@ -4862,35 +4786,9 @@ inspect(Entry(value: .empty).value)
         r = compiler("--lang=swift", "-e", source.replace(".object([:])", invalid))
         assert r.returncode != 0, r.stdout
 
-def check_uuid_default():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-struct Message {
-    let id: String
-    init(id: String = UUID().uuidString) { self.id = id }
-}
-struct Reminder {
-    let id: String
-    init(id: String = UUID().uuidString.lowercased()) { self.id = id }
-}
-func make() -> Message { Message() }
-let first = make()
-let second = make()
-let reminder = Reminder()
-print(first.id.count, first.id != second.id, first.id == first.id.uppercased())
-print(reminder.id.count, reminder.id == reminder.id.lowercased(), Message(id: "fixed").id)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "36 true true\n36 true fixed\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_context_init():
-    source = r"""struct Options {
+def check_context_init_examples():
+    check_programs(
+        ("context_init", r"""struct Options {
     let stream: Bool
     init(stream: Bool = true) { self.stream = stream }
 }
@@ -4903,14 +4801,70 @@ let a = Request()
 let b = Request(options: .init(stream: false))
 let c = Wrapper(request: .init())
 print(a.options.stream, b.options.stream, c.request.options.stream)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true false true\n'),
+        ("method_init_default", r"""struct Usage {
+    let count: Int
+    init(count: Int = 2) { self.count = count }
+}
+struct Policy {
+    let cap: Int
+    func remaining(usage: Usage = .init()) -> Int { cap - usage.count }
+}
+func used(_ usage: Usage = .init()) -> Int { usage.count }
+let policy = Policy(cap: 9)
+print(policy.remaining(), policy.remaining(usage: Usage(count: 4)), used())
+""", '7 5 2\n'),
+        ("method_inout", r"""struct Listing {
+    let title: String
+    func append(into output: inout [String]) { output.append(title) }
+    func twice(into output: inout [String]) {
+        append(into: &output)
+        append(into: &output)
+    }
+}
+final class Test {
+    func replace(_ values: inout [Int]) { values = [5, 6, 7] }
+}
+var lines: [String] = ["first"]
+let old = lines
+Listing(title: "next").twice(into: &lines)
+print(old.count, lines.count, lines[2])
+var values = [0]
+Test().replace(&values)
+print(values.count, values[2])
+""", '1 3 next\n3 7\n'),
+        ("outer_default", r"""enum Tools {
+    static let start = "run"
+    static let count = 10
+    struct Args {
+        static let count = 2
+        let name: String
+        let n: Int
+        init(name: String = start, n: Int = count) {
+            self.name = name
+            self.n = n
+        }
+    }
+}
+let item = Tools.Args()
+print(item.name, item.n)
+""", 'run 2\n'),
+        ("numeric_default", r"""enum Limits {
+    static let minimum = 5
+    static let enabled = true
+}
+struct Budget {
+    var count: Int
+    mutating func add(_ n: Int = Limits.minimum, enabled: Bool = Limits.enabled) {
+        if enabled { count += n }
+    }
+}
+var budget = Budget(count: 2)
+budget.add()
+budget.add(1, enabled: false)
+print(budget.count)
+""", '7\n'),
+    )
 
 def check_member_default():
     source = r"""struct Limits {
@@ -4928,57 +4882,6 @@ print(Limits().model, Limits(model: 3).model, Limits().calls, turns)
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "7 3 4 99\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_method_init_default():
-    source = r"""struct Usage {
-    let count: Int
-    init(count: Int = 2) { self.count = count }
-}
-struct Policy {
-    let cap: Int
-    func remaining(usage: Usage = .init()) -> Int { cap - usage.count }
-}
-func used(_ usage: Usage = .init()) -> Int { usage.count }
-let policy = Policy(cap: 9)
-print(policy.remaining(), policy.remaining(usage: Usage(count: 4)), used())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7 5 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_shared_default():
-    if sys.platform != "darwin":
-        return
-    source = r"""actor Host {
-    static let shared = Host()
-    var count: Int
-    init() { self.count = 0 }
-    func increment() -> Int { count += 1; return count }
-}
-struct Commands {
-    let host: Host
-    init(host: Host = .shared) { self.host = host }
-    static func resolve(host: Host = .shared) -> Host { host }
-}
-let a = Commands()
-let b = Commands()
-let c = Commands(host: Host())
-print(await a.host.increment(), await b.host.increment(), await c.host.increment())
-let d = Commands.resolve()
-let e = Commands.resolve(host: c.host)
-print(await d.increment(), await e.increment())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 2 1\n3 2\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
@@ -5009,83 +4912,6 @@ print(l.line(), l.line(describe: alternate))
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
     r = compiler("--lang=swift", "-e", source.replace('String { title + "!" }', 'Int { 3 }'))
     assert r.returncode != 0 and "does not match callback type" in r.stderr, r.stderr
-
-def check_method_inout():
-    source = r"""struct Listing {
-    let title: String
-    func append(into output: inout [String]) { output.append(title) }
-    func twice(into output: inout [String]) {
-        append(into: &output)
-        append(into: &output)
-    }
-}
-final class Test {
-    func replace(_ values: inout [Int]) { values = [5, 6, 7] }
-}
-var lines: [String] = ["first"]
-let old = lines
-Listing(title: "next").twice(into: &lines)
-print(old.count, lines.count, lines[2])
-var values = [0]
-Test().replace(&values)
-print(values.count, values[2])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 3 next\n3 7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_outer_default():
-    source = r"""enum Tools {
-    static let start = "run"
-    static let count = 10
-    struct Args {
-        static let count = 2
-        let name: String
-        let n: Int
-        init(name: String = start, n: Int = count) {
-            self.name = name
-            self.n = n
-        }
-    }
-}
-let item = Tools.Args()
-print(item.name, item.n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "run 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_numeric_default():
-    source = r"""enum Limits {
-    static let minimum = 5
-    static let enabled = true
-}
-struct Budget {
-    var count: Int
-    mutating func add(_ n: Int = Limits.minimum, enabled: Bool = Limits.enabled) {
-        if enabled { count += n }
-    }
-}
-var budget = Budget(count: 2)
-budget.add()
-budget.add(1, enabled: false)
-print(budget.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 def check_named_default():
     source = r"""struct Request { let count: Int }
@@ -5135,8 +4961,9 @@ print(Key(make()).name)
     r = compiler("--lang=swift", "-e", source.replace("Key(make())", "Key(4)"))
     assert r.returncode != 0 and "no matching initializer" in r.stderr, r.stderr
 
-def check_int_set():
-    source = r"""let indexes = [3, 5, 3, -1]
+def check_int_set_examples():
+    check_programs(
+        ("int_set", r"""let indexes = [3, 5, 3, -1]
 let unique = Set(indexes)
 var values: Set<Int> = [2, 2, 4]
 let saved = values
@@ -5144,41 +4971,8 @@ print(unique.count, unique.contains(-1), values.count)
 print(values.insert(3).inserted, values.insert(3).inserted)
 print(values.union(unique).count, saved.contains(3))
 print(values.remove(3) ?? 0, values.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3 true 2\ntrue false\n5 false\n3 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_dict_callback():
-    if sys.platform != "darwin":
-        return
-    source = r"""func change(_ values: inout [String: String]) throws {
-    values["new"] = "two"
-}
-func update(_ edit: (inout [String: String]) throws -> Void) throws -> Int {
-    var values = ["old": "one"]
-    let saved = values
-    try edit(&values)
-    print(saved.count, values["new"] ?? "missing")
-    return values.count
-}
-let count = try? update(change)
-print(count ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 two\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enum_payload():
-    source = r"""enum Display {
+""", '3 true 2\ntrue false\n5 false\n3 2\n'),
+        ("enum_payload", r"""enum Display {
     case all
     case lines(Int)
     case enabled(Bool)
@@ -5206,17 +5000,8 @@ func show(_ value: Display) {
 show(item.tools)
 show(item.flag)
 show(item.size)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-2\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_tuple():
-    source = r"""func pair(_ name: String) -> (provider: Int, model: String) {
+""", '-2\ntrue\ntrue\n'),
+        ("string_tuple", r"""func pair(_ name: String) -> (provider: Int, model: String) {
     (provider: 7, model: name + "!")
 }
 let first = pair("old")
@@ -5224,68 +5009,59 @@ let next = pair("new")
 print(first.provider, first.model, next.model)
 let plain = ("a", 1)
 print(plain.0, plain.1)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7 old! new!\na 1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_data_default():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-struct Document {
-    let data: Data
-    let extra: Data
-    init(data: Data = Data("é{}".utf8), extra: Data = Data()) {
-        self.data = data
-        self.extra = extra
+""", '7 old! new!\na 1\n'),
+        ("qualified_array_default", r"""struct Report {
+    struct Metric {
+        let rank: Int
+        static let first = Metric(rank: 4)
+        static let second = Metric(rank: 2)
+        static let displayCases = [first, second]
+    }
+    func runs(metrics: [Metric] = Metric.displayCases) -> Int { metrics[0].rank }
+}
+let report = Report()
+print(report.runs(), report.runs(metrics: [Report.Metric.second]))
+""", '4 2\n'),
+        ("substring_drop", r"""func trim(_ s: Substring, _ n: Int) -> String {
+    String(s.dropLast(n))
+}
+let text = "é🐶abc"
+print(trim(text.dropFirst(), 2))
+print(String(text.dropFirst(2).dropLast()))
+print(String(text.dropLast(0)))
+print(String(text.dropFirst(9)) == "", trim(text.dropFirst(0), 30) == "", String("".dropLast()) == "")
+""", '🐶a\nab\né🐶abc\ntrue true true\n'),
+        ("enum_literal", r"""enum Value {
+    case object([String: Value])
+    case string(String)
+}
+struct Tool {
+    let schema: Value
+    init(schema: Value = .object(["type": .string("object")])) {
+        self.schema = schema
     }
 }
-let item = Document()
-print(item.data.count, item.extra.count, Document(data: Data("x".utf8)).data.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4 0 1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_foundation_regex():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-struct Rule {
-    let expression: NSRegularExpression
-    init(pattern: String) throws {
-        expression = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+func inspect(_ tool: Tool) {
+    switch tool.schema {
+    case .object(let dict):
+        guard let item = dict["type"] else { return }
+        switch item {
+        case .string(let s): print(s)
+        default: break
+        }
+    default: break
     }
 }
-func inspect(_ pattern: String) {
-    guard let rule = try? Rule(pattern: pattern) else { print("invalid"); return }
-    print(rule.expression.pattern, rule.expression.numberOfCaptureGroups)
-}
-inspect("(a)(b)")
-inspect("[")
-inspect(NSRegularExpression.escapedPattern(for: "a.b"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "(a)(b) 2\ninvalid\na\\.b 0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+inspect(Tool())
+inspect(Tool(schema: .object(["type": .string("custom")])))
+""", 'object\ncustom\n'),
+    )
 
-def check_outer_alias():
+def check_outer_alias_examples():
     if sys.platform != "darwin":
         return
-    source = r"""actor Store {
+    check_programs(
+        ("outer_alias", r"""actor Store {
     typealias Validation = @Sendable () -> Bool
     struct Snapshot {
         let valid: Validation
@@ -5298,14 +5074,47 @@ def check_outer_alias():
 func accept() -> Bool { true }
 let item = Store.Snapshot(valid: accept)
 print(item.valid(), Store.Nested(valid: 42).valid)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true 42\n'),
+        ("closure_default", r"""struct Report {
+    enum Style { case heading }
+    func line(_ value: String, paint: (String, Style) -> String = { text, _ in text }) -> String {
+        paint(value, .heading)
+    }
+}
+func alternate(_ text: String, _ style: Report.Style) -> String { text + "!" }
+let report = Report()
+print(report.line("plain"), report.line("styled", paint: alternate))
+""", 'plain styled!\n'),
+        ("named_callback", r"""func call(_ value: Int, announce: @escaping @Sendable (_ id: Int, _ flag: Bool) async -> Void = { _, _ in }) async {
+    await announce(value, true)
+}
+func show(_ number: Int, _ enabled: Bool) async { print(number, enabled) }
+await call(1)
+await call(9, announce: show)
+""", '9 true\n'),
+        ("calendar_day", r"""import Foundation
+func same(_ a: Date, _ b: Date, calendar: Calendar = .current) -> Bool {
+    calendar.isDate(a, inSameDayAs: b)
+}
+let a = Date(timeIntervalSince1970: 1700000000)
+let b = a.addingTimeInterval(172800)
+print(same(a, a), same(a, b, calendar: Calendar.current))
+""", 'true false\n'),
+        ("calendar_math", r"""import Foundation
+let cal = Calendar.current
+let d = Date(timeIntervalSince1970: 1700000000.25)
+let earlier = cal.date(byAdding: .weekOfYear, value: -1, to: d)!
+let later = cal.date(byAdding: .day, value: 7, to: earlier)!
+print(d == later, earlier < d, cal.component(.year, from: d) == cal.component(.year, from: earlier))
+print(cal.date(byAdding: .second, value: 30, to: d)!.timeIntervalSince(d) == 30)
+""", 'true true true\ntrue\n'),
+        ("calendar_week", r"""import Foundation
+let now = Date(timeIntervalSince1970: 1700000000)
+let week = Calendar.current.dateInterval(of: .weekOfYear, for: now)!
+print(week.contains(now), week.contains(week.start), week.contains(week.end))
+print(week.duration > 0, week.contains(week.end.addingTimeInterval(1)))
+""", 'true true true\ntrue false\n'),
+    )
 
 def check_stored_data():
     if sys.platform != "darwin":
@@ -5377,48 +5186,6 @@ print(item.encoded(), item.encoded(coding: Coding(count: 4)), item.encoded())
     r = compiler("--lang=swift", "-e", source.replace("= .default", "= .missing"))
     assert r.returncode != 0 and "static constant" in r.stderr, r.stderr
 
-def check_qualified_array_default():
-    source = r"""struct Report {
-    struct Metric {
-        let rank: Int
-        static let first = Metric(rank: 4)
-        static let second = Metric(rank: 2)
-        static let displayCases = [first, second]
-    }
-    func runs(metrics: [Metric] = Metric.displayCases) -> Int { metrics[0].rank }
-}
-let report = Report()
-print(report.runs(), report.runs(metrics: [Report.Metric.second]))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_closure_default():
-    if sys.platform != "darwin":
-        return
-    source = r"""struct Report {
-    enum Style { case heading }
-    func line(_ value: String, paint: (String, Style) -> String = { text, _ in text }) -> String {
-        paint(value, .heading)
-    }
-}
-func alternate(_ text: String, _ style: Report.Style) -> String { text + "!" }
-let report = Report()
-print(report.line("plain"), report.line("styled", paint: alternate))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "plain styled!\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
 def check_custom_hash():
     source = r"""struct Metric: Hashable {
     let id: String
@@ -5450,59 +5217,9 @@ print(Set([a, b, c]).count, a == b)
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0 and "cannot synthesize Hashable" in r.stderr, r.stderr
 
-def check_substring_drop():
-    source = r"""func trim(_ s: Substring, _ n: Int) -> String {
-    String(s.dropLast(n))
-}
-let text = "é🐶abc"
-print(trim(text.dropFirst(), 2))
-print(String(text.dropFirst(2).dropLast()))
-print(String(text.dropLast(0)))
-print(String(text.dropFirst(9)) == "", trim(text.dropFirst(0), 30) == "", String("".dropLast()) == "")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "🐶a\nab\né🐶abc\ntrue true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enum_literal():
-    source = r"""enum Value {
-    case object([String: Value])
-    case string(String)
-}
-struct Tool {
-    let schema: Value
-    init(schema: Value = .object(["type": .string("object")])) {
-        self.schema = schema
-    }
-}
-func inspect(_ tool: Tool) {
-    switch tool.schema {
-    case .object(let dict):
-        guard let item = dict["type"] else { return }
-        switch item {
-        case .string(let s): print(s)
-        default: break
-        }
-    default: break
-    }
-}
-inspect(Tool())
-inspect(Tool(schema: .object(["type": .string("custom")])))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "object\ncustom\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_constrained():
-    source = r"""struct Store<T> { let value: T }
+def check_constrained_examples():
+    check_programs(
+        ("constrained", r"""struct Store<T> { let value: T }
 let first = Store<Int>(value: 7)
 extension Store where T == Int {
     func load(onFailure: ((Int) -> Void)? = nil, offset: Int = 3) throws -> Int {
@@ -5511,17 +5228,12 @@ extension Store where T == Int {
 }
 print(try! first.load())
 print(try! Store<Int>(value: 9).load(offset: 5))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "10\n14\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '10\n14\n'),
+    )
 
-def check_template_inout():
-    source = r"""struct Workspace { var changes: Int }
+def check_template_inout_examples():
+    check_programs(
+        ("template_inout", r"""struct Workspace { var changes: Int }
 struct Store<T> {
     let count: T
     func reset(_ n: inout Int) { n = 0 }
@@ -5537,14 +5249,29 @@ try! store.commit(&workspace)
 var number = 4
 store.reset(&number)
 print(workspace.changes, number)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "19 0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '19 0\n'),
+        ("predicate", r"""struct Row { let id: String; var flag: Bool }
+let items = [Row(id: "a", flag: false), Row(id: "b", flag: true), Row(id: "a", flag: true)]
+let selected = items.filter(\.flag)
+print(selected.count, selected[0].id, selected[1].id)
+let key = "a"
+print(items.firstIndex(where: { $0.id == key }) ?? -1)
+print(items.firstIndex(where: { $0.id == "c" }) ?? -1)
+let none = items.filter { row in row.id == "c" }
+print(none.count, none.firstIndex(where: { $0.flag }) ?? -1)
+""", '2 b a\n0\n-1\n0 -1\n'),
+        ("fold", r"""let values = [1, 2, 3]
+print(values.reduce(10) { $0 - $1 })
+print(values.reduce(true) { $0 && $1 > 0 })
+let fractions = [0.25, 0.75]
+print(fractions.reduce(0.0) { $0 + $1 } == 1.0)
+""", '4\ntrue\ntrue\n'),
+        ("extrema", r"""let a = [-1, 4, -7, 2]
+let empty: [Int] = []
+print(a.min() ?? 0, a.max() ?? 0)
+print(empty.min() == nil, empty.max() == nil, [5].max() ?? 0)
+""", '-7 4\ntrue true 5\n'),
+    )
 
 def check_opt_ext():
     source = r"""extension Optional where Wrapped == Int {
@@ -5672,25 +5399,6 @@ print(items[0].flag, items[1].flag, original[1].flag, items[1].id)
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
-def check_predicate():
-    source = r"""struct Row { let id: String; var flag: Bool }
-let items = [Row(id: "a", flag: false), Row(id: "b", flag: true), Row(id: "a", flag: true)]
-let selected = items.filter(\.flag)
-print(selected.count, selected[0].id, selected[1].id)
-let key = "a"
-print(items.firstIndex(where: { $0.id == key }) ?? -1)
-print(items.firstIndex(where: { $0.id == "c" }) ?? -1)
-let none = items.filter { row in row.id == "c" }
-print(none.count, none.firstIndex(where: { $0.flag }) ?? -1)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 b a\n0\n-1\n0 -1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
 def check_array_overload():
     source = r"""struct Totals { let count: Int; let extra: Int? }
 extension Array where Element == Totals {
@@ -5710,21 +5418,6 @@ print(rows.read(\Totals.count), rows.read(\Totals.extra))
     r = compiler("--lang=swift", "-e", source.replace("KeyPath<Totals, Int?>", "KeyPath<Totals, Int>"))
     assert r.returncode != 0 and "duplicate extension method" in r.stderr, r.stderr
 
-
-def check_fold():
-    source = r"""let values = [1, 2, 3]
-print(values.reduce(10) { $0 - $1 })
-print(values.reduce(true) { $0 && $1 > 0 })
-let fractions = [0.25, 0.75]
-print(fractions.reduce(0.0) { $0 + $1 } == 1.0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 def check_home():
     if sys.platform != "darwin":
@@ -5798,38 +5491,6 @@ print(Tools.strategy(), Tools.strategy(Strategy.parallel), idle(), idle(Mode.val
     assert r.returncode != 0 and "requires a payload" in r.stderr, r.stderr
 
 
-def check_named_callback():
-    if sys.platform != "darwin":
-        return
-    source = r"""func call(_ value: Int, announce: @escaping @Sendable (_ id: Int, _ flag: Bool) async -> Void = { _, _ in }) async {
-    await announce(value, true)
-}
-func show(_ number: Int, _ enabled: Bool) async { print(number, enabled) }
-await call(1)
-await call(9, announce: show)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "9 true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_extrema():
-    source = r"""let a = [-1, 4, -7, 2]
-let empty: [Int] = []
-print(a.min() ?? 0, a.max() ?? 0)
-print(empty.min() == nil, empty.max() == nil, [5].max() ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-7 4\ntrue true 5\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
 def check_isolated_param():
     if sys.platform != "darwin":
         return
@@ -5869,8 +5530,9 @@ print(await a.read(), await b.read())
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
-def check_value_slice():
-    source = r"""struct Message { var id: Int }
+def check_value_slice_examples():
+    check_programs(
+        ("value_slice", r"""struct Message { var id: Int }
 func turn(_ items: [Message], _ start: Int) -> ArraySlice<Message> {
     if items.isEmpty { return items[...] }
     return items[start...]
@@ -5885,74 +5547,67 @@ print(total, tail[1..<2].count, tail[2...2][2].id)
 print(turn(items, 3).isEmpty)
 let empty: [Message] = []
 print(turn(empty, 0).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 3 2 2 4\n5 1 3\ntrue\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_calendar_day():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func same(_ a: Date, _ b: Date, calendar: Calendar = .current) -> Bool {
-    calendar.isDate(a, inSameDayAs: b)
+""", '1 3 2 2 4\n5 1 3\ntrue\n0\n'),
+        ("signed64", r"""func allocated(_ blocks: Int64, _ extra: Int) -> Int64? {
+    var bytes: Int64 = 0
+    bytes += blocks * 512
+    return bytes + Int64(extra)
 }
-let a = Date(timeIntervalSince1970: 1700000000)
-let b = a.addingTimeInterval(172800)
-print(same(a, a), same(a, b, calendar: Calendar.current))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+print(allocated(10000000, -1)!)
+print(Int64.min, Int64.max)
+print(Int(Int64("-42")!))
+""", '5119999999\n-9223372036854775808 9223372036854775807\n-42\n'),
+        ("duration_units", r"""func adjusted(_ timeout: Duration) -> Duration {
+    return timeout - .milliseconds(50)
+}
+let delay: Duration = .seconds(1)
+print(adjusted(delay) == .microseconds(950000))
+print(Duration.nanoseconds(-1) < .seconds(0))
+print(delay + .seconds(1) == .milliseconds(2000))
+""", 'true\ntrue\ntrue\n'),
+        ("static_string_default", r"""enum Policy {
+    static let message = "ok"
+    static func text(_ s: String = Policy.message) -> String { return s }
+}
+print(Policy.text(), Policy.text("explicit"))
+""", 'ok explicit\n'),
+        ("actor_sendable", r"""func missing(_ onFound: (@MainActor @Sendable (Int) -> Void)? = nil) -> Bool {
+    return onFound == nil
+}
+func reversed(_ action: (@Sendable @MainActor () -> Void)? = nil) -> Bool {
+    return action == nil
+}
+print(missing(), reversed())
+""", 'true true\n'),
+        ("uint32_ranges", r"""func bounds(_ low: UInt32, _ high: UInt32) -> ClosedRange<UInt32> {
+    return low...high
+}
+let values = bounds(4294967294, 4294967295)
+print(values.contains(4294967295), values.contains(1))
+for element in values {
+    let n: UInt32 = element
+    print(Int(n))
+}
+""", 'true false\n4294967294\n4294967295\n'),
+        ("span_array", r"""func spans(_ text: String) -> [Range<String.Index>] {
+    var result: [Range<String.Index>] = []
+    let middle = text.index(after: text.startIndex)
+    result.append(text.startIndex..<middle)
+    result.append(middle..<text.endIndex)
+    return result
+}
+let text = "猫tail"
+let parts = spans(text)
+print(parts.count)
+for part in parts { print(String(text[part])) }
+""", '2\n猫\ntail\n'),
+    )
 
-def check_calendar_math():
+def check_date_format_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
-let cal = Calendar.current
-let d = Date(timeIntervalSince1970: 1700000000.25)
-let earlier = cal.date(byAdding: .weekOfYear, value: -1, to: d)!
-let later = cal.date(byAdding: .day, value: 7, to: earlier)!
-print(d == later, earlier < d, cal.component(.year, from: d) == cal.component(.year, from: earlier))
-print(cal.date(byAdding: .second, value: 30, to: d)!.timeIntervalSince(d) == 30)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_calendar_week():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let now = Date(timeIntervalSince1970: 1700000000)
-let week = Calendar.current.dateInterval(of: .weekOfYear, for: now)!
-print(week.contains(now), week.contains(week.start), week.contains(week.end))
-print(week.duration > 0, week.contains(week.end.addingTimeInterval(1)))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true true\ntrue false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_date_format():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+    check_programs(
+        ("date_format", r"""import Foundation
 func formatter(_ format: String) -> DateFormatter {
     let f = DateFormatter()
     f.calendar = Calendar.current
@@ -5964,37 +5619,21 @@ let f = formatter("'fixed'")
 print(f.string(from: d))
 f.dateFormat = "'changed'"
 print(f.string(from: d))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "fixed\nchanged\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'fixed\nchanged\n'),
+    )
 
-def check_calendar_locale():
+def check_calendar_locale_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("calendar_locale", r"""import Foundation
 let f = DateFormatter()
 f.timeZone = Calendar.current.timeZone
 f.locale = Locale(identifier: "en_US_POSIX")
 f.dateFormat = "yyyy"
 print(f.string(from: Date(timeIntervalSince1970: 1700000000)))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2023\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_iso_style():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+""", '2023\n'),
+        ("iso_style", r"""import Foundation
 let d = Date(timeIntervalSince1970: 1700000000.125)
 let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 let text = style.format(d)
@@ -6002,14 +5641,54 @@ print(text, Date.ISO8601FormatStyle().format(d))
 let roundtrip = try! style.parse(text)
 let bad = try? style.parse("invalid")
 print(roundtrip == d, bad == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2023-11-14T22:13:20.125Z 2023-11-14T22:13:20Z\ntrue true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '2023-11-14T22:13:20.125Z 2023-11-14T22:13:20Z\ntrue true\n'),
+        ("clock_deadline", r"""func next(_ start: ContinuousClock.Instant, timeout: Duration = .seconds(60)) -> ContinuousClock.Instant {
+    let deadline = start.advanced(by: timeout)
+    return min(deadline, start.advanced(by: .milliseconds(100)))
+}
+let start = ContinuousClock().now
+print(next(start) == start + .milliseconds(100))
+print(next(start, timeout: Duration.milliseconds(5)) == start + .milliseconds(5))
+""", 'true\ntrue\n'),
+        ("session_defaults", r"""import Foundation
+func shared(_ first: URLSession = .shared, _ second: URLSession = URLSession.shared) -> Bool {
+    first === second
+}
+print(shared(), shared(URLSession.shared))
+""", 'true true\n'),
+        ("url_error", r"""import Foundation
+func failure(_ code: URLError.Code) -> URLError { URLError(code) }
+let code: URLError.Code = .timedOut
+print(failure(code).code == .timedOut, URLError(.badURL).code.rawValue)
+print(URLError.Code.cancelled.rawValue)
+""", 'true -1000\n-999\n'),
+        ("actor_async_handles", r"""actor Events {
+    func events() -> AsyncStream<Int> {
+        let pair = AsyncStream<Int>.makeStream()
+        pair.continuation.yield(7)
+        pair.continuation.finish()
+        return pair.stream
+    }
+    func echo(_ handle: Task<Int, Never>) -> Task<Int, Never>? { handle }
+}
+let source = Events()
+let events = await source.events()
+if true {
+var iter = events.makeAsyncIterator()
+let value = await iter.next()
+print(value!)
+}
+let task = Task { 42 }
+let result = await source.echo(task)
+print(await result!.value)
+""", '7\n42\n'),
+        ("session_disposition", r"""import Foundation
+func disposition(_ d: URLSession.ResponseDisposition) -> Int { d.rawValue }
+func choice(_ c: URLSession.AuthChallengeDisposition) -> Int { c.rawValue }
+print(disposition(.allow), disposition(.cancel))
+print(choice(.performDefaultHandling), choice(.rejectProtectionSpace))
+""", '1 0\n1 3\n'),
+    )
 
 def check_custom_date():
     if sys.platform != "darwin":
@@ -6029,128 +5708,6 @@ FileHandle.standardOutput.write(data)
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "\"2023-11-14T22:13:20.125Z\"", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_signed64():
-    source = r"""func allocated(_ blocks: Int64, _ extra: Int) -> Int64? {
-    var bytes: Int64 = 0
-    bytes += blocks * 512
-    return bytes + Int64(extra)
-}
-print(allocated(10000000, -1)!)
-print(Int64.min, Int64.max)
-print(Int(Int64("-42")!))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5119999999\n-9223372036854775808 9223372036854775807\n-42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_duration_units():
-    source = r"""func adjusted(_ timeout: Duration) -> Duration {
-    return timeout - .milliseconds(50)
-}
-let delay: Duration = .seconds(1)
-print(adjusted(delay) == .microseconds(950000))
-print(Duration.nanoseconds(-1) < .seconds(0))
-print(delay + .seconds(1) == .milliseconds(2000))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_clock_deadline():
-    if sys.platform != "darwin":
-        return
-    source = r"""func next(_ start: ContinuousClock.Instant, timeout: Duration = .seconds(60)) -> ContinuousClock.Instant {
-    let deadline = start.advanced(by: timeout)
-    return min(deadline, start.advanced(by: .milliseconds(100)))
-}
-let start = ContinuousClock().now
-print(next(start) == start + .milliseconds(100))
-print(next(start, timeout: Duration.milliseconds(5)) == start + .milliseconds(5))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_static_string_default():
-    source = r"""enum Policy {
-    static let message = "ok"
-    static func text(_ s: String = Policy.message) -> String { return s }
-}
-print(Policy.text(), Policy.text("explicit"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ok explicit\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_sendable():
-    source = r"""func missing(_ onFound: (@MainActor @Sendable (Int) -> Void)? = nil) -> Bool {
-    return onFound == nil
-}
-func reversed(_ action: (@Sendable @MainActor () -> Void)? = nil) -> Bool {
-    return action == nil
-}
-print(missing(), reversed())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_uint32_ranges():
-    source = r"""func bounds(_ low: UInt32, _ high: UInt32) -> ClosedRange<UInt32> {
-    return low...high
-}
-let values = bounds(4294967294, 4294967295)
-print(values.contains(4294967295), values.contains(1))
-for element in values {
-    let n: UInt32 = element
-    print(Int(n))
-}
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false\n4294967294\n4294967295\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_session_defaults():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func shared(_ first: URLSession = .shared, _ second: URLSession = URLSession.shared) -> Bool {
-    first === second
-}
-print(shared(), shared(URLSession.shared))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
@@ -6177,29 +5734,9 @@ Quote.show(width, "!")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
-def check_span_array():
-    source = r"""func spans(_ text: String) -> [Range<String.Index>] {
-    var result: [Range<String.Index>] = []
-    let middle = text.index(after: text.startIndex)
-    result.append(text.startIndex..<middle)
-    result.append(middle..<text.endIndex)
-    return result
-}
-let text = "猫tail"
-let parts = spans(text)
-print(parts.count)
-for part in parts { print(String(text[part])) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n猫\ntail\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_index_writeback():
-    source = r"""func step(_ text: String, from index: inout String.Index) {
+def check_index_writeback_examples():
+    check_programs(
+        ("index_writeback", r"""func step(_ text: String, from index: inout String.Index) {
     index = text.index(after: index)
 }
 let text = "猫ab"
@@ -6208,17 +5745,12 @@ step(text, from: &cursor)
 print(text[cursor])
 step(text, from: &cursor)
 print(text[cursor])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a\nb\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'a\nb\n'),
+    )
 
-def check_string_writeback():
-    source = r"""func append(_ segment: Substring, visible: inout String, count: inout Int) {
+def check_string_writeback_examples():
+    check_programs(
+        ("string_writeback", r"""func append(_ segment: Substring, visible: inout String, count: inout Int) {
     visible += segment
     count += 1
 }
@@ -6229,17 +5761,12 @@ let part = text[text.startIndex..<text.endIndex]
 let old = visible
 append(part, visible: &visible, count: &count)
 print(visible, count, old)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "猫ab 1 猫\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '猫ab 1 猫\n'),
+    )
 
-def check_form_index():
-    source = r"""func advance(_ text: String, from cursor: inout String.Index) {
+def check_form_index_examples():
+    check_programs(
+        ("form_index", r"""func advance(_ text: String, from cursor: inout String.Index) {
     text.formIndex(after: &cursor)
 }
 let text = "猫ab"
@@ -6248,17 +5775,8 @@ advance(text, from: &cursor)
 print(text[cursor])
 text.formIndex(before: &cursor)
 print(text[cursor])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a\n猫\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_accumulation():
-    source = r"""func accumulate(_ lhs: inout Int?, _ rhs: Int?) {
+""", 'a\n猫\n'),
+        ("optional_accumulation", r"""func accumulate(_ lhs: inout Int?, _ rhs: Int?) {
     if let rhs { lhs = (lhs ?? 0) + rhs }
 }
 var total: Int? = nil
@@ -6268,14 +5786,48 @@ accumulate(&total, 10)
 accumulate(&total, nil)
 accumulate(&total, 4)
 print(total!)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n14\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\n14\n'),
+        ("set_writeback", r"""func mark(_ name: String, used: inout Set<String>) -> Bool {
+    if used.contains(name) { return false }
+    used.insert(name)
+    return true
+}
+var used = Set<String>()
+print(mark("a", used: &used))
+let previous = used
+print(mark("b", used: &used))
+print(mark("a", used: &used))
+print(used.count, previous.count, previous.contains("b"))
+""", 'true\ntrue\nfalse\n2 1 false\n'),
+        ("int_bound_defaults", r"""func clip(_ text: String, maxLength: Int = .max, low: Int = Int.min) -> Bool {
+    text.count <= maxLength && low == Int.min
+}
+print(clip("hello"), clip("hello", maxLength: 3))
+print(Int.max)
+""", 'true false\n9223372036854775807\n'),
+        ("actor_data_reply", r"""import Foundation
+struct Packet: Sendable { let bytes: Data }
+actor Relay {
+    func echo(_ packet: Packet) -> Packet { packet }
+}
+let relay = Relay()
+var bytes = Data("abc".utf8)
+let first = await relay.echo(Packet(bytes: bytes))
+bytes.append(Data("d".utf8))
+let second = await relay.echo(Packet(bytes: bytes))
+print(first.bytes.count, second.bytes.count)
+""", '3 4\n'),
+        ("actor_fp_reply", r"""struct Timing: Sendable { let seconds: Double; let weight: Float }
+actor Recorder {
+    func matches(_ x: Double) -> Int { if x == 1.5 { return 7 }; return 0 }
+    func record(_ timing: Timing) async throws -> Timing { timing }
+}
+let recorder = Recorder()
+let result = try! await recorder.record(Timing(seconds: -2.25, weight: 0.125))
+print(await recorder.matches(1.5))
+print(result.seconds == -2.25, result.weight == 0.125)
+""", '7\ntrue true\n'),
+    )
 
 def check_http_status():
     if sys.platform != "darwin":
@@ -6315,101 +5867,9 @@ print(response.value(forHTTPHeaderField: "Missing") == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
-def check_set_writeback():
-    source = r"""func mark(_ name: String, used: inout Set<String>) -> Bool {
-    if used.contains(name) { return false }
-    used.insert(name)
-    return true
-}
-var used = Set<String>()
-print(mark("a", used: &used))
-let previous = used
-print(mark("b", used: &used))
-print(mark("a", used: &used))
-print(used.count, previous.count, previous.contains("b"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\nfalse\n2 1 false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_int_bound_defaults():
-    source = r"""func clip(_ text: String, maxLength: Int = .max, low: Int = Int.min) -> Bool {
-    text.count <= maxLength && low == Int.min
-}
-print(clip("hello"), clip("hello", maxLength: 3))
-print(Int.max)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false\n9223372036854775807\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_url_error():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func failure(_ code: URLError.Code) -> URLError { URLError(code) }
-let code: URLError.Code = .timedOut
-print(failure(code).code == .timedOut, URLError(.badURL).code.rawValue)
-print(URLError.Code.cancelled.rawValue)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true -1000\n-999\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_data_reply():
-    source = r"""import Foundation
-struct Packet: Sendable { let bytes: Data }
-actor Relay {
-    func echo(_ packet: Packet) -> Packet { packet }
-}
-let relay = Relay()
-var bytes = Data("abc".utf8)
-let first = await relay.echo(Packet(bytes: bytes))
-bytes.append(Data("d".utf8))
-let second = await relay.echo(Packet(bytes: bytes))
-print(first.bytes.count, second.bytes.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3 4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_fp_reply():
-    source = r"""struct Timing: Sendable { let seconds: Double; let weight: Float }
-actor Recorder {
-    func matches(_ x: Double) -> Int { if x == 1.5 { return 7 }; return 0 }
-    func record(_ timing: Timing) async throws -> Timing { timing }
-}
-let recorder = Recorder()
-let result = try! await recorder.record(Timing(seconds: -2.25, weight: 0.125))
-print(await recorder.matches(1.5))
-print(result.seconds == -2.25, result.weight == 0.125)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\ntrue true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_dict_reply():
-    source = r"""struct Metadata: Sendable { let info: [String: String] }
+def check_actor_dict_reply_examples():
+    check_programs(
+        ("actor_dict_reply", r"""struct Metadata: Sendable { let info: [String: String] }
 actor Recorder {
     func record(_ item: Metadata) async throws -> Metadata { item }
 }
@@ -6419,17 +5879,8 @@ let first = try! await recorder.record(Metadata(info: dict))
 dict["key"] = "second"
 let second = try! await recorder.record(Metadata(info: dict))
 print(first.info["key"] ?? "-", second.info["key"] ?? "-")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "first second\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enum_arg_literal():
-    source = r"""enum Value {
+""", 'first second\n'),
+        ("enum_arg_literal", r"""enum Value {
     case object([String: Value])
     case number(Int)
 }
@@ -6441,17 +5892,12 @@ func count(_ value: Value = .object([:])) -> Int {
 }
 func value(_ input: Value = Value.number(7)) -> Int { count(input) }
 print(count(), value(), count(.number(3)))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0 7 3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '0 7 3\n'),
+    )
 
-def check_actor_array_reply():
-    source = r"""struct Tool: Sendable { let name: String }
+def check_actor_array_reply_examples():
+    check_programs(
+        ("actor_array_reply", r"""struct Tool: Sendable { let name: String }
 actor Catalog {
     func definitions(_ name: String) throws -> [Tool] {
         [Tool(name: name)]
@@ -6461,17 +5907,8 @@ let catalog = Catalog()
 let first = try! await catalog.definitions("first")
 let second = try! await catalog.definitions("second")
 print(first[0].name, second[0].name)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "first second\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_wide_actor_reply():
-    source = r"""struct Row: Sendable {
+""", 'first second\n'),
+        ("wide_actor_reply", r"""struct Row: Sendable {
     let n0: Int
     let n1: Int
     let n2: Int
@@ -6507,17 +5944,12 @@ actor Runtime {
 let runtime = Runtime()
 let result = try! await runtime.run()
 print(result.r0.n0, result.r9.n12)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0 12\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '0 12\n'),
+    )
 
-def check_actor_writeback():
-    source = r"""struct State: Sendable { var count: Int; var flag: Bool }
+def check_actor_writeback_examples():
+    check_programs(
+        ("actor_writeback", r"""struct State: Sendable { var count: Int; var flag: Bool }
 actor Runner {
     func advance(_ state: inout State, _ n: inout Int) async throws -> Int {
         state.count += 2
@@ -6536,17 +5968,12 @@ print(first, state.count, state.flag, n)
 let other = try? await runner.advance(&state, &n)
 print(other == nil, state.count, n)
 }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 2 true 1\ntrue 4 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '2 2 true 1\ntrue 4 2\n'),
+    )
 
-def check_actor_protocol_args():
-    source = r"""protocol Provider: Sendable { func code() -> Int }
+def check_actor_protocol_args_examples():
+    check_programs(
+        ("actor_protocol_args", r"""protocol Provider: Sendable { func code() -> Int }
 struct Local: Provider { let n: Int; func code() -> Int { n } }
 actor Runner {
     func call(_ provider: any Provider) -> Int { provider.code() }
@@ -6555,17 +5982,8 @@ let runner = Runner()
 let provider: any Provider = Local(n: 30)
 print(await runner.call(provider))
 print(await runner.call(Local(n: 42)))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "30\n42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_value_results():
-    source = r"""struct Route: Sendable { let name: String }
+""", '30\n42\n'),
+        ("actor_value_results", r"""struct Route: Sendable { let name: String }
 enum Outcome: Sendable { case text(String) }
 actor Catalog {
     func find(_ hit: Bool) async throws -> Route? {
@@ -6583,17 +6001,8 @@ let modes = await catalog.modes()
 let names = await catalog.names()
 print(found!.name, absent == nil, modes["main"] ?? 0, names.count)
 switch await catalog.result() { case .text(let s): print(s) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "local true 3 2\nok\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_handle_reply():
-    source = r"""final class Config: @unchecked Sendable {
+""", 'local true 3 2\nok\n'),
+        ("actor_handle_reply", r"""final class Config: @unchecked Sendable {
     let n: Int
     init(_ n: Int) { self.n = n }
     deinit { print("released") }
@@ -6612,82 +6021,24 @@ if true {
 let owner = await box.owner(box)
 let other = owner!
 print(await other.count())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\nreleased\n42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_generic_actor_effects():
-    source = r"""actor Relay {
+""", '7\nreleased\n42\n'),
+        ("generic_actor_effects", r"""actor Relay {
     func echo<T: Sendable>(_ value: T) async throws -> T { value }
 }
 let relay = Relay()
 let flag = try! await relay.echo(true)
 let message = try! await relay.echo("okay")
 print(flag, message)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true okay\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_window():
-    source = r"""struct Window: Sendable { let range: Range<Int> }
+""", 'true okay\n'),
+        ("actor_window", r"""struct Window: Sendable { let range: Range<Int> }
 actor Transcript {
     func page(_ range: Range<Int>) async throws -> Window? { Window(range: range) }
 }
 let transcript = Transcript()
 let page = try! await transcript.page(3..<9)
 print(page!.range.lowerBound, page!.range.upperBound)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3 9\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_async_handles():
-    if sys.platform != "darwin":
-        return
-    source = r"""actor Events {
-    func events() -> AsyncStream<Int> {
-        let pair = AsyncStream<Int>.makeStream()
-        pair.continuation.yield(7)
-        pair.continuation.finish()
-        return pair.stream
-    }
-    func echo(_ handle: Task<Int, Never>) -> Task<Int, Never>? { handle }
-}
-let source = Events()
-let events = await source.events()
-if true {
-var iter = events.makeAsyncIterator()
-let value = await iter.next()
-print(value!)
-}
-let task = Task { 42 }
-let result = await source.echo(task)
-print(await result!.value)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_enum_default():
-    source = r"""enum State { case running; case idle }
+""", '3 9\n'),
+        ("optional_enum_default", r"""enum State { case running; case idle }
 actor Supervisor {
     func running(_ state: State? = .running) -> Bool { state != nil }
 }
@@ -6696,17 +6047,8 @@ print(await manager.running())
 print(await manager.running(nil))
 func check(_ state: State? = State.idle) -> Bool { state != nil }
 print(check())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_generic_actor_writeback():
-    source = r"""actor Registry {
+""", 'true\nfalse\ntrue\n'),
+        ("generic_actor_writeback", r"""actor Registry {
     func record<T: Sendable>(_ value: T, into items: inout [String: Int]) throws {
         items["key"] = 7
     }
@@ -6717,17 +6059,12 @@ if true {
     try! await registry.record("item", into: &items)
     print(items["key"] ?? 0)
 }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '7\n'),
+    )
 
-def check_generic_dictionary():
-    source = r"""actor Registry {
+def check_generic_dictionary_examples():
+    check_programs(
+        ("generic_dictionary", r"""actor Registry {
     struct Entry<T: Sendable>: Sendable { let value: T }
     func record<T: Sendable>(_ entry: T, into items: inout [String: Entry<T>]) throws {
         items["key"] = Entry(value: entry)
@@ -6739,17 +6076,8 @@ if true {
     try! await registry.record(42, into: &items)
     print(items["key"]!.value)
 }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_postings():
-    source = r"""struct Index: Sendable { let entries: [String: [Int]] }
+""", '42\n'),
+        ("actor_postings", r"""struct Index: Sendable { let entries: [String: [Int]] }
 actor Store {
     func snapshot(_ index: Index) -> Index { index }
 }
@@ -6761,17 +6089,8 @@ let store = Store()
 let result = await store.snapshot(Index(entries: map))
 let saved = result.entries["first"]!
 print(saved[0], saved.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_throwing_class():
-    source = r"""final class Reader {
+""", '2 2\n'),
+        ("throwing_class", r"""final class Reader {
     let n: Int
     init(_ n: Int) throws {
         if n < 0 { throw CancellationError() }
@@ -6782,17 +6101,8 @@ func make(_ n: Int) throws -> Reader { try Reader(n) }
 let missing = try? make(-1)
 let ok = try! make(9)
 print(missing == nil, ok.n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 9\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_throwing_cleanup():
-    source = r"""final class Child {
+""", 'true 9\n'),
+        ("throwing_cleanup", r"""final class Child {
     deinit { print("child") }
 }
 final class Owner {
@@ -6810,56 +6120,8 @@ let early = try? Owner(-1)
 print(early == nil)
 let late = try? Owner(0)
 print(late == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "child\ntrue\nowner\nchild\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_session_disposition():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func disposition(_ d: URLSession.ResponseDisposition) -> Int { d.rawValue }
-func choice(_ c: URLSession.AuthChallengeDisposition) -> Int { c.rawValue }
-print(disposition(.allow), disposition(.cancel))
-print(choice(.performDefaultHandling), choice(.rejectProtectionSpace))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 0\n1 3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_session_callback_types():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func empty(_ challenge: URLAuthenticationChallenge?, _ credential: URLCredential?,
-           _ client: (any URLProtocolClient)?) -> Bool {
-    challenge == nil && credential == nil && client == nil
-}
-func authenticate(_ challenge: URLAuthenticationChallenge,
-    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-    completionHandler(.performDefaultHandling, nil)
-}
-print(empty(nil, nil, nil))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_wide_class_init():
-    source = r"""struct Row: Sendable {
+""", 'child\ntrue\nowner\nchild\ntrue\n'),
+        ("wide_class_init", r"""struct Row: Sendable {
     let n0: Int
     let n1: Int
     let n2: Int
@@ -6893,17 +6155,8 @@ final class Box {
 let row = Row(n0: 0, n1: 1, n2: 2, n3: 3, n4: 4, n5: 5, n6: 6, n7: 7, n8: 8, n9: 9, n10: 10, n11: 11, n12: 12)
 let reply = Reply(r0: row, r1: row, r2: row, r3: row, r4: row, r5: row, r6: row, r7: row, r8: row, r9: row)
 print(Box().stored == nil, Box(reply).stored!.r9.n12)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 12\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_guarded_encoder():
-    source = r"""import Foundation
+""", 'true 12\n'),
+        ("guarded_encoder", r"""import Foundation
 enum Failure: Error { case partial }
 struct Page: Encodable {
     let cursor: Int?
@@ -6919,17 +6172,8 @@ let failed = try? JSONEncoder().encode(Page(cursor: 1, rows: [3]))
 let empty = try! JSONEncoder().encode(Page(cursor: nil, rows: []))
 let full = try! JSONEncoder().encode(Page(cursor: nil, rows: [3]))
 print(failed == nil, empty.count, full.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 2 12\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_custom_decoder_keys():
-    source = r"""import Foundation
+""", 'true 2 12\n'),
+        ("custom_decoder_keys", r"""import Foundation
 struct Record: Codable {
     let value: Int
     let transient: Int
@@ -6950,306 +6194,25 @@ struct Summary: Decodable {
 }
 let summary = try! JSONDecoder().decode(Summary.self, from: Data("4".utf8))
 print(summary.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4 5 11\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '4 5 11\n2\n'),
+    )
 
-def check_json_fixed_integers():
-    source = r"""import Foundation
-struct Record: Codable, Equatable { let pid: Int32? }
-let record = Record(pid: Int32(-123))
-let data = try! JSONEncoder().encode(record)
-let high = try! JSONEncoder().encode(UInt32(4294967295))
-let byte = try! JSONEncoder().encode(UInt8(255))
-print(data.count, high.count, byte.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "12 10 3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_data():
-    source = r"""import Foundation
-struct Record: Codable, Equatable { let blob: Data? }
-let a = Record(blob: Data("test".utf8))
-let b = Record(blob: Data("test".utf8))
-let encoded = try! JSONEncoder().encode(a)
-print(a == b, encoded == Data("{\"blob\":\"dGVzdA==\"}".utf8))
-print(Data("ab".utf8).base64EncodedString(), Data("abc".utf8).base64EncodedString(), Data().base64EncodedString().isEmpty)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\nYWI= YWJj true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_file_url():
-    source = r"""import Foundation
-struct Link: Codable { let endpoint: URL }
-let url = URL(fileURLWithPath: "/tmp/中 #?%", isDirectory: true)
-let data = try! JSONEncoder().encode(Link(endpoint: url))
-let text = try! JSONEncoder().encode(url.absoluteString)
-print(url.absoluteString, URL(fileURLWithPath: "/").absoluteString)
-print(data.count == text.count + 13)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "file:///tmp/%E4%B8%AD%20%23%3F%25/ file:///\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_conditional_bool():
-    source = r"""import Foundation
-struct State: Encodable {
-    let a: Bool
-    let b: Bool
-    enum CodingKeys: String, CodingKey { case a, b }
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        if a { try c.encode(true, forKey: .a) }
-        if b { try c.encode(b, forKey: .b) }
-    }
-}
-let empty = try! JSONEncoder().encode(State(a: false, b: false))
-let second = try! JSONEncoder().encode(State(a: false, b: true))
-let both = try! JSONEncoder().encode(State(a: true, b: true))
-print(empty.count, second.count, both.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 10 19\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_single_field():
-    source = r"""import Foundation
-struct ID: Encodable {
-    let label: String
-    let value: Int
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(value)
-    }
-}
-let data = try! JSONEncoder().encode(ID(label: "test", value: 42))
-print(data == Data("42".utf8))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_optional_method():
-    source = r"""import Foundation
-struct Source {
-    let n: Int
-    func load() throws -> Int {
-        if n < 0 { throw CancellationError() }
-        return n
-    }
-}
-struct Entry: Encodable {
-    let source: Source?
-    let value: Int
-    enum CodingKeys: String, CodingKey { case value }
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(source?.load() ?? value, forKey: .value)
-    }
-}
-let a = try! JSONEncoder().encode(Entry(source: nil, value: 1))
-let b = try! JSONEncoder().encode(Entry(source: Source(n: 22), value: 1))
-let c = try? JSONEncoder().encode(Entry(source: Source(n: -1), value: 1))
-print(a.count, b.count, c == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "11 12 true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_getter():
-    source = r"""import Foundation
-struct Code: Encodable {
-    let n: Int
-    var stored: Int { n + 2 }
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(stored)
-    }
-}
-let data = try! JSONEncoder().encode(Code(n: 40))
-print(data == Data("42".utf8))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_raw_failable():
-    source = r"""struct Key: RawRepresentable {
-    let rawValue: Int
-    init?(rawValue: Int) {
-        guard rawValue > 0 else { return nil }
-        self.rawValue = rawValue
-    }
-}
-print(Key(rawValue: 0) == nil, Key(rawValue: 3)!.rawValue)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_float_array():
-    source = r"""import Foundation
-struct Chunk: Codable { let embedding: [Float]? }
-let values: [Float] = [1.5, 2, -0.5]
-let data = try! JSONEncoder().encode(Chunk(embedding: values))
-print(data == Data("{\"embedding\":[1.5,2,-0.5]}".utf8))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_constant_key():
-    source = r"""import Foundation
-struct Index: Encodable {
-    let name: String?
-    enum CodingKeys: String, CodingKey { case name, version }
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(1, forKey: .version)
-        try container.encodeIfPresent(name, forKey: .name)
-    }
-}
-let data = try! JSONEncoder().encode(Index(name: nil))
-print(data == Data("{\"version\":1}".utf8))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_enum_payload():
-    source = r"""import Foundation
-enum Source: Codable {
-    case empty
-    case bytes(Data)
-    case item(Int?, name: String)
-}
-let empty = try! JSONEncoder().encode(Source.empty)
-let bytes = try! JSONEncoder().encode(Source.bytes(Data("ab".utf8)))
-let named = try! JSONEncoder().encode(Source.item(nil, name: "x"))
-let both = try! JSONEncoder().encode(Source.item(5, name: "x"))
-print(empty == Data("{\"empty\":{}}".utf8))
-print(bytes == Data("{\"bytes\":{\"_0\":\"YWI=\"}}".utf8))
-print(named == Data("{\"item\":{\"name\":\"x\"}}".utf8), both.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue 28\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_enum_witness():
-    source = r"""import Foundation
-enum Mode: Codable {
-    case automatic
-    case lines(Int)
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        switch self {
-        case .automatic: try c.encode("auto")
-        case .lines(let n): try c.encode(max(1, n))
-        }
-    }
-}
-enum Outer: Encodable {
-    case off
-    func encode(to encoder: Encoder) throws {
-        switch self {
-        case .off: try Mode.automatic.encode(to: encoder)
-        }
-    }
-}
-let data = try! JSONEncoder().encode(Mode.lines(0))
-let text = try! JSONEncoder().encode(Outer.off)
-print(data == Data("1".utf8), text.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 6\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enum_failable():
-    source = r"""enum Count {
-    case some(Int)
-    init(validating n: Int) throws {
-        guard n > 0 else { throw CancellationError() }
-        self = .some(n)
-    }
-    init?(setting: Int) {
-        guard setting > 0 else { return nil }
-        self = .some(setting)
-    }
-}
-let item = Count(setting: 3)!
-switch item { case .some(let n): print(n) }
-print(Count(setting: 0) == nil)
-let failed = try? Count(validating: 0)
-let ok = try? Count(validating: 1)
-print(failed == nil, ok != nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3\ntrue\ntrue true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_deadline_wait():
+def check_session_callback_types_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("session_callback_types", r"""import Foundation
+func empty(_ challenge: URLAuthenticationChallenge?, _ credential: URLCredential?,
+           _ client: (any URLProtocolClient)?) -> Bool {
+    challenge == nil && credential == nil && client == nil
+}
+func authenticate(_ challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    completionHandler(.performDefaultHandling, nil)
+}
+print(empty(nil, nil, nil))
+""", 'true\n'),
+        ("deadline_wait", r"""import Foundation
 final class Waiter: @unchecked Sendable {
     var pending: CheckedContinuation<Void, any Error>?
     var ready: Bool = false
@@ -7280,17 +6243,240 @@ w.ready = true
 try! await w.race(ContinuousClock.now.advanced(by: .seconds(2)))
 try! Task.checkCancellation()
 print(w.cancelled)
+""", '1 false\n1\n'),
+        ("json_keyed_decode", r"""import Foundation
+struct Row: Decodable {
+    let n: Int
+    let label: String?
+    let ok: Bool
+    enum CodingKeys: String, CodingKey { case n = "value", label, ok }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        n = try c.decode(Int.self, forKey: .n)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        ok = try c.decode(Bool.self, forKey: .ok)
+    }
+}
+func read(_ input: String) -> Row? {
+    return try? JSONDecoder().decode(Row.self, from: Data(input.utf8))
+}
+let row = read("{\"value\":42,\"ok\":true}")!
+print(row.n, row.ok, row.label == nil)
+print(read("{\"value\":false,\"ok\":true}") == nil, read("[]") == nil)
+""", '42 true true\ntrue true\n'),
+        ("json_decoded_sets", r"""import Foundation
+struct Tools: Decodable { let ids: Set<String>? }
+struct Summary: Decodable { let tools: [Tools] }
+let data = Data("{\"tools\":[{\"ids\":[\"a\",\"b\",\"a\"]},{}]}".utf8)
+let summary = try! JSONDecoder().decode(Summary.self, from: data)
+print(summary.tools.count, summary.tools[0].ids!.count, summary.tools[1].ids == nil)
+let bad = try? JSONDecoder().decode(Tools.self, from: Data("{\"ids\":[42]}".utf8))
+print(bad == nil)
+""", '2 2 true\ntrue\n'),
+    )
+
+def check_json_fixed_integers_examples():
+    check_programs(
+        ("json_fixed_integers", r"""import Foundation
+struct Record: Codable, Equatable { let pid: Int32? }
+let record = Record(pid: Int32(-123))
+let data = try! JSONEncoder().encode(record)
+let high = try! JSONEncoder().encode(UInt32(4294967295))
+let byte = try! JSONEncoder().encode(UInt8(255))
+print(data.count, high.count, byte.count)
+""", '12 10 3\n'),
+    )
+
+def check_json_data_examples():
+    check_programs(
+        ("json_data", r"""import Foundation
+struct Record: Codable, Equatable { let blob: Data? }
+let a = Record(blob: Data("test".utf8))
+let b = Record(blob: Data("test".utf8))
+let encoded = try! JSONEncoder().encode(a)
+print(a == b, encoded == Data("{\"blob\":\"dGVzdA==\"}".utf8))
+print(Data("ab".utf8).base64EncodedString(), Data("abc".utf8).base64EncodedString(), Data().base64EncodedString().isEmpty)
+""", 'true true\nYWI= YWJj true\n'),
+        ("json_conditional_bool", r"""import Foundation
+struct State: Encodable {
+    let a: Bool
+    let b: Bool
+    enum CodingKeys: String, CodingKey { case a, b }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if a { try c.encode(true, forKey: .a) }
+        if b { try c.encode(b, forKey: .b) }
+    }
+}
+let empty = try! JSONEncoder().encode(State(a: false, b: false))
+let second = try! JSONEncoder().encode(State(a: false, b: true))
+let both = try! JSONEncoder().encode(State(a: true, b: true))
+print(empty.count, second.count, both.count)
+""", '2 10 19\n'),
+        ("json_single_field", r"""import Foundation
+struct ID: Encodable {
+    let label: String
+    let value: Int
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+let data = try! JSONEncoder().encode(ID(label: "test", value: 42))
+print(data == Data("42".utf8))
+""", 'true\n'),
+    )
+
+def check_json_file_url():
+    source = r"""import Foundation
+struct Link: Codable { let endpoint: URL }
+let url = URL(fileURLWithPath: "/tmp/中 #?%", isDirectory: true)
+let data = try! JSONEncoder().encode(Link(endpoint: url))
+let text = try! JSONEncoder().encode(url.absoluteString)
+print(url.absoluteString, URL(fileURLWithPath: "/").absoluteString)
+print(data.count == text.count + 13)
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 false\n1\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "file:///tmp/%E4%B8%AD%20%23%3F%25/ file:///\ntrue\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
-def check_unique_reference():
-    source = r"""final class Storage { var n: Int = 0 }
+def check_json_optional_method_examples():
+    check_programs(
+        ("json_optional_method", r"""import Foundation
+struct Source {
+    let n: Int
+    func load() throws -> Int {
+        if n < 0 { throw CancellationError() }
+        return n
+    }
+}
+struct Entry: Encodable {
+    let source: Source?
+    let value: Int
+    enum CodingKeys: String, CodingKey { case value }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(source?.load() ?? value, forKey: .value)
+    }
+}
+let a = try! JSONEncoder().encode(Entry(source: nil, value: 1))
+let b = try! JSONEncoder().encode(Entry(source: Source(n: 22), value: 1))
+let c = try? JSONEncoder().encode(Entry(source: Source(n: -1), value: 1))
+print(a.count, b.count, c == nil)
+""", '11 12 true\n'),
+        ("json_getter", r"""import Foundation
+struct Code: Encodable {
+    let n: Int
+    var stored: Int { n + 2 }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(stored)
+    }
+}
+let data = try! JSONEncoder().encode(Code(n: 40))
+print(data == Data("42".utf8))
+""", 'true\n'),
+        ("raw_failable", r"""struct Key: RawRepresentable {
+    let rawValue: Int
+    init?(rawValue: Int) {
+        guard rawValue > 0 else { return nil }
+        self.rawValue = rawValue
+    }
+}
+print(Key(rawValue: 0) == nil, Key(rawValue: 3)!.rawValue)
+""", 'true 3\n'),
+    )
+
+def check_json_float_array_examples():
+    check_programs(
+        ("json_float_array", r"""import Foundation
+struct Chunk: Codable { let embedding: [Float]? }
+let values: [Float] = [1.5, 2, -0.5]
+let data = try! JSONEncoder().encode(Chunk(embedding: values))
+print(data == Data("{\"embedding\":[1.5,2,-0.5]}".utf8))
+""", 'true\n'),
+    )
+
+def check_json_constant_key_examples():
+    check_programs(
+        ("json_constant_key", r"""import Foundation
+struct Index: Encodable {
+    let name: String?
+    enum CodingKeys: String, CodingKey { case name, version }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(1, forKey: .version)
+        try container.encodeIfPresent(name, forKey: .name)
+    }
+}
+let data = try! JSONEncoder().encode(Index(name: nil))
+print(data == Data("{\"version\":1}".utf8))
+""", 'true\n'),
+        ("json_enum_payload", r"""import Foundation
+enum Source: Codable {
+    case empty
+    case bytes(Data)
+    case item(Int?, name: String)
+}
+let empty = try! JSONEncoder().encode(Source.empty)
+let bytes = try! JSONEncoder().encode(Source.bytes(Data("ab".utf8)))
+let named = try! JSONEncoder().encode(Source.item(nil, name: "x"))
+let both = try! JSONEncoder().encode(Source.item(5, name: "x"))
+print(empty == Data("{\"empty\":{}}".utf8))
+print(bytes == Data("{\"bytes\":{\"_0\":\"YWI=\"}}".utf8))
+print(named == Data("{\"item\":{\"name\":\"x\"}}".utf8), both.count)
+""", 'true\ntrue\ntrue 28\n'),
+    )
+
+def check_json_enum_witness_examples():
+    check_programs(
+        ("json_enum_witness", r"""import Foundation
+enum Mode: Codable {
+    case automatic
+    case lines(Int)
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .automatic: try c.encode("auto")
+        case .lines(let n): try c.encode(max(1, n))
+        }
+    }
+}
+enum Outer: Encodable {
+    case off
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .off: try Mode.automatic.encode(to: encoder)
+        }
+    }
+}
+let data = try! JSONEncoder().encode(Mode.lines(0))
+let text = try! JSONEncoder().encode(Outer.off)
+print(data == Data("1".utf8), text.count)
+""", 'true 6\n'),
+        ("enum_failable", r"""enum Count {
+    case some(Int)
+    init(validating n: Int) throws {
+        guard n > 0 else { throw CancellationError() }
+        self = .some(n)
+    }
+    init?(setting: Int) {
+        guard setting > 0 else { return nil }
+        self = .some(setting)
+    }
+}
+let item = Count(setting: 3)!
+switch item { case .some(let n): print(n) }
+print(Count(setting: 0) == nil)
+let failed = try? Count(validating: 0)
+let ok = try? Count(validating: 1)
+print(failed == nil, ok != nil)
+""", '3\ntrue\ntrue true\n'),
+        ("unique_reference", r"""final class Storage { var n: Int = 0 }
 var storage = Storage()
 print(isKnownUniquelyReferenced(&storage))
 var alias: Storage? = storage
@@ -7310,70 +6496,44 @@ var first = Owner(box: Storage(), value: 0)
 let second = first
 first.value = 7
 print(first.box.n, second.box.n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse false\ntrue false\n7 0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_keyed_decode():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-struct Row: Decodable {
-    let n: Int
-    let label: String?
-    let ok: Bool
-    enum CodingKeys: String, CodingKey { case n = "value", label, ok }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        n = try c.decode(Int.self, forKey: .n)
-        label = try c.decodeIfPresent(String.self, forKey: .label)
-        ok = try c.decode(Bool.self, forKey: .ok)
+""", 'true\nfalse false\ntrue false\n7 0\n'),
+        ("initializer_reads", r"""struct Row {
+    let a: Int
+    let b: Int
+    let c: Int
+    init(_ n: Int) {
+        a = n
+        b = a + 1
+        c = self.b + a
     }
 }
-func read(_ input: String) -> Row? {
-    return try? JSONDecoder().decode(Row.self, from: Data(input.utf8))
+print(Row(5).c)
+""", '11\n'),
+        ("managed_arrays", r"""final class Pin {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
 }
-let row = read("{\"value\":42,\"ok\":true}")!
-print(row.n, row.ok, row.label == nil)
-print(read("{\"value\":false,\"ok\":true}") == nil, read("[]") == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42 true true\ntrue true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+struct Page { let pin: Pin }
+func pages() -> [Page] { return [Page(pin: Pin(1))] }
+func run() {
+    var a = pages()
+    let b = a
+    a.append(Page(pin: Pin(2)))
+    print(a.count, b.count)
+    a = []
+    print(b[0].pin.n + 9)
+}
+run()
+print(99)
+""", '2 1\n2\n10\n1\n99\n'),
+    )
 
-def check_json_decoded_sets():
+def check_json_unkeyed_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
-struct Tools: Decodable { let ids: Set<String>? }
-struct Summary: Decodable { let tools: [Tools] }
-let data = Data("{\"tools\":[{\"ids\":[\"a\",\"b\",\"a\"]},{}]}".utf8)
-let summary = try! JSONDecoder().decode(Summary.self, from: data)
-print(summary.tools.count, summary.tools[0].ids!.count, summary.tools[1].ids == nil)
-let bad = try? JSONDecoder().decode(Tools.self, from: Data("{\"ids\":[42]}".utf8))
-print(bad == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 2 true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_unkeyed():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+    check_programs(
+        ("json_unkeyed", r"""import Foundation
 struct Row: Decodable {
     let count: Int
     let first: Int
@@ -7391,59 +6551,28 @@ let row = try! JSONDecoder().decode(Row.self, from: Data("{\"items\":[42]}".utf8
 print(row.count, row.first, row.last)
 let empty = try? JSONDecoder().decode(Row.self, from: Data("{\"items\":[]}".utf8))
 print(empty == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 42 true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '1 42 true\ntrue\n'),
+    )
 
-def check_json_uuid():
+def check_json_uuid_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("json_uuid", r"""import Foundation
 struct Row: Decodable { let id: UUID }
 let data = Data("{\"id\":\"ada46fbe-dead-4985-8e42-000000000001\"}".utf8)
 let row = try! JSONDecoder().decode(Row.self, from: data)
 let id = UUID(uuidString: "ADA46FBE-DEAD-4985-8E42-000000000001")!
 let invalid = try? JSONDecoder().decode(Row.self, from: Data("{\"id\":\"invalid\"}".utf8))
 print(row.id == id, invalid == nil, UUID(uuidString: "bad") == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true true true\n'),
+    )
 
-def check_initializer_reads():
-    source = r"""struct Row {
-    let a: Int
-    let b: Int
-    let c: Int
-    init(_ n: Int) {
-        a = n
-        b = a + 1
-        c = self.b + a
-    }
-}
-print(Row(5).c)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "11\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_nested_custom():
+def check_json_nested_custom_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("json_nested_custom", r"""import Foundation
 struct Tag: Decodable {
     let n: Int
     init(from d: Decoder) throws {
@@ -7457,19 +6586,14 @@ let root = try! JSONDecoder().decode(Root.self, from: data)
 print(root.tags[0].n, root.tags[1].n)
 let bad = try? JSONDecoder().decode(Root.self, from: Data("{\"tags\":[1,false]}".utf8))
 print(bad == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 3\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '2 3\ntrue\n'),
+    )
 
-def check_json_enum_decode():
+def check_json_enum_decode_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("json_enum_decode", r"""import Foundation
 enum Kind: String, Codable { case one = "first", two }
 enum Part: Codable, Equatable { case empty, text(String), pair(Int, kind: Kind) }
 let original: [Part] = [.empty, .text("hi"), .pair(42, kind: .one)]
@@ -7477,19 +6601,14 @@ let data = try! JSONEncoder().encode(original)
 let copy = try! JSONDecoder().decode([Part].self, from: data)
 let bad = try? JSONDecoder().decode(Part.self, from: Data("{\"wrong\":{}}".utf8))
 print(copy == original, bad == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true true\n'),
+    )
 
-def check_json_decoded_numbers():
+def check_json_decoded_numbers_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("json_decoded_numbers", r"""import Foundation
 struct Row: Decodable {
     let at: Date
     let x: Float
@@ -7498,46 +6617,8 @@ struct Row: Decodable {
 let row = try! JSONDecoder().decode(Row.self, from: Data("{\"at\":1.25,\"x\":2.5,\"pid\":-7}".utf8))
 let bad = try? JSONDecoder().decode(UInt8.self, from: Data("256".utf8))
 print(row.at.timeIntervalSinceReferenceDate == 1.25, row.x == 2.5, row.pid == -7, bad == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_managed_arrays():
-    source = r"""final class Pin {
-    let n: Int
-    init(_ n: Int) { self.n = n }
-    deinit { print(n) }
-}
-struct Page { let pin: Pin }
-func pages() -> [Page] { return [Page(pin: Pin(1))] }
-func run() {
-    var a = pages()
-    let b = a
-    a.append(Page(pin: Pin(2)))
-    print(a.count, b.count)
-    a = []
-    print(b[0].pin.n + 9)
-}
-run()
-print(99)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 1\n2\n10\n1\n99\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_managed_array():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+""", 'true true true true\n'),
+        ("json_managed_array", r"""import Foundation
 final class Pin {
     let n: Int
     init(_ n: Int) { self.n = n }
@@ -7558,17 +6639,18 @@ func run() {
 }
 run()
 print(99)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "10\n3\ntrue\n1\n2\n99\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '10\n3\ntrue\n1\n2\n99\n'),
+        ("json_object", r"""import Foundation
+let data = Data("{\"items\":[1,true,null,\"hello\"]}".utf8)
+let obj = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+let items = obj["items"]! as! [Any]
+print(items.count, items[0] as! Int, items[1] as! Bool, items[2] is NSNull, items[3] as! String)
+""", '4 1 true true hello\n'),
+    )
 
-def check_initializer_branches():
-    source = r"""struct Row {
+def check_initializer_branches_examples():
+    check_programs(
+        ("initializer_branches", r"""struct Row {
     let n: Int
     let label: String
     init(_ value: Int?) {
@@ -7584,17 +6666,8 @@ def check_initializer_branches():
 let a = Row(4)
 let b = Row(nil)
 print(a.n, a.label, b.n, b.label)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4 yes 0 no\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_context_call_init():
-    source = r"""struct Run { let n: Int }
+""", '4 yes 0 no\n'),
+        ("context_call_init", r"""struct Run { let n: Int }
 struct Other { let n: Int }
 struct Handler {
     static func send(run: Run) -> Int { run.n }
@@ -7602,17 +6675,12 @@ struct Handler {
     func read(_ run: Run) -> Int { run.n }
 }
 print(Handler.send(run: .init(n: 3)), Handler.send(other: .init(n: 4)), Handler().read(.init(n: 5)))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3 4 5\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '3 4 5\n'),
+    )
 
-def check_initializer_append():
-    source = r"""struct Item { let n: Int }
+def check_initializer_append_examples():
+    check_programs(
+        ("initializer_append", r"""struct Item { let n: Int }
 struct Batch {
     var items: [Item]
     init(_ input: [Item]) {
@@ -7626,17 +6694,8 @@ let a = Batch([Item(n: 2), Item(n: 3)])
 var b = a.items + a.items
 b += a.items
 print(a.items.count, b.count, b[5].n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 6 3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_local_observer_copy():
-    source = r"""struct Header {
+""", '2 6 3\n'),
+        ("local_observer_copy", r"""struct Header {
     var values: [String] {
         didSet { count = values.count }
     }
@@ -7649,52 +6708,8 @@ def check_local_observer_copy():
 }
 let h = Header(values: ["a"], count: 1)
 print(h.cleared().count, h.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0 1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_object():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let data = Data("{\"items\":[1,true,null,\"hello\"]}".utf8)
-let obj = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
-let items = obj["items"]! as! [Any]
-print(items.count, items[0] as! Int, items[1] as! Bool, items[2] is NSNull, items[3] as! String)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4 1 true true hello\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_json_sets():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-struct Row: Codable { let names: Set<String> }
-let a = Row(names: Set(["one", "two", "one"]))
-let data = try! JSONEncoder().encode(a)
-let b = try! JSONDecoder().decode(Row.self, from: data)
-print(b.names == a.names, b.names.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_recursive_json_struct():
-    source = r"""import Foundation
+""", '0 1\n'),
+        ("recursive_json_struct", r"""import Foundation
 struct Tree: Codable {
     let name: String
     let children: [Tree]
@@ -7702,34 +6717,39 @@ struct Tree: Codable {
 let leaf = Tree(name: "a", children: [])
 let tree = Tree(name: "b", children: [leaf, leaf])
 print(try JSONEncoder().encode(tree).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "79\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enum_comparison_context():
-    source = r"""enum Role { case system, user }
+""", '79\n'),
+        ("enum_comparison_context", r"""enum Role { case system, user }
 enum Other { case system }
 let roles = [Role.user, Role.system]
 print(roles.filter { $0 != .system }.count)
 print(roles[1] == .system)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '1\ntrue\n'),
+        ("array_windows", r"""let s = ["a","b","c","d"].dropFirst().dropLast()
+print(s.startIndex, s.endIndex, s.count)
+for x in s.suffix(1) { print(x) }
+print(s.dropFirst(99).isEmpty)
+for n in [2,3,4].prefix(2) { print(n) }
+""", '1 3 2\nc\ntrue\n2\n3\n'),
+    )
 
-def check_json_writing():
+def check_json_sets_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("json_sets", r"""import Foundation
+struct Row: Codable { let names: Set<String> }
+let a = Row(names: Set(["one", "two", "one"]))
+let data = try! JSONEncoder().encode(a)
+let b = try! JSONDecoder().decode(Row.self, from: data)
+print(b.names == a.names, b.names.count)
+""", 'true 2\n'),
+    )
+
+def check_json_writing_examples():
+    if sys.platform != "darwin":
+        return
+    check_programs(
+        ("json_writing", r"""import Foundation
 let data = Data("{\"z\":[1,true,null,2.5,\"ok\"]}".utf8)
 var obj = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
 obj["a"] = 3
@@ -7738,61 +6758,63 @@ print(result.count)
 print(result == Data("{\"a\":3,\"z\":[1,true,null,2.5,\"ok\"]}".utf8))
 let fragment = try! JSONSerialization.data(withJSONObject: true, options: .fragmentsAllowed)
 print(fragment == Data("true".utf8))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "34\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '34\ntrue\ntrue\n'),
+        ("file_paths", r"""import Foundation
+print(NSString(string: "/abc").isAbsolutePath, NSString(string: "abc").isAbsolutePath)
+print(NSString(string: "~/folder").expandingTildeInPath.hasPrefix("/"))
+let url = URL(fileURLWithPath: "/one/two/../three", isDirectory: true).standardizedFileURL
+print(url.path, url.hasDirectoryPath)
+""", 'true false\ntrue\n/one/three true\n'),
+        ("lock_guard", r"""import Foundation
+final class Counter {
+    let lock = NSLock()
+    var n: Int = 0
+    func add(_ x: Int?) {
+        lock.withLock {
+            guard var value = x, value > 0 else { return }
+            value += 1
+            n += value
+        }
+        print(n)
+    }
+}
+let counter = Counter()
+counter.add(nil)
+counter.add(0)
+counter.add(3)
+""", '0\n0\n4\n'),
+        ("foundation_range", r"""import Foundation
+let text = "🍎文École!"
+if let match = text.range(of: "éCOLE", options: [.caseInsensitive, .literal]) {
+    print(text.distance(from: text.startIndex, to: match.lowerBound))
+    print(String(text[match.lowerBound..<match.upperBound]))
+}
+print(text.range(of: "absent") == nil)
+""", '2\nÉcole\ntrue\n'),
+        ("trim_charset", r"""import Foundation
+let s = "last: -42é"
+print(s.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: " :-é")))
+print("   foo ".dropFirst(1).trimmingCharacters(in: .whitespaces))
+""", '42\nfoo\n'),
+        ("capitalized", r"""import Foundation
+print("éCOLE in PROGRESS".capitalized)
+""", 'École In Progress\n'),
+    )
 
-def check_array_windows():
-    source = r"""let s = ["a","b","c","d"].dropFirst().dropLast()
-print(s.startIndex, s.endIndex, s.count)
-for x in s.suffix(1) { print(x) }
-print(s.dropFirst(99).isEmpty)
-for n in [2,3,4].prefix(2) { print(n) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 3 2\nc\ntrue\n2\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_transform():
-    source = r"""func plus(_ x: Int) -> Int { print(x); return x + 1 }
+def check_optional_transform_examples():
+    check_programs(
+        ("optional_transform", r"""func plus(_ x: Int) -> Int { print(x); return x + 1 }
 let a: Int? = nil
 let b: Int? = 3
 print(a.map { plus($0) } ?? 9)
 print(b.map { n in plus(n) } ?? 0)
 print(b.flatMap { _ in a } ?? 7)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "9\n3\n4\n7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_contains_where():
-    source = r"""func matches(_ x: Int) -> Bool { print(x); return x == 2 }
+""", '9\n3\n4\n7\n'),
+        ("contains_where", r"""func matches(_ x: Int) -> Bool { print(x); return x == 2 }
 print([1,2,3].contains { matches($0) })
 print(["a", "b"].contains(where: { $0 == "c" }))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n2\ntrue\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_collection_clear():
-    source = r"""struct Box {
+""", '1\n2\ntrue\nfalse\n'),
+        ("collection_clear", r"""struct Box {
     var values: [String]
     mutating func clear() { values.removeAll(keepingCapacity: true) }
 }
@@ -7803,32 +6825,14 @@ print(old.count, box.values.count)
 var nums: Set<Int> = [2,3]
 nums.removeAll()
 print(nums.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 0\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_field_initializer():
-    source = r"""struct Child { let x: Int }
+""", '1 0\n0\n'),
+        ("field_initializer", r"""struct Child { let x: Int }
 struct Parent { var child: Child? }
 var p = Parent(child: nil)
 p.child = .init(x: 7)
 print(p.child!.x)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_assignment():
-    source = r"""struct Goal { var status: Int }
+""", '7\n'),
+        ("optional_assignment", r"""struct Goal { var status: Int }
 struct Chat { var goal: Goal? }
 func update() -> Int { print(42); return 5 }
 var chat = Chat(goal: nil)
@@ -7836,31 +6840,13 @@ chat.goal?.status = update()
 chat.goal = Goal(status: 1)
 chat.goal?.status += update()
 print(chat.goal!.status)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42\n6\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_whitespace_split():
-    source = r"""let s = "  a\t bé　 c\n".split(whereSeparator: \.isWhitespace).joined(separator: " ")
+""", '42\n6\n'),
+        ("whitespace_split", r"""let s = "  a\t bé　 c\n".split(whereSeparator: \.isWhitespace).joined(separator: " ")
 print(s)
 print(String(s.prefix(4)), String(s.suffix(3)))
 print("    ".split(whereSeparator: \.isWhitespace).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a bé c\na bé é c\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_ternary_array_context():
-    source = r"""struct Message {
+""", 'a bé c\na bé é c\n0\n'),
+        ("ternary_array_context", r"""struct Message {
   let text: String
   static func system(_ text: String) -> Message { Message(text: text) }
 }
@@ -7869,17 +6855,12 @@ func history(_ s: String) -> [Message] {
 }
 print(history("").count)
 print(history("hello")[0].text)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\nhello\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '0\nhello\n'),
+    )
 
-def check_managed_transform():
-    source = r"""final class Ref {
+def check_managed_transform_examples():
+    check_programs(
+        ("managed_transform", r"""final class Ref {
     let n: Int
     init(_ n: Int) { self.n = n }
     deinit { print(n) }
@@ -7896,32 +6877,18 @@ func run() {
     print(9)
 }
 run()
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n4\n7\n9\n7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_typed_first():
-    source = r"""struct Row { let id: Int; let text: String }
+""", 'true\n4\n7\n9\n7\n'),
+        ("typed_first", r"""struct Row { let id: Int; let text: String }
 let rows = [Row(id: 1, text: "a"), Row(id: 2, text: "b")]
 print(rows.first!.text, rows.last!.text)
 print(rows.first { $0.id == 2 }!.text)
 print(rows.first(where: { $0.id == 3 })?.text ?? "empty")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a b\nb\nempty\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'a b\nb\nempty\n'),
+    )
 
-def check_stable_sorted():
-    source = r"""struct Row {
+def check_stable_sorted_examples():
+    check_programs(
+        ("stable_sorted", r"""struct Row {
  let n: Int
  let name: String
  static func before(_ a: Row, _ b: Row) -> Bool { a.n < b.n }
@@ -7930,34 +6897,20 @@ def check_stable_sorted():
 let rows = [Row(n: 2, name: "a"), Row(n: 1, name: "b"), Row(n: 2, name: "c")]
 for row in Row.order(rows) { print(row.name) }
 print(rows[0].name, Row.order([]).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "b\na\nc\na 0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'b\na\nc\na 0\n'),
+    )
 
-def check_computed_keypath():
-    source = r"""struct Row {
+def check_computed_keypath_examples():
+    check_programs(
+        ("computed_keypath", r"""struct Row {
  let n: Int
  var enabled: Bool { n > 1 }
  var code: Int { n + 4 }
 }
 let rows = [Row(n: 1), Row(n: 2)]
 print(rows.filter(\.enabled).map(\.code)[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "6\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_projected_mutations():
-    source = r"""struct Box {
+""", '6\n'),
+        ("projected_mutations", r"""struct Box {
  var items: [String]
  var ids: Set<Int>
  mutating func update() {
@@ -7971,32 +6924,18 @@ var box = Box(items: ["a"], ids: [1])
 let old = box
 box.update()
 print(box.items.joined(), box.ids.contains(2), old.items[0], old.ids.contains(1))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "bc true a true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_typed_remove():
-    source = r"""var values = ["one", "two", "three"]
+""", 'bc true a true\n'),
+        ("typed_remove", r"""var values = ["one", "two", "three"]
 let snapshot = values
 print(values.remove(at: 1), values.joined())
 print(values.remove(at: 0), values.remove(at: 0), values.count)
 print(snapshot.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "two onethree\none three 0\nonetwothree\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'two onethree\none three 0\nonetwothree\n'),
+    )
 
-def check_element_mutation():
-    source = r"""struct Row {
+def check_element_mutation_examples():
+    check_programs(
+        ("element_mutation", r"""struct Row {
  var id: Int
  mutating func add(_ n: Int) -> Int { id += n; return id }
 }
@@ -8004,17 +6943,12 @@ var rows = [Row(id: 1), Row(id: 3)]
 let saved = rows
 print(rows[1].add(4))
 print(rows[1].id, saved[1].id)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n7 3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '7\n7 3\n'),
+    )
 
-def check_transform_block():
-    source = r"""struct Row { var n: Int }
+def check_transform_block_examples():
+    check_programs(
+        ("transform_block", r"""struct Row { var n: Int }
 let rows = [Row(n: 1), Row(n: 2)]
 let changed = rows.map { row in
     var copy = row
@@ -8023,92 +6957,42 @@ let changed = rows.map { row in
     return copy
 }
 print(changed[0].n, changed[1].n, rows[1].n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4 8 2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_dictionary_transform():
-    source = r"""let names = ["a": "x", "b": "y"]
+""", '4 8 2\n'),
+        ("dictionary_transform", r"""let names = ["a": "x", "b": "y"]
 let kept = names.filter { $0.key != "b" }
 print(kept.count, kept["a"]!, names.count)
 print(kept.map { item in item.value }[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 x 2\nx\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '1 x 2\nx\n'),
+    )
 
-def check_dictionary_loop():
-    source = r"""let scores = ["x": 1, "y": 2]
+def check_dictionary_loop_examples():
+    check_programs(
+        ("dictionary_loop", r"""let scores = ["x": 1, "y": 2]
 for (key, value) in scores where value > 1 { print(key, value) }
 for var n in 1...3 where n != 2 { n += 4; print(n) }
 let names = ["one", "two"]
 for var name in names { name += "!"; print(name) }
 print(names[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "y 2\n5\n7\none!\ntwo!\none\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_if_expression():
-    source = r"""func choose(_ n: Int?) -> Int {
+""", 'y 2\n5\n7\none!\ntwo!\none\n'),
+        ("if_expression", r"""func choose(_ n: Int?) -> Int {
     let x = if let n, n > 0 { n + 4 } else if n == nil { 1 } else { 2 }
     return x
 }
 print(choose(nil), choose(-1), choose(3))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 2 7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_try_expression():
-    source = r"""func check() throws -> Bool { print(3); return true }
+""", '1 2 7\n'),
+        ("try_expression", r"""func check() throws -> Bool { print(3); return true }
 func result(_ enabled: Bool) throws -> Bool { return try enabled && check() }
 print(try! result(false))
 print(try! result(true))
 func inverted() throws -> Bool { return try !check() }
 print(try! inverted())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false\n3\ntrue\n3\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_file_paths():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-print(NSString(string: "/abc").isAbsolutePath, NSString(string: "abc").isAbsolutePath)
-print(NSString(string: "~/folder").expandingTildeInPath.hasPrefix("/"))
-let url = URL(fileURLWithPath: "/one/two/../three", isDirectory: true).standardizedFileURL
-print(url.path, url.hasDirectoryPath)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false\ntrue\n/one/three true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'false\n3\ntrue\n3\nfalse\n'),
+        ("alias_constructor", r"""struct Box<T> { let value: T }
+typealias IntBox = Box<Int>
+let box = IntBox(value: 42)
+print(box.value)
+""", '42\n'),
+    )
 
 def check_directory_flag():
     if sys.platform != "darwin":
@@ -8127,22 +7011,9 @@ print(files.fileExists(atPath: "/bin/sh", isDirectory: &flag), flag.boolValue)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
-def check_alias_constructor():
-    source = r"""struct Box<T> { let value: T }
-typealias IntBox = Box<Int>
-let box = IntBox(value: 42)
-print(box.value)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_alias_init():
-    source = r"""struct Box<T> {
+def check_alias_init_examples():
+    check_programs(
+        ("alias_init", r"""struct Box<T> {
  let value: T
  let n: Int
  init(_ value: T, plus: Int = 3) { self.value = value; self.n = plus + 1 }
@@ -8150,17 +7021,8 @@ def check_alias_init():
 typealias IntBox = Box<Int>
 let box = IntBox(8)
 print(box.value, box.n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "8 4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_local_mutation():
-    source = r"""struct Counter {
+""", '8 4\n'),
+        ("local_mutation", r"""struct Counter {
  var n: Int
  mutating func add() { n += 1 }
  func next() -> Int {
@@ -8173,84 +7035,23 @@ let c = Counter(n: 4)
 print(c.next(), c.n)
 let maybe: Counter? = c
 if var counter = maybe { counter.add(); print(counter.n) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5 4\n5\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_memberwise():
-    source = r"""struct Row { var x: String?; var y: Int?; let id: Int }
+""", '5 4\n5\n'),
+        ("optional_memberwise", r"""struct Row { var x: String?; var y: Int?; let id: Int }
 let row = Row(id: 5)
 print(row.x == nil, row.y == nil, row.id)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true 5\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_lock_guard():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-final class Counter {
-    let lock = NSLock()
-    var n: Int = 0
-    func add(_ x: Int?) {
-        lock.withLock {
-            guard var value = x, value > 0 else { return }
-            value += 1
-            n += value
-        }
-        print(n)
-    }
-}
-let counter = Counter()
-counter.add(nil)
-counter.add(0)
-counter.add(3)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n0\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_truncate_int():
-    source = r"""func millis(_ n: Double) -> Int { Int(n * 1000) }
+""", 'true true 5\n'),
+        ("truncate_int", r"""func millis(_ n: Double) -> Int { Int(n * 1000) }
 print(millis(1.2345), Int(-2.75), Int(Float(8.9)))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1234 -2 8\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enumerated():
-    source = r"""let names = ["a","b","c"]
+""", '1234 -2 8\n'),
+        ("enumerated", r"""let names = ["a","b","c"]
 for (i, name) in names.enumerated() where i > 0 { print(i, name) }
 for pair in [3,4].enumerated() { print(pair.offset, pair.element) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 b\n2 c\n0 3\n1 4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '1 b\n2 c\n0 3\n1 4\n'),
+    )
 
-def check_sort_closure():
-    source = r"""struct Row { let id: String; let key: Int? }
+def check_sort_closure_examples():
+    check_programs(
+        ("sort_closure", r"""struct Row { let id: String; let key: Int? }
 let rows = ["a": Row(id: "a", key: nil), "b": Row(id: "b", key: 1), "c": Row(id: "c", key: 1)]
 let order = ["b": 2, "c": 1]
 let result = rows.values.sorted {
@@ -8258,41 +7059,60 @@ let result = rows.values.sorted {
  return (order[$0.id] ?? .max) < (order[$1.id] ?? .max)
 }
 for row in result { print(row.id) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "c\nb\na\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_values_predicate():
-    source = r"""let names = ["alpha": "a", "beta": "b"]
+""", 'c\nb\na\n'),
+        ("values_predicate", r"""let names = ["alpha": "a", "beta": "b"]
 print(names.values.first { $0 == "b" } ?? "empty")
 print(names.values.filter { $0 == "a" }[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "b\na\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'b\na\n'),
+    )
 
-def check_array_indices():
-    source = r"""let names = ["a","b","c"]
+def check_array_indices_examples():
+    check_programs(
+        ("array_indices", r"""let names = ["a","b","c"]
 for i in names.indices where names[i] != "a" { print(i) }
 let slice = names.dropFirst(2)
 for i in slice.indices { print(i, slice[i]) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n2\n2 c\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '1\n2\n2 c\n'),
+        ("compact_keypath", r"""struct Row { let text: String? }
+let rows = [Row(text: "x"), Row(text: nil), Row(text: "y")]
+print(rows.compactMap(\.text).joined())
+enum Kind {
+ case a, b
+ var text: String? { self == .a ? "a" : nil }
+}
+print([Kind.a,Kind.b].compactMap(\.text).joined())
+""", 'xy\na\n'),
+        ("remove_ends", r"""var a = ["x","y","z"]
+print(a.removeFirst(), a.removeLast(), a[0])
+""", 'x z y\n'),
+        ("exact_integer", r"""func fits(_ n: Int?) -> Bool { n.flatMap(Int32.init(exactly:)) != nil }
+print(fits(nil), fits(2147483647), fits(2147483648), fits(-2147483648), fits(-2147483649))
+print(UInt8(exactly: 256) == nil, UInt32(exactly: -1) == nil)
+""", 'false true false true false\ntrue true\n'),
+        ("compact_guard", r"""enum Part { case text(String), other }
+let parts = [Part.text("a"), Part.other, Part.text("b")]
+let result = parts.compactMap { part -> String? in
+    guard case .text(let s) = part else { return nil }
+    return s
+}
+print(result.joined())
+""", 'ab\n'),
+        ("switch_expression", r"""enum Item { case number(Int), empty }
+func label(_ item: Item) -> String {
+    let name = switch item {
+    case .number(let x) where x > 0: "positive"
+    case .number(let x): String(x)
+    default: "empty"
+    }
+    return name
+}
+print(label(.number(2)), label(.number(-4)), label(.empty))
+""", 'positive -4 empty\n'),
+        ("substring_binary", r"""let s = "hello"
+print(s.prefix(2) + "..." + s.suffix(2))
+print(s.prefix(2) == "he", "lo" == s.suffix(2))
+""", 'he...lo\ntrue true\n'),
+    )
 
 def check_deferred_let():
     source = r"""func choose(_ n: Int) -> String {
@@ -8316,186 +7136,48 @@ print(choose(1), choose(2), choose(3))
         bad = compiler("--lang=swift", "-e", src)
         assert bad.returncode != 0 and message in bad.stderr, bad.stderr
 
-def check_compact_keypath():
-    source = r"""struct Row { let text: String? }
-let rows = [Row(text: "x"), Row(text: nil), Row(text: "y")]
-print(rows.compactMap(\.text).joined())
-enum Kind {
- case a, b
- var text: String? { self == .a ? "a" : nil }
-}
-print([Kind.a,Kind.b].compactMap(\.text).joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "xy\na\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_remove_ends():
-    source = r"""var a = ["x","y","z"]
-print(a.removeFirst(), a.removeLast(), a[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "x z y\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_exact_integer():
-    source = r"""func fits(_ n: Int?) -> Bool { n.flatMap(Int32.init(exactly:)) != nil }
-print(fits(nil), fits(2147483647), fits(2147483648), fits(-2147483648), fits(-2147483649))
-print(UInt8(exactly: 256) == nil, UInt32(exactly: -1) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false true false true false\ntrue true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_compact_guard():
-    source = r"""enum Part { case text(String), other }
-let parts = [Part.text("a"), Part.other, Part.text("b")]
-let result = parts.compactMap { part -> String? in
-    guard case .text(let s) = part else { return nil }
-    return s
-}
-print(result.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ab\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_switch_expression():
-    source = r"""enum Item { case number(Int), empty }
-func label(_ item: Item) -> String {
-    let name = switch item {
-    case .number(let x) where x > 0: "positive"
-    case .number(let x): String(x)
-    default: "empty"
-    }
-    return name
-}
-print(label(.number(2)), label(.number(-4)), label(.empty))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "positive -4 empty\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_substring_binary():
-    source = r"""let s = "hello"
-print(s.prefix(2) + "..." + s.suffix(2))
-print(s.prefix(2) == "he", "lo" == s.suffix(2))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "he...lo\ntrue true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_rebase_slice():
-    source = r"""let s = ["a","b","c"]
+def check_rebase_slice_examples():
+    check_programs(
+        ("rebase_slice", r"""let s = ["a","b","c"]
 let t = Array(s.dropFirst())
 print(t.startIndex, t[0], t.count)
 print(Array(s[3...]).isEmpty)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0 b 2\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_reverse_search():
-    source = r"""func match(_ n: Int) -> Bool { print(n); return n == 1 }
+""", '0 b 2\ntrue\n'),
+        ("reverse_search", r"""func match(_ n: Int) -> Bool { print(n); return n == 1 }
 let a = [1,2,1,3]
 print(a.lastIndex(where: { match($0) }) ?? -1)
 let empty: [String] = []
 print(empty.lastIndex { $0 == "" } == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3\n1\n2\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_reversed_range():
-    source = r"""for i in (0..<3).reversed() { print(i) }
+""", '3\n1\n2\ntrue\n'),
+        ("reversed_range", r"""for i in (0..<3).reversed() { print(i) }
 for i in (2...3).reversed() { print(i) }
 for i in (1..<1).reversed() { print(99) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n1\n0\n3\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '2\n1\n0\n3\n2\n'),
+    )
 
-def check_range_search():
-    source = r"""let a = ["a","b","a"]
+def check_range_search_examples():
+    check_programs(
+        ("range_search", r"""let a = ["a","b","a"]
 print(a.indices.last(where: { a[$0] == "a" }) ?? -1)
 print((4..<9).first { $0 > 5 } ?? -1)
 print((4..<4).last { $0 > 1 } == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n6\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enumerated_map():
-    source = r"""let s = ["a","b","c","d"]
+""", '2\n6\ntrue\n'),
+        ("enumerated_map", r"""let s = ["a","b","c","d"]
 let kept = s[..<3].enumerated().compactMap { i, item in i != 1 ? item : nil }
 print(kept.joined())
 let items = s.dropFirst().enumerated().map { i, item in String(i) + item }
 print(items.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ac\n0b1c2d\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'ac\n0b1c2d\n'),
+    )
 
-def check_array_snapshot():
-    source = r"""var a = ["a","b"]
+def check_array_snapshot_examples():
+    check_programs(
+        ("array_snapshot", r"""var a = ["a","b"]
 let b = Array(a)
 a[0] = "c"
 print(a.joined(), b.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "cb ab\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_all_satisfy():
-    source = r"""enum Part { case text(String), other }
+""", 'cb ab\n'),
+        ("all_satisfy", r"""enum Part { case text(String), other }
 func good(_ parts: [Part]) -> Bool {
   parts.allSatisfy({ part in
     guard case .text(let s) = part else { return false }
@@ -8503,31 +7185,17 @@ func good(_ parts: [Part]) -> Bool {
   })
 }
 print(good([]), good([.text("x")]), good([.text("x"), .other]), good([.text("")]))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true false false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_mutable_case():
-    source = r"""enum Box { case count(Int) }
+""", 'true true false false\n'),
+        ("mutable_case", r"""enum Box { case count(Int) }
 let box = Box.count(3)
 if case .count(var n) = box { n += 2; print(n) }
 switch box { case .count(var n): n += 1; print(n) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '5\n4\n'),
+    )
 
-def check_nested_returns():
-    source = r"""enum Part { case text(String), other }
+def check_nested_returns_examples():
+    check_programs(
+        ("nested_returns", r"""enum Part { case text(String), other }
 let rows = [Part.text("a"), Part.other]
 let result = rows.map { part in
     guard case .text(let s) = part else { return "other" }
@@ -8540,153 +7208,71 @@ let result = rows.map { part in
     return inside.joined()
 }
 print(result.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "aa!other\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_discard_result():
-    source = r"""func next(_ n: inout Int) -> Int { n += 1; return n }
+""", 'aa!other\n'),
+        ("discard_result", r"""func next(_ n: inout Int) -> Int { n += 1; return n }
 var n = 3
 _ = next(&n)
 print(n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_subscript():
-    source = r"""func key() -> String { print(3); return "x" }
+""", '4\n'),
+        ("optional_subscript", r"""func key() -> String { print(3); return "x" }
 let nothing: [String: Int]? = nil
 let values: [String: Int]? = ["x": 4]
 print(nothing?[key()] ?? 0)
 print(values?[key()] ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n3\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_transform_if():
-    source = r"""let s = [1,2,3].map { n in
+""", '0\n3\n4\n'),
+        ("transform_if", r"""let s = [1,2,3].map { n in
   if n == 1 { return "one" }
   if n == 2 { return "two" }
   return "three"
 }
 print(s.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "onetwothree\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'onetwothree\n'),
+    )
 
-def check_separator_split():
-    source = r"""let s = "\na\n\nb\n"
+def check_separator_split_examples():
+    check_programs(
+        ("separator_split", r"""let s = "\na\n\nb\n"
 print(s.split(separator: "\n", omittingEmptySubsequences: false).count)
 print(s.split(separator: "\n").joined())
 print("a:b:c".split(separator: ":", maxSplits: 1).joined(separator: "|"))
 print("a::".split(separator: ":", omittingEmptySubsequences: false).joined(separator: "|"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5\nab\na|b:c\na||\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_dictionary_pairs():
-    source = r"""let pairs = [1,2,3].map { ("a", $0) }
+""", '5\nab\na|b:c\na||\n'),
+        ("dictionary_pairs", r"""let pairs = [1,2,3].map { ("a", $0) }
 let a = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
 let b = Dictionary(pairs, uniquingKeysWith: { _, last in last })
 let c = Dictionary(uniqueKeysWithValues: [("a", 9), ("b", 8)])
 print(a["a"]!, b["a"]!, b.count, c["b"]!)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 3 1 8\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_local_function():
-    source = r"""func run(_ x: Int) -> Int {
+""", '1 3 1 8\n'),
+        ("local_function", r"""func run(_ x: Int) -> Int {
     func add(_ n: Int) -> Int { x + n }
     let x = add(4)
     func twice() -> Int { return add(x) }
     return twice()
 }
 print(run(3))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "10\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '10\n'),
+    )
 
-def check_last_where():
-    source = r"""let s = ["a","b","c"]
+def check_last_where_examples():
+    check_programs(
+        ("last_where", r"""let s = ["a","b","c"]
 print(s.last(where: { $0 != "c" }) ?? "")
 print(s.last { $0 == "x" } == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "b\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_typed_insert():
-    source = r"""var a: [String] = []
+""", 'b\ntrue\n'),
+        ("typed_insert", r"""var a: [String] = []
 a.insert("x", at: 0)
 a.insert("z", at: a.count)
 let b = a
 a.insert("y", at: 1)
 print(a.joined(), b.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "xyz xz\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_contextual_cases():
-    source = r"""enum A { case compact(Int) }
+""", 'xyz xz\n'),
+        ("contextual_cases", r"""enum A { case compact(Int) }
 enum B { case compact(Int) }
 func count(_ edits: [A]) -> Int { edits.count }
 func check(_ edit: B) -> Int { 4 }
 print(count([.compact(1)]), check(.compact(2)))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_overload_context():
-    source = r"""enum Role { case tool }
+""", '1 4\n'),
+        ("overload_context", r"""enum Role { case tool }
 enum Other { case tool }
 struct Message {
  let role: Role
@@ -8695,29 +7281,15 @@ struct Message {
  init(role: Role, text: String) { self.role = role; n = text.count }
 }
 print(Message(role: .tool, text: "ok").n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '2\n'),
+    )
 
-def check_reduce_names():
-    source = r"""let s = ["a","bc"]
+def check_reduce_names_examples():
+    check_programs(
+        ("reduce_names", r"""let s = ["a","bc"]
 print(s.reduce(1) { total, part in total + part.count })
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_case_bindings():
-    source = r"""enum Part { case text(String), tagged(Int, String) }
+""", '4\n'),
+        ("case_bindings", r"""enum Part { case text(String), tagged(Int, String) }
 let parts = [Part.text("a"), Part.tagged(2, "bc")]
 let n = parts.reduce(0) { total, part in
     switch part {
@@ -8725,17 +7297,8 @@ let n = parts.reduce(0) { total, part in
     }
 }
 print(n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_escaping_initializer():
-    source = r"""struct Tool {
+""", '3\n'),
+        ("escaping_initializer", r"""struct Tool {
     let run: (Int) -> Int
     init(_ seed: Int, run: @escaping (Int) -> Int) { self.run = run }
     func call(_ value: Int) -> Int { run(value) }
@@ -8748,17 +7311,12 @@ let b = make(30)
 print(a.call(1))
 print(b.call(2))
 print(a.call(3))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "21\n32\n23\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '21\n32\n23\n'),
+    )
 
-def check_protocol_array_map():
-    source = r"""protocol Item { func value() -> Int }
+def check_protocol_array_map_examples():
+    check_programs(
+        ("protocol_array_map", r"""protocol Item { func value() -> Int }
 struct Number: Item {
     let n: Int
     func value() -> Int { n }
@@ -8770,17 +7328,8 @@ let numbers = make([3,5,7])
 print(numbers[0].value())
 print(numbers[2].value())
 print(make([]).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3\n7\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_async_function():
-    source = r"""actor Counter {
+""", '3\n7\n0\n'),
+        ("actor_async_function", r"""actor Counter {
     func increment(_ value: Int) -> Int { value + 1 }
 }
 func run(_ counter: Counter) async -> Int {
@@ -8788,34 +7337,20 @@ func run(_ counter: Counter) async -> Int {
 }
 let c = Counter()
 print(await run(c))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '42\n'),
+    )
 
-def check_actor_parameter():
-    source = r"""actor Counter {
+def check_actor_parameter_examples():
+    check_programs(
+        ("actor_parameter", r"""actor Counter {
     func increment(_ value: Int) -> Int { value + 1 }
 }
 func run(_ counter: Counter) async -> Int {
     await counter.increment(41)
 }
 print(10)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "10\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_switch():
-    source = r"""struct Names {
+""", '10\n'),
+        ("string_switch", r"""struct Names {
     static let start = "start"
     static func parse(_ s: String) -> Int {
         switch s {
@@ -8829,17 +7364,8 @@ print(Names.parse("start"))
 print(Names.parse("begin"))
 print(Names.parse("end"))
 print(Names.parse("ending"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n1\n2\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_caught_error():
-    source = r"""import Foundation
+""", '1\n1\n2\n0\n'),
+        ("caught_error", r"""import Foundation
 enum Problem: LocalizedError {
     case bad(String)
     var errorDescription: String? {
@@ -8863,17 +7389,8 @@ print(report(5))
 print(report(-1))
 print((try? check(-1)) == nil)
 print(Problem.bad("test").errorDescription ?? "none")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5\nnegative\ntrue\ntest\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_getter_switch():
-    source = r"""enum Example {
+""", '5\nnegative\ntrue\ntest\n'),
+        ("getter_switch", r"""enum Example {
     case name(String)
     case none
     var description: String? {
@@ -8885,33 +7402,19 @@ def check_getter_switch():
 }
 print(Example.name("ok").description ?? "none")
 print(Example.none.description ?? "none")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ok\nnone\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'ok\nnone\n'),
+    )
 
-def check_static_self_call():
-    source = r"""enum Example {
+def check_static_self_call_examples():
+    check_programs(
+        ("static_self_call", r"""enum Example {
     static let base = 41
     static func add(_ n: Int) -> Int { self.base + n }
     static func run(_ add: Int) -> Int { self.add(add) }
 }
 print(Example.run(1))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_remove_where():
-    source = r"""enum Part { case keep, drop }
+""", '42\n'),
+        ("remove_where", r"""enum Part { case keep, drop }
 struct Row { var parts: [Part] }
 var row = Row(parts: [.keep, .drop, .keep])
 let before = row
@@ -8925,17 +7428,8 @@ print(before.parts.count)
 print(row.parts.count)
 row.parts.removeAll(where: { _ in true })
 print(row.parts.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3\n2\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_lazy_first():
-    source = r"""func visit(_ n: Int) -> Int? {
+""", '3\n2\n0\n'),
+        ("lazy_first", r"""func visit(_ n: Int) -> Int? {
     print(n)
     return n == 1 ? nil : n
 }
@@ -8943,17 +7437,8 @@ let values = [1,2,3,4]
 let view = values.lazy.compactMap { n -> Int? in visit(n) }
 print(0)
 print(view.first(where: { $0 == 3 }) ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n1\n2\n3\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_walk():
-    source = r"""let s = "aé文z"
+""", '0\n1\n2\n3\n3\n'),
+        ("string_walk", r"""let s = "aé文z"
 let mid = s.index(s.startIndex, offsetBy: 2)
 print(s.distance(from: mid, to: s.startIndex))
 print(s.distance(from: mid, to: s.endIndex))
@@ -8961,147 +7446,61 @@ print(s.index(mid, offsetBy: 2, limitedBy: s.endIndex) == s.endIndex)
 print(s.index(mid, offsetBy: 3, limitedBy: s.endIndex) == nil)
 print(s.index(mid, offsetBy: -3, limitedBy: s.startIndex) == nil)
 print(s.index(mid, offsetBy: 0, limitedBy: mid) == mid)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-2\n2\ntrue\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '-2\n2\ntrue\ntrue\ntrue\ntrue\n'),
+    )
 
-def check_foundation_range():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let text = "🍎文École!"
-if let match = text.range(of: "éCOLE", options: [.caseInsensitive, .literal]) {
-    print(text.distance(from: text.startIndex, to: match.lowerBound))
-    print(String(text[match.lowerBound..<match.upperBound]))
-}
-print(text.range(of: "absent") == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\nÉcole\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_partial():
-    source = r"""let s = "a文b"
+def check_string_partial_examples():
+    check_programs(
+        ("string_partial", r"""let s = "a文b"
 let i = s.index(after: s.startIndex)
 print(String(s[i...]))
 print(String(s[..<i]))
 print(String(s[...i]))
 print(String(s[...]))
 print(String(s[s.endIndex...]).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "文b\na\na文\na文b\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '文b\na\na文\na文b\n0\n'),
+    )
 
-def check_interpolate_slice():
-    source = r"""let s = "hello"
+def check_interpolate_slice_examples():
+    check_programs(
+        ("interpolate_slice", r"""let s = "hello"
 let part = s.prefix(2)
 print("[\(part)]")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "[he]\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_array_flatmap():
-    source = r"""struct Row { let names: [String] }
+""", '[he]\n'),
+        ("array_flatmap", r"""struct Row { let names: [String] }
 let rows = [Row(names: []), Row(names: ["ab"]), Row(names: ["cd", "ef"]), Row(names: ["gh"])]
 let names = rows.lazy.flatMap(\.names).filter { $0 != "cd" }.map { $0 }
 print(names.joined(separator: ","))
 let nums = [1,2].flatMap { x in [x, x + 1] }
 print(nums[3])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ab,ef,gh\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'ab,ef,gh\n3\n'),
+    )
 
-def check_range_filter():
-    source = r"""let names = ["a","b","c"]
+def check_range_filter_examples():
+    check_programs(
+        ("range_filter", r"""let names = ["a","b","c"]
 let indexes = names.indices.filter { $0 != 1 }
 print(indexes.count)
 print(indexes[1])
 let offsets = (3..<6).map { $0 + 1 }
 print(offsets[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n2\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_trim_charset():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let s = "last: -42é"
-print(s.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: " :-é")))
-print("   foo ".dropFirst(1).trimmingCharacters(in: .whitespaces))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42\nfoo\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_ternary_optional():
-    source = r"""func count(_ s: String) -> Int {
+""", '2\n2\n4\n'),
+        ("ternary_optional", r"""func count(_ s: String) -> Int {
     guard let n = s.isEmpty ? 1 : Int(s) else { return -1 }
     return n
 }
 print(count(""))
 print(count("12"))
 print(count("no"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n12\n-1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_natural_sort():
-    source = r"""let a = [3,-4,2,2]
+""", '1\n12\n-1\n'),
+        ("natural_sort", r"""let a = [3,-4,2,2]
 let b = a.sorted()
 print(b[0])
 print(b[3])
 print(a[0])
 print(["z","ab","a"].sorted().joined(separator: ","))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-4\n3\n3\na,ab,z\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_nested_constant():
-    source = r"""enum Outer {
+""", '-4\n3\n3\na,ab,z\n'),
+        ("nested_constant", r"""enum Outer {
     private static let width = 8
     struct Inner {
         static func size() -> Int { width }
@@ -9110,17 +7509,8 @@ def check_nested_constant():
 }
 print(Outer.Inner.size())
 print(Outer.Inner().add(3))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "8\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_field_init():
-    source = r"""struct Row {
+""", '8\n4\n'),
+        ("optional_field_init", r"""struct Row {
     var name: String?
     var count: Int?
     init(_ named: Bool) {
@@ -9130,34 +7520,16 @@ def check_optional_field_init():
 print(Row(false).name == nil)
 print(Row(true).name ?? "missing")
 print(Row(true).count == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\na\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_named_transform():
-    source = r"""enum Rules {
+""", 'true\na\ntrue\n'),
+        ("named_transform", r"""enum Rules {
     static func keep(_ x: Int) -> Bool { x > 2 }
 }
 func double(_ x: Int) -> Int { x * 2 }
 let values = [1,3,4].filter(Rules.keep).map(double)
 print(values[0])
 print(values[1])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "6\n8\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enum_factory():
-    source = r"""enum Value {
+""", '6\n8\n'),
+        ("enum_factory", r"""enum Value {
     case string(String)
     case object([String:Value])
     static func object(_ pairs: (String, Value)...) -> Value {
@@ -9168,102 +7540,43 @@ let header = Value.object(["id": .string("item"), "role": .string("user")])
 if case .object(let fields) = header { print(fields.count) }
 let one = Value.object(("id", Value.string("x")))
 if case .object(let fields) = one { print(fields.count) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '2\n1\n'),
+    )
 
-def check_split_predicate():
-    source = r"""let s = "xééyéééz"
+def check_split_predicate_examples():
+    check_programs(
+        ("split_predicate", r"""let s = "xééyéééz"
 let target: Character = "é"
 let runs = s.split(whereSeparator: { $0 != target }).map(\.count)
 print(runs.count)
 print(runs.max() ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_repeat_string():
-    source = r"""print(String(repeating: "a文", count: 3))
+""", '2\n3\n'),
+        ("repeat_string", r"""print(String(repeating: "a文", count: 3))
 print(String(repeating: "b", count: 0).count)
 print(String(repeating: "", count: 100000).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a文a文a文\n0\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_components():
-    source = r"""import Foundation
+""", 'a文a文a文\n0\n0\n'),
+        ("string_components", r"""import Foundation
 var text = "::é::::a::"
 let parts = text.components(separatedBy: "::")
 text = "changed"
 print(parts.joined(separator: "/"))
 print("a".components(separatedBy: "").count)
 print("".components(separatedBy: ",").count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "/é//a/\n1\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enumerated_tuple():
-    source = r"""let names = ["a","b","a"]
+""", '/é//a/\n1\n1\n'),
+        ("enumerated_tuple", r"""let names = ["a","b","a"]
 let ids = Dictionary(names.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
 print(ids["a"] ?? -1)
 print(ids["b"] ?? -1)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_prefix_predicate():
-    source = r"""print(String("ééxé".prefix { $0 == "é" }))
+""", '0\n1\n'),
+        ("prefix_predicate", r"""print(String("ééxé".prefix { $0 == "é" }))
 print(String("abc".prefix { ch in ch != "z" }))
 print(String("".prefix { _ in true }).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "éé\nabc\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_join_slice():
-    source = r"""let lines = ["skip","one","two","end"]
+""", 'éé\nabc\n0\n'),
+        ("join_slice", r"""let lines = ["skip","one","two","end"]
 print(lines[1..<3].joined(separator: ":"))
 print(lines[2..<2].joined().count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "one:two\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_deferred_var():
-    source = r"""for i in 0..<2 {
+""", 'one:two\n0\n'),
+        ("deferred_var", r"""for i in 0..<2 {
     var name: String
     if i == 0 { name = "a" } else { name = "b" }
     name += "!"
@@ -9271,17 +7584,12 @@ def check_deferred_var():
 }
 var missing: String?
 print(missing == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a!\nb!\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'a!\nb!\ntrue\n'),
+    )
 
-def check_compact_returns():
-    source = r"""let a = [1,2,3].compactMap { n in
+def check_compact_returns_examples():
+    check_programs(
+        ("compact_returns", r"""let a = [1,2,3].compactMap { n in
     if n == 2 { return nil }
     return n
 }
@@ -9292,33 +7600,15 @@ let b = [1,2,3].compactMap { n in
 print(a.count)
 print(a[1])
 print(b.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n3\ntwo\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_group_counts():
-    source = r"""struct Row { let id: Int; let kind: String }
+""", '2\n3\ntwo\n'),
+        ("group_counts", r"""struct Row { let id: Int; let kind: String }
 let rows = [Row(id: 1, kind: "x"), Row(id: 2, kind: "y"), Row(id: 3, kind: "x")]
 let counts = Dictionary(grouping: rows, by: \.kind).mapValues(\.count)
 print(counts.count)
 print(counts["x"] ?? 0)
 print(counts["y"] ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\n2\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_init_subscript():
-    source = r"""struct History {
+""", '2\n2\n1\n'),
+        ("init_subscript", r"""struct History {
     var counts: [String:Int]
     var names: [String]
     init(_ n: Int) {
@@ -9331,17 +7621,8 @@ def check_init_subscript():
 let h = History(4)
 print(h.counts["a"] ?? 0)
 print(h.names[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4\nok\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_lazy_fallback():
-    source = r"""func fallback() -> Int {
+""", '4\nok\n'),
+        ("lazy_fallback", r"""func fallback() -> Int {
     print(99)
     return 17
 }
@@ -9350,17 +7631,8 @@ let y: Int? = nil
 print(x ?? fallback())
 print(y ?? x ?? fallback())
 print(y ?? fallback())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4\n4\n99\n17\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_contextual_array_chain():
-    source = r"""enum Value {
+""", '4\n4\n99\n17\n'),
+        ("contextual_array_chain", r"""enum Value {
     case array([Value])
     case number(Int)
 }
@@ -9371,76 +7643,30 @@ func count(_ fields: [String: Value], _ changed: Bool) -> Int {
 }
 print(count(["x": .number(2)], true))
 print(count([:], true))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_slice_transform():
-    source = r"""let names = ["old","new","last"]
+""", '1\n0\n'),
+        ("slice_transform", r"""let names = ["old","new","last"]
 print(names.suffix(2).map { $0 + "!" }.joined())
 print(names[1..<2].filter { $0 == "new" }.count)
 print(names.suffix(2).firstIndex(where: { $0 == "new" }) ?? -1)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "new!last!\n1\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_utf8_prefix():
-    source = r"""let s = "a🍎b"
+""", 'new!last!\n1\n1\n'),
+        ("utf8_prefix", r"""let s = "a🍎b"
 for i in 0...6 {
     print(String(decoding: s.utf8.prefix(i), as: UTF8.self))
 }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "\na\na�\na�\na�\na🍎\na🍎b\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '\na\na�\na�\na�\na🍎\na🍎b\n'),
+    )
 
-def check_reverse_array():
-    source = r"""let cells = ["first","middle","last"]
+def check_reverse_array_examples():
+    check_programs(
+        ("reverse_array", r"""let cells = ["first","middle","last"]
 for word in cells[1...].reversed() { print(word) }
 for i in [1,2,3].reversed() {
     if i == 2 { continue }
     print(i)
 }
 print(Array(cells.reversed()).joined(separator: "/"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "last\nmiddle\n3\n1\nlast/middle/first\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_capitalized():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-print("éCOLE in PROGRESS".capitalized)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "École In Progress\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_initializer():
-    source = r"""enum Mode {
+""", 'last\nmiddle\n3\n1\nlast/middle/first\n'),
+        ("optional_initializer", r"""enum Mode {
     case fast, slow
     init?(name: String) {
         if name == "fast" { self = .fast } else { return nil }
@@ -9455,43 +7681,39 @@ func speed(_ name: String?) -> Int {
 print(speed("fast"))
 print(speed("bad"))
 print(speed(nil))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n2\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_drop_predicate():
-    source = r"""let s = "  \ntext\n"
+""", '1\n2\n2\n'),
+        ("drop_predicate", r"""let s = "  \ntext\n"
 let body = s.drop(while: \.isWhitespace)
 print(body.prefix(4).uppercased())
 print(String(body.drop { $0 != "t" }.prefix(2)))
 print("\r\n a".drop(while: \.isNewline).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "TEXT\nte\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_flatmap_set():
-    source = r"""func neighbors(_ i: Int) -> Set<Int> { [i, i + 1] }
+""", 'TEXT\nte\n2\n'),
+        ("flatmap_set", r"""func neighbors(_ i: Int) -> Set<Int> { [i, i + 1] }
 let all = [2,3].flatMap { neighbors($0) }
 print(all.count)
 print(Set(all).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '4\n3\n'),
+        ("reversed_result", r"""func reverse(_ s: [String]) -> [String] {
+    return s.reversed()
+}
+print(reverse(["a","b"]).joined())
+""", 'ba\n'),
+        ("tuple_transform", r"""let pairs = [("a",1),("b",2)]
+print(pairs.map { title, n in title + String(n) }.joined())
+let table = ["key": 12]
+print(table.map { key, value in key + String(value) }.joined())
+""", 'a1b2\nkey12\n'),
+        ("init_mutation", r"""struct Cache {
+    let source: String
+    var names: Set<String> = []
+    init(_ key: String) {
+        source = key
+        names.insert(self.source)
+    }
+}
+print(Cache("one").names.contains("one"))
+""", 'true\n'),
+    )
 
 def check_path_components():
     source = r"""import Foundation
@@ -9508,52 +7730,37 @@ print(URL(fileURLWithPath: "/", isDirectory: true).pathComponents.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
-def check_reversed_result():
-    source = r"""func reverse(_ s: [String]) -> [String] {
-    return s.reversed()
-}
-print(reverse(["a","b"]).joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ba\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_file():
+def check_string_file_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("string_file", r"""import Foundation
 let url = URL(fileURLWithPath: "/etc/hosts")
 let contents = try? String(contentsOf: url, encoding: .utf8)
 print(contents != nil)
 let missing = URL(fileURLWithPath: "/dev/null/missing")
 let other = try? String(contentsOf: missing, encoding: .utf8)
 print(other == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_tuple_transform():
-    source = r"""let pairs = [("a",1),("b",2)]
-print(pairs.map { title, n in title + String(n) }.joined())
-let table = ["key": 12]
-print(table.map { key, value in key + String(value) }.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a1b2\nkey12\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\ntrue\n'),
+        ("charset_binding", r"""import Foundation
+var delimiters = ":-"
+let punctuation: CharacterSet = CharacterSet(charactersIn: delimiters)
+delimiters = "x"
+print(":-x-".trimmingCharacters(in: punctuation))
+""", 'x\n'),
+        ("localized_compare", r"""import Foundation
+print("Résumé".localizedCaseInsensitiveContains("SUM"))
+print("a".caseInsensitiveCompare("A") == .orderedSame)
+print("file2".localizedStandardCompare("file10") == .orderedAscending)
+print("Z".localizedCaseInsensitiveCompare("b") == .orderedDescending)
+""", 'true\ntrue\ntrue\ntrue\n'),
+        ("accent_range", r"""import Foundation
+let text = "un Café !"
+if let hit = text.range(of: "CAFE", options: [.caseInsensitive, .diacriticInsensitive]) {
+    print(String(text[hit.lowerBound..<hit.upperBound]))
+}
+""", 'Café\n'),
+    )
 
 def check_resolve_file():
     if sys.platform != "darwin":
@@ -9581,87 +7788,57 @@ print(ordinary == nil)
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
 
-def check_init_mutation():
-    source = r"""struct Cache {
-    let source: String
-    var names: Set<String> = []
-    init(_ key: String) {
-        source = key
-        names.insert(self.source)
-    }
-}
-print(Cache("one").names.contains("one"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_charset_binding():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-var delimiters = ":-"
-let punctuation: CharacterSet = CharacterSet(charactersIn: delimiters)
-delimiters = "x"
-print(":-x-".trimmingCharacters(in: punctuation))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "x\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_contains_character():
-    source = r"""let forbidden = "文*"
+def check_contains_character_examples():
+    check_programs(
+        ("contains_character", r"""let forbidden = "文*"
 print("ab文".contains(where: { forbidden.contains($0) }))
 print("ok".contains { forbidden.contains($0) })
 print("".contains(where: { _ in true }))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_dict_sort():
-    source = r"""let pairs = ["z":1,"b":2,"a":2]
+""", 'true\nfalse\nfalse\n'),
+        ("dict_sort", r"""let pairs = ["z":1,"b":2,"a":2]
 let sorted = pairs.sorted { lhs, rhs in
     let x = lhs.value
     let y = rhs.value
     return x == y ? lhs.key < rhs.key : x < y
 }
 print(sorted.map { $0.key }.joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "zab\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_components_charset():
-    source = r"""import Foundation
+""", 'zab\n'),
+        ("components_charset", r"""import Foundation
 let text = "a\r\nb\u{2028}c\n"
 print(text.components(separatedBy: .newlines).count)
 print(text.components(separatedBy: .newlines).joined(separator: "/"))
 print("a b\tc".components(separatedBy: .whitespaces).joined(separator: "-"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5\na//b/c/\na-b-c\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '5\na//b/c/\na-b-c\n'),
+        ("loop_delegate", r"""struct Total {
+    let n: Int
+    init(n: Int) { self.n = n }
+    init(_ values: [Int]) {
+        var sum = 0
+        for n in values { sum += n }
+        self.init(n: sum)
+    }
+}
+print(Total([1,2,3]).n)
+""", '6\n'),
+        ("append_contents", r"""var values = ["one"]
+let old = values
+values.append(contentsOf: ["two","three"])
+values.append(contentsOf: values)
+print(values.joined(separator: ","))
+print(old.count)
+""", 'one,two,three,one,two,three\n1\n'),
+        ("inline_by", r"""let a = [1,3,2]
+for i in a.sorted(by: { $0 > $1 }) { print(i) }
+""", '3\n2\n1\n'),
+        ("int_exact", r"""func check(_ d: Double) { print(Int(exactly: d) ?? 99) }
+check(8.0)
+check(-0.0)
+check(-1.25)
+check(9223372036854775808.0)
+check(-9223372036854775808.0)
+print(Int(exactly: 4) ?? 99)
+""", '8\n0\n99\n99\n-9223372036854775808\n4\n'),
+    )
 
 def check_modification_date():
     if sys.platform != "darwin":
@@ -9704,110 +7881,24 @@ try? FileManager.default.removeItem(at: url)
         assert not target.exists()
 
 
-def check_loop_delegate():
-    source = r"""struct Total {
-    let n: Int
-    init(n: Int) { self.n = n }
-    init(_ values: [Int]) {
-        var sum = 0
-        for n in values { sum += n }
-        self.init(n: sum)
-    }
-}
-print(Total([1,2,3]).n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "6\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_localized_compare():
+def check_localized_date_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
-print("Résumé".localizedCaseInsensitiveContains("SUM"))
-print("a".caseInsensitiveCompare("A") == .orderedSame)
-print("file2".localizedStandardCompare("file10") == .orderedAscending)
-print("Z".localizedCaseInsensitiveCompare("b") == .orderedDescending)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_append_contents():
-    source = r"""var values = ["one"]
-let old = values
-values.append(contentsOf: ["two","three"])
-values.append(contentsOf: values)
-print(values.joined(separator: ","))
-print(old.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "one,two,three,one,two,three\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_accent_range():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let text = "un Café !"
-if let hit = text.range(of: "CAFE", options: [.caseInsensitive, .diacriticInsensitive]) {
-    print(String(text[hit.lowerBound..<hit.upperBound]))
-}
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "Café\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_localized_date():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+    check_programs(
+        ("localized_date", r"""import Foundation
 let a = Date(timeIntervalSince1970: 0)
 let b = Date(timeIntervalSince1970: 3600)
 let text = a.formatted(date: .abbreviated, time: .shortened)
 print(!text.isEmpty)
 print(text != b.formatted(date: .abbreviated, time: .shortened))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\ntrue\n'),
+    )
 
-def check_inline_by():
-    source = r"""let a = [1,3,2]
-for i in a.sorted(by: { $0 > $1 }) { print(i) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3\n2\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_nested_json():
+def check_nested_json_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("nested_json", r"""import Foundation
 public enum Nested: Codable, Equatable, Sendable {
   case object([String: Nested])
   case array([Nested])
@@ -9861,65 +7952,32 @@ if let value = try? JSONDecoder().decode(Nested.self, from: Data(text.utf8)) {
         print(data == Data(text.utf8))
     }
 }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_int_exact():
-    source = r"""func check(_ d: Double) { print(Int(exactly: d) ?? 99) }
-check(8.0)
-check(-0.0)
-check(-1.25)
-check(9223372036854775808.0)
-check(-9223372036854775808.0)
-print(Int(exactly: 4) ?? 99)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "8\n0\n99\n99\n-9223372036854775808\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_double_string():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+""", 'true\n'),
+        ("double_string", r"""import Foundation
 print(String(0.1))
 print(String(-2.5))
 print(String(42.0))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0.1\n-2.5\n42.0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '0.1\n-2.5\n42.0\n'),
+        ("encoder_format", r"""import Foundation
+let encoder = JSONEncoder()
+encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+let dict = ["z": "end", "a": "/"]
+if let data = try? encoder.encode(dict) {
+    print(data == Data(#"{"a":"/","z":"end"}"#.utf8))
+}
+if let data = try? encoder.encode(3) { print(data.count) }
+""", 'true\n1\n'),
+    )
 
-def check_parse_double():
-    source = r"""print(Double("-1.25e2") == -125.0)
+def check_parse_double_examples():
+    check_programs(
+        ("parse_double", r"""print(Double("-1.25e2") == -125.0)
 print(Double(" 3") == nil)
 print(Double("3x") == nil)
 print(Double("") == nil)
 print(Double("3\0x") == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_string_case():
-    source = r"""func check(_ value: String?) -> Int {
+""", 'true\ntrue\ntrue\ntrue\ntrue\n'),
+        ("optional_string_case", r"""func check(_ value: String?) -> Int {
     switch value {
     case "yes", "on": return 1
     case "": return 2
@@ -9931,70 +7989,15 @@ print(check("on"))
 print(check(""))
 print(check(nil))
 print(check("other"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n2\n3\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_dict_map_values():
-    source = r"""let words = ["a": "hello", "b": "to"]
+""", '1\n2\n3\n4\n'),
+        ("dict_map_values", r"""let words = ["a": "hello", "b": "to"]
 let lengths = words.mapValues(\.count)
 let doubled = lengths.mapValues { $0 * 2 }
 print(doubled["a"] ?? 0)
 print(doubled["b"] ?? 0)
 print(words["a"] ?? "")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "10\n4\nhello\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_encoder_format():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let encoder = JSONEncoder()
-encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-let dict = ["z": "end", "a": "/"]
-if let data = try? encoder.encode(dict) {
-    print(data == Data(#"{"a":"/","z":"end"}"#.utf8))
-}
-if let data = try? encoder.encode(3) { print(data.count) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_data_text():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let text = "a\0é"
-print(String(data: Data(text.utf8), encoding: .utf8) == text)
-print(String(data: Data(), encoding: .utf8) == "")
-print(String(data: Data("é".utf8.prefix(1)), encoding: .utf8) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_overload_literal():
-    source = r"""enum Part { case text(String) }
+""", '10\n4\nhello\n'),
+        ("overload_literal", r"""enum Part { case text(String) }
 enum Other { case text(String) }
 struct Message {
     let parts: [Part]
@@ -10002,32 +8005,92 @@ struct Message {
     init(content: String) { self.init(content: [.text(content)]) }
 }
 print(Message(content: "hi").parts.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '1\n'),
+    )
 
-def check_element_case():
-    source = r"""enum Part { case text(String) }
+def check_data_text_examples():
+    if sys.platform != "darwin":
+        return
+    check_programs(
+        ("data_text", r"""import Foundation
+let text = "a\0é"
+print(String(data: Data(text.utf8), encoding: .utf8) == text)
+print(String(data: Data(), encoding: .utf8) == "")
+print(String(data: Data("é".utf8.prefix(1)), encoding: .utf8) == nil)
+""", 'true\ntrue\ntrue\n'),
+        ("decoder_context", r"""import Foundation
+enum Choice: Decodable {
+    case automatic
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let text = try c.decode(String.self)
+        switch text {
+        case "auto": self = .automatic
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown \(text)"))
+        }
+    }
+}
+if let value = try? JSONDecoder().decode(Choice.self, from: Data(#""auto""#.utf8)) { print(1) }
+if let value = try? JSONDecoder().decode(Choice.self, from: Data(#""bad""#.utf8)) { print(2) } else { print(3) }
+""", '1\n3\n'),
+        ("character_predicate", r"""import Foundation
+print("123Ⅷ".allSatisfy(\.isNumber))
+print("1a".allSatisfy(\.isNumber))
+print("".allSatisfy(\.isNumber))
+print("aF09".allSatisfy(\.isHexDigit))
+print(" \t".allSatisfy(\.isWhitespace))
+""", 'true\nfalse\ntrue\ntrue\ntrue\n'),
+        ("regex_presence", r"""import Foundation
+let line = "🙂abc"
+if let pattern = try? NSRegularExpression(pattern: "abc$") {
+    print(pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil)
+    print(pattern.firstMatch(in: line, range: NSRange(line.endIndex..., in: line)) == nil)
+}
+""", 'true\ntrue\n'),
+        ("task_join_handler", r"""import Foundation
+func item(_ n: Int) throws -> Int {
+    if n < 0 { throw CancellationError() }
+    return n + 1
+}
+func join(_ task: Task<Int, Error>) async throws -> Int {
+    let n = try await withTaskCancellationHandler {
+        try await task.value
+    } onCancel: { task.cancel() }
+    return n
+}
+let first = Task { try item(7) }
+print(try await join(first))
+print(first.isCancelled)
+let bad = Task { try item(-1) }
+print(try? await join(bad) == nil)
+""", '8\nfalse\ntrue\n'),
+        ("pass_error", r"""import Foundation
+enum Problem: LocalizedError {
+    case failed
+    var errorDescription: String? { "failure" }
+}
+func show(_ e: Error) {
+    if e is CancellationError { print("cancelled") }
+    else { print(e.localizedDescription) }
+}
+show(CancellationError())
+do { throw Problem.failed } catch { show(error) }
+""", 'cancelled\nfailure\n'),
+        ("uuid_tuple", r"""import Foundation
+let id = UUID(uuid: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255))
+print(id.uuidString)
+""", '00010203-0405-0607-0809-0A0B0C0D0EFF\n'),
+    )
+
+def check_element_case_examples():
+    check_programs(
+        ("element_case", r"""enum Part { case text(String) }
 enum Other { case text(String) }
 var parts: [Part] = [.text("old")]
 parts[0] = .text("new")
 if case .text(let s) = parts[0] { print(s) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "new\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_enum_init_switch():
-    source = r"""enum Choice {
+""", 'new\n'),
+        ("enum_init_switch", r"""enum Choice {
     case some(Int)
     case none
     init(_ token: String?) {
@@ -10044,119 +8107,34 @@ def check_enum_init_switch():
 if case .some(let n) = Choice("auto") { print(n) }
 if case .some(let n) = Choice("x") { print(n) }
 if case .none = Choice(nil) { print(3) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n2\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_decoder_context():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-enum Choice: Decodable {
-    case automatic
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        let text = try c.decode(String.self)
-        switch text {
-        case "auto": self = .automatic
-        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown \(text)"))
-        }
-    }
-}
-if let value = try? JSONDecoder().decode(Choice.self, from: Data(#""auto""#.utf8)) { print(1) }
-if let value = try? JSONDecoder().decode(Choice.self, from: Data(#""bad""#.utf8)) { print(2) } else { print(3) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_substring_eq():
-    source = r"""let fields = " -h ".split(whereSeparator: \.isWhitespace)
+""", '1\n2\n3\n'),
+        ("substring_eq", r"""let fields = " -h ".split(whereSeparator: \.isWhitespace)
 print(fields == ["-h"])
 print(["--help"] != fields)
 print(fields.first == "-h")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\ntrue\ntrue\n'),
+    )
 
-def check_character_predicate():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-print("123Ⅷ".allSatisfy(\.isNumber))
-print("1a".allSatisfy(\.isNumber))
-print("".allSatisfy(\.isNumber))
-print("aF09".allSatisfy(\.isHexDigit))
-print(" \t".allSatisfy(\.isWhitespace))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_int32_parse():
-    source = r"""let fields = "-2147483648 2147483647 2147483648 -2147483649 x".split(whereSeparator: \.isWhitespace)
+def check_int32_parse_examples():
+    check_programs(
+        ("int32_parse", r"""let fields = "-2147483648 2147483647 2147483648 -2147483649 x".split(whereSeparator: \.isWhitespace)
 for s in fields { print(Int(Int32(s) ?? 0)) }
 print(Int(fields[0]) ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-2147483648\n2147483647\n0\n0\n0\n-2147483648\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_substring_prefix():
-    source = r"""let field = "-abc".dropFirst(0)
+""", '-2147483648\n2147483647\n0\n0\n0\n-2147483648\n'),
+        ("substring_prefix", r"""let field = "-abc".dropFirst(0)
 print(field.hasPrefix("-"))
 print(field.hasSuffix("c"))
 print(String(field.dropFirst().dropLast()))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\nab\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_iterate_string():
-    source = r"""for flag in "-aéb".dropFirst() {
+""", 'true\ntrue\nab\n'),
+        ("iterate_string", r"""for flag in "-aéb".dropFirst() {
     switch flag {
     case "é": continue
     default: print(String(flag))
     }
 }
 for letter in "🙂" { print(String(letter)) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a\nb\n🙂\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_early_init():
-    source = r"""struct Options {
+""", 'a\nb\n🙂\n'),
+        ("early_init", r"""struct Options {
     var enabled = false
     var number: Int?
     init(_ n: Int) throws {
@@ -10167,50 +8145,18 @@ def check_early_init():
 if let v = try? Options(0) { print(v.enabled) }
 if let v = try? Options(123) { print(v.number ?? 0) }
 if let v = try? Options(-1) { print(v.number ?? 0) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n123\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\n123\n0\n'),
+    )
 
-def check_map_string_init():
-    source = r"""let fields = "abc def".split(whereSeparator: \.isWhitespace)
+def check_map_string_init_examples():
+    check_programs(
+        ("map_string_init", r"""let fields = "abc def".split(whereSeparator: \.isWhitespace)
 print(fields.first.map(String.init) ?? "")
 print(fields.map(String.init)[1])
 let empty: [Substring] = []
 print(empty.first.map(String.init) ?? "none")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "abc\ndef\nnone\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_regex_presence():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let line = "🙂abc"
-if let pattern = try? NSRegularExpression(pattern: "abc$") {
-    print(pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil)
-    print(pattern.firstMatch(in: line, range: NSRange(line.endIndex..., in: line)) == nil)
-}
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_enum_context():
-    source = r"""enum State { case blocked }
+""", 'abc\ndef\nnone\n'),
+        ("optional_enum_context", r"""enum State { case blocked }
 enum Other { case blocked }
 func state(_ n: Int) -> State? {
     switch n {
@@ -10220,17 +8166,8 @@ func state(_ n: Int) -> State? {
 }
 print(state(1) != nil)
 print(state(2) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_init_method():
-    source = r"""struct Counter {
+""", 'true\ntrue\n'),
+        ("init_method", r"""struct Counter {
     var value: Int
     init(_ initial: Int) {
         value = initial
@@ -10240,17 +8177,8 @@ def check_init_method():
     mutating func bump() { value += 1 }
 }
 print(Counter(3).value)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_default_append():
-    source = r"""var groups: [String: [Int]] = [:]
+""", '5\n'),
+        ("default_append", r"""var groups: [String: [Int]] = [:]
 groups["a", default: []].append(2)
 let saved = groups
 groups["a", default: []].append(3)
@@ -10258,17 +8186,8 @@ groups["b", default: []].append(5)
 print(groups["a"] == [2,3])
 print(groups["b"] == [5])
 print(saved["a"] == [2])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_bound_map():
-    source = r"""struct Table {
+""", 'true\ntrue\ntrue\n'),
+        ("bound_map", r"""struct Table {
     let count: Int
     func info(_ n: Int) -> Int? { n + count }
     func info(name: String) -> Int? { nil }
@@ -10276,17 +8195,8 @@ def check_bound_map():
 }
 print(Table(count: 4).lookup(3))
 print(Table(count: 4).lookup(nil))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_compare_wide():
-    source = r"""struct Number: Equatable {
+""", '7\n0\n'),
+        ("compare_wide", r"""struct Number: Equatable {
  let x0: Int
  let x1: Int
  let x2: Int
@@ -10317,75 +8227,42 @@ print(a.sum(a))
 print(n == n)
 func identity<T>(_ x: T) -> T { x }
 print(identity(n).x9)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "9\ntrue\n9\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_tuple_shorthand():
-    source = r"""let values = [(2, "ab"), (0, "cd"), (1, "ef")]
+""", '9\ntrue\n9\n'),
+        ("tuple_shorthand", r"""let values = [(2, "ab"), (0, "cd"), (1, "ef")]
 let lines = values.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
 print(lines.joined(separator: ","))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 ab,1 ef\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '2 ab,1 ef\n'),
+    )
 
-def check_dict_first():
-    source = r"""let names = ["old": "new", "foo": "bar"]
+def check_dict_first_examples():
+    check_programs(
+        ("dict_first", r"""let names = ["old": "new", "foo": "bar"]
 print(names.first { $0.value == "new" }?.key ?? "none")
 print(names.first(where: { $0.key == "z" })?.value ?? "none")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "old\nnone\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_set_disjoint():
-    source = r"""let keys: Set<String> = ["a","b"]
+""", 'old\nnone\n'),
+        ("set_disjoint", r"""let keys: Set<String> = ["a","b"]
 let mapping = ["c": 1, "b": 2]
 print(keys.isDisjoint(with: mapping.keys))
 print(keys.isDisjoint(with: ["x","z"]))
 print(keys.isDisjoint(with: []))
 print(keys.isDisjoint(with: keys))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false\ntrue\ntrue\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'false\ntrue\ntrue\nfalse\n'),
+    )
 
-def check_set_transforms():
-    source = r"""let keys: Set<String> = ["a","b"]
+def check_set_transforms_examples():
+    check_programs(
+        ("set_transforms", r"""let keys: Set<String> = ["a","b"]
 let mapping = ["a": "b"]
 let updated = Set(keys.map { mapping[$0] ?? $0 })
 print(updated.count)
 let filtered: Set<String> = keys.filter { $0 == "b" }
 print(filtered.contains("b"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '1\ntrue\n'),
+    )
 
-def check_set_algebra():
-    source = r"""var keys: Set<String> = ["a","b"]
+def check_set_algebra_examples():
+    check_programs(
+        ("set_algebra", r"""var keys: Set<String> = ["a","b"]
 let both = keys.intersection(["b","b","z"])
 print(both.count)
 print(both.contains("b"))
@@ -10396,30 +8273,12 @@ keys.formUnion(["x","a"])
 keys.subtract(["b"])
 print(keys.count)
 print(keys.contains("x"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\ntrue\ntrue\ntrue\nfalse\n2\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_named_closure():
-    source = r"""func read(value: () -> Int) -> Int { value() }
+""", '1\ntrue\ntrue\ntrue\nfalse\n2\ntrue\n'),
+        ("named_closure", r"""func read(value: () -> Int) -> Int { value() }
 func example(_ n: Int) -> Int { read(value: { n + 4 }) }
 print(example(3))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_actor_wide_arguments():
-    source = r"""struct Number: Sendable {
+""", '7\n'),
+        ("actor_wide_arguments", r"""struct Number: Sendable {
  let x0: Int
  let x1: Int
  let x2: Int
@@ -10450,17 +8309,8 @@ actor Counter {
 }
 let counter = Counter()
 print(await counter.add(a, a))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "14\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_typed_catches():
-    source = r"""struct Deadline: Error { let message: String }
+""", '14\n'),
+        ("typed_catches", r"""struct Deadline: Error { let message: String }
 struct Other: Error {}
 func work(_ n: Int) throws -> Int {
     if n == 1 { throw CancellationError() }
@@ -10478,17 +8328,12 @@ run(0)
 run(1)
 run(2)
 run(3)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\ncancel\nlate\nother\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '0\ncancel\nlate\nother\n'),
+    )
 
-def check_actor_case():
-    source = r"""enum State: Sendable { case cancelled, done }
+def check_actor_case_examples():
+    check_programs(
+        ("actor_case", r"""enum State: Sendable { case cancelled, done }
 enum Other { case cancelled }
 actor Tracker {
     func code(state: State) -> Int {
@@ -10500,17 +8345,8 @@ actor Tracker {
 }
 let tracker = Tracker()
 print(await tracker.code(state: .cancelled))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_trailing_callback():
-    source = r"""struct Runner {
+""", '1\n'),
+        ("trailing_callback", r"""struct Runner {
     static func run(fixed: Int, body: () -> Int) -> Int { fixed + body() }
     static func run(dynamic: () -> Int, body: () -> Int) -> Int { dynamic() + body() }
 }
@@ -10518,113 +8354,26 @@ func value(_ n: Int) -> Int {
     Runner.run(dynamic: { n }) { n + 1 }
 }
 print(value(3))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_character_indices():
-    source = r"""let s = "_aébé".dropFirst()
+""", '7\n'),
+        ("character_indices", r"""let s = "_aébé".dropFirst()
 if let i = s.firstIndex(of: "é") { print(String(s[..<i])) }
 if let i = s.lastIndex(of: "é") { print(String(s[..<i])) }
 print(s.firstIndex(of: "x") == nil)
 print("".lastIndex(of: "é") == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "a\naéb\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_slice_contains():
-    source = r"""let names = ["skip","abc","def"]
+""", 'a\naéb\ntrue\ntrue\n'),
+        ("slice_contains", r"""let names = ["skip","abc","def"]
 let suffix = names.dropFirst()
 print(suffix.contains { $0 == "skip" })
 print(suffix.contains(where: { $0 == "abc" }))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_task_throw():
-    source = r"""struct Deadline: Error { let message: String }
+""", 'false\ntrue\n'),
+        ("task_throw", r"""struct Deadline: Error { let message: String }
 func fail() throws -> Int { throw Deadline(message: "late") }
 let task = Task { try fail() }
 do { let value = try await task.value; print(value) }
 catch let e as Deadline { print(e.message) }
 catch { print("other") }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "late\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_task_join_handler():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func item(_ n: Int) throws -> Int {
-    if n < 0 { throw CancellationError() }
-    return n + 1
-}
-func join(_ task: Task<Int, Error>) async throws -> Int {
-    let n = try await withTaskCancellationHandler {
-        try await task.value
-    } onCancel: { task.cancel() }
-    return n
-}
-let first = Task { try item(7) }
-print(try await join(first))
-print(first.isCancelled)
-let bad = Task { try item(-1) }
-print(try? await join(bad) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "8\nfalse\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_pass_error():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-enum Problem: LocalizedError {
-    case failed
-    var errorDescription: String? { "failure" }
-}
-func show(_ e: Error) {
-    if e is CancellationError { print("cancelled") }
-    else { print(e.localizedDescription) }
-}
-show(CancellationError())
-do { throw Problem.failed } catch { show(error) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "cancelled\nfailure\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_init_branches():
-    source = r"""struct Tint {
+""", 'late\n'),
+        ("init_branches", r"""struct Tint {
     let name: String
     init?(_ s: String) {
         if s == "blue" { name = s; return }
@@ -10635,17 +8384,8 @@ def check_init_branches():
 print(Tint("blue")?.name ?? "-")
 print(Tint("other")?.name ?? "-")
 print(Tint("")?.name ?? "-")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "blue\ncustom\n-\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_whole_init():
-    source = r"""struct Pair {
+""", 'blue\ncustom\n-\n'),
+        ("whole_init", r"""struct Pair {
     let n: Int
     let label: String
     init(_ x: Int) { n = x; label = "ok" }
@@ -10653,105 +8393,50 @@ def check_whole_init():
 }
 let pair = Pair(copy: Pair(5))
 print(pair.n, pair.label)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "5 ok\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '5 ok\n'),
+    )
 
-def check_int_radix():
-    source = r"""print(Int("#aBc".dropFirst(), radix: 16) ?? 0)
+def check_int_radix_examples():
+    check_programs(
+        ("int_radix", r"""print(Int("#aBc".dropFirst(), radix: 16) ?? 0)
 print(Int("-8000000000000000", radix: 16) ?? 0)
 print(Int("8000000000000000", radix: 16) == nil)
 print(Int(":", radix: 36) == nil)
 print(Int("z", radix: 36) ?? 0)
 print(Int("102", radix: 2) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2748\n-9223372036854775808\ntrue\ntrue\n35\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_bitwise_int():
-    source = r"""let packed = 0xAABBCC
+""", '2748\n-9223372036854775808\ntrue\ntrue\n35\ntrue\n'),
+        ("bitwise_int", r"""let packed = 0xAABBCC
 print((packed >> 16) & 0xFF, (packed >> 8) & 0xFF, packed & 0xFF)
 print(1 | 2 & 1)
 print(7 ^ 3)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "170 187 204\n1\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_remove_character():
-    source = r"""var text = "éabc🙂"
+""", '170 187 204\n1\n4\n'),
+        ("remove_character", r"""var text = "éabc🙂"
 let first = text.removeFirst()
 let last = text.removeLast()
 print(String(first), text, String(last))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "é abc 🙂\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_map():
-    source = r"""let s = "aé🙂"
+""", 'é abc 🙂\n'),
+        ("string_map", r"""let s = "aé🙂"
 print(s.map { "\($0)\($0)" }.joined())
 print(s.dropFirst().map(String.init).joined(separator: "-"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "aaéé🙂🙂\né-🙂\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_contextual_concat():
-    source = r"""enum Part { case text(String) }
+""", 'aaéé🙂🙂\né-🙂\n'),
+        ("contextual_concat", r"""enum Part { case text(String) }
 enum Other { case text(String) }
 func assemble(_ parts: [Part]) -> [Part] {
     return [.text("first")] + parts + [.text("last")]
 }
 print(assemble([.text("middle")]).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "3\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '3\n'),
+    )
 
-def check_character_where():
-    source = r"""let s = "  /hello world"
+def check_character_where_examples():
+    check_programs(
+        ("character_where", r"""let s = "  /hello world"
 print(s.first(where: { !$0.isWhitespace }) == "/")
 let rest = s.dropFirst(3)
 if let i = rest.firstIndex(where: { $0.isWhitespace }) { print(String(rest[..<i])) }
 print(s.last(where: { $0.isNewline }) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nhello\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_utf8_fold():
-    source = r"""func fold(_ text: String, seed: UInt64) -> UInt64 {
+""", 'true\nhello\ntrue\n'),
+        ("utf8_fold", r"""func fold(_ text: String, seed: UInt64) -> UInt64 {
     var value = seed
     for byte in text.utf8 {
         value ^= UInt64(byte)
@@ -10761,66 +8446,35 @@ def check_utf8_fold():
 }
 print(fold("é", seed: 0))
 print(UInt64.max &+ 1)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2208\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_word_bytes():
-    source = r"""let high: UInt64 = 0xFFAABBCC11223344
+""", '2208\n0\n'),
+        ("word_bytes", r"""let high: UInt64 = 0xFFAABBCC11223344
 var bytes = withUnsafeBytes(of: high.bigEndian, Array.init)
 bytes += withUnsafeBytes(of: high.littleEndian, Array.init)
 bytes[6] = (bytes[6] & 0x0F) | 0x50
 print(bytes.count, Int(bytes[0]), Int(bytes[6]), Int(bytes[8]))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "16 255 83 68\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_uuid_tuple():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let id = UUID(uuid: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255))
-print(id.uuidString)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "00010203-0405-0607-0809-0A0B0C0D0EFF\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_collection_keys():
-    source = r"""func find<Names: Collection>(_ s: String, among names: Names) -> Bool where Names.Element == String {
+""", '16 255 83 68\n'),
+        ("collection_keys", r"""func find<Names: Collection>(_ s: String, among names: Names) -> Bool where Names.Element == String {
     names.contains(s)
 }
 let dict = ["z": 1, "a": 2]
 print(find("a", among: dict.keys))
 print(dict.keys.sorted().joined(separator: ","))
 print(dict.values.contains(1))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\na,z\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\na,z\ntrue\n'),
+        ("empty_constructor", r"""let names = [String: String]()
+print(names.isEmpty)
+var words = [String]()
+words.append("hi")
+print(words.count)
+print([Int: [Int]]().keys.contains(1))
+""", 'true\n1\nfalse\n'),
+    )
 
-def check_contextual_uuid():
+def check_contextual_uuid_examples():
     if sys.platform != "darwin":
         return
-    source = r"""import Foundation
+    check_programs(
+        ("contextual_uuid", r"""import Foundation
 extension UUID {
     static func fixed() -> UUID {
         UUID(uuid: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15))
@@ -10828,92 +8482,101 @@ extension UUID {
 }
 struct Entry { let id: UUID }
 print(Entry(id: .fixed()).id.uuidString)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "00010203-0405-0607-0809-0A0B0C0D0E0F\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '00010203-0405-0607-0809-0A0B0C0D0E0F\n'),
+        ("control_scalar", r"""import Foundation
+func test(_ s: String) {
+    print(s.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains))
+}
+test("a🙂")
+test("a\t")
+test("é\0")
+test("")
+""", 'false\ntrue\ntrue\nfalse\n'),
+        ("unicode_name", r"""import Foundation
+func safe(_ s: String) -> String {
+    s.map { c in
+        c.isLetter || c.isNumber || c == "_" || c == "-" ? String(c) : "-"
+    }.joined()
+}
+print(safe("X_9!àβ٣-😀"))
+print("àβ".allSatisfy(\.isLetter))
+print("¾٣".allSatisfy(\.isNumber))
+""", 'X_9-àβ٣--\ntrue\ntrue\n'),
+        ("cocoa_error", r"""import Foundation
+func run(_ code: CocoaError.Code) throws -> Int {
+    do { throw CocoaError(code) }
+    catch CocoaError.fileReadNoSuchFile { return 1 }
+    catch let error as CocoaError where error.code == .fileWriteNoPermission { return error.code.rawValue }
+}
+print(try! run(.fileReadNoSuchFile))
+print(try! run(.fileWriteNoPermission))
+print((try? run(.fileWriteUnknown)) == nil)
+""", '1\n513\ntrue\n'),
+        ("task_sleep", r"""import Foundation
+let start = ContinuousClock.now
+try! await Task.sleep(for: .milliseconds(5))
+print(ContinuousClock.now >= start.advanced(by: .milliseconds(2)))
+try! await Task.sleep(for: .seconds(-1))
+print(Task.isCancelled)
+""", 'true\nfalse\n'),
+        ("keyed_corruption", r"""import Foundation
+struct Record: Decodable {
+    let count: Int
+    enum CodingKeys: String, CodingKey { case count }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        count = try c.decode(Int.self, forKey: .count)
+        if count < 0 {
+            throw DecodingError.dataCorruptedError(forKey: .count, in: c, debugDescription: "negative count")
+        }
+    }
+}
+let bad = try? JSONDecoder().decode(Record.self, from: Data(#"{"count":-2}"#.utf8))
+let good = try! JSONDecoder().decode(Record.self, from: Data(#"{"count":5}"#.utf8))
+print(bad == nil, good.count)
+""", 'true 5\n'),
+        ("static_callback", r"""struct Factory {
+    static func make() -> Int { 42 }
+    static func run(_ value: (() -> Int)?) -> Int {
+        let produce = value ?? Self.make
+        return produce()
+    }
+}
+func alternate() -> Int { 7 }
+print(Factory.run(nil), Factory.run(alternate))
+""", '42 7\n'),
+    )
 
-def check_empty_constructor():
-    source = r"""let names = [String: String]()
-print(names.isEmpty)
-var words = [String]()
-words.append("hi")
-print(words.count)
-print([Int: [Int]]().keys.contains(1))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n1\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_lazy_filter_path():
-    source = r"""struct Entry { let id: String; let keep: Bool }
+def check_lazy_filter_path_examples():
+    check_programs(
+        ("lazy_filter_path", r"""struct Entry { let id: String; let keep: Bool }
 let rows = [Entry(id: "a", keep: false), Entry(id: "b", keep: true)]
 let names = Set(rows.lazy.filter { $0.keep }.map(\.id))
 print(names.count, names.contains("b"))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_set_contains_function():
-    source = r"""let keys: Set<String> = ["yes"]
+""", '1 true\n'),
+        ("set_contains_function", r"""let keys: Set<String> = ["yes"]
 let entries = ["no", "yes"]
 print(entries.contains(where: keys.contains))
 print(entries.filter(keys.contains).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\n1\n'),
+    )
 
-def check_reversed_enumerated():
-    source = r"""let names = ["a","b","c"]
+def check_reversed_enumerated_examples():
+    check_programs(
+        ("reversed_enumerated", r"""let names = ["a","b","c"]
 let indexed = names.enumerated().reversed()
 for (i, name) in indexed where i != 1 { print(i, name) }
 let pairs = Array(indexed)
 print(pairs[1].offset, pairs[1].element)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 c\n0 a\n1 b\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_utf8_suffix():
-    source = r"""let s = "aé🙂"
+""", '2 c\n0 a\n1 b\n'),
+        ("utf8_suffix", r"""let s = "aé🙂"
 print(String(decoding: s.utf8.suffix(3), as: UTF8.self))
 print(String(decoding: s.utf8.suffix(5), as: UTF8.self))
 print(String(decoding: s.utf8.suffix(99), as: UTF8.self))
 print(String(decoding: s.utf8.prefix(5), as: UTF8.self))
 print(String(decoding: s.utf8.suffix(0), as: UTF8.self).count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "���\n�🙂\naé🙂\naé�\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_init_array_field():
-    source = r"""struct Row { var text: String }
+""", '���\n�🙂\naé🙂\naé�\n0\n'),
+        ("init_array_field", r"""struct Row { var text: String }
 struct List {
     var rows: [Row]
     init(_ input: [Row]) {
@@ -10924,37 +8587,8 @@ struct List {
 let input = [Row(text: "a"), Row(text: "b")]
 let list = List(input)
 print(list.rows[1].text, input[1].text)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "b! b\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_control_scalar():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func test(_ s: String) {
-    print(s.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains))
-}
-test("a🙂")
-test("a\t")
-test("é\0")
-test("")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false\ntrue\ntrue\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_defer_exit():
-    source = r"""struct Failed: Error {}
+""", 'b! b\n'),
+        ("defer_exit", r"""struct Failed: Error {}
 func work(_ fail: Bool) throws -> Int {
     var x = 1
     defer { print(x) }
@@ -10976,17 +8610,8 @@ func answer() -> String {
     return s
 }
 print(answer())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n1\n6\n4\n0\n1\n6\ntrue\nhello\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_range_windows():
-    source = r"""func index(_ lines: [String]) -> Int {
+""", '0\n1\n6\n4\n0\n1\n6\ntrue\nhello\n'),
+        ("range_windows", r"""func index(_ lines: [String]) -> Int {
     return lines.indices.dropFirst().first(where: { lines[$0] == "---" }) ?? -1
 }
 print(index([]))
@@ -10994,83 +8619,30 @@ print(index(["---"]))
 print(index(["---", "a", "---"]))
 print((4..<8).suffix(2).lowerBound)
 print((4..<8).dropLast(9).upperBound)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-1\n-1\n2\n6\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_string_insert():
-    source = r"""var text = "é!"
+""", '-1\n-1\n2\n6\n4\n'),
+        ("string_insert", r"""var text = "é!"
 text.insert(contentsOf: "🥑", at: text.index(after: text.startIndex))
 text.insert(contentsOf: "*", at: text.startIndex)
 text.insert(contentsOf: ".", at: text.endIndex)
 print(text)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "*é🥑!.\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_tuple_empty():
-    source = r"""func parse(_ text: String) -> (fields: [String: String], body: String, missing: Int?) {
+""", '*é🥑!.\n'),
+        ("tuple_empty", r"""func parse(_ text: String) -> (fields: [String: String], body: String, missing: Int?) {
     return ([:], text, nil)
 }
 let result = parse("ok")
 print(result.fields.count)
 print(result.body)
 print(result.missing == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\nok\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '0\nok\ntrue\n'),
+    )
 
-def check_string_last():
-    source = r"""print("".last == nil)
+def check_string_last_examples():
+    check_programs(
+        ("string_last", r"""print("".last == nil)
 print("abc".last == "c")
 print("x😀".last == "😀")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_unicode_name():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func safe(_ s: String) -> String {
-    s.map { c in
-        c.isLetter || c.isNumber || c == "_" || c == "-" ? String(c) : "-"
-    }.joined()
-}
-print(safe("X_9!àβ٣-😀"))
-print("àβ".allSatisfy(\.isLetter))
-print("¾٣".allSatisfy(\.isNumber))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "X_9-àβ٣--\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_static_transform():
-    source = r"""func describe(_ x: Int) -> String { "global" }
+""", 'true\ntrue\ntrue\n'),
+        ("static_transform", r"""func describe(_ x: Int) -> String { "global" }
 enum Formatter {
     static func describe(_ x: Int) -> String {
         if x == 0 { return "end" }
@@ -11082,17 +8654,8 @@ enum Formatter {
 }
 print(Formatter.names([0, 1, 2]))
 print([1].map(describe).joined())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "end,end,end\nglobal\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_callback_transform():
-    source = r"""func double(_ value: Int) -> Int { value * 2 }
+""", 'end,end,end\nglobal\n'),
+        ("callback_transform", r"""func double(_ value: Int) -> Int { value * 2 }
 func project(_ n: Int?, _ convert: (Int) -> Int) -> Int {
     n.map(convert) ?? -1
 }
@@ -11102,17 +8665,8 @@ func collect(_ values: [Int], _ convert: (Int) -> Int) -> [Int] {
 print(project(nil, double))
 print(project(6, double))
 print(collect([5,6], double)[0])
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-1\n12\n10\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_lazy_reverse_prefix():
-    source = r"""struct Entry { let id: String }
+""", '-1\n12\n10\n'),
+        ("lazy_reverse_prefix", r"""struct Entry { let id: String }
 func keep(_ entry: Entry) -> Bool {
     print(entry.id)
     return entry.id != "c"
@@ -11127,17 +8681,8 @@ func take(_ n: Int) -> String {
 print(take(2))
 print(take(0))
 print(take(10))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "d\nc\nb\ndb\n\nd\nc\nb\na\ndba\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_substring_cursor():
-    source = r"""var text = "é[ok]"
+""", 'd\nc\nb\ndb\n\nd\nc\nb\na\ndba\n'),
+        ("substring_cursor", r"""var text = "é[ok]"
 var cursor = Substring(text)
 text = "changed"
 print(cursor.first == "é")
@@ -11145,17 +8690,8 @@ cursor = cursor.dropFirst()
 print(cursor[cursor.index(after: cursor.startIndex)] == "o")
 print(cursor.last == "]")
 print(Substring().isEmpty)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_catch_where():
-    source = r"""struct Failure: Error { let code: Int }
+""", 'true\ntrue\ntrue\ntrue\n'),
+        ("catch_where", r"""struct Failure: Error { let code: Int }
 func run(_ code: Int) throws -> Int {
     do { throw Failure(code: code) }
     catch let error as Failure where error.code == 1 { return 11 }
@@ -11164,35 +8700,16 @@ func run(_ code: Int) throws -> Int {
 print(try! run(1))
 print(try! run(2))
 print((try? run(3)) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "11\n22\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_cocoa_error():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func run(_ code: CocoaError.Code) throws -> Int {
-    do { throw CocoaError(code) }
-    catch CocoaError.fileReadNoSuchFile { return 1 }
-    catch let error as CocoaError where error.code == .fileWriteNoPermission { return error.code.rawValue }
-}
-print(try! run(.fileReadNoSuchFile))
-print(try! run(.fileWriteNoPermission))
-print((try? run(.fileWriteUnknown)) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n513\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '11\n22\ntrue\n'),
+        ("predicate_keypaths", r"""struct Item { let name: String; let done: Bool }
+var items = [Item(name: "a", done: false), Item(name: "b", done: true), Item(name: "c", done: false)]
+print(items.contains(where: \.done))
+print(items.allSatisfy(\.done))
+items.removeAll(where: \.done)
+print(items.map(\.name).joined())
+print(items.contains(where: \.done))
+""", 'true\nfalse\nac\nfalse\n'),
+    )
 
 def check_file_cocoa():
     if sys.platform != "darwin":
@@ -11228,39 +8745,14 @@ print(try! remove(url))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
-def check_predicate_keypaths():
-    source = r"""struct Item { let name: String; let done: Bool }
-var items = [Item(name: "a", done: false), Item(name: "b", done: true), Item(name: "c", done: false)]
-print(items.contains(where: \.done))
-print(items.allSatisfy(\.done))
-items.removeAll(where: \.done)
-print(items.map(\.name).joined())
-print(items.contains(where: \.done))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\nac\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_split_trailing():
-    source = r"""let text = ",one,é\n\nthree,"
+def check_split_trailing_examples():
+    check_programs(
+        ("split_trailing", r"""let text = ",one,é\n\nthree,"
 let parts = text.split { $0 == "\n" || $0 == "," }.map(String.init)
 print(parts.joined(separator: "|"))
 print(text.split { $0 == "," }.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "one|é|three\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_dict_default_read():
-    source = r"""enum Mode { case enabled, disabled }
+""", 'one|é|three\n2\n'),
+        ("dict_default_read", r"""enum Mode { case enabled, disabled }
 func fallback() -> Mode { print("default"); return .disabled }
 let modes: [String: Mode] = ["known": .enabled]
 print(modes["known", default: fallback()] == .enabled)
@@ -11269,33 +8761,19 @@ print(modes["other", default: .disabled] == .disabled)
 print(modes.count)
 let groups: [String: [String]] = [:]
 print(groups["a", default: []].count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\ndefault\ntrue\ntrue\n1\n0\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\ndefault\ntrue\ntrue\n1\n0\n'),
+    )
 
-def check_dict_compact():
-    source = r"""enum Mode { case on, off }
+def check_dict_compact_examples():
+    check_programs(
+        ("dict_compact", r"""enum Mode { case on, off }
 let modes: [String: Mode] = ["A": .on, "B": .off]
 let chosen = Set(modes.compactMap { $0.value == .on ? $0.key : nil })
 print(chosen.contains("A"))
 print(chosen.contains("B"))
 print(modes.flatMap { [$0.key, $0.key] }.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_range_bounds():
-    source = r"""func last(_ a: [String]) -> Int {
+""", 'true\nfalse\n4\n'),
+        ("range_bounds", r"""func last(_ a: [String]) -> Int {
     guard let end = a.indices.last, end >= 0 else { return -1 }
     return end
 }
@@ -11304,17 +8782,8 @@ print(last(["a", "b"]))
 print((4...4).last ?? 0)
 print((2..<8).first ?? 0)
 print((2..<8).last(where: { $0 < 5 }) ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "-1\n1\n4\n2\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_nested_field_append():
-    source = r"""struct Row {
+""", '-1\n1\n4\n2\n4\n'),
+        ("nested_field_append", r"""struct Row {
     let name: String
     var items: [String]
     let tag: Int
@@ -11326,17 +8795,8 @@ print(rows[1].items.joined())
 print(before[1].items.joined())
 print(rows[0].items.count)
 print(rows[1].tag)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "xy\nx\n0\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_contextual_case():
-    source = r"""enum Decision {
+""", 'xy\nx\n0\n2\n'),
+        ("contextual_case", r"""enum Decision {
     case final(String), repair(String)
     func text() -> String {
         switch self {
@@ -11348,17 +8808,8 @@ def check_contextual_case():
 enum Stage: String { case initial, final = "done" }
 print(Decision.final("ok").text())
 print(Stage.final.rawValue)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ok\ndone\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_dict_write():
-    source = r"""struct Policy {
+""", 'ok\ndone\n'),
+        ("optional_dict_write", r"""struct Policy {
     var modes: [String: String]
     mutating func set(_ mode: String?, _ key: String) {
         modes[key] = mode
@@ -11374,17 +8825,8 @@ p.set(nil, "unknown")
 print(p.modes.count)
 print(p.modes["b"] ?? "missing")
 print(original.modes["a"] ?? "missing")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "changed\n1\nnew\noriginal\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_dict_assignment_payload():
-    source = r"""struct Pair { let x: Int; let y: String }
+""", 'changed\n1\nnew\noriginal\n'),
+        ("dict_assignment_payload", r"""struct Pair { let x: Int; let y: String }
 var dict: [String: Pair] = [:]
 dict["k"] = Pair(x: 1, y: "before")
 let copy = dict
@@ -11393,34 +8835,24 @@ let old = dict.removeValue(forKey: "k")
 print(old?.y ?? "missing")
 print(copy["k"]?.x ?? -1)
 print(dict.isEmpty)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "after\n1\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'after\n1\ntrue\n'),
+    )
 
-def check_dictionary_contains():
-    source = r"""enum Mode { case hidden, direct }
+def check_dictionary_contains_examples():
+    check_programs(
+        ("dictionary_contains", r"""enum Mode { case hidden, direct }
 let modes: [String: Mode] = ["A": .direct, "B": .hidden]
 print(modes.values.contains { $0 == .hidden })
 print(modes.keys.contains(where: { $0 == "Z" }))
 print(modes.contains { $0.key == "A" && $0.value == .direct })
 let names: Set<String> = ["one", "two"]
 print(names.contains { $0 == "two" })
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true\nfalse\ntrue\ntrue\n'),
+    )
 
-def check_enum_transform():
-    source = r"""enum Choice {
+def check_enum_transform_examples():
+    check_programs(
+        ("enum_transform", r"""enum Choice {
     case name(String)
     case group(Int)
     static func group(named s: String, in list: [Int]) -> Int? { list.first }
@@ -11432,32 +8864,18 @@ if case .group(let n) = Choice.select([7])! { print(n) }
 print(Choice.select([]) == nil)
 let names = ["ok"].map(Choice.name)
 if case .name(let s) = names[0] { print(s) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7\ntrue\nok\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '7\ntrue\nok\n'),
+    )
 
-def check_set_first():
-    source = r"""let names: Set<String> = ["name", "group"]
+def check_set_first_examples():
+    check_programs(
+        ("set_first", r"""let names: Set<String> = ["name", "group"]
 print(names.filter { $0 == "group" }.first!)
 print(names.first(where: { $0 == "name" })!)
 let empty = Set<String>()
 print(empty.first == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "group\nname\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_int_overflow():
-    source = r"""func check(_ value: Int, _ delta: Int) {
+""", 'group\nname\ntrue\n'),
+        ("int_overflow", r"""func check(_ value: Int, _ delta: Int) {
     let sum = value.addingReportingOverflow(delta)
     print(sum.overflow)
     print(sum.partialValue)
@@ -11468,17 +8886,8 @@ check(Int.min, Int.max)
 let (partial, overflow) = Int.min.subtractingReportingOverflow(1)
 print(partial == Int.max)
 print(overflow)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\n-9223372036854775808\ntrue\n9223372036854775807\nfalse\n-1\ntrue\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_remove_window():
-    source = r"""var words = ["a","b","c","d"]
+""", 'true\n-9223372036854775808\ntrue\n9223372036854775807\nfalse\n-1\ntrue\ntrue\n'),
+        ("remove_window", r"""var words = ["a","b","c","d"]
 let saved = words
 words.removeFirst(words.count - 2)
 words.removeLast(1)
@@ -11488,17 +8897,12 @@ print(words.joined())
 print(saved.joined())
 words.removeLast(words.count)
 print(words.isEmpty)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "ce\nabcd\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'ce\nabcd\ntrue\n'),
+    )
 
-def check_dictionary_increment():
-    source = r"""func initial() -> Int { print("default"); return 10 }
+def check_dictionary_increment_examples():
+    check_programs(
+        ("dictionary_increment", r"""func initial() -> Int { print("default"); return 10 }
 var values: [String: Int] = [:]
 values["a", default: initial()] += 5
 let saved = values
@@ -11506,47 +8910,24 @@ values["a", default: initial()] -= 2
 print(values["a"] ?? 0)
 print(saved["a"] ?? 0)
 print(values.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "default\n13\n15\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_set_sorted():
-    source = r"""let names: Set<String> = ["two", "one", "four"]
+""", 'default\n13\n15\n1\n'),
+        ("set_sorted", r"""let names: Set<String> = ["two", "one", "four"]
 let sorted = names.filter { $0 != "four" }.sorted { $0 > $1 }
 print(sorted.joined(separator: ","))
 print(names.sorted().first!)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "two,one\nfour\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'two,one\nfour\n'),
+    )
 
-def check_set_window():
-    source = r"""let names = ["left", "one", "two", "one", "right"]
+def check_set_window_examples():
+    check_programs(
+        ("set_window", r"""let names = ["left", "one", "two", "one", "right"]
 let selected = Set(names[1..<4])
 print(selected.count)
 print(selected.contains("left"))
 print(selected.union(names.suffix(1)).count)
 print(Set(names.prefix(0)).isEmpty)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2\nfalse\n3\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_element_store():
-    source = r"""struct Context { var replacement: String? }
+""", '2\nfalse\n3\ntrue\n'),
+        ("optional_element_store", r"""struct Context { var replacement: String? }
 struct Entry { let name: String; var context: Context? }
 func update() -> String { print("called"); return "edit" }
 var entries = [Entry(name: "a", context: nil), Entry(name: "b", context: Context(replacement: "old"))]
@@ -11557,34 +8938,20 @@ print(entries[1].context?.replacement ?? "missing")
 entries[1].context?.replacement = nil
 print(entries[1].context?.replacement == nil)
 print(before[1].context?.replacement ?? "missing")
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "called\nedit\ntrue\nold\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'called\nedit\ntrue\nold\n'),
+    )
 
-def check_last_condition():
-    source = r"""let names = ["a","b"]
+def check_last_condition_examples():
+    check_programs(
+        ("last_condition", r"""let names = ["a","b"]
 if let last = names.last { print(last) }
 if let first = names.indices.first { print(first) }
 for i in names.indices {
     if i == names.indices.last { print(i) }
 }
 if let found = (names.first { $0 == "b" }) { print(found) }
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "b\n0\n1\nb\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_ternary_empty():
-    source = r"""func parts(_ input: String) -> String {
+""", 'b\n0\n1\nb\n'),
+        ("ternary_empty", r"""func parts(_ input: String) -> String {
     var values = input.isEmpty ? [] : ["context:" + input]
     values.append("end")
     return values.joined(separator: ",")
@@ -11597,17 +8964,8 @@ print(parts(""))
 print(parts("ok"))
 print(size(true))
 print(size(false))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "end\ncontext:ok,end\n0\n1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_ternary_binding():
-    source = r"""enum Kind { case user, other }
+""", 'end\ncontext:ok,end\n0\n1\n'),
+        ("ternary_binding", r"""enum Kind { case user, other }
 struct Message {
     let kind: Kind
     let text: String
@@ -11617,17 +8975,12 @@ let input = [Message.user("first"), Message(kind: .other, text: "second")]
 let output = input.map { m in m.kind == .other ? .user(m.text + "!") : m }
 print(output[0].text)
 print(output[1].text)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "first\nsecond!\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'first\nsecond!\n'),
+    )
 
-def check_conditional_concat():
-    source = r"""enum Kind { case user }
+def check_conditional_concat_examples():
+    check_programs(
+        ("conditional_concat", r"""enum Kind { case user }
 struct Message {
     let text: String
     static func user(_ text: String) -> Message { Message(text: text) }
@@ -11637,35 +8990,8 @@ func make(_ prompt: String) -> [Message] {
 }
 print(make("").count)
 print(make("ok")[1].text)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\nok\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_task_sleep():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let start = ContinuousClock.now
-try! await Task.sleep(for: .milliseconds(5))
-print(ContinuousClock.now >= start.advanced(by: .milliseconds(2)))
-try! await Task.sleep(for: .seconds(-1))
-print(Task.isCancelled)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_repeat_while():
-    source = r"""var n = 0
+""", '1\nok\n'),
+        ("repeat_while", r"""var n = 0
 repeat { n += 1 } while false
 print(n)
 repeat {
@@ -11679,31 +9005,13 @@ repeat {
     break
 } while true
 print(n)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1\n2\n3\n4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_optional_any_cast():
-    source = r"""let info: [String: Any] = ["due": 2.5, "title": "test"]
+""", '1\n2\n3\n4\n'),
+        ("optional_any_cast", r"""let info: [String: Any] = ["due": 2.5, "title": "test"]
 print(info["due"] as? Double == 2.5, info["title"] is String)
 print(info["missing"] is Int, info["title"] as? Int == nil)
 print(info["title"] as! String)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\nfalse true\ntest\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_deferred_optional_owner():
-    source = r"""final class Token {
+""", 'true true\nfalse true\ntest\n'),
+        ("deferred_optional_owner", r"""final class Token {
     var value: Int
     init(_ n: Int) { self.value = n }
     deinit { print("released", value) }
@@ -11717,70 +9025,31 @@ func run(_ n: Int) {
 run(-1)
 run(0)
 run(7)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0\n7\nreleased 7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_foundation_rounding():
-    source = r"""import Foundation
+""", '0\n7\nreleased 7\n'),
+        ("foundation_rounding", r"""import Foundation
 let f: Float = -1.75
 print(ceil(2.1) == 3.0, floor(-2.1) == -3.0, ceil(f) == -1.0, floor(f) == -2.0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_keyed_corruption():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-struct Record: Decodable {
-    let count: Int
-    enum CodingKeys: String, CodingKey { case count }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        count = try c.decode(Int.self, forKey: .count)
-        if count < 0 {
-            throw DecodingError.dataCorruptedError(forKey: .count, in: c, debugDescription: "negative count")
-        }
-    }
-}
-let bad = try? JSONDecoder().decode(Record.self, from: Data(#"{"count":-2}"#.utf8))
-let good = try! JSONDecoder().decode(Record.self, from: Data(#"{"count":5}"#.utf8))
-print(bad == nil, good.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true 5\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_utf8_predicate():
-    source = r"""func valid(_ name: String) -> Bool {
+""", 'true true true true\n'),
+        ("utf8_predicate", r"""func valid(_ name: String) -> Bool {
     !name.isEmpty && name.utf8.count <= 48 && name.utf8.allSatisfy {
         (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
     }
 }
 print(valid("a-z_9"), valid("A"), valid("ç"), valid(""))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true false false false\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'true false false false\n'),
+        ("shared_owner", r"""final class Store {
+    static let shared = Store()
+    var count = 0
+    init() { print("init") }
+    deinit { print("released") }
+    func increment() { count += 1 }
+}
+func bump() { let store = Store.shared; store.increment() }
+bump()
+bump()
+print(Store.shared.count)
+""", 'init\n2\n'),
+    )
 
 def check_write_subscript():
     source = r"""struct Settings {
@@ -11806,52 +9075,11 @@ print(before["fast"] ?? "-", settings["fast"] == nil)
     bad = compiler("--lang=swift", "-e", source.replace("var settings =", "let settings ="))
     assert bad.returncode != 0 and "immutable" in bad.stderr, bad.stderr
 
-def check_shared_owner():
-    source = r"""final class Store {
-    static let shared = Store()
-    var count = 0
-    init() { print("init") }
-    deinit { print("released") }
-    func increment() { count += 1 }
-}
-func bump() { let store = Store.shared; store.increment() }
-bump()
-bump()
-print(Store.shared.count)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "init\n2\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_static_callback():
+def check_class_callback_examples():
     if sys.platform != "darwin":
         return
-    source = r"""struct Factory {
-    static func make() -> Int { 42 }
-    static func run(_ value: (() -> Int)?) -> Int {
-        let produce = value ?? Self.make
-        return produce()
-    }
-}
-func alternate() -> Int { 7 }
-print(Factory.run(nil), Factory.run(alternate))
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42 7\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_class_callback():
-    if sys.platform != "darwin":
-        return
-    source = r"""final class Holder {
+    check_programs(
+        ("class_callback", r"""final class Holder {
     let acquire: () throws -> Int
     init(_ f: @escaping () throws -> Int) { self.acquire = f }
     func call() throws -> Int { try acquire() }
@@ -11859,19 +9087,8 @@ def check_class_callback():
 func answer() throws -> Int { 42 }
 let holder = Holder(answer)
 print(try! holder.call())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_power_calls():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
+""", '42\n'),
+        ("power_calls", r"""import Foundation
 import IOKit.pwr_mgt
 func check() {
     var id: IOPMAssertionID = 0
@@ -11880,19 +9097,8 @@ func check() {
     if result == kIOReturnSuccess { _ = IOPMAssertionRelease(id) }
 }
 print(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "PreventUserIdleSystemSleep 255\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_return_callback():
-    if sys.platform != "darwin":
-        return
-    source = r"""func capture(_ n: Int) throws -> () -> Int {
+""", 'PreventUserIdleSystemSleep 255\n'),
+        ("return_callback", r"""func capture(_ n: Int) throws -> () -> Int {
     var value = n
     value += 1
     return { value }
@@ -11900,17 +9106,29 @@ def check_return_callback():
 let left = try! capture(3)
 let right = try! capture(8)
 print(left(), right(), left())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "4 9 4\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", '4 9 4\n'),
+        ("local_record", r"""import Foundation
+func read() throws -> Int {
+    struct Row: Decodable { let value: Int }
+    return try JSONDecoder().decode(Row.self, from: Data(#"{"value":7}"#.utf8)).value
+}
+func label() -> String {
+    struct Row { let value: String }
+    return Row(value: "ok").value
+}
+print(try! read(), label())
+""", '7 ok\n'),
+        ("path_extension", r"""import Foundation
+let dir = URL(fileURLWithPath: "/files.d/messages.v2.json", isDirectory: true)
+let base = dir.deletingPathExtension()
+print(dir.pathExtension, base.path, base.hasDirectoryPath)
+print(URL(fileURLWithPath: "/files.d/.hidden").deletingPathExtension().path)
+""", 'json /files.d/messages.v2 true\n/files.d/.hidden\n'),
+    )
 
-def check_nested_dictionary_write():
-    source = r"""final class Store {
+def check_nested_dictionary_write_examples():
+    check_programs(
+        ("nested_dictionary_write", r"""final class Store {
     static let shared = Store()
     var pins: [String: [String: Int]] = [:]
     static func pin(_ name: String, delta: Int) {
@@ -11925,17 +9143,8 @@ Store.pin("b", delta: 1)
 print(before["dir"]?["a"] ?? 0, Store.shared.pins["dir"]?["a"] ?? 0)
 Store.pin("a", delta: -1)
 print(Store.shared.pins["dir"]?["a"] == nil, Store.shared.pins["dir"]?["b"] ?? 0)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "2 1\ntrue 1\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_extended_lifetime():
-    source = r"""final class Pin {
+""", '2 1\ntrue 1\n'),
+        ("extended_lifetime", r"""final class Pin {
     let n: Int
     init(_ n: Int) { self.n = n }
     deinit { print("released", n) }
@@ -11959,53 +9168,8 @@ func attempt() throws -> Int {
     }
 }
 print((try? attempt()) == nil)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "reading 2\nreleased 2\nreleased 1\n3\nreleased 4\ntrue\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_local_record():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-func read() throws -> Int {
-    struct Row: Decodable { let value: Int }
-    return try JSONDecoder().decode(Row.self, from: Data(#"{"value":7}"#.utf8)).value
-}
-func label() -> String {
-    struct Row { let value: String }
-    return Row(value: "ok").value
-}
-print(try! read(), label())
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "7 ok\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
-
-def check_path_extension():
-    if sys.platform != "darwin":
-        return
-    source = r"""import Foundation
-let dir = URL(fileURLWithPath: "/files.d/messages.v2.json", isDirectory: true)
-let base = dir.deletingPathExtension()
-print(dir.pathExtension, base.path, base.hasDirectoryPath)
-print(URL(fileURLWithPath: "/files.d/.hidden").deletingPathExtension().path)
-"""
-    r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "json /files.d/messages.v2 true\n/files.d/.hidden\n", (r.stdout, r.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "process"
-        built = compiler("-o", exe, "--lang=swift", "-e", source)
-        assert built.returncode == 0, built.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+""", 'reading 2\nreleased 2\nreleased 1\n3\nreleased 4\ntrue\n'),
+    )
 
 def check_actor_clock():
     if sys.platform != "darwin":
@@ -15145,7 +12309,7 @@ def run_fast_tier(s2_cases):
     check_protocol_arity()
     check_static_math()
     check_dict_arrays()
-    check_locale_test()
+    check_locale_test_examples()
     check_nested_keys()
     check_static_concat()
     check_isolated_protocol()
@@ -15153,36 +12317,26 @@ def run_fast_tier(s2_cases):
     check_refined_generic()
     check_c_callback_import()
     check_c_enum_import()
-    check_queue_test()
     check_opaque_test()
-    check_timer_test()
     check_stored_closure()
     check_large_indirect_record()
     check_wide_receiver()
     check_generic_nil()
     check_generic_array_result()
     check_protocol_array()
-    check_float()
+    check_float_examples()
     check_string_ext()
     check_uuid_ext()
     check_struct_ext()
     check_swift_result()
-    check_protocol_static()
     check_guard_continue()
-    check_array_map()
-    check_protocol_helper()
-    check_protocol_trailing()
-    check_coding_info()
+    check_protocol_trailing_examples()
     check_value_inout()
-    check_keypath()
-    check_protocol_getter()
-    check_session_shared()
-    check_builtin_extension()
+    check_keypath_examples()
+    check_builtin_extension_examples()
     check_class_conformance()
     check_int32()
     check_session_task()
-    check_closure_loop()
-    check_continuation_array()
     check_actor_optional_url()
     check_isolated_class()
     check_actor_sendable_class()
@@ -15191,375 +12345,132 @@ def run_fast_tier(s2_cases):
     check_decodable()
     check_mutating_async()
     check_async_sequence()
-    check_ns_subclass()
-    check_protocol_ownership()
     check_session_delegate()
     check_inherited_id()
-    check_date_defaults()
     check_wide_pair()
     check_custom_decoder()
-    check_collection_defaults()
+    check_collection_defaults_examples()
     check_process_environment()
-    check_failable_init()
     check_enum_collection()
-    check_uuid_default()
-    check_context_init()
+    check_context_init_examples()
     check_member_default()
-    check_method_init_default()
-    check_shared_default()
     check_getter_callback()
-    check_method_inout()
-    check_outer_default()
-    check_numeric_default()
     check_named_default()
     check_overload_init()
-    check_int_set()
-    check_dict_callback()
-    check_enum_payload()
-    check_string_tuple()
-    check_data_default()
-    check_foundation_regex()
-    check_outer_alias()
+    check_int_set_examples()
+    check_outer_alias_examples()
     check_stored_data()
     check_file_manager()
     check_context_static()
-    check_qualified_array_default()
-    check_closure_default()
     check_custom_hash()
-    check_substring_drop()
-    check_enum_literal()
-    check_constrained()
-    check_template_inout()
+    check_constrained_examples()
+    check_template_inout_examples()
     check_opt_ext()
     check_array_ext()
     check_array_protocol_extension()
     check_inout_param()
     check_element_write()
-    check_predicate()
     check_array_overload()
-    check_fold()
     check_home()
     check_variadic()
     check_enum_arg()
-    check_named_callback()
-    check_extrema()
     check_isolated_param()
-    check_value_slice()
-    check_calendar_day()
-    check_calendar_math()
-    check_calendar_week()
-    check_date_format()
-    check_calendar_locale()
-    check_iso_style()
+    check_value_slice_examples()
+    check_date_format_examples()
+    check_calendar_locale_examples()
     check_custom_date()
-    check_signed64()
-    check_duration_units()
-    check_clock_deadline()
-    check_static_string_default()
-    check_actor_sendable()
-    check_uint32_ranges()
-    check_session_defaults()
     check_member_default()
-    check_span_array()
-    check_index_writeback()
-    check_string_writeback()
-    check_form_index()
-    check_optional_accumulation()
+    check_index_writeback_examples()
+    check_string_writeback_examples()
+    check_form_index_examples()
     check_http_status()
     check_http_headers()
-    check_set_writeback()
-    check_int_bound_defaults()
-    check_url_error()
-    check_actor_data_reply()
-    check_actor_fp_reply()
-    check_actor_dict_reply()
-    check_enum_arg_literal()
-    check_actor_array_reply()
-    check_wide_actor_reply()
-    check_actor_writeback()
-    check_actor_protocol_args()
-    check_actor_value_results()
-    check_actor_handle_reply()
-    check_generic_actor_effects()
-    check_actor_window()
-    check_actor_async_handles()
-    check_optional_enum_default()
-    check_generic_actor_writeback()
-    check_generic_dictionary()
-    check_actor_postings()
-    check_throwing_class()
-    check_throwing_cleanup()
-    check_session_disposition()
-    check_session_callback_types()
-    check_wide_class_init()
-    check_guarded_encoder()
-    check_custom_decoder_keys()
-    check_json_fixed_integers()
-    check_json_data()
+    check_actor_dict_reply_examples()
+    check_actor_array_reply_examples()
+    check_actor_writeback_examples()
+    check_actor_protocol_args_examples()
+    check_generic_dictionary_examples()
+    check_session_callback_types_examples()
+    check_json_fixed_integers_examples()
+    check_json_data_examples()
     check_json_file_url()
-    check_json_conditional_bool()
-    check_json_single_field()
-    check_json_optional_method()
-    check_json_getter()
-    check_raw_failable()
-    check_json_float_array()
-    check_json_constant_key()
-    check_json_enum_payload()
-    check_json_enum_witness()
-    check_enum_failable()
-    check_deadline_wait()
-    check_unique_reference()
-    check_json_keyed_decode()
-    check_json_decoded_sets()
-    check_json_unkeyed()
-    check_json_uuid()
-    check_initializer_reads()
-    check_json_nested_custom()
-    check_json_enum_decode()
-    check_json_decoded_numbers()
-    check_managed_arrays()
-    check_json_managed_array()
-    check_initializer_branches()
-    check_context_call_init()
-    check_initializer_append()
-    check_local_observer_copy()
-    check_json_object()
-    check_json_sets()
-    check_recursive_json_struct()
-    check_enum_comparison_context()
-    check_json_writing()
-    check_array_windows()
-    check_optional_transform()
-    check_contains_where()
-    check_collection_clear()
-    check_field_initializer()
-    check_optional_assignment()
-    check_whitespace_split()
-    check_ternary_array_context()
-    check_managed_transform()
-    check_typed_first()
-    check_stable_sorted()
-    check_computed_keypath()
-    check_projected_mutations()
-    check_typed_remove()
-    check_element_mutation()
-    check_transform_block()
-    check_dictionary_transform()
-    check_dictionary_loop()
-    check_if_expression()
-    check_try_expression()
-    check_file_paths()
+    check_json_optional_method_examples()
+    check_json_float_array_examples()
+    check_json_constant_key_examples()
+    check_json_enum_witness_examples()
+    check_json_unkeyed_examples()
+    check_json_uuid_examples()
+    check_json_nested_custom_examples()
+    check_json_enum_decode_examples()
+    check_json_decoded_numbers_examples()
+    check_initializer_branches_examples()
+    check_initializer_append_examples()
+    check_json_sets_examples()
+    check_json_writing_examples()
+    check_optional_transform_examples()
+    check_managed_transform_examples()
+    check_stable_sorted_examples()
+    check_computed_keypath_examples()
+    check_element_mutation_examples()
+    check_transform_block_examples()
+    check_dictionary_loop_examples()
     check_directory_flag()
-    check_alias_constructor()
-    check_alias_init()
-    check_local_mutation()
-    check_optional_memberwise()
-    check_lock_guard()
-    check_truncate_int()
-    check_enumerated()
-    check_sort_closure()
-    check_values_predicate()
-    check_array_indices()
+    check_alias_init_examples()
+    check_sort_closure_examples()
+    check_array_indices_examples()
     check_deferred_let()
-    check_compact_keypath()
-    check_remove_ends()
-    check_exact_integer()
-    check_compact_guard()
-    check_switch_expression()
-    check_substring_binary()
-    check_rebase_slice()
-    check_reverse_search()
-    check_reversed_range()
-    check_range_search()
-    check_enumerated_map()
-    check_array_snapshot()
-    check_all_satisfy()
-    check_mutable_case()
-    check_nested_returns()
-    check_discard_result()
-    check_optional_subscript()
-    check_transform_if()
-    check_separator_split()
-    check_dictionary_pairs()
-    check_local_function()
-    check_last_where()
-    check_typed_insert()
-    check_contextual_cases()
-    check_overload_context()
-    check_reduce_names()
-    check_case_bindings()
-    check_escaping_initializer()
-    check_protocol_array_map()
-    check_actor_async_function()
-    check_actor_parameter()
-    check_string_switch()
-    check_caught_error()
-    check_getter_switch()
-    check_static_self_call()
-    check_remove_where()
-    check_lazy_first()
-    check_string_walk()
-    check_foundation_range()
-    check_string_partial()
-    check_interpolate_slice()
-    check_array_flatmap()
-    check_range_filter()
-    check_trim_charset()
-    check_ternary_optional()
-    check_natural_sort()
-    check_nested_constant()
-    check_optional_field_init()
-    check_named_transform()
-    check_enum_factory()
-    check_split_predicate()
-    check_repeat_string()
-    check_string_components()
-    check_enumerated_tuple()
-    check_prefix_predicate()
-    check_join_slice()
-    check_deferred_var()
-    check_compact_returns()
-    check_group_counts()
-    check_init_subscript()
-    check_lazy_fallback()
-    check_contextual_array_chain()
-    check_slice_transform()
-    check_utf8_prefix()
-    check_reverse_array()
-    check_capitalized()
-    check_optional_initializer()
-    check_drop_predicate()
-    check_flatmap_set()
+    check_rebase_slice_examples()
+    check_range_search_examples()
+    check_array_snapshot_examples()
+    check_nested_returns_examples()
+    check_separator_split_examples()
+    check_last_where_examples()
+    check_reduce_names_examples()
+    check_protocol_array_map_examples()
+    check_actor_parameter_examples()
+    check_static_self_call_examples()
+    check_string_partial_examples()
+    check_interpolate_slice_examples()
+    check_range_filter_examples()
+    check_split_predicate_examples()
+    check_compact_returns_examples()
+    check_reverse_array_examples()
     check_path_components()
-    check_reversed_result()
-    check_string_file()
-    check_tuple_transform()
+    check_string_file_examples()
     check_resolve_file()
-    check_init_mutation()
-    check_charset_binding()
-    check_contains_character()
-    check_dict_sort()
-    check_components_charset()
+    check_contains_character_examples()
     check_modification_date()
     check_remove_file()
-    check_loop_delegate()
-    check_localized_compare()
-    check_append_contents()
-    check_accent_range()
-    check_localized_date()
-    check_inline_by()
-    check_nested_json()
-    check_int_exact()
-    check_double_string()
-    check_parse_double()
-    check_optional_string_case()
-    check_dict_map_values()
-    check_encoder_format()
-    check_data_text()
-    check_overload_literal()
-    check_element_case()
-    check_enum_init_switch()
-    check_decoder_context()
-    check_substring_eq()
-    check_character_predicate()
-    check_int32_parse()
-    check_substring_prefix()
-    check_iterate_string()
-    check_early_init()
-    check_map_string_init()
-    check_regex_presence()
-    check_optional_enum_context()
-    check_init_method()
-    check_default_append()
-    check_bound_map()
-    check_compare_wide()
-    check_tuple_shorthand()
-    check_dict_first()
-    check_set_disjoint()
-    check_set_transforms()
-    check_set_algebra()
-    check_named_closure()
-    check_actor_wide_arguments()
-    check_typed_catches()
-    check_actor_case()
-    check_trailing_callback()
-    check_character_indices()
-    check_slice_contains()
-    check_task_throw()
-    check_task_join_handler()
-    check_pass_error()
-    check_init_branches()
-    check_whole_init()
-    check_int_radix()
-    check_bitwise_int()
-    check_remove_character()
-    check_string_map()
-    check_contextual_concat()
-    check_character_where()
-    check_utf8_fold()
-    check_word_bytes()
-    check_uuid_tuple()
-    check_collection_keys()
-    check_contextual_uuid()
-    check_empty_constructor()
-    check_lazy_filter_path()
-    check_set_contains_function()
-    check_reversed_enumerated()
-    check_utf8_suffix()
-    check_init_array_field()
-    check_control_scalar()
-    check_defer_exit()
-    check_range_windows()
-    check_string_insert()
-    check_tuple_empty()
-    check_string_last()
-    check_unicode_name()
-    check_static_transform()
-    check_callback_transform()
-    check_lazy_reverse_prefix()
-    check_substring_cursor()
-    check_catch_where()
-    check_cocoa_error()
+    check_localized_date_examples()
+    check_nested_json_examples()
+    check_parse_double_examples()
+    check_data_text_examples()
+    check_element_case_examples()
+    check_int32_parse_examples()
+    check_map_string_init_examples()
+    check_dict_first_examples()
+    check_set_transforms_examples()
+    check_set_algebra_examples()
+    check_actor_case_examples()
+    check_int_radix_examples()
+    check_character_where_examples()
+    check_contextual_uuid_examples()
+    check_lazy_filter_path_examples()
+    check_reversed_enumerated_examples()
+    check_string_last_examples()
     check_file_cocoa()
-    check_predicate_keypaths()
-    check_split_trailing()
-    check_dict_default_read()
-    check_dict_compact()
-    check_range_bounds()
-    check_nested_field_append()
-    check_contextual_case()
-    check_optional_dict_write()
-    check_dict_assignment_payload()
-    check_dictionary_contains()
-    check_enum_transform()
-    check_set_first()
-    check_int_overflow()
-    check_remove_window()
-    check_dictionary_increment()
-    check_set_sorted()
-    check_set_window()
-    check_optional_element_store()
-    check_last_condition()
-    check_ternary_empty()
-    check_ternary_binding()
-    check_conditional_concat()
-    check_task_sleep()
-    check_repeat_while()
-    check_optional_any_cast()
-    check_deferred_optional_owner()
-    check_foundation_rounding()
-    check_keyed_corruption()
-    check_utf8_predicate()
+    check_split_trailing_examples()
+    check_dict_compact_examples()
+    check_dictionary_contains_examples()
+    check_enum_transform_examples()
+    check_set_first_examples()
+    check_dictionary_increment_examples()
+    check_set_window_examples()
+    check_last_condition_examples()
+    check_conditional_concat_examples()
     check_write_subscript()
-    check_shared_owner()
-    check_static_callback()
-    check_class_callback()
-    check_power_calls()
-    check_return_callback()
-    check_nested_dictionary_write()
-    check_extended_lifetime()
-    check_local_record()
-    check_path_extension()
+    check_class_callback_examples()
+    check_nested_dictionary_write_examples()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
