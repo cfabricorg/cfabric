@@ -4809,7 +4809,7 @@ static void sp_destroy_obj(uint16_t obj, const CppType *elem_full, uint16_t coun
 
 static uint16_t sp_ctrl_new(uint16_t obj, int line) {
     CppType u64z = cpp_type_scalar(TY_U64);
-    uint16_t aws[1] = {const_int(24)};
+    uint16_t aws[1] = {const_int(32)};
     CppType ats[1] = {u64z};
     uint16_t blk = emit_extern_call("malloc", aws, ats, 1, line);
     store_at(blk, &u64z, 0, const_int(1));
@@ -4817,6 +4817,22 @@ static uint16_t sp_ctrl_new(uint16_t obj, int line) {
     CppType pt = cpp_type_scalar(TY_VOID);
     pt.ptr = 1;
     store_at(add_off(blk, 16), &pt, 0, obj);
+    store_at(add_off(blk, 24), &u64z, 0, const_int(0));
+    return blk;
+}
+
+static uint16_t sp_ctrl_new_dl(uint16_t obj, uint32_t deleter_sz, int line) {
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint32_t total = 32 + (deleter_sz ? deleter_sz : 8);
+    uint16_t aws[1] = {const_int((int64_t)total)};
+    CppType ats[1] = {u64z};
+    uint16_t blk = emit_extern_call("malloc", aws, ats, 1, line);
+    store_at(blk, &u64z, 0, const_int(1));
+    store_at(add_off(blk, 8), &u64z, 0, const_int(1));
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    store_at(add_off(blk, 16), &pt, 0, obj);
+    store_at(add_off(blk, 24), &u64z, 0, const_int(1));
     return blk;
 }
 
@@ -5085,6 +5101,20 @@ static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, 
     if (probe.type.ptr > 0 || probe.type.ndims > 0 || probe.type.is_nullptr_t) {
         if (s->is_weak_ptr) cpp_die(line, "weak_ptr cannot be constructed from a raw pointer");
         CppValue pv = lower_expr(args[0]);
+        if (s->is_shared_ptr && nargs >= 2) {
+            /* shared_ptr(ptr, deleter[, alloc]): deleter object stored in
+             * the control block at offset 32 (flag at 24) */
+            CppValue dv0 = probe_expr_type(args[1]);
+            uint32_t dsz = cpp_type_size(&dv0.type);
+            uint16_t blk = sp_ctrl_new_dl(rvalue_of(pv), dsz, line);
+            CppValue dv9 = lower_expr(args[1]);
+            uint16_t dsrc = dv9.lvalue ? dv9.addr : dv9.wire;
+            if (dsz) node(OP_MEM_BLOCK, 0, 0, add_off(blk, 32), dsrc, (int32_t)dsz);
+            sp_store_ptr_field(addr, rvalue_of(pv));
+            sp_store_ctrl(addr, blk);
+            if (rvalue_of(pv) == WIRE_NONE) return;
+            return;
+        }
         smart_adopt_ptr(addr, type, rvalue_of(pv), line);
         if (s->sp_has_deleter) {
             uint16_t daddr = add_off(addr, (int32_t)s->fields[2].offset);
@@ -14324,6 +14354,44 @@ static CppValue lower_call(CppExpr *e) {
                 }
             }
             return make_value(convert_wire(raw, &rett, &rett, e->line), rett);
+        }
+        if (std_ok && !strcmp(ql, "get_deleter") && callee->ntpl >= 1 && e->nargs >= 1) {
+            CppValue pv9 = lower_expr(e->args[0]);
+            if (pv9.type.struct_id >= 0 && type_is_smart_ptr(&pv9.type)) {
+                CppStruct *ss9 = &TU->structs[pv9.type.struct_id];
+                if (ss9->is_shared_ptr && !ss9->sp_has_deleter) {
+                    /* deleter (if any) lives in the control block at +32 */
+                    CppType dt9 = callee->tpl_args ? callee->tpl_args[0] : ss9->vec_elem;
+                    dt9.ptr++;
+                    dt9.is_ref = 0;
+                    dt9.ref_kind = 0;
+                    uint16_t base9 = pv9.lvalue ? pv9.addr : pv9.wire;
+                    uint16_t ctrl9 = sp_load_ctrl(base9);
+                    CppType u64z9 = cpp_type_scalar(TY_U64);
+                    uint32_t done9 = cf_new_label(e->line);
+                    uint16_t isn9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl9, const_int(0), 0);
+                    node(OP_BRNZ, 0, 0, isn9, WIRE_NONE, (int32_t)done9);
+                    uint16_t has9 = load_at(add_off(ctrl9, 24), &u64z9, 0);
+                    uint16_t nohas9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, has9, const_int(0), 0);
+                    CppType pt9 = cpp_type_scalar(TY_VOID);
+                    pt9.ptr = 1;
+                    uint32_t slot9 = stack_alloc(8, 8);
+                    store_at(stack_addr(slot9), &pt9, 0, const_int(0));
+                    node(OP_BRNZ, 0, 0, nohas9, WIRE_NONE, (int32_t)done9);
+                    store_at(stack_addr(slot9), &pt9, 0, add_off(ctrl9, 32));
+                    emit_label(done9);
+                    return make_value(load_at(stack_addr(slot9), &pt9, 0), dt9);
+                }
+                if (ss9->sp_has_deleter) {
+                    CppType dt9 = callee->tpl_args ? callee->tpl_args[0] : ss9->sp_deleter;
+                    dt9.ptr++;
+                    dt9.is_ref = 0;
+                    dt9.ref_kind = 0;
+                    uint16_t base9 = pv9.lvalue ? pv9.addr : pv9.wire;
+                    return make_value(add_off(base9, (int32_t)ss9->fields[2].offset), dt9);
+                }
+            }
+            cpp_die(e->line, "std::get_deleter on a smart pointer without a stored deleter");
         }
         if (std_ok && !strcmp(ql, "get") && callee->ntpl >= 1) {
             int saved_noemit3 = noemit;
