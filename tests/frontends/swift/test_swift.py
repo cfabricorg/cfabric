@@ -9711,6 +9711,22 @@ print(Int(exactly: 4) ?? 99)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_double_string():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+print(String(0.1))
+print(String(-2.5))
+print(String(42.0))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0.1\n-2.5\n42.0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13153,6 +13169,7 @@ def run_fast_tier(s2_cases):
     check_inline_by()
     check_nested_json()
     check_int_exact()
+    check_double_string()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
