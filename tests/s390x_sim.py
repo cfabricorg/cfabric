@@ -36,6 +36,7 @@ class CPU:
     def __init__(self, image, argv):
         self.mem = bytearray(MEMSIZE)
         self.r = [0] * 16
+        self.f = [0] * 16
         self.cc = 0
         self.pc = 0
         self.out = bytearray()
@@ -174,6 +175,14 @@ class CPU:
             op = self.load8(pc)
             if op == 0xA7:
                 self.exec_a7()
+            elif op == 0xB3 and self.load8(pc + 1) in (0xC1, 0xCD):
+                regs = self.load8(pc + 3)
+                dst, src = regs >> 4, regs & 15
+                if self.load8(pc + 1) == 0xC1:
+                    self.f[dst] = self.r[src]  # LDGR
+                else:
+                    self.r[dst] = self.f[src]  # LGDR
+                self.pc += 4
             elif op == 0xB9:
                 self.exec_b9()
             elif op == 0xE3:

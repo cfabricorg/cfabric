@@ -46,7 +46,7 @@
  *   s_slot_base                wire slots
  *   s_local_base               fixed-size local objects
  *   s_frame                    caller's save area
- *   s_home                     r2-r6 home in the last 40 bytes of that area
+ *   s_home                     r2-r6 home at offset 16 in that area
  *   s_frame+CF_S390X_SAVE_AREA incoming stack arguments
  */
 static uint8_t  *s_buf;
@@ -519,16 +519,23 @@ static void emit_prologue(const IPCore *core, uint32_t slots, uint32_t max_args)
     if (frame + CF_S390X_SAVE_AREA + 8u * incoming > 524287u)
         cf_die(0, "s390x: stack frame and arguments exceed the 20-bit displacement range");
     s_frame = (uint32_t)frame;
-    s_home = s_frame + CF_S390X_SAVE_AREA - 40u;
+    s_home = s_frame + 16u;
 
     add_imm64(S390X_SP, -(int32_t)s_frame);
     m_stg(S390X_RA, S390X_SP, (int32_t)s_outgoing);
     m_stg(S390X_FP, S390X_SP, (int32_t)(s_outgoing + 8u));
     m_lgr(S390X_FP, S390X_SP);
 
-    /* Contiguous r2-r6 home, followed by the caller's stack arguments. */
+    /* Incoming register save area. */
     for (unsigned r = 0; r < 5u; r++)
         m_stg(2u + r, S390X_FP, (int32_t)(s_home + 8u * r));
+
+    if (core->uses_va_start) {
+        for (unsigned r = 0; r < 4; r++) {
+            from_fp(S0, 2 * r, false);
+            m_stg(S0, S390X_FP, s_frame + 128 + r * 8);
+        }
+    }
 
     if (zos_mode()) {
         /* A 72-byte save area for calls into non-XPLINK z/OS code. */
@@ -1072,9 +1079,7 @@ static void emit_core(uint32_t core_index) {
             store_wire(core, (uint16_t)i, S0);
             break;
         case OP_VA_BASE:
-            if (n->aux != VA_STACK)
-                cf_die(0, "s390x: only the stack va_list area is supported");
-            m_lay(S0, S390X_FP, (int32_t)(s_home + (uint32_t)n->imm));
+            m_lay(S0, S390X_FP, s_frame + (n->aux == VA_STACK ? CF_S390X_SAVE_AREA : 0) + n->imm);
             store_wire(core, (uint16_t)i, S0);
             break;
         case OP_JMP: {

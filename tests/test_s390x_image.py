@@ -115,6 +115,26 @@ PROGRAMS = {
             return s & 0xff;
         }
     """,
+    "mixed_varargs": r"""
+        #include <stdarg.h>
+        static int get(int n, ...) {
+            va_list ap, copy;
+            va_start(ap, n);
+            va_copy(copy, ap);
+            union { double d; unsigned long u; } v;
+            for (int i = 0; i < n; i++) {
+                v.d = va_arg(ap, double);
+                if (va_arg(ap, int) != i) return 1;
+            }
+            union { double d; unsigned long u; } head;
+            head.d = va_arg(copy, double);
+            int first = head.u >> 56;
+            va_end(copy);
+            va_end(ap);
+            return first + (v.u >> 56);
+        }
+        int main(void) { return get(5, 1., 0, 2., 1, 3., 2, 4., 3, 5., 4); }
+    """,
     "variadic": r"""
         #include <stdarg.h>
         extern int putchar(int);

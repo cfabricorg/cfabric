@@ -123,6 +123,7 @@ bool cf_ir_uses_arm_va_record(void) {
 }
 
 static uint32_t va_record_size(void) {
+    if (g_cf.target_arch == ARCH_S390X) return 32;
     if (cf_abi_arch() == ARCH_X64 && !cf_target_windows()) return 24;
     return cf_ir_uses_arm_va_record() ? sizeof(ArmVaList) : 0;
 }
@@ -221,11 +222,24 @@ uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
         core->uses_va_start = true;
         return va_base(VA_STACK, 0);
     }
-    if (cf_target_windows() || g_cf.target_arch == ARCH_S390X) {
-        /* Windows and s390x: va_list points at 8-byte argument slots, the
-         * homed register arguments first and the caller's stack arguments
-         * directly after them (home+40 is slot 5).  The named parameters
-         * take the first slots, so the first vararg is at 8*num_params. */
+    if (g_cf.target_arch == ARCH_S390X) {
+        /* SysV saves r2-r6 at 16 and f0/f2/f4/f6 at 128 in the caller's
+         * save area. Both argument classes share a single overflow cursor. */
+        core->uses_va_start = true;
+        unsigned gp = 0, fp = 0, stack = 0;
+        for (unsigned i = 0; i < core->num_params; i++) {
+            if (ty_is_float(g_cf.param_types[core->param_offset + i])) {
+                if (fp < 4) fp++; else stack++;
+            } else if (gp < 5) gp++; else stack++;
+        }
+        uint16_t list = va_storage(core, storage, 32, line);
+        va_store(list, 0, MEM_I64, va_int(gp));
+        va_store(list, 8, MEM_I64, va_int(fp));
+        va_store(list, 16, MEM_I64, va_base(VA_STACK, stack * 8));
+        va_store(list, 24, MEM_I64, va_base(VA_GR_TOP, 0));
+        return list;
+    }
+    if (cf_target_windows()) {
         core->uses_va_start = true;
         return va_base(VA_STACK, 8u * core->num_params);
     }
@@ -318,13 +332,17 @@ uint16_t cf_ir_va_arg(uint16_t list, CType type, uint16_t *next_list, int line) 
     check_va_space(22, line);
     *next_list = WIRE_NONE;
     if (g_cf.target_arch == ARCH_S390X) {
-        /* s390x variadic slots are eight bytes and the argument registers
-         * are homed in that same layout.  Big-endian: a 32-bit value sits in
-         * the low half of its slot (the high address), while a 64-bit value
-         * and a pointer occupy the whole slot. */
-        *next_list = va_add(list, va_int(8));
-        if (cf_type_size(type) <= 4u) return va_add(list, va_int(4));
-        return list;
+        bool fp = ty_is_float(type);
+        uint16_t count = va_load(list, fp ? 8 : 0, MEM_I64);
+        uint16_t in_reg = cf_ir_append(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                       count, va_int(fp ? 4 : 5), WIRE_NONE, 0);
+        uint16_t offset = cf_ir_append(OP_SHL, FLAG_PURE, 0, count, va_int(3), WIRE_NONE, 0);
+        uint16_t reg = va_add(va_load(list, 24, MEM_I64), va_add(offset, va_int(fp ? 128 : 16)));
+        uint16_t stack = va_load(list, 16, MEM_I64);
+        va_store(list, fp ? 8 : 0, MEM_I64, va_add(count, in_reg));
+        va_store(list, 16, MEM_I64, va_mux(stack, va_add(stack, va_int(8)), in_reg));
+        uint16_t addr = va_mux(reg, stack, in_reg);
+        return cf_type_size(type) <= 4u ? va_add(addr, va_int(4)) : addr;
     }
     if (g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32 ||
         g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
