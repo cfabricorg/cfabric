@@ -267,8 +267,9 @@ Free and static functions may end in one variadic parameter without
 defaults or overloads. Calls accept up to 16 total arguments and pack
 the variadic tail into an array, including optional and tuple elements.
 Callback types can include local names such as `(_ id: Int) -> Void`.
-Function defaults can use payload-free enum cases or shared actor
-instances. On native macOS, file URL defaults accept literal paths or
+Function defaults can use shared actor instances, integer bounds,
+payload-free enum cases or a case with one unlabeled literal payload.
+The compiler evaluates the payload when the caller omits the argument. On native macOS, file URL defaults accept literal paths or
 `NSHomeDirectory()`.
 
 `Decodable` and `Encodable` have independent checks for stored fields and
@@ -387,8 +388,8 @@ Arrays and dictionaries can break cycles between structs and enums.
 Recursive inline storage is rejected.
 
 Free functions, class methods and nonmutating concrete struct and enum
-methods accept `inout` parameters for concrete structs, `Int`, `Int?`, `String`
-and `String.Index`. Pass a whole mutable variable with `&`. The
+methods accept `inout` parameters for concrete structs, sets, `Int`, `Int?`,
+`String` and `String.Index`. Pass a whole mutable variable with `&`. The
 caller copies the fields in and writes them back on return. Passing the
 same variable twice as `inout` in one call is rejected.
 
@@ -518,7 +519,12 @@ automatic task cancellation and buffering policies remain unsupported.
 `Data` supports checked integer subscripts, `startIndex`, `endIndex` and
 appending a typed `UInt8`. `URLResponse` stores an immutable URL, MIME type,
 expected content length and text encoding. A stream preserves response
-identity. This subset does not implement `URLSession` networking.
+identity. On native macOS, `HTTPURLResponse` accepts a file URL, status
+code, HTTP version and optional header dictionary. It supports
+`statusCode` and case-insensitive `value(forHTTPHeaderField:)` lookup.
+`URLError` supports construction from selected `URLError.Code` values,
+code comparisons and `rawValue`. Typed error propagation and `userInfo`
+are unsupported. This subset does not implement `URLSession` networking.
 
 ## Task handles on macOS
 
@@ -834,8 +840,10 @@ S2 additions:
   if those types are declared before the first specialization.
   Concrete actor overloads use external labels and argument types.
   Method signatures and return widths resolve after model collection.
-  Native calls support immutable value arrays as arguments and bounded
-  value structs as results, including async replies. Actor types can
+  Native calls support immutable value arrays as arguments and results,
+  plus bounded value structs as results, including async replies. Actor
+  messages can carry `Data`, `Float`, `Double` and dictionaries. Both keys
+  and values must pass the same recursive checks as struct fields. Actor types can
   declare ordinary static constants and functions alongside shared
   instances. Fields can be read by name or
   through `self`. At normal dispatcher shutdown, after pending calls finish,

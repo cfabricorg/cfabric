@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `ProviderRedirectPolicy.swift:9` requires `HTTPURLResponse`. |
+| MaiCore | 147 | `AgentRuntime+AutoEffort.swift:35` needs an actor method with an `inout RunState` parameter. |
 | MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -81,10 +81,19 @@ getters even when the extension precedes the actor. Compiling just
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 CFabric collects top-level declarations across all 147 files and lays out
-the stored fields in `AgentRuntime.RunState`. It stops during function signature
-resolution at `ProviderRedirectPolicy.redirectedRequest`. The response
-type needs HTTP status and header access. Many signatures and bodies
-still await compilation. No MaiCore object is produced.
+the stored fields in `AgentRuntime.RunState`. It accepts the signatures for
+`AgentRuntime.run` returning `AgentResult` and `appToolDefinitions` returning
+`[ToolDefinition]`. It stops during signature resolution at
+`AgentRuntime.automaticEffort`. This async throwing actor method takes a
+mutable `RunState` by reference. Actor calls still need to write changes
+back to the caller. Many signatures and bodies remain unchecked. No
+MaiCore object is produced.
+
+The native tests check HTTP status and header lookup using locally
+constructed responses, plus selected `URLError.Code` values. They do
+not exercise network delivery or the full redirect policy. Actor tests
+check data snapshots, floating-point fields, dictionaries and arrays
+of value structs across calls.
 
 The probe compares the original `MessageContentFilter.skipTagWhitespace`
 and `isTagWhitespace` methods with Apple Swift, including a multibyte
