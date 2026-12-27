@@ -6728,6 +6728,37 @@ print(failed == nil, empty.count, full.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_custom_decoder_keys():
+    source = r"""import Foundation
+struct Record: Codable {
+    let value: Int
+    let transient: Int
+    enum CodingKeys: String, CodingKey { case value }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        value = try c.decode(Int.self)
+        transient = 5
+    }
+}
+let item = try! JSONDecoder().decode(Record.self, from: Data("4".utf8))
+let data = try! JSONEncoder().encode(item)
+print(item.value, item.transient, data.count)
+struct Summary: Decodable {
+    let count: Int
+    enum CodingKeys: String, CodingKey { case items }
+    init(from decoder: Decoder) throws { count = 2 }
+}
+let summary = try! JSONDecoder().decode(Summary.self, from: Data("4".utf8))
+print(summary.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 5 11\n2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9992,6 +10023,7 @@ def run_fast_tier(s2_cases):
     check_session_callback_types()
     check_wide_class_init()
     check_guarded_encoder()
+    check_custom_decoder_keys()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

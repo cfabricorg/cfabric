@@ -2506,9 +2506,7 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     SwInitializer *init = NULL;
     if (sw_is_struct(p, type)) {
         SwStruct *sd = &p->structs[p->types[type].ref];
-        for (init = sd->initializers; init; init = init->next)
-            if (init->nparams == 1 && !strcmp(init->labels[0], "from") &&
-                p->types[init->types[0]].kind == SW_T_DECODER) break;
+        init = sw_decoder_initializer(p, sd);
         if (!sd->decodable || !init) sw_die(line, "expected a Decodable struct with init(from:)");
     } else if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
         sw_die(line, "JSONDecoder supports Int and Bool scalars");

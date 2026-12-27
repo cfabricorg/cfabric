@@ -832,6 +832,7 @@ void sw_expect_sym(SwiftParser *p, const char *text);
 int sw_accept_sym(SwiftParser *p, const char *text);
 void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line);
 void sw_tuple_label(SwiftParser *p, char labels[][48], int index);
+SwInitializer *sw_decoder_initializer(SwiftParser *p, SwStruct *sd);
 int sw_struct_field_index(const SwStruct *sd, const char *name);
 int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line);
 int sw_active_type(SwiftParser *p, const char *name);

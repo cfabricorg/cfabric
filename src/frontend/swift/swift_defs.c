@@ -2882,6 +2882,13 @@ static void sw_resolve_enum_encoder(SwiftParser *p, SwEnum *en) {
     p->lex = saved;
 }
 
+SwInitializer *sw_decoder_initializer(SwiftParser *p, SwStruct *sd) {
+    for (SwInitializer *init = sd->initializers; init; init = init->next)
+        if (init->nparams == 1 && !strcmp(init->labels[0], "from") &&
+            p->types[init->types[0]].kind == SW_T_DECODER) return init;
+    return NULL;
+}
+
 /* Direct keyed writes are a projection of stored fields. Reject other
  * statements instead of silently substituting synthesized encoding. */
 static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
@@ -3049,8 +3056,9 @@ static void sw_check_async_sequence(SwiftParser *p, SwStruct *sd) {
 
 void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
+    int custom_decode = sd->decodable && sw_decoder_initializer(p, sd);
     if (sd->encoder_body.line) sw_resolve_encoder(p, sd);
-    else if ((sd->codable || sd->decodable) && sd->coding_keys) {
+    else if ((sd->codable || (sd->decodable && !custom_decode)) && sd->coding_keys) {
         SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
         for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
         for (int k = 0; k < keys->ncases; k++) {
@@ -3085,7 +3093,7 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
             sd->description_getter = &sd->methods[mi];
         }
         int coding = !strcmp(name, "Decodable") ? SW_DERIVE_DECODE : sw_encoding_protocol(name);
-        if (coding && sd->encoder_body.line) continue;
+        if (coding && (sd->encoder_body.line || (coding == SW_DERIVE_DECODE && custom_decode))) continue;
         if (!strcmp(name, "Equatable") && sd->equality_core) continue;
         if (!strcmp(name, "Hashable") && sd->equality_core) {
             int custom = 0;
@@ -3101,7 +3109,8 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
         if (!coding && strcmp(name, "Equatable") && strcmp(name, "Hashable")) continue;
         for (int j = 0; j < sd->nfields; j++) {
             if (coding && sd->coding_keys && sd->key_index[j] < 0) {
-                if (strcmp(name, "Encodable") && sd->defaults[j].kind == SW_EOF && !sw_is_optional(p, sd->fields[j].type))
+                if (strcmp(name, "Encodable") && !custom_decode &&
+                    sd->defaults[j].kind == SW_EOF && !sw_is_optional(p, sd->fields[j].type))
                     sw_die(line, "missing coding key for field '%s'", sd->fields[j].name);
                 continue;
             }
