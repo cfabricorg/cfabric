@@ -854,6 +854,14 @@ static CppExpr *parse_unary_expr(void) {
         e->a = parse_unary_expr();
         return e;
     }
+    if (is_ident("throw")) {
+        CppExpr *e = new_expr(CE_THROW, line);
+        advance();
+        int nk = cur()->kind;
+        if (nk != TOP_SEMI && nk != TOP_RPAREN && nk != TOP_COMMA && nk != TOP_COLON)
+            e->a = parse_assign_expr();
+        return e;
+    }
     if (is_ident("sizeof")) {
         advance();
         CppExpr *e = new_expr(CE_SIZEOF, line);
@@ -3220,8 +3228,67 @@ static CppStmt *parse_stmt(void) {
             expect(TOP_SEMI, "';' after goto");
             return s;
         }
-        if (!strcmp(w, "try")) cpp_die(line, "'try'/'catch' (exceptions) are not supported yet");
-        if (!strcmp(w, "throw")) cpp_die(line, "'throw' (exceptions) are not supported yet");
+        if (!strcmp(w, "try")) {
+            advance();
+            CppStmt *s = new_stmt(CS_TRY, line);
+            s->s1 = parse_stmt();
+            if (s->s1->kind != CS_BLOCK)
+                cpp_die(line, "'try' body must be a compound statement");
+            int nhandlers = 0;
+            while (is_ident("catch")) {
+                advance();
+                CppStmt *h = new_stmt(CS_CATCH, cur()->line);
+                expect(TOP_LPAREN, "'(' after catch");
+                if (accept(TOP_ELLIPSIS)) {
+                    h->case_is_default = true; /* catch (...) */
+                } else {
+                    SpecFlags cfl;
+                    memset(&cfl, 0, sizeof(cfl));
+                    bool cdef = false;
+                    CppType cbase = parse_decl_type(&cfl, &cdef);
+                    Declarator d;
+                    d.type = cpp_type_scalar(TY_VOID);
+                    /* minimal declarator: stars/refs + optional name */
+                    memset(&d, 0, sizeof(d));
+                    d.type = cpp_type_scalar(TY_VOID);
+                    while (accept(TOP_STAR)) d.type.ptr++;
+                    if (accept(TOP_AMP)) { d.type.is_ref = 1; d.type.ref_kind = 1; }
+                    else if (accept(TOP_LAND)) { d.type.is_ref = 1; d.type.ref_kind = 2; }
+                    if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
+                        snprintf(d.name, sizeof(d.name), "%s", cur()->text);
+                        advance();
+                    }
+                    CppType ctype = cbase;
+                    ctype.ptr += d.type.ptr;
+                    if (d.type.is_ref) ctype.is_ref = 1;
+                    if (d.type.ref_kind) ctype.ref_kind = d.type.ref_kind;
+                    h->decls = cpp_alloc(sizeof(CppDeclarator));
+                    CppDeclarator *cd = h->decls;
+                    memset(cd, 0, sizeof(*cd));
+                    snprintf(cd->name, sizeof(cd->name), "%s", d.name);
+                    cd->type = ctype;
+                    cd->is_ref = ctype.is_ref;
+                    cd->nctor_args = -1;
+                    h->ndecls = 1;
+                }
+                expect(TOP_RPAREN, "')' after catch parameter");
+                h->s1 = parse_stmt();
+                if (h->s1->kind != CS_BLOCK)
+                    cpp_die(line, "'catch' body must be a compound statement");
+                stmt_push(s, h);
+                nhandlers++;
+            }
+            if (nhandlers == 0)
+                cpp_die(line, "'try' without any 'catch' handler");
+            return s;
+        }
+        if (!strcmp(w, "throw")) {
+            advance();
+            CppStmt *s = new_stmt(CS_THROW, line);
+            if (cur()->kind != TOP_SEMI) s->expr = parse_assign_expr();
+            expect(TOP_SEMI, "';' after throw");
+            return s;
+        }
         /* label: name ':' (but not '::' and not a declaration) */
         if (tok_at(1)->kind == TOP_COLON && !typedef_find_scoped(w) && !is_type_start_word(w)) {
             CppStmt *s = new_stmt(CS_LABEL, line);

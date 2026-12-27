@@ -682,6 +682,7 @@ static const KnownExtern known_externs[] = {
     {"rand", TY_I32, 0, 0, false}, {"srand", TY_VOID, 0, 1, false},
     {"qsort", TY_VOID, 0, 4, false}, {"bsearch", TY_VOID, 1, 5, false},
     {"getenv", TY_I8, 1, 1, false}, {"system", TY_I32, 0, 1, false},
+    {"setjmp", TY_I32, 0, 1, false}, {"longjmp", TY_I32, 0, 2, false},
     {"isalpha", TY_I32, 0, 1, false}, {"isdigit", TY_I32, 0, 1, false},
     {"isspace", TY_I32, 0, 1, false}, {"isupper", TY_I32, 0, 1, false},
     {"islower", TY_I32, 0, 1, false}, {"toupper", TY_I32, 0, 1, false},
@@ -1719,8 +1720,10 @@ static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, i
         while (min_args > 0 && fn->params[min_args /* +1 for this */].deflt) min_args--;
         if (nargs >= 0 && !fn->variadic && (nargs < min_args || nargs > explicit_params)) continue;
         int score = 0;
-        for (int a = 0; a < nargs && a < explicit_params; a++)
-            score += arg_type_score(&fn->params[a + 1].type, &argt[a]);
+        if (argt) {
+            for (int a = 0; a < nargs && a < explicit_params; a++)
+                score += arg_type_score(&fn->params[a + 1].type, &argt[a]);
+        }
         if (score < best_score) {
             best_score = score;
             best = fn;
@@ -4336,6 +4339,140 @@ static CppValue lower_incdec(CppExpr *e, bool prefix) {
     return make_value(old, t);
 }
 
+
+/* ---- exceptions: runtime frame chain over setjmp/longjmp ----
+ * Frame layout (stack): [jmp_buf 1024][tag 8][payload 512][prev 8].
+ * A TU-global head pointer chains live try frames; throw writes the
+ * tag/payload into the head frame and longjmps to its buffer, so
+ * exceptions cross function boundaries. Destructors run for the
+ * throwing function's locals (intermediate frames' locals are not
+ * unwound in v1). */
+#define EXC_BUF_SZ 1024
+#define EXC_TAG_OFF 1024
+#define EXC_PAYLOAD_OFF 1032
+#define EXC_PREV_OFF 1544
+#define EXC_FRAME_SZ 1552
+
+static uint32_t exc_head_off;
+static bool exc_head_ready;
+static struct {
+    int tag_off;
+    int payload_off;
+    int var_floor;
+    bool active;
+} cur_exc_origin;
+
+static int64_t type_tag_of(const CppType *t) {
+    if (t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 && !t->is_member_ptr)
+        return (int64_t)t->struct_id + 1;
+    int base = t->is_member_ptr ? TY_I64 : t->base;
+    return -(int64_t)(1 + base + t->ptr * 32 + (t->ndims ? 1024 : 0));
+}
+
+static uint16_t emit_catch_match(uint16_t tagw, CppStmt *handler, int line) {
+    (void)line;
+    if (handler->case_is_default)
+        return const_int(1);
+    CppType *ct = &handler->decls[0].type;
+    if (ct->struct_id >= 0 && ct->ptr == 0 && ct->ndims == 0) {
+        uint16_t acc = const_int(0);
+        for (int sid = 0; sid < TU->nstruct; sid++) {
+            if (sid != ct->struct_id && !struct_derives_from(sid, ct->struct_id, 0))
+                continue;
+            uint16_t eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tagw,
+                               const_int((int64_t)sid + 1), 0);
+            acc = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, acc, eq, 0);
+        }
+        return acc;
+    }
+    return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tagw,
+                const_int(type_tag_of(ct)), 0);
+}
+
+static uint16_t exc_load_head(void) {
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    return load_at(glob_addr(exc_head_off), &pt, 0);
+}
+
+static void exc_store_head(uint16_t v) {
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    store_at(glob_addr(exc_head_off), &pt, 0, v);
+}
+
+static void exc_longjmp_to(uint16_t frame_addr, int line) {
+    uint16_t aws[2] = {frame_addr, const_int(1)};
+    CppType ats[2] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_I32)};
+    ats[0].ptr = 1;
+    emit_extern_call("longjmp", aws, ats, 2, line);
+    node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void exc_terminate(int line) {
+    emit_extern_call("abort", NULL, NULL, 0, line);
+    node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static CppValue emit_throw(CppExpr *expr, int line) {
+    CppType i64t = cpp_type_scalar(TY_U64);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    if (!expr) {
+        /* bare rethrow: copy tag/payload from the caught exception's
+         * frame into the next enclosing frame */
+        if (!cur_exc_origin.active)
+            cpp_die(line, "bare 'throw' outside a catch handler");
+        uint16_t target = exc_load_head();
+        uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, target, const_int(0), 0);
+        uint32_t done = cf_new_label(line);
+        node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+        uint16_t tagv = load_at(stack_addr(cur_exc_origin.tag_off), &i64t, 0);
+        store_at(add_off(target, EXC_TAG_OFF), &i64t, 0, tagv);
+        node(OP_MEM_BLOCK, 0, 0, add_off(target, EXC_PAYLOAD_OFF),
+             stack_addr(cur_exc_origin.payload_off), 512);
+        emit_dtors_from(cur_exc_origin.var_floor, line);
+        exc_longjmp_to(target, line);
+        emit_label(done);
+        exc_terminate(line);
+        return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
+    CppValue v = lower_expr(expr);
+    CppType tt = v.type;
+    tt.is_ref = 0;
+    tt.ref_kind = 0;
+    if (expr->kind == CE_INT) {
+        tt = cpp_type_scalar(expr->ival >= INT32_MIN && expr->ival <= INT32_MAX
+                                 ? TY_I32 : TY_I64);
+    }
+    if (tt.ndims > 0) tt = decay_type(&tt);
+    uint16_t head = exc_load_head();
+    uint32_t skip = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)skip);
+    store_at(add_off(head, EXC_TAG_OFF), &i64t, 0,
+             const_int(type_tag_of(&tt)));
+    {
+        uint32_t sz = cpp_type_size(&tt);
+        if (sz > 512)
+            cpp_die(line, "thrown type is too large for the exception frame (512 bytes)");
+        if (tt.struct_id >= 0 && tt.ptr == 0 && tt.ndims == 0) {
+            uint16_t src = v.lvalue ? v.addr : v.wire;
+            node(OP_MEM_BLOCK, 0, 0, add_off(head, EXC_PAYLOAD_OFF), src, (int32_t)sz);
+        } else {
+            store_at(add_off(head, EXC_PAYLOAD_OFF), &tt, 0,
+                     convert_wire(rvalue_of(v), &v.type, &tt, line));
+        }
+    }
+    emit_dtors_from(cur_local_base, line);
+    exc_longjmp_to(head, line);
+    emit_label(skip);
+    emit_dtors_from(cur_local_base, line);
+    exc_terminate(line);
+    return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+}
+
+
 static CppValue lower_expr(CppExpr *e) {
     if (!e) return make_value(const_int(0), cpp_type_scalar(TY_I64));
     switch (e->kind) {
@@ -5035,6 +5172,8 @@ static CppValue lower_expr(CppExpr *e) {
     }
     case CE_INITLIST:
         cpp_die(e->line, "initializer list in this context is not supported yet");
+    case CE_THROW:
+        return emit_throw(e->a, e->line);
     case CE_THIS: {
         CppVar *v = var_lookup("this");
         if (!v || v->is_global) cpp_die(e->line, "'this' outside a member function");
@@ -5633,6 +5772,115 @@ static void lower_stmt(CppStmt *s) {
             return;
         }
     }
+    case CS_THROW:
+        (void)emit_throw(s->expr, s->line);
+        return;
+    case CS_TRY: {
+        int frame_base = stack_alloc(EXC_FRAME_SZ, 16);
+        int buf_off = frame_base;
+        int tag_off = frame_base + EXC_TAG_OFF;
+        int payload_off = frame_base + EXC_PAYLOAD_OFF;
+        CppType i64t = cpp_type_scalar(TY_U64);
+        /* link this frame into the runtime chain */
+        uint16_t frame_addr = stack_addr(frame_base);
+        store_at(add_off(frame_addr, EXC_PREV_OFF), &i64t, 0, exc_load_head());
+        store_at(add_off(frame_addr, EXC_TAG_OFF), &i64t, 0, const_int(0));
+        exc_store_head(frame_addr);
+        uint32_t catch_lbl = cf_new_label(s->line);
+        uint32_t end_lbl = cf_new_label(s->line);
+        {
+            uint16_t aws[1] = {stack_addr(buf_off)};
+            CppType ats[1] = {cpp_type_scalar(TY_VOID)};
+            ats[0].ptr = 1;
+            uint16_t sv = emit_extern_call("setjmp", aws, ats, 1, s->line);
+            uint16_t iscaught = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, sv, const_int(0), 0);
+            node(OP_BRNZ, 0, 0, iscaught, WIRE_NONE, (int32_t)catch_lbl);
+        }
+        lower_stmt(s->s1);
+        /* normal exit: unlink this frame */
+        {
+            CppType pt = cpp_type_scalar(TY_VOID);
+            pt.ptr = 1;
+            uint16_t prev = load_at(add_off(frame_addr, EXC_PREV_OFF), &pt, 0);
+            exc_store_head(prev);
+        }
+        emit_jump(end_lbl);
+        emit_label(catch_lbl);
+        uint16_t tagw = load_at(stack_addr(tag_off), &i64t, 0);
+        int nhandlers = s->nbody;
+        uint32_t handler_lbls[32];
+        for (int i = 0; i < nhandlers; i++) handler_lbls[i] = cf_new_label(s->line);
+        for (int i = 0; i < nhandlers; i++) {
+            CppStmt *h = s->body[i];
+            uint16_t mw = emit_catch_match(tagw, h, s->line);
+            node(OP_BRNZ, 0, 0, mw, WIRE_NONE, (int32_t)handler_lbls[i]);
+        }
+        /* unmatched: propagate to the enclosing frame, or terminate */
+        {
+            CppType pt = cpp_type_scalar(TY_VOID);
+            pt.ptr = 1;
+            uint16_t prev = load_at(add_off(frame_addr, EXC_PREV_OFF), &pt, 0);
+            uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, prev,
+                                   const_int(0), 0);
+            uint32_t done = cf_new_label(s->line);
+            node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+            exc_longjmp_to(prev, s->line);
+            emit_label(done);
+            exc_terminate(s->line);
+        }
+        for (int i = 0; i < nhandlers; i++) {
+            CppStmt *h = s->body[i];
+            emit_label(handler_lbls[i]);
+            /* during the handler, throws go to the enclosing frame;
+             * save/restore the rethrow origin around the body */
+            struct { int tag_off; int payload_off; int var_floor; bool active; } saved_origin;
+            memcpy(&saved_origin, &cur_exc_origin, sizeof(saved_origin));
+            {
+                CppType pt = cpp_type_scalar(TY_VOID);
+                pt.ptr = 1;
+                uint16_t prev = load_at(add_off(frame_addr, EXC_PREV_OFF), &pt, 0);
+                exc_store_head(prev);
+            }
+            cur_exc_origin.tag_off = tag_off;
+            cur_exc_origin.payload_off = payload_off;
+            cur_exc_origin.var_floor = nvars;
+            cur_exc_origin.active = true;
+            scope_push();
+            if (h->ndecls > 0 && h->decls[0].name[0]) {
+                CppDeclarator *cd = &h->decls[0];
+                uint32_t sz = cpp_type_size(&cd->type);
+                if (sz == 0) sz = 8;
+                uint32_t poff = stack_alloc(sz, cpp_type_align(&cd->type));
+                CppVar *pv = var_push(cd->name, cd->type);
+                pv->off = poff;
+                if (cd->type.is_ref) {
+                    CppType pt = cd->type;
+                    pt.is_ref = 0;
+                    pt.ref_kind = 0;
+                    pt.ptr++;
+                    CppType slot_t = pt;
+                    if (cd->type.ndims > 0 || cd->type.ptr > 0) slot_t = pt;
+                    store_at(stack_addr(poff), &slot_t, 0, stack_addr(payload_off));
+                } else if (cd->type.struct_id >= 0 && cd->type.ptr == 0 && cd->type.ndims == 0) {
+                    uint32_t csz = sz < 512 ? sz : 512;
+                    node(OP_MEM_BLOCK, 0, 0, stack_addr(poff), stack_addr(payload_off),
+                         (int32_t)csz);
+                } else {
+                    uint16_t lv = load_at(stack_addr(payload_off), &cd->type, 0);
+                    store_at(stack_addr(poff), &cd->type, 0, lv);
+                }
+            }
+            lower_stmt(h->s1);
+            scope_pop();
+            memcpy(&cur_exc_origin, &saved_origin, sizeof(saved_origin));
+            emit_jump(end_lbl);
+        }
+        emit_label(end_lbl);
+        return;
+    }
+    case CS_CATCH:
+        cpp_die(s->line, "'catch' outside a 'try' statement");
+        return;
     case CS_USING: {
         if (nactive_usings < 64) {
             ActiveUsing *au = &active_usings[nactive_usings++];
@@ -5996,6 +6244,12 @@ static void lower_function(CppFunction *fn) {
 void cpp_lower_tu(CppTU *tu, const char *path) {
     (void)path;
     TU = tu;
+    {
+        CppType ht = cpp_type_scalar(TY_I64);
+        exc_head_off = alloc_global_storage("__cf_exc_head", &ht, NULL, 0, false);
+        exc_head_ready = true;
+        cur_exc_origin.active = false;
+    }
     for (int i = 0; i < tu->nstruct; i++)
         if (tu->structs[i].is_array)
             resolve_array_struct_dims(i, 0, false);

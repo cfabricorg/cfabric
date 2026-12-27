@@ -312,6 +312,20 @@ CASES = [
      '  std::cout << T::get() << std::endl;\n'
      '  return 0; }\n',
      "", "0\n1\n2\n1\n0\n1\nouter 1\n0\n", 0),
+    ("exceptions",
+     '#include <iostream>\n'
+     'struct E { int code; E(int c = 0) : code(c) {} };\n'
+     'struct D : E { D(int c) : E(c) {} };\n'
+     'struct T { static int alive; T() { ++alive; } ~T() { --alive; } static int get() { return alive; } };\n'
+     'int T::alive = 0;\n'
+     'void f() { T t; throw D(7); }\n'
+     'int main() {\n'
+     '  try { f(); } catch (E &e) { std::cout << "caught " << e.code << " alive=" << T::get() << std::endl; }\n'
+     '  try { throw 42; } catch (double d) { std::cout << "double" << std::endl; } '
+     'catch (int n) { std::cout << "int " << n << std::endl; }\n'
+     '  std::cout << "done " << T::get() << std::endl;\n'
+     '  return 0; }\n',
+     "", "caught 7 alive=0\nint 42\ndone 0\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
@@ -350,9 +364,7 @@ FAIL_CASES = [
      'struct S { private: int x; public: int get() { return x; } };\n'
      'int main() { S s; return s.x; }\n',
      "is private in 'S'"),
-    ("exceptions",
-     'int main() { try { return 1; } catch (...) { return 2; } }\n',
-     "exceptions"),
+
 ]
 
 
