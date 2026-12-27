@@ -71,6 +71,7 @@ check the dynamic class of an instance receiver.
 
 | Receiver | Supported messages |
 | --- | --- |
+| NSArray | Array literals including `@[]`, `arrayWithObjects:count:`, `count`, `objectAtIndex:` |
 | NSString class | `alloc`, `stringWithUTF8String:` |
 | NSString instance | `initWithBytes:length:encoding:`, `length`, `lengthOfBytesUsingEncoding:`, `UTF8String`, `uppercaseString`, `lowercaseString`, `stringByReplacingOccurrencesOfString:withString:`, `substringFromIndex:`, `stringByAppendingString:` |
 | NSNumber class | `numberWithLong:`, `numberWithDouble:` |

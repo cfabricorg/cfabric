@@ -171,3 +171,19 @@ OBJC
 "$dir/blocks"
 echo 'int main(void) { void (^a)(void) = ^{}; id obj = a; }' > "$dir/bad.m"
 if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi
+
+
+cat > "$dir/array.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+int main(void) {
+    @autoreleasepool {
+        NSArray *items = @[@[], @[@"a", @"bb"],];
+        return [[items objectAtIndex:0] count] || [[items objectAtIndex:1] count] != 2;
+    }
+}
+OBJC
+"$cf" --objc-compiler=cfabric "$dir/array.m"
+"$cf" --objc-compiler=cfabric -o "$dir/array" "$dir/array.m"
+"$dir/array"
+echo 'int main(void) { id items = @[42]; }' > "$dir/bad.m"
+if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi

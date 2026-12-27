@@ -10,7 +10,8 @@ static unsigned objc_class_count, objc_method_count;
 static bool objc_class(Token *token) {
     if (token->kind != TOK_IDENT) return false;
     CfStr name = tok_name(token);
-    if (cf_str_eq(name, CF_STR_LIT("NSString")) || cf_str_eq(name, CF_STR_LIT("NSNumber")) || cf_str_eq(name, CF_STR_LIT("NSObject"))) return true;
+    if (cf_str_eq(name, CF_STR_LIT("NSString")) || cf_str_eq(name, CF_STR_LIT("NSNumber")) ||
+        cf_str_eq(name, CF_STR_LIT("NSArray")) || cf_str_eq(name, CF_STR_LIT("NSObject"))) return true;
     for (unsigned i = 0; i < objc_class_count; i++)
         if (cf_str_eq(name, cf_str_cstr(objc_classes[i]))) return true;
     return false;

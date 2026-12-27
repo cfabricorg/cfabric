@@ -48,6 +48,34 @@ static unsigned objc_selector(char *selector, size_t size, ExprVal *args) {
 
 #include "decl.inc"
 
+static ExprVal objc_array(void) {
+    cf_token_pos++; /* '[' */
+    ExprVal values[MAX_CALL_ARGS];
+    unsigned n = 0;
+    while (peek_kind() != TOK_RBRACK) {
+        if (n == MAX_CALL_ARGS) cf_die(cur_line(), "too many Objective-C array elements");
+        values[n] = synth_assign();
+        if (!values[n++].type.ptr_depth) cf_die(cur_line(), "expected object in Objective-C array");
+        if (peek_kind() != TOK_COMMA) break;
+        cf_token_pos++;
+    }
+    expect_tok(TOK_RBRACK, "']' after Objective-C array");
+    uint16_t address = emit_const_int(0);
+    if (n) {
+        CType storage = cf_objc_type('@');
+        storage.is_array = true;
+        storage.array_len = n;
+        uint32_t off = reserve_local_storage(storage, 0);
+        address = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        for (unsigned i = 0; i < n; i++)
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), address, WIRE_NONE, values[i].wire, i * 8);
+    }
+    const CfObjcMethod *m = cf_objc_method("arrayWithObjects:count:", "NSArray");
+    ExprVal args[] = {objc_lookup("objc_getClass", "NSArray"), objc_lookup("sel_registerName", m->selector),
+                      {address, cf_objc_type('@')}, {emit_const_int(n), cf_objc_type('Q')}};
+    return objc_call(cf_objc_dispatch(m), args);
+}
+
 static ExprVal objc_expression(void) {
     char cls[64] = "", selector[128] = "";
     ExprVal args[MAX_CALL_ARGS];
@@ -61,7 +89,8 @@ static ExprVal objc_expression(void) {
             expect_tok(TOK_RPAREN, "')' after selector");
             return objc_lookup("sel_registerName", selector);
         }
-        if (peek_kind() != TOK_STR) cf_die(cur_line(), "expected NSString literal or @selector");
+        if (peek_kind() == TOK_LBRACK) return objc_array();
+        if (peek_kind() != TOK_STR) cf_die(cur_line(), "expected string, array or @selector");
         strcpy(cls, "NSString");
         strcpy(selector, "stringWithUTF8String:");
         args[0] = objc_lookup("objc_getClass", cls);
