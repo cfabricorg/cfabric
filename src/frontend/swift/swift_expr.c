@@ -5597,7 +5597,9 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[v.type].kind == SW_T_VALUE_SLICE) &&
+                            p->types[v.type].kind == SW_T_VALUE_SLICE || p->types[v.type].kind == SW_T_KEYS ||
+                            p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_DICT ||
+                            p->types[v.type].kind == SW_T_SET) &&
             !strcmp(field, "contains")) {
             SwLexer look = p->lex;
             if (!strcmp(look.t.text, "(")) sw_next(&look);

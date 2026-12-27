@@ -11252,6 +11252,23 @@ print(dict.isEmpty)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dictionary_contains():
+    source = r"""enum Mode { case hidden, direct }
+let modes: [String: Mode] = ["A": .direct, "B": .hidden]
+print(modes.values.contains { $0 == .hidden })
+print(modes.keys.contains(where: { $0 == "Z" }))
+print(modes.contains { $0.key == "A" && $0.value == .direct })
+let names: Set<String> = ["one", "two"]
+print(names.contains { $0 == "two" })
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14774,6 +14791,7 @@ def run_fast_tier(s2_cases):
     check_contextual_case()
     check_optional_dict_write()
     check_dict_assignment_payload()
+    check_dictionary_contains()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
