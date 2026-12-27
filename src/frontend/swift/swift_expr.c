@@ -4014,6 +4014,9 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(sline, "String(...) expects 1 argument, got %u", nargs);
             if (args[0].type >= 0 && (args[0].type == SW_TYPE_STRING ||
                                       p->types[args[0].type].kind == SW_T_SCALAR ||
+                                      p->types[args[0].type].kind == SW_T_SCALAR_VIEW ||
+                                      p->types[args[0].type].kind == SW_T_SCALAR_ARRAY ||
+                                      p->types[args[0].type].kind == SW_T_SCALAR_SLICE ||
                                       p->types[args[0].type].kind == SW_T_SUBSTRING ||
                                       p->types[args[0].type].kind == SW_T_CHARACTER))
                 return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {args[0].w[0], args[0].w[1]}};
@@ -5566,11 +5569,18 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, v, 0, line)}};
     if (!strcmp(field, "isEmpty"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, v.w[1], sw_const(0))}};
+    if (!strcmp(field, "prefix") || !strcmp(field, "suffix")) {
+        SwVal window = sw_string_window(p, v, field, line);
+        window.type = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
+        return window;
+    }
+    int filter = !strcmp(field, "filter");
     int all = !strcmp(field, "allSatisfy");
-    if (all || !strcmp(field, "contains")) {
+    if (filter || all || !strcmp(field, "contains")) {
         int wrapped = sw_accept_sym(p, "(");
         int closure = !strcmp(p->lex.t.text, "{");
         uint16_t set = WIRE_NONE, needle = WIRE_NONE;
+        if (filter && !closure) sw_die(line, "expected scalar filter predicate");
         if (!all && !closure) {
             if (!wrapped) sw_die(line, "expected scalar or predicate");
             if (!strcmp(p->lex.t.text, "where") && p->imports_foundation &&
@@ -5592,6 +5602,13 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
                 needle = sw_scalar_code(p, value, line);
             }
         }
+        uint16_t output = WIRE_NONE;
+        unsigned written = 0;
+        if (filter) {
+            output = sw_field_arena_alloc_words(p, v.w[1], line);
+            written = sw_new_slot(p->core);
+            sw_write_slot(written, sw_const(0));
+        }
         unsigned cursor = sw_new_slot(p->core);
         sw_write_slot(cursor, sw_const(0));
         uint32_t loop = cf_new_label(line), done = cf_new_label(line);
@@ -5601,17 +5618,26 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         uint16_t end = sw_index_step(p, v, pos, 0, line);
         SwVal scalar = sw_string_view(p, v, pos, end, SW_T_SCALAR, line);
         uint16_t hit;
-        if (all || closure) hit = sw_character_predicate(p, scalar, line);
+        if (filter || all || closure) hit = sw_character_predicate(p, scalar, line);
         else {
             uint16_t code = sw_scalar_code(p, scalar, line);
             hit = set == WIRE_NONE ? sw_compare(CC_EQ, code, needle) :
                   sw_objc_send(p, NULL, "longCharacterIsMember:", set, &code, 1);
         }
         if (wrapped) sw_expect_sym(p, ")");
-        sw_node(all ? OP_BRZ : OP_BRNZ, 0, 0, hit, WIRE_NONE, WIRE_NONE, done);
+        if (filter) {
+            uint32_t skip = cf_new_label(line);
+            sw_node(OP_BRZ, 0, 0, hit, WIRE_NONE, WIRE_NONE, skip);
+            uint16_t offset = sw_read_slot(written);
+            sw_array_copy_dynamic(p, sw_array_elem_addr(p, output, offset, line), scalar.w[0], scalar.w[1], line);
+            sw_write_slot(written, sw_node(OP_ADD, FLAG_PURE, 0, offset, scalar.w[1], WIRE_NONE, 0));
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+        } else sw_node(all ? OP_BRZ : OP_BRNZ, 0, 0, hit, WIRE_NONE, WIRE_NONE, done);
         sw_write_slot(cursor, end);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        if (filter) return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0), .n = 2,
+                                   .w = {output, sw_read_slot(written)}};
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(all ? CC_EQ : CC_LO, sw_read_slot(cursor), v.w[1])}};
     }
     int pop = !strcmp(field, "popFirst");
