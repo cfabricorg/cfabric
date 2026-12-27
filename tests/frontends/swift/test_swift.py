@@ -4594,6 +4594,27 @@ print(snapshot["CFABRIC_EMPTY"] == "")
         assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
 
 
+def check_failable_init():
+    source = r"""struct Brief {
+    let task: String
+    init(task: String) { self.task = task }
+    init?(arguments: [String: String]) {
+        let task = arguments["task"] ?? ""
+        guard !task.isEmpty else { return nil }
+        self.init(task: task)
+    }
+}
+print(Brief(arguments: [:])?.task ?? "empty")
+print(Brief(arguments: ["task": "go"])?.task ?? "empty")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "empty\ngo\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7737,6 +7758,7 @@ def run_fast_tier(s2_cases):
     check_custom_decoder()
     check_collection_defaults()
     check_process_environment()
+    check_failable_init()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

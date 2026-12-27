@@ -355,6 +355,7 @@ SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
     }
     sw_expect_sym(p, ")");
     int result = init->throwing ? sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, owner) : owner;
+    if (init->failable) result = sw_type_intern(p, SW_T_OPTIONAL, 0, owner);
     SwVal value = sw_call_flat(p, init->core, args, n, result, NULL, 0, line);
     return sw_effect_result(p, value, p->try_mode, line);
 }
