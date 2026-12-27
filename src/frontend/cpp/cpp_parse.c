@@ -3810,7 +3810,11 @@ static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_r
     if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
 }
 
+static int parsing_struct_id = -1;
+
 static void parse_aggregate_members(int sidx) {
+    int saved_parsing_struct = parsing_struct_id;
+    parsing_struct_id = sidx;
     CppStruct *s = &P->structs[sidx];
     uint8_t cur_access = s->is_class ? CPP_ACC_PRIVATE : CPP_ACC_PUBLIC;
     while (cur()->kind != TOP_RBRACE && cur()->kind != TOP_EOF) {
@@ -4501,6 +4505,7 @@ static void parse_aggregate_members(int sidx) {
         expect(TOP_SEMI, "';' after member declaration");
     }
     expect(TOP_RBRACE, "'}' after aggregate definition");
+    parsing_struct_id = saved_parsing_struct;
     /* Polymorphic layout decision: a vptr slot at offset 0, inserted
      * after all members are known. Virtual dispatch itself is a later
      * layer; the slot is zeroed by construction (calloc/zero-init). */
@@ -5186,7 +5191,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 /* underlying type `enum E : int` */
                 if (accept(TOP_COLON)) (void)parse_decl_type(flags, defined_something);
                 if (accept(TOP_LBRACE)) parse_enum_body(name, scoped_enum);
-                if (name[0]) typedef_add(name, cpp_type_scalar(TY_I32));
+                if (name[0]) {
+                    typedef_add(name, cpp_type_scalar(TY_I32));
+                    if (parsing_struct_id >= 0) {
+                        char qn9[384];
+                        snprintf(qn9, sizeof(qn9), "%s::%s", P->structs[parsing_struct_id].name, name);
+                        typedef_add(qn9, cpp_type_scalar(TY_I32));
+                    }
+                }
                 t.base = TY_I32;
                 seen = true;
                 continue;
@@ -6304,7 +6316,7 @@ static bool try_parse_conversion_type(CppType *out) {
     else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
     if (tok_pos == save ||
         (t.struct_id < 0 && t.base == TY_VOID && t.ptr == 0 && !t.is_ref &&
-         !t.dt_expr && !t.is_decltype_auto && !t.is_auto)) {
+         !t.dt_expr && !t.is_decltype_auto && !t.is_auto && t.template_param < 0)) {
         tok_seek(save);
         return false;
     }
