@@ -1938,7 +1938,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                        "nested protocol property assignment is not in the S4c subset");
             }
             if (sw_is_actor(p, v->type) && path_n > 0) {
-                if (!p->in_actor_method || strcmp(name.text, "self") != 0)
+                if (!p->in_actor_method || v != &p->vars[0])
                     sw_die(path_line, "actor fields are isolated; mutate them only inside actor methods");
                 SwActor *ac = &p->actors[p->types[v->type].ref];
                 int off = 0;

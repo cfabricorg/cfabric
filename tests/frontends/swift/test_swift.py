@@ -5628,6 +5628,45 @@ print(empty.min() == nil, empty.max() == nil, [5].max() ?? 0)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_isolated_param():
+    if sys.platform != "darwin":
+        return
+    source = r"""actor Counter {
+    var count = 0
+    func add(_ n: Int) -> Int { count += n; return count }
+    func read() -> Int { count }
+}
+struct Actions {
+    static func add(_ n: Int, to counter: isolated Counter) -> Int {
+        let old = counter.read()
+        let updated = counter.add(n)
+        counter.count = updated + 1
+        return old
+    }
+}
+let a = Counter()
+let b = Counter()
+print(await Actions.add(3, to: a), await Actions.add(4, to: a), await Actions.add(5, to: b))
+print(await a.read(), await b.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 4 0\n9 6\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid, error in [
+        (source.replace("await Actions.add", "Actions.add"), "top-level await"),
+        (source.replace("isolated Counter", "isolated Int"), "requires an actor"),
+        (source.replace("_ n: Int, to", "_ n: isolated Counter, to"), "one isolated actor"),
+        (source.replace("to counter: isolated Counter", "to counter: isolated Counter, other: Counter")
+               .replace("counter.read()", "other.read()"), "calling an actor method"),
+    ]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8842,6 +8881,7 @@ def run_fast_tier(s2_cases):
     check_enum_arg()
     check_named_callback()
     check_extrema()
+    check_isolated_param()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

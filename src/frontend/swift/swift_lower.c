@@ -1115,6 +1115,7 @@ SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
 
 SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                      int line) {
+    if (f->isolated_param) return sw_isolated_call(p, f, args, nargs, line);
     if (f->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "call to '%s' requires main actor isolation", f->name);
     nargs = sw_fill_defaults(p, f, args, nargs, line);
@@ -1430,7 +1431,7 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
 
 
 static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
-                              SwFunc *f, int line) {
+                              SwFunc *f, const uint16_t *direct, int line) {
     IPCore *core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
@@ -1454,13 +1455,19 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     p->actor_self_id = (int)(inst - ac->inst);
     SwVar *selfv = &p->vars[p->var_count++];
     memset(selfv, 0, sizeof(*selfv));
-    snprintf(selfv->name, sizeof(selfv->name), "self");
+    int isolated = f ? f->isolated_param : 0;
+    snprintf(selfv->name, sizeof(selfv->name), "%s", isolated ? f->pnames[isolated - 1] : "self");
+    int saved_static = p->static_owner, saved_isolated = p->in_isolated_function;
+    p->in_isolated_function = isolated != 0;
+    p->static_owner = isolated ? f->isolated_owner : 0;
+    if (isolated) p->type_scope = p->static_owner;
     selfv->type = ac->type_id;
     selfv->n = 1;
     selfv->slots[0] = inst->handle_slot;
     int nparams = f ? f->nparams : 0;
     int words = 0;
     for (int i = 0; i < nparams; i++) {
+        if (i + 1 == isolated) continue;
         SwVar *v = &p->vars[p->var_count++];
         memset(v, 0, sizeof(*v));
         snprintf(v->name, sizeof(v->name), "%s", f->pnames[i]);
@@ -1471,7 +1478,7 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
             sw_die(line, "invalid actor argument width");
         for (int j = 0; j < v->n; j++) {
             v->slots[j] = sw_new_slot(core);
-            uint16_t arg = sw_actor_recv_int(p, inst->mbox_off, line);
+            uint16_t arg = direct ? *direct++ : sw_actor_recv_int(p, inst->mbox_off, line);
             sw_write_slot(v->slots[j], arg);
         }
     }
@@ -1488,9 +1495,41 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
     p->in_actor_method = saved_method;
+    p->in_isolated_function = saved_isolated;
+    p->static_owner = saved_static;
     p->type_scope = outer;
     p->actor_ret_slots = saved_ret_slots;
     p->actor_ret_label = saved_ret_label;
+    return result;
+}
+
+/* A synchronous call on the isolated receiver must not enqueue a
+ * second message or wait for the dispatcher that is executing it. */
+SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
+    if (ac->methods[mi].is_generic) sw_die(line, "generic isolated calls are unsupported");
+    SwVal args[16];
+    unsigned n = 0;
+    mi = sw_actor_method_args(p, ac, mi, args, &n, line);
+    SwFunc *method = &ac->methods[mi];
+    if (ac->template_id[mi] || p->types[method->ret_type].kind == SW_T_EFFECT_RESULT)
+        sw_die(line, "expected a synchronous actor method");
+    uint16_t flat[MAX_CALL_ARGS];
+    sw_actor_prepare_args(p, ac, method, args, n, line, flat);
+    SwLexer lex = p->lex;
+    SwCleanup *cleanup = p->cleanup;
+    size_t bytes = p->var_count * sizeof(SwVar);
+    SwVar *locals = malloc(bytes);
+    if (!locals) sw_die(line, "out of memory saving isolated function locals");
+    memcpy(locals, p->vars, bytes);
+    p->cleanup = NULL;
+    p->lex.pos = method->body_pos;
+    p->lex.line = method->body_line;
+    p->lex.t = method->body_tok;
+    SwVal result = sw_actor_body(p, ac, &ac->inst[p->actor_self_id], method, flat, line);
+    memcpy(p->vars, locals, bytes);
+    free(locals);
+    p->cleanup = cleanup;
+    p->lex = lex;
     return result;
 }
 
@@ -1538,7 +1577,7 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
             sw_write_slot(inst->state[i].slots[0], value);
         }
     }
-    SwVal result = f ? sw_actor_body(p, ac, inst, f, line) : (SwVal){.n = 1, .w = {sw_const(0)}};
+    SwVal result = f ? sw_actor_body(p, ac, inst, f, NULL, line) : (SwVal){.n = 1, .w = {sw_const(0)}};
     if (!method_id && ac->deinit_body.line) {
         int throwing = f && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT;
         sw_write_slot(inst->initialized_slot, throwing ? result.w[0] : sw_const(1));
@@ -1624,7 +1663,7 @@ void sw_actor_dispatch_end(SwiftParser *p) {
             p->lex.pos = body.pos;
             p->lex.line = body.line;
             p->lex.t = body.t;
-            (void)sw_actor_body(p, ac, inst, NULL, body.line);
+            (void)sw_actor_body(p, ac, inst, NULL, NULL, body.line);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
         }
     }

@@ -139,6 +139,8 @@ typedef struct {
     unsigned core;
     int is_extern;
     int is_getter, main_actor, variadic;
+    int isolated_owner;
+    int isolated_param, isolated_message; /* one-based receiver and dispatcher IDs */
     unsigned default_mask;
     int64_t default_int[16];
     int nparams;
@@ -634,7 +636,7 @@ typedef struct {
     int awaiting, try_mode;
     int *task_failure;
     int loop_depth;
-    int in_actor_method;
+    int in_actor_method, in_isolated_function;
     int actor_self_id;
     uint64_t pending_shared_fields;
     int in_mutating_method;
@@ -930,6 +932,8 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f, SwVal *ar
 uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off, int method_id, const uint16_t *flat, unsigned nargs, int line);
 void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id, uint16_t handle, const uint16_t *flat, unsigned nargs, uint16_t token, int line);
 SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line);
+SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line);
+SwVal sw_isolated_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned n, int line);
 SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, int mi, SwVal receiver, int line);
 uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_cond(SwiftParser *p, SwVal v, int line);

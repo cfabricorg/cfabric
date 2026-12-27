@@ -1576,6 +1576,7 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                ac->name, expected, nargs);
     unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
+        if ((int)i + 1 == f->isolated_param) continue;
         int type = f->ptypes[i];
         if (sw_is_optional(p, type) && p->types[p->types[type].inner].kind != SW_T_CALLBACK &&
             !(f == &ac->init && sw_is_protocol(p, p->types[type].inner)) &&
@@ -1660,7 +1661,7 @@ static SwVal sw_actor_shared_value(SwiftParser *p, SwActor *ac, int fi, uint16_t
 }
 
 SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line) {
-    if (!p->in_actor_method || !self || strcmp(self->name, "self") || !sw_is_actor(p, self->type))
+    if (!p->in_actor_method || self != &p->vars[0] || !sw_is_actor(p, self->type))
         sw_die(line, "isolated actor fields require self");
     SwActor *ac = &p->actors[p->types[self->type].ref];
     if (fi < 0 || fi >= ac->nfields || ac->nonisolated[fi])
@@ -1806,23 +1807,15 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
 
 
 
-SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac,
-                                  int mi, SwVal receiver, int line) {
-    if (!p->in_top_level)
-        sw_die(line, "actor calls are only supported at top level in the S5b subset");
-    if (receiver.n != 1)
-        sw_die(line, "malformed actor value");
-    SwVal args[64];
-    unsigned nargs = 0;
-    mi = sw_actor_method_args(p, ac, mi, args, &nargs, line);
-    SwFunc *m = &ac->methods[mi];
+static SwVal sw_actor_invoke(SwiftParser *p, SwActor *ac, int message, SwFunc *m,
+                             SwVal receiver, SwVal *args, unsigned nargs, int line) {
     uint16_t flat[MAX_CALL_ARGS];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
     if (ac->ninstances == 0)
         sw_die(line, "actor '%s' has no constructed instances", ac->name);
     uint16_t token = sw_const(SW_MAX_PENDING + 1);
-    sw_actor_send_method(p, ac, mi + 1, handle, flat, words, token, line);
+    sw_actor_send_method(p, ac, message, handle, flat, words, token, line);
     uint16_t ret = sw_actor_await_token(p, token, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
@@ -1834,6 +1827,36 @@ SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac,
     out = sw_effect_result(p, out, p->try_mode, line);
     if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
+}
+
+SwVal sw_isolated_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned n, int line) {
+    if (!p->in_top_level || !p->awaiting)
+        sw_die(line, "isolated function requires a top-level await");
+    if (n != (unsigned)f->nparams) sw_die(line, "wrong argument count for isolated function");
+    if (!f->isolated_message) sw_die(line, "unresolved isolated function");
+    for (unsigned j = 0; j < n; j++) {
+        if (args[j].is_borrow) sw_die(line, "isolated arguments cannot be inout");
+        if (!sw_is_actor(p, f->ptypes[j]) && !sw_actor_value_type(p, f->ptypes[j]))
+            sw_die(line, "unsupported isolated function argument type");
+    }
+    int i = f->isolated_param - 1;
+    int type = f->ptypes[i];
+    SwVal receiver = sw_convert(p, args[i], type, line);
+    SwActor *ac = &p->actors[p->types[type].ref];
+    return sw_actor_invoke(p, ac, f->isolated_message, f, receiver, args, n, line);
+}
+
+SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac,
+                                  int mi, SwVal receiver, int line) {
+    if (!p->in_top_level)
+        sw_die(line, "actor calls are only supported at top level in the S5b subset");
+    if (receiver.n != 1)
+        sw_die(line, "malformed actor value");
+    SwVal args[64];
+    unsigned nargs = 0;
+    mi = sw_actor_method_args(p, ac, mi, args, &nargs, line);
+    SwFunc *m = &ac->methods[mi];
+    return sw_actor_invoke(p, ac, mi + 1, m, receiver, args, nargs, line);
 }
 
 
@@ -3455,7 +3478,7 @@ SwVal sw_primary(SwiftParser *p) {
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
             }
             SwFunc *fn = sw_func(p, tok.text);
-            if (fn && !fn->is_extern &&
+            if (fn && !fn->isolated_param && !fn->is_extern &&
                 (!fn->inout_mask || (fn->nparams == 1 && (sw_is_struct(p, fn->ptypes[0]) ||
                                       p->types[fn->ptypes[0]].kind == SW_T_DICT)))) {
                 SwType ret = p->types[fn->ret_type];
@@ -4315,6 +4338,10 @@ SwVal sw_postfix(SwiftParser *p) {
             int mi = sw_actor_method_index(ac, field);
             if (mi >= 0 && (ac->methods[mi].is_getter ||
                             (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
+                if (p->in_isolated_function && v.lv_var == &p->vars[0]) {
+                    v = sw_isolated_method(p, ac, mi, line);
+                    continue;
+                }
                 if (p->in_actor_method)
                     sw_die(line, "calling an actor method on self is not in the S5b subset");
                 v = sw_actor_call_method(p, ac, mi, v, line);

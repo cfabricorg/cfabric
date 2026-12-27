@@ -2329,8 +2329,16 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if (nparams == 16) sw_die(line, "too many parameters");
         if (labels) snprintf(labels[nparams], 48, "%s", first.text);
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
+        int isolated = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "isolated");
+        if (isolated) {
+            if (!defaults || p->inout_allowed != 1 || defaults->isolated_param || is_inout)
+                sw_die(line, "expected one isolated actor parameter on a free or static function");
+            defaults->isolated_param = nparams + 1;
+            sw_next(&p->lex);
+        }
         int escaping = sw_escaping_attribute(p);
         ptypes[nparams] = sw_parse_type(p);
+        if (isolated && !sw_is_actor(p, ptypes[nparams])) sw_die(line, "isolated parameter requires an actor");
         if (sw_accept_sym(p, "...")) {
             if (!defaults || p->inout_allowed != 1 || is_inout || escaping || default_mask ||
                 p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")"))
@@ -3488,6 +3496,28 @@ void sw_resolve_protocols(SwiftParser *p) {
             memcpy(ac->method_labels[mi], g->param_labels, sizeof(g->param_labels));
             m->default_mask = g->nil_defaults;
         }
+    }
+    /* An isolated function executes as one dispatcher case. The receiver
+     * selects the mailbox and is bound to the instance's local handle. */
+    for (unsigned i = 0; i < p->func_count; i++) {
+        SwFunc *f = &p->funcs[i];
+        if (!f->isolated_param) continue;
+        int receiver = f->isolated_param - 1;
+        SwActor *ac = &p->actors[p->types[f->ptypes[receiver]].ref];
+        SwSave body = p->function_signatures[i];
+        if (f->inout_mask || f->variadic || f->main_actor || p->types[f->ret_type].kind == SW_T_EFFECT_RESULT)
+            sw_die(body.line, "isolated functions require a synchronous nonthrowing signature");
+        if (ac->nmethods == SW_MAX_ACTOR_METHODS) sw_die(body.line, "too many actor methods");
+        SwFunc *m = &ac->methods[ac->nmethods++];
+        f->isolated_owner = p->function_scopes[i];
+        f->isolated_message = ac->nmethods;
+        *m = *f;
+        snprintf(m->name, sizeof(m->name), "#isolated_%u", i);
+        m->body_pos = body.pos;
+        m->body_line = body.line;
+        m->body_tok = body.t;
+        m->default_mask = 0;
+        sw_actor_check_result(p, ac, m, body.line);
     }
     p->lex = saved;
     for (int i = 0; i < p->class_count; i++)
@@ -5711,6 +5741,10 @@ void sw_function(SwiftParser *p, const char *owner) {
     p->lex.pos = body.pos;
     p->lex.line = body.line;
     p->lex.t = body.t;
+    if (f->isolated_param) {
+        sw_skip_block(p);
+        return;
+    }
     char core_name[64];
     snprintf(core_name, sizeof(core_name), "%s", name.text);
     if (sw_func(p, name.text) != f || strlen(name.text) >= sizeof(g_cf.cores[f->core].name) ||
