@@ -1584,6 +1584,7 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     p->lex = lex;
     result.n = sw_type_nvals(p, method->ret_type);
     sw_actor_writeback(p, method, args, result.w + result.n, line);
+    sw_owned_result(p, result, line);
     return result;
 }
 

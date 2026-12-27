@@ -1466,6 +1466,13 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_UINT8: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT32: case SW_T_UINT64: return 1;
     case SW_T_FLOAT: case SW_T_DOUBLE: case SW_T_DATA: case SW_T_STRING:
     case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
+    case SW_T_ACTOR: case SW_T_INSTANT: case SW_T_DURATION:
+        return !(g_cf.cli_flags & CLI_VERILOG);
+    case SW_T_CLASS: {
+        SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+        return !(g_cf.cli_flags & CLI_VERILOG) && sendable &&
+               sw_type_conforms(p, type, (int)(sendable - p->protocols));
+    }
     case SW_T_PROTOCOL: {
         SwProtocol *sendable = sw_protocol_find(p, "Sendable");
         return !(g_cf.cli_flags & CLI_VERILOG) && sendable &&
@@ -1835,6 +1842,7 @@ static SwVal sw_actor_invoke(SwiftParser *p, SwActor *ac, int message, SwFunc *m
         out.w[i] = sw_actor_recv_int(p, sw_actor_reply_off(p), line);
     /* Drain every writeback before propagating a thrown result. */
     sw_actor_writeback(p, m, args, NULL, line);
+    sw_owned_result(p, out, line);
     out = sw_effect_result(p, out, p->try_mode, line);
     if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
