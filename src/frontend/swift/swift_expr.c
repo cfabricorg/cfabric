@@ -3385,6 +3385,38 @@ static SwVal sw_extremum(SwiftParser *p, const char *name, int line) {
 
 /* Unicode.Scalar holds exactly one validated UTF-8 sequence. Strip
  * the lead prefix, then append six payload bits per continuation byte. */
+static SwVal sw_scalar_init(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    SwVal input = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (input.type != SW_TYPE_INT && (input.type < 0 || p->types[input.type].kind != SW_T_UINT32))
+        sw_die(line, "Unicode.Scalar expects Int or UInt32");
+    uint16_t code = input.w[0];
+    uint16_t outside = sw_node(OP_SUB, FLAG_PURE, 0, code, sw_const(0xd800), WIRE_NONE, 0);
+    uint16_t valid = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+        sw_compare(CC_LO, code, sw_const(0x110000)), sw_compare(CC_HS, outside, sw_const(0x800)), WIRE_NONE, 0);
+    /* Fill continuation bytes from the end, then select the lead byte position. */
+    uint16_t base = sw_field_arena_alloc_words(p, sw_const(4), line);
+    uint16_t start = sw_const(3), lead = code;
+    static const int thresholds[] = {0x80, 0x800, 0x10000};
+    static const int prefixes[] = {0xc0, 0xe0, 0xf0};
+    for (int i = 0; i < 3; i++) {
+        uint16_t bits = sw_node(OP_AND, FLAG_PURE, 0, code, sw_const(63), WIRE_NONE, 0);
+        uint16_t byte = sw_node(OP_OR, FLAG_PURE, 0, bits, sw_const(128), WIRE_NONE, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, byte, (3 - i) * 8);
+        code = sw_node(OP_LSR, FLAG_PURE, 0, code, sw_const(6), WIRE_NONE, 0);
+        uint16_t more = sw_compare(CC_HS, input.w[0], sw_const(thresholds[i]));
+        uint16_t first = sw_node(OP_OR, FLAG_PURE, 0, code, sw_const(prefixes[i]), WIRE_NONE, 0);
+        lead = sw_node(OP_MUX, FLAG_PURE, 0, first, lead, more, 0);
+        start = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(2 - i), start, more, 0);
+    }
+    uint16_t addr = sw_array_elem_addr(p, base, start, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, lead, 0);
+    uint16_t len = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(4), start, WIRE_NONE, 0);
+    int scalar = sw_type_intern(p, SW_T_SCALAR, 0, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, scalar), .n = 3, .w = {valid, addr, len}};
+}
+
 static uint16_t sw_scalar_code(SwiftParser *p, SwVal scalar, int line) {
     uint16_t lead = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), scalar.w[0], WIRE_NONE, WIRE_NONE, 0);
     uint16_t multi = sw_compare(CC_GT, scalar.w[1], sw_const(1));
@@ -3945,6 +3977,12 @@ SwVal sw_primary(SwiftParser *p) {
         return sw_enum_value(p, &p->enums[found], found_ci, ln);
     }
     if (tok.kind == SW_ID) {
+        if (!strcmp(tok.text, "Unicode") && !sw_find_var(p, tok.text)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "Scalar");
+            return sw_scalar_init(p, tok.line);
+        }
         if (!sw_find_var(p, tok.text) && sw_environment_expr(p))
             return sw_process_environment(p, line);
         if (sw_locale_identifier_expr(p)) {
