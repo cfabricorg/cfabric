@@ -8585,6 +8585,28 @@ print(a.call(3))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_protocol_array_map():
+    source = r"""protocol Item { func value() -> Int }
+struct Number: Item {
+    let n: Int
+    func value() -> Int { n }
+}
+func make(_ values: [Int]) -> [any Item] {
+    values.map { n in Number(n: n) }
+}
+let numbers = make([3,5,7])
+print(numbers[0].value())
+print(numbers[2].value())
+print(make([]).count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n7\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11966,6 +11988,7 @@ def run_fast_tier(s2_cases):
     check_reduce_names()
     check_case_bindings()
     check_escaping_initializer()
+    check_protocol_array_map()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

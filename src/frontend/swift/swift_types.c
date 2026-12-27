@@ -675,6 +675,34 @@ SwVal sw_exact_integer(SwiftParser *p, SwVal v, SwTKind kind, int line) {
     return sw_narrow_integer(p, v, kind, 1, line);
 }
 
+/* A concrete array and an existential array have different strides.
+ * Box each element with the same conformance checks as a scalar upcast. */
+static SwVal sw_protocol_array(SwiftParser *p, SwVal input, int want, int line) {
+    int elem = p->types[input.type].inner;
+    SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
+    uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, input.w[1], input.w[1], WIRE_NONE, 0);
+    uint16_t size = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0);
+    SwVal out = {.type = want, .n = 2, .w = {sw_field_arena_alloc_words(p, size, line), input.w[1]}};
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t src = sw_sequence_address(p, input, i, item.n, line);
+    for (int j = 0; j < item.n; j++)
+        item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j * 8);
+    SwVal box = sw_convert(p, item, p->types[want].inner, line);
+    uint16_t dst = sw_sequence_address(p, out, i, box.n, line);
+    for (int j = 0; j < box.n; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, box.w[j], j * 8);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return out;
+}
+
 SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_VOID)
         sw_die(line, "a Void array method result cannot be used as a value");
@@ -716,6 +744,9 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_VALUE_ARRAY && v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
+        sw_is_protocol(p, wt->inner) && !sw_managed_type(p, want))
+        return sw_protocol_array(p, v, want, line);
     if ((wt->kind == SW_T_ANY || (wt->kind == SW_T_PROTOCOL && !p->protocols[wt->ref].class_only)) &&
         sw_managed_type(p, v.type))
         sw_die(line, "boxing values with managed references is unsupported");
