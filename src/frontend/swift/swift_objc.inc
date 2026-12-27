@@ -1084,6 +1084,81 @@ static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
                    .w = {found, sw_read_slot(bounds[0]), sw_read_slot(bounds[1])}};
 }
 
+static SwVal sw_nsrange_argument(SwiftParser *p, int line) {
+    SwStruct *range = sw_struct_find(p, "NSRange");
+    if (!range) sw_die(line, "expected NSRange");
+    return sw_convert(p, sw_typed_expr(p, range->type_id), range->type_id, line);
+}
+
+/* Snapshot each match as an array of UTF-16 ranges, including group 0.
+ * NSInvocation writes the two-word range return into the destination
+ * directly, avoiding assumptions about the objc_msgSend return registers. */
+static SwVal sw_regex_matches(SwiftParser *p, SwVal regex, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "in");
+    SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ",");
+    if (!strcmp(p->lex.t.text, "options")) {
+        sw_foundation_label(p, "options");
+        sw_expect_sym(p, "[");
+        sw_expect_sym(p, "]");
+        sw_expect_sym(p, ",");
+    }
+    sw_foundation_label(p, "range");
+    SwVal range = sw_nsrange_argument(p, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t text = sw_nsstring_object(p, input, line);
+    uint16_t args[] = {text, sw_const(0), range.w[0], range.w[1]};
+    uint16_t matches = sw_objc_send(p, NULL, "matchesInString:options:range:", regex.w[0], args, 4);
+    uint16_t count = sw_objc_send(p, NULL, "count", matches, NULL, 0);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, count, sw_const(2), WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, count, WIRE_NONE, WIRE_NONE, done);
+    uint16_t zero = sw_const(0);
+    uint16_t first = sw_objc_send(p, NULL, "objectAtIndex:", matches, &zero, 1);
+    uint16_t sel = sw_objc_lookup(p, "sel_registerName", "rangeAtIndex:");
+    uint16_t sig = sw_objc_send(p, NULL, "methodSignatureForSelector:", first, &sel, 1);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSInvocation");
+    uint16_t call = sw_objc_send(p, "NSInvocation", "invocationWithMethodSignature:", cls, &sig, 1);
+    sw_objc_send(p, NULL, "setSelector:", call, &sel, 1);
+    uint16_t index = sw_stack_buffer(p, 8);
+    unsigned outer = sw_new_slot(p->core), inner = sw_new_slot(p->core);
+    sw_write_slot(outer, zero);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(outer);
+    uint16_t match = sw_objc_send(p, NULL, "objectAtIndex:", matches, &i, 1);
+    uint16_t n = sw_objc_send(p, NULL, "numberOfRanges", match, NULL, 0);
+    uint16_t size = sw_node(OP_MUL, FLAG_PURE, 0, n, sw_const(2), WIRE_NONE, 0);
+    uint16_t ranges = sw_field_arena_alloc_words(p, size, line);
+    uint16_t row = sw_array_elem_addr(p, base, sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(2), WIRE_NONE, 0), line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), row, WIRE_NONE, ranges, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), row, WIRE_NONE, n, 8);
+    uint32_t capture = cf_new_label(line);
+    sw_write_slot(inner, zero);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, capture);
+    uint16_t j = sw_read_slot(inner);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), index, WIRE_NONE, j, 0);
+    uint16_t param[] = {index, sw_const(2)};
+    sw_objc_send(p, NULL, "setArgument:atIndex:", call, param, 2);
+    sw_objc_send(p, NULL, "invokeWithTarget:", call, &match, 1);
+    uint16_t dest = sw_array_elem_addr(p, ranges, sw_node(OP_MUL, FLAG_PURE, 0, j, sw_const(2), WIRE_NONE, 0), line);
+    sw_objc_send(p, NULL, "getReturnValue:", call, &dest, 1);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, j, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(inner, next);
+    sw_node(OP_BRNZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, next, n, WIRE_NONE, 0),
+            WIRE_NONE, WIRE_NONE, capture);
+    next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(outer, next);
+    sw_node(OP_BRNZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, next, count, WIRE_NONE, 0),
+            WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_objc_reference(p, text, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = sw_array_type(p, p->checking_result, line), .n = 2, .w = {base, count}};
+}
+
 /* A nil test only needs match existence. NSRange offsets refer to
  * UTF-16 code units, whereas Swift String.Index here holds a byte offset. */
 static SwVal sw_regex_has_match(SwiftParser *p, SwVal regex, int line) {
@@ -1249,12 +1324,6 @@ static SwVal sw_foundation_text(SwiftParser *p, uint16_t obj, int line) {
     uint16_t dst = sw_field_arena_alloc_words(p, len, line);
     sw_unpack_bytes(p, dst, bytes, len, line);
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
-}
-
-static SwVal sw_nsrange_argument(SwiftParser *p, int line) {
-    SwStruct *range = sw_struct_find(p, "NSRange");
-    if (!range) sw_die(line, "expected NSRange");
-    return sw_convert(p, sw_typed_expr(p, range->type_id), range->type_id, line);
 }
 
 static SwVal sw_nsstring_range(SwiftParser *p, SwVal value, int search, int line) {

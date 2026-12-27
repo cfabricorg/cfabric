@@ -633,7 +633,7 @@ typedef struct {
     int pending_dict_line[SW_MAX_TYPES];
     unsigned json_core[SW_MAX_TYPES];
     unsigned json_object_core;
-    int decoding_error;
+    int checking_result, decoding_error;
     unsigned decoding_error_core, decoding_status;
     unsigned decode_core[SW_MAX_TYPES];
     unsigned array_refs[2][SW_MAX_TYPES];

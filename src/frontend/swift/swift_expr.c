@@ -6341,8 +6341,29 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_session_task_member(p, v, field, line);
             continue;
         }
+        if (p->checking_result && v.type == p->checking_result) {
+            if (!strcmp(field, "numberOfRanges")) {
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+                continue;
+            }
+            if (strcmp(field, "range")) sw_die(line, "unsupported match result member '%s'", field);
+            uint16_t group = sw_const(0);
+            if (sw_accept_sym(p, "(")) {
+                sw_foundation_label(p, "at");
+                group = sw_int_wire(p, sw_expr(p, 1), "range index", line);
+                sw_expect_sym(p, ")");
+            }
+            sw_index_check(sw_compare(CC_LO, group, v.w[1]), line);
+            uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, group, sw_const(2), WIRE_NONE, 0);
+            uint16_t addr = sw_array_elem_addr(p, v.w[0], offset, line);
+            v = (SwVal){.type = sw_struct_find(p, "NSRange")->type_id, .n = 2};
+            for (int j = 0; j < 2; j++)
+                v.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_REGEX) {
-            if (!strcmp(field, "firstMatch")) v = sw_regex_has_match(p, v, line);
+            if (p->checking_result && !strcmp(field, "matches")) v = sw_regex_matches(p, v, line);
+            else if (!strcmp(field, "firstMatch")) v = sw_regex_has_match(p, v, line);
             else if (!strcmp(field, "numberOfCaptureGroups"))
                 v = (SwVal){.type = SW_TYPE_INT, .n = 1,
                             .w = {sw_objc_send(p, NULL, field, v.w[0], NULL, 0)}};

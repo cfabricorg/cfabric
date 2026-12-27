@@ -116,6 +116,12 @@ void swift_compile_pipeline(const char *source, const char *path) {
         p.lex = (SwLexer){.line = 1, .src = "struct NSRange: Equatable { var location: Int; var length: Int }"};
         sw_next(&p.lex);
         sw_struct_def(&p);
+        if (strstr(source, "NSRegularExpression") && !sw_struct_find(&p, "NSTextCheckingResult")) {
+            p.lex = (SwLexer){.line = 1, .src = "struct NSTextCheckingResult { let ranges: [NSRange] }"};
+            sw_next(&p.lex);
+            sw_struct_def(&p);
+            p.checking_result = p.structs[p.struct_count - 1].type_id;
+        }
         p.lex = saved;
     }
     if (p.imports_foundation && strstr(source, "DecodingError") &&
