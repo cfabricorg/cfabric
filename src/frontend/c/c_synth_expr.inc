@@ -3874,7 +3874,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         if (cf_safe_getenv("CF_PARAM_DEBUG") && strstr(cal->name, "fpu_restore"))
             fprintf(stderr, "[gate] %s cid=%d static=%d hint=%d cs=%u nargs=%u nparams=%u\n", cal->name, cid, (int)cal->is_static, (int)cal->inline_hint, cf_synth_callsite_count(cid), nargs, cal->num_params);
         record_param_consts(cid, coerced, nargs, cal->num_params);
-        if ((cal->inline_hint || (cal->is_static && cf_synth_callsite_count(cid) == 1)) &&
+        if (!cal->weak && (cal->inline_hint || (cal->is_static && cf_synth_callsite_count(cid) == 1)) &&
             cid != s_cur_core_id && s_inline_depth < 24) {
             ExprVal ir;
             if (synth_inline_always(cid, coerced, nargs, &ir)) return ir;
@@ -3883,8 +3883,12 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
          * evaluated above for their side effects).  Skipping it also drops
          * argument relocations to symbols that exist only to be passed to
          * the stub (e.g. __retpoline_sites to the empty apply_retpolines
-         * when retpoline support is compiled out). */
-        if (cid != s_cur_core_id && !ty_is_struct(cal->ret_type) &&
+         * when retpoline support is compiled out).  A weak definition is
+         * only a fallback: a strong definition in another translation
+         * unit must win at link time, so the call has to survive as a
+         * symbolic call (the kernel's __weak trap_init stub in init/main.c
+         * must not swallow the real trap_init in arch/x86/kernel/traps.c). */
+        if (!cal->weak && cid != s_cur_core_id && !ty_is_struct(cal->ret_type) &&
             !ty_is_quad(cal->ret_type) && !ty_is_wide_int(cal->ret_type)) {
             for (uint32_t bi = 0; bi < s_func_body_count; bi++) {
                 if (s_func_bodies[bi].core_id != (uint32_t)cid) continue;

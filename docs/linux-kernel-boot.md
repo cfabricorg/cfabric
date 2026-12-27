@@ -3,9 +3,9 @@
 Status as of the December 2026 session: a purely CFabric-compiled
 `allnoconfig` x86-64 bzImage (hybrid build, see below) boots all the way
 to `VFS: Unable to mount root fs` (the expected endpoint without an
-initrd) with a CFabric banner. With an initramfs, `/init` execs and
-the kernel dies in exec teardown (`bad pmd` warning, then QEMU exits)
-before `/init` issues any write — the current open bug (see below).
+initrd) with a CFabric banner. With an initramfs, `/init` execs, prints
+its marker to the serial console and powers off — the boot milestone
+is met (see below for the last bug that blocked it).
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -152,15 +152,27 @@ transparent-union parameters, and the asm encodings above.
 
 ## Open issues
 
-* `/init` dies during exec teardown before issuing any write syscall:
-  the serial log ends with a `bad pmd` warning from the page-table walk
-  and QEMU exits (triple fault / reboot with `-no-reboot`). No
-  `__x64_sys_write`, `tty_write` or `uart_write` breakpoint ever hits
-  from userspace, so the loss is in exec's mm teardown
-  (`exec_mmap`/`unmap`/`follow_pmd` area as compiled by CF), not in the
-  tty write path. (`console_on_rootfs()` itself now succeeds after the
-  `COUNT_ARGS` fix below made `console_setup` copy `"ttyS"` into its
-  buffer, so the 8250 console matches the cmdline and registers.)
+* (Fixed) `/init` died during exec teardown before issuing any write:
+  the serial log ended with a `bad pmd` warning (or a silent triple
+  fault, depending on the run) and QEMU exited. Root cause, found by
+  dumping the IDT at `Run /init`: most exception gates still pointed at
+  `early_idt_handler_array` — `trap_init` had never run its
+  `idt_setup_traps` half. `init/main.c` defines
+  `void __init __weak trap_init(void) { }` as a fallback for other
+  architectures, and CF's empty-body call elimination (a call whose
+  callee body is `{}` is dropped as a no-op) folded the
+  `start_kernel -> trap_init()` call away in that TU, so the real
+  `trap_init` in `arch/x86/kernel/traps.c` never executed. Any
+  `#UD`/`#GP`/#DF during exec fault handling then dispatched into
+  `__INIT` text that had been marked NX (or recursed through the early
+  handler), producing the varying `bad pmd` / NX-fetch / double-fault
+  symptoms. Fix: weak definitions are only fallbacks — empty-body
+  elimination, synth inlining, and the optimizer's pure-call
+  effect/equivalence reasoning now all skip preemptible (weak in
+  hosted-object mode) callees, leaving a symbolic call the linker can
+  bind to the strong definition. (`console_on_rootfs()` itself already
+  succeeded after the `COUNT_ARGS` fix below made `console_setup`
+  copy `"ttyS"` into its buffer, so the 8250 console matched.)
 * (Fixed) `COUNT_ARGS()` with an empty pack returned 1: the preprocessor
   collected a phantom empty argument for `()` invocations of pure-pack
   macros, so the pack never looked empty, the `, ##X` comma was never

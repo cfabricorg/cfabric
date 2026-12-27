@@ -2346,8 +2346,11 @@ static bool ir_node_may_write_mem(const Node *n, uint32_t start, uint32_t end) {
     case OP_X86_ASM_STORE:
         return true;
     case OP_CORE_CALL: case OP_CORE_TAIL:
+        /* A preemptible (weak) callee may be overridden at link time, so
+         * its in-image body does not prove the call effect-free. */
         return !(n->imm >= 0 && (uint32_t)n->imm < g_cf.core_count &&
-                 g_cf.cores[n->imm].is_defined && g_cf.cores[n->imm].is_pure);
+                 g_cf.cores[n->imm].is_defined && g_cf.cores[n->imm].is_pure &&
+                 !cf_preemptible_function(&g_cf.cores[n->imm]));
     default:
         return cf_op_is_atomic(n->op);
     }
@@ -2630,7 +2633,8 @@ static void fold_flop_consts(IPCore *core) {
                 if (cn->op != OP_CORE_CALL) continue;
                 int32_t cid = cn->imm;
                 if (cid < 0 || (uint32_t)cid >= g_cf.core_count) continue;
-                if (!g_cf.cores[cid].is_defined || !g_cf.cores[cid].is_pure) continue;
+                if (!g_cf.cores[cid].is_defined || !g_cf.cores[cid].is_pure ||
+                    cf_preemptible_function(&g_cf.cores[cid])) continue;
                 uint16_t cargs[8];
                 uint32_t na = 0;
                 bool over = false;

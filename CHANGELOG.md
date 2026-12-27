@@ -624,9 +624,8 @@ All notable changes to CFabric are recorded here. The format follows
 - **x86-64 Linux kernel bring-up** (see [docs/linux-kernel-boot.md](docs/linux-kernel-boot.md)):
   a purely CFabric-compiled `allnoconfig` bzImage now boots through all
   initcalls to the expected `VFS: Unable to mount root fs` panic; with
-  an initramfs, `/init` execs and the kernel dies in exec teardown
-  (`bad pmd` warning before any userspace write — the current open
-  issue). Fixes along the way:
+  an initramfs, `/init` execs, prints its marker and powers off. Fixes
+  along the way:
   PC32 asm branch/call relocs carrying the −4 addend; `_Generic`
   controlling-expression rollback of the full synth state (stale
   `s_var_wire` aliased discarded node ids); `__aligned(N)` no longer
@@ -642,7 +641,13 @@ All notable changes to CFabric are recorded here. The format follows
   `movabs` to r8–r15 using REX.B instead of REX.R; `__cleanup__`
   (guard unlocks) running on block and return exits instead of being
   dropped; and stack-slot reuse via a cursor/high-water split so frames
-  no longer grow monotonically across scopes and synth-inlined calls.
+  no longer grow monotonically across scopes and synth-inlined calls;
+  calls to weak empty definitions no longer eliminated (the kernel's
+  `__weak trap_init` stub in `init/main.c` swallowed the real
+  `trap_init`, leaving most IDT gates pointing at the early handlers
+  in NX-marked init text — exec died with `bad pmd`/double faults;
+  empty-body elimination, synth inlining and optimizer pure-call
+  reasoning now skip preemptible callees).
   Follow-up fixes on the way to the VFS panic: `CONST - 0` synth
   identity fold returning the zero RHS (dropped `THREAD_SIZE` from
   `task_pt_regs`, putting PID 1's stack on a live SLUB page);

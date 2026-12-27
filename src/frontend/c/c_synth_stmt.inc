@@ -416,6 +416,7 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
                 cal->name, (int)cal->is_static, (int)cal->inline_hint,
                 (int)cal->always_inline, (int)cal->is_defined);
     if (!cal->is_defined || cal->is_variadic || nargs < cal->num_params) return false;
+    if (cal->weak) return false; /* a strong definition elsewhere may override */
     if (ty_is_struct(cal->ret_type) || ty_is_quad(cal->ret_type) ||
         ty_is_wide_int(cal->ret_type)) return false;
     FuncBodyInfo *fb = NULL;

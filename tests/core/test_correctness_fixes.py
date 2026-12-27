@@ -2991,6 +2991,36 @@ def main():
                     print("  [FAIL] inladdr: local body missing in %r" % nmout[:200])
                     fails += 1
 
+        # Weak empty definition: a call to it must survive as a
+        # symbolic call so a strong definition in another TU wins
+        # at link time (the kernel's __weak trap_init stub in
+        # init/main.c must not swallow the real trap_init).
+        src = r"""
+            __attribute__((weak)) void hook(void) { }
+            int call_hook(void) { hook(); return 1; }
+        """
+        path = os.path.join(td, "weakhook.c")
+        obj = os.path.join(td, "weakhook.o")
+        open(path, "w").write(src)
+        got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+        checked += 1
+        if got.returncode != 0:
+            print("  [FAIL] weakhook: rc=%d err=%r"
+                  % (got.returncode,
+                     (got.stderr or got.stdout).strip()[:160]))
+            fails += 1
+        else:
+            rel = run(["readelf", "-rW", obj], cwd=td).stdout
+            nmout = run(["nm", obj], cwd=td).stdout
+            dis = run(["objdump", "-d", obj], cwd=td).stdout
+            m = re.search(r"<call_hook>:(.*?)(?=\n\n|\Z)", dis, re.S)
+            body = m.group(1) if m else ""
+            if not re.search(r"\bW\s+hook\b", nmout) or "hook" not in rel \
+                    or "call" not in body:
+                print("  [FAIL] weakhook: call eliminated? nm=%r rel=%r body=%r"
+                      % (nmout[:120], rel[:160], body[:160]))
+                fails += 1
+
         # --- differential ---
         for name, src in sorted(differential_cases().items()):
             path = os.path.join(td, name + ".c")
