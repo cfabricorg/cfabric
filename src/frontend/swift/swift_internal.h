@@ -733,6 +733,7 @@ typedef enum {
 
 typedef struct {
     SwSKind kind;
+    int is_var;
     int line;
     int case_idx;
     long long value;
@@ -752,6 +753,7 @@ typedef struct {
     char name[48];
     int type;
     SwVal val;
+    int is_var;
 } SwBinding;
 
 

@@ -751,6 +751,7 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
             for (int i = 0; i < bindings.count; i++) {
                 SwBinding *b = &bindings.items[i];
                 sw_add_local(p, b->name, b->type, b->val, line);
+                p->vars[p->var_count-1].is_var = b->is_var;
             }
         } else if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
@@ -869,8 +870,8 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
     int line = p->lex.t.line;
     if (p->lex.t.kind == SW_ID &&
         (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
+        bind_mode = !strcmp(p->lex.t.text, "var") ? 2 : 1;
         sw_next(&p->lex);
-        bind_mode = 1;
     }
     if (sw_is_optional(p, type)) {
         int inner = p->types[type].inner;
@@ -908,6 +909,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
                 if (!bind_mode)
                     sw_die(ln, "optional binding pattern '%s' must be followed by '?'", name);
                 int id = sw_spat_add(sp, SW_SK_BIND, ln);
+                sp->nodes[id].is_var = bind_mode == 2;
                 snprintf(sp->nodes[id].name, sizeof(sp->nodes[id].name), "%s", name);
                 return id;
             }
@@ -916,6 +918,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
                 child = sw_spat_add(sp, SW_SK_WILD, ln);
             else {
                 child = sw_spat_add(sp, SW_SK_BIND, ln);
+                sp->nodes[child].is_var = bind_mode == 2;
                 snprintf(sp->nodes[child].name, sizeof(sp->nodes[child].name), "%s", name);
             }
             int id = sw_spat_add(sp, SW_SK_SOME, ln);
@@ -1009,6 +1012,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
     }
     if (p->lex.t.kind == SW_ID && bind_mode) {
         int id = sw_spat_add(sp, SW_SK_BIND, line);
+        sp->nodes[id].is_var = bind_mode == 2;
         snprintf(sp->nodes[id].name, sizeof(sp->nodes[id].name), "%s", p->lex.t.text);
         sw_next(&p->lex);
         return id;
@@ -1044,6 +1048,7 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
         snprintf(b->name, sizeof(b->name), "%s", n->name);
         b->type = type;
         b->val = value;
+        b->is_var = n->is_var;
         return sw_const(1);
     }
     case SW_SK_INT:
@@ -1229,6 +1234,7 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
                 for (int bi = 0; bi < binds.count; bi++) {
                     SwBinding *b = &binds.items[bi];
                     sw_add_local(p, b->name, b->type, b->val, cline);
+                    p->vars[p->var_count-1].is_var = b->is_var;
                 }
             }
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {

@@ -8340,6 +8340,20 @@ print(good([]), good([.text("x")]), good([.text("x"), .other]), good([.text("")]
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_mutable_case():
+    source = r"""enum Box { case count(Int) }
+let box = Box.count(3)
+if case .count(var n) = box { n += 2; print(n) }
+switch box { case .count(var n): n += 1; print(n) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11706,6 +11720,7 @@ def run_fast_tier(s2_cases):
     check_enumerated_map()
     check_array_snapshot()
     check_all_satisfy()
+    check_mutable_case()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
