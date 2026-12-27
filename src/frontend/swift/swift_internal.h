@@ -360,6 +360,7 @@ typedef struct {
 
 
 typedef struct SwVar SwVar;
+typedef struct { SwVar *root; int offset, type, width; } SwBorrow;
 
 
 typedef struct {
@@ -823,11 +824,11 @@ int sw_const_eval(uint16_t wire, long long *out, int depth);
 void sw_array_check_index(SwiftParser *p, int capacity, SwVal index, int line);
 uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
-                       SwVar **borrowed, unsigned *nborrow, int line);
+                       SwBorrow *borrowed, unsigned *nborrow, int line);
 SwVal sw_main_callback(SwiftParser *p, uint16_t callback, SwVal args, int line);
 SwVal sw_call_callback_raw(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native);
 SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native);
-SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
+SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int ret_type, SwBorrow *borrowed, unsigned nborrow, int line);
 uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int line);
 uint16_t sw_glob_addr(uint32_t off);
 uint32_t sw_global_alloc(SwiftParser *p, const char *name, uint32_t size, uint32_t align, CType type);
@@ -1125,11 +1126,11 @@ void sw_json_date_strategy(SwiftParser *p, SwVal encoder, int line);
 SwVal sw_single_encode(SwiftParser *p, SwVal container, const char *name, int line);
 SwVal sw_base64_string(SwiftParser *p, SwVal bytes, int line);
 SwVal sw_json_encode(SwiftParser *p, SwVal encoder, int line);
-SwVal sw_take_call_result(SwiftParser *p, uint16_t call, int ret_type, SwVar **borrowed, unsigned nborrow);
+SwVal sw_take_call_result(SwiftParser *p, uint16_t call, int ret_type, SwBorrow *borrowed, unsigned nborrow);
 void sw_retain_value(SwiftParser *p, SwVal value, int line);
 void sw_release_value(SwiftParser *p, SwVal value, int line);
 SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target, const uint16_t *flat,
-                     unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
+                     unsigned nf, int ret_type, SwBorrow *borrowed, unsigned nborrow, int line);
 /* Reserve room for a receiver and sixteen explicit Swift parameters.
  * Large values travel as a borrowed address and are unpacked into private
  * slots in the callee. Callers and callees must use the same threshold. */

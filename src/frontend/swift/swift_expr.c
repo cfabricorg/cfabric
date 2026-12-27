@@ -163,16 +163,36 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 SwToken vname = p->lex.t;
                 sw_next(&p->lex);
                 SwVar *bv = sw_find_var(p, vname.text);
-                if (!bv)
-                    sw_die(aline, "unknown variable '%s'", vname.text);
+                const char *field = NULL;
+                int explicit_field = 0;
+                if (!bv && p->in_mutating_method) {
+                    bv = sw_find_var(p, "self");
+                    field = vname.text;
+                } else if (bv && sw_accept_sym(p, ".")) {
+                    if (p->lex.t.kind != SW_ID) sw_die(aline, "expected a stored property");
+                    field = p->lex.t.text;
+                    explicit_field = 1;
+                }
+                if (!bv) sw_die(aline, "unknown variable '%s'", vname.text);
                 if (bv->is_pending)
                     sw_die(aline, "cannot pass async let value '%s' inout", vname.text);
-                if (!sw_inout_type(p, bv->type))
+                args[n] = sw_read_var(p, bv);
+                if (field) {
+                    int fi = sw_is_struct(p, bv->type) ?
+                        sw_struct_field_index(&p->structs[p->types[bv->type].ref], field) : -1;
+                    if (fi < 0) sw_die(aline, "unknown stored property '%s'", field);
+                    args[n] = sw_struct_field(p, args[n], fi);
+                    if (p->structs[p->types[bv->type].ref].fields[fi].is_let || !args[n].lv_var ||
+                        args[n].observer_owner || !sw_mutable_receiver(p, args[n]))
+                        sw_die(aline, "inout requires a mutable unobserved stored property");
+                    if (sw_is_array(p, args[n].type)) sw_die(aline, "only whole variables can be passed inout");
+                    if (explicit_field) sw_next(&p->lex);
+                }
+                if (!sw_inout_type(p, args[n].type))
                     sw_die(aline, "unsupported inout variable type");
                 if (p->lex.t.kind == SW_SYM &&
                     (!strcmp(p->lex.t.text, "[") || !strcmp(p->lex.t.text, ".")))
                     sw_die(aline, "only whole variables can be passed inout");
-                args[n] = sw_read_var(p, bv);
                 args[n].is_borrow = 1;
                 n++;
             } else if (first && sw_bound_argument(p, first, n, &args[n], line, updates)) {
@@ -888,7 +908,7 @@ static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
     flat[nf++] = self_wire;
-    SwVar *borrowed[16];
+    SwBorrow borrowed[16];
     unsigned nborrow = 0;
     for (unsigned i = 0; i < nargs; i++) {
         SwVal a = sw_call_argument(p, m, i, args[i], borrowed, &nborrow, line);
@@ -1015,7 +1035,7 @@ static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFun
                type_name, m->name, m->nparams, nargs);
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = sw_value_args(p, &self, flat, line);
-    SwVar *borrowed[16];
+    SwBorrow borrowed[16];
     unsigned nborrow = 0;
     for (unsigned i = 0; i < nargs; i++) {
         SwVal a = sw_call_argument(p, m, i, args[i], borrowed, &nborrow, line);
@@ -1905,7 +1925,7 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
         sw_die(line, "actor '%s' method expects %d arguments, got %u",
                ac->name, expected, nargs);
     unsigned words = 0, nborrow = 0;
-    SwVar *borrowed[16];
+    SwBorrow borrowed[16];
     for (unsigned i = 0; i < nargs; i++) {
         if ((int)i + 1 == f->isolated_param) continue;
         int type = f->ptypes[i];

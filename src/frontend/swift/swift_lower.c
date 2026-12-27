@@ -193,7 +193,7 @@ uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
 
 /* The return buffer carries the result, then inout payloads in call order. */
 SwVal sw_take_call_result(SwiftParser *p, uint16_t call, int ret_type,
-                          SwVar **borrowed, unsigned nborrow) {
+                          SwBorrow *borrowed, unsigned nborrow) {
     SwVal r;
     memset(&r, 0, sizeof(r));
     r.type = ret_type;
@@ -207,12 +207,12 @@ SwVal sw_take_call_result(SwiftParser *p, uint16_t call, int ret_type,
                              WIRE_NONE, (int32_t)(i * 8));
         int offset = nret;
         for (unsigned k = 0; k < nborrow; k++) {
-            SwVar *v = borrowed[k];
-            int first = sw_is_array(p, v->type) ? 1 : 0;
-            for (int j = first; j < v->n; j++) {
+            SwBorrow b = borrowed[k];
+            int first = sw_is_array(p, b.type) ? 1 : 0;
+            for (int j = first; j < b.width; j++) {
                 uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, aux, call,
                                         WIRE_NONE, WIRE_NONE, offset++ * 8);
-                sw_write_slot(v->slots[j], word);
+                sw_write_slot(b.root->slots[b.offset + j], word);
             }
         }
     } else {
@@ -224,7 +224,7 @@ SwVal sw_take_call_result(SwiftParser *p, uint16_t call, int ret_type,
 
 SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target,
                             const uint16_t *flat, unsigned nf, int ret_type,
-                            SwVar **borrowed, unsigned nborrow, int line) {
+                            SwBorrow *borrowed, unsigned nborrow, int line) {
     if (nf > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
     for (unsigned i = 0; i < nf; i++) {
         uint16_t arg = sw_node(OP_ARG, 0, (uint8_t)i, flat[i], WIRE_NONE,
@@ -244,7 +244,7 @@ SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target,
 
 
 SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
-                   unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line) {
+                   unsigned nf, int ret_type, SwBorrow *borrowed, unsigned nborrow, int line) {
     return sw_call_target(p, core, WIRE_NONE, flat, nf, ret_type, borrowed, nborrow, line);
 }
 
@@ -282,6 +282,7 @@ void sw_emit_method_thunks(SwiftParser *p) {
 }
 
 SwVal sw_call_callback_raw(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native) {
+    SwBorrow borrow = {arg.lv_var, arg.lv_off, arg.type, arg.n};
     SwVal r;
     if (native && arg.n < MAX_CALL_ARGS && !(g_cf.cli_flags & CLI_VERILOG)) {
         uint32_t thin = cf_new_label(line), done = cf_new_label(line);
@@ -296,10 +297,10 @@ SwVal sw_call_callback_raw(SwiftParser *p, uint16_t target, SwVal arg, int resul
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, thin);
         sw_write_slot(slot, sw_call_target(p, 0, target, arg.w, arg.n, SW_TYPE_INT, NULL, 0, line).w[0]);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        r = sw_take_call_result(p, sw_read_slot(slot), result, &arg.lv_var, arg.is_borrow);
+        r = sw_take_call_result(p, sw_read_slot(slot), result, &borrow, arg.is_borrow);
         sw_owned_result(p, r, line);
     } else {
-        r = sw_call_target(p, 0, target, arg.w, arg.n, result, &arg.lv_var, arg.is_borrow, line);
+        r = sw_call_target(p, 0, target, arg.w, arg.n, result, &borrow, arg.is_borrow, line);
     }
     return r;
 }
@@ -1177,7 +1178,7 @@ unsigned sw_fill_defaults(SwiftParser *p, SwFunc *f, SwVal *args, unsigned count
 }
 
 SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
-                       SwVar **borrowed, unsigned *nborrow, int line) {
+                       SwBorrow *borrowed, unsigned *nborrow, int line) {
     int type = f->ptypes[i];
     if (!((f->inout_mask >> i) & 1u)) {
         if (arg.is_borrow)
@@ -1188,14 +1189,15 @@ SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
         sw_die(line, "parameter %u of '%s' is inout; pass '&variable'", i, f->name);
     SwVar *v = arg.lv_var;
     for (unsigned k = 0; k < *nborrow; k++)
-        if (borrowed[k] == v) sw_die(line, "overlapping inout access to '%s'", v->name);
+        if (borrowed[k].root == v && arg.lv_off < borrowed[k].offset + borrowed[k].width &&
+            borrowed[k].offset < arg.lv_off + arg.n) sw_die(line, "overlapping inout access to '%s'", v->name);
     if (sw_is_array(p, type)) {
         if (!sw_is_array(p, v->type) || arg.n != 2)
             sw_die(line, "inout parameter %u of '%s' requires an array variable", i, f->name);
         if (!v->is_var) sw_die(line, "inout array requires a mutable variable");
         /* Whole-array replacement invalidates the literal capacity. */
         v->type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
-    } else if (v->type != type || !v->is_var) {
+    } else if (arg.type != type || !sw_mutable_receiver(p, arg)) {
         sw_die(line, "inout %s requires a mutable variable of the exact parameter type",
                type == SW_TYPE_INT ? "Int" : type == SW_TYPE_STRING ? "String" :
                p->types[type].kind == SW_T_SET ? "Set" :
@@ -1203,7 +1205,7 @@ SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
                p->types[type].kind == SW_T_STRING_INDEX ? "String.Index" :
                p->types[type].kind == SW_T_VALUE_ARRAY ? "array" : "struct");
     }
-    borrowed[(*nborrow)++] = v;
+    borrowed[(*nborrow)++] = (SwBorrow){v, arg.lv_off, type, arg.n};
     return arg;
 }
 
@@ -1218,7 +1220,7 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                f->nparams, nargs);
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
-    SwVar *borrowed[16];
+    SwBorrow borrowed[16];
     unsigned nborrow = 0;
     for (unsigned i = 0; i < nargs; i++) {
         SwVal a = sw_call_argument(p, f, i, args[i], borrowed, &nborrow, line);
