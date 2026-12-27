@@ -3925,6 +3925,13 @@ SwVal sw_primary(SwiftParser *p) {
                                              p->types[local->type].kind == SW_T_MAIN_CALLBACK ||
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
+            if (!local && p->initializing_value) {
+                int owner = p->initializing_value->type;
+                SwStruct *sd = &p->structs[p->types[owner].ref];
+                int mi = sw_struct_member_index(sd, tok.text, 0);
+                if (mi >= 0)
+                    return sw_value_call_method(p, owner, sd->name, &sd->methods[mi], sw_initialized_self(p, line), line);
+            }
             SwVar *self = sw_find_var(p, "self");
             SwTransform op;
             if (!local && self && self->type >= 0 && p->types[self->type].kind == SW_T_VALUE_ARRAY &&
@@ -4004,7 +4011,12 @@ SwVal sw_primary(SwiftParser *p) {
                     for (int j = 0; j < field.n; j++) field.w[j] = sw_read_slot(value->slots[sd->field_off[fi]+j]);
                     return field;
                 }
-                if (explicit_self) sw_die(line, "expected initialized stored field");
+                if (explicit_self) {
+                    int mi = sw_struct_member_index(sd, p->lex.t.text, 0);
+                    if (mi < 0) sw_die(line, "expected initialized stored field or method");
+                    sw_next(&p->lex);
+                    return sw_value_call_method(p, value->type, sd->name, &sd->methods[mi], sw_initialized_self(p, line), line);
+                }
             }
             if (p->static_owner) {
                 SwStaticLet *item = sw_static_let(p, p->static_owner, tok.text);

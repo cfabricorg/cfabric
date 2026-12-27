@@ -1830,6 +1830,14 @@ done:
 /* Initialization writes directly into the result, without running didSet. */
 /* Keep partially initialized storage out of ordinary lookup. Branches
  * share slots, but only fields assigned on every path may be read. */
+SwVal sw_initialized_self(SwiftParser *p, int line) {
+    SwVar *self = p->initializing_value;
+    SwStruct *sd = &p->structs[p->types[self->type].ref];
+    for (int i = 0; i < sd->nfields; i++)
+        if (!(p->initialized_fields & (UINT64_C(1) << i))) sw_die(line, "uninitialized field '%s'", sd->fields[i].name);
+    return sw_read_var(p, self);
+}
+
 static void sw_init_store(SwiftParser *p, SwStruct *sd, int i, SwVal value, int line) {
     value = sw_convert(p, value, sd->fields[i].type, line);
     value = sw_copy_aggregate_field(p, value, value.type, line);
@@ -1962,9 +1970,7 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated initializer");
         sw_stmt(p);
     }
-    result = sw_read_var(p, p->initializing_value);
-    for (int i = 0; i < sd->nfields; i++)
-        if (!(p->initialized_fields & (UINT64_C(1) << i))) sw_die(line, "uninitialized field '%s'", sd->fields[i].name);
+    result = sw_initialized_self(p, line);
     p->initializing_value = outer_value;
     p->initialized_fields = outer_fields;
     p->possible_fields = outer_possible;

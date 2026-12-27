@@ -10053,6 +10053,26 @@ print(state(2) == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_init_method():
+    source = r"""struct Counter {
+    var value: Int
+    init(_ initial: Int) {
+        value = initial
+        bump()
+        self.bump()
+    }
+    mutating func bump() { value += 1 }
+}
+print(Counter(3).value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13514,6 +13534,7 @@ def run_fast_tier(s2_cases):
     check_map_string_init()
     check_regex_presence()
     check_optional_enum_context()
+    check_init_method()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
