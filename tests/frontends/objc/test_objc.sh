@@ -287,3 +287,7 @@ done
 "$cf" --objc-compiler=cfabric --linker=cfabric -o "$dir/copyproto" tests/frontends/objc/copyproto.m
 "$dir/copyproto"
 "$cf" --objc-compiler=cfabric tests/frontends/objc/copyproto.m
+
+"$cf" --objc-compiler=cfabric tests/frontends/objc/synthesis.m
+"$cf" --objc-compiler=cfabric -o "$dir/synthesis" tests/frontends/objc/synthesis.m
+"$dir/synthesis"

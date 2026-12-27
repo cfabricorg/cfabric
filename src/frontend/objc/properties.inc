@@ -23,17 +23,52 @@ static unsigned oc_property(ObjClass *cls, unsigned i) {
     oc_name(i-1, name, sizeof(name));
     snprintf(backing, sizeof(backing), "_%s", name);
     snprintf(setter, sizeof(setter), "set%c%s", toupper((unsigned char)name[0]), name+1);
-    unsigned k = cls->nfield;
-    oc_field(cls, a, i-1, backing);
+    unsigned k = 0;
+    while (k < cls->nfield && strcmp(cls->fields[k].name,backing)) k++;
+    if (k == cls->nfield) oc_field(cls, a, i-1, backing);
+    else if (*cls->fields[k].property || cls->fields[k].encoding != oc_encoding(a,i-1))
+        cf_die(oc_line, "duplicate or incompatible property '%s'", name);
     if (ownership && cls->fields[k].encoding != '@') cf_die(oc_line, "expected object property");
     cls->fields[k].ownership = ownership;
-    cls->fields[k].property = true;
+    strcpy(cls->fields[k].property, name);
     cls->fields[k].readonly = readonly;
     oc_emit("- ("); oc_copy(a, i-1); oc_emit(")%s;", name);
     if (!readonly) {
         oc_emit("- (void)%s:(", setter); oc_copy(a, i-1); oc_emit(")value;");
     }
     return i + 1;
+}
+
+static unsigned oc_property_directive(ObjClass *cls, unsigned i) {
+    bool dynamic = oc_at(i, "dynamic");
+    i += 2;
+    do {
+        unsigned k = 0;
+        while (k < cls->nfield && !oc_is(i,cls->fields[k].property)) k++;
+        if (k == cls->nfield) cf_die(oc_line, "unknown Objective-C property");
+        unsigned field = i++;
+        if (!dynamic && oc_kind(i) == TOK_ASSIGN) { field = i+1; i += 2; }
+        if (dynamic) {
+            cls->fields[k].dynamic = true;
+            cls->fields[k].ownership = 0;
+        } else {
+            unsigned existing = 0;
+            while (existing < cls->nfield && !oc_is(field, cls->fields[existing].name)) existing++;
+            if (existing < cls->nfield && existing != k) {
+                if (*cls->fields[existing].property ||
+                    cls->fields[existing].encoding != cls->fields[k].encoding)
+                    cf_die(oc_line,"incompatible backing ivar");
+                cls->fields[existing] = cls->fields[k];
+                cls->fields[k] = cls->fields[--cls->nfield];
+                k = existing;
+            }
+            oc_name(field,cls->fields[k].name,sizeof(cls->fields[k].name));
+        }
+        if (oc_kind(i) != TOK_COMMA) break;
+        i++;
+    } while (true);
+    if (oc_kind(i) != TOK_SEMI) cf_die(oc_line,"expected ';' after property directive");
+    return i+1;
 }
 
 static bool oc_has_method(unsigned first, const char *sel) {
@@ -43,7 +78,7 @@ static bool oc_has_method(unsigned first, const char *sel) {
 }
 
 static void oc_accessor(ObjClass *cls, unsigned first, unsigned k, bool setter) {
-    const char *name = cls->fields[k].name + 1;
+    const char *name = cls->fields[k].property;
     char sel[72];
     if (setter) snprintf(sel, sizeof(sel), "set%c%s:", toupper((unsigned char)*name), name+1);
     else strcpy(sel, name);
@@ -85,7 +120,7 @@ static void oc_accessor(ObjClass *cls, unsigned first, unsigned k, bool setter) 
 static void oc_synthesize(ObjClass *cls, unsigned first) {
     bool cleanup = false;
     for (unsigned k = 0; k < cls->nfield; k++) {
-        if (!cls->fields[k].property) continue;
+        if (!*cls->fields[k].property || cls->fields[k].dynamic) continue;
         oc_accessor(cls, first, k, false);
         if (!cls->fields[k].readonly) oc_accessor(cls, first, k, true);
         cleanup |= cls->fields[k].ownership != 0;

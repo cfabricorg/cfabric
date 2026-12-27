@@ -4,7 +4,7 @@
 #include <stdarg.h>
 typedef struct {
     char name[64], parent[64];
-    struct { char name[64], encoding, ownership; bool property, readonly; unsigned type, end; } fields[64];
+    struct { char name[64], property[64], encoding, ownership; bool readonly, dynamic; unsigned type, end; } fields[64];
     unsigned nfield, nproto;
     char protocols[16][64];
     bool implemented;
@@ -114,7 +114,7 @@ static bool oc_ivar(ObjClass *cls, unsigned i) {
     if (oc_kind(i) != TOK_IDENT || (i && (oc_kind(i-1) == TOK_DOT ||
         oc_kind(i-1) == TOK_ARROW)) || oc_kind(i+1) == TOK_COLON) return false;
     for (unsigned k = 0; k < cls->nfield; k++) {
-        if (oc_is(i, cls->fields[k].name)) {
+        if (!cls->fields[k].dynamic && oc_is(i, cls->fields[k].name)) {
             oc_access(cls, k);
             return true;
         }
@@ -200,10 +200,11 @@ static unsigned oc_implementation(unsigned i) {
         if (oc_is(i, oc_classes[j].name)) cls = &oc_classes[j];
     if (!cls || cls->implemented) cf_die(oc_line, "expected one implementation per declared class");
     cls->implemented = true;
+    i++;
+    while (oc_at(i,"synthesize") || oc_at(i,"dynamic")) i = oc_property_directive(cls,i);
     for (unsigned k = 0; k < cls->nfield; k++)
         oc_emit("static long __cf_offset_%s_%u;", cls->name, k);
     unsigned first = oc_nmethod;
-    i++;
     while (oc_kind(i) == TOK_PLUS || oc_kind(i) == TOK_MINUS) i = oc_method(i, cls);
     if (!oc_at(i, "end")) cf_die(oc_line, "expected @end after implementation");
     oc_synthesize(cls, first);
@@ -211,6 +212,7 @@ static unsigned oc_implementation(unsigned i) {
             "Class c = objc_allocateClassPair(objc_getClass(\"%s\"), \"%s\", 0);"
             "if (!c) abort();", cls->name, cls->parent, cls->name);
     for (unsigned k = 0; k < cls->nfield; k++) {
+        if (cls->fields[k].dynamic) continue;
         char enc = cls->fields[k].encoding;
         unsigned shift = enc == 'B' ? 0 : strchr("iIf", enc) ? 2 : 3;
         oc_emit("if (!class_addIvar(c, \"%s\", %u, %u, \"%c\")) abort();",
@@ -223,7 +225,7 @@ static unsigned oc_implementation(unsigned i) {
                 cls->protocols[j]);
     oc_emit("objc_registerClassPair(c);");
     for (unsigned k = 0; k < cls->nfield; k++)
-        oc_emit("__cf_offset_%s_%u = ivar_getOffset(class_getInstanceVariable(c, \"%s\"));",
+        if (!cls->fields[k].dynamic) oc_emit("__cf_offset_%s_%u = ivar_getOffset(class_getInstanceVariable(c, \"%s\"));",
                 cls->name, k, cls->fields[k].name);
     oc_emit("}");
     return i + 2;
