@@ -3691,7 +3691,7 @@ static CppType parse_seq_type(int kind) {
 /* builtin computed type traits: is_integral<T> etc. as synthetic
  * structs with a static const bool value computed at parse time */
 static bool trait_is_integral_t(const CppType *t) {
-    if (t->ptr > 0 || t->ndims > 0 || t->is_member_ptr) return false;
+    if (t->is_ref || t->ptr > 0 || t->ndims > 0 || t->is_member_ptr) return false;
     switch (t->base) {
     case TY_BOOL: case TY_I8: case TY_U8: case TY_I16: case TY_U16:
     case TY_I32: case TY_U32: case TY_I64: case TY_U64:
@@ -3700,7 +3700,7 @@ static bool trait_is_integral_t(const CppType *t) {
     }
 }
 static bool trait_is_floating_t(const CppType *t) {
-    return t->ptr == 0 && t->ndims == 0 && (t->base == TY_F32 || t->base == TY_F64);
+    return !t->is_ref && t->ptr == 0 && t->ndims == 0 && (t->base == TY_F32 || t->base == TY_F64);
 }
 static bool trait_is_signed_t(const CppType *t) {
     if (trait_is_floating_t(t)) return true;
@@ -3921,12 +3921,15 @@ static bool trait_compute(const char *n, const CppType *a) {
         return a->struct_id >= 0 && a->ptr == 0 && P->structs[a->struct_id].is_union;
     if (!strcmp(n, "is_scalar"))
         return trait_is_integral_t(a) || trait_is_floating_t(a) ||
-               a->ptr > 0 || a->is_ref || a->is_member_ptr;
-    if (!strcmp(n, "is_object"))
-        return (!a->is_ref && a->base != TY_VOID) || a->struct_id >= 0;
+               a->ptr > 0 || a->is_member_ptr;
+    if (!strcmp(n, "is_object")) {
+        if (a->is_ref) return false;
+        if (a->fn_sig > 0 && a->ptr == 0 && a->struct_id < 0) return false;
+        return a->base != TY_VOID || a->struct_id >= 0 || a->ptr > 0 || a->ndims > 0;
+    }
     if (!strcmp(n, "is_fundamental"))
-        return trait_is_integral_t(a) || trait_is_floating_t(a) ||
-               a->base == TY_VOID;
+        return !a->is_ref && (trait_is_integral_t(a) || trait_is_floating_t(a) ||
+               a->base == TY_VOID || a->is_nullptr_t);
     if (!strcmp(n, "is_enum"))
         return a->struct_id >= 0 && !a->ptr && !a->ndims && P->structs[a->struct_id].is_enum_type;
     if (!strcmp(n, "is_trivial") || !strcmp(n, "is_standard_layout")) {
