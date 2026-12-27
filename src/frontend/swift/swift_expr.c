@@ -223,6 +223,8 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
         return sw_literal_value(p, token, line);
     if (token->kind == SW_STATIC_STRINGS)
         return sw_string_array_constant(p, type, token, line);
+    if (p->types[type].kind == SW_T_CALLBACK && token->kind == SW_SYM)
+        return sw_noop_value(p, type, line);
     if (token->kind == SW_SYM)
         return sw_convert(p, (SwVal){.type = p->types[type].kind == SW_T_DICT ?
                           SW_TYPE_EMPTY_DICT : SW_TYPE_EMPTY_ARRAY, .n = 2,

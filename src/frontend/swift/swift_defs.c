@@ -723,6 +723,8 @@ static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int lin
     init->core = g_cf.core_count++;
     sw_next(&p->lex);
     init->signature = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+        sw_skip_parameters(p);
     while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
         sw_next(&p->lex);
     sw_skip_block(p);
@@ -1120,15 +1122,63 @@ static SwStaticLet *sw_qualified_default(SwiftParser *p, SwStruct *sd) {
     return sw_static_let(p, owner, look.t.text);
 }
 
+static int sw_escaping_attribute(SwiftParser *p) {
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "@")) return 0;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "escaping")) return 0;
+    sw_next(&look);
+    p->lex = look;
+    return 1;
+}
+
+static void sw_emit_noop(SwiftParser *p, SwType param, SwSave body);
+
+static void sw_parse_noop(SwiftParser *p, int type, int line) {
+    SwType param = p->types[type];
+    SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+    sw_expect_sym(p, "{");
+    if (param.ref) {
+        int arg = param.ref - 1;
+        for (;;) {
+            if (strcmp(p->lex.t.text, "_")) sw_die(line, "expected ignored callback parameter");
+            sw_next(&p->lex);
+            if (p->types[arg].kind != SW_T_PARAM_LIST) break;
+            arg = p->types[arg].inner;
+            sw_expect_sym(p, ",");
+        }
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))
+            sw_die(line, "expected 'in' in callback default");
+        body.pos = p->lex.pos;
+        body.line = p->lex.line;
+        sw_next(&p->lex);
+    }
+    sw_expect_sym(p, "}");
+    if (p->collecting_declarations) p->pending_noop[type] = body;
+    else sw_emit_noop(p, param, body);
+}
+
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
     int annotated = sw_accept_sym(p, ":");
     if (parameter && !annotated) sw_die(p->lex.t.line, "expected initializer parameter type");
+    int escaping = parameter && sw_escaping_attribute(p);
     int type = parameter ? sw_parse_type(p) : annotated ? sw_stored_type(p, &sd->deferred[i], sd->fields[i].name) : -1;
+    if (escaping && p->types[type].kind != SW_T_CALLBACK && p->types[type].kind != SW_T_MAIN_CALLBACK)
+        sw_die(p->lex.t.line, "@escaping requires a function type");
     SwToken *dest = parameter ? &parameter->defaults[i] : &sd->defaults[i];
     if (!sw_accept_sym(p, "=")) {
         if (!annotated) sw_die(p->lex.t.line, "expected a field type or initializer");
+        return type;
+    }
+    if (parameter && p->types[type].kind == SW_T_CALLBACK && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, "{") && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+        SwType result = p->types[p->types[type].inner];
+        if (result.kind != SW_T_EFFECT_RESULT || result.ref != SW_ASYNC || p->types[result.inner].kind != SW_T_UNIT)
+            sw_die(p->lex.t.line, "expected an async Void callback default");
+        *dest = p->lex.t;
+        sw_parse_noop(p, type, dest->line);
         return type;
     }
     int negative = sw_accept_sym(p, "-");
@@ -1792,16 +1842,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if (nparams == 16) sw_die(line, "too many parameters");
         if (labels) snprintf(labels[nparams], 48, "%s", first.text);
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
-        int escaping = 0;
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
-            SwLexer look = p->lex;
-            sw_next(&look);
-            if (look.t.kind == SW_ID && !strcmp(look.t.text, "escaping")) {
-                escaping = 1;
-                sw_next(&look);
-                p->lex = look;
-            }
-        }
+        int escaping = sw_escaping_attribute(p);
         ptypes[nparams] = sw_parse_type(p);
         if (escaping && p->types[ptypes[nparams]].kind != SW_T_CALLBACK)
             sw_die(line, "@escaping requires a function type");
@@ -1881,21 +1922,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        p->types[param.inner].ref == SW_ASYNC &&
                        p->types[p->types[param.inner].inner].kind == SW_T_UNIT &&
                        cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
-                SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
-                sw_expect_sym(p, "{");
-                if (param.ref) {
-                    if (strcmp(p->lex.t.text, "_")) sw_die(line, "expected ignored callback parameter");
-                    sw_next(&p->lex);
-                    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))
-                        sw_die(line, "expected 'in' in callback default");
-                    /* Replay an empty body after consuming the ignored parameter. */
-                    body.pos = p->lex.pos;
-                    body.line = p->lex.line;
-                    sw_next(&p->lex);
-                }
-                sw_expect_sym(p, "}");
-                if (p->collecting_declarations) p->pending_noop[ptypes[nparams]] = body;
-                else sw_emit_noop(p, param, body);
+                sw_parse_noop(p, ptypes[nparams], line);
             } else sw_die(line, "unsupported parameter default");
             if (actor) actor->actor_nil_defaults |= 1u << nparams;
             else default_mask |= 1u << nparams;

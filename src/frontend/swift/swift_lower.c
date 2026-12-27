@@ -1003,6 +1003,16 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
 
 
 
+SwVal sw_noop_value(SwiftParser *p, int type, int line) {
+    int param = p->types[type].ref;
+    int width = param ? sw_type_nvals(p, param - 1) : 0;
+    if (width > MAX_CALL_ARGS || !p->empty_callback_core[width])
+        sw_die(line, "missing empty callback implementation");
+    uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
+                               WIRE_NONE, WIRE_NONE, p->empty_callback_core[width]);
+    return (SwVal){.type = type, .n = 1, .w = {address}};
+}
+
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY) {
@@ -1026,13 +1036,7 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
                                        WIRE_NONE, WIRE_NONE, f->default_int[index]);
             return (SwVal){.type = type, .n = 1, .w = {address}};
         }
-        int param = p->types[type].ref;
-        int width = param ? sw_type_nvals(p, param - 1) : 0;
-        if (width > MAX_CALL_ARGS || !p->empty_callback_core[width])
-            sw_die(line, "missing empty callback implementation");
-        uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
-                                   WIRE_NONE, WIRE_NONE, p->empty_callback_core[width]);
-        return (SwVal){.type = type, .n = 1, .w = {address}};
+        return sw_noop_value(p, type, line);
     }
     return sw_optional_none(p, type, line);
 }

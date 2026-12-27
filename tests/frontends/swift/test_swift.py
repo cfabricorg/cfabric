@@ -3091,6 +3091,27 @@ print(Keys.name.stringValue)
     r = compiler("--lang=swift", "-e", invalid)
     assert r.returncode != 0 and "requires a CodingKey" in r.stderr, r.stderr
 
+def check_async_default():
+    if sys.platform != "darwin":
+        return
+    source = r"""struct Job {
+    let count: Int
+    let report: @Sendable (Int, Int) async -> Void
+    init(count: Int, report: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) {
+        self.count = count
+        self.report = report
+    }
+}
+let job = Job(count: 4)
+await job.report(1, 2)
+print(job.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\n", (r.stdout, r.stderr)
+    invalid = source.replace("_, _ in", "_ in")
+    r = compiler("--lang=swift", "-e", invalid)
+    assert r.returncode != 0, r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6166,6 +6187,7 @@ def run_fast_tier(s2_cases):
     check_url_protocol()
     check_optional_field()
     check_keyed_signature()
+    check_async_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
