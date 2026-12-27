@@ -1060,6 +1060,8 @@ print(await x.tick(), await y.tick(), await s.tick())
 
 
 def check_actor_noop():
+    if sys.platform != "darwin":
+        return
     source = """typealias Handler = @Sendable (Int) async -> Void
 actor Runtime {
     func run(_ value: Int, emit: @escaping Handler = { _ in }) async -> Int {

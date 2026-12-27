@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentRuntime.swift:96` declares `nonisolated let supervisor: AgentSupervisor`. |
+| MaiCore | 147 | `AgentModels.swift:507` needs `AutoModelSelection` during layout of the first `AgentRuntime.run` result. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -40,8 +40,8 @@ extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan reaches the 52nd sorted source file. This measures
-the location of the first error. CFabric has yet to resolve all declarations
+The declaration scan reaches `AgentRuntime.swift`, the 52nd sorted file.
+The diagnostic points back to an earlier model declaration. CFabric has yet to resolve all declarations
 or check the method bodies. The declaration pass accepts the generic
 static method `resolvedName<Names: Collection>` in `AgentPrompts.swift`,
 including `Names.Element == String`. Instantiating its original body with
@@ -56,11 +56,19 @@ Sendable classes and optional enum replies. Each actor instance has its
 own shared reference. Queued arguments are copied at send time, so a
 mutable capture can differ from Swift's scheduled child task.
 
-The declaration pass now reaches the supervisor in `AgentRuntime`.
-`AgentSupervisor.swift` declares this actor later. The initializer takes
-a supervisor argument with an `AgentSupervisor()` default and assigns it
-to a nonisolated field. Supporting that pattern requires sharing the
-supplied handle as well as resolving its type.
+The first `run` declaration at `AgentRuntime.swift:110` accepts the
+`{ _ in }` callback default. Computing the width of `async throws ->
+AgentResult` requires `AutoModelSelection` before the scan reaches
+`AutoModel.swift:51`. A separate probe ending after this method reproduced
+the error. Replacing just the result with `Int` exposed the actor parameter
+restriction on `[AgentMessage]`.
+
+The supervisor field and initializer signature are now recorded for later
+resolution. In reduced native tests the initializer accepts a default
+approval handler, a supervisor declared later and a Boolean flag. Supplying
+a supervisor shares its identity across runtimes and skips reservation of
+the default mailbox. Omitting it constructs an independent supervisor.
+The real initializer and the full event payload still need verification.
 
 Before this point CFabric records the child actor constructor, nested
 types, dictionaries, optional caches, `InternetAccessPolicy()`, optional

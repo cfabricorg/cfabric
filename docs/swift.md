@@ -646,11 +646,13 @@ S2 additions:
   `__actor_dispatch` are two pipeline kernels connected by one `cf_fifo_*`
   mailbox per actor instance plus the reply mailbox. An actor can declare
   `static let shared = Counter()` with its own nonthrowing zero-argument
-  initializer. Actor initializers can omit trailing arguments with literal
-  `Int` defaults, including for static instances. Free and static functions
-  also accept integer and Boolean literal defaults.
-  Each such declaration reserves a mailbox and initializes
-  its state once on first access. An immutable field such as
+  initializer. Each static instance reserves a mailbox and initializes
+  its state once on first access. Native actor initializers support labeled
+  omissions of integer and Boolean defaults, actor constructors and
+  conforming struct constructors for protocols inheriting `Sendable`.
+  Supplying an actor handle skips construction and mailbox reservation
+  for its default. Free and static functions also accept integer and
+  Boolean literal defaults. An immutable field such as
   `let sources = Sources()` reserves a child mailbox per parent instance
   on native targets. The caller initializes children before sending the
   parent initializer, including when a child type is declared later.
@@ -668,11 +670,16 @@ S2 additions:
   Read-only computed properties run on the dispatcher when accessed with
   `await`. Native getters can return optional value structs. Stored fields
   accept `private(set)` and remain isolated. Native actors also support
-  `nonisolated let changes = Signal()` for an already declared class marked
-  `Sendable` or `@unchecked Sendable`. The caller creates one object per
+  `nonisolated let changes = Signal()` for a class marked `Sendable` or
+  `@unchecked Sendable`, including classes declared later. The caller creates one object per
   actor handle before sending the initializer request. Both sides read the
   same reference without a mailbox round trip. CFabric trusts the declared
   conformance. The class must synchronize its own mutable state.
+  A nonisolated actor handle can instead be assigned once from an
+  initializer argument. Use direct `self.field = value` assignments before
+  control flow. On macOS, actor methods accept trailing empty async
+  callback defaults such as `{ _ in }` for one ignored argument and a
+  `Void` result.
   Mutable local sets and isolated set fields support `insert` and `remove`.
   Inserting an existing member returns it with `inserted == false` and
   skips allocating a new snapshot. Removal returns the optional old member.
