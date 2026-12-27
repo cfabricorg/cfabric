@@ -5022,7 +5022,8 @@ uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
 
 static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int line) {
     int range = sw_is_range(p, v.type);
-    int elem = range || sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+    int data = p->types[v.type].kind == SW_T_DATA;
+    int elem = range || data || sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
     if (sw_managed_type(p, elem)) sw_die(line, "managed slice elements are unsupported");
     int drop = field[0] == 'd';
     uint16_t count = sw_slice_count(p, drop, line);
@@ -5036,6 +5037,11 @@ static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int lin
     else if (!strcmp(field, "prefix"))
         end = sw_node(OP_ADD, FLAG_PURE, 0, start, count, WIRE_NONE, 0);
     else start = sw_node(OP_SUB, FLAG_PURE, 0, end, count, WIRE_NONE, 0);
+    if (data) {
+        uint16_t base = sw_array_elem_addr(p, v.w[0], start, line);
+        uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, end, start, WIRE_NONE, 0);
+        return (SwVal){.type = v.type, .n = 2, .w = {base, size}};
+    }
     if (range) return (SwVal){.type = v.type, .n = 2, .w = {start, end}};
     return (SwVal){.type = sw_type_intern(p, SW_T_VALUE_SLICE, 0, elem), .n = 3,
                    .w = {v.w[0], end, start}};
@@ -5684,7 +5690,7 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_string_join(p, v, sep, line);
             continue;
         }
-        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA || sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_VALUE_SLICE ||
                             (sw_is_range(p, v.type) && !p->types[v.type].inner && p->types[v.type].ref == SW_TYPE_INT)) &&
             (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast") ||
@@ -5894,6 +5900,15 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "write")) {
             v = sw_data_file(p, &v, 0, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "starts")) {
+            sw_expect_sym(p, "(");
+            sw_expect_word(p, "with");
+            sw_expect_sym(p, ":");
+            SwVal prefix = sw_convert(p, sw_expr(p, 1), v.type, line);
+            sw_expect_sym(p, ")");
+            v = sw_string_has_affix(p, v, prefix, 0, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "append")) {
