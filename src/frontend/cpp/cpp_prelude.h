@@ -72,6 +72,10 @@ static const char cf_prelude_algorithm[] =
     "}\n"
     "template <typename T> const T &min(const T &a, const T &b) { return b < a ? b : a; }\n"
     "template <typename T> const T &max(const T &a, const T &b) { return a < b ? b : a; }\n"
+    "template <typename T, typename Cmp> const T &min(const T &a, const T &b, Cmp cmp) { return cmp(b, a) ? b : a; }\n"
+    "template <typename T, typename Cmp> const T &max(const T &a, const T &b, Cmp cmp) { return cmp(a, b) ? b : a; }\n"
+    "template <typename T> std::pair<const T &, const T &> minmax(const T &a, const T &b) { return (b < a) ? std::pair<const T &, const T &>(b, a) : std::pair<const T &, const T &>(a, b); }\n"
+    "template <typename T, typename Cmp> std::pair<const T &, const T &> minmax(const T &a, const T &b, Cmp cmp) { return cmp(b, a) ? std::pair<const T &, const T &>(b, a) : std::pair<const T &, const T &>(a, b); }\n"
     "template <typename It> It min_element(It first, It last) {\n"
     "  if (first == last) return last;\n"
     "  It best = first; ++first;\n"
@@ -136,6 +140,28 @@ static const char cf_prelude_numeric[] =
     "}\n"
     "#endif\n";
 
+static const char cf_prelude_functional[] =
+    "#ifndef __CF_PRELUDE_FUNCTIONAL\n"
+    "#define __CF_PRELUDE_FUNCTIONAL 1\n"
+    "namespace std {\n"
+    "template <typename T> struct greater { bool operator()(const T &a, const T &b) const { return a > b; } };\n"
+    "template <typename T> struct less { bool operator()(const T &a, const T &b) const { return a < b; } };\n"
+    "template <typename T> struct greater_equal { bool operator()(const T &a, const T &b) const { return a >= b; } };\n"
+    "template <typename T> struct less_equal { bool operator()(const T &a, const T &b) const { return a <= b; } };\n"
+    "template <typename T> struct equal_to { bool operator()(const T &a, const T &b) const { return a == b; } };\n"
+    "template <typename T> struct not_equal_to { bool operator()(const T &a, const T &b) const { return a != b; } };\n"
+    "template <typename T> struct plus { T operator()(const T &a, const T &b) const { return a + b; } };\n"
+    "template <typename T> struct minus { T operator()(const T &a, const T &b) const { return a - b; } };\n"
+    "template <typename T> struct multiplies { T operator()(const T &a, const T &b) const { return a * b; } };\n"
+    "template <typename T> struct divides { T operator()(const T &a, const T &b) const { return a / b; } };\n"
+    "template <typename T> struct modulus { T operator()(const T &a, const T &b) const { return a % b; } };\n"
+    "template <typename T> struct negate { T operator()(const T &a) const { return -a; } };\n"
+    "template <typename T> struct logical_and { bool operator()(const T &a, const T &b) const { return a && b; } };\n"
+    "template <typename T> struct logical_or { bool operator()(const T &a, const T &b) const { return a || b; } };\n"
+    "template <typename T> struct logical_not { bool operator()(const T &a) const { return !a; } };\n"
+    "}\n"
+    "#endif\n";
+
 static const char cf_prelude_iterator[] =
     "#ifndef __CF_PRELUDE_ITERATOR\n"
     "#define __CF_PRELUDE_ITERATOR 1\n"
@@ -158,6 +184,7 @@ static const CfPrelude cf_preludes[] = {
     {"algorithm", "__CF_PRELUDE_ALGORITHM", cf_prelude_algorithm},
     {"numeric", "__CF_PRELUDE_NUMERIC", cf_prelude_numeric},
     {"iterator", "__CF_PRELUDE_ITERATOR", cf_prelude_iterator},
+    {"functional", "__CF_PRELUDE_FUNCTIONAL", cf_prelude_functional},
     {NULL, NULL, NULL}
 };
 

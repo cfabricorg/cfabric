@@ -521,6 +521,8 @@ static bool eval_const(CppExpr *e, int64_t *out) {
 static CppExpr *parse_expr(bool allow_comma);
 static CppExpr *parse_assign_expr(void);
 static CppStmt *parse_stmt(void);
+static CppExpr *parse_static_assert_tail(int line, char *msg, size_t msgcap);
+static void check_static_assert_now(CppExpr *cond, const char *msg, int line);
 static CppStmt *new_stmt(int kind, int line);
 static void stmt_push(CppStmt *parent, CppStmt *child);
 static CppType parse_type_name(bool *ok);
@@ -1690,6 +1692,9 @@ static int make_array_struct(CppType elem, CppExpr *size_expr, int64_t const_n) 
 int cpp_make_array_struct_for(CppType elem, int64_t n) {
     return make_array_struct(elem, NULL, n);
 }
+int cpp_make_pair_struct_for(CppType first, CppType second) { return make_pair_struct(first, second); }
+int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : "map", kind); }
+
 
 /* Parse `<Elem, N>` after a consumed `array` name, plus optional
  * `::value_type`/`::size_type`/`::iterator` suffix. */
@@ -1912,6 +1917,13 @@ static void parse_aggregate_members(CppStruct *s) {
             continue;
         }
         if (accept(TOP_SEMI)) continue;
+        if (is_ident("static_assert") || is_ident("_Static_assert")) {
+            advance();
+            char smsg[128];
+            CppExpr *scond = parse_static_assert_tail(cur()->line, smsg, sizeof(smsg));
+            check_static_assert_now(scond, smsg, cur()->line);
+            continue;
+        }
         if (is_ident("friend")) {
             advance();
             if (is_ident("template"))
@@ -2814,7 +2826,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     if (!seen) {
         return t; /* TY_VOID with no words consumed; caller checks */
     }
-    if (t.base != TY_VOID || floats || doubles || shorts || ints || chars || nlong > 0) {
+    if (t.base != TY_VOID || floats || doubles || shorts || ints || chars || nlong > 0 || nsigned != 0) {
         if (floats) t.base = TY_F32;
         else if (doubles) t.base = nlong > 0 ? TY_F64 : TY_F64;
         else if (chars) t.base = nsigned < 0 ? TY_U8 : TY_I8;
@@ -3193,7 +3205,8 @@ static bool is_decl_start(void) {
     if (tok_at(1)->kind == TOP_LT && cpp_find_class_template(t->text) >= 0) return true;
     if (!strcmp(t->text, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
         tok_at(2)->kind == TOP_IDENT &&
-        (typedef_find_scoped(tok_at(2)->text) || is_stl_name(tok_at(2)->text))) return true;
+        (typedef_find_scoped(tok_at(2)->text) || is_stl_name(tok_at(2)->text) ||
+         (tok_at(3)->kind == TOP_LT && cpp_find_class_template(tok_at(2)->text) >= 0))) return true;
     if (tpl_active_count > 0) {
         for (int i = 0; i < tpl_active_count; i++)
             if (!strcmp(t->text, tpl_active_names[i])) return true;
@@ -3220,6 +3233,31 @@ static bool is_decl_start(void) {
         if (struct_find_qname(qq) >= 0 || typedef_find_qname(qq)) return true;
     }
     return false;
+}
+
+/* parse `(cond [, msg]) ;` after static_assert keyword; returns cond */
+static CppExpr *parse_static_assert_tail(int line, char *msg, size_t msgcap) {
+    if (msg && msgcap) msg[0] = '\0';
+    expect(TOP_LPAREN, "'(' after static_assert");
+    CppExpr *cond = parse_assign_expr();
+    if (accept(TOP_COMMA)) {
+        CppExpr *m = parse_assign_expr();
+        if (msg && m->kind == CE_STR) {
+            size_t n = m->slen < msgcap - 1 ? m->slen : msgcap - 1;
+            memcpy(msg, m->name, n);
+            msg[n] = '\0';
+        }
+    }
+    expect(TOP_RPAREN, "')' after static_assert");
+    expect(TOP_SEMI, "';' after static_assert");
+    (void)line;
+    return cond;
+}
+
+static void check_static_assert_now(CppExpr *cond, const char *msg, int line) {
+    int64_t v;
+    if (cond && cpp_const_eval_expr(cond, &v) && !v)
+        cpp_die(line, "static_assert failed: %s", msg && msg[0] ? msg : "(no message)");
 }
 
 static CppStmt *new_stmt(int kind, int line) {
@@ -3362,6 +3400,12 @@ static CppStmt *parse_stmt(void) {
     if (t->kind == TOP_SEMI) {
         advance();
         return new_stmt(CS_EMPTY, line);
+    }
+    if (is_ident("static_assert") || is_ident("_Static_assert")) {
+        advance();
+        CppStmt *s = new_stmt(CS_STATIC_ASSERT, line);
+        s->expr = parse_static_assert_tail(line, s->label, sizeof(s->label));
+        return s;
     }
     if (t->kind == TOP_IDENT) {
         const char *w = t->text;
@@ -4464,8 +4508,9 @@ static void parse_tu_items(bool in_block) {
         }
         if (is_ident("static_assert") || is_ident("_Static_assert")) {
             advance();
-            if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
-            expect(TOP_SEMI, "';' after static_assert");
+            char smsg[128];
+            CppExpr *scond = parse_static_assert_tail(line, smsg, sizeof(smsg));
+            check_static_assert_now(scond, smsg, line);
             continue;
         }
         if (is_ident("extern") && tok_at(1)->kind == TOP_STR) {

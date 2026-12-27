@@ -1386,7 +1386,12 @@ static CppValue lower_lvalue(CppExpr *e) {
             if (!field) cpp_die(e->line, "struct '%s' has no member '%s'", strct->name, mname);
             if (!access_allowed(owner, field->access))
                 access_die(e->line, mname, owner, field->access);
-            return make_lvalue(add_off(base_addr, (int32_t)foff), field->type);
+            {
+                CppType ft = field->type;
+                /* synthetic pair ref fields store values in their slot */
+                if (ft.is_ref) { ft.is_ref = 0; ft.ref_kind = 0; }
+                return make_lvalue(add_off(base_addr, (int32_t)foff), ft);
+            }
         }
     }
     case CE_MEMBERPTR: {
@@ -3965,6 +3970,16 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
         CppType ne = subst_type(&s->vec_elem, sb);
         return cpp_make_reviter_struct_for(ne);
     }
+    if (s->is_pair) {
+        CppType nf = subst_type(&s->vec_elem, sb);
+        CppType ns2 = subst_type(&s->vec_elem2, sb);
+        return cpp_make_pair_struct_for(nf, ns2);
+    }
+    if (s->is_list || s->is_set || s->is_map) {
+        CppType ne = subst_type(&s->vec_elem, sb);
+        int kind = s->is_list ? 0 : s->is_set ? 1 : 2;
+        return cpp_make_seq_struct_for(ne, kind);
+    }
     if (s->is_array) {
         CppType ne = subst_type(&s->vec_elem, sb);
         int64_t n = s->fields[0].type.dims[0];
@@ -4770,7 +4785,9 @@ static CppValue lower_call(CppExpr *e) {
     }
     {
         bool functor_candidate =
-            callee->kind == CE_INDEX ||
+            callee->kind == CE_INDEX || callee->kind == CE_CAST ||
+            callee->kind == CE_CALL || callee->kind == CE_TERN ||
+            (callee->kind == CE_UN && callee->op == TOP_STAR) ||
             ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
              var_lookup_scoped(callee->name) != NULL);
         if (functor_candidate) {
@@ -4790,9 +4807,10 @@ static CppValue lower_call(CppExpr *e) {
                 CppFunction *method = find_method_full(pv.type.struct_id, "operator()", argt9, e->nargs, 0, &fowner);
                 if (!method)
                     cpp_die(e->line, "no viable operator() for this object type");
-                CppValue lv = lower_lvalue(callee);
+                CppValue fv = lower_expr(callee);
+                uint16_t faddr = fv.lvalue ? fv.addr : fv.wire;
                 uint16_t w = call_method_fn_sid(method,
-                    adjust_this(lv.lvalue ? lv.addr : lv.wire, pv.type.struct_id, fowner),
+                    adjust_this(faddr, pv.type.struct_id, fowner),
                     e->args, e->nargs, e->line, pv.type.struct_id);
                 return wrap_call_result(method, w, e->line);
             }
@@ -6325,6 +6343,13 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         if (init && init->kind == CE_CAST && init->a && init->a->kind == CE_INITLIST)
             init = init->a;
         bool init_is_list = init && init->kind == CE_INITLIST;
+        if (strct->is_pair && ncargs >= 0) {
+            zero_fill(addr, sz, line);
+            for (int i = 0; i < ncargs && i < strct->nfields; i++)
+                seq_store_field_init(add_off(addr, (int32_t)strct->fields[i].offset),
+                                     &strct->fields[i].type, cargs[i], line);
+            return;
+        }
         if (ncargs >= 0 || (any_ctor && init_is_list)) {
             CppExpr **use_args = cargs;
             int use_n = ncargs;
@@ -6673,6 +6698,12 @@ static void lower_stmt(CppStmt *s) {
             node(OP_RET, 0, 0, w, WIRE_NONE, 0);
             return;
         }
+    }
+    case CS_STATIC_ASSERT: {
+        int64_t v;
+        if (s->expr && cpp_const_eval_expr(s->expr, &v) && !v)
+            cpp_die(s->line, "static_assert failed: %s", s->label[0] ? s->label : "(no message)");
+        return;
     }
     case CS_THROW:
         (void)emit_throw(s->expr, s->line);

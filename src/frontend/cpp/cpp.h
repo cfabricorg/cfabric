@@ -156,7 +156,7 @@ struct CppExpr {
 enum CppStmtKind {
     CS_BLOCK, CS_DECL, CS_EXPR, CS_IF, CS_WHILE, CS_DO, CS_FOR,
     CS_SWITCH, CS_CASE, CS_BREAK, CS_CONTINUE, CS_RETURN, CS_EMPTY,
-    CS_LABEL, CS_USING, CS_GOTO, CS_TRY, CS_CATCH, CS_THROW
+    CS_LABEL, CS_USING, CS_GOTO, CS_TRY, CS_CATCH, CS_THROW, CS_STATIC_ASSERT
 };
 
 typedef struct CppDeclarator CppDeclarator;
@@ -339,6 +339,8 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap);
 void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap);
 
 int cpp_make_vector_struct_for(CppType elem);
+int cpp_make_pair_struct_for(CppType first, CppType second);
+int cpp_make_seq_struct_for(CppType elem, int kind);
 int cpp_make_reviter_struct_for(CppType elem);
 int cpp_make_array_struct_for(CppType elem, int64_t n);
 int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs);
@@ -349,5 +351,6 @@ int cpp_find_function_template(const char *plain_name);
 
 /* lowering (cpp_lower.c) */
 void cpp_lower_tu(CppTU *tu, const char *path);
+bool cpp_const_eval_expr(CppExpr *e, int64_t *out);
 
 #endif
