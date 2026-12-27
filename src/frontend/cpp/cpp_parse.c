@@ -9345,6 +9345,24 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     advance();
                     advance();
                     base = suff_t;
+                } else if (base.struct_id >= 0) {
+                    /* nested member typedef: <Struct>::<member> */
+                    char bn9[256];
+                    snprintf(bn9, sizeof(bn9), "%s", P->structs[base.struct_id].name);
+                    char *lt9 = strchr(bn9, '<');
+                    if (lt9) *lt9 = '\0';
+                    char qn9[512];
+                    snprintf(qn9, sizeof(qn9), "%s::%s", bn9, tok_at(1)->text);
+                    CppTypedef *ntd9 = typedef_find_qname(qn9);
+                    if (!ntd9) {
+                        for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
+                            if (!strcmp(P->typedefs[ti9].name, qn9)) { ntd9 = &P->typedefs[ti9]; break; }
+                    }
+                    if (ntd9) {
+                        advance();
+                        advance();
+                        base = ntd9->type;
+                    }
                 }
             }
             if (!seen) t = base;
@@ -9353,6 +9371,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 t = base;
             }
             seen = true;
+            have_type = true; /* a typedef name is a complete type: a following ident is the declarator name */
             continue;
         }
         break;
