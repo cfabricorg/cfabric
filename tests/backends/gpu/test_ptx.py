@@ -6,6 +6,15 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "atomic": ("""int f(int *g, int *expected) {
+        __atomic_store_n(g, 9, 3);
+        int a = __atomic_fetch_add(g, 2, 4);
+        int b = __atomic_compare_exchange_n(g, expected, 17, 0, 5, 2);
+        return a + b + __atomic_load_n(g, 2);
+    }""", ["st.release.gpu", "atom.acq_rel.gpu.add.u32", "fence.sc.gpu",
+           "atom.acq_rel.gpu.cas.b32", "ld.acquire.gpu"]),
+    "wide": ("long f(long *p) { return __atomic_fetch_xor(p, 5, 0); }",
+             ["atom.relaxed.gpu.xor.b64"]),
     "stack": ("int f(int *x, long i) { int tmp[32] = {0}; tmp[i] = *x; return tmp[2]; }",
               ["cvta.local.u64", ".local .align 16", "st.s32", "ld.s32"]),
     "external": ("static long f(long x) { return x * 2; } int main(void) { return f(17); }",

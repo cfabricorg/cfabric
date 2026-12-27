@@ -559,6 +559,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
     case OP_CONST: emit_const(idx, n); return;
     case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD: case OP_ATOMIC_RMW:
     case OP_ATOMIC_CAS: case OP_ATOMIC_FENCE:
+        if (s_ptx) {
+            emit_ptx_atomic(idx, n, core);
+            return;
+        }
         if (!s_msl) reject(n->op, idx, core, n);
         emit_metal_atomic(idx, n, core);
         return;

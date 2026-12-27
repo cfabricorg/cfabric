@@ -127,6 +127,9 @@ static bool emit_ptx_node(uint32_t idx, const Node *n) {
         gpu_printf("  setp.%s.%s %%p0, %%r%u, %d;\n  @%%p0 bra $L%u;\n",
                    cc_ptx(n->aux), n->aux >= CC_LO ? "u64" : "s64", a, (int16_t)n->next, (unsigned)n->imm);
         break;
+    case OP_ABS:
+        gpu_printf("  abs.s64 %%r%u, %%r%u;\n", idx, a);
+        break;
     case OP_NEG: case OP_BITNOT:
         gpu_printf("  %s %%r%u, %%r%u;\n", n->op == OP_NEG ? "neg.s64" : "not.b64", idx, a);
         break;
@@ -254,4 +257,55 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
     } else return false;
     gpu_printf("  cvt.u64.u32 %%r%u, %%t0;\n", idx);
     return true;
+}
+
+/* Device scope for communication between blocks. Sequentially consistent
+ * accesses use an SC fence followed by acquire/release operations. */
+static void emit_ptx_atomic(uint32_t idx, const Node *n, const char *core) {
+    unsigned order = atomic_order(n);
+    if (order == ATOMIC_SEQ_CST) gpu_printf("  fence.sc.gpu;\n");
+    if (n->op == OP_ATOMIC_FENCE) {
+        if (order != ATOMIC_RELAXED && order != ATOMIC_SEQ_CST)
+            gpu_printf("  fence.acq_rel.gpu;\n");
+        return;
+    }
+    bool wide = n->aux == MEM_I64;
+    if (!wide && n->aux != MEM_I32 && n->aux != MEM_U32)
+        cf_die(0, "GPU/CUDA: %s in '%s' needs a 32 or 64-bit object", cf_op_name(n->op), core);
+    unsigned bits = wide ? 64 : 32;
+    const char *sem = order == ATOMIC_RELAXED ? "relaxed" :
+                      order == ATOMIC_RELEASE || n->op == OP_ATOMIC_ST ? "release" :
+                      order <= ATOMIC_ACQUIRE || n->op == OP_ATOMIC_LD ? "acquire" : "acq_rel";
+    const char *tmp = wide ? "%wide" : "%t";
+    gpu_printf("  {\n    .reg .b64 %%wide<3>;\n");
+    if (n->op == OP_ATOMIC_LD) {
+        gpu_printf("    ld.%s.gpu.b%u %s0, [%%r%u];\n", sem, bits, tmp, n->in0);
+    } else if (n->op == OP_ATOMIC_CAS) {
+        gpu_printf("    ld.b%u %s1, [%%r%u];\n    cvt.u%u.u64 %s2, %%r%u;\n"
+                   "    atom.%s.gpu.cas.b%u %s0, [%%r%u], %s1, %s2;\n"
+                   "    setp.eq.u%u %%p0, %s0, %s1;\n"
+                   "    @!%%p0 st.b%u [%%r%u], %s0;\n    selp.u64 %%r%u, 1, 0, %%p0;\n",
+                   bits, tmp, n->in1, bits, tmp, n->in2, sem, bits, tmp, n->in0, tmp, tmp,
+                   bits, tmp, tmp, bits, n->in1, tmp, idx);
+    } else {
+        gpu_printf("    cvt.u%u.u64 %s1, %%r%u;\n", bits, tmp, n->in1);
+        if (n->op == OP_ATOMIC_ST)
+            gpu_printf("    st.%s.gpu.b%u [%%r%u], %s1;\n", sem, bits, n->in0, tmp);
+        else {
+            const char *op = "add.u";
+            if (n->op == OP_ATOMIC_RMW) {
+                switch ((unsigned)n->imm >> ATOMIC_ORDER_BITS) {
+                case ATOMIC_RMW_AND: op = "and.b"; break;
+                case ATOMIC_RMW_OR: op = "or.b"; break;
+                case ATOMIC_RMW_XOR: op = "xor.b"; break;
+                case ATOMIC_RMW_EXCHANGE: op = "exch.b"; break;
+                default: reject(n->op, idx, core, n); return;
+                }
+            }
+            gpu_printf("    atom.%s.gpu.%s%u %s0, [%%r%u], %s1;\n", sem, op, bits, tmp, n->in0, tmp);
+        }
+    }
+    if (n->op != OP_ATOMIC_CAS && n->op != OP_ATOMIC_ST)
+        gpu_printf("    cvt.u64.u%u %%r%u, %s0;\n", bits, idx, tmp);
+    gpu_printf("  }\n");
 }
