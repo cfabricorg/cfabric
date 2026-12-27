@@ -2770,6 +2770,21 @@ print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
     assert r.returncode == 0 and r.stdout == "false false\n3 2 true\n2 true false\n", (r.stdout, r.stderr)
 
 
+def check_late_static_field():
+    source = r"""struct Owner {
+    static let source = Payload(n: 42)
+    let implicit = Self.source
+    let explicit: Payload = Self.source
+}
+struct Payload { let n: Int }
+let value = Owner()
+print(value.implicit.n, value.explicit.n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42 42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("explicit: Payload", "explicit: Int"))
+    assert r.returncode != 0 and "field initializer type mismatch" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5829,6 +5844,7 @@ def run_fast_tier(s2_cases):
     check_generic_optional()
     check_integer_double_defaults()
     check_enum_set()
+    check_late_static_field()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

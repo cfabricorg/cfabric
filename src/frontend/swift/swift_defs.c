@@ -1065,6 +1065,8 @@ void sw_layout_enum(SwiftParser *p, SwEnum *en) {
     p->type_scope = outer;
 }
 
+static int sw_static_type(SwiftParser *p, SwStaticLet *item);
+
 void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     if (sd->laying_out) sw_die(sd->decl_line, "recursive value layout for '%s'", sd->name);
     int outer = p->type_scope;
@@ -1073,11 +1075,14 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     sd->total_nvals = 0;
     for (int i = 0; i < sd->nfields; i++) {
         int type = sd->fields[i].type;
-        if (type < 0) {
-            type = sw_resolve_stored_type(p, &sd->deferred[i]);
-            sd->fields[i].type = type;
-        }
         SwToken *def = &sd->defaults[i];
+        if (def->kind == SW_STATIC_INIT) {
+            int inferred = sw_static_type(p, &p->static_lets[def->value]);
+            if (type < 0 && !sd->deferred[i].name[0]) type = inferred;
+            if (type < 0) type = sw_resolve_stored_type(p, &sd->deferred[i]);
+            if (type != inferred) sw_die(def->line, "field initializer type mismatch");
+        } else if (type < 0) type = sw_resolve_stored_type(p, &sd->deferred[i]);
+        sd->fields[i].type = type;
         if (def->kind == SW_ENUM_DEFAULT) sw_resolve_enum_default(p, type, def);
         if (def->kind == SW_ID && strcmp(def->text, "nil") && strcmp(def->text, "true") &&
             strcmp(def->text, "false") && !sw_default_constructible(p, type))
@@ -1166,6 +1171,13 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!item || item->task_local || p->lex.t.kind != SW_ID) sw_die(token.line, "expected a static constant");
         token = item->literal;
         inferred = item->type;
+        if (!parameter && declare && token.kind == SW_STATIC_INIT) {
+            /* The constructor or alias may be declared later in the module.
+             * Check any explicit annotation when layout resolves both types. */
+            *dest = token;
+            sw_next(&p->lex);
+            return annotated ? type : inferred;
+        }
         if (inferred < 0) sw_die(token.line, "unresolved static field default");
     } else if (token.kind == SW_ID) {
         inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, &sd->deferred[i], sd->fields[i].name);
