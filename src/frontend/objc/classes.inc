@@ -4,6 +4,8 @@
 #include <stdarg.h>
 typedef struct {
     char name[64], parent[64];
+    struct { char name[64], encoding; unsigned type, end; } fields[64];
+    unsigned nfield;
     bool implemented;
 } ObjClass;
 typedef struct {
@@ -90,6 +92,35 @@ static char oc_encoding(unsigned a, unsigned b) {
     return 0;
 }
 
+static void oc_field(ObjClass *cls, unsigned a, unsigned b, const char *name) {
+    if (cls->nfield == 64) cf_die(oc_line, "too many Objective-C ivars");
+    for (unsigned j = 0; j < cls->nfield; j++)
+        if (!strcmp(cls->fields[j].name, name)) cf_die(oc_line, "duplicate Objective-C ivar");
+    unsigned k = cls->nfield++;
+    strcpy(cls->fields[k].name, name);
+    cls->fields[k].type = a;
+    cls->fields[k].end = b;
+    cls->fields[k].encoding = oc_encoding(a, b);
+}
+
+static void oc_access(ObjClass *cls, unsigned k) {
+    oc_emit("(*(");
+    oc_copy(cls->fields[k].type, cls->fields[k].end);
+    oc_emit(" *)((char *)self + __cf_offset_%s_%u))", cls->name, k);
+}
+
+static bool oc_ivar(ObjClass *cls, unsigned i) {
+    if (oc_kind(i) != TOK_IDENT || (i && (oc_kind(i-1) == TOK_DOT ||
+        oc_kind(i-1) == TOK_ARROW)) || oc_kind(i+1) == TOK_COLON) return false;
+    for (unsigned k = 0; k < cls->nfield; k++) {
+        if (oc_is(i, cls->fields[k].name)) {
+            oc_access(cls, k);
+            return true;
+        }
+    }
+    return false;
+}
+
 static unsigned oc_method(unsigned i, ObjClass *cls) {
     if (oc_nmethod == 512) cf_die(oc_line, "too many Objective-C implementations");
     unsigned index = oc_nmethod++;
@@ -126,7 +157,7 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
         if (oc_kind(j) == TOK_LBRACK && oc_is(j+1, "super")) {
             oc_emit("[__cf_super %s %s self", m->meta ? "meta" : "instance", cls->parent);
             j++;
-        } else oc_copy(j, j + 1);
+        } else if (m->meta || !oc_ivar(cls, j)) oc_copy(j, j + 1);
     }
     oc_emit("@__cf_methods %s", cls->name);
     oc_copy(m->start, m->body);
@@ -146,6 +177,8 @@ static unsigned oc_implementation(unsigned i) {
         if (oc_is(i, oc_classes[j].name)) cls = &oc_classes[j];
     if (!cls || cls->implemented) cf_die(oc_line, "expected one implementation per declared class");
     cls->implemented = true;
+    for (unsigned k = 0; k < cls->nfield; k++)
+        oc_emit("static long __cf_offset_%s_%u;", cls->name, k);
     unsigned first = oc_nmethod;
     i++;
     while (oc_kind(i) == TOK_PLUS || oc_kind(i) == TOK_MINUS) i = oc_method(i, cls);
@@ -153,8 +186,18 @@ static unsigned oc_implementation(unsigned i) {
     oc_emit("static void __cf_register_%s(void) {"
             "Class c = objc_allocateClassPair(objc_getClass(\"%s\"), \"%s\", 0);"
             "if (!c) abort();", cls->name, cls->parent, cls->name);
+    for (unsigned k = 0; k < cls->nfield; k++) {
+        char enc = cls->fields[k].encoding;
+        unsigned shift = enc == 'B' ? 0 : strchr("iIf", enc) ? 2 : 3;
+        oc_emit("if (!class_addIvar(c, \"%s\", %u, %u, \"%c\")) abort();",
+                cls->fields[k].name, 1u << shift, shift, enc);
+    }
     for (unsigned j = first; j < oc_nmethod; j++) oc_install(j);
-    oc_emit("objc_registerClassPair(c); }");
+    oc_emit("objc_registerClassPair(c);");
+    for (unsigned k = 0; k < cls->nfield; k++)
+        oc_emit("__cf_offset_%s_%u = ivar_getOffset(class_getInstanceVariable(c, \"%s\"));",
+                cls->name, k, cls->fields[k].name);
+    oc_emit("}");
     return i + 2;
 }
 
@@ -174,13 +217,34 @@ static void objc_expand_classes(void) {
             ObjClass *c = &oc_classes[oc_nclass++];
             *c = (ObjClass){.parent = "NSObject"};
             oc_name(i + 2, c->name, sizeof(c->name));
-            if (oc_kind(i + 3) == TOK_COLON) oc_name(i + 4, c->parent, sizeof(c->parent));
+            unsigned next = i + 3;
+            if (oc_kind(next) == TOK_COLON) {
+                oc_name(next + 1, c->parent, sizeof(c->parent));
+                next += 2;
+            }
+            oc_copy(i, next);
+            i = next;
+            if (oc_kind(i) == TOK_LBRACE) {
+                unsigned end = oc_close(i, TOK_LBRACE, TOK_RBRACE);
+                for (i++; i < end; i++) {
+                    unsigned type = i;
+                    while (i < end && oc_kind(i) != TOK_SEMI) i++;
+                    if (i == end || i <= type + 1) cf_die(oc_line, "expected ivar declaration");
+                    char name[64];
+                    oc_name(i-1, name, sizeof(name));
+                    oc_field(c, type, i-1, name);
+                }
+                i++;
+            }
+            continue;
         }
         if (oc_at(i, "implementation")) {
             if (!prelude) {
                 oc_emit("extern Class objc_getClass(const char *); extern SEL sel_registerName(const char *);"
                         "extern Class object_getClass(id); extern Class objc_allocateClassPair(Class,const char *,unsigned long);"
                         "extern void objc_registerClassPair(Class); extern int class_addMethod(Class,SEL,void *,const char *);"
+                        "extern int class_addIvar(Class,const char *,unsigned long,unsigned char,const char *);"
+                        "extern void *class_getInstanceVariable(Class,const char *); extern long ivar_getOffset(void *);"
                         "extern void abort(void);");
                 prelude = true;
             }
