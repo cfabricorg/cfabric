@@ -3707,6 +3707,23 @@ static SwVal sw_extended_lifetime(SwiftParser *p, int line) {
 
 /* A single checked numeric conversion. Keep the format literal so
  * snprintf can never read a missing argument or interpret a pointer. */
+static SwVal sw_endian(SwiftParser *p, SwVal v, int swap) {
+    static const int64_t masks[] = {INT64_C(0x00ff00ff00ff00ff), INT64_C(0x0000ffff0000ffff), UINT32_MAX};
+    SwTKind kind = p->types[v.type].kind;
+    int stages = kind == SW_T_UINT8 ? 0 : kind == SW_T_INT32 || kind == SW_T_UINT32 ? 2 : 3;
+    uint16_t bits = v.w[0];
+    for (int j = 0; swap && j < stages; j++) {
+        uint16_t shift = sw_const(8 << j), mask = sw_const(masks[j]);
+        uint16_t lo = sw_node(OP_AND, FLAG_PURE, 0, bits, mask, WIRE_NONE, 0);
+        uint16_t hi = sw_node(OP_LSR, FLAG_PURE, 0, bits, shift, WIRE_NONE, 0);
+        lo = sw_node(OP_SHL, FLAG_PURE, 0, lo, shift, WIRE_NONE, 0);
+        hi = sw_node(OP_AND, FLAG_PURE, 0, hi, mask, WIRE_NONE, 0);
+        bits = sw_node(OP_OR, FLAG_PURE, 0, lo, hi, WIRE_NONE, 0);
+    }
+    if (swap && kind == SW_T_INT32) bits = sw_actor_norm(bits, 32, false);
+    return (SwVal){.type = v.type, .n = 1, .w = {bits}};
+}
+
 static SwVal sw_numeric_format(SwiftParser *p, int line) {
     sw_foundation_label(p, "format");
     SwToken fmt = p->lex.t;
@@ -4584,6 +4601,14 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_next(&p->lex);
                 sw_expect_sym(p, ")");
                 return (SwVal){.type = sw_type_intern(p, SW_T_UINT8, 0, 0), .n = 1, .w = {sw_const(ch.text[0])}};
+            }
+            if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "bigEndian") || !strcmp(p->lex.t.text, "littleEndian"))) {
+                int swap = !strcmp(p->lex.t.text, "bigEndian");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                SwVal value = sw_convert(p, sw_expr(p, 1), sw_named_type(p, tok.text), line);
+                sw_expect_sym(p, ")");
+                return sw_endian(p, value, swap);
             }
             int exact = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "exactly");
             if (exact) {
@@ -6426,21 +6451,9 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {count}};
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_UINT64 || p->types[v.type].kind == SW_T_INT64 ||
-            v.type == SW_TYPE_INT) && (!strcmp(field, "bigEndian") || !strcmp(field, "littleEndian") ||
-            !strcmp(field, "byteSwapped"))) {
-            if (strcmp(field, "littleEndian")) {
-                static const int64_t masks[] = {INT64_C(0x00ff00ff00ff00ff), INT64_C(0x0000ffff0000ffff), UINT32_MAX};
-                for (int j = 0; j < 3; j++) {
-                    uint16_t shift = sw_const(8 << j), mask = sw_const(masks[j]);
-                    uint16_t lo = sw_node(OP_AND, FLAG_PURE, 0, v.w[0], mask, WIRE_NONE, 0);
-                    uint16_t hi = sw_node(OP_LSR, FLAG_PURE, 0, v.w[0], shift, WIRE_NONE, 0);
-                    lo = sw_node(OP_SHL, FLAG_PURE, 0, lo, shift, WIRE_NONE, 0);
-                    hi = sw_node(OP_AND, FLAG_PURE, 0, hi, mask, WIRE_NONE, 0);
-                    v.w[0] = sw_node(OP_OR, FLAG_PURE, 0, lo, hi, WIRE_NONE, 0);
-                }
-            }
-            v = (SwVal){.type = v.type, .n = 1, .w = {v.w[0]}};
+        if ((v.type == SW_TYPE_INT || sw_fixed_integer(p, v.type)) &&
+            (!strcmp(field, "bigEndian") || !strcmp(field, "littleEndian") || !strcmp(field, "byteSwapped"))) {
+            v = sw_endian(p, v, strcmp(field, "littleEndian") != 0);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK_GROUP) {
