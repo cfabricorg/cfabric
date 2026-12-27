@@ -838,7 +838,8 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
     out.type = req->ret_type;
     out.n = nret;
     for (int i = 0; i < nret; i++) out.w[i] = sw_read_slot(result_slots[i]);
-    sw_detach_return(p, req->ret_type, &out, line);
+    out = sw_effect_result(p, out, p->try_mode, line);
+    if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
 }
 

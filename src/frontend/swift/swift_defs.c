@@ -2059,7 +2059,7 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             unsigned nparams = 0;
             p->inout_allowed = m->is_mutating ? 0 : 2;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                         sig.line, m, sd->method_labels[i], 0);
+                                         sig.line, m, sd->method_labels[i], !m->is_mutating);
             p->inout_allowed = 0;
             m->inout_mask = p->sig_inout_mask;
             m->nparams = (int)nparams;
@@ -2567,7 +2567,7 @@ void sw_protocol_def(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
-            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !is_mutating);
             SwFunc *m = &pr->methods[pr->nmethods++];
             sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
             m->is_mutating = is_mutating;
@@ -2722,7 +2722,7 @@ static void sw_declare_extension(SwiftParser *p) {
         int ptypes[16];
         unsigned nparams = 0;
         int ret_type = 0;
-        int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+        int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
         if ((int)nparams != req->nparams || ret_type != req->ret_type ||
             flat != req->flat_arity)
             sw_die(mline, "default method '%s.%s' does not match the requirement",
@@ -4101,7 +4101,7 @@ void sw_extension_functions(SwiftParser *p) {
         int ptypes[16];
         unsigned nparams = 0;
         int ret_type = 0;
-        (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+        (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
         req->has_result = p->sig_has_result;
         sw_check_callable_sig(req, ptypes, nparams, ret_type, mline);
         if (!req->has_default)

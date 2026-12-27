@@ -1755,6 +1755,33 @@ def check_many_store_methods():
     assert r.returncode == 0 and r.stdout == "chat chat\n", (r.stdout, r.stderr)
 
 
+def check_async_provider():
+    source = """protocol Provider: Sendable {
+    func models() async throws -> [String]
+    func count() async -> Int
+}
+extension Provider {
+    func count() async -> Int { 4 }
+}
+struct Local: Provider {
+    let fail: Bool
+    func models() async throws -> [String] {
+        if fail { throw CancellationError() }
+        return ["one", "two"]
+    }
+}
+let p: any Provider = Local(fail: false)
+let q: any Provider = Local(fail: true)
+let names = try! await p.models()
+let missing = try? await q.models()
+print(names[1], await p.count(), missing == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "two 4 true\n", (r.stdout, r.stderr)
+    for old, new, error in (("try! await", "try!", "requires await"), ("try! await", "await", "requires try")):
+        r = compiler("--lang=swift", "-e", source.replace(old, new))
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4750,6 +4777,7 @@ def run_fast_tier(s2_cases):
     check_template_overloads()
     check_template_static_func()
     check_many_store_methods()
+    check_async_provider()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
