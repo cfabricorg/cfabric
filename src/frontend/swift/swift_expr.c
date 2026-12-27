@@ -2567,6 +2567,22 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     if (text.type == SW_TYPE_INT) return text;
     if (text.type >= 0 && (p->types[text.type].kind == SW_T_INT64 || p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT32 || p->types[text.type].kind == SW_T_UINT8))
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {text.w[0]}};
+    if (text.type == SW_TYPE_DOUBLE || text.type == SW_TYPE_FLOAT) {
+        /* Binary64 magnitude is monotone. Accept -2^63 but reject +2^63,
+         * infinities and all NaN payloads before the native conversion. */
+        uint16_t bits = text.w[0];
+        uint16_t magnitude = sw_node(OP_AND, FLAG_PURE, 0, bits, sw_const(INT64_MAX), WIRE_NONE, 0);
+        uint16_t below = sw_compare(CC_LO, magnitude, sw_const(INT64_C(0x43e0000000000000)));
+        uint16_t minimum = sw_compare(CC_EQ, bits, sw_const((int64_t)UINT64_C(0xc3e0000000000000)));
+        uint16_t valid = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, below, minimum, WIRE_NONE, 0);
+        uint32_t ok = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+        uint16_t fp = sw_double_bits(p, bits, 1);
+        uint16_t result = sw_node(OP_FTOI, FLAG_PURE, 0, fp, WIRE_NONE, WIRE_NONE, 0);
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {result}};
+    }
     if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
     return sw_parse_decimal(p, text, 0, line);
 }

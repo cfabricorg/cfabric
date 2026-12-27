@@ -8052,6 +8052,18 @@ counter.add(3)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_truncate_int():
+    source = r"""func millis(_ n: Double) -> Int { Int(n * 1000) }
+print(millis(1.2345), Int(-2.75), Int(Float(8.9)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1234 -2 8\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11399,6 +11411,7 @@ def run_fast_tier(s2_cases):
     check_local_mutation()
     check_optional_memberwise()
     check_lock_guard()
+    check_truncate_int()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
