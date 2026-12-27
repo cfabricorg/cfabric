@@ -8984,6 +8984,27 @@ print(values[1])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_factory():
+    source = r"""enum Value {
+    case string(String)
+    case object([String:Value])
+    static func object(_ pairs: (String, Value)...) -> Value {
+        .object(Dictionary(uniqueKeysWithValues: pairs))
+    }
+}
+let header = Value.object(["id": .string("item"), "role": .string("user")])
+if case .object(let fields) = header { print(fields.count) }
+let one = Value.object(("id", Value.string("x")))
+if case .object(let fields) = one { print(fields.count) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12386,6 +12407,7 @@ def run_fast_tier(s2_cases):
     check_nested_constant()
     check_optional_field_init()
     check_named_transform()
+    check_enum_factory()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

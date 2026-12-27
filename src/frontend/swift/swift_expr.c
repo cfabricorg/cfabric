@@ -794,6 +794,23 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     char labels[16][48];
     unsigned n = 0;
     sw_contextual_args(p, args, &n, line, labels, f, p->funcs, p->function_labels, p->func_count);
+    /* An enum case is a fixed-arity constructor. Prefer an exact payload
+     * match to packing one argument into a same-named variadic factory. */
+    if (f->variadic && n == 1 && !strcmp(labels[0], "_") && sw_is_enum(p, f->ret_type)) {
+        SwEnum *en = &p->enums[p->types[f->ret_type].ref];
+        for (int i = 0; i < en->ncases; i++) {
+            SwEnumCase *ec = &en->cases[i];
+            if (ec->nfields != 1 || ec->field_types[0] != args[0].type) continue;
+            char qualified[SW_FUNCTION_NAME_SIZE];
+            snprintf(qualified, sizeof(qualified), "%s.%s", en->name, ec->name);
+            if (strcmp(qualified, f->name)) continue;
+            SwVal value = {.type = en->type_id, .n = 1 + en->payload_nvals, .w = {sw_const(ec->value)}};
+            SwVal field = sw_copy_aggregate_field(p, args[0], args[0].type, line);
+            for (int j = 0; j < en->payload_nvals; j++)
+                value.w[j + 1] = j < field.n ? field.w[j] : sw_const(0);
+            return value;
+        }
+    }
     if (f->variadic) n = sw_pack_variadic(p, f, args, n, labels, line);
     else if (strchr(f->name, '.')) f = sw_select_method(p, p->funcs, p->function_labels, p->func_count, NULL, f, args, n, labels, line);
     n = sw_labeled_defaults(p, f, p->function_labels[f - p->funcs], labels, args, n, line);
