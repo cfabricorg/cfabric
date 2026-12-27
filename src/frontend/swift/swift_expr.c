@@ -3891,6 +3891,10 @@ SwVal sw_primary(SwiftParser *p) {
                     if (explicit_self) sw_next(&p->lex);
                     int type = sd->fields[fi].type;
                     SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
+                    if (!sd->fields[fi].is_let) {
+                        field.lv_var = value;
+                        field.lv_off = sd->field_off[fi];
+                    }
                     for (int j = 0; j < field.n; j++) field.w[j] = sw_read_slot(value->slots[sd->field_off[fi]+j]);
                     return field;
                 }

@@ -1856,9 +1856,8 @@ int sw_initializer_assignment(SwiftParser *p) {
         SwVal value = sw_typed_expr(p, p->types[type].inner);
         /* Alias just this initialized field. Stored-property observers
          * become active only after initialization completes. */
-        SwVar field = {.type = type, .is_var = 1, .n = 2};
-        for (int j = 0; j < 2; j++) field.slots[j] = self->slots[sd->field_off[i] + j];
-        SwVal dest = sw_read_var(p, &field);
+        SwVal dest = {.type = type, .n = 2, .lv_var = self, .lv_off = sd->field_off[i]};
+        for (int j = 0; j < 2; j++) dest.w[j] = sw_read_slot(self->slots[dest.lv_off + j]);
         if (p->types[type].kind == SW_T_DICT) sw_dict_access(p, dest, key, &value, line);
         else sw_array_assign_lvalue(p, dest, key, value, line);
         return 1;
@@ -1917,6 +1916,7 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     for (int j = 0; j < result.n; j++) result.w[j] = sw_const(0);
     sw_add_local(p, "$initializing", sd->type_id, result, line);
     p->initializing_value = &p->vars[p->var_count - 1];
+    p->initializing_value->is_var = 1;
     p->initialized_fields = p->possible_fields = 0;
     for (int i = 0; i < sd->nfields; i++) {
         if (sd->defaults[i].kind == SW_EOF) {
