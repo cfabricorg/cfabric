@@ -426,6 +426,12 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
     return NULL;
 }
 
+static bool par_unit_range_i32(const ParSite *ps) {
+    return !ps->dynamic_start && ps->init_c == 0 && ps->step_c == 1 && !ps->inclusive &&
+           (ps->bound_is_const ? ps->bound_c >= 0 && ps->bound_c <= INT32_MAX
+                               : ps->caps[0].type.base == TY_I32);
+}
+
 /* Resolve derived bases and actual writes in the IR. */
 static bool par_candidate_accesses(ParSite *ps) {
     for (uint32_t i = 0; i < ps->ncaps; i++) {
@@ -440,9 +446,7 @@ static bool par_candidate_accesses(ParSite *ps) {
         /* Fab uses i64 indices. A zero-based unit range below an i32
          * extent fits the affine proof domain without narrowing the IV. */
         if (ps->iv_type.base != TY_I32 &&
-            !(ps->iv_type.base == TY_I64 && !ps->dynamic_start && ps->init_c == 0 &&
-              ps->step_c == 1 && !ps->inclusive &&
-              (!ps->bound_is_const || (ps->bound_c >= 0 && ps->bound_c <= INT32_MAX))))
+            !(ps->iv_type.base == TY_I64 && par_unit_range_i32(ps)))
             return false;
     }
     const Token *t = g_cf.tokens;
@@ -1078,19 +1082,32 @@ static void synth_parallel_sites(void) {
         LocalVar *lv_iv = par_new_local(ps->iv_name, ps->iv_type);
         uint16_t iv_slot = lv_iv->slot;
 
-        /* i = init + chunk * step */
+        int bi = ps->bound_is_const ? -1 : cf_synth_find_local(ps->bound_name);
+        int limit_slot = bi < 0 ? -1 : s_locals[bi].slot;
         uint16_t ch = read_flop(0);
-        uint16_t m  = emit_node(OP_MUL, FLAG_PURE, 0, ch, emit_const_int(ps->step_c), WIRE_NONE, 0);
-        uint16_t start = ps->dynamic_start
-            ? emit_node(OP_MEM_LD, 0, MEM_I64, read_flop(ctx_slot), WIRE_NONE, WIRE_NONE, ps->ctx_size - 8)
-            : emit_const_int(ps->init_c);
-        uint16_t i0 = par_binary(OP_ADD, m, start);
-        /* Keep chunk counters wide even when inactive lanes exceed INT_MAX. */
+        uint16_t i0;
+        /* Partition [0,n) at floor(n * chunk / nchunks). Adjacent chunks
+         * share only a boundary, so unit-stride writes stay cache-local.
+         * Array bounds fit i32 and chunk counts are small, so both products
+         * fit i64. A single chunk preserves serial order on alias fallback. */
+        bool contiguous = ps->narrays && par_unit_range_i32(ps);
+        if (contiguous) {
+            uint16_t n = ps->bound_is_const ? emit_const_int(ps->bound_c) : read_flop(limit_slot);
+            uint16_t count = read_flop(1);
+            uint16_t next = par_binary(OP_ADD, ch, emit_const_int(1));
+            i0 = par_binary(OP_SDIV, par_binary(OP_MUL, n, ch), count);
+            uint16_t end = par_binary(OP_SDIV, par_binary(OP_MUL, n, next), count);
+            limit_slot = alloc_temp_int_slot();
+            emit_node(OP_FFLOP_WR, 0, 0, end, WIRE_NONE, WIRE_NONE, limit_slot);
+        } else {
+            uint16_t m = par_binary(OP_MUL, ch, emit_const_int(ps->step_c));
+            uint16_t start = ps->dynamic_start
+                ? emit_node(OP_MEM_LD, 0, MEM_I64, read_flop(ctx_slot), WIRE_NONE, WIRE_NONE, ps->ctx_size - 8)
+                : emit_const_int(ps->init_c);
+            i0 = par_binary(OP_ADD, m, start);
+        }
         write_flop(iv_slot, i0);
         flush_and_invalidate_flops();
-
-        /* bound wire: constant, or the captured local */
-        int bi = ps->bound_is_const ? -1 : cf_synth_find_local(ps->bound_name);
 
         uint32_t lbl_top  = alloc_label();
         uint32_t lbl_step = alloc_label();
@@ -1098,7 +1115,7 @@ static void synth_parallel_sites(void) {
 
         uint16_t iv0, bw0;
         iv0 = read_flop(iv_slot);
-        bw0 = ps->bound_is_const ? emit_const_int(ps->bound_c) : read_flop(s_locals[bi].slot);
+        bw0 = limit_slot < 0 ? emit_const_int(ps->bound_c) : read_flop(limit_slot);
         uint16_t c0 = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ps->compare, iv0, bw0, WIRE_NONE, 0);
         emit_cond_branch(OP_BRZ, c0, lbl_end);
         emit_label(lbl_top);
@@ -1125,16 +1142,15 @@ static void synth_parallel_sites(void) {
 
         emit_block_label(lbl_step);
 
-        /* i += nchunks * step */
         uint16_t ivc = read_flop(iv_slot);
-        uint16_t nch = read_flop(1);
-        uint16_t str = emit_node(OP_MUL, FLAG_PURE, 0, nch, emit_const_int(ps->step_c), WIRE_NONE, 0);
+        uint16_t str = contiguous ? emit_const_int(1)
+                                  : par_binary(OP_MUL, read_flop(1), emit_const_int(ps->step_c));
         uint16_t ivn = emit_node(OP_ADD, FLAG_PURE, 0, ivc, str, WIRE_NONE, 0);
         write_flop(iv_slot, ivn);
         flush_dirty_flops();
         /* if (i < bound) goto top */
         uint16_t ivc2 = read_flop(iv_slot);
-        uint16_t bw2  = ps->bound_is_const ? emit_const_int(ps->bound_c) : read_flop(s_locals[bi].slot);
+        uint16_t bw2  = limit_slot < 0 ? emit_const_int(ps->bound_c) : read_flop(limit_slot);
         uint16_t c2   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ps->compare, ivc2, bw2, WIRE_NONE, 0);
         emit_cond_branch(OP_BRNZ, c2, lbl_top);
         emit_label(lbl_end);
