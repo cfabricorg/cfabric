@@ -4789,9 +4789,15 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_task_member(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_VALUE_SLICE) &&
             (p->types[v.type].inner == SW_TYPE_STRING || p->types[p->types[v.type].inner].kind == SW_T_SUBSTRING) &&
             !strcmp(field, "joined")) {
+            if (v.n == 3) {
+                uint16_t offset = sw_node(OP_ADD, FLAG_PURE, 0, v.w[2], v.w[2], WIRE_NONE, 0);
+                v.w[0] = sw_array_elem_addr(p, v.w[0], offset, line);
+                v.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], v.w[2], WIRE_NONE, 0);
+                v.n = 2;
+            }
             sw_expect_sym(p, "(");
             SwVal sep = {.type = SW_TYPE_STRING, .n = 2, .w = {sw_const(0), sw_const(0)}};
             if (!sw_accept_sym(p, ")")) {
