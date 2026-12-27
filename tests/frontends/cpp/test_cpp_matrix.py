@@ -11,7 +11,9 @@ Runs every example corpus cell-by-cell across backends:
 
 Corpora (single source of truth, no duplication):
   * CASES / FAIL_CASES imported from test_cpp.py (baked expected output),
-  * tests/programs-cpp/*.cpp (optional <stem>.in stdin sidecar).
+  * tests/programs-cpp/*.cpp (optional <stem>.in stdin sidecar),
+  * examples/cpp/*.cpp big examples (optional <stem>.in stdin and
+    <stem>.timeout sidecars; default timeout 60s).
 
 Oracle: for corpus examples without baked expectations, the two host
 compilers are the oracle — they must agree with each other (else the
@@ -37,6 +39,17 @@ ROOT = Path(__file__).resolve().parents[3]
 CFABRIC = ROOT / "cfabric"
 CPP_DIR = Path(__file__).resolve().parent
 PROGRAMS_DIR = ROOT / "tests" / "programs-cpp"
+EXAMPLES_DIR = ROOT / "examples" / "cpp"
+
+
+def sidecar_timeout(path, default):
+    tf = path.with_suffix(".timeout")
+    if tf.is_file():
+        try:
+            return max(1, int(tf.read_text().strip()))
+        except ValueError:
+            pass
+    return default
 
 GPP = shutil.which("g++")
 CLANGXX = shutil.which("clang++")
@@ -120,7 +133,16 @@ def collect_examples(only, suite):
             inp = inp_file.read_text() if inp_file.is_file() else ""
             examples.append({"name": f"prog:{path.stem}", "kind": "program",
                              "src_path": path, "stdin": inp, "expected": None,
-                             "timeout": 60})
+                             "timeout": sidecar_timeout(path, 60)})
+    if EXAMPLES_DIR.is_dir():
+        for path in sorted(EXAMPLES_DIR.glob("*.cpp")):
+            if only and only not in f"ex:{path.stem}":
+                continue
+            inp_file = path.with_suffix(".in")
+            inp = inp_file.read_text() if inp_file.is_file() else ""
+            examples.append({"name": f"ex:{path.stem}", "kind": "example",
+                             "src_path": path, "stdin": inp, "expected": None,
+                             "timeout": sidecar_timeout(path, 60)})
     return examples
 
 

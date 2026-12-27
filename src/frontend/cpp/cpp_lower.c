@@ -3322,6 +3322,16 @@ static CppValue lower_lvalue(CppExpr *e) {
             if (base.lvalue && base.type.ndims > 0 && !base.type.is_decayed &&
                 !base.type.ptr_to_array) base_addr = base.addr;
         }
+        {
+            /* PnR dodge: a deduped glob_addr base wire kept live across
+             * loop back-edges loses its register to scratch use; route
+             * the base address through a fresh stack temp per access */
+            CppType pt9 = cpp_type_scalar(TY_VOID);
+            pt9.ptr = 1;
+            uint32_t soff9 = stack_alloc(8, 8);
+            store_at(stack_addr(soff9), &pt9, 0, base_addr);
+            base_addr = load_at(stack_addr(soff9), &pt9, 0);
+        }
         CppType etype = elem_type(&base_type);
         CppValue idx = lower_expr(e->b);
         uint16_t iw = rvalue_of(idx);
