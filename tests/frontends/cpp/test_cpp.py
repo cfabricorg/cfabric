@@ -210,6 +210,24 @@ CASES = [
      '  std::cout << l.get() << " " << l.twice() << " " << l.c << " " << s.get() << std::endl;\n'
      '  return (l.get() == 7 && l.twice() == 14 && s.get() == 9) ? 0 : 1; }\n',
      "", "7 14 5 9\n", 0),
+    ("struct-by-value",
+     '#include <iostream>\n'
+     'struct Vec {\n'
+     '  int x, y;\n'
+     '  Vec(int a = 0, int b = 0) : x(a), y(b) {}\n'
+     '  Vec operator+(const Vec &o) { return Vec(x + o.x, y + o.y); }\n'
+     '  bool operator==(const Vec &o) { return x == o.x && y == o.y; }\n'
+     '};\n'
+     'Vec bump(Vec v) { v.x += 10; return v; }\n'
+     'int getx(Vec v) { return v.x; }\n'
+     'int main() {\n'
+     '  Vec a(1, 2), b(3, 4);\n'
+     '  Vec c = a + b;\n'
+     '  Vec d = bump(a);\n'
+     '  std::cout << c.x << "," << c.y << " " << d.x << "," << a.x << " " '
+     '<< getx(b) << " " << (c == Vec(4, 6)) << std::endl;\n'
+     '  return (c == Vec(4, 6) && d.x == 11 && a.x == 1 && getx(b) == 3) ? 0 : 1; }\n',
+     "", "4,6 11,1 3 1\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
@@ -248,9 +266,6 @@ FAIL_CASES = [
      'struct S { private: int x; public: int get() { return x; } };\n'
      'int main() { S s; return s.x; }\n',
      "is private in 'S'"),
-    ("struct-by-value-return",
-     'struct S { int v; S operator+(S &o) { return o; } };\nint main() { return 0; }\n',
-     "functions returning structs by value are not supported yet"),
     ("template",
      'template <typename T> T id(T v) { return v; }\nint main() { return id(1); }\n',
      "templates are not supported yet"),

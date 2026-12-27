@@ -31,6 +31,7 @@ static int nvars;
 static int scope_base[128];
 static int nscopes;
 static CppType cur_ret;
+static bool cur_has_out;
 static bool cur_core_uses_vector;
 static int cur_fn_ns;
 static char cur_stream_param[128];
@@ -1633,11 +1634,60 @@ static CppFunction *find_method(int sid, const char *mname, CppType *argt, int n
     return find_method_full(sid, mname, argt, nargs, 0, NULL);
 }
 
+
+/* ---- struct-by-value ABI (internal convention) ----
+ * Returns: hidden first parameter is a pointer to caller storage the
+ * callee copies its result into. Parameters: caller passes a pointer
+ * to a copy; callee copies in. Only for cores defined in this TU. */
+static bool ret_by_value_struct(const CppFunction *fn) {
+    return fn->ret.struct_id >= 0 && fn->ret.ptr == 0 && fn->ret.ndims == 0 &&
+           !fn->ret.is_ref;
+}
+
+static bool param_by_value_struct(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 && !t->is_ref;
+}
+
+static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line) {
+    CppType rt = *param;
+    rt.is_ref = 0;
+    rt.ref_kind = 0;
+    uint32_t sz = cpp_type_size(&rt);
+    if (sz == 0) sz = 8;
+    uint32_t off = stack_alloc(sz, cpp_type_align(&rt));
+    uint16_t addr = stack_addr(off);
+    if (arg->kind == CE_INITLIST) {
+        zero_fill(addr, sz, line);
+        store_init(addr, &rt, arg, line);
+        return addr;
+    }
+    CppValue v = lower_expr(arg);
+    if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0) {
+        uint16_t src = v.lvalue ? v.addr : v.wire;
+        node(OP_MEM_BLOCK, 0, 0, addr, src, (int32_t)sz);
+    } else if (rt.ndims == 0) {
+        store_at(addr, &rt, 0, convert_wire(rvalue_of(v), &v.type, &rt, line));
+    } else {
+        store_init(addr, &rt, arg, line);
+    }
+    return addr;
+}
+
 static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
                                CppExpr **args, int nargs, int line) {
     uint16_t wires[128];
     CppType types[128];
     int nw = 0;
+    uint16_t out_addr = WIRE_NONE;
+    if (ret_by_value_struct(fn)) {
+        uint32_t sz = cpp_type_size(&fn->ret);
+        uint32_t ooff = stack_alloc(sz, cpp_type_align(&fn->ret));
+        out_addr = stack_addr(ooff);
+        wires[nw] = out_addr;
+        types[nw] = cpp_type_scalar(TY_VOID);
+        types[nw].ptr = 1;
+        nw++;
+    }
     wires[nw] = this_addr;
     types[nw] = fn->params[0].type;
     nw++;
@@ -1650,8 +1700,10 @@ static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
                 types[nw] = p->type;
                 types[nw].is_ref = 0;
                 types[nw].ptr++;
-            } else if (p->type.struct_id >= 0 && p->type.ptr == 0 && p->type.ndims == 0) {
-                cpp_die(line, "passing structs by value is not supported yet");
+            } else if (param_by_value_struct(&p->type)) {
+                wires[nw] = copy_arg_addr(&p->type, args[ai], line);
+                types[nw] = p->type;
+                types[nw].ptr = 1;
             } else if (p->type.ndims > 0) {
                 CppValue lv = lower_lvalue(args[ai]);
                 wires[nw] = lv.addr;
@@ -1683,15 +1735,22 @@ static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
     }
     CppType ret = fn->ret;
     if (fn->is_ctor) ret = cpp_type_scalar(TY_VOID);
-    if (fn->defined && fn->core >= 0 && !fn->defaulted)
-        return emit_call(OP_CORE_CALL, fn->core, &ret, wires, types, nw, nw, false, line);
-    if (fn->defaulted)
-        return const_int(0);
+    if (fn->defined && fn->core >= 0 && !fn->defaulted) {
+        CppType rt = ret;
+        if (ret_by_value_struct(fn)) rt = cpp_type_scalar(TY_VOID);
+        uint16_t cw = emit_call(OP_CORE_CALL, fn->core, &rt, wires, types, nw, nw, false, line);
+        return out_addr != WIRE_NONE ? out_addr : cw;
+    }
+    if (fn->defaulted) {
+        if (out_addr != WIRE_NONE) zero_fill(out_addr, cpp_type_size(&ret), line);
+        return out_addr != WIRE_NONE ? out_addr : const_int(0);
+    }
     int ext = extern_for_function(fn);
     return emit_call(OP_EXTERN_CALL, ext, &ret, wires, types, nw, fn->nparams, fn->variadic, line);
 }
 
 static CppValue wrap_call_result(CppFunction *fn, uint16_t w, int line) {
+    (void)line;
     CppType ret = fn->ret;
     if (ret.is_ref) {
         CppType lt = ret;
@@ -1700,7 +1759,7 @@ static CppValue wrap_call_result(CppFunction *fn, uint16_t w, int line) {
         return make_lvalue(w, lt);
     }
     if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
-        cpp_die(line, "functions returning structs by value are not supported yet");
+        return make_value(w, ret); /* w is the caller's out-slot address */
     return make_value(w, ret);
 }
 
@@ -1919,6 +1978,16 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
     CppType types[128];
     int nw = 0;
     int argi = 0;
+    uint16_t out_addr = WIRE_NONE;
+    if (ret_by_value_struct(fn) && !has_first) {
+        uint32_t sz = cpp_type_size(&fn->ret);
+        uint32_t ooff = stack_alloc(sz, cpp_type_align(&fn->ret));
+        out_addr = stack_addr(ooff);
+        wires[nw] = out_addr;
+        types[nw] = cpp_type_scalar(TY_VOID);
+        types[nw].ptr = 1;
+        nw++;
+    }
     for (int i = 0; i < fn->nparams; i++) {
         CppParam *p = &fn->params[i];
         if (has_first && i == 0) {
@@ -1936,8 +2005,10 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
                 types[nw].is_ref = 0;
                 types[nw].ptr++;
                 nw++;
-            } else if (p->type.struct_id >= 0 && p->type.ptr == 0 && p->type.ndims == 0) {
-                cpp_die(line, "passing structs by value is not supported yet");
+            } else if (param_by_value_struct(&p->type)) {
+                wires[nw] = copy_arg_addr(&p->type, args[ai], line);
+                types[nw] = p->type;
+                types[nw].ptr = 1;
             } else if (p->type.ndims > 0) {
                 CppValue lv = lower_lvalue(args[ai]);
                 wires[nw] = lv.addr;
@@ -1975,9 +2046,14 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
     if (fn->defined && fn->core >= 0 && !fn->defaulted) {
         CppType rt = ret;
         if (ret.is_ref) { rt.is_ref = 0; rt.ptr++; }
-        return emit_call(OP_CORE_CALL, fn->core, &rt, wires, types, nw, nw, false, line);
+        if (ret_by_value_struct(fn)) rt = cpp_type_scalar(TY_VOID);
+        uint16_t cw = emit_call(OP_CORE_CALL, fn->core, &rt, wires, types, nw, nw, false, line);
+        return out_addr != WIRE_NONE ? out_addr : cw;
     }
-    if (fn->defaulted) return const_int(0);
+    if (fn->defaulted) {
+        if (out_addr != WIRE_NONE) zero_fill(out_addr, cpp_type_size(&ret), line);
+        return out_addr != WIRE_NONE ? out_addr : const_int(0);
+    }
     int ext = extern_for_function(fn);
     return emit_call(OP_EXTERN_CALL, ext, &ret, wires, types, nw, fn->nparams, fn->variadic, line);
 }
@@ -2615,77 +2691,8 @@ static CppValue lower_call(CppExpr *e) {
         }
     }
     if (best) {
-        CppFunction *fn = best;
-        uint16_t wires[128];
-        CppType types[128];
-        int nw = 0;
-        for (int i = 0; i < fn->nparams; i++) {
-            CppParam *p = &fn->params[i];
-            if (i < e->nargs) {
-                if (p->type.is_ref) {
-                    wires[nw] = ref_arg_addr(&p->type, e->args[i], e->line);
-                    types[nw] = p->type;
-                    types[nw].is_ref = 0;
-                    types[nw].ptr++;
-                    nw++;
-                } else if (p->type.struct_id >= 0 && p->type.ptr == 0 && p->type.ndims == 0) {
-                    cpp_die(e->line, "passing structs by value is not supported yet");
-                } else if (p->type.ndims > 0) {
-                    CppValue lv = lower_lvalue(e->args[i]);
-                    wires[nw] = lv.addr;
-                    types[nw] = decay_type(&p->type);
-                    nw++;
-                } else {
-                    CppValue v = lower_expr(e->args[i]);
-                    uint16_t w = rvalue_of(v);
-                    CppType pt = p->type;
-                    if (pt.ptr == 0 && pt.ndims == 0)
-                        w = convert_wire(w, &v.type, &pt, e->line);
-                    wires[nw] = w;
-                    types[nw] = pt;
-                    nw++;
-                }
-            } else if (p->deflt) {
-                CppValue v = lower_expr(p->deflt);
-                CppType pt = p->type;
-                wires[nw] = convert_wire(rvalue_of(v), &v.type, &pt, e->line);
-                types[nw] = pt;
-                nw++;
-            } else {
-                wires[nw] = const_int(0);
-                types[nw] = p->type;
-                nw++;
-            }
-        }
-        /* extra args for variadic user functions */
-        for (int i = fn->nparams; i < e->nargs; i++) {
-            CppValue v = lower_expr(e->args[i]);
-            wires[nw] = rvalue_of(v);
-            types[nw] = v.type;
-            nw++;
-        }
-        CppType ret = fn->ret;
-        uint16_t w;
-        if (fn->defined && fn->core >= 0) {
-            CppType rt = ret;
-            if (ret.is_ref) { rt.is_ref = 0; rt.ptr++; }
-            w = emit_call(OP_CORE_CALL, fn->core, &rt, wires, types, nw, nw, false, e->line);
-        } else {
-            int ext = extern_for_function(fn);
-            CppType rt = ret;
-            w = emit_call(OP_EXTERN_CALL, ext, &rt, wires, types, nw, fn->nparams, fn->variadic, e->line);
-        }
-        if (ret.is_ref) {
-            CppType lt = ret;
-            lt.is_ref = 0;
-            if (ret.ptr > 0) lt.ptr--;
-            return make_lvalue(w, lt);
-        }
-        if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
-            cpp_die(e->line, "functions returning structs by value are not supported yet");
-        if (ret.base == TY_BOOL && ret.ptr == 0)
-            w = convert_wire(w, &ret, &ret, e->line);
-        return make_value(w, ret);
+        uint16_t w = invoke_free_exprs(best, e->args, e->nargs, 0, false, e->line);
+        return wrap_call_result(best, w, e->line);
     }
     /* extern (C library) fallthrough */
     {
@@ -3485,7 +3492,13 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             if (any_ctor && init_is_list)
                 cpp_die(line, "aggregate initialization of '%s' which has a constructor", strct->name);
             zero_fill(addr, sz, line);
-            store_init(addr, &type, init, line);
+            if (init_is_list) {
+                store_init(addr, &type, init, line);
+            } else {
+                CppValue iv = lower_expr(init);
+                uint16_t src = iv.lvalue ? iv.addr : iv.wire;
+                node(OP_MEM_BLOCK, 0, 0, addr, src, (int32_t)sz);
+            }
         } else {
             CppFunction *ctor = find_method(type.struct_id, strct->name, NULL, 0);
             if (ctor && ctor->is_ctor && (ctor->defined || ctor->defaulted)) {
@@ -3747,8 +3760,17 @@ static void lower_stmt(CppStmt *s) {
                 node(OP_RET, 0, 0, const_int(0), WIRE_NONE, 0);
             return;
         }
-        if (cur_ret.struct_id >= 0 && cur_ret.ptr == 0)
-            cpp_die(s->line, "returning structs by value is not supported yet");
+        if (cur_has_out) {
+            CppVar *ov = var_lookup_exact("__cf_ret_out");
+            CppValue v = lower_expr(s->expr);
+            uint16_t src = v.lvalue ? v.addr : v.wire;
+            CppType ot = cpp_type_scalar(TY_VOID);
+            ot.ptr = 1;
+            uint16_t dest = load_at(stack_addr(ov->off), &ot, 0);
+            node(OP_MEM_BLOCK, 0, 0, dest, src, (int32_t)cpp_type_size(&cur_ret));
+            node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+            return;
+        }
         CppValue v = lower_expr(s->expr);
         if (ret_void) {
             node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
@@ -3824,6 +3846,12 @@ static void register_function_core(CppFunction *fn) {
     snprintf(c->name, sizeof(c->name), "%s", fn->mangled);
     c->is_defined = fn->defined;
     c->is_variadic = fn->variadic;
+    if (ret_by_value_struct(fn))
+        c->no_inline = true; /* hidden out-param: see below */
+    for (int pi = 0; pi < fn->nparams; pi++)
+        if (param_by_value_struct(&fn->params[pi].type))
+            c->no_inline = true; /* copy-in MEM_BLOCK from a param flop
+                                    miscompiles under the IR inliner */
     if (fn->linkage == 1) c->is_static = true;
     for (int ns = fn->ns_id; ns > 0; ns = TU->namespaces[ns].parent)
         if (TU->namespaces[ns].is_anonymous) c->is_static = true;
@@ -3840,32 +3868,42 @@ static void register_function_core(CppFunction *fn) {
             cpp_die(0, "cpp: multiple definitions of 'main'");
         g_cf.main_core_id = id;
         c->ret_type = (CType){.base = TY_I32};
-    } else if (fn->ret.struct_id >= 0 && fn->ret.ptr == 0 && fn->ret.ndims == 0 && !fn->ret.is_ref) {
-        cpp_die(0, "cpp: functions returning structs by value are not supported yet");
+    } else if (ret_by_value_struct(fn)) {
+        c->ret_type = (CType){.base = TY_VOID, .ptr_depth = 1};
+        /* The IR inliner currently miscompiles calls through our hidden
+         * out-parameter convention (correct with CF_SKIP_PASS=inline).
+         * Keep such cores out-of-line until the inliner handles it. */
+        c->no_inline = true;
     } else {
         CppType rt = fn->ret;
         if (rt.is_ref) { rt.is_ref = 0; rt.ptr++; }
         c->ret_type = abi_type(&rt);
     }
-    c->num_params = (uint8_t)fn->nparams;
-    c->param_offset = cf_reserve_param_types(fn->nparams > 0 ? fn->nparams : 1);
+    {
+        int core_params = fn->nparams + (ret_by_value_struct(fn) && !is_main ? 1 : 0);
+        c->num_params = (uint8_t)core_params;
+        c->param_offset = cf_reserve_param_types(core_params > 0 ? core_params : 1);
+        if (ret_by_value_struct(fn) && !is_main)
+            g_cf.param_types[c->param_offset] = (CType){.base = TY_VOID, .ptr_depth = 1};
+    }
     for (int i = 0; i < fn->nparams; i++) {
         CppType pt = fn->params[i].type;
+        int core_i = i + (ret_by_value_struct(fn) && !is_main ? 1 : 0);
         if (pt.base == 0xFFFE) {
             bool stream_param0 = is_stream_op && i == 0;
             if (!stream_param0)
                 cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
             pt = cpp_type_scalar(TY_VOID);
             pt.ptr = 1;
-            g_cf.param_types[c->param_offset + i] = abi_type(&pt);
+            g_cf.param_types[c->param_offset + core_i] = abi_type(&pt);
             continue;
         }
         if (pt.is_ref) { pt.is_ref = 0; pt.ptr++; }
         else if (pt.ndims > 0) { pt.ndims = 0; pt.ptr++; }
-        else if (pt.struct_id >= 0 && pt.ptr == 0 && fn->defined) {
-            cpp_die(0, "cpp: passing structs by value is not supported yet");
+        else if (pt.struct_id >= 0 && pt.ptr == 0) {
+            pt.ptr = 1; /* by-value structs travel as pointer-to-copy */
         }
-        g_cf.param_types[c->param_offset + i] = abi_type(&pt);
+        g_cf.param_types[c->param_offset + core_i] = abi_type(&pt);
     }
 }
 
@@ -3877,6 +3915,7 @@ static void lower_function(CppFunction *fn) {
     cur_this_struct = fn->this_struct;
     cur_fn = fn;
     cur_ret_is_ref = fn->ret.is_ref && !is_main;
+    cur_has_out = ret_by_value_struct(fn) && !is_main;
     cur_is_main = is_main;
     (void)cur_is_main;
     cur_core_uses_vector = false;
@@ -3902,7 +3941,18 @@ static void lower_function(CppFunction *fn) {
     ncontinue_stack = 0;
     push_global_vars();
     scope_push();
-    /* parameter flops first: slot index == parameter index */
+    /* parameter flops first: slot index == core parameter index
+     * (hidden return slot, when present, is core parameter 0) */
+    if (cur_has_out) {
+        CppType out_t = cpp_type_scalar(TY_VOID);
+        out_t.ptr = 1;
+        uint16_t out_slot = alloc_slot(&out_t);
+        uint16_t ow = node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)out_slot);
+        uint32_t ooff = stack_alloc(8, 8);
+        CppVar *ov = var_push("__cf_ret_out", out_t);
+        ov->off = ooff;
+        store_at(stack_addr(ooff), &out_t, 0, ow);
+    }
     uint16_t param_slots[CPP_MAX_PARAMS];
     for (int i = 0; i < fn->nparams; i++) {
         CppType pt = fn->params[i].type;
@@ -3938,6 +3988,13 @@ static void lower_function(CppFunction *fn) {
             CppVar *v = var_push(p->name, dt);
             v->off = off;
             store_at(stack_addr(off), &dt, 0, w);
+        } else if (param_by_value_struct(&vt)) {
+            /* incoming wire is a pointer to the caller's copy: copy in */
+            sz = cpp_type_size(&vt);
+            off = stack_alloc(sz, cpp_type_align(&vt));
+            CppVar *v = var_push(p->name, vt);
+            v->off = off;
+            node(OP_MEM_BLOCK, 0, 0, stack_addr(off), w, (int32_t)sz);
         } else {
             sz = cpp_type_size(&vt);
             if (sz == 0) sz = 8;
