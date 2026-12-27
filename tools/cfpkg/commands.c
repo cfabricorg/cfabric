@@ -2744,9 +2744,16 @@ static int lock_collect_node(LockEntries *list, const CfPkgPackageNode *node,
         snprintf(error, error_size, "out of memory");
         return -1;
     }
-    if (package_tree_checksum(node->root, entry->checksum, error,
-                              error_size) != 0)
-        return -1;
+    if (node->manifest && node->manifest->input_count) {
+        CfPkgSha256 hash;
+        unsigned char digest[32];
+        cfpkg_sha256_init(&hash);
+        if (hash_declared_inputs(&hash, node->root, node->manifest, 0,
+                                 error, error_size)) return -1;
+        cfpkg_sha256_final(&hash, digest);
+        cfpkg_sha256_hex(digest, entry->checksum);
+    } else if (package_tree_checksum(node->root, entry->checksum, error,
+                                     error_size) != 0) return -1;
     if (node->dep_count) {
         entry->deps = (char **)calloc(node->dep_count, sizeof(*entry->deps));
         if (!entry->deps) {
@@ -5687,7 +5694,10 @@ static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
     char cache_error[256];
     cache_error[0] = '\0';
     char *cache_file = NULL;
-    if (!cfpkg_cache_disabled() &&
+    /* A single local node is cheaper to construct than to hash, load and
+     * deserialize. Keep the resolved graph cache for dependency trees. */
+    if ((pkg->manifest->dependency_count || (include_dev && pkg->manifest->dev_dependency_count)) &&
+        !cfpkg_cache_disabled() &&
         compute_target_graph_cache_key(pkg, spec, include_dev, features, key,
                                        cache_error, sizeof(cache_error)) == 0) {
         have_key = 1;
