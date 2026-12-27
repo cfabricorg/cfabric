@@ -4297,6 +4297,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return sw_home_directory(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "URLComponents") && sw_accept_sym(p, "("))
+            return sw_components_init(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "(")) {
             if (cf_target_darwin() && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "string")) {
                 sw_next(&p->lex);
@@ -6664,6 +6666,10 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_REQUEST && !strcmp(field, "url")) {
             v.type = sw_type_intern(p, SW_T_URL, 0, 0);
             v = sw_convert(p, v, sw_type_intern(p, SW_T_OPTIONAL, 0, v.type), line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_COMPONENTS) {
+            v = sw_components_get(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {

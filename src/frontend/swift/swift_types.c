@@ -245,6 +245,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_USER_INFO_KEY, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UUID"))
         return sw_type_intern(p, SW_T_UUID, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "URLComponents"))
+        return sw_type_intern(p, SW_T_URL_COMPONENTS, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSMutableString"))
         return sw_type_intern(p, SW_T_MUTABLE_STRING, 0, 0);
     if ((p->imports_foundation && !strcmp(name, "NSString")) || (p->imports_power && !strcmp(name, "CFString")))
@@ -1667,6 +1669,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_ERROR_CODE) snprintf(out, cap, "URLError.Code");
     else if (ty->kind == SW_T_HTTP_RESPONSE) snprintf(out, cap, "HTTPURLResponse");
     else if (ty->kind == SW_T_URL_RESPONSE) snprintf(out, cap, "URLResponse");
+    else if (ty->kind == SW_T_URL_COMPONENTS) snprintf(out, cap, "URLComponents");
     else if (ty->kind == SW_T_URL_REQUEST) snprintf(out, cap, "URLRequest");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
     else if (ty->kind == SW_T_DATE_INTERVAL) snprintf(out, cap, "DateInterval");

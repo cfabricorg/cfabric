@@ -2895,6 +2895,12 @@ assigned:
                 sw_formatter_set(p, sw_read_var(p, v), path[0], value, path_line);
                 return;
             }
+            if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_URL_COMPONENTS) {
+                if (!v->is_var) sw_die(path_line, "cannot change immutable URL components");
+                SwVal target = sw_read_var(p, v);
+                sw_store_binding(p, target, sw_components_set(p, target, path[0], value, path_line), path_line);
+                return;
+            }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_PROCESS) {
                 sw_process_set(p, sw_read_var(p, v), path[0], value, path_line);
                 return;

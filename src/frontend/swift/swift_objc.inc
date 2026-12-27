@@ -1763,6 +1763,84 @@ static SwVal sw_url_path_operation(SwiftParser *p, SwVal value, const char *sele
     return sw_url_operation(p, value, selector, &suffix, WIRE_NONE, line);
 }
 
+static SwVal sw_components_init(SwiftParser *p, int line) {
+    int type = sw_type_intern(p, SW_T_URL_COMPONENTS, 0, 0);
+    SwVal value;
+    if (sw_accept_sym(p, ")")) {
+        value = (SwVal){.type = type, .n = 1, .w = {sw_objc_new(p, "NSURLComponents")}};
+    } else {
+        sw_foundation_label(p, "string");
+        SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+        uint16_t str = sw_nsstring_object(p, text, line);
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURLComponents");
+        uint16_t obj = sw_objc_send(p, "NSURLComponents", "alloc", cls, NULL, 0);
+        obj = sw_objc_send(p, NULL, "initWithString:", obj, &str, 1);
+        sw_objc_reference(p, str, 0);
+        uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+        value = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {ok, obj}};
+    }
+    sw_owned_result(p, value, line);
+    return value;
+}
+
+static const char *sw_components_setter(const char *name, int line) {
+    static const char *fields[] = {"scheme", "host", "port", "path", "user", "password", "query", "fragment"};
+    static const char *setters[] = {"setScheme:", "setHost:", "setPort:", "setPath:", "setUser:",
+                                    "setPassword:", "setQuery:", "setFragment:"};
+    for (unsigned i = 0; i < sizeof(fields)/sizeof(fields[0]); i++)
+        if (!strcmp(name, fields[i])) return setters[i];
+    sw_die(line, "unsupported URLComponents member '%s'", name);
+    return NULL;
+}
+
+/* NSURLComponents is mutable. Copy before every write so another Swift
+ * binding continues to observe its original component values. */
+SwVal sw_components_set(SwiftParser *p, SwVal receiver, const char *name, SwVal value, int line) {
+    const char *setter = sw_components_setter(name, line);
+    int port = !strcmp(name, "port"), path = !strcmp(name, "path");
+    int type = port ? SW_TYPE_INT : SW_TYPE_STRING;
+    if (!path) type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    value = sw_convert(p, value, type, line);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t obj = sw_objc_send(p, NULL, "copy", receiver.w[0], NULL, 0);
+    uint16_t arg, str = WIRE_NONE;
+    if (port) {
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+        arg = sw_objc_send(p, "NSNumber", "numberWithLong:", cls, &value.w[1], 1);
+    } else {
+        str = sw_nsstring_object(p, path ? value : sw_optional_payload(p, value, line), line);
+        arg = str;
+    }
+    if (!path) arg = sw_node(OP_MUX, FLAG_PURE, 0, arg, sw_const(0), value.w[0], 0);
+    sw_objc_send(p, NULL, setter, obj, &arg, 1);
+    if (!port) sw_objc_reference(p, str, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = receiver.type, .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_components_get(SwiftParser *p, SwVal receiver, const char *name, int line) {
+    int url = !strcmp(name, "url");
+    if (!url && strcmp(name, "string")) (void)sw_components_setter(name, line);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t obj = sw_objc_send(p, NULL, url ? "URL" : name, receiver.w[0], NULL, 0);
+    SwVal value;
+    if (url) value = sw_url_snapshot(p, obj, line);
+    else if (!strcmp(name, "port"))
+        value = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, "longValue", obj, NULL, 0)}};
+    else value = sw_foundation_text(p, obj, line);
+    if (strcmp(name, "path")) {
+        memmove(value.w + 1, value.w, value.n * sizeof(value.w[0]));
+        value.n++;
+        value.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+        value.type = sw_type_intern(p, SW_T_OPTIONAL, 0, value.type);
+    }
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return value;
+}
+
 static uint16_t sw_http_headers(SwiftParser *p, SwVal headers, int line) {
     if (headers.type == SW_TYPE_NIL) return sw_const(0);
     int type = sw_dict_type(p, SW_TYPE_STRING, SW_TYPE_STRING, line);
