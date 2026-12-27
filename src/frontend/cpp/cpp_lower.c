@@ -923,6 +923,22 @@ static bool global_dyn_init(CppGlobal *g) {
     return !cpp_const_eval_expr(g->init, &v);
 }
 
+/* [ns::]Outer::Inner qualified name incl. enclosing structs */
+static void struct_qname_lower(int sid, char *out, size_t cap) {
+    int chain[16];
+    int n = 0;
+    for (int s = sid; s >= 0 && n < 16; s = TU->structs[s].parent_struct) chain[n++] = s;
+    if (n == 0) { out[0] = '\0'; return; }
+    char path[256];
+    cpp_ns_path(TU, TU->structs[chain[n - 1]].ns_id, path, sizeof(path), false);
+    out[0] = '\0';
+    if (path[0]) snprintf(out, cap, "%s", path);
+    for (int i = n - 1; i >= 0; i--) {
+        if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
+        strncat(out, TU->structs[chain[i]].name, cap - strlen(out) - 1);
+    }
+}
+
 static CppVar *lookup_template_static_expr(CppExpr *e) {
     if (!e || e->extra != 1 || e->ntpl <= 0) return NULL;
     const char *last = NULL;
@@ -8270,21 +8286,26 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         if (!tmpl->is_variable || strcmp(tmpl->name, last)) continue;
         if (tmpl->var_owner >= 0) {
             /* member form: [ns::]Owner::name */
-            char path[256];
-            cpp_ns_path(TU, TU->structs[tmpl->var_owner].ns_id, path, sizeof(path), false);
-            char want[384];
-            const char *on = TU->structs[tmpl->var_owner].name;
-            const char *lt = strchr(on, '<');
-            char oname[192];
-            snprintf(oname, sizeof(oname), "%s", on);
-            if (lt) oname[lt - on] = '\0';
-            if (path[0]) snprintf(want, sizeof(want), "%s::%s::%s", path, oname, tmpl->name);
-            else snprintf(want, sizeof(want), "%s::%s", oname, tmpl->name);
+            char oq9[512];
+            struct_qname_lower(tmpl->var_owner, oq9, sizeof(oq9));
+            char want[768];
+            snprintf(want, sizeof(want), "%s::%s", oq9, tmpl->name);
             if (strcmp(want, nm)) {
-                /* unqualified-owner form: accept when the owner's
-                 * namespace is in scope at the use site */
-                char want2[384];
-                snprintf(want2, sizeof(want2), "%s::%s", oname, tmpl->name);
+                /* chain-only form (no namespace prefix): accept when
+                 * the owner's namespace is in scope at the use site */
+                char want2[768] = "";
+                {
+                    int chain9[16];
+                    int nn9 = 0;
+                    for (int s9 = tmpl->var_owner; s9 >= 0 && nn9 < 16; s9 = TU->structs[s9].parent_struct)
+                        chain9[nn9++] = s9;
+                    for (int i9 = nn9 - 1; i9 >= 0; i9--) {
+                        if (want2[0]) strncat(want2, "::", sizeof(want2) - strlen(want2) - 1);
+                        strncat(want2, TU->structs[chain9[i9]].name, sizeof(want2) - strlen(want2) - 1);
+                    }
+                }
+                strncat(want2, "::", sizeof(want2) - strlen(want2) - 1);
+                strncat(want2, tmpl->name, sizeof(want2) - strlen(want2) - 1);
                 if (strcmp(want2, nm) ||
                     !ns_in_chain(cur_fn_ns, TU->structs[tmpl->var_owner].ns_id))
                     continue;
@@ -8317,6 +8338,15 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                     prefix9[ppl] = '\0';
                     idx29 = cpp_find_class_template(prefix9);
                 }
+            }
+            if (idx29 < 0) {
+                /* the class template may be an enclosing struct
+                 * (member of a nested class inside a class template) */
+                for (int s9 = TU->structs[tmpl->var_owner].parent_struct; s9 >= 0 && idx29 < 0;
+                     s9 = TU->structs[s9].parent_struct)
+                    for (int ti9 = 0; ti9 < TU->ntemplate; ti9++)
+                        if (TU->templates[ti9].is_class &&
+                            TU->templates[ti9].proto_struct == s9) { idx29 = ti9; break; }
             }
             if (idx29 >= 0) {
                 const CppTemplate *ct9 = &TU->templates[idx29];
@@ -8622,6 +8652,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
     ns->dtor_fn = -1; /* memset-to-zero would fake a destructor at fn 0 */
     ns->dep_proto = -1;
     ns->dep_tmpl_param = -1;
+    ns->parent_struct = proto.parent_struct;
     ns->ns_id = proto.ns_id;
     ns->is_union = proto.is_union;
     ns->is_class = proto.is_class;
@@ -11517,6 +11548,8 @@ static int lambda_closure_struct(CppExpr *e, int line) {
     s->dtor_fn = -1;
     s->dep_proto = -1;
     s->dep_tmpl_param = -1;
+
+    s->parent_struct = -1;
     s->vtable_off = -1;
     s->vtable_gv = -1;
     s->tpl_template = -1;

@@ -107,6 +107,7 @@ typedef struct CppStruct {
     int dep_proto;        /* dependent instantiation: proto struct, else -1 */
     int dep_tmpl_param;   /* dependent instantiation headed by template
                            * parameter pi (template-template param), else -1 */
+    int parent_struct;    /* enclosing struct for nested classes, else -1 */
     CppExpr *dep_exprs[8];
     int ndep;
     int64_t aux_n;        /* bitset<N>: the N, or -1 when dependent */

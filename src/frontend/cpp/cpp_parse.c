@@ -494,6 +494,77 @@ static int struct_find_qname(const char *qname) {
     return struct_find_in_ns(ns, last, 0);
 }
 
+static int find_child_struct(int parent, const char *name) {
+    char base[192];
+    snprintf(base, sizeof(base), "%s", name);
+    char *lt = strchr(base, '<');
+    if (lt) *lt = '\0';
+    for (int i = 0; i < P->nstruct; i++)
+        if (P->structs[i].parent_struct == parent && !strcmp(P->structs[i].name, base))
+            return i;
+    return -1;
+}
+
+/* Resolve [ns::]Outer::Inner to a struct index by walking
+ * namespace then enclosing-struct segments. Template prototypes
+ * are valid owners here (unlike struct_find_in_ns consumers). */
+static int resolve_nested_struct(const char *qname) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s", qname);
+    char *segs[8];
+    int nseg = 0;
+    char *p9 = buf;
+    while (nseg < 8) {
+        segs[nseg++] = p9;
+        char *cc = strstr(p9, "::");
+        if (!cc) break;
+        *cc = '\0';
+        p9 = cc + 2;
+    }
+    if (nseg == 0) return -1;
+    int i9 = 0;
+    int nsnode = P->parse_cur_ns;
+    while (i9 + 1 < nseg) {
+        int nn9 = cpp_ns_resolve(P, segs[i9], nsnode);
+        if (nn9 < 0) break;
+        nsnode = nn9;
+        i9++;
+    }
+    int cur9 = -1;
+    if (i9 == 0) {
+        for (int ns2 = nsnode; ns2 >= 0 && cur9 < 0;
+             ns2 = ns2 > 0 ? P->namespaces[ns2].parent : -1)
+            for (int si = 0; si < P->nstruct; si++)
+                if (P->structs[si].ns_id == ns2 && !strcmp(P->structs[si].name, segs[0])) { cur9 = si; break; }
+        if (cur9 < 0) cur9 = struct_find_scoped(segs[0]);
+    } else {
+        for (int si = 0; si < P->nstruct; si++)
+            if (P->structs[si].ns_id == nsnode && !strcmp(P->structs[si].name, segs[i9])) { cur9 = si; break; }
+    }
+    if (cur9 < 0) return -1;
+    for (i9++; i9 < nseg; i9++) {
+        int nxt9 = find_child_struct(cur9, segs[i9]);
+        if (nxt9 < 0) return -1;
+        cur9 = nxt9;
+    }
+    return cur9;
+}
+
+/* [ns::]Outer::Inner qualified name (with enclosing structs) */
+static void struct_qname_parse(int sid, char *out, size_t cap) {
+    int chain[16];
+    int n = 0;
+    for (int s = sid; s >= 0 && n < 16; s = P->structs[s].parent_struct) chain[n++] = s;
+    char path[256];
+    cpp_ns_path(P, P->structs[chain[n - 1]].ns_id, path, sizeof(path), false);
+    out[0] = '\0';
+    if (path[0]) snprintf(out, cap, "%s", path);
+    for (int i = n - 1; i >= 0; i--) {
+        if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
+        strncat(out, P->structs[chain[i]].name, cap - strlen(out) - 1);
+    }
+}
+
 /* ---- const evaluation for Case labels / enum / array sizes ---- */
 static bool eval_const(CppExpr *e, int64_t *out);
 
@@ -594,11 +665,26 @@ static bool find_variable_template(const char *qname) {
         else snprintf(full, sizeof(full), "%s", t->name);
         if (!strcmp(full, qname)) return true;
         if (t->var_owner >= 0) {
-            const char *on = P->structs[t->var_owner].name;
-            char ofull[384];
-            if (path[0]) snprintf(ofull, sizeof(ofull), "%s::%s::%s", path, on, t->name);
-            else snprintf(ofull, sizeof(ofull), "%s::%s", on, t->name);
+            char oq[384];
+            struct_qname_parse(t->var_owner, oq, sizeof(oq));
+            char ofull[768];
+            snprintf(ofull, sizeof(ofull), "%s::%s", oq, t->name);
             if (!strcmp(ofull, qname)) return true;
+            /* chain-only form (no namespace prefix) */
+            {
+                int chain9[16];
+                int nn9 = 0;
+                for (int s9 = t->var_owner; s9 >= 0 && nn9 < 16; s9 = P->structs[s9].parent_struct)
+                    chain9[nn9++] = s9;
+                char cf9[512] = "";
+                for (int i9 = nn9 - 1; i9 >= 0; i9--) {
+                    if (cf9[0]) strncat(cf9, "::", sizeof(cf9) - strlen(cf9) - 1);
+                    strncat(cf9, P->structs[chain9[i9]].name, sizeof(cf9) - strlen(cf9) - 1);
+                }
+                strncat(cf9, "::", sizeof(cf9) - strlen(cf9) - 1);
+                strncat(cf9, t->name, sizeof(cf9) - strlen(cf9) - 1);
+                if (!strcmp(cf9, qname)) return true;
+            }
         }
     }
     return false;
@@ -1707,6 +1793,8 @@ static CppStruct *struct_new(const char *name, bool is_union) {
     s->dtor_fn = -1;
     s->dep_proto = -1;
     s->dep_tmpl_param = -1;
+
+    s->parent_struct = -1;
     s->vtable_off = -1;
     s->vtable_gv = -1;
     s->tpl_template = -1;
@@ -4050,6 +4138,63 @@ static void parse_aggregate_members(int sidx) {
                     cpp_die(mline, "expected ',' or '>' in member template parameter list");
                 }
             }
+            {
+                /* nested class template: template <...> struct Inner { ... }; */
+                bool nested_class9 = false;
+                if (is_ident("struct") || is_ident("class") || is_ident("union")) {
+                    int off9 = 1;
+                    if (tok_at(off9)->kind == TOP_IDENT) off9++;
+                    if (tok_at(off9)->kind == TOP_LT) {
+                        int depth9 = 0;
+                        while (tok_at(off9)->kind != TOP_EOF) {
+                            int tk9 = tok_at(off9)->kind;
+                            off9++;
+                            if (tk9 == TOP_LT) depth9++;
+                            else if (tk9 == TOP_GT) { if (--depth9 <= 0) break; }
+                            else if (tk9 == TOP_RSHIFT) { depth9 -= 2; if (depth9 <= 0) break; }
+                        }
+                    }
+                    int tk9 = tok_at(off9)->kind;
+                    if (tk9 == TOP_LBRACE || tk9 == TOP_COLON || tk9 == TOP_SEMI)
+                        nested_class9 = true;
+                }
+                if (nested_class9) {
+                    SpecFlags nfl9;
+                    memset(&nfl9, 0, sizeof(nfl9));
+                    bool ndef9 = false;
+                    CppType nct9 = parse_decl_type(&nfl9, &ndef9);
+                    expect(TOP_SEMI, "';' after nested class template");
+                    if (nct9.struct_id >= 0) {
+                        P->structs[nct9.struct_id].is_tpl_prototype = true;
+                        if (P->ntemplate == P->template_cap) {
+                            P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                            P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+                        }
+                        int nti9 = P->ntemplate++;
+                        CppTemplate *nt9 = &P->templates[nti9];
+                        memset(nt9, 0, sizeof(*nt9));
+                        nt9->is_class = true;
+                        nt9->member_of = mt.member_of;
+                        nt9->member_param_base = mt.member_param_base;
+                        nt9->nparams = mt.nparams;
+                        for (int pi9 = 0; pi9 < mt.nparams && pi9 < CPP_MAX_TPL_PARAMS; pi9++) {
+                            nt9->param_is_value[pi9] = mt.param_is_value[pi9];
+                            nt9->param_is_tpl[pi9] = mt.param_is_tpl[pi9];
+                            nt9->param_defaults[pi9] = mt.param_defaults[pi9];
+                            nt9->has_param_default[pi9] = mt.has_param_default[pi9];
+                            nt9->param_value_exprs[pi9] = mt.param_value_exprs[pi9];
+                            snprintf(nt9->param_names[pi9], sizeof(nt9->param_names[0]), "%s", mt.param_names[pi9]);
+                        }
+                        nt9->proto_struct = nct9.struct_id;
+                        snprintf(nt9->name, sizeof(nt9->name), "%s", P->structs[nct9.struct_id].name);
+                        nt9->ns_id = P->structs[nct9.struct_id].ns_id;
+                    }
+                    tpl_active_count = saved_mcnt;
+                    memcpy(tpl_active_names, saved_mnames, sizeof(saved_mnames));
+                    memcpy(tpl_active_is_value, saved_mval, sizeof(saved_mval));
+                    continue;
+                }
+            }
             /* declarator: [ret] name(params) or ctor */
             SpecFlags mfl;
             memset(&mfl, 0, sizeof(mfl));
@@ -5075,6 +5220,42 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         /* a split '>' is the virtual current token: the type ends
          * here and the caller consumes the pending '>' */
         if (pending_gt > 0) break;
+        /* nested type: Outer::Inner[<args>] */
+        if (t.struct_id >= 0 && t.ptr == 0 && !t.is_ref &&
+            cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            int child9 = find_child_struct(t.struct_id, tok_at(1)->text);
+            if (child9 >= 0) {
+                advance();
+                advance();
+                t.struct_id = child9;
+                t.template_param = -1;
+                t.dt_expr = NULL;
+                if (cur()->kind == TOP_LT) {
+                    int ct9 = -1;
+                    for (int ti9 = 0; ti9 < P->ntemplate; ti9++)
+                        if (P->templates[ti9].is_class &&
+                            P->templates[ti9].proto_struct == child9) { ct9 = ti9; break; }
+                    if (ct9 >= 0) {
+                        CppType ta9[16];
+                        int64_t tv9[16];
+                        uint8_t ti9v[16];
+                        CppExpr *te9[16];
+                        int nt9 = 0;
+                        if (parse_tpl_arg_list(ta9, tv9, ti9v, te9, &nt9)) {
+                            bool dep9 = false;
+                            for (int ai9 = 0; ai9 < nt9; ai9++)
+                                if (ti9v[ai9] && !eval_const(te9[ai9], &tv9[ai9])) dep9 = true;
+                            t.struct_id = dep9
+                                ? make_dep_instantiation(child9, ta9, te9, nt9)
+                                : cpp_instantiate_class_template(ct9, ta9, tv9, nt9);
+                        }
+                    } else {
+                        skip_template_args();
+                    }
+                }
+                continue;
+            }
+        }
         if (cur()->kind != TOP_IDENT) break;
         const char *w = cur()->text;
         if (!strcmp(w, "const") || !strcmp(w, "volatile") || !strcmp(w, "constexpr") ||
@@ -5242,6 +5423,9 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         s->size = 8;
                     }
                     if (spec_final && id >= 0) P->structs[id].is_final_spec = true;
+                    if (id >= 0 && parsing_struct_id >= 0 && id != parsing_struct_id &&
+                        P->structs[id].parent_struct < 0)
+                        P->structs[id].parent_struct = parsing_struct_id;
                     t.struct_id = id;
                     seen = true;
                     continue;
@@ -5249,10 +5433,24 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 /* inheritance: copy base fields (data layout subset) */
                 CppStruct *self = NULL;
                 int self_id = name[0] ? struct_find_qname(name) : -1;
+                /* a definition in a nested namespace shadows a
+                 * same-named struct from an enclosing namespace; a
+                 * nested class definition likewise shadows a same-named
+                 * class nested in a different enclosing struct */
+                if (self_id >= 0 && parsing_struct_id < 0 &&
+                    P->structs[self_id].ns_id != P->parse_cur_ns)
+                    self_id = -1;
+                if (self_id >= 0 && parsing_struct_id >= 0 &&
+                    P->structs[self_id].parent_struct >= 0 &&
+                    P->structs[self_id].parent_struct != parsing_struct_id)
+                    self_id = -1;
                 if (self_id < 0) {
                     self = struct_new(name[0] ? name : "", is_union);
                     self_id = (int)(self - P->structs);
                 } else self = &P->structs[self_id];
+                if (parsing_struct_id >= 0 && self_id != parsing_struct_id &&
+                    P->structs[self_id].parent_struct < 0)
+                    P->structs[self_id].parent_struct = parsing_struct_id;
                 if (tpl_active_count > 0) tpl_defining_proto = self_id;
                 P->structs[self_id].is_class = !strcmp(w, "class");
                 if (spec_final) P->structs[self_id].is_final_spec = true;
@@ -8346,7 +8544,8 @@ static void parse_tu_items(bool in_block) {
                     if (accept(TOP_ASSIGN)) sinit9 = parse_assign_expr();
                     else if (cur()->kind == TOP_LBRACE) sinit9 = parse_primary();
                     expect(TOP_SEMI, "';' after variable template specialization");
-                    int ownsid9 = struct_find_qname(sq2);
+                    int ownsid9 = resolve_nested_struct(sq2);
+                    if (ownsid9 < 0) ownsid9 = struct_find_qname(sq2);
                     int tidx9 = -1;
                     if (ownsid9 >= 0)
                         for (int i = 0; i < P->ntemplate; i++)
@@ -8407,7 +8606,8 @@ static void parse_tu_items(bool in_block) {
                         size_t opl = (size_t)(slast - sq2) - 2;
                         if (opl < sizeof(ownq)) { memcpy(ownq, sq2, opl); ownq[opl] = '\0'; }
                     }
-                    int ownsid = ownq[0] ? struct_find_qname(ownq) : -1;
+                    int ownsid = ownq[0] ? resolve_nested_struct(ownq) : -1;
+                    if (ownsid < 0 && ownq[0]) ownsid = struct_find_qname(ownq);
                     for (int i = 0; i < P->ntemplate; i++) {
                         CppTemplate *et2 = &P->templates[i];
                         if (!et2->is_variable || strcmp(et2->name, slast)) continue;
@@ -8635,7 +8835,8 @@ static void parse_tu_items(bool in_block) {
                     expect(TOP_SEMI, "';' after variable template");
                     int owner = -1;
                     if (qns2[0]) {
-                        int osid = struct_find_qname(qns2);
+                        int osid = resolve_nested_struct(qns2);
+                        if (osid < 0) osid = struct_find_qname(qns2);
                         if (osid >= 0) owner = osid;
                     }
                     if (d.tpl_pat_n > 0) {
