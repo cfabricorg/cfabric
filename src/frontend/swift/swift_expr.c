@@ -4568,15 +4568,15 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
 }
 
 static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int line) {
-    int drop_while = !strcmp(field, "drop");
+    int drop_while = !strcmp(field, "drop"), contains = !strcmp(field, "contains");
     SwLexer look = p->lex;
     int wrapped = !strcmp(look.t.text, "(");
     if (wrapped) sw_next(&look);
-    if (drop_while || (!strcmp(field, "prefix") &&
+    if (contains || drop_while || (!strcmp(field, "prefix") &&
         (!strcmp(p->lex.t.text, "{") || (wrapped && !strcmp(look.t.text, "while"))))) {
         if (wrapped) {
             sw_expect_sym(p, "(");
-            sw_expect_word(p, "while");
+            sw_expect_word(p, contains ? "where" : "while");
             sw_expect_sym(p, ":");
         }
         unsigned cursor = sw_new_slot(p->core);
@@ -4596,10 +4596,11 @@ static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int li
             keep = sw_whitespace(sw_scalar_code(p, ch, line), spaces, 1, 0);
         } else keep = sw_character_predicate(p, ch, line);
         if (wrapped) sw_expect_sym(p, ")");
-        sw_node(OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
+        sw_node(contains ? OP_BRNZ : OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
         sw_write_slot(cursor, after);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        if (contains) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_LO, pos, s.w[1])}};
         return sw_string_view(p, s, drop_while ? pos : sw_const(0), drop_while ? s.w[1] : pos, SW_T_SUBSTRING, line);
     }
     int drop = field[0] == 'd';
@@ -5522,6 +5523,14 @@ SwVal sw_postfix(SwiftParser *p) {
                                         !strcmp(field, "hasSuffix"), line);
                 continue;
             }
+            if (!strcmp(field, "contains")) {
+                SwLexer look = p->lex;
+                if (is_call) sw_next(&look);
+                if (!strcmp(p->lex.t.text, "{") || (look.t.kind == SW_ID && !strcmp(look.t.text, "where"))) {
+                    v = sw_string_window(p, v, field, line);
+                    continue;
+                }
+            }
             if (!strcmp(field, "contains") || !strcmp(field, "starts") ||
                 !strcmp(field, "firstMatch") || !strcmp(field, "wholeMatch")) {
                 if (!is_call)
@@ -5536,6 +5545,7 @@ SwVal sw_postfix(SwiftParser *p) {
                     continue;
                 }
                 if (strcmp(field, "contains")) sw_die(line, "'%s' requires a regex literal", field);
+                if (args[0].type >= 0 && p->types[args[0].type].kind == SW_T_CHARACTER) args[0].type = SW_TYPE_STRING;
                 SwVal needle = sw_convert(p, args[0], SW_TYPE_STRING, line);
                 v = sw_string_contains(p, v, needle, line);
                 continue;
