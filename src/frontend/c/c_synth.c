@@ -2714,8 +2714,12 @@ static CF_NOINLINE void find_object_bodies(void) {
     for (uint32_t i = 0; i < s_func_body_count; i++) {
         FuncBodyInfo *body = &s_func_bodies[i];
         s_object_by_core[body->core_id] = (uint16_t)i;
-        if ((!g_cf.cores[body->core_id].is_static && !g_cf.cores[body->core_id].extern_inline) ||
-            body->core_id == g_cf.main_core_id) {
+        /* A linked ELF runtime has a closed set of imports. Treat its other
+         * exports like static helpers before they fill the node arena. */
+        const IPCore *core = &g_cf.cores[body->core_id];
+        bool exported = g_cf.runtime_roots ? cf_function_gc_is_explicit_root(core->name)
+                                           : (!core->is_static && !core->extern_inline);
+        if (exported || body->core_id == g_cf.main_core_id) {
             retain_body((uint16_t)i, s_object_queue, &count);
             continue;
         }
