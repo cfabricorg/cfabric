@@ -3578,6 +3578,8 @@ SwVal sw_primary(SwiftParser *p) {
                     if (i >= 0) return sw_generic_static_call(p, sd, i, line);
                 }
             }
+            if (p->static_owner && !p->initializing_value && !strcmp(tok.text, "self") &&
+                p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) tok.text[0] = 'S';
             if (!strcmp(tok.text, "Self") && p->type_gen_active >= 0 &&
                 p->gen_types[p->type_gen_active].kind == 1 &&
                 p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {

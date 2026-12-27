@@ -8722,6 +8722,22 @@ print(Example.none.description ?? "none")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_static_self_call():
+    source = r"""enum Example {
+    static let base = 41
+    static func add(_ n: Int) -> Int { self.base + n }
+    static func run(_ add: Int) -> Int { self.add(add) }
+}
+print(Example.run(1))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12109,6 +12125,7 @@ def run_fast_tier(s2_cases):
     check_string_switch()
     check_caught_error()
     check_getter_switch()
+    check_static_self_call()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
