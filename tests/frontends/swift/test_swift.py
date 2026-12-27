@@ -11291,6 +11291,21 @@ if case .name(let s) = names[0] { print(s) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_set_first():
+    source = r"""let names: Set<String> = ["name", "group"]
+print(names.filter { $0 == "group" }.first!)
+print(names.first(where: { $0 == "name" })!)
+let empty = Set<String>()
+print(empty.first == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "group\nname\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14815,6 +14830,7 @@ def run_fast_tier(s2_cases):
     check_dict_assignment_payload()
     check_dictionary_contains()
     check_enum_transform()
+    check_set_first()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -5636,7 +5636,8 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES ||
-                            (p->types[v.type].kind == SW_T_DICT && !strcmp(field, "first"))) &&
+                            ((p->types[v.type].kind == SW_T_DICT || p->types[v.type].kind == SW_T_SET) &&
+                             !strcmp(field, "first"))) &&
             (!strcmp(field, "first") || !strcmp(field, "last"))) {
             int last = field[0] == 'l';
             int predicate = !strcmp(p->lex.t.text, "{");
