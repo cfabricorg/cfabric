@@ -707,6 +707,16 @@ All notable changes to CFabric are recorded here. The format follows
   instructions — the kernel exec itself was correct). Fixed to
   `uint16_t` at both sites; regression coverage in the
   correctness suite (257 checks).
+- **`cfabric --batch-jobs` (stage 2a batch plumbing)**: TSV job
+  file (`<src>\t<out>\t<flags...>`), one forked child per job
+  running the full CLI parser; parent never compiles, children
+  start pristine, outputs identical to standalone invocations
+  (verified). Job lines are read fully before forking (children
+  inheriting the shared FILE stream would rewind its offset on
+  exit). Stage 2b template-state sharing (forced-prefix
+  snapshot + selective reset) is documented in
+  `docs/linux-kernel-boot.md` as the follow-up requiring the
+  synth reset audit.
 - **Synth: hash-indexed param-const and func-body lookups**:
   `record_param_consts` no longer linearly scans all tracked
   (core,param) pairs per call site (open-addressing index,

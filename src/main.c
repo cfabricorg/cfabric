@@ -3761,6 +3761,7 @@ static int lua_batch(const char *dir, int count, char **paths) {
 #endif
 
 static int run_cli(int argc, char **argv);
+static int cf_batch_jobs(const char *path, const char *prog);
 
 /* Kernel Kbuild identifies the compiler from the first --version line.
  * CFABRIC_GCC_VERSION lets a wrapper script present a GCC-style identity
@@ -3776,6 +3777,8 @@ static void print_compiler_version(void) {
 extern void cf_rust_set_guest_args(int argc, char **argv);
 
 int main(int argc, char **argv) {
+    if (argc >= 3 && !strcmp(argv[1], "--batch-jobs"))
+        return cf_batch_jobs(argv[2], argv[0]);
     if (argc == 2) {
         if (!strcmp(argv[1], "lsp")) return cf_lsp_run(argv[0]);
         if (!strcmp(argv[1], "--version")) {
@@ -5726,6 +5729,107 @@ static int run_cli(int argc, char **argv) {
     }
 
     return emit_or_run(input_arg, out_path, argc, argv, prog_arg_start);
+}
+
+/* --batch-jobs <file>: compile many translation units in one invocation.
+ * Job file format (TSV, one job per line):
+ *   <src> TAB <out> TAB <flag> TAB <flag> ...
+ * Each job is compiled in a forked child that runs the full CLI parser
+ * with argv = [prog, flags..., "-c", "-o", out, src].  The parent never
+ * compiles, so every child starts from pristine startup state and its
+ * output is identical to a standalone invocation by construction; this
+ * is the plumbing stage for later template-state sharing (see
+ * docs/linux-kernel-boot.md).  Flags must not contain tabs or newlines.
+ * Exit status is nonzero if any job failed. */
+static int cf_batch_jobs(const char *path, const char *prog) {
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        fprintf(stderr, "cfabric: cannot open batch jobs '%s': %s\n", path, strerror(errno));
+        return 1;
+    }
+    /* Read all jobs up front and close the file before forking: children
+     * inherit the open file description (shared offset), and a child's
+     * exit() flush would seek it back by the unread buffered amount,
+     * making the parent re-read jobs endlessly. */
+    char **lines = NULL;
+    size_t nlines = 0, lines_cap = 0;
+    char *line = NULL;
+    size_t line_cap = 0;
+    ssize_t len;
+    while ((len = getline(&line, &line_cap, f)) >= 0) {
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+        if (!len) continue;
+        if (nlines == lines_cap) {
+            size_t nc = lines_cap ? lines_cap * 2 : 64;
+            char **na = realloc(lines, nc * sizeof(*na));
+            if (!na) { free(line); fclose(f); return 1; }
+            lines = na;
+            lines_cap = nc;
+        }
+        lines[nlines++] = strdup(line);
+    }
+    free(line);
+    fclose(f);
+    int failures = 0, jobs = 0;
+    for (size_t li = 0; li < nlines; li++) {
+        char *text = lines[li];
+        /* Split into fields in place. */
+        char *fields[512];
+        int nfields = 0;
+        fields[nfields++] = text;
+        bool bad = false;
+        for (char *q = text; *q; q++) {
+            if (*q == '\t') {
+                *q = '\0';
+                if (nfields >= (int)(sizeof(fields) / sizeof(*fields)) - 4) {
+                    fprintf(stderr, "cfabric: batch job line too long in '%s'\n", path);
+                    failures++;
+                    bad = true;
+                    break;
+                }
+                fields[nfields++] = q + 1;
+            }
+        }
+        if (bad) continue;
+        if (nfields < 2) {
+            fprintf(stderr, "cfabric: malformed batch job line in '%s'\n", path);
+            failures++;
+            continue;
+        }
+        const char *src = fields[0];
+        const char *out = fields[1];
+        pid_t pid = fork();
+        if (pid < 0) {
+            fprintf(stderr, "cfabric: fork failed: %s\n", strerror(errno));
+            failures++;
+            continue;
+        }
+        if (pid == 0) {
+            char *cargv[520];
+            int ca = 0;
+            cargv[ca++] = (char *)prog;
+            for (int i = 2; i < nfields; i++) cargv[ca++] = fields[i];
+            cargv[ca++] = "-c";
+            cargv[ca++] = "-o";
+            cargv[ca++] = (char *)out;
+            cargv[ca++] = (char *)src;
+            cargv[ca] = NULL;
+            int rc = run_cli(ca, cargv);
+            fflush(NULL);
+            _exit(rc ? 1 : 0);
+        }
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        jobs++;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            fprintf(stderr, "cfabric: batch job failed: %s\n", src);
+            failures++;
+        }
+    }
+    for (size_t i = 0; i < nlines; i++) free(lines[i]);
+    free(lines);
+    fprintf(stderr, "cfabric: batch: %d jobs, %d failures\n", jobs, failures);
+    return failures ? 1 : 0;
 }
 
 static int emit_or_run(const char *input_arg, const char *out_path,

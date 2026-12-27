@@ -476,7 +476,25 @@ Full in-process batch workers sharing header registries across
 TUs remain the principled option but need the synth state-reset
 audit (snapshot/truncate of append-only registries) that sank
 the earlier prototype; that is a dedicated follow-up, gated by
-byte-identity of all objects vs single-TU compiles. A
+byte-identity of all objects vs single-TU compiles. Stage 2a
+plumbing has landed: `cfabric --batch-jobs <file>` (TSV lines
+`<src>\t<out>\t<flags...>`) compiles each job in a forked child
+running the full CLI parser; the parent never compiles, so
+children start pristine and outputs are identical to standalone
+invocations by construction (verified on samples; job lines are
+read fully before forking -- children inheriting the shared
+jobs FILE stream would rewind its offset on exit and re-run
+jobs). cfpkg does not use it yet. Stage 2b (template state):
+the template child must parse template argv, lex+synth the
+forced-include prefix, snapshot registry counts, then per job
+fork, truncate to the snapshot (not zero), run a selective
+synth reset that preserves registries/func-bodies/enum counts
+while resetting transient locals/scopes/labels and the
+static-local sequence, apply per-TU defines, and synth+emit.
+`cf_reset_ir` currently truncates everything and
+`reset_synthesis` also wipes func-bodies/enums/seq, so both
+need snapshot-aware variants -- that audit is the remaining
+work. A
 preprocessed-include cache (per-file pp text + macro-delta replay,
 consulted-set agreement, on-disk) was implemented and reverted:
 exact-state entries almost never re-hit across TUs because entry
