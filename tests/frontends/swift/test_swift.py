@@ -1970,6 +1970,20 @@ print(text, (keep ?? "").uppercased().count)
     assert r.returncode == 0 and r.stdout == "short 72\n", (r.stdout, r.stderr)
 
 
+def check_enum_all_cases():
+    source = """enum Status: String, CaseIterable {
+    case start = "go", end = "stop"
+    static var size: Int { allCases.count }
+}
+enum Color: CaseIterable { case blue, red }
+print(Status.size, Color.allCases.count)
+for item in Status.allCases { print(item.rawValue) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 2\ngo\nstop\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "enum Bad: CaseIterable { case a(Int) }")
+    assert r.returncode != 0 and "cannot synthesize CaseIterable" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4976,6 +4990,7 @@ def run_fast_tier(s2_cases):
     check_value_self()
     check_string_join()
     check_wide_string()
+    check_enum_all_cases()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -62,7 +62,10 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             en->coding_key = 1;
             derived = 1;
         }
-        if (en && sw_encoding_protocol(pname)) en->codable = 1;
+        if (!strcmp(pname, "CaseIterable")) {
+            if (!en) sw_die(pline, "CaseIterable synthesis requires an enum");
+            en->case_iterable = derived = 1;
+        } else if (en && sw_encoding_protocol(pname)) en->codable = 1;
         else if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
         else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
             sw_die(pline, "%s synthesis requires a struct", pname);
@@ -2467,6 +2470,8 @@ void sw_resolve_protocols(SwiftParser *p) {
         for (SwInitializer *init = en->initializers; init; init = init->next)
             sw_resolve_initializer(p, en->type_id, init);
         sw_expand_protocols(p, en->protos, &en->nproto, en->string_raw || en->equatable || en->codable);
+        if (en->case_iterable && en->has_payload && !sw_static_let(p, en->type_id, "allCases"))
+            sw_die(en->decl_line, "cannot synthesize CaseIterable for an enum with associated values");
         if (en->codable && !en->string_raw) sw_resolve_enum_encoder(p, en);
         if (!en->equatable) continue;
         for (int j = 0; j < en->ncases; j++) {

@@ -1550,6 +1550,20 @@ static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
     return result;
 }
 
+static SwVal sw_enum_all_cases(SwiftParser *p, SwEnum *en, int line) {
+    int type = sw_array_type(p, en->type_id, line);
+    uint16_t count = sw_const(en->ncases);
+    /* Appending a value array copies it, so repeated reads can reuse storage. */
+    char name[64];
+    snprintf(name, sizeof(name), "__cf_swift_cases_%d", p->array_site_count++);
+    uint32_t off = sw_global_alloc(p, name, (uint32_t)en->ncases * 8u, 8, (CType){.base = TY_I64});
+    uint16_t base = sw_glob_addr(off);
+    for (int i = 0; i < en->ncases; i++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE,
+                sw_const(en->cases[i].value), i * 8);
+    return (SwVal){.type = type, .n = 2, .w = {base, count}};
+}
+
 SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
     SwEnumCase *ec = &en->cases[ci];
     SwVal v;
@@ -2558,6 +2572,8 @@ SwVal sw_primary(SwiftParser *p) {
                     if (generic) return sw_generic_call(p, generic, member.line);
                 }
                 if (!en) sw_die(line, "unknown static member '%s.%s'", tok.text, member.text);
+                if (en->case_iterable && !strcmp(member.text, "allCases"))
+                    return sw_enum_all_cases(p, en, member.line);
                 int ci = sw_enum_case_index(p, en, member.text, member.line);
                 return sw_enum_value(p, en, ci, member.line);
             }
@@ -2674,6 +2690,10 @@ SwVal sw_primary(SwiftParser *p) {
                 if (item) return sw_static_value(p, item, line);
                 SwFunc *getter = sw_static_callable(p, &tok, NULL);
                 if (getter && getter->is_getter) return sw_named_call(p, getter, line);
+                if (!strcmp(tok.text, "allCases") && p->types[p->static_owner].kind == SW_T_ENUM) {
+                    SwEnum *owner = &p->enums[p->types[p->static_owner].ref];
+                    if (owner->case_iterable) return sw_enum_all_cases(p, owner, line);
+                }
             }
             SwVar *self = sw_find_var(p, "self");
             if (p->in_actor_method && self && sw_is_actor(p, self->type)) {
