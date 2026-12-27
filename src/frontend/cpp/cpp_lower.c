@@ -3617,6 +3617,198 @@ static int32_t io_defbuf_off = -1;
 static uint16_t io_redir_buf;
 static bool io_redir_active;
 
+/* iomanip formatting state per stream variable: slot layout
+ * {flags, precision, width, fill} as i64[4] in TU global storage.
+ * Flags: 1 fixed, 2 scientific, 4 hex, 8 oct, 16 showbase,
+ * 32 uppercase, 64 left, 128 boolalpha. */
+#define FMT_FIXED 1
+#define FMT_SCIENTIFIC 2
+#define FMT_HEX 4
+#define FMT_OCT 8
+#define FMT_SHOWBASE 16
+#define FMT_UPPERCASE 32
+#define FMT_LEFT 64
+#define FMT_BOOLALPHA 128
+static int32_t cur_fmt_off = -1;
+static struct { char key[160]; int32_t goff; bool init_done; } fmt_slots[64];
+static int n_fmt_slots;
+
+static int32_t fmt_slot_for_key(const char *key, int line) {
+    for (int i = 0; i < n_fmt_slots; i++)
+        if (!strcmp(fmt_slots[i].key, key)) return fmt_slots[i].goff;
+    if (n_fmt_slots >= 64) return -1;
+    CppType at = cpp_type_scalar(TY_I64);
+    at.ndims = 1;
+    at.dims[0] = 4;
+    at.template_param = -1;
+    char nm[64];
+    snprintf(nm, sizeof(nm), "__cf_fmt_%d", n_fmt_slots);
+    CppExpr *init9 = cpp_alloc(sizeof(CppExpr));
+    memset(init9, 0, sizeof(*init9));
+    init9->kind = CE_INITLIST;
+    init9->line = line;
+    init9->args = cpp_alloc(sizeof(CppExpr *) * 4);
+    init9->nargs = 4;
+    {
+        static const int64_t ivals9[4] = {0, 6, 0, ' '};
+        for (int i9 = 0; i9 < 4; i9++) {
+            CppExpr *a9 = cpp_alloc(sizeof(CppExpr));
+            memset(a9, 0, sizeof(*a9));
+            a9->kind = CE_INT;
+            a9->line = line;
+            a9->ival = ivals9[i9];
+            a9->type = cpp_type_scalar(TY_I64);
+            init9->args[i9] = a9;
+        }
+    }
+    int32_t goff = (int32_t)alloc_global_storage(nm, &at, init9, line, false);
+    fmt_slots[n_fmt_slots].goff = goff;
+    snprintf(fmt_slots[n_fmt_slots].key, sizeof(fmt_slots[n_fmt_slots].key), "%s", key);
+    n_fmt_slots++;
+    return goff;
+}
+
+static int32_t fmt_slot_for_expr(CppExpr *head, int line) {
+    while (head && head->kind == CE_BIN &&
+           (head->op == TOP_LSHIFT || head->op == TOP_RSHIFT))
+        head = head->a;
+    char key[160];
+    if (head && (head->kind == CE_IDENT || head->kind == CE_SCOPE_IDENT)) {
+        CppVar *v = var_lookup_scoped(head->name);
+        if (v && v->is_global)
+            snprintf(key, sizeof(key), "g:%s", head->name);
+        else if (v)
+            snprintf(key, sizeof(key), "l:%u:%s", v->off, head->name);
+        else
+            snprintf(key, sizeof(key), "n:%s", head->name);
+    } else {
+        snprintf(key, sizeof(key), "t:%p", (void *)head);
+    }
+    return fmt_slot_for_key(key, line);
+}
+
+static void fmt_ensure_init(int32_t goff, int line) {
+    (void)goff;
+    (void)line;
+    /* slot defaults come from global initializer records */
+}
+
+static void fmt_store(int32_t goff, int field_off, uint16_t val, int line) {
+    (void)line;
+    CppType i64t = cpp_type_scalar(TY_I64);
+    /* materialize the slot address through a fresh stack temp right
+     * before the store: a glob_addr wire held across calls can be
+     * clobbered by register allocation (PnR live-wire hazard) */
+    CppType pt9 = cpp_type_scalar(TY_VOID);
+    pt9.ptr = 1;
+    uint32_t soff = stack_alloc(8, 8);
+    store_at(stack_addr(soff), &pt9, 0, glob_addr((uint32_t)goff + (uint32_t)field_off));
+    uint16_t a9 = load_at(stack_addr(soff), &pt9, 0);
+    store_at(a9, &i64t, 0, val);
+}
+
+static uint16_t fmt_load(int32_t goff, int field_off) {
+    CppType i64t = cpp_type_scalar(TY_I64);
+    return load_at(glob_addr((uint32_t)goff + (uint32_t)field_off), &i64t, 0);
+}
+
+static void fmt_flags_update(int32_t goff, uint16_t mask_bits, uint16_t set_bits, int line) {
+    (void)line;
+    uint16_t cur = fmt_load(goff, 0);
+    uint16_t cleared = node(OP_AND, FLAG_PURE, 0, cur,
+                           node(OP_XOR, FLAG_PURE, 0, mask_bits, const_int(-1), 0), 0);
+    uint16_t nv = node(OP_OR, FLAG_PURE, 0, cleared, set_bits, 0);
+    fmt_store(goff, 0, nv, line);
+}
+
+static const char *io_manip_name(CppExpr *e) {
+    if (!e) return NULL;
+    if (e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT)
+        return last_component(e->name);
+    if (e->kind == CE_CALL && e->a &&
+        (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT) && e->nargs >= 1)
+        return last_component(e->a->name);
+    return NULL;
+}
+
+static bool io_is_manipulator(CppExpr *e) {
+    const char *n = io_manip_name(e);
+    if (!n) return false;
+    static const char *names[] = {
+        "fixed", "scientific", "dec", "hex", "oct", "showbase", "noshowbase",
+        "uppercase", "nouppercase", "left", "right", "boolalpha", "noboolalpha",
+        "setprecision", "setw", "setfill", NULL
+    };
+    for (int i = 0; names[i]; i++)
+        if (!strcmp(n, names[i])) return true;
+    return false;
+}
+
+/* Recognize and apply an iomanip manipulator expression; returns true
+ * when the expression was a manipulator (and thus produces no output). */
+static bool io_apply_manipulator(CppExpr *e, int32_t goff, int line) {
+    if (goff < 0) return false;
+    fmt_ensure_init(goff, line);
+    const char *nm9 = NULL;
+    CppExpr *call_arg = NULL;
+    if ((e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT)) {
+        nm9 = last_component(e->name);
+    } else if (e->kind == CE_CALL && e->a &&
+               (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT) &&
+               e->nargs >= 1) {
+        nm9 = last_component(e->a->name);
+        call_arg = e->args[0];
+    } else {
+        return false;
+    }
+    if (call_arg) {
+        if (!strcmp(nm9, "setprecision")) {
+            CppValue av = lower_expr(call_arg);
+            fmt_store(goff, 8, convert_wire(rvalue_of(av), &av.type,
+                                            &(CppType){.base = TY_I64}, line), line);
+            return true;
+        }
+        if (!strcmp(nm9, "setw")) {
+            CppValue av = lower_expr(call_arg);
+            fmt_store(goff, 16, convert_wire(rvalue_of(av), &av.type,
+                                             &(CppType){.base = TY_I64}, line), line);
+            return true;
+        }
+        if (!strcmp(nm9, "setfill")) {
+            CppValue av = lower_expr(call_arg);
+            CppType ct9 = cpp_type_scalar(TY_I8);
+            fmt_store(goff, 24, convert_wire(rvalue_of(av), &av.type, &ct9, line), line);
+            return true;
+        }
+        return false;
+    }
+    /* flag manipulators: (clear_mask, set_bits) */
+    struct { const char *n; int clear_mask; int set_bits; } tbl[] = {
+        {"fixed", FMT_SCIENTIFIC, FMT_FIXED},
+        {"scientific", FMT_FIXED, FMT_SCIENTIFIC},
+        {"hex", FMT_HEX | FMT_OCT, FMT_HEX},
+        {"oct", FMT_HEX | FMT_OCT, FMT_OCT},
+        {"dec", FMT_HEX | FMT_OCT, 0},
+        {"showbase", 0, FMT_SHOWBASE},
+        {"noshowbase", FMT_SHOWBASE, 0},
+        {"uppercase", 0, FMT_UPPERCASE},
+        {"nouppercase", FMT_UPPERCASE, 0},
+        {"left", 0, FMT_LEFT},
+        {"right", FMT_LEFT, 0},
+        {"boolalpha", 0, FMT_BOOLALPHA},
+        {"noboolalpha", FMT_BOOLALPHA, 0},
+        {NULL, 0, 0}
+    };
+    for (int i = 0; tbl[i].n; i++) {
+        if (!strcmp(nm9, tbl[i].n)) {
+            fmt_flags_update(goff, const_int(tbl[i].clear_mask),
+                             const_int(tbl[i].set_bits), line);
+            return true;
+        }
+    }
+    return false;
+}
+
 static uint16_t io_default_buf_addr(int line) {
     if (io_defbuf_off < 0) {
         extern int cpp_make_streambuf_struct_for(CppType elem);
@@ -3673,6 +3865,242 @@ static void io_printf(uint16_t *aws, CppType *ats, int n, int line) {
     emit_label(done_lbl);
 }
 
+static void print_operand(CppExpr *e);
+static void io_print_formatted(CppExpr *e) {
+    cur_core_uses_vector = true; /* label_addresses: PnR-safe formatted paths */
+    if (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)) {
+        /* snprintf is not synthesizable: use the plain printf path */
+        int32_t saved9 = cur_fmt_off;
+        cur_fmt_off = -1;
+        print_operand(e);
+        cur_fmt_off = saved9;
+        return;
+    }
+    fmt_ensure_init(cur_fmt_off, e->line);
+    CppValue v = lower_expr(e);
+    CppType t = decay_type(&v.type);
+    CppType u64t = cpp_type_scalar(TY_U64);
+    CppType i64t = cpp_type_scalar(TY_I64);
+    CppType ct9 = cpp_type_scalar(TY_I8);
+    ct9.ptr = 1;
+    CppType it9 = cpp_type_scalar(TY_I32);
+    uint16_t flags9 = fmt_load(cur_fmt_off, 0);
+    uint16_t prec9 = fmt_load(cur_fmt_off, 8);
+    uint16_t fill9 = fmt_load(cur_fmt_off, 24);
+    (void)fill9;
+    uint32_t boff = stack_alloc(512, 8);
+    uint16_t buf = stack_addr(boff);
+    uint16_t bufp = buf;
+    uint16_t lenw = WIRE_NONE;
+    if (type_is_string(&t)) {
+        CppType chart = str_elem_type();
+        bufp = vec_load_data(v.lvalue ? v.addr : v.wire, &chart);
+        lenw = vec_load_size(v.lvalue ? v.addr : v.wire);
+    } else if ((t.ptr > 0 && t.base == TY_I8) || (t.ndims > 0 && decay_type(&t).base == TY_I8)) {
+        bufp = rvalue_of(v);
+    } else if (type_is_float(&t)) {
+        CppType f64t = cpp_type_scalar(TY_F64);
+        uint16_t w = convert_wire(rvalue_of(v), &v.type, &f64t, e->line);
+        uint32_t isfx = cf_new_label(e->line);
+        uint32_t issc = cf_new_label(e->line);
+        uint32_t isdef = cf_new_label(e->line);
+        uint32_t done9 = cf_new_label(e->line);
+        uint16_t isfx9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                              node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_FIXED), 0), const_int(0), 0);
+        node(OP_BRNZ, 0, 0, isfx9, WIRE_NONE, (int32_t)isfx);
+        uint16_t issc9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                              node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_SCIENTIFIC), 0), const_int(0), 0);
+        node(OP_BRNZ, 0, 0, issc9, WIRE_NONE, (int32_t)issc);
+        emit_jump(isdef);
+        emit_label(isfx);
+        {
+            uint16_t aws[4] = {buf, const_int(512), str_addr("%.*f", 4), prec9};
+            /* snprintf needs value as 5th arg: rebuild with value */
+            aws[3] = prec9;
+            uint16_t aws5[5] = {buf, const_int(512), str_addr("%.*f", 4), prec9, w};
+            CppType ats5[5] = {ct9, it9, ct9, it9, f64t};
+            (void)aws;
+            emit_extern_call("snprintf", aws5, ats5, 5, e->line);
+        }
+        emit_jump(done9);
+        emit_label(issc);
+        {
+            uint16_t up9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_UPPERCASE), 0),
+                                const_int(0), 0);
+            uint32_t upl = cf_new_label(e->line);
+            uint32_t dn9 = cf_new_label(e->line);
+            node(OP_BRNZ, 0, 0, up9, WIRE_NONE, (int32_t)upl);
+            {
+                uint16_t aws5[5] = {buf, const_int(512), str_addr("%.*e", 4), prec9, w};
+                CppType ats5[5] = {ct9, it9, ct9, it9, f64t};
+                emit_extern_call("snprintf", aws5, ats5, 5, e->line);
+            }
+            emit_jump(dn9);
+            emit_label(upl);
+            {
+                uint16_t aws5[5] = {buf, const_int(512), str_addr("%.*E", 4), prec9, w};
+                CppType ats5[5] = {ct9, it9, ct9, it9, f64t};
+                emit_extern_call("snprintf", aws5, ats5, 5, e->line);
+            }
+            emit_label(dn9);
+        }
+        emit_jump(done9);
+        emit_label(isdef);
+        {
+            uint16_t aws5[5] = {buf, const_int(512), str_addr("%.*g", 4), prec9, w};
+            CppType ats5[5] = {ct9, it9, ct9, it9, f64t};
+            emit_extern_call("snprintf", aws5, ats5, 5, e->line);
+        }
+        emit_label(done9);
+    } else if (t.base == TY_BOOL && t.ptr == 0 && t.ndims == 0) {
+        CppType it = cpp_type_scalar(TY_I32);
+        uint16_t w = convert_wire(rvalue_of(v), &v.type, &it, e->line);
+        uint16_t ba9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                            node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_BOOLALPHA), 0),
+                            const_int(0), 0);
+        uint32_t isba = cf_new_label(e->line);
+        uint32_t done9 = cf_new_label(e->line);
+        node(OP_BRNZ, 0, 0, ba9, WIRE_NONE, (int32_t)isba);
+        {
+            uint16_t aws[4] = {buf, const_int(512), str_addr("%d", 2), w};
+            CppType ats[4] = {ct9, it9, ct9, it};
+            emit_extern_call("snprintf", aws, ats, 4, e->line);
+        }
+        emit_jump(done9);
+        emit_label(isba);
+        {
+            uint16_t sel9 = node3(OP_MUX, FLAG_PURE, 0, str_addr("true", 4), str_addr("false", 5), w, 0);
+            uint16_t aws[4] = {buf, const_int(512), str_addr("%s", 2), sel9};
+            CppType ats[4] = {ct9, it9, ct9, ct9};
+            emit_extern_call("snprintf", aws, ats, 4, e->line);
+        }
+        emit_label(done9);
+    } else if (type_is_integral(&t) || t.ptr > 0) {
+        bool uns9 = type_is_unsigned(&t) || t.ptr > 0;
+        CppType vt9 = uns9 ? u64t : i64t;
+        uint16_t w = convert_wire(rvalue_of(v), &v.type, &vt9, e->line);
+        if (t.base == TY_I8 && t.ptr == 0 && t.ndims == 0 && t.struct_id < 0) {
+            uint16_t aws[4] = {buf, const_int(512), str_addr("%c", 2), w};
+            CppType ats[4] = {ct9, it9, ct9, i64t};
+            emit_extern_call("snprintf", aws, ats, 4, e->line);
+        } else {
+            uint16_t fmtw = uns9 ? str_addr("%llu", 4) : str_addr("%lld", 4);
+            uint16_t ishex9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                   node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_HEX), 0), const_int(0), 0);
+            uint16_t isoct9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                   node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_OCT), 0), const_int(0), 0);
+            uint16_t issb9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_SHOWBASE), 0), const_int(0), 0);
+            uint16_t isup9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_UPPERCASE), 0), const_int(0), 0);
+            fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llo", 4), fmtw, isoct9, 0);
+            fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llo", 5), fmtw,
+                         node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, isoct9, issb9, 0), 0);
+            fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llx", 4), fmtw, ishex9, 0);
+            fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llx", 5), fmtw,
+                         node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                              node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, issb9, 0),
+                              node(OP_XOR, FLAG_PURE | FLAG_BOOL, 0, isup9, const_int(1), 0), 0), 0);
+            fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llX", 4), fmtw,
+                         node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, isup9, 0), 0);
+            fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llX", 5), fmtw,
+                         node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                              node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, issb9, 0), isup9, 0), 0);
+            uint16_t aws[4] = {buf, const_int(512), fmtw, w};
+            CppType ats[4] = {ct9, it9, ct9, vt9};
+            emit_extern_call("snprintf", aws, ats, 4, e->line);
+        }
+    } else {
+        /* fall back to the unformatted operand printer */
+        /* delegate: re-enter via the generic path by clearing the slot */
+        {
+            int32_t saved9 = cur_fmt_off;
+            cur_fmt_off = -1;
+            print_operand(e);
+            cur_fmt_off = saved9;
+            return;
+        }
+    }
+    if (lenw == WIRE_NONE) {
+        uint16_t aws[1] = {bufp};
+        CppType ats[1] = {ct9};
+        lenw = emit_extern_call("strlen", aws, ats, 1, e->line);
+    }
+    uint16_t width9 = fmt_load(cur_fmt_off, 16);
+    uint16_t pad9 = node(OP_SUB, FLAG_PURE, 0, width9, lenw, 0);
+    uint16_t need9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, pad9, const_int(0), 0);
+    uint32_t done9 = cf_new_label(e->line);
+    uint32_t print_lab = cf_new_label(e->line);
+    node(OP_BRZ, 0, 0, need9, WIRE_NONE, (int32_t)print_lab);
+    uint16_t isleft9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                            node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_LEFT), 0),
+                            const_int(0), 0);
+    uint32_t left_lab = cf_new_label(e->line);
+    uint32_t right_lab = cf_new_label(e->line);
+    uint32_t after_lab = cf_new_label(e->line);
+    /* right: pads first */
+    node(OP_BRNZ, 0, 0, isleft9, WIRE_NONE, (int32_t)left_lab);
+    emit_jump(right_lab);
+    emit_label(left_lab);
+    /* left: value first, then pads (handled by falling into print below
+     * via label order swap: print value, then pad loop) */
+    {
+        uint16_t aws[2] = {str_addr("%s", 2), bufp};
+        CppType ats[2] = {ct9, ct9};
+        io_printf(aws, ats, 2, e->line);
+        uint32_t cnt_off = stack_alloc(8, 8);
+        store_at(stack_addr(cnt_off), &u64t, 0, pad9);
+        uint32_t lp = cf_new_label(e->line);
+        uint32_t dn = cf_new_label(e->line);
+        emit_label(lp);
+        uint16_t c9 = load_at(stack_addr(cnt_off), &u64t, 0);
+        uint16_t nz9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, c9, const_int(0), 0);
+        node(OP_BRZ, 0, 0, nz9, WIRE_NONE, (int32_t)dn);
+        {
+            uint16_t aws2[2] = {str_addr("%c", 2), fill9};
+            CppType ats2[2] = {ct9, i64t};
+            io_printf(aws2, ats2, 2, e->line);
+        }
+        store_at(stack_addr(cnt_off), &u64t, 0, node(OP_SUB, FLAG_PURE, 0, c9, const_int(1), 0));
+        emit_jump(lp);
+        emit_label(dn);
+    }
+    emit_jump(after_lab);
+    emit_label(right_lab);
+    {
+        uint32_t cnt_off = stack_alloc(8, 8);
+        store_at(stack_addr(cnt_off), &u64t, 0, pad9);
+        uint32_t lp = cf_new_label(e->line);
+        uint32_t dn = cf_new_label(e->line);
+        emit_label(lp);
+        uint16_t c9 = load_at(stack_addr(cnt_off), &u64t, 0);
+        uint16_t nz9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, c9, const_int(0), 0);
+        node(OP_BRZ, 0, 0, nz9, WIRE_NONE, (int32_t)dn);
+        {
+            uint16_t aws2[2] = {str_addr("%c", 2), fill9};
+            CppType ats2[2] = {ct9, i64t};
+            io_printf(aws2, ats2, 2, e->line);
+        }
+        store_at(stack_addr(cnt_off), &u64t, 0, node(OP_SUB, FLAG_PURE, 0, c9, const_int(1), 0));
+        emit_jump(lp);
+        emit_label(dn);
+        uint16_t aws[2] = {str_addr("%s", 2), bufp};
+        CppType ats[2] = {ct9, ct9};
+        io_printf(aws, ats, 2, e->line);
+    }
+    emit_jump(after_lab);
+    emit_label(print_lab);
+    {
+        uint16_t aws[2] = {str_addr("%s", 2), bufp};
+        CppType ats[2] = {ct9, ct9};
+        io_printf(aws, ats, 2, e->line);
+    }
+    emit_label(after_lab);
+    emit_label(done9);
+    fmt_store(cur_fmt_off, 16, const_int(0), e->line);
+}
+
 static void print_operand(CppExpr *e) {
     if ((e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) && stream_last(e->name, "endl")) {
         uint16_t fmt = str_addr("\n", 1);
@@ -3681,6 +4109,10 @@ static void print_operand(CppExpr *e) {
         ats[0] = cpp_type_scalar(TY_I8);
         ats[0].ptr = 1;
         io_printf(aws, ats, 1, e->line);
+        return;
+    }
+    if (cur_fmt_off >= 0 && noemit == 0) {
+        io_print_formatted(e);
         return;
     }
     CppValue v = lower_expr(e);
@@ -3962,10 +4394,15 @@ static bool lower_io_chain(CppExpr *e) {
             io_redir_buf = node3(OP_MUX, FLAG_PURE, 0, const_int(0), cur9, isdef9, 0);
             io_redir_active = true;
         }
+        int32_t saved_fmt9 = cur_fmt_off;
+        if (out) cur_fmt_off = fmt_slot_for_expr(head, e->line);
         for (int i = n - 1; i >= 0; i--) {
-            if (out) print_operand(chain[i]);
-            else scan_operand(chain[i]);
+            if (out) {
+                if (io_apply_manipulator(chain[i], cur_fmt_off, e->line)) continue;
+                print_operand(chain[i]);
+            } else scan_operand(chain[i]);
         }
+        cur_fmt_off = saved_fmt9;
         io_redir_buf = saved_redir9;
         io_redir_active = saved_active9;
     }
@@ -9384,6 +9821,103 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
         }
     }
     /* ---- std::forward_list ---- */
+        if (!strcmp(mname, "reverse") && nargs == 0 && (cs->is_list || cs->is_forward_list)) {
+            uint16_t sz9 = vec_load_size(addr);
+            uint32_t i_off = stack_alloc(8, 8);
+            uint32_t tmp_off = stack_alloc(cpp_type_size(elem) ? cpp_type_size(elem) : 8,
+                                           cpp_type_align(elem));
+            CppType u64z = cpp_type_scalar(TY_U64);
+            store_at(stack_addr(i_off), &u64z, 0, const_int(0));
+            uint32_t loop_lab = cf_new_label(line);
+            uint32_t done_lab = cf_new_label(line);
+            emit_label(loop_lab);
+            uint16_t ii = load_at(stack_addr(i_off), &u64z, 0);
+            uint16_t half = node(OP_SDIV, FLAG_PURE, 0, sz9, const_int(2), 0);
+            uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, ii, half, 0);
+            node(OP_BRZ, 0, 0, lt, WIRE_NONE, (int32_t)done_lab);
+            uint16_t ea = seq_elem_addr(addr, elem, ii);
+            uint16_t jj = node(OP_SUB, FLAG_PURE, 0,
+                               node(OP_SUB, FLAG_PURE, 0, sz9, const_int(1), 0), ii, 0);
+            uint16_t eb = seq_elem_addr(addr, elem, jj);
+            uint16_t taddr = stack_addr(tmp_off);
+            node(OP_MEM_BLOCK, 0, 0, taddr, ea, (int32_t)cpp_type_size(elem));
+            node(OP_MEM_BLOCK, 0, 0, ea, eb, (int32_t)cpp_type_size(elem));
+            node(OP_MEM_BLOCK, 0, 0, eb, taddr, (int32_t)cpp_type_size(elem));
+            store_at(stack_addr(i_off), &u64z, 0,
+                     node(OP_ADD, FLAG_PURE, 0, ii, const_int(1), 0));
+            emit_jump(loop_lab);
+            emit_label(done_lab);
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
+        if (!strcmp(mname, "sort") && nargs == 0 && (cs->is_list || cs->is_forward_list)) {
+            /* bubble sort via adjacent swaps (array-backed storage) */
+            CppType u64z = cpp_type_scalar(TY_U64);
+            uint32_t i_off = stack_alloc(8, 8);
+            uint32_t j_off = stack_alloc(8, 8);
+            uint32_t tmp_off = stack_alloc(cpp_type_size(elem) ? cpp_type_size(elem) : 8,
+                                           cpp_type_align(elem));
+            store_at(stack_addr(i_off), &u64z, 0, const_int(0));
+            uint32_t loop_i = cf_new_label(line);
+            uint32_t inner_i = cf_new_label(line);
+            uint32_t done_i = cf_new_label(line);
+            uint32_t loop_j = cf_new_label(line);
+            uint32_t do_swap = cf_new_label(line);
+            uint32_t inc_j = cf_new_label(line);
+            uint32_t done_j = cf_new_label(line);
+            emit_label(loop_i);
+            {
+                uint16_t ii = load_at(stack_addr(i_off), &u64z, 0);
+                uint16_t sz = vec_load_size(addr);
+                uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, ii, sz, 0);
+                node(OP_BRNZ, 0, 0, lt, WIRE_NONE, (int32_t)inner_i);
+                emit_jump(done_i);
+            }
+            emit_label(inner_i);
+            store_at(stack_addr(j_off), &u64z, 0, const_int(0));
+            emit_label(loop_j);
+            {
+                uint16_t ii = load_at(stack_addr(i_off), &u64z, 0);
+                uint16_t jj = load_at(stack_addr(j_off), &u64z, 0);
+                uint16_t sz = vec_load_size(addr);
+                uint16_t maxj = node(OP_SUB, FLAG_PURE, 0, sz,
+                                     node(OP_ADD, FLAG_PURE, 0, ii, const_int(1), 0), 0);
+                uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, jj, maxj, 0);
+                node(OP_BRZ, 0, 0, lt, WIRE_NONE, (int32_t)done_j);
+                uint16_t ea = seq_elem_addr(addr, elem, jj);
+                uint16_t eb = seq_elem_addr(addr, elem,
+                                            node(OP_ADD, FLAG_PURE, 0, jj, const_int(1), 0));
+                uint16_t lt2 = seq_key_compare(eb, ea, elem, TOP_LT, line);
+                node(OP_BRNZ, 0, 0, lt2, WIRE_NONE, (int32_t)do_swap);
+            }
+            emit_jump(inc_j);
+            emit_label(do_swap);
+            {
+                uint16_t jj = load_at(stack_addr(j_off), &u64z, 0);
+                uint16_t ea = seq_elem_addr(addr, elem, jj);
+                uint16_t eb = seq_elem_addr(addr, elem,
+                                            node(OP_ADD, FLAG_PURE, 0, jj, const_int(1), 0));
+                uint16_t taddr = stack_addr(tmp_off);
+                node(OP_MEM_BLOCK, 0, 0, taddr, ea, (int32_t)cpp_type_size(elem));
+                node(OP_MEM_BLOCK, 0, 0, ea, eb, (int32_t)cpp_type_size(elem));
+                node(OP_MEM_BLOCK, 0, 0, eb, taddr, (int32_t)cpp_type_size(elem));
+            }
+            emit_label(inc_j);
+            {
+                uint16_t jj = load_at(stack_addr(j_off), &u64z, 0);
+                store_at(stack_addr(j_off), &u64z, 0,
+                         node(OP_ADD, FLAG_PURE, 0, jj, const_int(1), 0));
+            }
+            emit_jump(loop_j);
+            emit_label(done_j);
+            {
+                uint16_t ii = load_at(stack_addr(i_off), &u64z, 0);
+                store_at(stack_addr(i_off), &u64z, 0,
+                         node(OP_ADD, FLAG_PURE, 0, ii, const_int(1), 0));
+            }
+            emit_jump(loop_i);
+            emit_label(done_i);
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
         if (!strcmp(mname, "splice") && nargs >= 2) {
             uint32_t esz = cpp_type_size(elem);
             CppValue pv = lower_expr(args[0]);
@@ -10393,6 +10927,32 @@ static void ss_append_fmt(uint16_t ss, const char *fmt, uint16_t val,
     str_append_cstr(ss, buf, line);
 }
 
+static void ss_append_fmtw(uint16_t ss, uint16_t fmtw, uint16_t val,
+                           CppType vt, int line) {
+    uint32_t off = stack_alloc(64, 8);
+    uint16_t buf = stack_addr(off);
+    CppType ct = cpp_type_scalar(TY_I8);
+    ct.ptr = 1;
+    CppType it = cpp_type_scalar(TY_I32);
+    uint16_t aws[4] = {buf, const_int(64), fmtw, val};
+    CppType ats[4] = {ct, it, ct, vt};
+    ss_libc("snprintf", aws, ats, 4, line);
+    str_append_cstr(ss, buf, line);
+}
+
+static void ss_append_fmt2(uint16_t ss, const char *fmt, uint16_t prec,
+                           uint16_t val, CppType vt, int line) {
+    uint32_t off = stack_alloc(64, 8);
+    uint16_t buf = stack_addr(off);
+    CppType ct = cpp_type_scalar(TY_I8);
+    ct.ptr = 1;
+    CppType it = cpp_type_scalar(TY_I32);
+    uint16_t aws[5] = {buf, const_int(64), str_addr(fmt, strlen(fmt)), prec, val};
+    CppType ats[5] = {ct, it, ct, it, vt};
+    ss_libc("snprintf", aws, ats, 5, line);
+    str_append_cstr(ss, buf, line);
+}
+
 static void ss_push_byte(uint16_t ss, uint16_t byte_wire, int line);
 
 /* Generic recursive field serialization for streamable structs
@@ -10658,7 +11218,46 @@ static void ss_insert_append_impl(uint16_t ss, CppValue *v, int line) {
     } else if (type_is_float(&v->type)) {
         CppType f64t = cpp_type_scalar(TY_F64);
         uint16_t w = convert_wire(rvalue_of(*v), &v->type, &f64t, line);
-        ss_append_fmt(ss, "%g", w, f64t, line);
+        if (cur_fmt_off >= 0 && noemit == 0) {
+            uint16_t flags9 = fmt_load(cur_fmt_off, 0);
+            uint16_t prec9 = fmt_load(cur_fmt_off, 8);
+            uint32_t isfixed = cf_new_label(line);
+            uint32_t issci = cf_new_label(line);
+            uint32_t isdef = cf_new_label(line);
+            uint32_t done9 = cf_new_label(line);
+            uint16_t isfx = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                 node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_FIXED), 0),
+                                 const_int(0), 0);
+            node(OP_BRNZ, 0, 0, isfx, WIRE_NONE, (int32_t)isfixed);
+            uint16_t issc = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                 node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_SCIENTIFIC), 0),
+                                 const_int(0), 0);
+            node(OP_BRNZ, 0, 0, issc, WIRE_NONE, (int32_t)issci);
+            emit_jump(isdef);
+            emit_label(isfixed);
+            ss_append_fmt2(ss, "%.*f", prec9, w, f64t, line);
+            emit_jump(done9);
+            emit_label(issci);
+            {
+                uint16_t up9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                    node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_UPPERCASE), 0),
+                                    const_int(0), 0);
+                uint32_t upl = cf_new_label(line);
+                uint32_t dn9 = cf_new_label(line);
+                node(OP_BRNZ, 0, 0, up9, WIRE_NONE, (int32_t)upl);
+                ss_append_fmt2(ss, "%.*e", prec9, w, f64t, line);
+                emit_jump(dn9);
+                emit_label(upl);
+                ss_append_fmt2(ss, "%.*E", prec9, w, f64t, line);
+                emit_label(dn9);
+            }
+            emit_jump(done9);
+            emit_label(isdef);
+            ss_append_fmt2(ss, "%.*g", prec9, w, f64t, line);
+            emit_label(done9);
+        } else {
+            ss_append_fmt(ss, "%g", w, f64t, line);
+        }
     } else if (v->type.ptr > 0) {
         CppType pt = cpp_type_scalar(TY_VOID);
         pt.ptr = 1;
@@ -10666,13 +11265,90 @@ static void ss_insert_append_impl(uint16_t ss, CppValue *v, int line) {
     } else if (v->type.base == TY_BOOL) {
         CppType it = cpp_type_scalar(TY_I32);
         uint16_t w = convert_wire(rvalue_of(*v), &v->type, &it, line);
-        ss_append_fmt(ss, "%d", w, it, line);
-    } else if (type_is_unsigned(&v->type)) {
-        uint16_t w = convert_wire(rvalue_of(*v), &v->type, &u64t, line);
-        ss_append_fmt(ss, "%llu", w, u64t, line);
-    } else if (type_is_integral(&v->type)) {
-        uint16_t w = convert_wire(rvalue_of(*v), &v->type, &i64t, line);
-        ss_append_fmt(ss, "%lld", w, i64t, line);
+        if (cur_fmt_off >= 0 && noemit == 0) {
+            uint16_t flags9 = fmt_load(cur_fmt_off, 0);
+            uint16_t ba9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_BOOLALPHA), 0),
+                                const_int(0), 0);
+            uint32_t isba = cf_new_label(line);
+            uint32_t done9 = cf_new_label(line);
+            node(OP_BRNZ, 0, 0, ba9, WIRE_NONE, (int32_t)isba);
+            ss_append_fmt(ss, "%d", w, it, line);
+            emit_jump(done9);
+            emit_label(isba);
+            {
+                CppType ct9 = cpp_type_scalar(TY_I8);
+                ct9.ptr = 1;
+                uint16_t tw = str_addr("true", 4);
+                uint16_t fw = str_addr("false", 5);
+                uint16_t sel = node3(OP_MUX, FLAG_PURE, 0, tw, fw, w, 0);
+                str_append_cstr(ss, sel, line);
+                (void)ct9;
+            }
+            emit_label(done9);
+        } else {
+            ss_append_fmt(ss, "%d", w, it, line);
+        }
+    } else if (type_is_unsigned(&v->type) || type_is_integral(&v->type)) {
+        bool uns9 = type_is_unsigned(&v->type);
+        CppType vt9 = uns9 ? u64t : i64t;
+        uint16_t w = convert_wire(rvalue_of(*v), &v->type, &vt9, line);
+        if (cur_fmt_off >= 0 && noemit == 0) {
+            uint16_t flags9 = fmt_load(cur_fmt_off, 0);
+            uint16_t fmtw = uns9 ? str_addr("%llu", 4) : str_addr("%lld", 4);
+            /* base selection by flag bits: hex/oct mux over dec, then
+             * showbase/uppercase variants */
+            CppType dummy9 = vt9;
+            (void)dummy9;
+            struct { const char *f; int bit; } decf = {"%lld", 0};
+            (void)decf;
+            uint16_t ishex9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                   node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_HEX), 0),
+                                   const_int(0), 0);
+            uint16_t isoct9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                   node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_OCT), 0),
+                                   const_int(0), 0);
+            uint16_t issb9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_SHOWBASE), 0),
+                                  const_int(0), 0);
+            uint16_t isup9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_UPPERCASE), 0),
+                                  const_int(0), 0);
+            if (uns9) {
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llo", 4), fmtw, isoct9, 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llo", 5), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, isoct9, issb9, 0), 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llx", 4), fmtw, ishex9, 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llx", 5), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                  node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, issb9, 0),
+                                  node(OP_XOR, FLAG_PURE | FLAG_BOOL, 0, isup9, const_int(1), 0), 0), 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llX", 4), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, isup9, 0), 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llX", 5), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                  node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, issb9, 0),
+                                  isup9, 0), 0);
+            } else {
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llo", 4), fmtw, isoct9, 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llo", 5), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, isoct9, issb9, 0), 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llx", 4), fmtw, ishex9, 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llx", 5), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                  node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, issb9, 0),
+                                  node(OP_XOR, FLAG_PURE | FLAG_BOOL, 0, isup9, const_int(1), 0), 0), 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%llX", 4), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, isup9, 0), 0);
+                fmtw = node3(OP_MUX, FLAG_PURE, 0, str_addr("%#llX", 5), fmtw,
+                             node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                  node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ishex9, issb9, 0),
+                                  isup9, 0), 0);
+            }
+            ss_append_fmtw(ss, fmtw, w, vt9, line);
+        } else {
+            ss_append_fmt(ss, uns9 ? "%llu" : "%lld", w, vt9, line);
+        }
     } else if (v->type.struct_id >= 0 && v->type.ptr == 0 && v->type.ndims == 0) {
         uint16_t ssrc = v->lvalue ? v->addr : v->wire;
         ss_write_rec(ss, ssrc, &v->type, line, 0);
@@ -10689,9 +11365,70 @@ static void ss_push_byte(uint16_t ss, uint16_t byte_wire, int line) {
 
 /* quoted inserter: delim, escaped content, delim */
 static void ss_insert_formatted(uint16_t ss, CppValue *v, int line) {
+    cur_core_uses_vector = true; /* label_addresses: PnR-safe formatted paths */
+    if (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)) cur_fmt_off = -1;
+    if (cur_fmt_off >= 0) fmt_ensure_init(cur_fmt_off, line);
     uint16_t put0 = ss_load_putpos(ss);
     uint16_t size0 = vec_load_size(ss);
     ss_insert_append_impl(ss, v, line);
+    if (cur_fmt_off >= 0 && noemit == 0) {
+        CppType u64t = cpp_type_scalar(TY_U64);
+        CppType chart = str_elem_type();
+        CppType ct9 = chart;
+        ct9.ptr = 1;
+        CppType it9 = cpp_type_scalar(TY_I32);
+        uint16_t width9 = fmt_load(cur_fmt_off, 16);
+        uint16_t flags9 = fmt_load(cur_fmt_off, 0);
+        uint16_t fill9 = fmt_load(cur_fmt_off, 24);
+        uint16_t sz9 = vec_load_size(ss);
+        uint16_t inslen = node(OP_SUB, FLAG_PURE, 0, sz9, size0, 0);
+        uint16_t pad = node(OP_SUB, FLAG_PURE, 0, width9, inslen, 0);
+        uint32_t done9 = cf_new_label(line);
+        uint16_t need9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, pad, const_int(0), 0);
+        node(OP_BRZ, 0, 0, need9, WIRE_NONE, (int32_t)done9);
+        uint16_t isleft9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                node(OP_AND, FLAG_PURE, 0, flags9, const_int(FMT_LEFT), 0),
+                                const_int(0), 0);
+        uint32_t left_lab = cf_new_label(line);
+        uint32_t right_lab = cf_new_label(line);
+        uint32_t after_lab = cf_new_label(line);
+        node(OP_BRNZ, 0, 0, isleft9, WIRE_NONE, (int32_t)left_lab);
+        emit_jump(right_lab);
+        emit_label(left_lab);
+        /* left: append pad bytes at end via memset */
+        {
+            uint16_t nsz = node(OP_ADD, FLAG_PURE, 0, sz9, pad, 0);
+            vec_reserve(ss, &chart, nsz, line);
+            uint16_t data9 = vec_load_data(ss, &chart);
+            uint16_t maws[3] = {node(OP_ADD, FLAG_PURE, 0, data9, sz9, 0),
+                                convert_wire(fill9, &u64t, &it9, line), pad};
+            CppType mats[3] = {ct9, it9, u64t};
+            emit_extern_call("memset", maws, mats, 3, line);
+            vec_set_size(ss, nsz);
+        }
+        emit_jump(after_lab);
+        emit_label(right_lab);
+        /* right: grow buffer, memmove inserted range right, memset gap */
+        {
+            uint16_t nsz = node(OP_ADD, FLAG_PURE, 0, sz9, pad, 0);
+            vec_reserve(ss, &chart, nsz, line);
+            uint16_t data9 = vec_load_data(ss, &chart);
+            uint16_t dst9 = node(OP_ADD, FLAG_PURE, 0, data9,
+                                 node(OP_ADD, FLAG_PURE, 0, size0, pad, 0), 0);
+            uint16_t src9 = node(OP_ADD, FLAG_PURE, 0, data9, size0, 0);
+            uint16_t maws[3] = {dst9, src9, inslen};
+            CppType mats[3] = {ct9, ct9, u64t};
+            emit_extern_call("memmove", maws, mats, 3, line);
+            uint16_t faws[3] = {node(OP_ADD, FLAG_PURE, 0, data9, size0, 0),
+                                convert_wire(fill9, &u64t, &it9, line), pad};
+            CppType fats[3] = {ct9, it9, u64t};
+            emit_extern_call("memset", faws, fats, 3, line);
+            vec_set_size(ss, nsz);
+        }
+        emit_label(after_lab);
+        emit_label(done9);
+        fmt_store(cur_fmt_off, 16, const_int(0), line);
+    }
     ss_put_finish(ss, put0, size0, line);
 }
 
@@ -13280,6 +14017,14 @@ static bool bind_tpl_pattern_v(const CppType *pattern, const CppType *actual,
                 actual2.ptr++;
                 actual2.is_decayed = 1;
             }
+            /* the pattern's own pointer/reference depth is re-applied by
+             * subst_type, so strip it from the deduced argument first */
+            if (actual2.ptr < pattern->ptr) return false;
+            actual2.ptr -= pattern->ptr;
+            if (pattern->is_ref && actual2.is_ref) {
+                actual2.is_ref = 0;
+                actual2.ref_kind = 0;
+            }
             if (has[idx] && arg_type_score(&bound[idx], &actual2) >= 100) return false;
             bound[idx] = actual2;
             has[idx] = true;
@@ -15570,21 +16315,14 @@ static CppValue lower_call(CppExpr *e) {
         }
         if (!method) {
             {
-                CppValue pv9 = probe_expr_type(callee->a);
-                int ak9 = callee->a->kind;
-                bool lv_cap9 = pv9.lvalue ||
-                    ak9 == CE_CALL || ak9 == CE_INDEX || ak9 == CE_MEMBER ||
-                    ak9 == CE_TERN || ak9 == CE_THIS ||
-                    (ak9 == CE_UN && callee->a->op == TOP_STAR) ||
-                    (ak9 == CE_CAST && callee->a->type.is_ref);
-                if (lv_cap9) {
+                {
+                    /* fresh (unmemoized) probe: lower_lvalue would die on
+                     * prvalue bases in noemit mode (no out-slot wire) */
                     int saved_ne9 = noemit;
                     noemit++;
-                    CppValue lv9 = lower_lvalue(callee->a);
+                    CppValue lv9 = lower_expr(callee->a);
                     noemit = saved_ne9;
                     fm_want_const = lv9.type.is_const ? 1 : 0;
-                } else {
-                    fm_want_const = pv9.type.is_const ? 1 : 0;
                 }
             }
             method = find_method_full(sid, mname, argt2, e->nargs, 0, &mowner);
@@ -17819,6 +18557,20 @@ static CppValue lower_expr(CppExpr *e) {
     case CE_BIN: {
         if ((e->op == TOP_LSHIFT || e->op == TOP_RSHIFT) && lower_io_chain(e))
             return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        if (e->op == TOP_LSHIFT && io_is_manipulator(e->b)) {
+            /* iomanip manipulator on a stream: intercept before any
+             * operand probe (the manipulator name is not a real variable);
+             * apply AFTER the left operand is lowered so flag stores stay
+             * in program order */
+            CppValue pl9 = probe_expr_type(e->a);
+            if (noemit > 0) return make_value(WIRE_NONE, pl9.type);
+            if (type_is_stringstream(&pl9.type)) {
+                CppValue vl9 = lower_expr(e->a);
+                int32_t fslot9 = fmt_slot_for_expr(e->a, e->line);
+                io_apply_manipulator(e->b, fslot9, e->line);
+                return make_value(vl9.lvalue ? vl9.addr : vl9.wire, pl9.type);
+            }
+        }
         if (e->op == TOP_LAND || e->op == TOP_LOR) {
             bool land = e->op == TOP_LAND;
             CppType bt = cpp_type_scalar(TY_BOOL);
@@ -17985,11 +18737,21 @@ static CppValue lower_expr(CppExpr *e) {
                     CppValue vl = lower_expr(e->a);
                     uint16_t ss = vl.lvalue ? vl.addr : vl.wire;
                     if (e->op == TOP_LSHIFT) {
+                        {
+                            int32_t fslot9 = fmt_slot_for_expr(e->a, e->line);
+                            if (io_apply_manipulator(e->b, fslot9, e->line))
+                                return make_value(ss, lt2);
+                        }
                         CppValue vr = lower_expr(e->b);
-                        if (type_is_quoted(&vr.type)) {
-                            ss_insert_quoted(ss, vr.lvalue ? vr.addr : vr.wire, e->line);
-                        } else {
-                            ss_insert_formatted(ss, &vr, e->line);
+                        {
+                            int32_t saved_fmt9 = cur_fmt_off;
+                            cur_fmt_off = fmt_slot_for_expr(e->a, e->line);
+                            if (type_is_quoted(&vr.type)) {
+                                ss_insert_quoted(ss, vr.lvalue ? vr.addr : vr.wire, e->line);
+                            } else {
+                                ss_insert_formatted(ss, &vr, e->line);
+                            }
+                            cur_fmt_off = saved_fmt9;
                         }
                         str_terminate(ss);
                     } else {
