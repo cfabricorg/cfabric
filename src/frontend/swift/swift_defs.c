@@ -1517,12 +1517,27 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
         init->types[i] = type;
         init->nparams++;
         init->flat += sw_type_nvals(p, type);
-        if (init->flat > MAX_CALL_ARGS)
-            sw_die(sig.line, "too many flattened initializer parameters");
         if (!sw_accept_sym(p, ",")) {
             sw_expect_sym(p, ")");
             break;
         }
+    }
+    /* Keep scalar parameters in registers. Spill the widest remaining
+     * operand until the complete initializer fits the call ABI. */
+    while (init->flat > MAX_CALL_ARGS) {
+        int largest = 1, index = -1;
+        for (int i = 0; i < init->nparams; i++) {
+            if (init->indirect & (UINT64_C(1) << i)) continue;
+            int width = sw_type_nvals(p, init->types[i]);
+            if (width > largest) {
+                largest = width;
+                index = i;
+            }
+        }
+        if (index < 0 || (g_cf.cli_flags & CLI_VERILOG))
+            sw_die(sig.line, "too many flattened initializer parameters");
+        init->indirect |= UINT64_C(1) << index;
+        init->flat -= largest - 1;
     }
     for (SwInitializer *other = list; other != init; other = other->next) {
         if (other->nparams != init->nparams) continue;
@@ -5040,8 +5055,8 @@ static void sw_bind_inout(SwiftParser *p, SwVar *v, int line) {
         p->inout_slots[p->ninout_count++] = v->slots[j];
 }
 
-static int sw_bind_value_slots(SwiftParser *p, SwVar *v, int slot) {
-    if (!sw_indirect_value(v->n)) {
+static int sw_bind_slots(SwiftParser *p, SwVar *v, int slot, int indirect) {
+    if (!indirect) {
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
         return slot;
     }
@@ -5052,6 +5067,10 @@ static int sw_bind_value_slots(SwiftParser *p, SwVar *v, int slot) {
                                           WIRE_NONE, WIRE_NONE, j * 8));
     }
     return slot + 1;
+}
+
+static int sw_bind_value_slots(SwiftParser *p, SwVar *v, int slot) {
+    return sw_bind_slots(p, v, slot, sw_indirect_value(v->n));
 }
 
 static void sw_emit_function_body(SwiftParser *p, const char *func_name,
@@ -5118,7 +5137,8 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
             }
             continue;
         }
-        slot = sw_bind_value_slots(p, v, slot);
+        slot = initializer ? sw_bind_slots(p, v, slot, (initializer->indirect >> i) & 1)
+                           : sw_bind_value_slots(p, v, slot);
         if (!initializer && ((inout_mask >> i) & 1u)) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }

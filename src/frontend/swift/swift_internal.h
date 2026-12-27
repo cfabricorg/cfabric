@@ -250,6 +250,7 @@ typedef struct SwInitializer {
     unsigned core;
     SwSave signature, body;
     int nparams, flat;
+    uint64_t indirect;
     char labels[SW_MAX_STRUCT_FIELDS][48];
     char names[SW_MAX_STRUCT_FIELDS][48];
     int types[SW_MAX_STRUCT_FIELDS];

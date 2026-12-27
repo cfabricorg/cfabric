@@ -4462,6 +4462,54 @@ print(id == makeID(id), id == makeID())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_wide_pair():
+    source = r"""struct Leaf {
+    var a = 1
+    var b = 2
+    var c = 3
+    var d = 4
+}
+struct Block {
+    var a = Leaf()
+    var b = Leaf()
+    var c = Leaf()
+    var d = Leaf()
+}
+struct Wide {
+    var a = Block()
+    var b = Block()
+    var c = Block()
+    var d = Block()
+    var e = Block()
+    var f = Block()
+    var g = Block()
+}
+struct Pair {
+    let n: Int
+    init(_ a: Wide, _ b: Wide) { self.n = a.a.a.a + b.g.d.d }
+}
+struct Record {
+    let n: Int
+    init(_ left: Int, _ wide: Wide, _ right: Int) {
+        self.n = left + wide.a.a.a + wide.g.d.d + right
+    }
+}
+var wide = Wide()
+wide.g.d.d = 11
+print(Pair(wide, wide).n)
+print(Record(2, wide, 3).n, wide.g.d.d)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "12\n17 11\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    larger = source.replace("var g = Block()", "var g = Block()\n    var h = Block()")
+    r = compiler("--lang=swift", "-e", larger)
+    assert r.returncode == 0 and r.stdout == "12\n17 11\n", (r.stdout, r.stderr)
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7601,6 +7649,7 @@ def run_fast_tier(s2_cases):
     check_session_delegate()
     check_inherited_id()
     check_date_defaults()
+    check_wide_pair()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

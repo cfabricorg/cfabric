@@ -276,6 +276,19 @@ static int sw_init_argument(SwLexer *lex, const char *label) {
 
 /* Match labels before emitting argument expressions. Nested calls and
  * collection literals can contain commas of their own. */
+static unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int indirect, int line) {
+    if (indirect) {
+        uint16_t address = sw_stack_buffer(p, value->n * 8);
+        for (int i = 0; i < value->n; i++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), address, WIRE_NONE, value->w[i], i * 8);
+        args[0] = address;
+        return 1;
+    }
+    if (value->n > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+    memcpy(args, value->w, value->n * sizeof(*args));
+    return value->n;
+}
+
 static int sw_init_matches(SwLexer lex, SwInitializer *init) {
     for (int i = 0; i < init->nparams; i++) {
         if (!sw_init_argument(&lex, init->labels[i])) {
@@ -335,9 +348,10 @@ SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
             if (token->kind == SW_EOF) sw_die(line, "missing initializer argument '%s'", name);
             value = sw_default_value(p, type, token, line);
         }
-        if (value.n != sw_type_nvals(p, type) || n + value.n > MAX_CALL_ARGS)
+        int indirect = (init->indirect >> i) & 1;
+        if (value.n != sw_type_nvals(p, type) || n + (indirect ? 1 : value.n) > MAX_CALL_ARGS)
             sw_die(line, "initializer argument has the wrong shape");
-        for (int j = 0; j < value.n; j++) args[n++] = value.w[j];
+        n += sw_pack_value(p, &value, args + n, indirect, line);
     }
     sw_expect_sym(p, ")");
     return sw_call_flat(p, init->core, args, n, owner, NULL, 0, line);
@@ -499,16 +513,7 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
 }
 
 unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int line) {
-    if (sw_indirect_value(value->n)) {
-        uint16_t address = sw_stack_buffer(p, value->n * 8);
-        for (int i = 0; i < value->n; i++)
-            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), address, WIRE_NONE, value->w[i], i * 8);
-        args[0] = address;
-        return 1;
-    }
-    if (value->n > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
-    memcpy(args, value->w, value->n * sizeof(*args));
-    return value->n;
+    return sw_pack_value(p, value, args, sw_indirect_value(value->n), line);
 }
 
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
