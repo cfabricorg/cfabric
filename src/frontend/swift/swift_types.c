@@ -1227,7 +1227,8 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_stream_type(p, !strcmp(name, "AsyncThrowingStream"), 1, line);
             resolved = 1;
         }
-        if (!resolved && !strcmp(name, "Result") && !sw_gen_type_find(p, name)) {
+        if (!resolved && !strcmp(name, "Result") && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "<") && !sw_gen_type_find(p, name) && sw_named_type(p, name) < 0) {
             t = sw_result_type(p, line);
             resolved = 1;
         }
