@@ -281,6 +281,13 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
 static SwVal sw_inserting_value(SwiftParser *p, SwVal v, int insert, int line) {
     int elem = p->types[v.type].inner;
     sw_expect_sym(p, "(");
+    if (!insert && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "contentsOf")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        SwVal source = sw_typed_expr(p, v.type);
+        sw_expect_sym(p, ")");
+        return sw_binary(p, v, "+", source, line);
+    }
     SwVal item = sw_convert(p, sw_typed_expr(p, elem), elem, line);
     uint16_t pos = v.w[1];
     if (insert) {
