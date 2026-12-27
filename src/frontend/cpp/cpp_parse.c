@@ -3182,6 +3182,16 @@ static void parse_aggregate_members(CppStruct *s) {
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
             accept_ident("override");
             accept_ident("final");
+            if (cur()->kind == TOP_ARROW) {
+                advance();
+                SpecFlags tfl2;
+                memset(&tfl2, 0, sizeof(tfl2));
+                bool tdef2 = false;
+                type = parse_decl_type(&tfl2, &tdef2);
+                while (accept(TOP_STAR)) { type.ptr++; accept_ident("const"); }
+                if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; }
+                else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
+            }
             if (accept(TOP_ASSIGN)) {
                 advance(); /* 0 / default / delete */
                 expect(TOP_SEMI, "';' after member function declaration");
@@ -4515,6 +4525,8 @@ typedef struct {
     CppExpr *size_exprs[CPP_MAX_DIMS];
     int nsize;
     int fn_sig;        /* function-pointer signature id + 1, 0 = none */
+    CppType trail_ret;
+    bool has_trail_ret;
     int fn_ret_ptr;    /* stars before the parenthesised declarator (return ptrs) */
     int fn_ret_ref;    /* ref kind before the parens, for the return type */
     bool is_conv;
@@ -4526,6 +4538,14 @@ typedef struct {
  * holds the target type; on failure the cursor is restored. */
 static bool try_parse_conversion_type(CppType *out) {
     int save = tok_pos;
+    if (is_ident("auto") && tok_at(1)->kind == TOP_LPAREN) {
+        advance();
+        CppType t = cpp_type_scalar(TY_VOID);
+        t.is_auto = 1;
+        t.is_decltype_auto = true;
+        *out = t;
+        return true;
+    }
     SpecFlags fl;
     memset(&fl, 0, sizeof(fl));
     bool defined = false;
@@ -4534,7 +4554,8 @@ static bool try_parse_conversion_type(CppType *out) {
     if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; }
     else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
     if (tok_pos == save ||
-        (t.struct_id < 0 && t.base == TY_VOID && t.ptr == 0 && !t.is_ref)) {
+        (t.struct_id < 0 && t.base == TY_VOID && t.ptr == 0 && !t.is_ref &&
+         !t.dt_expr && !t.is_decltype_auto && !t.is_auto)) {
         tok_pos = save;
         return false;
     }
@@ -4717,6 +4738,17 @@ suffixes:
         } else break;
     }
     /* trailing qualifiers on functions */
+    if (d->is_function && cur()->kind == TOP_ARROW) {
+        advance();
+        SpecFlags tfl;
+        memset(&tfl, 0, sizeof(tfl));
+        bool tdef = false;
+        d->trail_ret = parse_decl_type(&tfl, &tdef);
+        while (accept(TOP_STAR)) { d->trail_ret.ptr++; accept_ident("const"); }
+        if (accept(TOP_LAND)) { d->trail_ret.is_ref = 1; d->trail_ret.ref_kind = 2; }
+        else if (accept(TOP_AMP)) { d->trail_ret.is_ref = 1; d->trail_ret.ref_kind = 1; }
+        d->has_trail_ret = true;
+    }
     if (d->is_function) {
         accept_ident("const");
         accept_ident("volatile");
@@ -5577,6 +5609,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     ret.is_ref = d->type.is_ref;
     ret.ndims = 0;
     if (d->is_conv) ret = d->conv_type;
+    if (d->has_trail_ret) ret = d->trail_ret;
     if (is_ctor) ret = cpp_type_scalar(TY_VOID);
     /* find or create (methods carry an implicit this parameter in the
      * signature so in-class and out-of-line declarations mangle alike) */

@@ -937,14 +937,22 @@ CppTok cpp_next_token(void) {
                 if (*q == '.') hexfloat = true;
                 if (!hexfloat) {
                     f->p = p + 2;
-                    while (isxdigit((unsigned char)*f->p)) f->p++;
+                    while (isxdigit((unsigned char)*f->p) || *f->p == '\'') f->p++;
                     bool uns = false;
                     while (*f->p == 'u' || *f->p == 'U' || *f->p == 'l' || *f->p == 'L') {
                         if (*f->p == 'u' || *f->p == 'U') uns = true;
                         f->p++;
                     }
                     CppTok t = make_tok(TOP_INT, line);
-                    t.ival = (int64_t)strtoull(start, NULL, 0);
+                    {
+                        /* strtoull stops at digit separators: strip them */
+                        char nbuf[128];
+                        size_t ni = 0;
+                        for (const char *sp = start; sp < f->p && ni < sizeof(nbuf) - 1; sp++)
+                            if (*sp != '\'') nbuf[ni++] = *sp;
+                        nbuf[ni] = '\0';
+                        t.ival = (int64_t)strtoull(nbuf, NULL, 0);
+                    }
                     t.unsigned_lit = uns;
                     return t;
                 }
@@ -977,7 +985,7 @@ CppTok cpp_next_token(void) {
             if (*f->p == '.') {
                 is_float = true;
                 f->p++;
-                while (isdigit((unsigned char)*f->p)) f->p++;
+                while (isdigit((unsigned char)*f->p) || *f->p == '\'') f->p++;
             }
             if (*f->p == 'e' || *f->p == 'E') {
                 const char *save = f->p;
@@ -985,7 +993,7 @@ CppTok cpp_next_token(void) {
                 if (*f->p == '+' || *f->p == '-') f->p++;
                 if (isdigit((unsigned char)*f->p)) {
                     is_float = true;
-                    while (isdigit((unsigned char)*f->p)) f->p++;
+                    while (isdigit((unsigned char)*f->p) || *f->p == '\'') f->p++;
                 } else f->p = save;
             }
             if (*f->p == 'f' || *f->p == 'F') is_float = true;
@@ -994,9 +1002,9 @@ CppTok cpp_next_token(void) {
                  si++)
                 f->p++;
             char buf[128];
-            size_t blen = (size_t)(f->p - start) < sizeof(buf) - 1
-                              ? (size_t)(f->p - start) : sizeof(buf) - 1;
-            memcpy(buf, start, blen);
+            size_t blen = 0;
+            for (const char *sp = start; sp < f->p && blen < sizeof(buf) - 1; sp++)
+                if (*sp != '\'') buf[blen++] = *sp;
             buf[blen] = '\0';
             CppTok t = make_tok(is_float ? TOP_FLOAT : TOP_INT, line);
             if (is_float) {

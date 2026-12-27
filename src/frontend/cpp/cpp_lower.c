@@ -276,7 +276,9 @@ static CppFunction *find_conversion_fn(int sid, const CppType *dst, int depth) {
         CppFunction *fn = &TU->fns[s->method_ids[i]];
         if (!fn->is_conversion) continue;
         if (type_same_key(&fn->ret, dst)) return fn;
-        int sc = arg_type_score(&fn->ret, dst);
+        int sc = (fn->ret.is_auto || fn->ret.dt_expr || fn->ret.is_decltype_auto)
+                     ? 1
+                     : arg_type_score(&fn->ret, dst);
         if (sc < bestscore) { bestscore = sc; best = fn; }
     }
     if (best && bestscore < 100) return best;
@@ -8938,6 +8940,16 @@ static CppExpr *lambda_first_return_expr(CppStmt *top) {
     return NULL;
 }
 
+/* Auto return deduction from a literal yields int/unsigned int in C++;
+ * our literals are I64/U64 throughout, so narrow literal-derived types. */
+static CppType narrow_literal_type(CppType t, CppExpr *rex) {
+    if (rex && rex->kind == CE_INT) {
+        if (t.base == TY_I64 && !t.ptr && t.struct_id < 0) t.base = TY_I32;
+        else if (t.base == TY_U64 && !t.ptr && t.struct_id < 0) t.base = TY_U32;
+    }
+    return t;
+}
+
 static CppType lambda_deduce_ret(CppExpr *e, int sid, int line) {
     if (e->lam_has_ret) return e->lam_ret;
     CppExpr *rex = lambda_first_return_expr(e->stmt);
@@ -8983,6 +8995,7 @@ static CppType lambda_deduce_ret(CppExpr *e, int sid, int line) {
     nvars = saved_nvars;
     CppType rt = pv.type;
     rt = lambda_strip_ref_type(rt);
+    rt = narrow_literal_type(rt, rex);
     if (rt.ndims > 0) rt = decay_type(&rt);
     (void)line;
     return rt;
@@ -10398,7 +10411,7 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
                     CppValue rv2 = lower_expr(rex);
                     noemit = saved3;
                     nvars = saved_nv;
-                    rt = lambda_strip_ref_type(rv2.type);
+                    rt = narrow_literal_type(lambda_strip_ref_type(rv2.type), rex);
                 }
             }
         }
@@ -11231,9 +11244,38 @@ static void lower_stmt(CppStmt *s) {
     case CS_RETURN: {
         if (cur_ret_is_ref) {
             if (!s->expr) cpp_die(s->line, "reference-returning function must return a value");
-            CppValue lv = lower_lvalue(s->expr);
+            int k = s->expr->kind;
+            bool lvalue_cap = k == CE_IDENT || k == CE_SCOPE_IDENT ||
+                              k == CE_INDEX || k == CE_MEMBER || k == CE_TERN ||
+                              (k == CE_UN && s->expr->op == TOP_STAR) ||
+                              (k == CE_CAST && s->expr->type.is_ref);
+            uint16_t raddr;
+            if (lvalue_cap) {
+                CppValue lv = lower_lvalue(s->expr);
+                raddr = lv.addr;
+            } else {
+                /* prvalue bound to the returned reference: materialize */
+                CppValue v = lower_expr(s->expr);
+                if (v.lvalue) {
+                    raddr = v.addr;
+                } else if (v.type.is_ref) {
+                    raddr = v.wire;
+                } else {
+                    CppType et = cur_ret;
+                    et.is_ref = 0;
+                    et.ref_kind = 0;
+                    uint32_t sz = cpp_type_size(&et);
+                    uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&et));
+                    raddr = stack_addr(off);
+                    if (et.struct_id >= 0 && et.ptr == 0 && et.ndims == 0)
+                        node(OP_MEM_BLOCK, 0, 0, raddr, v.wire, (int32_t)(sz ? sz : 8));
+                    else
+                        store_at(raddr, &et, 0,
+                                 convert_wire(rvalue_of(v), &v.type, &et, s->line));
+                }
+            }
             emit_return_dtors(s->line);
-            node(OP_RET, 0, 0, lv.addr, WIRE_NONE, 0);
+            node(OP_RET, 0, 0, raddr, WIRE_NONE, 0);
             return;
         }
         bool ret_void = cur_ret.base == TY_VOID && cur_ret.ptr == 0;
@@ -11782,7 +11824,7 @@ static void lower_function(CppFunction *fn) {
             noemit++;
             CppValue pv = lower_expr(rex);
             noemit = saved_noemit7;
-            resolved = lambda_strip_ref_type(pv.type);
+            resolved = narrow_literal_type(lambda_strip_ref_type(pv.type), rex);
         }
         fn->ret = resolved;
         cur_ret = resolved;
