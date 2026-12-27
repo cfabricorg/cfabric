@@ -2898,10 +2898,6 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
     p->lex.pos = body.pos;
     p->lex.line = body.line;
     p->lex.t = body.t;
-    if (!sd->coding_keys) sw_die(body.line, "keyed encoding requires CodingKeys");
-    SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
-    int used[SW_MAX_ENUM_CASES] = {0};
-    for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
     sw_expect_sym(p, "{");
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "guard")) {
         sw_next(&p->lex);
@@ -2932,6 +2928,35 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
     sw_expect_sym(p, "=");
     sw_expect_word(p, sd->encoder_name);
     sw_expect_sym(p, ".");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "singleValueContainer")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        (void)sw_accept_sym(p, ";");
+        sw_expect_word(p, "try");
+        sw_expect_word(p, container.text);
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "encode");
+        sw_expect_sym(p, "(");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "self")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+        }
+        int i = sw_struct_field_index(sd, p->lex.t.text);
+        if (i < 0 || !sw_derivable_field(p, sd->fields[i].type, SW_DERIVE_ENCODE))
+            sw_die(body.line, "expected encodable stored field for single-value container");
+        sd->encode_single = i + 1;
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+        (void)sw_accept_sym(p, ";");
+        sw_expect_sym(p, "}");
+        p->lex = saved;
+        return;
+    }
+    if (!sd->coding_keys) sw_die(body.line, "keyed encoding requires CodingKeys");
+    SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
+    int used[SW_MAX_ENUM_CASES] = {0};
+    for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
     sw_expect_word(p, "container");
     sw_expect_sym(p, "(");
     sw_expect_word(p, "keyedBy");

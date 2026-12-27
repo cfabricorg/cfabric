@@ -6835,6 +6835,27 @@ print(empty.count, second.count, both.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_single_field():
+    source = r"""import Foundation
+struct ID: Encodable {
+    let label: String
+    let value: Int
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+let data = try! JSONEncoder().encode(ID(label: "test", value: 42))
+print(data == Data("42".utf8))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10104,6 +10125,7 @@ def run_fast_tier(s2_cases):
     check_json_data()
     check_json_file_url()
     check_json_conditional_bool()
+    check_json_single_field()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
