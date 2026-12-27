@@ -5706,6 +5706,22 @@ SwVal sw_postfix(SwiftParser *p) {
              !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
              !strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
+            if (!strcmp(field, "removeFirst") || !strcmp(field, "removeLast")) {
+                if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
+                    !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))
+                    sw_die(line, "removing a character requires a mutable String");
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
+                int back = !strcmp(field, "removeLast");
+                uint16_t zero = sw_const(0), end = v.w[1];
+                uint16_t cut = sw_index_step(p, v, back ? end : zero, back, line);
+                SwVal removed = sw_string_view(p, v, back ? cut : zero, back ? end : cut, SW_T_STRING, line);
+                SwVal rest = sw_string_view(p, v, back ? zero : cut, back ? cut : end, SW_T_STRING, line);
+                sw_lv_store_value(p, v, rest, line);
+                removed.type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+                v = removed;
+                continue;
+            }
             if (!strcmp(field, "startIndex") || !strcmp(field, "endIndex")) {
                 int type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
                 v = (SwVal){.type = type, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
