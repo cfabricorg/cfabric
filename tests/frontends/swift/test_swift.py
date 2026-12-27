@@ -10559,6 +10559,21 @@ print(assemble([.text("middle")]).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_character_where():
+    source = r"""let s = "  /hello world"
+print(s.first(where: { !$0.isWhitespace }) == "/")
+let rest = s.dropFirst(3)
+if let i = rest.firstIndex(where: { $0.isWhitespace }) { print(String(rest[..<i])) }
+print(s.last(where: { $0.isNewline }) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nhello\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14046,6 +14061,7 @@ def run_fast_tier(s2_cases):
     check_remove_character()
     check_string_map()
     check_contextual_concat()
+    check_character_where()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

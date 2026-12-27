@@ -4418,13 +4418,21 @@ static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
     return sw_materialize_field_payload(p, view, type, line);
 }
 
-static SwVal sw_character_index(SwiftParser *p, SwVal text, int last, int line) {
-    sw_expect_sym(p, "(");
-    sw_expect_word(p, "of");
-    sw_expect_sym(p, ":");
+static SwVal sw_character_search(SwiftParser *p, SwVal text, int last, int element, int line) {
+    int parens = sw_accept_sym(p, "(");
+    int predicate = !parens || !strcmp(p->lex.t.text, "where");
     int character = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
-    SwVal needle = sw_convert(p, sw_expr(p, 1), character, line);
-    sw_expect_sym(p, ")");
+    SwVal needle = {0};
+    if (parens) {
+        sw_expect_word(p, predicate ? "where" : "of");
+        sw_expect_sym(p, ":");
+        if (!predicate) needle = sw_convert(p, sw_expr(p, 1), character, line);
+    }
+    unsigned payload[2];
+    for (int j = 0; element && j < 2; j++) {
+        payload[j] = sw_new_slot(p->core);
+        sw_write_slot(payload[j], sw_const(0));
+    }
     unsigned cursor = sw_new_slot(p->core), found = sw_new_slot(p->core);
     sw_write_slot(cursor, last ? text.w[1] : sw_const(0));
     sw_write_slot(found, sw_const(0));
@@ -4435,11 +4443,18 @@ static SwVal sw_character_index(SwiftParser *p, SwVal text, int last, int line) 
     sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, pos, end), WIRE_NONE, WIRE_NONE, done);
     uint16_t next = sw_index_step(p, text, pos, last, line);
     SwVal item = sw_string_view(p, text, last ? next : pos, last ? pos : next, SW_T_CHARACTER, line);
-    uint16_t equal = sw_string_compare(p, item, needle, "==", line).w[0];
+    uint16_t equal = predicate ? sw_character_predicate(p, item, line) :
+                                 sw_string_compare(p, item, needle, "==", line).w[0];
+    if (parens) sw_expect_sym(p, ")");
+    for (int j = 0; element && j < 2; j++)
+        sw_write_slot(payload[j], sw_node(OP_MUX, FLAG_PURE, 0, item.w[j], sw_const(0), equal, 0));
     sw_write_slot(found, equal);
     sw_write_slot(cursor, last ? next : sw_node(OP_MUX, FLAG_PURE, 0, pos, next, equal, 0));
     sw_node(OP_BRZ, 0, 0, equal, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    if (element)
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, character), .n = 3,
+                       .w = {sw_read_slot(found), sw_read_slot(payload[0]), sw_read_slot(payload[1])}};
     int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, index), .n = 2,
                    .w = {sw_read_slot(found), sw_read_slot(cursor)}};
@@ -5701,9 +5716,21 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_string_split(p, v, !strcmp(field, "components"), line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER &&
+            (!strcmp(field, "isWhitespace") || !strcmp(field, "isNewline"))) {
+            uint16_t hit = sw_whitespace(sw_scalar_code(p, v, line), !strcmp(field, "isWhitespace"), 1, 0);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {hit}};
+            continue;
+        }
+        if ((!strcmp(field, "first") || !strcmp(field, "last")) &&
+            (sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
+            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            v = sw_character_search(p, v, field[0] == 'l', 1, line);
+            continue;
+        }
         if ((!strcmp(field, "firstIndex") || !strcmp(field, "lastIndex")) &&
             (sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
-            v = sw_character_index(p, v, field[0] == 'l', line);
+            v = sw_character_search(p, v, field[0] == 'l', 0, line);
             continue;
         }
         if ((!strcmp(field, "map") || !strcmp(field, "compactMap")) &&
