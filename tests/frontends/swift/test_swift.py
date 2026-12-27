@@ -2641,6 +2641,31 @@ def check_protocol_capacity():
     r = compiler("--lang=swift", "-e", source + "protocol Extra {}")
     assert r.returncode != 0 and "too many protocols" in r.stderr, r.stderr
 
+def check_response():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func read() async throws {
+    let pair = AsyncThrowingStream<URLResponse, Error>.makeStream()
+    var mime = "text/plain"
+    let response = URLResponse(url: URL(fileURLWithPath: "/tmp/file"), mimeType: mime, expectedContentLength: 23, textEncodingName: "utf-8")
+    pair.continuation.yield(response)
+    pair.continuation.finish()
+    mime = "new"
+    var it = pair.stream.makeAsyncIterator()
+    let item = try await it.next()
+    let r = item!
+    print(r.url!.path, r.mimeType!, r.expectedContentLength, r.textEncodingName!)
+    print(response === r)
+    let empty = URLResponse(url: URL(fileURLWithPath: "/tmp/file"), mimeType: nil, expectedContentLength: -1, textEncodingName: nil)
+    print(empty.mimeType!, empty.textEncodingName == nil, empty.expectedContentLength)
+}
+try await read()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "/tmp/file text/plain 23 utf-8\ntrue\napplication/octet-stream true -1\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5692,6 +5717,7 @@ def run_fast_tier(s2_cases):
     check_async_stream()
     check_class_capacity()
     check_protocol_capacity()
+    check_response()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

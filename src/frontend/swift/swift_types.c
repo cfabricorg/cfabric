@@ -77,6 +77,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
     if (!strcmp(name, "Any")) return sw_type_intern(p, SW_T_ANY, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "URLResponse"))
+        return sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UserDefaults"))
         return sw_type_intern(p, SW_T_USER_DEFAULTS, 0, 0);
     if (p->imports_notifications && !strcmp(name, "UNUserNotificationCenter"))
@@ -1267,6 +1269,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_JSON_DECODER) snprintf(out, cap, "JSONDecoder");
     else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
+    else if (ty->kind == SW_T_URL_RESPONSE) snprintf(out, cap, "URLResponse");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
     else if (ty->kind == SW_T_DATE) snprintf(out, cap, "Date");
     else if (ty->kind == SW_T_STRING_INDEX) snprintf(out, cap, "String.Index");

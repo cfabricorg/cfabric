@@ -128,3 +128,64 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     sw_die(line, "unsupported URL member '%s'", name);
     return path;
 }
+
+/* URLResponse is an immutable reference. Keep an optional URL, optional
+ * MIME type, length and optional encoding in one shared object. */
+static const char *const response_names[] = {"url", "mimeType", "expectedContentLength", "textEncodingName"};
+
+static int response_type(SwiftParser *p, int i) {
+    if (i == 2) return SW_TYPE_INT;
+    int type = i == 0 ? sw_type_intern(p, SW_T_URL, 0, 0) : SW_TYPE_STRING;
+    return sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+}
+
+SwVal sw_url_response(SwiftParser *p, int line) {
+    uint16_t base = sw_alloc_words(p, 11, "URLResponse", line);
+    int off = 0;
+    for (int i = 0; i < 4; i++) {
+        if (i) sw_expect_sym(p, ",");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, response_names[i]))
+            sw_die(line, "expected URLResponse argument '%s'", response_names[i]);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        SwVal value = sw_expr(p, 1);
+        if (!i && (value.type < 0 || p->types[value.type].kind != SW_T_URL))
+            sw_die(line, "URLResponse requires a URL");
+        int type = response_type(p, i);
+        value = sw_convert(p, value, type, line);
+        value = sw_copy_aggregate_field(p, value, type, line);
+        for (int j = 0; j < value.n; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, value.w[j], 8 * off++);
+        if (i == 1) {
+            /* Darwin Foundation supplies this type when initialized with nil. */
+            static const char fallback[] = "application/octet-stream";
+            uint32_t done = cf_new_label(line);
+            sw_node(OP_BRNZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, done);
+            SwVal mime = sw_string_value(p, fallback, sizeof(fallback) - 1, line);
+            mime = sw_convert(p, mime, type, line);
+            for (int j = 0; j < mime.n; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, mime.w[j], 8 * (off - mime.n + j));
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        }
+    }
+    sw_expect_sym(p, ")");
+    return (SwVal){.type = sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0), .n = 1, .w = {base}};
+}
+
+SwVal sw_response_member(SwiftParser *p, SwVal response, const char *name, int line) {
+    int off = 0;
+    for (int i = 0; i < 4; i++) {
+        int type = response_type(p, i), n = sw_type_nvals(p, type);
+        if (strcmp(name, response_names[i])) {
+            off += n;
+            continue;
+        }
+        SwVal out = {.type = type, .n = n};
+        for (int j = 0; j < n; j++)
+            out.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), response.w[0],
+                               WIRE_NONE, WIRE_NONE, 8 * (off + j));
+        return out;
+    }
+    sw_die(line, "unsupported URLResponse property '%s'", name);
+    return sw_void_value();
+}

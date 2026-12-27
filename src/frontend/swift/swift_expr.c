@@ -2544,6 +2544,8 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(line, "Data requires a String UTF-8 view");
             return sw_materialize_field_payload(p, bytes, data, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "URLResponse") && sw_accept_sym(p, "("))
+            return sw_url_response(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
             return sw_file_url(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
@@ -3318,6 +3320,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_date_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_RESPONSE) {
+            v = sw_response_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
             v = sw_url_member(p, v, field, line);
             continue;
@@ -3977,8 +3983,8 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         return r;
     }
     if (!strcmp(op, "===") || !strcmp(op, "!==")) {
-        if (!sw_is_class(p, left.type) || !sw_is_class(p, right.type) ||
-            p->types[left.type].ref != p->types[right.type].ref)
+        if (left.type != right.type || left.type < 0 ||
+            (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE))
             sw_die(line, "identity comparison requires two values of the same class type");
         if (left.n != 1 || right.n != 1)
             sw_die(line, "malformed class value");
