@@ -3774,6 +3774,14 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
  * constant-parameter propagation in the optimizer (seeding entry flop
  * state).  Soundness: every direct call site in the TU records here;
  * address-taken or aliased callees are invalidated at Pass-B end. */
+/* Cached debug-env probe: record_param_consts/finish_call_by_name run
+ * per call site, and cf_safe_getenv rescans the environment each time. */
+static bool cf_param_debug(void) {
+    static int cached = -1;
+    if (cached < 0) cached = cf_safe_getenv("CF_PARAM_DEBUG") != NULL;
+    return cached != 0;
+}
+
 static void record_param_consts(int32_t cid, const uint16_t *argwires,
                                 unsigned nargs, unsigned nparams) {
     if (cid < 0 || (uint32_t)cid >= g_cf.core_count) return;
@@ -3816,7 +3824,7 @@ static void record_param_consts(int32_t cid, const uint16_t *argwires,
                     break;
                 }
         }
-        if (cf_safe_getenv("CF_PARAM_DEBUG") && strstr(g_cf.cores[cid].name, "clear_shadow"))
+        if (cf_param_debug() && strstr(g_cf.cores[cid].name, "clear_shadow"))
             fprintf(stderr, "[param-const] %s p%u wire=%u isconst=%d v=%lld state=%d\n", g_cf.cores[cid].name, p, argwires[p], (int)is_const, (long long)v, (int)e->state);
         if (is_const) {
             if (e->state == 0) { e->state = 1; e->val = v; }
@@ -3871,7 +3879,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
             if (cal->is_variadic && variadic_core_arg_wanted(i, cal->num_params))
                 arm32_variadic_core_arg(&ptys[i], &coerced[i]);
         }
-        if (cf_safe_getenv("CF_PARAM_DEBUG") && strstr(cal->name, "fpu_restore"))
+        if (cf_param_debug() && strstr(cal->name, "fpu_restore"))
             fprintf(stderr, "[gate] %s cid=%d static=%d hint=%d cs=%u nargs=%u nparams=%u\n", cal->name, cid, (int)cal->is_static, (int)cal->inline_hint, cf_synth_callsite_count(cid), nargs, cal->num_params);
         record_param_consts(cid, coerced, nargs, cal->num_params);
         if (!cal->weak && (cal->inline_hint || (cal->is_static && cf_synth_callsite_count(cid) == 1)) &&

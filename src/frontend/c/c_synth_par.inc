@@ -1036,10 +1036,7 @@ static void synth_parallel_sites(void) {
         s_loop_sp        = 0;
         s_if_body_depth  = 0;
         s_user_lbl_count = s_user_lbl_base = s_user_lbl_highwater = 0;
-        for (uint32_t i = 0; i < MAX_LOCALS; i++) {
-            s_var_wire[i]  = WIRE_NONE;
-            s_var_dirty[i] = 0;
-        }
+        var_cache_reset();
 
         par_prescan_escaped(ps->body_pos, ps->body_end);
 

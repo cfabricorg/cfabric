@@ -825,7 +825,29 @@ static void emit_label(uint32_t lbl) {
 /* ============================================================================
  * Flip-Flop SSA Wire Tracking (Latch & Invalidate at CFG Boundaries)
  * ============================================================================ */
+/* High-water mark of slots ever allocated in this process.  Entries at
+ * or above it have never been written since the one-time seed reset
+ * below, so cache resets only need to cover [0, s_var_touched_max)
+ * instead of all MAX_LOCALS slots (flush_and_invalidate runs at every
+ * branch).  flush_dirty_flops folds the current core's num_locals in
+ * on every call (branches, scope exits, function completion), so any
+ * written slot is always below the mark by the next reset. */
+static uint32_t s_var_touched_max;
+static bool s_var_seeded;
+static void var_cache_reset(void) {
+    if (s_cur_core && (uint32_t)s_cur_core->num_locals > s_var_touched_max)
+        s_var_touched_max = (uint32_t)s_cur_core->num_locals;
+    uint32_t n = s_var_touched_max;
+    if (!s_var_seeded) { n = MAX_LOCALS; s_var_seeded = true; }
+    for (uint32_t i = 0; i < n; i++) {
+        s_var_wire[i]  = WIRE_NONE;
+        s_var_dirty[i] = 0;
+    }
+}
+
 static void flush_dirty_flops(void) {
+    if (s_cur_core && (uint32_t)s_cur_core->num_locals > s_var_touched_max)
+        s_var_touched_max = (uint32_t)s_cur_core->num_locals;
     for (uint32_t i = 0; i < s_local_count; i++) {
         if (!s_locals[i].on_stack) {
             uint16_t slot = s_locals[i].slot;
@@ -842,10 +864,7 @@ static void flush_dirty_flops(void) {
 
 static void flush_and_invalidate_flops(void) {
     flush_dirty_flops();
-    for (uint32_t i = 0; i < MAX_LOCALS; i++) {
-        s_var_wire[i]  = WIRE_NONE;
-        s_var_dirty[i] = 0;
-    }
+    var_cache_reset();
 }
 
 /* Flush once before control can leave the block. The branch and label
@@ -3068,10 +3087,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         s_if_arm_depth   = 0;
         s_if_body_depth  = 0;
         s_user_lbl_count = s_user_lbl_base = s_user_lbl_highwater = 0;
-        for (uint32_t i = 0; i < MAX_LOCALS; i++) {
-            s_var_wire[i]  = WIRE_NONE;
-            s_var_dirty[i] = 0;
-        }
+        var_cache_reset();
 
         prescan_escaped_locals(fb);
 
