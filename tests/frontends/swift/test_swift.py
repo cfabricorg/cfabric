@@ -9903,6 +9903,20 @@ if let value = try? JSONDecoder().decode(Choice.self, from: Data(#""bad""#.utf8)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_substring_eq():
+    source = r"""let fields = " -h ".split(whereSeparator: \.isWhitespace)
+print(fields == ["-h"])
+print(["--help"] != fields)
+print(fields.first == "-h")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13355,6 +13369,7 @@ def run_fast_tier(s2_cases):
     check_element_case()
     check_enum_init_switch()
     check_decoder_context()
+    check_substring_eq()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

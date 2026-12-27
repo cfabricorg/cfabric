@@ -777,6 +777,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         v.type = want;
         return v;
     }
+    if (wt->kind == SW_T_SUBSTRING && v.type == SW_TYPE_STRING && v.string_literal) {
+        v.type = want;
+        return v;
+    }
     if ((wt->kind == SW_T_CHARACTER || wt->kind == SW_T_SCALAR) && v.type == SW_TYPE_STRING) {
         if (!v.scalar_literal) sw_die(line, "%s requires a single Unicode scalar literal",
                                      wt->kind == SW_T_SCALAR ? "Unicode.Scalar" : "Character");

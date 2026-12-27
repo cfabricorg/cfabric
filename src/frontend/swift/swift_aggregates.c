@@ -1630,7 +1630,7 @@ static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
         return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, same, dir, WIRE_NONE, 0);
     }
     if (sw_is_string(p, type) || p->types[type].kind == SW_T_DATA || p->types[type].kind == SW_T_USER_INFO_KEY ||
-        p->types[type].kind == SW_T_CHARACTER || p->types[type].kind == SW_T_SCALAR)
+        p->types[type].kind == SW_T_SUBSTRING || p->types[type].kind == SW_T_CHARACTER || p->types[type].kind == SW_T_SCALAR)
         return sw_string_compare(p, a, b, "==", line).w[0];
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY ||
         p->types[type].kind == SW_T_SET || p->types[type].kind == SW_T_DICT)

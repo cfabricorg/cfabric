@@ -6312,6 +6312,12 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         left = sw_convert(p, left, right.type, line);
     if (is_eq && right.type == SW_TYPE_EMPTY_ARRAY && left.type >= 0)
         right = sw_convert(p, right, left.type, line);
+    if (is_eq && left.type >= 0 && right.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY &&
+        p->types[right.type].kind == SW_T_VALUE_ARRAY) {
+        int a = p->types[left.type].inner, b = p->types[right.type].inner;
+        if (left.array_literal && a == SW_TYPE_STRING && p->types[b].kind == SW_T_SUBSTRING) left.type = right.type;
+        if (right.array_literal && b == SW_TYPE_STRING && p->types[a].kind == SW_T_SUBSTRING) right.type = left.type;
+    }
     if (is_eq && sw_is_array(p, left.type) && sw_is_array(p, right.type)) {
         uint16_t same = sw_array_equal_wire(p, left, right, line);
         if (!strcmp(op, "!="))
