@@ -2947,6 +2947,22 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_task_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
+            p->types[v.type].inner == SW_TYPE_STRING && !strcmp(field, "joined")) {
+            sw_expect_sym(p, "(");
+            SwVal sep = {.type = SW_TYPE_STRING, .n = 2, .w = {sw_const(0), sw_const(0)}};
+            if (!sw_accept_sym(p, ")")) {
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "separator"))
+                    sw_die(line, "joined expects separator:");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                sep = sw_expr(p, 1);
+                if (sep.type != SW_TYPE_STRING) sw_die(line, "joined separator must be String");
+                sw_expect_sym(p, ")");
+            }
+            v = sw_string_join(p, v, sep, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "append")) {
             v = sw_value_array_append(p, v, line);
             continue;

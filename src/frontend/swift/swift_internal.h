@@ -889,6 +889,7 @@ uint32_t sw_string_alloc_site(SwiftParser *p, int capacity, const char *what, in
 SwVal sw_string_first(SwiftParser *p, SwVal value, int line);
 uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line);
 SwVal sw_string_value(SwiftParser *p, const char *text, int len, int line);
+SwVal sw_string_join(SwiftParser *p, SwVal array, SwVal sep, int line);
 void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line);
 SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line);
 SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int uns, int line);

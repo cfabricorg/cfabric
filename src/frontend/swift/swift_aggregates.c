@@ -559,6 +559,38 @@ SwVal sw_string_value(SwiftParser *p, const char *text, int len,
 
 
 
+SwVal sw_string_join(SwiftParser *p, SwVal array, SwVal sep, int line) {
+    /* Measure first so the result needs one allocation and no prefix copies. */
+    unsigned index = sw_new_slot(p->core), length = sw_new_slot(p->core);
+    uint16_t base = WIRE_NONE;
+    for (int copy = 0; copy < 2; copy++) {
+        if (copy) base = sw_field_arena_alloc_words(p, sw_read_slot(length), line);
+        sw_write_slot(index, sw_const(0));
+        sw_write_slot(length, sw_const(0));
+        uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        uint16_t i = sw_read_slot(index), n = sw_read_slot(length);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, array.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+        uint16_t offset = sw_node(OP_ADD, FLAG_PURE, 0, i, i, WIRE_NONE, 0);
+        uint16_t entry = sw_array_elem_addr(p, array.w[0], offset, line);
+        uint16_t size = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, 8);
+        uint16_t between = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, i, sw_const(0), WIRE_NONE, 0);
+        uint16_t gap = sw_node(OP_MUX, FLAG_PURE, 0, sep.w[1], sw_const(0), between, 0);
+        if (copy) sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, n, line), sep.w[0], gap, line);
+        n = sw_node(OP_ADD, FLAG_PURE, 0, n, gap, WIRE_NONE, 0);
+        if (copy) {
+            uint16_t src = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, 0);
+            sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, n, line), src, size, line);
+        }
+        sw_write_slot(length, sw_node(OP_ADD, FLAG_PURE, 0, n, size, WIRE_NONE, 0));
+        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    }
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {base, sw_read_slot(length)}};
+}
+
 void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
     uint16_t dest = sw_read_slot(v->slots[0]);
     sw_write_slot(v->slots[1], value.w[1]);
