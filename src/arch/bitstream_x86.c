@@ -1205,6 +1205,17 @@ static void emit_core_code(IPCore *core) {
             s_lbl[n->imm] = s_off;
             s_lbl_seen[n->imm] = 1;
             break;
+        case OP_LABEL_ADDR: {
+            uint32_t rd = dst_int_reg(n, X_EAX);
+            mov_fix32(rd, XF_LBL_ABS32, n->imm);
+            store_int_dst(n, rd);
+            break;
+        }
+        case OP_JMP_IND: {
+            uint32_t r = load_int_op(n->in0, X_EAX);
+            eb(0xff); modrm_rr(4, r);
+            break;
+        }
         case OP_JMP:
             jmp_rel32((uint32_t)n->imm);
             break;

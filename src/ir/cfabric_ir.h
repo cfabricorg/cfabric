@@ -1713,7 +1713,7 @@ static inline bool cf_computed_goto_ok(void) {
            g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_MIPS32 ||
            g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_OR1K ||
-           g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_LOONGARCH64 ||
+           g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_LOONGARCH64 ||
            g_cf.target_arch == ARCH_JVM || g_cf.target_arch == ARCH_LLVM;
 }
 
