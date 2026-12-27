@@ -111,6 +111,24 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
+    if (p.imports_foundation && strstr(source, "attributesOfItem")) {
+        p.has_deinit = 1;
+        if (strstr(source, "FileAttributeType") && !sw_enum_find(&p, "FileAttributeType")) {
+            SwLexer saved = p.lex;
+            p.lex = (SwLexer){.line = 1, .src =
+                "enum FileAttributeType: String { "
+                "case typeDirectory = \"NSFileTypeDirectory\" "
+                "case typeRegular = \"NSFileTypeRegular\" "
+                "case typeSymbolicLink = \"NSFileTypeSymbolicLink\" "
+                "case typeSocket = \"NSFileTypeSocket\" "
+                "case typeCharacterSpecial = \"NSFileTypeCharacterSpecial\" "
+                "case typeBlockSpecial = \"NSFileTypeBlockSpecial\" "
+                "case typeUnknown = \"NSFileTypeUnknown\" }"};
+            sw_next(&p.lex);
+            sw_enum_def(&p);
+            p.lex = saved;
+        }
+    }
     if (p.imports_foundation && strstr(source, "NSRange") && !sw_struct_find(&p, "NSRange")) {
         SwLexer saved = p.lex;
         p.lex = (SwLexer){.line = 1, .src = "struct NSRange: Equatable { var location: Int; var length: Int }"};

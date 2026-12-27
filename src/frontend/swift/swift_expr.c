@@ -5913,6 +5913,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             int line = p->lex.t.line;
+            if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_ATTRIBUTES) {
+                v = sw_file_attribute(p, v.w[0], line);
+                continue;
+            }
             if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA) {
                 sw_expect_sym(p, "[");
                 SwVal index = sw_expr(p, 1);
@@ -6180,6 +6184,11 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_OBJC_BOOL && !strcmp(field, "boolValue")) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {v.w[0]}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_ATTRIBUTE_NUMBER &&
+            (!strcmp(field, "intValue") || !strcmp(field, "uint64Value"))) {
+            v.type = field[0] == 'i' ? SW_TYPE_INT : sw_type_intern(p, SW_T_UINT64, 0, 0);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {

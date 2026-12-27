@@ -863,6 +863,48 @@ static SwVal sw_create_file(SwiftParser *p, SwVal manager, int line) {
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_read_slot(result)}};
 }
 
+static SwVal sw_file_attribute(SwiftParser *p, uint16_t attrs, int line) {
+    sw_expect_sym(p, "[");
+    sw_expect_sym(p, ".");
+    static const char *names[] = {"modificationDate", "type", "size", "posixPermissions", "systemFileNumber"};
+    static const char *keys[] = {"NSFileModificationDate", "NSFileType", "NSFileSize", "NSFilePosixPermissions",
+                                 "NSFileSystemFileNumber"};
+    int index = 0;
+    while (index < 5 && strcmp(p->lex.t.text, names[index])) index++;
+    if (index == 5) sw_die(line, "unsupported file attribute '%s'", p->lex.t.text);
+    sw_next(&p->lex);
+    sw_expect_sym(p, "]");
+    sw_expect_word(p, "as");
+    sw_expect_sym(p, "?");
+    sw_expect_word(p, index == 0 ? "Date" : index == 1 ? "FileAttributeType" : "NSNumber");
+    uint16_t key = sw_nsstring_object(p, sw_string_value(p, keys[index], strlen(keys[index]), line), line);
+    uint16_t obj = sw_objc_send(p, NULL, "objectForKey:", attrs, &key, 1);
+    sw_objc_reference(p, key, 0);
+    uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    int type;
+    uint16_t value;
+    if (!index) {
+        type = sw_type_intern(p, SW_T_DATE, 0, 0);
+        value = sw_date_seconds(p, obj);
+    } else if (index == 1) {
+        SwEnum *en = sw_enum_find(p, "FileAttributeType");
+        if (!en || !en->string_raw) sw_die(line, "expected FileAttributeType");
+        type = en->type_id;
+        value = sw_const(en->cases[en->ncases - 1].value);
+        for (int i = 0; i < en->ncases - 1; i++) {
+            SwEnumCase *ec = &en->cases[i];
+            uint16_t raw = sw_nsstring_object(p, sw_string_value(p, ec->raw, ec->raw_len, line), line);
+            uint16_t equal = sw_objc_send(p, NULL, "isEqualToString:", obj, &raw, 1);
+            value = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(ec->value), value, equal, 0);
+            sw_objc_reference(p, raw, 0);
+        }
+    } else {
+        type = sw_type_intern(p, SW_T_ATTRIBUTE_NUMBER, 0, 0);
+        value = sw_objc_send(p, NULL, "longValue", obj, NULL, 0);
+    }
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {has, value}};
+}
+
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
     if (!strcmp(field, "createFile")) return sw_create_file(p, manager, line);
     int link = !strcmp(field, "destinationOfSymbolicLink");
@@ -922,27 +964,25 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         sw_foundation_label(p, "atPath");
         SwVal path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
         sw_expect_sym(p, ")");
-        sw_expect_sym(p, "[");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "modificationDate");
-        sw_expect_sym(p, "]");
-        sw_expect_word(p, "as");
-        sw_expect_sym(p, "?");
-        sw_expect_word(p, "Date");
-        /* Project the attribute before draining the pool. The dictionary
-         * and NSDate never escape into Swift storage. */
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-        uint16_t args[] = {sw_nsstring_object(p, path, line), sw_const(0)};
+        uint16_t args[] = {sw_nsstring_object(p, path, line), sw_file_error_out(p)};
         uint16_t attrs = sw_objc_send(p, NULL, "attributesOfItemAtPath:error:", manager.w[0], args, 2);
-        uint16_t date = sw_objc_send(p, NULL, "fileModificationDate", attrs, NULL, 0);
-        uint16_t seconds = sw_date_seconds(p, date);
         sw_objc_reference(p, args[0], 0);
-        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-        int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_type_intern(p, SW_T_DATE, 0, 0));
-        int effect = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, optional);
         uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, attrs, sw_const(0), WIRE_NONE, 0);
-        uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, date, sw_const(0), WIRE_NONE, 0);
-        return sw_effect_result(p, (SwVal){.type = effect, .n = 3, .w = {ok, has, seconds}}, p->try_mode, line);
+        uint16_t status = sw_file_status(p, ok, args[1], line);
+        int project = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[");
+        SwVal value;
+        if (project) value = sw_file_attribute(p, attrs, line);
+        else {
+            sw_objc_reference(p, attrs, 1);
+            value = (SwVal){.type = sw_type_intern(p, SW_T_FILE_ATTRIBUTES, 0, 0), .n = 1, .w = {attrs}};
+        }
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        int effect = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, value.type);
+        SwVal result = {.type = effect, .n = value.n + 1, .w = {status}};
+        for (int i = 0; i < value.n; i++) result.w[i+1] = value.w[i];
+        if (!project) sw_owned_result(p, result, line);
+        return sw_effect_result(p, result, p->try_mode, line);
     }
     int remove = !strcmp(field, "removeItem");
     int move = !strcmp(field, "moveItem");
