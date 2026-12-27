@@ -3012,7 +3012,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__OBJC__", "1");
         DEFINE_MACRO("NSUTF8StringEncoding", "4UL");
         DEFINE_MACRO("nil", "((void *)0)");
-        cf_pp_emit_str("typedef void *id; typedef void *Class; typedef void *SEL; "
+        cf_pp_emit_str("typedef void *id; typedef void *instancetype; typedef void *Class; typedef void *SEL; "
                        "typedef void NSString; typedef void NSNumber; typedef void NSArray; typedef void NSObject; "
                        "typedef long NSInteger; typedef unsigned long NSUInteger; ");
     }
@@ -3705,6 +3705,7 @@ static void concat_string_tokens(void) {
     g_cf.tok_count = out;
 }
 
+#include "frontend/objc/classes.inc"
 #include "frontend/objc/blocks.inc"
 
 void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
@@ -3743,7 +3744,10 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     }
     cursor = tokenize_text(base, base + start, base + s_pp_output.len, cursor);
     concat_string_tokens();
-    if (g_cf.objc_mode) objc_lift_blocks();
+    if (g_cf.objc_mode) {
+        objc_expand_classes();
+        objc_lift_blocks();
+    }
     if (lex_t0)
         fprintf(stderr, "[lex] preprocess %.2f tokenize %.2f ms (pp %zu bytes, %u tokens)\n",
                 (double)(lex_t1 - lex_t0) / 1e6, (double)(cf_now_ns() - lex_t1) / 1e6,

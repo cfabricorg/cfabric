@@ -1,0 +1,198 @@
+/* Lower method bodies to C functions before the C declaration pass. Original
+ * tokens stay in the front of the arena until expansion finishes. Token and
+ * spelling buffers can both move, so keep indices instead of pointers. */
+#include <stdarg.h>
+typedef struct {
+    char name[64], parent[64];
+    bool implemented;
+} ObjClass;
+typedef struct {
+    char selector[128], encoding[128];
+    bool meta;
+    unsigned start, body, end;
+} ObjImp;
+static ObjClass oc_classes[128];
+static ObjImp oc_methods[512];
+static unsigned oc_nclass, oc_nmethod, oc_end, oc_line;
+
+static int oc_kind(unsigned i) {
+    return i < oc_end ? g_cf.tokens[i].kind : TOK_EOF;
+}
+
+static bool oc_is(unsigned i, const char *name) {
+    if (oc_kind(i) != TOK_IDENT) return false;
+    Token t = g_cf.tokens[i];
+    return t.len == strlen(name) && !memcmp(g_cf.pp_buf + t.val, name, t.len);
+}
+
+static bool oc_at(unsigned i, const char *name) {
+    return oc_kind(i) == TOK_OBJC_AT && oc_is(i + 1, name);
+}
+
+static void oc_name(unsigned i, char *out, size_t cap) {
+    if (oc_kind(i) != TOK_IDENT) cf_die(oc_line, "expected Objective-C name");
+    Token t = g_cf.tokens[i];
+    if (t.len >= cap) cf_die(t.line, "Objective-C name too long");
+    memcpy(out, g_cf.pp_buf + t.val, t.len);
+    out[t.len] = 0;
+}
+
+static void oc_copy(unsigned a, unsigned b) {
+    if (b > oc_end) cf_die(oc_line, "unexpected end of Objective-C declaration");
+    for (; a < b; a++) {
+        Token t = g_cf.tokens[a];
+        emit_tok(t.kind, t.len, t.line, t.val);
+    }
+}
+
+static void oc_emit(const char *fmt, ...) {
+    char buf[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    int len = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (len < 0 || (size_t)len >= sizeof(buf)) cf_die(oc_line, "Objective-C expansion too long");
+    size_t off = s_pp_output.len;
+    cf_pp_emit_str(buf);
+    pp_reserve(&s_pp_output, 1);
+    s_pp_output.data[s_pp_output.len] = 0;
+    g_cf.pp_buf = s_pp_output.data;
+    tokenize_text(g_cf.pp_buf, g_cf.pp_buf + off, g_cf.pp_buf + off + len,
+                  (LexerCursor){.line = oc_line, .span_index = s_vdecl_span_count});
+}
+
+static unsigned oc_close(unsigned i, int left, int right) {
+    if (oc_kind(i) != left) cf_die(oc_line, "expected Objective-C delimiter");
+    unsigned depth = 1;
+    while (++i < oc_end) {
+        if (oc_kind(i) == left) depth++;
+        if (oc_kind(i) == right && !--depth) return i;
+    }
+    cf_die(oc_line, "unterminated Objective-C declaration");
+    return i;
+}
+
+static char oc_encoding(unsigned a, unsigned b) {
+    if (a >= b) cf_die(oc_line, "empty Objective-C type");
+    if (oc_kind(b - 1) == TOK_STAR || oc_is(a, "id") || oc_is(a, "instancetype")) return '@';
+    if (oc_is(a, "Class")) return '#';
+    if (oc_is(a, "SEL")) return ':';
+    if (oc_is(a, "BOOL")) return 'B';
+    if (oc_is(a, "NSInteger")) return 'q';
+    if (oc_is(a, "NSUInteger")) return 'Q';
+    if (oc_kind(a) == TOK_KW_VOID) return 'v';
+    if (oc_kind(a) == TOK_KW_DOUBLE) return 'd';
+    if (oc_kind(a) == TOK_KW_FLOAT) return 'f';
+    bool uns = oc_kind(a) == TOK_KW_UNSIGNED;
+    if (oc_kind(a + uns) == TOK_KW_LONG) return uns ? 'Q' : 'q';
+    if (uns || oc_kind(a) == TOK_KW_INT) return uns ? 'I' : 'i';
+    cf_die(oc_line, "unsupported Objective-C implementation type");
+    return 0;
+}
+
+static unsigned oc_method(unsigned i, ObjClass *cls) {
+    if (oc_nmethod == 512) cf_die(oc_line, "too many Objective-C implementations");
+    unsigned index = oc_nmethod++;
+    ObjImp *m = &oc_methods[index];
+    *m = (ObjImp){.start = i, .meta = oc_kind(i) == TOK_PLUS};
+    oc_line = g_cf.tokens[i].line;
+    unsigned r = oc_close(i + 1, TOK_LPAREN, TOK_RPAREN);
+    m->encoding[0] = oc_encoding(i + 2, r);
+    strcpy(m->encoding + 1, "@:");
+    oc_emit("static");
+    oc_copy(i + 2, r);
+    oc_emit("__cf_imp_%u(id self, SEL _cmd", index);
+    i = r + 1;
+    unsigned n = 3;
+    do {
+        size_t used = strlen(m->selector);
+        oc_name(i++, m->selector + used, sizeof(m->selector) - used);
+        if (oc_kind(i) != TOK_COLON) break;
+        if (strlen(m->selector) + 1 >= sizeof(m->selector) || n + 1 >= sizeof(m->encoding))
+            cf_die(oc_line, "Objective-C signature too long");
+        strcat(m->selector, ":");
+        unsigned e = oc_close(++i, TOK_LPAREN, TOK_RPAREN);
+        m->encoding[n++] = oc_encoding(i + 1, e);
+        oc_emit(",");
+        oc_copy(i + 1, e);
+        if (oc_kind(e + 1) != TOK_IDENT) cf_die(oc_line, "missing method parameter");
+        oc_copy(e + 1, e + 2);
+        i = e + 2;
+    } while (oc_kind(i) == TOK_IDENT);
+    m->body = i;
+    m->end = oc_close(i, TOK_LBRACE, TOK_RBRACE) + 1;
+    oc_emit(")");
+    oc_copy(m->body, m->end);
+    oc_emit("@__cf_methods %s", cls->name);
+    oc_copy(m->start, m->body);
+    oc_emit("; @end");
+    return m->end;
+}
+
+static void oc_install(unsigned index) {
+    ObjImp *m = &oc_methods[index];
+    oc_emit("if (!class_addMethod(%s, sel_registerName(\"%s\"), (void *)__cf_imp_%u, \"%s\")) abort();",
+            m->meta ? "object_getClass(c)" : "c", m->selector, index, m->encoding);
+}
+
+static unsigned oc_implementation(unsigned i) {
+    ObjClass *cls = NULL;
+    for (unsigned j = 0; j < oc_nclass; j++)
+        if (oc_is(i, oc_classes[j].name)) cls = &oc_classes[j];
+    if (!cls || cls->implemented) cf_die(oc_line, "expected one implementation per declared class");
+    cls->implemented = true;
+    unsigned first = oc_nmethod;
+    i++;
+    while (oc_kind(i) == TOK_PLUS || oc_kind(i) == TOK_MINUS) i = oc_method(i, cls);
+    if (!oc_at(i, "end")) cf_die(oc_line, "expected @end after implementation");
+    oc_emit("static void __cf_register_%s(void) {"
+            "Class c = objc_allocateClassPair(objc_getClass(\"%s\"), \"%s\", 0);"
+            "if (!c) abort();", cls->name, cls->parent, cls->name);
+    for (unsigned j = first; j < oc_nmethod; j++) oc_install(j);
+    oc_emit("objc_registerClassPair(c); }");
+    return i + 2;
+}
+
+static void objc_expand_classes(void) {
+    oc_end = g_cf.tok_count;
+    bool needed = false;
+    for (unsigned i = 0; i < oc_end; i++)
+        if (oc_at(i, "implementation")) needed = true;
+    if (!needed) return;
+    oc_nclass = oc_nmethod = 0;
+    unsigned depth = 0;
+    bool prelude = false;
+    for (unsigned i = 0; i < oc_end;) {
+        oc_line = g_cf.tokens[i].line;
+        if (oc_at(i, "interface")) {
+            if (oc_nclass == 128) cf_die(oc_line, "too many Objective-C classes");
+            ObjClass *c = &oc_classes[oc_nclass++];
+            *c = (ObjClass){.parent = "NSObject"};
+            oc_name(i + 2, c->name, sizeof(c->name));
+            if (oc_kind(i + 3) == TOK_COLON) oc_name(i + 4, c->parent, sizeof(c->parent));
+        }
+        if (oc_at(i, "implementation")) {
+            if (!prelude) {
+                oc_emit("extern Class objc_getClass(const char *); extern SEL sel_registerName(const char *);"
+                        "extern Class object_getClass(id); extern Class objc_allocateClassPair(Class,const char *,unsigned long);"
+                        "extern void objc_registerClassPair(Class); extern int class_addMethod(Class,SEL,void *,const char *);"
+                        "extern void abort(void);");
+                prelude = true;
+            }
+            i = oc_implementation(i + 2);
+            continue;
+        }
+        int k = oc_kind(i);
+        oc_copy(i, i + 1);
+        if (k == TOK_LBRACE && depth++ == 0 && i && oc_kind(i - 1) == TOK_RPAREN)
+            oc_emit("__cf_register_classes();");
+        if (k == TOK_RBRACE && depth) depth--;
+        i++;
+    }
+    oc_emit("static void __cf_register_classes(void) { static int done; if (done) return; done = 1;");
+    for (unsigned j = 0; j < oc_nclass; j++)
+        if (oc_classes[j].implemented) oc_emit("__cf_register_%s();", oc_classes[j].name);
+    oc_emit("}");
+    g_cf.tok_count -= oc_end;
+    memmove(g_cf.tokens, g_cf.tokens + oc_end, g_cf.tok_count * sizeof(Token));
+}

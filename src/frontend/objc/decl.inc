@@ -20,6 +20,8 @@ static bool objc_class(Token *token) {
 static const CfObjcMethod *objc_method(const char *selector, const char *cls) {
     const CfObjcMethod *builtin = cf_objc_method(selector, cls);
     if (builtin) return builtin;
+    if (cls && (!strcmp(selector, "alloc") || !strcmp(selector, "new") || !strcmp(selector, "class")))
+        return cf_objc_method(selector, "NSObject");
     for (unsigned i = 0; i < objc_method_count; i++) {
         const CfObjcMethod *m = &objc_methods[i].method;
         if (strcmp(selector, m->selector)) continue;
@@ -48,13 +50,22 @@ static char objc_decl_type(void) {
 
 static void objc_interface(void) {
     cf_token_pos++;
-    if (!tok_is_ident_eq(cur_tok(), CF_STR_LIT("interface")))
+    bool supplement = tok_is_ident_eq(cur_tok(), CF_STR_LIT("__cf_methods"));
+    if (!supplement && !tok_is_ident_eq(cur_tok(), CF_STR_LIT("interface")))
         cf_die(cur_line(), "expected @interface");
     cf_token_pos++;
-    if (objc_class_count == 128) cf_die(cur_line(), "too many Objective-C interfaces");
-    char *cls = objc_classes[objc_class_count++];
-    objc_identifier(cls, 64);
-    cf_declare_objc_class(cf_str_cstr(cls));
+    char *cls = NULL;
+    if (supplement) {
+        for (unsigned j = 0; j < objc_class_count; j++)
+            if (tok_is_ident_eq(cur_tok(), cf_str_cstr(objc_classes[j]))) cls = objc_classes[j];
+        if (!cls) cf_die(cur_line(), "undeclared Objective-C implementation");
+        cf_token_pos++;
+    } else {
+        if (objc_class_count == 128) cf_die(cur_line(), "too many Objective-C interfaces");
+        cls = objc_classes[objc_class_count++];
+        objc_identifier(cls, 64);
+        cf_declare_objc_class(cf_str_cstr(cls));
+    }
     if (peek_kind() == TOK_COLON) {
         cf_token_pos++;
         if (!objc_class(cur_tok())) cf_die(cur_line(), "unknown Objective-C superclass");

@@ -207,3 +207,7 @@ OBJC
 "$dir/variadic"
 echo 'int main(void) { return [@"x" substringFromIndex:0, 1] != nil; }' > "$dir/bad.m"
 if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi
+
+"$cf" --objc-compiler=cfabric tests/frontends/objc/class.m
+"$cf" --objc-compiler=cfabric -o "$dir/class" tests/frontends/objc/class.m
+"$dir/class"
