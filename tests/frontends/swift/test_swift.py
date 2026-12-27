@@ -11128,6 +11128,22 @@ print(groups["a", default: []].count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dict_compact():
+    source = r"""enum Mode { case on, off }
+let modes: [String: Mode] = ["A": .on, "B": .off]
+let chosen = Set(modes.compactMap { $0.value == .on ? $0.key : nil })
+print(chosen.contains("A"))
+print(chosen.contains("B"))
+print(modes.flatMap { [$0.key, $0.key] }.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14644,6 +14660,7 @@ def run_fast_tier(s2_cases):
     check_predicate_keypaths()
     check_split_trailing()
     check_dict_default_read()
+    check_dict_compact()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

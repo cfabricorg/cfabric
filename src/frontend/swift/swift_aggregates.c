@@ -2692,6 +2692,8 @@ SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
     if (!strcmp(name, "mapValues")) return sw_array_transform(p, dict, SW_MAP_VALUES, line);
     if (!strcmp(name, "filter")) return sw_array_transform(p, dict, SW_FILTER, line);
     if (!strcmp(name, "map")) return sw_array_transform(p, dict, SW_MAP, line);
+    if (!strcmp(name, "compactMap")) return sw_array_transform(p, dict, SW_COMPACT_MAP, line);
+    if (!strcmp(name, "flatMap")) return sw_array_transform(p, dict, SW_FLAT_MAP, line);
     if (!strcmp(name, "values") || !strcmp(name, "keys")) {
         SwType t = p->types[dict.type];
         int type = sw_type_intern(p, !strcmp(name, "keys") ? SW_T_KEYS : SW_T_VALUES, t.ref, t.inner);
