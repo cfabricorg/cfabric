@@ -2431,6 +2431,7 @@ const CfScratch cf_scratch_pnr[] = {
     CF_SCRATCH_ENTRY(s_fp_raw),
     CF_SCRATCH_ENTRY(s_last_hot_branch),
     CF_SCRATCH_ENTRY(s_call_pref),
+    CF_SCRATCH_ENTRY(s_asmstage_pref),
     CF_SCRATCH_ENTRY(s_in_call_loop),
     CF_SCRATCH_ENTRY(s_loop_depth),
     CF_SCRATCH_ENTRY(s_cold_origin),
