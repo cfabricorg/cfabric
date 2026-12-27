@@ -278,15 +278,65 @@ static int64_t pp_parse_primary(PpParser *pp) {
         }
         return macro_find(arg) != NULL;
     }
-    if (!strncmp(name, "__has", 5)) { /* __has_include etc: unsupported -> 0 */
+    if (!strncmp(name, "__has", 5)) { /* __has_include / __has_include_next */
+        char hdr[512] = "";
+        bool quoted = false;
         pp_skip(pp);
         if (*pp->p == '(') {
-            int depth = 0;
-            do {
-                if (*pp->p == '(') depth++;
-                else if (*pp->p == ')') depth--;
-                if (*pp->p) pp->p++;
-            } while (*pp->p && depth > 0);
+            pp->p++;
+            pp_skip(pp);
+            quoted = (*pp->p == '"');
+            if (*pp->p == '"' || *pp->p == '<') {
+                char close_c = *pp->p == '"' ? '"' : '>';
+                pp->p++;
+                size_t hn = 0;
+                while (*pp->p && *pp->p != close_c && *pp->p != '\n') {
+                    if (hn + 1 < sizeof(hdr)) hdr[hn++] = *pp->p;
+                    pp->p++;
+                }
+                hdr[hn] = '\0';
+                if (*pp->p == close_c) pp->p++;
+            }
+            pp_skip(pp);
+            if (*pp->p == ')') pp->p++;
+        }
+        if (!hdr[0]) return 0;
+        if (!quoted) {
+            for (int i = 0; cf_preludes[i].header; i++)
+                if (!strcmp(hdr, cf_preludes[i].header)) return 1;
+        }
+        {
+            char cand[1200];
+            char *content = NULL;
+            const char *dir = lex_nframes > 0 ? lex_frames[lex_nframes - 1].dir : "";
+            if (hdr[0] == '/') snprintf(cand, sizeof(cand), "%s", hdr);
+            else if (quoted && dir[0]) snprintf(cand, sizeof(cand), "%s/%s", dir, hdr);
+            else snprintf(cand, sizeof(cand), "%s", hdr);
+            content = lex_read_file(cand);
+            if (content) { free(content); return 1; }
+            if (hdr[0] != '/') {
+                content = lex_read_file(hdr);
+                if (content) { free(content); return 1; }
+            }
+            for (int di = 0; di < (int)g_cf.inc_dir_count; di++) {
+                snprintf(cand, sizeof(cand), "%s/%s", g_cf.inc_dirs[di], hdr);
+                content = lex_read_file(cand);
+                if (content) { free(content); return 1; }
+            }
+            if (!quoted) {
+                static const char *sysdirs[] = {
+                    "/usr/include", "/usr/local/include",
+                    "/usr/include/c++/11", "/usr/include/c++/12",
+                    "/usr/include/c++/13", "/usr/include/c++/14",
+                    "/usr/include/c++/15", "/usr/include/c++/16",
+                    "/usr/include/c++/17", NULL
+                };
+                for (int di = 0; sysdirs[di]; di++) {
+                    snprintf(cand, sizeof(cand), "%s/%s", sysdirs[di], hdr);
+                    content = lex_read_file(cand);
+                    if (content) { free(content); return 1; }
+                }
+            }
         }
         return 0;
     }
@@ -427,6 +477,14 @@ static void lex_directive(LexFrame *f) {
         f->p++;
     }
     word[n] = '\0';
+
+    /* non-conditional directives in skipped groups are ignored */
+    if (strcmp(word, "if") && strcmp(word, "ifdef") && strcmp(word, "ifndef") &&
+        strcmp(word, "elif") && strcmp(word, "else") && strcmp(word, "endif") &&
+        !lex_active()) {
+        frame_skip_line(f);
+        return;
+    }
 
     if (!strcmp(word, "include") || !strcmp(word, "include_next") || !strcmp(word, "import")) {
         /* capture the header name for prelude injection */
