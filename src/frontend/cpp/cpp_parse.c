@@ -4390,8 +4390,7 @@ static void parse_aggregate_members(int sidx) {
         /* data member */
         /* bit-field width */
         if (accept(TOP_COLON)) (void)parse_assign_expr();
-        if (type.is_ref)
-            cpp_die(cur()->line, "reference data members are not supported yet");
+        /* reference data members are stored as pointer slots */
         /* array suffixes */
         while (accept(TOP_LBRACK)) {
             CppExpr *sz = NULL;

@@ -54,6 +54,7 @@ static ActiveUsing active_usings[64];
 static int nactive_usings;
 static int using_dir_base[128];
 static int cur_this_struct = -1;
+static bool nsdi_mode; /* applying NSDMI: members hide outer locals */
 static bool cur_ret_is_ref;
 static bool cur_is_main;
 static int noemit;
@@ -452,6 +453,7 @@ static void sp_decref_shared_addr(uint16_t addr, const CppType *type, int line);
 static void sp_decref_weak_addr(uint16_t addr, const CppType *type, int line);
 static void sp_destroy_unique_addr(uint16_t addr, const CppType *type, int line);
 static bool type_is_smart_ptr(const CppType *t);
+static CppExpr *lambda_first_return_expr(CppStmt *body);
 static CppType smart_elem_type(const CppType *t);
 static uint16_t sp_load_ptr_field(uint16_t addr);
 static void str_terminate(uint16_t addr);
@@ -886,15 +888,28 @@ static CppVar *var_lookup_template_static(const char *name) {
 
 
 static bool global_dyn_init(CppGlobal *g) {
-    if (!g->init) return false;
-    if (g->init->kind == CE_LAMBDA) return true;
+    if (g->init && g->init->kind == CE_LAMBDA) return true;
     /* reference globals bind to the referent's address at init-core time;
      * struct globals copy-initialized from an expression are likewise
      * constructed dynamically (constant records cannot express either) */
     if (g->type.is_ref) return true;
-    if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0 &&
+    if (g->init && g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0 &&
         g->init->kind != CE_INITLIST) return true;
-    if (g->init->kind != CE_CALL && g->init->kind != CE_CAST) return false;
+    if (!g->init && g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0) {
+        /* NSDMIs that cannot be recorded as constant data (reference
+         * members, address-of-member, ...) need construction in the
+         * init core */
+        CppStruct *gs = &TU->structs[g->type.struct_id];
+        for (int fi = 0; fi < gs->nfields; fi++) {
+            CppField *ff = &gs->fields[fi];
+            if (!ff->def_init) continue;
+            if (ff->def_init->kind == CE_FLOAT || ff->def_init->kind == CE_INT ||
+                ff->def_init->kind == CE_CHAR) continue;
+            int64_t vv9;
+            if (!cpp_const_eval_expr(ff->def_init, &vv9)) return true;
+        }
+    }
+    if (!g->init || (g->init->kind != CE_CALL && g->init->kind != CE_CAST)) return false;
     int64_t v;
     return !cpp_const_eval_expr(g->init, &v);
 }
@@ -1317,6 +1332,21 @@ static void resolve_type_dims(CppType *t, CppExpr **size_exprs, int nsize, int l
         int64_t v;
         if (size_exprs && size_exprs[i] && const_eval_local(size_exprs[i], &v))
             t->dims[i] = (int32_t)v;
+        else if (size_exprs && size_exprs[i] &&
+                 (size_exprs[i]->kind == CE_IDENT || size_exprs[i]->kind == CE_SCOPE_IDENT)) {
+            CppVar *dv = var_lookup_scoped(size_exprs[i]->name);
+            bool done9 = false;
+            if (dv && dv->type.struct_id >= 0) {
+                CppType i64z = cpp_type_scalar(TY_I64);
+                CppFunction *cfn = find_conversion_fn(dv->type.struct_id, &i64z, 0);
+                if (cfn && cfn->body) {
+                    CppExpr *rex = lambda_first_return_expr(cfn->body);
+                    if (rex && const_eval_local(rex, &v)) done9 = true;
+                }
+            }
+            if (done9) t->dims[i] = (int32_t)v;
+            else cpp_die(line, "array size is not a compile-time constant (variable-length arrays are not supported yet)");
+        }
         else if (t->dims[i] < 0)
             cpp_die(line, "array size is not a compile-time constant (variable-length arrays are not supported yet)");
     }
@@ -1625,9 +1655,19 @@ static void global_init_recurse(const CppType *type, CppExpr *init, uint32_t off
     if (!init) {
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             CppStruct *s = &TU->structs[type->struct_id];
-            for (int i = 0; i < s->nfields; i++)
+            for (int i = 0; i < s->nfields; i++) {
+                if (s->fields[i].type.is_ref) continue; /* bound at construction */
+                if (s->fields[i].def_init &&
+                    s->fields[i].def_init->kind != CE_FLOAT &&
+                    s->fields[i].def_init->kind != CE_INT &&
+                    s->fields[i].def_init->kind != CE_CHAR) {
+                    int64_t dv9;
+                    if (!cpp_const_eval_expr(s->fields[i].def_init, &dv9))
+                        continue; /* applied by the init core at construction */
+                }
                 global_init_recurse(&s->fields[i].type, s->fields[i].def_init,
                                     off + s->fields[i].offset, line);
+            }
             return;
         }
         if (type->ndims > 0) {
@@ -1987,6 +2027,9 @@ static CppValue lower_lvalue(CppExpr *e) {
             lookup_field(cur_this_struct, e->name, NULL, NULL, 0))
             v = NULL; /* class member hides the namespace-scope name;
                          handled by the this-field path below */
+        if (v && nsdi_mode && cur_this_struct >= 0 && !strstr(e->name, "::") &&
+            lookup_field(cur_this_struct, e->name, NULL, NULL, 0))
+            v = NULL; /* NSDMI sibling member hides the outer local */
         if (v) {
             CppType t = v->type;
             uint16_t addr = v->is_global ? glob_addr(v->goff) : stack_addr(v->off);
@@ -2016,7 +2059,22 @@ static CppValue lower_lvalue(CppExpr *e) {
                 CppVar *tv = var_lookup("this");
                 if (tv) {
                     uint16_t base = load_at(stack_addr(tv->off), &tv->type, 0);
-                    return make_lvalue(add_off(base, (int32_t)foff), field->type);
+                    uint16_t faddr = add_off(base, (int32_t)foff);
+                    CppStruct *own9 = &TU->structs[fowner >= 0 ? fowner : cur_this_struct];
+                    if (field->type.is_ref && !own9->is_pair && !own9->is_tuple) {
+                        CppType pt9 = field->type;
+                        pt9.is_ref = 0;
+                        pt9.ref_kind = 0;
+                        pt9.ptr = 1;
+                        pt9.ndims = 0;
+                        pt9.dims[0] = 0;
+                        uint16_t rp9 = load_at(faddr, &pt9, 0);
+                        CppType ft9 = field->type;
+                        ft9.is_ref = 0;
+                        ft9.ref_kind = 0;
+                        return make_lvalue(rp9, ft9);
+                    }
+                    return make_lvalue(faddr, field->type);
                 }
             }
         }
@@ -2263,7 +2321,20 @@ static CppValue lower_lvalue(CppExpr *e) {
                 access_die(e->line, mname, owner, field->access);
             {
                 CppType ft = field->type;
-                /* synthetic pair ref fields store values in their slot */
+                /* real reference data members store a pointer in the slot;
+                 * synthetic pair/tuple ref fields store values instead */
+                if (ft.is_ref && !strct->is_pair && !strct->is_tuple) {
+                    CppType pt9 = ft;
+                    pt9.is_ref = 0;
+                    pt9.ref_kind = 0;
+                    pt9.ptr = 1;
+                    pt9.ndims = 0;
+                    pt9.dims[0] = 0;
+                    uint16_t rp9 = load_at(add_off(base_addr, (int32_t)foff), &pt9, 0);
+                    ft.is_ref = 0;
+                    ft.ref_kind = 0;
+                    return make_lvalue(rp9, ft);
+                }
                 if (ft.is_ref) { ft.is_ref = 0; ft.ref_kind = 0; }
                 return make_lvalue(add_off(base_addr, (int32_t)foff), ft);
             }
@@ -8352,6 +8423,16 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
  * by the caller where applicable) */
 static void apply_default_init(uint16_t addr, const CppType *type, CppExpr *init, int line) {
     if (!init) return;
+    if (type->is_ref) {
+        CppValue lv = lower_lvalue(init);
+        CppType pt9 = *type;
+        pt9.is_ref = 0;
+        pt9.ref_kind = 0;
+        pt9.ptr++;
+        if (pt9.ndims) { pt9.ndims = 0; pt9.dims[0] = 0; }
+        store_at(addr, &pt9, 0, lv.addr);
+        return;
+    }
     if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
         CppStruct *fs = &TU->structs[type->struct_id];
         if (fs->is_string) {
@@ -8418,7 +8499,26 @@ static void emit_default_construct_members(int sid, uint16_t addr, int line, int
         CppField *f = &s->fields[i];
         if (f->inherited) continue;
         if (f->def_init) {
-            apply_default_init(add_off(addr, (int32_t)f->offset), &f->type, f->def_init, line);
+            /* NSDMI may reference sibling members: provide `this` */
+            int saved_nv9 = nvars;
+            int saved_ts9 = cur_this_struct;
+            cur_this_struct = sid;
+            CppType pt9 = cpp_type_scalar(TY_VOID);
+            pt9.struct_id = sid;
+            pt9.ptr = 1;
+            pt9.template_param = -1;
+            uint32_t slot9 = stack_alloc(8, 8);
+            store_at(stack_addr(slot9), &pt9, 0, addr);
+            CppVar *tv9 = var_push("this", pt9);
+            tv9->off = slot9;
+            {
+                bool saved_nsdi = nsdi_mode;
+                nsdi_mode = true;
+                apply_default_init(add_off(addr, (int32_t)f->offset), &f->type, f->def_init, line);
+                nsdi_mode = saved_nsdi;
+            }
+            nvars = saved_nv9;
+            cur_this_struct = saved_ts9;
             continue;
         }
         if (f->type.struct_id < 0 || f->type.ptr > 0 || f->type.ndims > 0) continue;
@@ -11397,6 +11497,9 @@ static CppValue lower_expr(CppExpr *e) {
             }
         }
         if (!v) v = var_lookup_scoped(e->name);
+        if (v && nsdi_mode && cur_this_struct >= 0 && !strstr(e->name, "::") &&
+            lookup_field(cur_this_struct, e->name, NULL, NULL, 0))
+            v = NULL; /* NSDMI sibling member hides the outer local */
         if (v) {
             if (v->type.is_member_ptr && v->mp_const_known)
                 return make_value(const_int(v->mp_const), v->type);
@@ -12216,8 +12319,18 @@ static CppValue lower_expr(CppExpr *e) {
                                     &TU->structs[lt.struct_id].vec_elem, e->line);
                     return make_value(lv.addr, lt);
                 }
-                if (!rv.lvalue && rv.type.struct_id < 0)
+                if (!rv.lvalue && rv.type.struct_id < 0) {
+                    CppFunction *cfn = find_conversion_fn(lt.struct_id, &rv.type, 0);
+                    if (cfn && cfn->ret.is_ref) {
+                        CppType ct9 = cfn->ret;
+                        ct9.is_ref = 0;
+                        ct9.ref_kind = 0;
+                        uint16_t rw9 = call_method_fn(cfn, lv.addr, NULL, 0, e->line);
+                        store_at(rw9, &ct9, 0, convert_wire(rvalue_of(rv), &rv.type, &ct9, e->line));
+                        return make_value(lv.addr, lt);
+                    }
                     cpp_die(e->line, "cannot assign a non-struct value to a struct");
+                }
                 uint16_t src = rv.lvalue ? rv.addr : rv.wire;
                 if (noemit == 0)
                     node(OP_MEM_BLOCK, 0, 0, lv.addr, src, (int32_t)cpp_type_size(&lt));
@@ -13758,6 +13871,19 @@ static void lower_stmt(CppStmt *s) {
             cpp_die(s->line, "switch body must be a block");
         if (s->s3) lower_stmt(s->s3);
         CppValue val = lower_expr(s->expr);
+        if (val.type.struct_id >= 0 && val.type.ptr == 0 && val.type.ndims == 0) {
+            CppType i64z9 = cpp_type_scalar(TY_I64);
+            CppFunction *cfn9 = find_conversion_fn(val.type.struct_id, &i64z9, 0);
+            if (cfn9) {
+                uint16_t w9 = call_method_fn(cfn9, val.lvalue ? val.addr : val.wire, NULL, 0, s->line);
+                CppType rt9 = cfn9->ret;
+                bool was_ref9 = rt9.is_ref != 0;
+                rt9.is_ref = 0;
+                rt9.ref_kind = 0;
+                if (was_ref9) w9 = load_at(w9, &rt9, 0);
+                val = make_value(w9, rt9);
+            }
+        }
         uint16_t vw = rvalue_of(val);
         CppType vt = decay_type(&val.type);
         uint16_t slot = alloc_slot(&vt);
@@ -14451,7 +14577,17 @@ static void lower_function(CppFunction *fn) {
                 if (!strcmp(strct->fields[fi].name, ci->field)) field = &strct->fields[fi];
             if (field) {
                 uint16_t dest = add_off(taddr, (int32_t)field->offset);
-                if (ci->expr) {
+                if (field->type.is_ref && (ci->expr || ci->nargs == 1)) {
+                    CppExpr *ie9 = ci->expr ? ci->expr : ci->args[0];
+                    CppValue lv9 = lower_lvalue(ie9);
+                    CppType pt9 = field->type;
+                    pt9.is_ref = 0;
+                    pt9.ref_kind = 0;
+                    pt9.ptr = 1;
+                    pt9.ndims = 0;
+                    pt9.dims[0] = 0;
+                    store_at(dest, &pt9, 0, lv9.addr);
+                } else if (ci->expr) {
                     store_init(dest, &field->type, ci->expr, 0);
                 } else if (ci->nargs == 1) {
                     store_init(dest, &field->type, ci->args[0], 0);
@@ -14726,7 +14862,16 @@ static void emit_init_globals_core(void) {
                 }
                 continue;
             }
-            if (!g->init) continue;
+            if (!g->init) {
+                if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0) {
+                    CppFunction *ctor9 = find_default_ctor(g->type.struct_id);
+                    if (ctor9)
+                        call_method_fn_sid(ctor9, glob_addr(g->off), NULL, 0, 0, -1);
+                    else
+                        emit_default_construct_members(g->type.struct_id, glob_addr(g->off), 0, 0);
+                }
+                continue;
+            }
             if (g->init->kind == CE_LAMBDA) {
                 lambda_construct_into(g->init, glob_addr(g->off));
             } else if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0) {
