@@ -1225,6 +1225,18 @@ static void sw_parse_noop(SwiftParser *p, int type, int line) {
     else sw_emit_noop(p, param, body);
 }
 
+int sw_locale_identifier_expr(SwiftParser *p) {
+    if (!p->imports_foundation || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Locale")) return 0;
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(p->lex.t.line, "Locale.current.identifier requires native macOS");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "current");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "identifier");
+    return 1;
+}
+
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
@@ -1313,6 +1325,13 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
             return annotated ? type : inferred;
         }
         if (inferred < 0) sw_die(token.line, "unresolved static field default");
+    } else if (!parameter && declare && sw_locale_identifier_expr(p)) {
+        if (annotated && type != SW_TYPE_STRING) sw_die(token.line, "field initializer type mismatch");
+        if (g_cf.core_count >= MAX_CORES) sw_die(token.line, "too many field initializers");
+        token.kind = SW_FIELD_INIT;
+        token.value = g_cf.core_count++;
+        *dest = token;
+        return SW_TYPE_STRING;
     } else if (token.kind == SW_ID) {
         inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, &sd->deferred[i], sd->fields[i].name);
         if (parameter && !sw_default_constructible(p, inferred))

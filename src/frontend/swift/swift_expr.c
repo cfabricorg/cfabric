@@ -2520,6 +2520,15 @@ SwVal sw_primary(SwiftParser *p) {
         return sw_enum_value(p, &p->enums[found], found_ci, ln);
     }
     if (tok.kind == SW_ID) {
+        if (sw_locale_identifier_expr(p)) {
+            uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSLocale");
+            uint16_t locale = sw_objc_send(p, "NSLocale", "currentLocale", cls, NULL, 0);
+            uint16_t name = sw_objc_send(p, NULL, "localeIdentifier", locale, NULL, 0);
+            SwVal identifier = sw_nsstring_copy(p, name, SW_TYPE_STRING, line);
+            sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+            return identifier;
+        }
         int singleton = sw_native_singleton_type(p);
         if (singleton >= 0) {
             uint16_t ref = sw_system_singleton(p, p->types[singleton].kind, line);

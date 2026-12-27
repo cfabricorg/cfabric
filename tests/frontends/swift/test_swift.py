@@ -3322,6 +3322,24 @@ print(rows[0]["word"] ?? 0, rows[1]["word"] ?? 0)
     assert r.returncode == 0 and r.stdout == "2 9\n", (r.stdout, r.stderr)
 
 
+def check_locale_test():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Voice {
+    var language: String = Locale.current.identifier
+}
+let voice = Voice()
+print(voice.language.isEmpty, voice.language == Locale.current.identifier)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6410,6 +6428,7 @@ def run_fast_tier(s2_cases):
     check_protocol_arity()
     check_static_math()
     check_dict_arrays()
+    check_locale_test()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

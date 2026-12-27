@@ -1062,6 +1062,7 @@ void sw_resolve_protocols(SwiftParser *p);
 void sw_collect_extensions(SwiftParser *p);
 void sw_extension_def(SwiftParser *p);
 void sw_class_def(SwiftParser *p);
+int sw_locale_identifier_expr(SwiftParser *p);
 int sw_native_singleton_type(SwiftParser *p);
 void sw_actor_def(SwiftParser *p);
 void sw_emit_actor_members(SwiftParser *p, SwActor *ac);
