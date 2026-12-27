@@ -4641,11 +4641,11 @@ SwVal sw_postfix(SwiftParser *p) {
                             p->types[v.type].kind == SW_T_VALUES) &&
             (!strcmp(field, "first") || !strcmp(field, "last"))) {
             int last = field[0] == 'l';
-            int predicate = !last && !strcmp(p->lex.t.text, "{");
+            int predicate = !strcmp(p->lex.t.text, "{");
             if (!strcmp(p->lex.t.text, "(")) {
                 SwLexer look = p->lex;
                 sw_next(&look);
-                if (last || strcmp(look.t.text, "where"))
+                if (strcmp(look.t.text, "where"))
                     sw_die(line, "array '%s' is a property, not a method", field);
                 predicate = 1;
             }

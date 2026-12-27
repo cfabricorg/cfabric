@@ -197,7 +197,7 @@ SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int 
     if (width >= SW_MAX_WIRES) sw_die(line, "optional element exceeds wire limit");
     uint16_t has, idx;
     if (predicate) {
-        SwVal index = sw_array_transform(p, v, SW_FIRST_INDEX, line);
+        SwVal index = sw_array_transform(p, v, last ? SW_LAST_INDEX : SW_FIRST_INDEX, line);
         has = index.w[0];
         idx = index.w[1];
     } else {
