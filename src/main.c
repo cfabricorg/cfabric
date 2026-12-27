@@ -5994,7 +5994,7 @@ static int run_cli(int argc, char **argv) {
         python_set_pkg_graph_path(g_py_pkg_graph);
         python_set_test_mode(g_py_test_mode);
 #endif
-        g_cf.asm_out_path = object ? out_path : NULL;
+        g_cf.asm_out_path = ((g_cf.cli_flags & CLI_HOSTED_OBJ) && out_path) ? out_path : NULL;
         g_cf.asm_object_done = false;
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);
