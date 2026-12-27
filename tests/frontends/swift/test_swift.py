@@ -11889,6 +11889,26 @@ print(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_return_callback():
+    if sys.platform != "darwin":
+        return
+    source = r"""func capture(_ n: Int) throws -> () -> Int {
+    var value = n
+    value += 1
+    return { value }
+}
+let left = try! capture(3)
+let right = try! capture(8)
+print(left(), right(), left())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 9 4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15437,6 +15457,7 @@ def run_fast_tier(s2_cases):
     check_static_callback()
     check_class_callback()
     check_power_calls()
+    check_return_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

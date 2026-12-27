@@ -2359,7 +2359,7 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
 
 /* Keep function references thin. An escaping closure with captures uses
  * a negated arena address so the same Swift slot can hold either form. */
-SwVal sw_closure_value(SwiftParser *p, int type, int line) {
+static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning) {
     SwLexer scan = p->lex;
     int count = 0, words = 1, depth = 1, member = 0;
     SwVar *vars[16], *shadowed[16];
@@ -2385,7 +2385,7 @@ SwVal sw_closure_value(SwiftParser *p, int type, int line) {
             while (k < count && vars[k] != v) k++;
             if (v && k == count) {
                 if (count == 16) sw_die(line, "too many closure captures");
-                if (v->is_var || sw_managed_type(p, v->type))
+                if ((v->is_var && !returning) || v->is_inout || sw_managed_type(p, v->type))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
                 vars[count++] = v;
                 words += v->n;
@@ -2413,6 +2413,19 @@ SwVal sw_closure_value(SwiftParser *p, int type, int line) {
     }
     value.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), base, WIRE_NONE, 0);
     return value;
+}
+
+SwVal sw_closure_value(SwiftParser *p, int type, int line) {
+    return sw_capture_closure(p, type, line, 0);
+}
+
+/* At a direct return, local scalar values have reached their last write
+ * unless deferred code can still change them. Bind snapshots as let
+ * captures so a closure that needs shared mutable storage is rejected. */
+SwVal sw_return_closure(SwiftParser *p, int type, int line) {
+    for (unsigned i = 0; i < p->var_count; i++)
+        if (p->vars[i].is_defer) return sw_closure_value(p, type, line);
+    return sw_capture_closure(p, type, line, 1);
 }
 
 /* Emit defaults outside the caller's node range, with their declaration
@@ -6061,6 +6074,7 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                 for (int j = 0; j < field.n; j++)
                     field.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, offset++ * 8);
                 sw_add_local(p, p->default_closures[i].captures[k].name, type, field, line);
+                p->vars[p->var_count - 1].is_var = 0;
             }
         }
     }

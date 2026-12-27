@@ -964,6 +964,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
 void sw_parse_noop(SwiftParser *p, int type, int line);
 void sw_check_callback_defaults(SwiftParser *p);
+SwVal sw_return_closure(SwiftParser *p, int type, int line);
 SwVal sw_closure_value(SwiftParser *p, int type, int line);
 int sw_emit_default_closures(SwiftParser *p);
 void sw_emit_pending_noops(SwiftParser *p);

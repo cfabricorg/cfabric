@@ -2225,7 +2225,11 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             else sw_emit_return(p, 0, (SwVal){0}, tok.line);
             return;
         }
-        SwVal value = sw_typed_expr(p, p->cur_ret_type);
+        int result = p->cur_ret_type;
+        if (result >= 0 && p->types[result].kind == SW_T_EFFECT_RESULT) result = p->types[result].inner;
+        int closure = result >= 0 && (p->types[result].kind == SW_T_CALLBACK ||
+                      p->types[result].kind == SW_T_MAIN_CALLBACK) && !strcmp(p->lex.t.text, "{");
+        SwVal value = closure ? sw_return_closure(p, result, tok.line) : sw_typed_expr(p, result);
         (void)sw_accept_sym(p, ";");
         sw_emit_return(p, 1, value, tok.line);
         return;
