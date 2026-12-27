@@ -559,6 +559,9 @@ static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
                                      int nargs, int depth, int *owner_out);
 static uint16_t adjust_this(uint16_t addr, int sid, int owner);
 static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
+static bool type_is_pair_or_tuple(const CppType *t);
+static void tuple_elementwise_init(uint16_t dst, const CppType *dtype,
+                                   uint16_t src, const CppType *stype, int line);
 static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, int nargs, int line);
 static CppFunction *find_default_ctor(int sid);
 static uint32_t typeinfo_global_for(const CppType *t, int *gv_out);
@@ -2216,19 +2219,35 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
     if (init->kind == CE_INITLIST) {
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             CppStruct *s = &TU->structs[type->struct_id];
-            if (s->is_tuple && init->nargs >= 2) {
-                CppExpr *a09 = init->args[0];
-                const char *an9 = NULL;
-                if (a09->kind == CE_IDENT || a09->kind == CE_SCOPE_IDENT) {
-                    an9 = a09->name;
-                    for (const char *q9 = an9; *q9; q9++)
-                        if (q9[0] == ':' && q9[1] == ':') an9 = q9 + 2;
+                CppExpr shifted9;
+                bool use_shifted9 = false;
+                if (s->is_tuple && init->nargs >= 2) {
+                    CppExpr *a09 = init->args[0];
+                    const char *an9 = NULL;
+                    if (a09->kind == CE_IDENT || a09->kind == CE_SCOPE_IDENT) {
+                        an9 = a09->name;
+                        for (const char *q9 = an9; *q9; q9++)
+                            if (q9[0] == ':' && q9[1] == ':') an9 = q9 + 2;
+                    }
+                    if (an9 && !strcmp(an9, "allocator_arg")) {
+                        shifted9 = *init;
+                        shifted9.args = init->args + 2;
+                        shifted9.nargs -= 2;
+                        init = &shifted9;
+                        use_shifted9 = true;
+                    }
                 }
-                if (an9 && !strcmp(an9, "allocator_arg")) {
-                    CppExpr shifted9 = *init;
-                    shifted9.args = init->args + 2;
-                    shifted9.nargs -= 2;
-                    init = &shifted9;
+                (void)use_shifted9;
+            if (s->is_tuple && init->nargs == 1) {
+                int sn9 = noemit;
+                noemit++;
+                CppValue pv9 = lower_expr(init->args[0]);
+                noemit = sn9;
+                if (type_is_pair_or_tuple(&pv9.type)) {
+                    CppValue sv9 = lower_expr(init->args[0]);
+                    tuple_elementwise_init(addr, type,
+                                           sv9.lvalue ? sv9.addr : sv9.wire, &sv9.type, line);
+                    return;
                 }
             }
             if (init->nargs == 0) {
