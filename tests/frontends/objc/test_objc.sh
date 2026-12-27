@@ -1,9 +1,33 @@
 #!/bin/sh
 set -eu
-[ "$(uname)" = Darwin ] || exit 0
 cf=${CFABRIC:-./cfabric}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
+if [ "$(uname)" = Linux ]; then
+    # The Linux job has no Apple SDK, linker or runtime. Inspect executable
+    # headers and dyld install names here, then exercise the code on Darwin.
+    for arch in arm64 x86_64; do
+        case "$arch" in
+            arm64) cpu=0c000001 ;;
+            x86_64) cpu=07000001 ;;
+        esac
+        for probe in properties cocoa arc; do
+            out="$dir/$arch-$probe"
+            set --
+            if [ "$probe" = arc ]; then set -- -fobjc-arc; fi
+            "$cf" "$@" --target="$arch-macos" --objc-compiler=cfabric --linker=cfabric \
+                -o "$out" "tests/frontends/objc/$probe.m"
+            [ "$(od -An -tx1 -N8 "$out" | tr -d '[:space:]')" = "cffaedfe$cpu" ]
+            grep -aq '/usr/lib/libobjc.A.dylib' "$out"
+            grep -aq 'Foundation.framework' "$out"
+        done
+        grep -aq 'AppKit.framework' "$dir/$arch-cocoa"
+        grep -aq 'WebKit.framework' "$dir/$arch-cocoa"
+    done
+    exit 0
+fi
+[ "$(uname)" = Darwin ] || exit 0
+
 cat > "$dir/main.swift" <<'SWIFT'
 @_extern(c) func countChars(_ n: Int) -> Int
 print(countChars(12345))
