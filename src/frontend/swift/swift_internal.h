@@ -390,7 +390,7 @@ struct SwVar {
     int is_pending;
     int pending_id;
     SwSave local_function;
-    int expanding;
+    int expanding, is_defer;
     int owns_refs, actor_field;
     int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
@@ -721,7 +721,7 @@ typedef struct {
     uint32_t break_labels[SW_MAX_BREAK];
     uint32_t continue_labels[SW_MAX_BREAK];
     SwCleanup *break_cleanup[SW_MAX_BREAK];
-    int break_depth, break_floor;
+    int break_depth, break_floor, in_defer;
     int nest_depth;
     SwTransformScope *transform;
     int cur_ret_type;

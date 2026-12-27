@@ -10777,6 +10777,38 @@ test("")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_defer_exit():
+    source = r"""struct Failed: Error {}
+func work(_ fail: Bool) throws -> Int {
+    var x = 1
+    defer { print(x) }
+    defer { x += 2 }
+    for i in 0..<3 {
+        defer { print(i) }
+        if i == 0 { continue }
+        break
+    }
+    x = 4
+    if fail { throw Failed() }
+    return x
+}
+print(try! work(false))
+print(try? work(true) == nil)
+func answer() -> String {
+    var s = "hello"
+    defer { s = "other" }
+    return s
+}
+print(answer())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\n1\n6\n4\n0\n1\n6\ntrue\nhello\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14277,6 +14309,7 @@ def run_fast_tier(s2_cases):
     check_utf8_suffix()
     check_init_array_field()
     check_control_scalar()
+    check_defer_exit()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -281,18 +281,48 @@ void sw_cleanup_end(SwiftParser *p, SwCleanup *scope, int line) {
     p->cleanup = scope->outer;
 }
 
+/* Expand a deferred block at each exit that crosses its declaration.
+ * Its lexical prefix is still live. Save the suffix because the block
+ * can declare locals in those same parser slots. */
+static void sw_run_defer(SwiftParser *p, unsigned index, int line) {
+    SwSave body = p->vars[index].local_function;
+    SwLexer resume = p->lex;
+    unsigned count = p->var_count;
+    size_t bytes = (count - index) * sizeof(SwVar);
+    SwVar *saved = malloc(bytes);
+    if (!saved) sw_die(line, "cannot save deferred scope");
+    memcpy(saved, &p->vars[index], bytes);
+    p->var_count = index;
+    int floor = p->break_floor;
+    p->break_floor = p->break_depth;
+    p->lex.pos = body.pos;
+    p->lex.line = body.line;
+    p->lex.t = body.t;
+    p->in_defer++;
+    sw_function_block(p, 0);
+    p->in_defer--;
+    p->lex = resume;
+    p->break_floor = floor;
+    memcpy(&p->vars[index], saved, bytes);
+    p->var_count = count;
+    free(saved);
+}
+
 void sw_release_locals(SwiftParser *p, unsigned first, int line) {
-    if (!p->has_deinit) return;
     for (unsigned i = p->var_count; i-- > first;) {
         SwVar *v = &p->vars[i];
-        if (!v->owns_refs) continue;
+        if (v->is_defer) sw_run_defer(p, i, line);
+        if (!p->has_deinit || !v->owns_refs) continue;
         SwVal old = sw_read_var(p, v);
         sw_refs(p, old.type, old.w, SW_RELEASE, line);
     }
 }
 
 static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
-    if (!p->has_deinit) return;
+    if (!p->has_deinit) {
+        sw_release_locals(p, 0, line);
+        return;
+    }
     /* Secure the result before dropping aliases. Run user code before
      * writing the shared return buffer, which a deinitializer can reuse. */
     sw_refs(p, result.type, result.w, SW_RETAIN, line);
@@ -335,6 +365,15 @@ static void sw_initialized_field(SwiftParser *p, int index) {
  * flattened fields and returns its address; the caller immediately loads them
  * into SSA wires, so a later call can reuse the buffer safely. */
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
+    /* Evaluate the return expression before running defers. A mutable
+     * String or Int array may otherwise alias the local's backing store. */
+    if (has_value && value.type >= 0) {
+        for (unsigned i = 0; i < p->var_count; i++) {
+            if (!p->vars[i].is_defer) continue;
+            value = sw_copy_aggregate_field(p, value, value.type, line);
+            break;
+        }
+    }
     if (p->cur_ret_type == SW_TYPE_VOID && has_value) sw_die(line, "deinit cannot return a value");
     /* Effectful calls return a success tag followed by the ordinary payload.
      * A cancellation already carries its own (zero) tag. */
@@ -1990,6 +2029,19 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
 
 static void sw_statement_body(SwiftParser *p, int implicit_return) {
     SwToken tok = p->lex.t;
+    if (tok.kind == SW_ID && !strcmp(tok.text, "defer")) {
+        if (p->in_top_level && !p->break_depth) sw_die(tok.line, "expected a local defer scope");
+        if (p->var_count >= SW_MAX_VARS) sw_die(tok.line, "too many deferred blocks");
+        sw_next(&p->lex);
+        SwVar *marker = &p->vars[p->var_count++];
+        memset(marker, 0, sizeof(*marker));
+        marker->is_defer = 1;
+        marker->local_function = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        sw_skip_block(p);
+        return;
+    }
+    if (p->in_defer && tok.kind == SW_ID && (!strcmp(tok.text, "return") || !strcmp(tok.text, "throw")))
+        sw_die(tok.line, "cannot transfer control out of a defer block");
     if (p->initializing_value && tok.kind == SW_ID && sw_initializer_assignment(p)) return;
     if (CF_DEBUG) cf_debug_location(NULL, tok.line);
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
