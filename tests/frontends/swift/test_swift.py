@@ -866,6 +866,19 @@ print(await r.empty(), await r.count())
     r = compiler("--lang=swift", "-e", "actor A { let value: B? }; struct B { var n: Int }")
     assert r.returncode != 0 and "requires an explicit init" in r.stderr, r.stderr
 
+def check_late_signal():
+    source = """actor Runtime {
+    nonisolated let history: History = History()
+    func read() -> Int { history.count }
+}
+final class History: @unchecked Sendable { var count = 4 }
+let r = Runtime()
+print(r.history.count, await r.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 4\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3810,6 +3823,7 @@ def run_fast_tier(s2_cases):
     check_actor_optional_strings()
     check_actor_enum_defaults()
     check_actor_optional_models()
+    check_late_signal()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -2555,7 +2555,12 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         if (p->lex.t.kind == SW_ID && sw_is_actor(p, owner)) {
             SwActor *ac = &p->actors[p->types[owner].ref];
             int type = sw_named_type(p, p->lex.t.text);
-            if (sw_is_actor(p, type)) {
+            if (ac->nonisolated[i]) {
+                SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+                if (!sw_is_class(p, type) || !sendable ||
+                    !sw_type_conforms(p, type, (int)(sendable - p->protocols)))
+                    sw_die(sites[i].line, "nonisolated let requires a Sendable class constructor");
+            } else if (sw_is_actor(p, type)) {
                 if (!fields[i].is_let) sw_die(sites[i].line, "child actor handles require let");
                 sw_actor_shared_storage(p, ac, i);
                 ac->child_line[i] = sites[i].line;
@@ -2893,34 +2898,23 @@ static int sw_actor_empty_constructor(SwLexer look) {
 static int sw_actor_constructor_field(SwiftParser *p, SwActor *ac, int line, int constructor) {
     if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "shared actor fields require a native target");
     int fi = ac->nfields;
-    int type;
-    if (constructor) {
-        SwToken annotation = {0};
-        if (sw_accept_sym(p, ":")) {
-            annotation = p->lex.t;
-            sw_next(&p->lex);
-        }
-        sw_expect_sym(p, "=");
-        if (annotation.kind && strcmp(annotation.text, p->lex.t.text))
-            sw_die(line, "actor field initializer type mismatch");
-        ac->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
-        type = SW_TYPE_INVALID; /* resolved before instance discovery */
-    } else {
-        type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
-        sw_expect_sym(p, "=");
-        SwClass *cd = p->lex.t.kind == SW_ID ? sw_class_find(p, p->lex.t.text) : NULL;
-        SwProtocol *sendable = sw_protocol_find(p, "Sendable");
-        if (!cd || !sendable || !sw_type_conforms(p, cd->type_id, (int)(sendable - p->protocols)))
-            sw_die(line, "nonisolated let requires a Sendable class constructor");
-        if (type >= 0 && type != cd->type_id) sw_die(line, "actor field initializer type mismatch");
-        type = cd->type_id;
+    SwToken annotation = {0};
+    if (sw_accept_sym(p, ":")) {
+        annotation = p->lex.t;
+        if (annotation.kind != SW_ID) sw_die(line, "expected a type name");
+        sw_next(&p->lex);
     }
+    sw_expect_sym(p, "=");
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a constructor name");
+    if (annotation.kind && strcmp(annotation.text, p->lex.t.text))
+        sw_die(line, "actor field initializer type mismatch");
+    ac->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     sw_next(&p->lex);
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
     if (!constructor) sw_actor_shared_storage(p, ac, fi);
     ac->has_default[fi] = 1;
-    return type;
+    return SW_TYPE_INVALID;
 }
 
 void sw_actor_def(SwiftParser *p) {
