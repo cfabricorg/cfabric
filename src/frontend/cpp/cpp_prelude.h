@@ -1019,6 +1019,7 @@ static const char cf_prelude_random[] =
     "  uniform_int_distribution() : _M_param(0, numeric_limits<IntType>::max()) {}\n"
     "  uniform_int_distribution(IntType a, IntType b) : _M_param(a, b) {}\n"
     "  uniform_int_distribution(IntType a) : _M_param(a, numeric_limits<IntType>::max()) {}\n"
+    "  explicit uniform_int_distribution(const param_type &p) : _M_param(p) {}\n"
     "  result_type a() const { return _M_param.a(); }\n"
     "  result_type b() const { return _M_param.b(); }\n"
     "  param_type param() const { return _M_param; }\n"
