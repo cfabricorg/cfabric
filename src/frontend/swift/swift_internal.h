@@ -50,6 +50,7 @@ typedef struct {
     const SwSkip *skips;
     int nskips;
     int *string_limit;
+    int *uses_uniqueness;
     int directive;
     const char *src;
     int pos, line;
@@ -645,6 +646,7 @@ typedef struct {
     int in_continuation;
     int in_locked_body;
     int awaiting, try_mode;
+    int track_uniqueness;
     int *task_failure;
     unsigned task_key_core, task_key_offset;
     int loop_depth;

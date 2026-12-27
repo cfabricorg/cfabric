@@ -515,6 +515,8 @@ void sw_next(SwLexer *l) {
         }
         t->text[n] = 0;
         t->kind = SW_ID;
+        if (l->uses_uniqueness && t->text[0] == 'i' && !strcmp(t->text, "isKnownUniquelyReferenced"))
+            *l->uses_uniqueness = 1;
         return;
     }
     if (c >= '0' && c <= '9') {

@@ -7089,6 +7089,36 @@ print(w.cancelled)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_unique_reference():
+    source = r"""final class Storage { var n: Int = 0 }
+var storage = Storage()
+print(isKnownUniquelyReferenced(&storage))
+var alias: Storage? = storage
+print(isKnownUniquelyReferenced(&storage), isKnownUniquelyReferenced(&alias))
+alias = nil
+print(isKnownUniquelyReferenced(&storage), isKnownUniquelyReferenced(&alias))
+struct Owner {
+    var box: Storage
+    var value: Int {
+        didSet {
+            if !isKnownUniquelyReferenced(&box) { box = Storage() }
+            box.n = value
+        }
+    }
+}
+var first = Owner(box: Storage(), value: 0)
+let second = first
+first.value = 7
+print(first.box.n, second.box.n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse false\ntrue false\n7 0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10368,6 +10398,7 @@ def run_fast_tier(s2_cases):
     check_json_enum_witness()
     check_enum_failable()
     check_deadline_wait()
+    check_unique_reference()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -3052,6 +3052,32 @@ SwVal sw_primary(SwiftParser *p) {
             !sw_func(p, "Task") && p->lex.t.kind == SW_SYM &&
             (!strcmp(p->lex.t.text, "{") || !strcmp(p->lex.t.text, "<")))
             return sw_make_task(p, line);
+        if (!strcmp(tok.text, "isKnownUniquelyReferenced") && !sw_func(p, tok.text) &&
+            !sw_find_var(p, tok.text)) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, "&");
+            SwVal ref = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (!ref.lv_mem && (!ref.lv_var || (!ref.lv_var->is_var &&
+                !(p->in_mutating_method && !strcmp(ref.lv_var->name, "self")))))
+                sw_die(line, "uniqueness requires mutable storage");
+            int optional = sw_is_optional(p, ref.type);
+            int type = optional ? p->types[ref.type].inner : ref.type;
+            if (!sw_is_class(p, type)) sw_die(line, "uniqueness requires a class reference");
+            SwClass *cd = &p->classes[p->types[type].ref];
+            if (cd->nsobject || !cd->deinit.name[0])
+                return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(0)}};
+            uint16_t object = ref.w[optional];
+            unsigned slot = sw_new_slot(p->core);
+            uint32_t done = cf_new_label(line);
+            sw_write_slot(slot, sw_const(0));
+            if (optional) sw_node(OP_BRZ, 0, 0, ref.w[0], WIRE_NONE, WIRE_NONE, done);
+            uint16_t count = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), object, WIRE_NONE, WIRE_NONE,
+                                     cd->total_nvals * 8);
+            sw_write_slot(slot, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, count, sw_const(1), WIRE_NONE, 0));
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_read_slot(slot)}};
+        }
         if (!strcmp(tok.text, "zip") && !sw_func(p, "zip") && !sw_find_var(p, "zip"))
             return sw_zip_predicate(p, line);
         if (!strcmp(tok.text, "Set") && !sw_find_var(p, "Set") && !sw_func(p, "Set")) {

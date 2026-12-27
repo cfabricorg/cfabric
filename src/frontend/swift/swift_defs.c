@@ -4558,7 +4558,7 @@ void sw_resolve_reference_fields(SwiftParser *p) {
         for (int i = 0; i < p->class_count; i++) {
             SwClass *cd = &p->classes[i];
             if (cd->deinit.name[0]) continue;
-            int managed = cd->nsobject;
+            int managed = cd->nsobject || p->track_uniqueness;
             for (int j = 0; !managed && j < cd->nfields; j++)
                 managed = sw_managed_type(p, cd->fields[j].type);
             if (!managed) continue;

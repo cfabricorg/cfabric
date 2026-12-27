@@ -52,6 +52,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     SwSkip skips[256];
     sw_trace_phase("declarations");
     sw_conditions(&p.lex, skips, 256);
+    p.lex.uses_uniqueness = &p.track_uniqueness;
     sw_next(&p.lex);
 
     cf_reset_ir();
@@ -124,6 +125,9 @@ void swift_compile_pipeline(const char *source, const char *path) {
      * Enable their cleanup scopes before the first body is emitted. */
     p.json_date_strategy = p.imports_foundation && strstr(source, "dateEncodingStrategy");
     if (p.imports_foundation && (strstr(source, "Locale") || strstr(source, "DateFormatter") || strstr(source, "Calendar") || strstr(source, "NSRegularExpression") || strstr(source, "URLSession") || strstr(source, "Process") || strstr(source, "Pipe") || strstr(source, "Dispatch"))) p.has_deinit = 1;
+    /* Uniqueness queries need counts even for classes without deinitializers. */
+    if (p.track_uniqueness && !sw_func(&p, "isKnownUniquelyReferenced")) p.has_deinit = 1;
+    else p.track_uniqueness = 0;
     sw_trace_phase("fields");
     sw_resolve_reference_fields(&p);
     for (int i = 0; i < p.protocol_count; i++) {
