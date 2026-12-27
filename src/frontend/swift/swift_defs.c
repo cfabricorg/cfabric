@@ -1315,8 +1315,13 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         assigned[i] = 1;
     }
     while (!sw_accept_sym(p, "}")) {
-        sw_expect_word(p, "self");
-        sw_expect_sym(p, ".");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "self")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+        } else if (p->lex.t.kind == SW_ID && sw_find_var(p, p->lex.t.text)) {
+            sw_die(p->lex.t.line, "parameter shadows field '%s', use self.%s",
+                   p->lex.t.text, p->lex.t.text);
+        }
         int i = 0;
         while (i < sd->nfields && strcmp(sd->fields[i].name, p->lex.t.text)) i++;
         if (i == sd->nfields || p->lex.t.kind != SW_ID)
