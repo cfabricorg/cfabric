@@ -7433,6 +7433,29 @@ print(a.items.count, b.count, b[5].n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_local_observer_copy():
+    source = r"""struct Header {
+    var values: [String] {
+        didSet { count = values.count }
+    }
+    var count: Int
+    func cleared() -> Header {
+        var copy = self
+        copy.values = []
+        return copy
+    }
+}
+let h = Header(values: ["a"], count: 1)
+print(h.cleared().count, h.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10726,6 +10749,7 @@ def run_fast_tier(s2_cases):
     check_initializer_branches()
     check_context_call_init()
     check_initializer_append()
+    check_local_observer_copy()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
