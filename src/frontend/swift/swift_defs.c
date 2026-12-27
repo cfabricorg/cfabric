@@ -3312,6 +3312,33 @@ int sw_emit_protocol_statics(SwiftParser *p) {
     return progress;
 }
 
+static int sw_protocol_getter_site(SwiftParser *p, SwProtocol *pr, int isolated, int declare) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")) return 0;
+    sw_next(&p->lex);
+    int line = p->lex.t.line;
+    int pi = p->lex.t.kind == SW_ID ? sw_protocol_prop_index(pr, p->lex.t.text) : -1;
+    if (pi < 0) sw_die(line, "protocol '%s' has no property '%s'", pr->name, p->lex.t.text);
+    SwProtoProp *prop = &pr->props[pi];
+    if (isolated && !pr->main_actor) sw_die(line, "isolated getter for nonisolated protocol");
+    if (prop->is_settable) sw_die(line, "protocol property requires a setter");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    if (sw_parse_type(p) != prop->type) sw_die(line, "protocol getter type mismatch");
+    if (declare) {
+        if (prop->default_core) sw_die(line, "duplicate default getter for '%s'", prop->name);
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many protocol getter cores");
+        prop->default_core = g_cf.core_count++;
+        sw_skip_block(p);
+    } else {
+        SwFunc getter;
+        sw_store_callable(&getter, prop->name, prop->default_core, NULL, NULL, 0, prop->type, 0);
+        getter.has_result = 1;
+        sw_emit_default_callable(p, pr, &getter, NULL, NULL, 0, line);
+    }
+    (void)sw_accept_sym(p, ";");
+    return 1;
+}
+
 static void sw_declare_extension(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
@@ -3380,6 +3407,7 @@ static void sw_declare_extension(SwiftParser *p) {
         sw_access_modifier(p);
         int isolated = sw_protocol_method_attribute(p);
         if (sw_protocol_static_site(p, pr, isolated, 1)) continue;
+        if (sw_protocol_getter_site(p, pr, isolated, 1)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -5089,6 +5117,7 @@ void sw_extension_functions(SwiftParser *p) {
         sw_access_modifier(p);
         int isolated = sw_protocol_method_attribute(p);
         if (sw_protocol_static_site(p, pr, isolated, 0)) continue;
+        if (sw_protocol_getter_site(p, pr, isolated, 0)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))

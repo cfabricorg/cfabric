@@ -3919,6 +3919,35 @@ print(Store.read(items, id: \Record.id), Store.read(items, id: \Record.name))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_protocol_getter():
+    source = r"""protocol Tool {
+    var requiresInternet: Bool { get }
+    var name: String { get }
+}
+extension Tool {
+    var requiresInternet: Bool { true }
+    var name: String { "remote" }
+}
+struct Remote: Tool {}
+struct Local: Tool {
+    var requiresInternet: Bool { false }
+    let name: String
+}
+let remote = Remote()
+let local = Local(name: "offline")
+let a: any Tool = remote
+let b: any Tool = local
+print(remote.requiresInternet, a.requiresInternet, a.name)
+print(local.requiresInternet, b.requiresInternet, b.name)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true remote\nfalse false offline\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7036,6 +7065,7 @@ def run_fast_tier(s2_cases):
     check_coding_info()
     check_value_inout()
     check_keypath()
+    check_protocol_getter()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

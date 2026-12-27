@@ -413,6 +413,7 @@ typedef struct {
     char name[48];
     int type;
     int is_settable, default_nil;
+    unsigned default_core;
 } SwProtoProp;
 
 
