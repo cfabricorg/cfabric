@@ -1345,6 +1345,28 @@ print(alerts.count, owns("pmai.reminder.1"), owns("test"))
         r = compiler("--lang=swift", "-e", source + bad)
         assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
 
+def check_native_singletons():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+import UserNotifications
+@MainActor
+final class Alerts {
+    private let center = UNUserNotificationCenter.current()
+    private let preferences = UserDefaults.standard
+    func supported() -> Bool { center.supportsContentExtensions }
+}
+final class Settings {
+    private let preferences = UserDefaults.standard
+    func enabled() -> Bool { preferences.bool(forKey: "cfabric.missing.test.4A987B") }
+}
+let settings = Settings()
+print(settings.enabled(), UserDefaults.standard.bool(forKey: "cfabric.missing.test.4A987B"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false false\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4315,6 +4337,7 @@ def run_fast_tier(s2_cases):
     check_nested_turns()
     check_authorization_status()
     check_main_actor_class()
+    check_native_singletons()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

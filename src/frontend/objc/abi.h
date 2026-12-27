@@ -14,6 +14,12 @@ typedef struct {
 
 static inline const CfObjcMethod *cf_objc_method(const char *selector, const char *cls) {
     static const CfObjcMethod methods[] = {
+        {"standardUserDefaults", "NSUserDefaults", '@', ""},
+        {"boolForKey:", NULL, 'B', "@"},
+        {"bundleWithPath:", "NSBundle", '@', "@"},
+        {"load", NULL, 'B', ""},
+        {"currentNotificationCenter", "UNUserNotificationCenter", '@', ""},
+        {"supportsContentExtensions", NULL, 'B', ""},
         {"alloc", "NSString", '@', ""},
         {"initWithBytes:length:encoding:", NULL, '@', "*QQ"},
         {"stringWithUTF8String:", "NSString", '@', "*"},
@@ -46,6 +52,7 @@ static inline CType cf_objc_type(char code) {
     switch (code) {
     case '@': return (CType){.base = TY_VOID, .ptr_depth = 1};
     case '*': return (CType){.base = TY_I8, .ptr_depth = 1};
+    case 'B': return (CType){.base = TY_U8};
     case 'q': return (CType){.base = TY_I64};
     case 'Q': return (CType){.base = TY_U64};
     case 'd': return (CType){.base = TY_F64};

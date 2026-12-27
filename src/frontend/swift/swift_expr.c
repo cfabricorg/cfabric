@@ -103,8 +103,12 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
         if (!(cd->default_mask & (1u << i))) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
-        uint16_t initial = p->types[cd->fields[i].type].kind == SW_T_LOCK
-            ? sw_alloc_words(p, 1, "NSLock", line) : sw_const(cd->defaults[i]);
+        SwTKind kind = p->types[cd->fields[i].type].kind;
+        uint16_t initial;
+        if (kind == SW_T_LOCK) initial = sw_alloc_words(p, 1, "NSLock", line);
+        else if (kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER)
+            initial = sw_system_singleton(p, kind, line);
+        else initial = sw_const(cd->defaults[i]);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, initial, cd->field_off[i] * 8);
     }
     if (init) {
@@ -2152,6 +2156,11 @@ SwVal sw_primary(SwiftParser *p) {
         return sw_enum_value(p, &p->enums[found], found_ci, ln);
     }
     if (tok.kind == SW_ID) {
+        int singleton = sw_native_singleton_type(p);
+        if (singleton >= 0) {
+            uint16_t ref = sw_system_singleton(p, p->types[singleton].kind, line);
+            return (SwVal){.type = singleton, .n = 1, .w = {ref}};
+        }
         if (p->imports_security && !strcmp(tok.text, "SecRandomCopyBytes"))
             return sw_random_bytes(p, line);
         if (!strcmp(tok.text, "true") || !strcmp(tok.text, "false")) {
@@ -2753,6 +2762,11 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_DEFAULTS ||
+                            p->types[v.type].kind == SW_T_NOTIFICATION_CENTER)) {
+            v = sw_system_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK) {
             v = sw_task_member(p, v, field, line);
             continue;

@@ -35,6 +35,51 @@ static SwVal sw_nsstring_length(SwiftParser *p, SwVal value, int line) {
     return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {length}};
 }
 
+/* These factory methods return process-wide objects. Only the temporary
+ * Foundation references used to load the framework need a local pool. */
+static uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
+    int center = kind == SW_T_NOTIFICATION_CENTER;
+    const char *name = center ? "UNUserNotificationCenter" : "NSUserDefaults";
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    if (center) {
+        /* Both JIT and standalone executables initially load only Foundation. */
+        const char path[] = "/System/Library/Frameworks/UserNotifications.framework";
+        uint16_t str = sw_nsstring_object(p, sw_string_value(p, path, sizeof(path) - 1, line), line);
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSBundle");
+        uint16_t bundle = sw_objc_send(p, "NSBundle", "bundleWithPath:", cls, &str, 1);
+        sw_objc_send(p, NULL, "release", str, NULL, 0);
+        sw_objc_send(p, NULL, "load", bundle, NULL, 0);
+    }
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
+    uint16_t ref = sw_objc_send(p, name, center ? "currentNotificationCenter" : "standardUserDefaults",
+                                cls, NULL, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, ref, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    return ref;
+}
+
+static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    uint16_t flag;
+    if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "supportsContentExtensions")) {
+        flag = sw_objc_send(p, NULL, "supportsContentExtensions", v.w[0], NULL, 0);
+    } else if (p->types[v.type].kind == SW_T_USER_DEFAULTS && !strcmp(field, "bool")) {
+        sw_expect_sym(p, "(");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "forKey"))
+            sw_die(line, "expected forKey: in UserDefaults.bool");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        SwVal key = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+        uint16_t str = sw_nsstring_object(p, key, line);
+        flag = sw_objc_send(p, NULL, "boolForKey:", v.w[0], &str, 1);
+        sw_objc_send(p, NULL, "release", str, NULL, 0);
+    } else sw_die(line, "unsupported system property or method '%s'", field);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
+}
+
 static SwVal sw_nsstring_copy(SwiftParser *p, uint16_t object, int type, int line) {
     uint16_t encoding = sw_const(4);
     uint16_t len = sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", object, &encoding, 1);

@@ -2819,6 +2819,23 @@ void sw_resolve_reference_fields(SwiftParser *p) {
     p->lex = saved;
 }
 
+int sw_native_singleton_type(SwiftParser *p) {
+    if (p->lex.t.kind != SW_ID) return -1;
+    int center = p->imports_notifications && !strcmp(p->lex.t.text, "UNUserNotificationCenter");
+    if (!center && !(p->imports_foundation && !strcmp(p->lex.t.text, "UserDefaults"))) return -1;
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(p->lex.line, "system singleton requires native macOS");
+    int type = sw_named_type(p, p->lex.t.text);
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, center ? "current" : "standard");
+    if (center) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+    }
+    return type;
+}
+
 /* Parse the same restricted initializers in declaration and body scans.
  * NSLock is constructed for each allocation, never shared by the class. */
 static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line) {
@@ -2874,6 +2891,12 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (cd) cd->default_mask |= 1u << fi;
         if (ac) ac->has_default[fi] = 1;
         return type;
+    }
+    int singleton = ac ? -1 : sw_native_singleton_type(p);
+    if (singleton >= 0) {
+        if (type >= 0 && type != singleton) sw_die(line, "class field initializer type mismatch");
+        if (cd) cd->default_mask |= 1u << fi;
+        return singleton;
     }
     int inferred;
     int64_t value = 0;
