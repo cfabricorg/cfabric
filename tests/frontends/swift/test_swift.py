@@ -220,9 +220,13 @@ try! FileManager.default.moveItem(at: copy, to: url)
 try! FileManager.default.removeItem(at: staging)
 let saved = try! Data(contentsOf: url)
 print(saved == bytes)
+let names = try! FileManager.default.contentsOfDirectory(atPath: "ROOT")
+print(names.contains("input") && names.contains("note") && !names.contains("copy"))
+let absent = try? FileManager.default.contentsOfDirectory(atPath: "ROOT/absent")
+print(absent == nil)
 """.replace("ROOT", tmp)
         r = compiler("--lang=swift", "-e", source)
-        assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+        assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
         output = path / "nested/file"
         assert (path / "note").read_text() == "café🌍"
         assert output.read_bytes() == payload
