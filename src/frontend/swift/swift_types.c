@@ -129,6 +129,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_NOTIFICATION_CENTER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSNull"))
         return sw_type_intern(p, SW_T_NSNULL, 0, 0);
+    if (!strcmp(name, "Encoder")) return sw_type_intern(p, SW_T_ENCODER, 0, 0);
     if (!strcmp(name, "Decoder")) return sw_type_intern(p, SW_T_DECODER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "JSONDecoder"))
         return sw_type_intern(p, SW_T_JSON_DECODER, 0, 0);
@@ -968,7 +969,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem == SW_TYPE_INT) return sw_type_intern(p, SW_T_ARRAY, elem, 0);
     if (elem >= 0) {
         switch (p->types[elem].kind) {
-        case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_STRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_UINT64:
+        case SW_T_OPTIONAL: case SW_T_BOOL: case SW_T_STRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_DATE: case SW_T_UINT64:
         case SW_T_CONTINUATION: case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
         default: break;
@@ -1411,7 +1412,7 @@ int sw_parse_type(SwiftParser *p) {
             p->lex = look;
         }
     }
-    if (existential && t >= 0 && p->types[t].kind == SW_T_DECODER) existential = 0;
+    if (existential && t >= 0 && (p->types[t].kind == SW_T_DECODER || p->types[t].kind == SW_T_ENCODER)) existential = 0;
     if (existential && !sw_is_protocol(p, t))
         sw_die(line, "'any' requires a protocol type");
     if (existential) p->protocols[p->types[t].ref].existential_line = line;

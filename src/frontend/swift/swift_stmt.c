@@ -1863,6 +1863,14 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         }
         if (ok && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
             sw_next(&p->lex);
+            if (path_n == 1 && !strcmp(path[0], "dateEncodingStrategy")) {
+                SwVar *encoder = sw_var(p, name.text, name.line);
+                if (encoder->type >= 0 && p->types[encoder->type].kind == SW_T_JSON_ENCODER) {
+                    sw_json_date_strategy(p, sw_read_var(p, encoder), path_line);
+                    (void)sw_accept_sym(p, ";");
+                    return;
+                }
+            }
             SwVal value = sw_expr(p, 1);
             (void)sw_accept_sym(p, ";");
             SwVar *v = sw_var(p, name.text, name.line);

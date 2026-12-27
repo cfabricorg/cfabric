@@ -358,6 +358,7 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
         SwVal args[16];
         return sw_make_class(p, &p->classes[p->types[type].ref], args, 0, line);
     }
+    if (p->types[type].kind == SW_T_JSON_ENCODER) return sw_new_json_encoder(p, line);
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
     if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
@@ -3120,10 +3121,7 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
-            /* Only the default configuration is supported. Encoding is
-             * specialized at the call site for the argument's type. */
-            return (SwVal){.type = sw_type_intern(p, SW_T_JSON_ENCODER, 0, 0),
-                           .n = 1, .w = {sw_const(0)}};
+            return sw_new_json_encoder(p, line);
         }
         if (p->imports_foundation && !strcmp(tok.text, "FileHandle") && !sw_find_var(p, tok.text))
             return sw_file_handle(p, line);
@@ -4062,6 +4060,18 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_ENCODER) {
+            if (strcmp(field, "singleValueContainer")) sw_die(line, "unsupported Encoder member '%s'", field);
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            v.type = sw_type_intern(p, SW_T_SINGLE_ENCODING, 0, 0);
+            v.lv_var = NULL;
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SINGLE_ENCODING) {
+            v = sw_single_encode(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DECODER) {
             if (strcmp(field, "singleValueContainer")) sw_die(line, "unsupported Decoder member '%s'", field);
             if (!p->try_mode) sw_die(line, "singleValueContainer requires try");
@@ -4078,7 +4088,7 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_ENCODER) {
             if (strcmp(field, "encode")) sw_die(line, "unsupported JSONEncoder member '%s'", field);
-            v = sw_json_encode(p, line);
+            v = sw_json_encode(p, v, line);
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_PIPE || p->types[v.type].kind == SW_T_PIPE_HANDLE)) {

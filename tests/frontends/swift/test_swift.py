@@ -5809,6 +5809,30 @@ print(roundtrip == d, bad == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_custom_date():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Coding {
+    static func encodeDate(_ date: Date, to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(date))
+    }
+}
+let encoder = JSONEncoder()
+encoder.dateEncodingStrategy = .custom(Coding.encodeDate)
+let value = Date(timeIntervalSince1970: 1700000000.125)
+let data = try! encoder.encode(value)
+FileHandle.standardOutput.write(data)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "\"2023-11-14T22:13:20.125Z\"", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9031,6 +9055,7 @@ def run_fast_tier(s2_cases):
     check_date_format()
     check_calendar_locale()
     check_iso_style()
+    check_custom_date()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

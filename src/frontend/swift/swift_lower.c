@@ -192,7 +192,7 @@ uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
 
 
 /* The return buffer carries the result, then inout payloads in call order. */
-static SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target,
+SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target,
                             const uint16_t *flat, unsigned nf, int ret_type,
                             SwVar **borrowed, unsigned nborrow, int line) {
     if (nf > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");

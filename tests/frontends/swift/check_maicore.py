@@ -348,6 +348,24 @@ print(ChatDatePresentation.compactTimestamp(before, relativeTo: now))
     print("ChatDatePresentation groups and timestamps matched swiftc", flush=True)
 
 
+def compare_chat_date_encoding(sources, tmp):
+    store = (sources / "ChatFileStore.swift").read_text()
+    start = store.index("  public static func encodeFractionalISODate")
+    end = store.index("\n  }", start) + 4
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\nstruct MaiJSONCoding {\n" + store[start:end] + """
+}
+let encoder = JSONEncoder()
+encoder.dateEncodingStrategy = .custom(MaiJSONCoding.encodeFractionalISODate)
+let value = Date(timeIntervalSince1970: 1700000000.125)
+FileHandle.standardOutput.write(try! encoder.encode([value, value]))
+""")
+    reference, result = compare_output(main, tmp, "chat-date-encoding")
+    if result != reference or result != ['["2023-11-14T22:13:20.125Z","2023-11-14T22:13:20.125Z"]']:
+        raise SystemExit(f"MaiJSONCoding mismatch: {reference!r} vs {result!r}")
+    print("MaiJSONCoding.encodeFractionalISODate matched swiftc", flush=True)
+
+
 def compare_launch_gate(sources, tmp):
     tools = (sources / "AgentRuntime+Tools.swift").read_text()
     start = tools.index("private final class LaunchGate")
@@ -850,6 +868,7 @@ def main():
         if sys.platform == "darwin":
             compare_launch_gate(core, tmp)
             compare_chat_dates(core, tmp)
+            compare_chat_date_encoding(core, tmp)
             compare_redaction_rule(core, tmp)
             compare_execution_scope(core, tmp)
         if args.scan:
