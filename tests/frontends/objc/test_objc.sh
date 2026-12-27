@@ -291,3 +291,10 @@ done
 "$cf" --objc-compiler=cfabric tests/frontends/objc/synthesis.m
 "$cf" --objc-compiler=cfabric -o "$dir/synthesis" tests/frontends/objc/synthesis.m
 "$dir/synthesis"
+
+# Invalid external protocol names must never reach class_addProtocol as nil.
+"$cf" --objc-compiler=cfabric -o "$dir/missing" tests/frontends/objc/missing.m
+status=0
+"$dir/missing" >"$dir/missing.log" || status=$?
+[ "$status" = 1 ]
+grep -q 'cannot adopt protocol MissingProtocol in Broken' "$dir/missing.log"

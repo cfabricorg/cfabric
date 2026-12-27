@@ -31,7 +31,7 @@ static unsigned oc_protocol(unsigned i) {
     oc_emit("@end static void __cf_protocol_init_%s(void) {"
             "id p = objc_allocateProtocol(\"%s\"); if (!p) return;", name, name);
     for (unsigned j = 0; j < proto.nproto; j++)
-        oc_emit("{ id parent = objc_getProtocol(\"%s\"); if (!parent) abort(); protocol_addProtocol(p,parent); }",
+        oc_emit("{ id parent = objc_getProtocol(\"%s\"); if (!parent) __cf_registration_error(\"missing inherited protocol\"); protocol_addProtocol(p,parent); }",
                 proto.protocols[j]);
     bool required = true;
     for (unsigned j = start; j < i;) {

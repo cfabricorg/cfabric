@@ -187,7 +187,7 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
 
 static void oc_install(unsigned index) {
     ObjImp *m = &oc_methods[index];
-    oc_emit("if (!class_addMethod(%s, sel_registerName(\"%s\"), (void *)__cf_imp_%u, \"%s\")) abort();",
+    oc_emit("if (!class_addMethod(%s, sel_registerName(\"%s\"), (void *)__cf_imp_%u, \"%s\")) __cf_registration_error(\"cannot install Objective-C method\");",
             m->meta ? "object_getClass(c)" : "c", m->selector, index, m->encoding);
 }
 
@@ -209,20 +209,24 @@ static unsigned oc_implementation(unsigned i) {
     if (!oc_at(i, "end")) cf_die(oc_line, "expected @end after implementation");
     oc_synthesize(cls, first);
     oc_emit("static void __cf_register_%s(void) {"
-            "Class c = objc_allocateClassPair(objc_getClass(\"%s\"), \"%s\", 0);"
-            "if (!c) abort();", cls->name, cls->parent, cls->name);
+            "Class parent = objc_getClass(\"%s\");"
+            "if (!parent) __cf_registration_error(\"missing superclass %s\");"
+            "Class c = objc_allocateClassPair(parent, \"%s\", 0);"
+            "if (!c) __cf_registration_error(\"cannot allocate class %s\");",
+            cls->name, cls->parent, cls->parent, cls->name, cls->name);
     for (unsigned k = 0; k < cls->nfield; k++) {
         if (cls->fields[k].dynamic) continue;
         char enc = cls->fields[k].encoding;
         unsigned shift = enc == 'B' ? 0 : strchr("iIf", enc) ? 2 : 3;
-        oc_emit("if (!class_addIvar(c, \"%s\", %u, %u, \"%c\")) abort();",
+        oc_emit("if (!class_addIvar(c, \"%s\", %u, %u, \"%c\")) __cf_registration_error(\"cannot install Objective-C ivar\");",
                 cls->fields[k].name, 1u << shift, shift, enc);
     }
     for (unsigned j = first; j < oc_nmethod; j++) oc_install(j);
     for (unsigned j = 0; j < cls->nproto; j++)
         oc_emit("{ id proto = objc_getProtocol(\"%s\");"
-                "if (!proto || (!class_conformsToProtocol(c,proto) && !class_addProtocol(c,proto))) abort(); }",
-                cls->protocols[j]);
+                "if (!proto || (!class_conformsToProtocol(c,proto) && !class_addProtocol(c,proto)))"
+                "__cf_registration_error(\"cannot adopt protocol %s in %s\"); }",
+                cls->protocols[j], cls->protocols[j], cls->name);
     oc_emit("objc_registerClassPair(c);");
     for (unsigned k = 0; k < cls->nfield; k++)
         if (!cls->fields[k].dynamic) oc_emit("__cf_offset_%s_%u = ivar_getOffset(class_getInstanceVariable(c, \"%s\"));",
@@ -242,7 +246,8 @@ static void objc_expand_classes(void) {
     oc_emit("extern void *objc_getProtocol(const char *); extern void *objc_allocateProtocol(const char *);"
             "extern void objc_registerProtocol(void *); extern int class_addProtocol(void *, void *);"
             "extern int class_conformsToProtocol(void *,void *);"
-            "extern void protocol_addProtocol(void *,void *); extern void abort(void);"
+            "extern void protocol_addProtocol(void *,void *); extern int puts(const char *); extern void exit(int);"
+            "static void __cf_registration_error(const char *message) { puts(message); exit(1); }"
             "extern void protocol_addMethodDescription(void *,void *,const char *,int,int);"
             "extern void *sel_registerName(const char *);");
     unsigned depth = 0;
@@ -295,8 +300,7 @@ static void objc_expand_classes(void) {
                         "extern void objc_registerClassPair(Class); extern int class_addMethod(Class,SEL,void *,const char *);"
                         "extern int class_addIvar(Class,const char *,unsigned long,unsigned char,const char *);"
                         "extern void *class_getInstanceVariable(Class,const char *); extern long ivar_getOffset(void *);"
-                        "extern id objc_storeWeak(id *,id); extern id objc_loadWeak(id *); extern void objc_destroyWeak(id *);"
-                        "extern void abort(void);");
+                        "extern id objc_storeWeak(id *,id); extern id objc_loadWeak(id *); extern void objc_destroyWeak(id *);");
                 prelude = true;
             }
             i = oc_implementation(i + 2);
