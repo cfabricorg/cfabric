@@ -3075,6 +3075,22 @@ print(item.count ?? 42)
     r = compiler("--lang=swift", "-e", "final class Holder { let count: Int? }")
     assert r.returncode != 0 and "explicit init" in r.stderr, r.stderr
 
+def check_keyed_signature():
+    source = r"""enum Keys: String, CodingKey { case name }
+func keep<K: CodingKey>(_ container: KeyedDecodingContainer<K>) -> KeyedDecodingContainer<K> {
+    return container
+}
+func forward(_ container: KeyedDecodingContainer<Keys>) -> KeyedDecodingContainer<Keys> {
+    return keep(container)
+}
+print(Keys.name.stringValue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "name\n", (r.stdout, r.stderr)
+    invalid = source.replace("<Keys>", "<String>")
+    r = compiler("--lang=swift", "-e", invalid)
+    assert r.returncode != 0 and "requires a CodingKey" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6149,6 +6165,7 @@ def run_fast_tier(s2_cases):
     check_chain_test()
     check_url_protocol()
     check_optional_field()
+    check_keyed_signature()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

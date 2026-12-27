@@ -17,7 +17,8 @@ int sw_type_has_param(SwiftParser *p, int type) {
     if (sw_is_param(p, type)) return 1;
     if (p->types[type].kind == SW_T_ASSOC ||
         p->types[type].kind == SW_T_ASSOC_PARAM) return 1;
-    if (p->types[type].kind == SW_T_OPTIONAL || p->types[type].kind == SW_T_METATYPE)
+    if (p->types[type].kind == SW_T_OPTIONAL || p->types[type].kind == SW_T_KEYED_DECODING ||
+        p->types[type].kind == SW_T_METATYPE)
         return sw_type_has_param(p, p->types[type].inner);
     return 0;
 }
@@ -107,6 +108,8 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     }
     if (!strcmp(p->protocols[proto_idx].name, "Collection") &&
         sw_collection_element(p, type_id) >= 0) return 1;
+    if (!strcmp(p->protocols[proto_idx].name, "CodingKey") && sw_is_enum(p, type_id) &&
+        p->enums[p->types[type_id].ref].coding_key) return 1;
     if (!strcmp(p->protocols[proto_idx].name, "Encodable"))
         return sw_derivable_field(p, type_id, 1);
     SwType *ty = &p->types[type_id];
@@ -157,7 +160,8 @@ int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
         int elem = sw_subst_type(p, p->types[t].inner, args, nargs);
         return sw_array_type(p, elem, 0);
     }
-    if (p->types[t].kind == SW_T_METATYPE || p->types[t].kind == SW_T_CALLBACK || p->types[t].kind == SW_T_INOUT_CALLBACK ||
+    if (p->types[t].kind == SW_T_KEYED_DECODING || p->types[t].kind == SW_T_METATYPE ||
+        p->types[t].kind == SW_T_CALLBACK || p->types[t].kind == SW_T_INOUT_CALLBACK ||
         p->types[t].kind == SW_T_EFFECT_RESULT) {
         SwType pattern = p->types[t];
         int inner = sw_subst_type(p, pattern.inner, args, nargs);
@@ -629,7 +633,8 @@ SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name) {
  * then each conformer/default instantiates its own body). */
 static int sw_inference_pattern(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_OPTIONAL) return p->types[type].inner;
-    if (type >= 0 && p->types[type].kind == SW_T_METATYPE) return p->types[type].inner;
+    if (type >= 0 && (p->types[type].kind == SW_T_METATYPE || p->types[type].kind == SW_T_KEYED_DECODING))
+        return p->types[type].inner;
     if (type < 0 || (p->types[type].kind != SW_T_CALLBACK &&
                      p->types[type].kind != SW_T_INOUT_CALLBACK)) return type;
     int result = p->types[type].inner;
@@ -789,7 +794,8 @@ void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound,
         }
         return;
     }
-    if (p->types[pat].kind == SW_T_METATYPE && actual >= 0 && p->types[actual].kind == SW_T_METATYPE)
+    if ((p->types[pat].kind == SW_T_METATYPE || p->types[pat].kind == SW_T_KEYED_DECODING) &&
+        actual >= 0 && p->types[actual].kind == p->types[pat].kind)
         sw_infer_bind(p, p->types[pat].inner, p->types[actual].inner, bound, types, ntypes, tnames, name, line);
     if (p->types[pat].kind == SW_T_OPTIONAL) {
         int inner_pat = p->types[pat].inner;
@@ -996,7 +1002,7 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
-        if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
+        if (!pr && (!strcmp(pn, "CodingKey") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
                     !strcmp(pn, "StringProtocol") || !strcmp(pn, "FixedWidthInteger") || !strcmp(pn, "Sendable"))) {
             /* The first use may be a constraint before any conformances. */
             pr = sw_new_protocol(p, pn, pline);

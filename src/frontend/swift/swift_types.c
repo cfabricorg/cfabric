@@ -1166,6 +1166,15 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, SW_T_RANGE, bound, !strcmp(name, "ClosedRange"));
             resolved = 1;
         }
+        if (!resolved && !strcmp(name, "KeyedDecodingContainer")) {
+            sw_expect_sym(p, "<");
+            int key = sw_parse_type(p);
+            sw_expect_sym(p, ">");
+            if (!sw_is_param(p, key) && !(sw_is_enum(p, key) && p->enums[p->types[key].ref].coding_key))
+                sw_die(line, "KeyedDecodingContainer requires a CodingKey");
+            t = sw_type_intern(p, SW_T_KEYED_DECODING, 0, key);
+            resolved = 1;
+        }
         if (!resolved && !strcmp(name, "Set")) {
             sw_expect_sym(p, "<");
             t = sw_set_type(p, sw_parse_type(p), line);
@@ -1297,6 +1306,11 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_SCALAR_SLICE) snprintf(out, cap, "ArraySlice<Unicode.Scalar>");
     else if (ty->kind == SW_T_CHARACTER) snprintf(out, cap, "Character");
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
+    else if (ty->kind == SW_T_KEYED_DECODING) {
+        char key[64];
+        sw_type_display(p, ty->inner, key, sizeof(key));
+        snprintf(out, cap, "KeyedDecodingContainer<%s>", key);
+    }
     else if (ty->kind == SW_T_JSON_DECODER) snprintf(out, cap, "JSONDecoder");
     else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
