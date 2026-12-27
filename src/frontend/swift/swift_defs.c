@@ -3273,6 +3273,14 @@ void sw_class_def(SwiftParser *p) {
         int isolated;
         int setter = sw_class_access(p, cd, &isolated);
         if (sw_class_static(p, cd, 1, isolated)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
+            sw_struct_def(p);
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_def(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
             if (sw_current_def_is_generic_type(p))
                 sw_die(p->lex.line, "nested generic classes are unsupported");
@@ -4422,6 +4430,14 @@ void sw_class_functions(SwiftParser *p) {
         int isolated;
         sw_class_access(p, cd, &isolated);
         if (sw_class_static(p, cd, 0, isolated)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
+            sw_struct_functions(p);
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_functions(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
             if (sw_current_def_is_generic_type(p))
                 sw_die(p->lex.line, "nested generic classes are unsupported");

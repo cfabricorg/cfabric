@@ -2260,6 +2260,22 @@ print(Kind.legacy.name, Kind.another.name)
     r = compiler("--lang=swift", "-e", "struct X { static let a = b; static let b = a }")
     assert r.returncode != 0 and "cyclic static" in r.stderr, r.stderr
 
+def check_class_nested_record():
+    source = r"""final class Store {
+    enum Mode: String { case local, remote }
+    struct Rule: Sendable {
+        let n: Int
+        var doubled: Int { n * 2 }
+    }
+    func make(_ n: Int) -> Rule { Rule(n: n) }
+}
+let item: Store.Rule = Store().make(3)
+print(item.doubled, Store.Rule(n: 4).doubled, Store.Mode.local.rawValue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "6 8 local\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5290,6 +5306,7 @@ def run_fast_tier(s2_cases):
     check_minimum_maximum()
     check_qualified_error()
     check_static_alias()
+    check_class_nested_record()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
