@@ -322,7 +322,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_REVERSED_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS || t->kind == SW_T_ENUMERATED || t->kind == SW_T_LAZY_COMPACT || t->kind == SW_T_REVERSED_ARRAY) return 2;
     if (t->kind == SW_T_DATE_INTERVAL) return 2;
-    if (t->kind == SW_T_VALUE_SLICE || t->kind == SW_T_STRING_INDICES) return 3; /* base, endIndex, startIndex */
+    if (t->kind == SW_T_STRIDE || t->kind == SW_T_VALUE_SLICE || t->kind == SW_T_STRING_INDICES) return 3; /* base, endIndex, startIndex */
     if (t->kind == SW_T_URL || t->kind == SW_T_URL_REQUEST) return 3; /* path or serialized URL, byte count, flags */
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
         t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;

@@ -3679,6 +3679,24 @@ SwVal sw_primary(SwiftParser *p) {
         }
         return (SwVal){.type = a.type, .n = 2, .w = {start, size}};
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "stride") && !sw_find_var(p, tok.text) &&
+        !sw_func(p, tok.text) && !sw_generic(p, tok.text)) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_foundation_label(p, "from");
+        uint16_t start = sw_int_wire(p, sw_expr(p, 1), "stride start", line);
+        sw_expect_sym(p, ",");
+        int inclusive = !strcmp(p->lex.t.text, "through");
+        sw_foundation_label(p, inclusive ? "through" : "to");
+        uint16_t end = sw_int_wire(p, sw_expr(p, 1), "stride end", line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "by");
+        uint16_t step = sw_int_wire(p, sw_expr(p, 1), "stride step", line);
+        sw_expect_sym(p, ")");
+        sw_index_check(sw_compare(CC_NE, step, sw_const(0)), line);
+        return (SwVal){.type = sw_type_intern(p, SW_T_STRIDE, SW_TYPE_INT, inclusive),
+                       .n = 3, .w = {start, end, step}};
+    }
     if (tok.kind == SW_ID && p->imports_foundation && !strcmp(tok.text, "NSNotFound") &&
         !sw_find_var(p, tok.text)) {
         tok.kind = SW_INT;

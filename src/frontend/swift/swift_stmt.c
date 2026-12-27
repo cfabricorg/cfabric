@@ -1549,7 +1549,8 @@ void sw_for(SwiftParser *p) {
     SwVal iter = sw_expr(p, 1);
     unsigned saved_vars = p->var_count;
     int reverse = iter.type >= 0 && p->types[iter.type].kind == SW_T_REVERSED_RANGE;
-    if (reverse || sw_is_range(p, iter.type)) {
+    int stride = iter.type >= 0 && p->types[iter.type].kind == SW_T_STRIDE;
+    if (stride || reverse || sw_is_range(p, iter.type)) {
         int bound = p->types[iter.type].ref;
         if (bound != SW_TYPE_INT && p->types[bound].kind != SW_T_UINT32)
             sw_die(line, "integer range required for range start");
@@ -1561,6 +1562,9 @@ void sw_for(SwiftParser *p) {
         init.n = 1;
         init.w[0] = lo;
         unsigned cursor = sw_new_slot(p->core);
+        uint16_t step = stride ? iter.w[2] : sw_const(1);
+        uint16_t descending = stride ? sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                               step, sw_const(0), WIRE_NONE, 0) : WIRE_NONE;
         sw_write_slot(cursor, reverse ? hi : lo);
         uint32_t start_label = cf_new_label(line);
         uint32_t end_label = cf_new_label(line);
@@ -1576,6 +1580,11 @@ void sw_for(SwiftParser *p) {
         uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
                                 inclusive ? CC_LE : CC_LT,
                                 reverse ? lo : cur, reverse ? cur : hi, WIRE_NONE, 0);
+        if (stride) {
+            uint16_t down = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, inclusive ? CC_GE : CC_GT,
+                                    cur, hi, WIRE_NONE, 0);
+            cond = sw_node(OP_MUX, FLAG_PURE, 0, down, cond, descending, 0);
+        }
         sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
                 (int32_t)end_label);
         init.w[0] = reverse && !inclusive ?
@@ -1591,8 +1600,13 @@ void sw_for(SwiftParser *p) {
             uint16_t last = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cur2, reverse ? lo : hi, WIRE_NONE, 0);
             sw_node(OP_BRNZ, 0, 0, last, WIRE_NONE, WIRE_NONE, end_label);
         }
-        uint16_t next = sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, cur2, sw_const(1),
-                                WIRE_NONE, 0);
+        uint16_t next = sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, cur2, step, WIRE_NONE, 0);
+        if (stride) {
+            /* Stop on signed wraparound before the cursor can reenter the range. */
+            uint16_t decreased = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, next, cur2, WIRE_NONE, 0);
+            uint16_t wrapped = sw_node(OP_XOR, FLAG_PURE, 0, decreased, descending, WIRE_NONE, 0);
+            sw_node(OP_BRNZ, 0, 0, wrapped, WIRE_NONE, WIRE_NONE, end_label);
+        }
         sw_write_slot(cursor, next);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)start_label);
