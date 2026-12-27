@@ -113,6 +113,7 @@ CORE_SRCS := src/policy.c src/runtime.c src/util.c src/link_api.c src/pkgconfig/
              src/arch/i8086_enc.c \
              src/arch/bitstream_pdp11.c \
              src/arch/pdp11_enc.c \
+             src/arch/bitstream_avr.c \
              src/arch/bitstream_6809.c \
              src/arch/m6809_enc.c \
              src/arch/bitstream_arm32.c \

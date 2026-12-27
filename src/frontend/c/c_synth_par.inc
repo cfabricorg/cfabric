@@ -1190,7 +1190,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
     if (g_cf.target_arch == ARCH_RV64) { s_simd_reason = "no_simd_arch"; return false; }
     if (g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_Z80 ||
         g_cf.target_arch == ARCH_6502 || g_cf.target_arch == ARCH_M68K ||
-        g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11 ||
+        cf_target_int16() || g_cf.target_arch == ARCH_PDP11 ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_SH2 ||
         g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_X86 ||

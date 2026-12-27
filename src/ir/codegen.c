@@ -353,6 +353,8 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
             cf_bitstream_emit_8086();
         } else if (g_cf.target_arch == ARCH_PDP11) {
             cf_bitstream_emit_pdp11();
+        } else if (g_cf.target_arch == ARCH_AVR) {
+            cf_bitstream_emit_avr();
         } else if (g_cf.target_arch == ARCH_6809) {
             cf_bitstream_emit_6809();
         } else if (g_cf.target_arch == ARCH_ARM32) {
