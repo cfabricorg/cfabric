@@ -299,8 +299,6 @@ SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line) {
     return sw_convert(p, value, type, line);
 }
 
-static SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line);
-
 static int sw_builtin_visible(SwiftParser *p, int i, int owner, int line) {
     return p->builtin_method_owner[i] == owner &&
            (!p->builtin_method_file[i] || p->builtin_method_file[i] == sw_source_file(line)) &&
@@ -1710,7 +1708,7 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
     return sw_actor_roundtrip(p, ac->inst[id].mbox_off, 0, flat, words, line);
 }
 
-static SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line) {
+SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line) {
     if (!p->in_top_level) sw_die(line, "static actor access requires top-level code");
     SwActorInstance *inst = &ac->inst[i];
     uint32_t done = cf_new_label(line);

@@ -791,6 +791,7 @@ int sw_is_protocol(SwiftParser *p, int type);
 int sw_is_bool(SwiftParser *p, int type);
 int sw_is_optional(SwiftParser *p, int type);
 int sw_is_enum(SwiftParser *p, int type);
+SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line);
 int sw_is_actor(SwiftParser *p, int type);
 int sw_is_array(SwiftParser *p, int type);
 int sw_is_range(SwiftParser *p, int type);

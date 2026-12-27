@@ -4767,14 +4767,18 @@ def check_shared_default():
 struct Commands {
     let host: Host
     init(host: Host = .shared) { self.host = host }
+    static func resolve(host: Host = .shared) -> Host { host }
 }
 let a = Commands()
 let b = Commands()
 let c = Commands(host: Host())
 print(await a.host.increment(), await b.host.increment(), await c.host.increment())
+let d = Commands.resolve()
+let e = Commands.resolve(host: c.host)
+print(await d.increment(), await e.increment())
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "1 2 1\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "1 2 1\n3 2\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
