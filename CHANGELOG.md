@@ -707,6 +707,22 @@ All notable changes to CFabric are recorded here. The format follows
   instructions — the kernel exec itself was correct). Fixed to
   `uint16_t` at both sites; regression coverage in the
   correctness suite (257 checks).
+- **Template batch mode (stage 2b, opt-in)**: `cfabric
+  --batch-template` lexes+synths the forced-include prefix
+  once, snapshots lexer state, then forks per TU from stdin
+  TSV jobs; children append tokens/text after the template's
+  (macro table, string pool, line map, counter carry over),
+  skip registry resets via a transient-only synth reset, and
+  padding replicates fresh-compile line numbers. Verified
+  byte-identical on 588 comparable objects of a 654-TU group
+  (0 diffs). cfpkg wires it behind `CFPKG_BATCH_TEMPLATE=1`
+  (signature groups split into ~2x`-j` chunks, missing outputs
+  fall back to the per-TU pool). Measured roughly neutral
+  (forced prefix only: `-j1` compile-tus 48.95s -> 49.60s,
+  `-j32` wall unchanged at lower CPU), so it is off by
+  default; general prefix snapshots are the remaining step.
+  A pp-buffer realloc guard (256MB upfront reserve + base
+  pointer check) protects template token pointers.
 - **`cfabric --batch-jobs` (stage 2a batch plumbing)**: TSV job
   file (`<src>\t<out>\t<flags...>`), one forked child per job
   running the full CLI parser; parent never compiles, children

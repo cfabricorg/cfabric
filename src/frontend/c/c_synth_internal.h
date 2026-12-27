@@ -2,6 +2,7 @@
 #define CFABRIC_C_SYNTH_INTERNAL_H
 
 #include "cfabric_ir.h"
+#include "c_preprocess.h"
 
 #include <string.h>
 

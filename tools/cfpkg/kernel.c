@@ -5397,6 +5397,229 @@ static int kernel_gen_images(const char *srcdir) {
     return 0;
 }
 
+/* ---- template-batch TU compilation ----------------------------------
+ * Groups stale C TUs by flag signature (all flags except -D defines),
+ * then runs one cfabric --batch-template worker per group: the worker
+ * lexes+synths the forced-include prefix once and forks per TU.
+ * Groups run concurrently up to `jobs`; any TU whose output is missing
+ * afterwards falls back to the regular per-TU pool (which skips fresh
+ * outputs).  Disabled with CFPKG_BATCH_TEMPLATE=0. */
+typedef struct {
+    TU **tus;
+    size_t n, cap;
+} TGroup;
+
+static int tu_same_signature(TU *a, TU *b) {
+    int ia = 0, ib = 0;
+    for (;;) {
+        while (ia < a->nflags && !strncmp(a->flags[ia], "-D", 2)) ia++;
+        while (ib < b->nflags && !strncmp(b->flags[ib], "-D", 2)) ib++;
+        if (ia >= a->nflags || ib >= b->nflags) return ia >= a->nflags && ib >= b->nflags;
+        if (strcmp(a->flags[ia], b->flags[ib])) return 0;
+        ia++;
+        ib++;
+    }
+}
+static int tu_is_fresh(const char *srcdir, TU *tu, time_t autoconf_mtime) {
+    char obj_path[CFPKG_PATH_MAX], src_path[CFPKG_PATH_MAX];
+    struct stat obj_st, src_st;
+    snprintf(obj_path, sizeof(obj_path), "%s/%s", srcdir, tu->obj);
+    snprintf(src_path, sizeof(src_path), "%s/%s", srcdir, tu->src);
+    return stat(obj_path, &obj_st) == 0 && stat(src_path, &src_st) == 0 &&
+           obj_st.st_mtime >= src_st.st_mtime &&
+           obj_st.st_mtime >= autoconf_mtime;
+}
+/* Returns number of TUs compiled by template workers (outputs present). */
+static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
+                                  int jobs, time_t autoconf_mtime) {
+    /* Opt-in: measured roughly neutral with forced-prefix sharing only
+     * (see docs); enable with CFPKG_BATCH_TEMPLATE=1. */
+    const char *gate = getenv("CFPKG_BATCH_TEMPLATE");
+    if (!gate || strcmp(gate, "1")) return 0;
+    TU **stale = NULL;
+    size_t nstale = 0, stale_cap = 0;
+    for (size_t i = 0; i < g_tu_count; i++) {
+        if (tu_is_fresh(srcdir, &g_tus[i], autoconf_mtime)) continue;
+        if (nstale == stale_cap) {
+            stale_cap = stale_cap ? stale_cap * 2 : 256;
+            stale = (TU **)realloc(stale, stale_cap * sizeof(*stale));
+            if (!stale) exit(1);
+        }
+        stale[nstale++] = &g_tus[i];
+    }
+    if (nstale < 3) { free(stale); return 0; }
+    TGroup *groups = NULL;
+    size_t ngroups = 0, groups_cap = 0;
+    for (size_t i = 0; i < nstale; i++) {
+        size_t g;
+        for (g = 0; g < ngroups; g++)
+            if (tu_same_signature(groups[g].tus[0], stale[i])) break;
+        if (g == ngroups) {
+            if (ngroups == groups_cap) {
+                groups_cap = groups_cap ? groups_cap * 2 : 16;
+                groups = (TGroup *)realloc(groups, groups_cap * sizeof(*groups));
+                if (!groups) exit(1);
+            }
+            memset(&groups[g], 0, sizeof(groups[g]));
+            ngroups++;
+        }
+        TGroup *gr = &groups[g];
+        if (gr->n == gr->cap) {
+            gr->cap = gr->cap ? gr->cap * 2 : 16;
+            gr->tus = (TU **)realloc(gr->tus, gr->cap * sizeof(*gr->tus));
+            if (!gr->tus) exit(1);
+        }
+        gr->tus[gr->n++] = stale[i];
+    }
+    free(stale);
+    char dotdir[CFPKG_PATH_MAX];
+    snprintf(dotdir, sizeof(dotdir), "%s/.cfbatch", srcdir);
+    mkdir(dotdir, 0777);
+    char dummy_c[CFPKG_PATH_MAX], dummy_o[CFPKG_PATH_MAX];
+    snprintf(dummy_c, sizeof(dummy_c), "%s/empty.c", dotdir);
+    snprintf(dummy_o, sizeof(dummy_o), "%s/dummy.o", dotdir);
+    {
+        FILE *f = fopen(dummy_c, "w");
+        if (!f) goto out;
+        fclose(f);
+    }
+    /* Split large groups into chunks so template workers parallelize
+     * (one worker per chunk; ~2 chunks per job slot). */
+    {
+        TGroup *chunks = NULL;
+        size_t nchunks = 0, chunks_cap = 0;
+        int target = jobs * 2;
+        if (target < 1) target = 1;
+        for (size_t g = 0; g < ngroups; g++) {
+            TGroup *gr = &groups[g];
+            if (gr->n < 3) continue;
+            size_t csz = (gr->n + (size_t)target - 1) / (size_t)target;
+            if (csz < 4) csz = 4;
+            for (size_t off = 0; off < gr->n; off += csz) {
+                if (nchunks == chunks_cap) {
+                    chunks_cap = chunks_cap ? chunks_cap * 2 : 32;
+                    chunks = (TGroup *)realloc(chunks, chunks_cap * sizeof(*chunks));
+                    if (!chunks) exit(1);
+                }
+                size_t cn = gr->n - off > csz ? csz : gr->n - off;
+                chunks[nchunks].tus = (TU **)malloc(cn * sizeof(TU *));
+                if (!chunks[nchunks].tus) exit(1);
+                memcpy(chunks[nchunks].tus, gr->tus + off, cn * sizeof(TU *));
+                chunks[nchunks].n = cn;
+                chunks[nchunks].cap = cn;
+                nchunks++;
+            }
+        }
+        /* Replace group list with chunk list for the scheduler below. */
+        for (size_t g = 0; g < ngroups; g++) free(groups[g].tus);
+        free(groups);
+        groups = chunks;
+        ngroups = nchunks;
+    }
+    {
+        typedef struct { pid_t pid; size_t group; } WRun;
+        WRun *running = (WRun *)calloc((size_t)jobs, sizeof(WRun));
+        if (!running) exit(1);
+        int n_running = 0;
+        size_t done_tus = 0;
+        size_t next_group = 0;
+        while (next_group < ngroups || n_running > 0) {
+            while (next_group < ngroups && n_running < jobs) {
+                TGroup *gr = &groups[next_group];
+                if (gr->n < 3) { next_group++; continue; }
+                char jobs_path[CFPKG_PATH_MAX];
+                snprintf(jobs_path, sizeof(jobs_path), "%s/group_%zu.tsv", dotdir, next_group);
+                FILE *jf = fopen(jobs_path, "w");
+                if (!jf) { next_group++; continue; }
+                for (size_t i = 0; i < gr->n; i++) {
+                    TU *tu = gr->tus[i];
+                    fprintf(jf, "%s\t%s", tu->src, tu->obj);
+                    for (int f = 0; f < tu->nflags; f++)
+                        if (!strncmp(tu->flags[f], "-D", 2) && strcmp(tu->flags[f], "-D__KERNEL__"))
+                            fprintf(jf, "\t%s", tu->flags[f] + 2);
+                    fprintf(jf, "\n");
+                }
+                fclose(jf);
+                char **targv = (char **)malloc((size_t)(gr->tus[0]->nflags + 32) * sizeof(char *));
+                if (!targv) exit(1);
+                int ta = 0;
+                targv[ta++] = (char *)cfabric_path;
+                targv[ta++] = "--arch=x64";
+                targv[ta++] = "--target=x86_64-linux";
+                targv[ta++] = "--grow-buffers";
+                targv[ta++] = "-D__GNUC__=14";
+                targv[ta++] = "-D__GNUC_MINOR__=2";
+                targv[ta++] = "-D__GNUC_PATCHLEVEL__=0";
+                targv[ta++] = "--batch-template";
+                int has_kernel_define = 0;
+                for (int f = 0; f < gr->tus[0]->nflags; f++) {
+                    if (!strcmp(gr->tus[0]->flags[f], "-D__KERNEL__")) has_kernel_define = 1;
+                    if (strncmp(gr->tus[0]->flags[f], "-D", 2))
+                        targv[ta++] = gr->tus[0]->flags[f];
+                }
+                if (has_kernel_define) targv[ta++] = "-D__KERNEL__";
+                targv[ta++] = "-c";
+                targv[ta++] = "-o";
+                targv[ta++] = dummy_o;
+                targv[ta++] = dummy_c;
+                targv[ta] = NULL;
+                pid_t pid = fork();
+                if (pid == 0) {
+                    if (chdir(srcdir) != 0) _exit(127);
+                    int fd = open(jobs_path, O_RDONLY);
+                    if (fd < 0) _exit(127);
+                    dup2(fd, 0);
+                    execv(cfabric_path, targv);
+                    _exit(127);
+                }
+                free(targv);
+                if (pid < 0) { next_group++; continue; }
+                running[n_running].pid = pid;
+                running[n_running].group = next_group;
+                n_running++;
+                next_group++;
+            }
+            if (n_running > 0) {
+                int status = 0;
+                pid_t done_pid;
+                while ((done_pid = waitpid(-1, &status, 0)) < 0 && errno == EINTR) {}
+                if (done_pid > 0) {
+                    for (int j = 0; j < n_running; j++) {
+                        if (running[j].pid == done_pid) {
+                            TGroup *gr = &groups[running[j].group];
+                            int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                            for (size_t i = 0; i < gr->n; i++) {
+                                char obj_path[CFPKG_PATH_MAX];
+                                struct stat st;
+                                snprintf(obj_path, sizeof(obj_path), "%s/%s", srcdir, gr->tus[i]->obj);
+                                if (ok && stat(obj_path, &st) == 0) {
+                                    done_tus++;
+                                } else {
+                                    unlink(obj_path);
+                                }
+                            }
+                            running[j] = running[n_running - 1];
+                            n_running--;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        free(running);
+        for (size_t g = 0; g < ngroups; g++) free(groups[g].tus);
+        free(groups);
+        if (done_tus)
+            fprintf(stderr, "cfpkg kernel: template batch compiled %zu TUs\n", done_tus);
+        return done_tus;
+    }
+out:
+    for (size_t g = 0; g < ngroups; g++) free(groups[g].tus);
+    free(groups);
+    return 0;
+}
+
+
 static int kernel_linux_build(int argc, char **argv, int first) {
     const char *srcdir = NULL;
     int dry_run = 0;
@@ -5630,6 +5853,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             snprintf(path, sizeof(path), "%s/include/generated/autoconf.h", srcdir);
             if (stat(path, &autoconf_st) == 0) autoconf_mtime = autoconf_st.st_mtime;
         }
+        size_t template_done = run_template_groups(srcdir, cfabric_path, jobs, autoconf_mtime);
         typedef struct {
             pid_t pid;
             const char *src;
@@ -5638,7 +5862,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
         if (!running) exit(1);
         int n_running = 0;
         int failures = 0;
-        size_t built = 0, skipped = 0;
+        size_t built = template_done, skipped = 0;
         size_t total = g_tu_count + g_asm_count;
         for (size_t idx = 0; idx < total; idx++) {
             int is_asm = idx >= g_tu_count;

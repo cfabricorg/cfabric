@@ -2924,7 +2924,43 @@ static void define_generic_atomics(void) {
                        CF_STR_LIT("__atomic_compare_exchange_n((p), (e), *(d), (w), (s), (f))"), cas, 6, false, true);
 }
 
+/* ---- Template-batch lexing ------------------------------------------
+ * The template parent lexes+synths the forced-include prefix once.
+ * Children (batch_child) append their TU's preprocessed text and
+ * tokens after the template's, keeping the macro table, string pool,
+ * line map, virtual spans and __COUNTER__ sequence intact, so synth
+ * registries and token indices from the template stay valid. */
+void cf_batch_reserve_pp(void) {
+    /* Pre-grow pp output so appending TU text in children never
+     * reallocates (template token text pointers must stay valid). */
+    pp_reserve(&s_pp_output, 256u << 20);
+}
+void cf_batch_lex_snapshot(void) {
+    g_cf.batch_pp_start = (uint32_t)s_pp_output.len;
+    g_cf.batch_pp_lines = s_pp_line;
+    g_cf.batch_map_start = s_line_map_n;
+    g_cf.batch_span_start = (uint32_t)s_vdecl_span_count;
+    g_cf.batch_tok_start = g_cf.tok_count;
+    g_cf.batch_pp_base = s_pp_output.data;
+    uint32_t mi = 0;
+    g_cf.batch_line_start = pp_source_line(s_pp_line, &mi);
+}
+bool cf_batch_pp_base_ok(void) {
+    return s_pp_output.data == g_cf.batch_pp_base;
+}
+static void preprocess_source_batch(const char *src) {
+    while (s_macro_arg_blocks) release_macro_args();
+    preprocess_text(src, 0, cf_str_cstr(g_cf.base_dir), true);
+    pp_reserve(&s_pp_output, 1);
+    s_pp_output.data[s_pp_output.len] = '\0';
+    g_cf.pp_buf = s_pp_output.data;
+}
+
 static void preprocess_source(const char *src, bool use_cli_defines) {
+    if (g_cf.batch_child) {
+        preprocess_source_batch(src);
+        return;
+    }
     while (s_macro_arg_blocks) release_macro_args();
     if (g_cf.allow_buffer_growth) {
         if (s_macros == s_static_macros) {
@@ -3687,6 +3723,13 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     const char *base = g_cf.pp_buf;
     size_t start = 0;
     LexerCursor cursor = {.line = s_line_map_n ? (uint32_t)s_line_map[0].delta : 1u};
+    if (g_cf.batch_child) {
+        start = g_cf.batch_pp_start;
+        cursor.nl = g_cf.batch_pp_lines;
+        cursor.map_index = g_cf.batch_map_start;
+        cursor.line = g_cf.batch_line_start;
+        cursor.span_index = g_cf.batch_span_start;
+    }
 #ifdef CF_LEX_PREFIX
     s_lex_prefix_target = 0;
     start = join_lex_prefix(&cursor);

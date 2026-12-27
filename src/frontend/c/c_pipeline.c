@@ -163,6 +163,25 @@ static int compile_c_impl(const char *src, bool generated_source, bool check_ove
     return cf_codegen(t0, t_lex, t_synth);
 }
 
+/* Template-batch parent: lex + synth only (no codegen), leaving the
+ * registries/object-IR/token state for forked children to inherit. */
+int cf_synth_only_pipeline(const char *src) {
+    cf_lex_and_preprocess(src, true);
+    cf_synth_program(false, false);
+    return 0;
+}
+
+/* Apply one per-TU define spec ("NAME" or "NAME=VAL") in a batch child. */
+void cf_batch_apply_define(const char *spec) {
+    const char *eq = strchr(spec, '=');
+    if (eq) {
+        cf_pp_define_macro(cf_str(spec, (size_t)(eq - spec)),
+                           cf_str_cstr(eq + 1), NULL, -1, false, false);
+    } else {
+        cf_pp_define_macro(cf_str_cstr(spec), CF_STR_LIT("1"), NULL, -1, false, false);
+    }
+}
+
 int cf_compile_pipeline(const char *src) {
     return compile_c(src, false, (g_cf.cli_flags & CLI_OVERFLOW) != 0, false);
 }

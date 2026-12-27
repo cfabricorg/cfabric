@@ -486,24 +486,35 @@ children start pristine and outputs are identical to standalone
 invocations by construction (verified on samples; job lines are
 read fully before forking -- children inheriting the shared
 jobs FILE stream would rewind its offset on exit and re-run
-jobs). cfpkg does not use it yet. Stage 2b (template state) was audited and found blocked on
-token-index coupling, not just reset lists: synth works on
-token indices into a per-TU token array (synth-inline bodies
-via `s_func_bodies` body_tok ranges, struct/typedef
-registration order), so a forked child that re-lexes its TU
-overwrites the very tokens template inline bodies point into,
-and re-processing forced-include tokens to rebuild them
-double-registers structs/typedefs (different indices than a
-fresh compile). `cf_reset_ir` truncates all registries and
-`reset_synthesis` additionally wipes func-bodies, enum counts,
-symbol indexes and the static-local sequence, so both would
-need snapshot-aware variants -- but even with those, identity
-with fresh compiles requires synth to stop depending on
-per-TU token indices for shared (header) bodies. That refactor
-is the remaining work; until then template sharing would
-change codegen (no synth-inlining of header inlines, different
-registration order) in ways that are correct-emitting but not
-byte-identical, so it is not shipped. A
+jobs). cfpkg does not use it yet. Stage 2b (template state) has landed in token-append form:
+`cfabric --batch-template` (with a dummy empty TU) lexes+synths
+the forced-include prefix once, snapshots lexer state (pp
+length/lines, token count, line-map and span counts, pp base
+pointer), then forks per job from stdin TSV lines
+(`<src>\t<out>\t<define...>`). Children append their TU's
+preprocessed text and tokens after the template's (macro table,
+string pool, counter and line map carry over; per-TU defines
+re-applied; forced-line padding preserves fresh-compile line
+numbers), skip the registry resets (`cf_reset_ir` /
+`reset_synthesis` are bypassed for batch children in favor of
+a transient-only reset), and synth from the template token
+offset with template func-bodies intact -- so synth-inlining
+of header inlines and registration order match fresh compiles.
+Verified: 588/588 comparable objects byte-identical in a
+654-TU template run (66 harness-flag failures also fail
+single-mode). cfpkg wires this behind
+`CFPKG_BATCH_TEMPLATE=1` (groups by non-`-D` flag signature,
+split into ~2x`-j` chunks, missing outputs fall back to the
+per-TU pool). Measured effect is roughly neutral, however:
+only the forced prefix is shared (a few ms/TU), so `-j1`
+compile-tus went 48.95s -> 49.60s with template builds and
+chunking overheads included, and `-j32` wall was unchanged
+(9.36s vs 9.1s, less total CPU). It is therefore opt-in and
+off by default. The remaining step (stage 2c) is general
+prefix snapshots -- sharing all common headers, not just the
+forced prefix -- which needs synth to snapshot/restore
+registries at header boundaries; the token-append machinery
+above is the foundation for it. AA
 preprocessed-include cache (per-file pp text + macro-delta replay,
 consulted-set agreement, on-disk) was implemented and reverted:
 exact-state entries almost never re-hit across TUs because entry

@@ -2875,6 +2875,29 @@ static void reset_synthesis(void) {
     cf_decl_reset();
 }
 
+/* Template-batch child reset: registries (enums, func bodies, symbol
+ * indexes, typedefs, static-local sequence, label counters, object-IR
+ * store) are inherited from the template parent by fork and must
+ * survive; reset only per-TU transient synth state. */
+static void reset_synthesis_batch(void) {
+    s_call_arg_count = 0;
+    s_var_snapshot_count = 0;
+    close_all_init_cursors();
+    s_switch_body = NULL;
+    s_switch_label_count = 0;
+    s_cur_core = NULL;
+    s_local_count = 0;
+    s_user_lbl_count = 0;
+    s_current_scope = 0;
+    s_parameter_scope = 0;
+    cf_token_pos = g_cf.batch_tok_start;
+}
+
+void cf_batch_snapshot_all(void) {
+    cf_batch_lex_snapshot();
+    g_cf.batch_body_start = s_func_body_count;
+}
+
 static uint32_t parse_function_asm_label(void) {
     if (!tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm__")) &&
         !tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm")) &&
@@ -4971,12 +4994,18 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
     s_par_body = NULL;
     s_check_overflow = check_overflow;
     s_generated_source = generated_source;
-    cf_reset_ir();
-    g_cf.object_ir_batched = cf_batches_object_ir();
-    reset_synthesis();
+    if (g_cf.batch_child) {
+        g_cf.object_ir_batched = cf_batches_object_ir();
+        g_cf.partial_object_ir = cf_batches_object_ir();
+        reset_synthesis_batch();
+    } else {
+        cf_reset_ir();
+        g_cf.object_ir_batched = cf_batches_object_ir();
+        reset_synthesis();
+    }
     for (uint32_t i = 0; i < s_fs_text_count; i++) free(s_fs_texts[i].bytes);
     s_fs_text_count = 0;
-    s_fs_anon_seq = 0;
+    if (!g_cf.batch_child) s_fs_anon_seq = 0;
     s_cur_core_id = -1;
     (void)cf_const_expr_in_array_bound(false);
 
@@ -5295,7 +5324,8 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
     if (batch_object && cf_arm64_object_source_jobs()) parallel_source = synth_object_source_spans();
 #endif
     if (!parallel_source)
-        synth_body_range(0, s_func_body_count, compact_object, batch_object);
+        synth_body_range(g_cf.batch_child ? g_cf.batch_body_start : 0,
+                         s_func_body_count, compact_object, batch_object);
 
     /* Invalidate constant-parameter records for cores whose address is
      * taken anywhere (indirect calls could pass anything) or that are

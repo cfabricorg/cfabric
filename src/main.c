@@ -16,6 +16,7 @@
 #include "rt_core.h"
 #include "runtime/pyhost/pyhost_core.h"
 #include "frontend/frontend.h"
+#include "frontend/c/c_preprocess.h"
 #include "arch/object.h"
 #include "arch/dwarf.h"
 #include "arch/i8086_enc.h"
@@ -3670,6 +3671,127 @@ static FileLinker select_file_linker(void) {
     return NULL;
 }
 
+
+int cf_synth_only_pipeline(const char *src);
+void cf_batch_apply_define(const char *spec);
+void cf_batch_snapshot_all(void);
+
+/* --batch-template (with a dummy/empty TU input): the joined source at
+ * the hijack point is the forced-include prefix.  Lex+synth it once
+ * (no codegen), snapshot lexer/synth counters, then serve job lines
+ * from stdin (TSV: <src> TAB <out> TAB <define...> where each define is
+ * NAME or NAME=VAL), forking a child per job.  Children inherit the
+ * template state by COW: their TU text/tokens append after the
+ * template's, registries are kept (batch_child paths in the lexer and
+ * synth reset), and objects must be byte-identical to standalone
+ * compiles (the identity gate for this mode). */
+static int cf_batch_template_loop(const char *joined_src) {
+    if (!g_cf.allow_buffer_growth) {
+        fprintf(stderr, "cfabric: --batch-template requires --grow-buffers\n");
+        return 1;
+    }
+    cf_batch_reserve_pp();
+    cf_synth_only_pipeline(joined_src);
+    cf_batch_snapshot_all();
+    /* Read job lines from stdin with raw read() (no stdio FILE held
+     * across forks). */
+    char *buf = NULL;
+    size_t buf_len = 0, buf_cap = 0;
+    int failures = 0, jobs = 0;
+    for (;;) {
+        /* Extract one line. */
+        char *nl = buf ? memchr(buf, '\n', buf_len) : NULL;
+        if (!nl) {
+            char chunk[8192];
+            ssize_t got = read(0, chunk, sizeof(chunk));
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) break;
+            if (buf_len + (size_t)got > buf_cap) {
+                size_t nc = (buf_len + (size_t)got) * 2 + 8192;
+                char *na = realloc(buf, nc);
+                if (!na) { free(buf); return 1; }
+                buf = na;
+                buf_cap = nc;
+            }
+            memcpy(buf + buf_len, chunk, (size_t)got);
+            buf_len += (size_t)got;
+            continue;
+        }
+        size_t linelen = (size_t)(nl - buf);
+        char *line = malloc(linelen + 1);
+        if (!line) { free(buf); return 1; }
+        memcpy(line, buf, linelen);
+        line[linelen] = '\0';
+        memmove(buf, nl + 1, buf_len - linelen - 1);
+        buf_len -= linelen + 1;
+        while (linelen > 0 && (line[linelen - 1] == '\r')) line[--linelen] = '\0';
+        if (!linelen) { free(line); continue; }
+        char *fields[512];
+        int nfields = 0;
+        fields[nfields++] = line;
+        bool bad = false;
+        for (char *q = line; *q; q++) {
+            if (*q == '\t') {
+                *q = '\0';
+                if (nfields >= (int)(sizeof(fields) / sizeof(*fields))) { bad = true; break; }
+                fields[nfields++] = q + 1;
+            }
+        }
+        if (bad || nfields < 2) {
+            fprintf(stderr, "cfabric: malformed batch-template job line\n");
+            failures++;
+            free(line);
+            continue;
+        }
+        const char *src = fields[0];
+        const char *out = fields[1];
+        pid_t pid = fork();
+        if (pid < 0) {
+            fprintf(stderr, "cfabric: fork failed: %s\n", strerror(errno));
+            failures++;
+            free(line);
+            continue;
+        }
+        if (pid == 0) {
+            close(0);
+            g_cf.batch_child = true;
+            for (int i = 2; i < nfields; i++)
+                cf_batch_apply_define(fields[i]);
+            const char *text = cf_load_source(src);
+            if (!text) _exit(1);
+            /* Fresh compiles count the forced-include lines in TU line
+             * numbers (__LINE__, BUG tables); replicate by padding. */
+            if (g_cf.batch_forced_lines) {
+                size_t tl = strlen(text);
+                char *padded = malloc(tl + g_cf.batch_forced_lines + 1);
+                if (!padded) _exit(1);
+                memset(padded, '\n', g_cf.batch_forced_lines);
+                memcpy(padded + g_cf.batch_forced_lines, text, tl + 1);
+                text = padded;
+            }
+            cf_frontend_compile(CF_LANG_C, text, src);
+            if (!cf_batch_pp_base_ok()) {
+                fprintf(stderr, "cfabric: batch child pp buffer reallocated for %s\n", src);
+                _exit(3);
+            }
+            int rc = write_link_object(out, CF_LANG_C);
+            fflush(NULL);
+            _exit(rc ? 1 : 0);
+        }
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        jobs++;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            fprintf(stderr, "cfabric: batch-template job failed: %s\n", src);
+            failures++;
+        }
+        free(line);
+    }
+    free(buf);
+    fprintf(stderr, "cfabric: batch-template: %d jobs, %d failures\n", jobs, failures);
+    return failures ? 1 : 0;
+}
+
 static int emit_or_run(const char *input_arg, const char *out_path,
                        int argc, char **argv, int prog_arg_start);
 
@@ -3762,6 +3884,9 @@ static int lua_batch(const char *dir, int count, char **paths) {
 
 static int run_cli(int argc, char **argv);
 static int cf_batch_jobs(const char *path, const char *prog);
+int cf_synth_only_pipeline(const char *src);
+void cf_batch_apply_define(const char *spec);
+void cf_batch_snapshot_all(void);
 
 /* Kernel Kbuild identifies the compiler from the first --version line.
  * CFABRIC_GCC_VERSION lets a wrapper script present a GCC-style identity
@@ -3840,6 +3965,7 @@ static int run_cli(int argc, char **argv) {
     const char *depfile_target = NULL;  /* -Wp,-MT,<target> */
     const char *forced_includes[16];    /* -include/-imacros files, prepended to the source */
     unsigned forced_include_count = 0;
+    bool batch_template = false;        /* --batch-template: synth prefix, fork per TU */
     bool  dependency_scan = false;
     bool  parse_only = false;
     bool  shared = false;
@@ -3990,6 +4116,7 @@ static int run_cli(int argc, char **argv) {
          * builds compile against the project's own headers only, and
          * -mcmodel=kernel objects are non-PIC relocatables the kernel
          * linker script places at its fixed virtual address. */
+        if (strcmp(a, "--batch-template") == 0) { batch_template = true; continue; }
         if (strcmp(a, "-nostdinc") == 0) { g_cf.no_stdinc = true; continue; }
         if (strcmp(a, "-funsigned-char") == 0) { g_cf.char_signedness = 1; continue; }
         if (strcmp(a, "-fsigned-char") == 0) { g_cf.char_signedness = -1; continue; }
@@ -5480,6 +5607,10 @@ static int run_cli(int argc, char **argv) {
         }
         strcat(joined, source);
         source = joined;
+    }
+    if (batch_template && source && lang == CF_LANG_C) {
+        g_cf.batch_forced_lines = forced_include_count;
+        return cf_batch_template_loop(source);
     }
 #if CF_LEGACY_MICRO
     if (lang == CF_LANG_WRENNATIVE && special_output)
