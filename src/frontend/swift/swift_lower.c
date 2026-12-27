@@ -998,8 +998,12 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     if (type == SW_TYPE_INT || type == SW_TYPE_BOOL)
         return (SwVal){.type = type, .n = 1, .w = {sw_const(f->default_int[index])}};
     if (p->types[type].kind == SW_T_CALLBACK) {
+        int param = p->types[type].ref;
+        int width = param ? sw_type_nvals(p, param - 1) : 0;
+        if (width > MAX_CALL_ARGS || !p->empty_callback_core[width])
+            sw_die(line, "missing empty callback implementation");
         uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
-                                   WIRE_NONE, WIRE_NONE, p->empty_callback_core);
+                                   WIRE_NONE, WIRE_NONE, p->empty_callback_core[width]);
         return (SwVal){.type = type, .n = 1, .w = {address}};
     }
     return sw_optional_none(p, type, line);

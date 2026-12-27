@@ -1059,6 +1059,24 @@ print(await x.tick(), await y.tick(), await s.tick())
     assert r.returncode == 0 and r.stdout == "1 2 3\n", (r.stdout, r.stderr)
 
 
+def check_actor_noop():
+    source = """typealias Handler = @Sendable (Int) async -> Void
+actor Runtime {
+    func run(_ value: Int, emit: @escaping Handler = { _ in }) async -> Int {
+        await emit(value)
+        return value + 1
+    }
+}
+func observe(_ n: Int) async { print(n) }
+let r = Runtime()
+print(await r.run(7))
+print(await r.run(9, emit: observe))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8\n9\n10\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("{ _ in }", "{ _ in print(1) }"))
+    assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4012,6 +4030,7 @@ def run_fast_tier(s2_cases):
     check_supervisor_default()
     check_runtime_labels()
     check_shared_capacity()
+    check_actor_noop()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

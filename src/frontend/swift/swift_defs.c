@@ -1423,6 +1423,24 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 
+/* No-op callbacks never load their arguments. Share a core per ABI width. */
+static void sw_emit_noop(SwiftParser *p, SwType param, SwSave body) {
+    int width = param.ref ? sw_type_nvals(p, param.ref - 1) : 0;
+    if (width > MAX_CALL_ARGS) sw_die(body.line, "callback argument exceeds the wire limit");
+    if (p->empty_callback_core[width]) return;
+    if (g_cf.core_count >= MAX_CORES) sw_die(body.line, "too many function cores");
+    p->empty_callback_core[width] = g_cf.core_count++;
+    SwLexer saved = p->lex;
+    p->lex.pos = body.pos;
+    p->lex.line = body.line;
+    p->lex.t = body.t;
+    char name[48];
+    snprintf(name, sizeof(name), "__swift_noop_%d", width);
+    sw_emit_free_function_body(p, name, name, p->empty_callback_core[width],
+        NULL, NULL, 0, param.inner, width, 0, 0, body.line, NULL);
+    p->lex = saved;
+}
+
 static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line, SwFunc *defaults,
                               char labels[16][48], int allow_effects) {
@@ -1514,21 +1532,26 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_next(&p->lex);
                 sw_expect_sym(p, "(");
                 sw_expect_sym(p, ")");
-            } else if (defaults && allow_effects && labels && param.kind == SW_T_CALLBACK &&
-                       !param.ref && p->types[param.inner].kind == SW_T_EFFECT_RESULT &&
+            } else if (defaults && allow_effects && (labels || sw_is_actor(p, p->type_scope)) &&
+                       param.kind == SW_T_CALLBACK && p->types[param.inner].kind == SW_T_EFFECT_RESULT &&
                        p->types[param.inner].ref == SW_ASYNC &&
                        p->types[p->types[param.inner].inner].kind == SW_T_UNIT &&
                        cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
-                SwLexer body = p->lex;
+                SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
                 sw_expect_sym(p, "{");
-                sw_expect_sym(p, "}");
-                if (!p->empty_callback_core) {
-                    if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
-                    p->empty_callback_core = g_cf.core_count++;
-                    p->lex = body;
-                    sw_emit_free_function_body(p, "__swift_noop", "__swift_noop",
-                        p->empty_callback_core, NULL, NULL, 0, param.inner, 0, 0, 0, line, NULL);
+                if (param.ref) {
+                    if (strcmp(p->lex.t.text, "_")) sw_die(line, "expected ignored callback parameter");
+                    sw_next(&p->lex);
+                    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))
+                        sw_die(line, "expected 'in' in callback default");
+                    /* Replay an empty body after consuming the ignored parameter. */
+                    body.pos = p->lex.pos;
+                    body.line = p->lex.line;
+                    sw_next(&p->lex);
                 }
+                sw_expect_sym(p, "}");
+                if (p->collecting_declarations) p->pending_noop[ptypes[nparams]] = body;
+                else sw_emit_noop(p, param, body);
             } else sw_die(line, "unsupported parameter default");
             if (actor) actor->actor_nil_defaults |= 1u << nparams;
             else default_mask |= 1u << nparams;
@@ -2177,6 +2200,8 @@ void sw_resolve_protocols(SwiftParser *p) {
         }
     }
     p->type_scope = outer;
+    for (int i = 0; i < SW_MAX_TYPES; i++)
+        if (p->pending_noop[i].line) sw_emit_noop(p, p->types[i], p->pending_noop[i]);
     /* Actor method signatures can name models declared in later files. */
     for (int ai = 0; ai < p->actor_count; ai++) {
         SwActor *ac = &p->actors[ai];
@@ -2906,14 +2931,7 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
 
 /* Keep closure defaults inside the parameter list when locating the body. */
 static void sw_skip_actor_signature(SwiftParser *p) {
-    sw_expect_sym(p, "(");
-    int depth = 1;
-    while (depth) {
-        if (p->lex.t.kind == SW_EOF) sw_die(p->lex.line, "unterminated actor signature");
-        if (sw_accept_sym(p, "(")) depth++;
-        else if (sw_accept_sym(p, ")")) depth--;
-        else sw_next(&p->lex);
-    }
+    sw_skip_parameters(p);
     while (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "async") || !strcmp(p->lex.t.text, "throws")))
         sw_next(&p->lex);
     if (sw_accept_sym(p, "->")) sw_die(p->lex.t.line, "actor init cannot declare a return type");
@@ -3175,12 +3193,10 @@ void sw_actor_def(SwiftParser *p) {
                 sw_parse_generic_skip(p);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
             unsigned nparams = 0;
-            int ret_type = 0;
-            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, 1);
-            sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
+            strcpy(m->name, mname);
+            m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type, mline, m, NULL, 1);
+            m->nparams = (int)nparams;
             m->has_result = p->sig_has_result;
             sw_actor_check_sig(p, ac, "method", m, mline);
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};

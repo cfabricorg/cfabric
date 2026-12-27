@@ -486,7 +486,8 @@ typedef struct {
     char function_labels[SW_MAX_FUNCS][16][48];
     int function_scopes[SW_MAX_FUNCS];
     unsigned func_count;
-    unsigned empty_callback_core;
+    unsigned empty_callback_core[MAX_CALL_ARGS + 1];
+    SwSave pending_noop[SW_MAX_TYPES];
     SwGeneric generics[SW_MAX_GENERICS];
     int generic_count;
     /* S8a: monomorphized generic function instances, memoized by
