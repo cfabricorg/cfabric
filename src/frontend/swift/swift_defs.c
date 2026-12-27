@@ -1463,6 +1463,27 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
                 SwEnumCase *ec = &en->cases[ci];
                 if (ec->nfields == 1 && !ec->field_names[0][0]) {
                     SwTKind kind = p->types[ec->field_types[0]].kind;
+                    if (kind == SW_T_INT || kind == SW_T_DOUBLE || kind == SW_T_BOOL) {
+                        sw_next(&p->lex);
+                        sw_expect_sym(p, "(");
+                        token.kind = SW_ENUM_SCALAR_DEFAULT;
+                        if (kind == SW_T_BOOL) {
+                            if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "true") && strcmp(p->lex.t.text, "false")))
+                                sw_die(token.line, "expected Boolean enum payload");
+                            token.value = !strcmp(p->lex.t.text, "true");
+                        } else {
+                            int negative = sw_accept_sym(p, "-");
+                            sw_contextual_number(&p->lex.t, ec->field_types[0]);
+                            if (negative) sw_negative_literal(p, ec->field_types[0]);
+                            if (p->lex.t.kind != (kind == SW_T_INT ? SW_INT : SW_DOUBLE))
+                                sw_die(token.line, "expected numeric enum payload");
+                            token.value = p->lex.t.value;
+                        }
+                        sw_next(&p->lex);
+                        sw_expect_sym(p, ")");
+                        *dest = token;
+                        return type;
+                    }
                     if (kind == SW_T_DICT || kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY || kind == SW_T_SET) {
                         sw_next(&p->lex);
                         sw_expect_sym(p, "(");

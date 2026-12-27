@@ -4959,6 +4959,44 @@ print(count ?? 0)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_payload():
+    source = r"""enum Display {
+    case all
+    case lines(Int)
+    case enabled(Bool)
+    case scale(Double)
+}
+struct Options {
+    let tools: Display
+    let flag: Display
+    let size: Display
+    init(tools: Display = .lines(-2), flag: Display = .enabled(true), size: Display = .scale(1.5)) {
+        self.tools = tools
+        self.flag = flag
+        self.size = size
+    }
+}
+let item = Options()
+func show(_ value: Display) {
+    switch value {
+    case .lines(let n): print(n)
+    case .enabled(let b): print(b)
+    case .scale(let d): print(d == 1.5)
+    case .all: print("all")
+    }
+}
+show(item.tools)
+show(item.flag)
+show(item.size)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-2\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8124,6 +8162,7 @@ def run_fast_tier(s2_cases):
     check_overload_init()
     check_int_set()
     check_dict_callback()
+    check_enum_payload()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
