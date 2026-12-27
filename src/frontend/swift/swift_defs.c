@@ -2161,7 +2161,46 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 
-/* No-op callbacks never load their arguments. Share a core per ABI width. */
+static unsigned sw_default_closure(SwiftParser *p, int type, int line) {
+    for (int i = 0; i < p->default_closure_count; i++) {
+        if (p->default_closures[i].body.pos != p->lex.pos || p->default_closures[i].type != type ||
+            p->default_closures[i].owner != p->type_scope) continue;
+        sw_skip_block(p);
+        return p->default_closures[i].core;
+    }
+    if (p->default_closure_count == SW_MAX_FUNCS || g_cf.core_count >= MAX_CORES)
+        sw_die(line, "too many default closures");
+    int i = p->default_closure_count++;
+    p->default_closures[i].body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    p->default_closures[i].type = type;
+    p->default_closures[i].owner = p->type_scope;
+    p->default_closures[i].core = g_cf.core_count++;
+    sw_skip_block(p);
+    return p->default_closures[i].core;
+}
+
+/* Emit defaults outside the caller's node range, with their declaration
+ * scope restored. Their bodies can request more generic specializations. */
+int sw_emit_default_closures(SwiftParser *p) {
+    int first = p->default_closure_emitted;
+    SwLexer saved = p->lex;
+    int scope = p->type_scope;
+    while (p->default_closure_emitted < p->default_closure_count) {
+        int i = p->default_closure_emitted++;
+        SwSave body = p->default_closures[i].body;
+        p->lex.pos = body.pos;
+        p->lex.line = body.line;
+        p->lex.t = body.t;
+        p->type_scope = p->default_closures[i].owner;
+        SwStaticLet item = {.owner = p->type_scope, .type = p->default_closures[i].type,
+                            .literal = body.t, .init_core = p->default_closures[i].core};
+        sw_emit_static_closure(p, &item);
+    }
+    p->type_scope = scope;
+    p->lex = saved;
+    return first != p->default_closure_emitted;
+}
+
 /* A concrete nonmutating getter and a free or static function already
  * have the callback ABI. Check signatures after forward references resolve. */
 static unsigned sw_callback_default(SwiftParser *p, SwFunc *target, int type, int projection, int line) {
@@ -2189,6 +2228,7 @@ void sw_check_callback_defaults(SwiftParser *p) {
     }
 }
 
+/* No-op callbacks never load their arguments. Share a core per ABI width. */
 void sw_emit_pending_noops(SwiftParser *p) {
     SwLexer saved = p->lex;
     unsigned char emitted[MAX_CALL_ARGS + 1] = {0};
@@ -2396,6 +2436,10 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        p->types[p->types[param.inner].inner].kind == SW_T_UNIT &&
                        cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
                 sw_parse_noop(p, ptypes[nparams], line);
+            } else if (defaults && !is_inout && param.kind == SW_T_CALLBACK &&
+                       p->generic_decl < 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{") &&
+                       cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+                defaults->default_int[nparams] = sw_default_closure(p, ptypes[nparams], line);
             } else sw_die(line, "unsupported parameter default");
             if (nil_defaults) generic->nil_defaults |= 1u << nparams;
             else default_mask |= 1u << nparams;

@@ -292,7 +292,8 @@ void swift_compile_pipeline(const char *source, const char *path) {
      * until no new work remains. */
     int progress;
     do {
-        progress = sw_emit_generic_type_pending(&p);
+        progress = sw_emit_default_closures(&p);
+        progress |= sw_emit_generic_type_pending(&p);
         progress |= sw_emit_protocol_statics(&p);
         for (int i = 0; i < p.gen_inst_count; i++) {
             if (p.gen_inst_emitted[i]) continue;

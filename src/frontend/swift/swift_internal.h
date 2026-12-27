@@ -541,6 +541,8 @@ typedef struct {
     unsigned empty_callback_core[MAX_CALL_ARGS + 1];
     struct { SwFunc *target; int callback, line, projection; } callback_defaults[SW_MAX_FUNCS];
     int callback_default_count;
+    struct { SwSave body; int type, owner; unsigned core; } default_closures[SW_MAX_FUNCS];
+    int default_closure_count, default_closure_emitted;
     SwSave pending_noop[SW_MAX_TYPES];
     unsigned predicate_core[2];
     SwGeneric generics[SW_MAX_GENERICS];
@@ -890,6 +892,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
 void sw_parse_noop(SwiftParser *p, int type, int line);
 void sw_check_callback_defaults(SwiftParser *p);
+int sw_emit_default_closures(SwiftParser *p);
 void sw_emit_pending_noops(SwiftParser *p);
 SwVal sw_noop_value(SwiftParser *p, int type, int line);
 int sw_environment_expr(SwiftParser *p);

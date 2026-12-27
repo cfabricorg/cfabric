@@ -5180,6 +5180,27 @@ print(report.runs(), report.runs(metrics: [Report.Metric.second]))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_closure_default():
+    if sys.platform != "darwin":
+        return
+    source = r"""struct Report {
+    enum Style { case heading }
+    func line(_ value: String, paint: (String, Style) -> String = { text, _ in text }) -> String {
+        paint(value, .heading)
+    }
+}
+func alternate(_ text: String, _ style: Report.Style) -> String { text + "!" }
+let report = Report()
+print(report.line("plain"), report.line("styled", paint: alternate))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "plain styled!\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8354,6 +8375,7 @@ def run_fast_tier(s2_cases):
     check_file_manager()
     check_context_static()
     check_qualified_array_default()
+    check_closure_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
