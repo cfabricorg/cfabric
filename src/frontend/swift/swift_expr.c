@@ -6306,6 +6306,17 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_handle_member(p, v, field, line);
             continue;
         }
+        if ((v.type == SW_TYPE_DOUBLE || v.type == SW_TYPE_FLOAT) &&
+            (!strcmp(field, "isFinite") || !strcmp(field, "isInfinite") || !strcmp(field, "isNaN"))) {
+            /* Float is transported as an exactly widened Double. Clearing the
+             * sign orders finite magnitudes below infinity and NaNs above it. */
+            uint16_t magnitude = sw_node(OP_AND, FLAG_PURE, 0, v.w[0], sw_const(INT64_MAX), WIRE_NONE, 0);
+            int cc = !strcmp(field, "isFinite") ? CC_LT : !strcmp(field, "isNaN") ? CC_GT : CC_EQ;
+            uint16_t bit = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, magnitude,
+                                   sw_const(INT64_C(0x7ff0000000000000)), WIRE_NONE, 0);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {bit}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_INTERVAL) {
             SwVal start = {.type = SW_TYPE_DOUBLE, .n = 1, .w = {v.w[0]}};
             SwVal duration = {.type = SW_TYPE_DOUBLE, .n = 1, .w = {v.w[1]}};
