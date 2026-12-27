@@ -193,3 +193,50 @@ SwVal sw_response_member(SwiftParser *p, SwVal response, const char *name, int l
     sw_die(line, "unsupported URLResponse property '%s'", name);
     return sw_void_value();
 }
+
+/* Foundation NSURLErrorDomain values, also exposed as URLError.Code.rawValue. */
+SwVal sw_url_error_code(SwiftParser *p, int line) {
+    static const struct { const char *name; int value; } codes[] = {
+        {"unknown", -1},
+        {"cancelled", -999},
+        {"badURL", -1000},
+        {"timedOut", -1001},
+        {"unsupportedURL", -1002},
+        {"cannotFindHost", -1003},
+        {"cannotConnectToHost", -1004},
+        {"networkConnectionLost", -1005},
+        {"dnsLookupFailed", -1006},
+        {"httpTooManyRedirects", -1007},
+        {"resourceUnavailable", -1008},
+        {"notConnectedToInternet", -1009},
+        {"redirectToNonExistentLocation", -1010},
+        {"badServerResponse", -1011},
+        {"userCancelledAuthentication", -1012},
+        {"userAuthenticationRequired", -1013},
+        {"zeroByteResource", -1014},
+        {"cannotDecodeRawData", -1015},
+        {"cannotDecodeContentData", -1016},
+        {"cannotParseResponse", -1017},
+        {"fileDoesNotExist", -1100},
+        {"fileIsDirectory", -1101},
+        {"noPermissionsToReadFile", -1102},
+        {"dataLengthExceedsMaximum", -1103},
+        {"secureConnectionFailed", -1200},
+        {"serverCertificateHasBadDate", -1201},
+        {"serverCertificateUntrusted", -1202},
+        {"serverCertificateHasUnknownRoot", -1203},
+        {"serverCertificateNotYetValid", -1204},
+        {"clientCertificateRejected", -1205},
+        {"clientCertificateRequired", -1206},
+        {"cannotOpenFile", -3001},
+    };
+    sw_expect_sym(p, ".");
+    for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, codes[i].name)) continue;
+        sw_next(&p->lex);
+        return (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0), .n = 1,
+                       .w = {sw_const(codes[i].value)}};
+    }
+    sw_die(line, "unsupported URLError.Code");
+    return sw_void_value();
+}

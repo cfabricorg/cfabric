@@ -6151,6 +6151,23 @@ print(Int.max)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_url_error():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func failure(_ code: URLError.Code) -> URLError { URLError(code) }
+let code: URLError.Code = .timedOut
+print(failure(code).code == .timedOut, URLError(.badURL).code.rawValue)
+print(URLError.Code.cancelled.rawValue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true -1000\n-999\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9391,6 +9408,7 @@ def run_fast_tier(s2_cases):
     check_http_headers()
     check_set_writeback()
     check_int_bound_defaults()
+    check_url_error()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

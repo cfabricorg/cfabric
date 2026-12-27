@@ -2568,6 +2568,8 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_URL_ERROR_CODE && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_DURATION && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
     if (sw_is_struct(p, type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
@@ -3139,6 +3141,8 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(line, "Data requires a String UTF-8 view");
             return sw_materialize_field_payload(p, bytes, data, line);
         }
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "URLError"))
+            return sw_url_error(p, line);
         if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "HTTPURLResponse") && sw_accept_sym(p, "("))
             return sw_http_response(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URLResponse") && sw_accept_sym(p, "("))
@@ -4186,6 +4190,15 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE) {
             v = sw_date_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR && !strcmp(field, "code")) {
+            v = (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0), .n = 1,
+                        .w = {sw_objc_send(p, NULL, "code", v.w[0], NULL, 0)}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR_CODE && !strcmp(field, "rawValue")) {
+            v.type = SW_TYPE_INT;
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_HTTP_RESPONSE && !strcmp(field, "value")) {
@@ -5378,7 +5391,10 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
                        (p->types[left.type].kind == SW_T_INSTANT &&
                         (!strcmp(op.text, "+") || !strcmp(op.text, "-")))) &&
                        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
-        SwVal right = duration ? sw_duration(p, op.line) :
+        int error_code = left.type >= 0 && p->types[left.type].kind == SW_T_URL_ERROR_CODE &&
+                         (!strcmp(op.text, "==") || !strcmp(op.text, "!=")) &&
+                         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
+        SwVal right = error_code ? sw_url_error_code(p, op.line) : duration ? sw_duration(p, op.line) :
                       sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
