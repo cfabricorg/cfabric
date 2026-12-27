@@ -60,7 +60,9 @@ graph, friends, virtual/static/operator member functions, and
 destructor/bit flags for the phases that will enforce them.
 
 Not yet (fail closed, by design): templates, virtual dispatch,
-exceptions, struct by-value parameters/returns across the external
+exceptions, member pointers to runtime-valued targets (compile-time
+member-pointer values — the common `&Class::member` forms — work,
+including builtin vector/array methods), struct by-value parameters/returns across the external
 (host) ABI (internally they use a hidden out-slot/copy-in convention
 and are not inlined until the IR inliner handles that convention;
 reference returns and temporary materialization for reference
@@ -74,12 +76,11 @@ harness compares combined stdout+stderr).
 
 Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
 sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
-25% of files): shard `0000` passes 171/192 and `0002` 8/9 (the one
-`0002` failure depends on iterator-invalidation behaviour across
-`emplace_back`); `0005` passes 9/52, `0004` 2/23. `0001` is still 0% —
-its tests are dominated by member pointers (`&vector<int>::resize`),
-the next phase above. Shards `0009`–`0011` are entirely OpenMP-marked
-and skipped by the runner.
+25% of files): shard `0000` passes 176/192, `0001` 88/93, `0002` 9/9;
+`0005` passes 9/52, `0004` 2/23. Remaining 0001 failures: `goto` (2) and
+user templates (2). Shards `0009`–`0011` are entirely OpenMP-marked
+and skipped by the runner. `std::array<T, N>` and reverse iterators
+are also builtin synthetic types alongside `std::vector<T>`.
 
 ## Measurement
 

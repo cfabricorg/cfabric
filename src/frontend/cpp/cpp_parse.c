@@ -61,6 +61,7 @@ static const CppTok *tok_at(int offset) {
 
 static const CppTok *cur(void) { return tok_at(0); }
 static void advance(void) { if (cur()->kind != TOP_EOF) tok_pos++; }
+static bool accept_gt(void);
 static bool accept(int kind) {
     if (cur()->kind == kind) { advance(); return true; }
     return false;
@@ -81,12 +82,15 @@ static void expect(int kind, const char *what) {
 }
 
 static CppTU *P;
+static int tpl_arg_depth;    /* inside <...> template arguments */
+static int expr_paren_depth; /* inside () grouping/call arguments */
 
 CppType cpp_type_scalar(uint16_t base) {
     CppType t;
     memset(&t, 0, sizeof(t));
     t.base = base;
     t.struct_id = -1;
+    t.member_class = -1;
     return t;
 }
 
@@ -101,6 +105,14 @@ static uint32_t base_size(uint16_t base) {
 }
 
 uint32_t cpp_type_size(const CppType *t) {
+    if (t->is_member_ptr) {
+        if (t->ndims > 0) {
+            uint64_t n = 8;
+            for (int i = 0; i < t->ndims; i++) n *= t->dims[i] > 0 ? (uint32_t)t->dims[i] : 1;
+            return (uint32_t)n;
+        }
+        return 8;
+    }
     if (t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 && P && t->struct_id < P->nstruct)
         return P->structs[t->struct_id].size;
     if (t->ndims > 0) {
@@ -545,7 +557,9 @@ static CppExpr *parse_primary(void) {
     }
     if (t->kind == TOP_LPAREN) {
         advance();
+        expr_paren_depth++;
         CppExpr *inner = parse_expr(true);
+        expr_paren_depth--;
         expect(TOP_RPAREN, "')' in expression");
         return inner;
     }
@@ -645,11 +659,39 @@ static CppExpr *parse_primary(void) {
             }
             tok_pos = save;
         }
+        /* template-id qualified name: Root<Elem>::member */
+        if (tok_at(1)->kind == TOP_LT) {
+            int save_t = tok_pos;
+            advance();
+            advance(); /* '<' */
+            bool ok_t = false;
+            CppType elem_t = parse_type_name(&ok_t);
+            if (ok_t && accept_gt() && cur()->kind == TOP_COLONCOLON) {
+                advance(); /* '::' */
+                if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
+                CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
+                snprintf(te->name, sizeof(te->name), "%s::%s", name, cur()->text);
+                te->type = elem_t;
+                te->extra = 1;
+                advance();
+                while (cur()->kind == TOP_COLONCOLON) {
+                    advance();
+                    if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
+                    strncat(te->name, "::", sizeof(te->name) - strlen(te->name) - 1);
+                    strncat(te->name, cur()->text, sizeof(te->name) - strlen(te->name) - 1);
+                    advance();
+                }
+                return te;
+            }
+            tok_pos = save_t;
+        }
         /* qualified / plain identifier */
         advance();
         char full[768];
         snprintf(full, sizeof(full), "%s", name);
         bool qualified = false;
+        bool has_templ_elem = false;
+        CppType templ_elem = cpp_type_scalar(TY_VOID);
         while (cur()->kind == TOP_COLONCOLON) {
             advance();
             if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
@@ -657,9 +699,27 @@ static CppExpr *parse_primary(void) {
             strncat(full, cur()->text, sizeof(full) - strlen(full) - 1);
             qualified = true;
             advance();
+            if (cur()->kind == TOP_LT) {
+                int save_t2 = tok_pos;
+                advance();
+                bool ok_t2 = false;
+                CppType elem_t2 = parse_type_name(&ok_t2);
+                if (ok_t2 && accept_gt()) {
+                    if (!has_templ_elem) {
+                        templ_elem = elem_t2;
+                        has_templ_elem = true;
+                    }
+                } else {
+                    tok_pos = save_t2;
+                }
+            }
         }
         CppExpr *e = new_expr(qualified ? CE_SCOPE_IDENT : CE_IDENT, line);
         snprintf(e->name, sizeof(e->name), "%s", full);
+        if (has_templ_elem) {
+            e->type = templ_elem;
+            e->extra = 1;
+        }
         return e;
     }
     cpp_die(line, "expected expression");
@@ -672,6 +732,7 @@ static CppExpr *parse_postfix(void) {
         int line = cur()->line;
         if (cur()->kind == TOP_LPAREN) {
             advance();
+            expr_paren_depth++;
             CppExpr *call = new_expr(CE_CALL, line);
             call->a = e;
             call->args = cpp_alloc(sizeof(CppExpr *) * 128);
@@ -682,6 +743,7 @@ static CppExpr *parse_postfix(void) {
                     if (!accept(TOP_COMMA)) break;
                 }
             }
+            expr_paren_depth--;
             expect(TOP_RPAREN, "')' in call");
             e = call;
         } else if (cur()->kind == TOP_LBRACK) {
@@ -691,6 +753,16 @@ static CppExpr *parse_postfix(void) {
             idx->b = parse_expr(true);
             expect(TOP_RBRACK, "']' in subscript");
             e = idx;
+        } else if ((cur()->kind == TOP_DOT || cur()->kind == TOP_ARROW) &&
+                   tok_at(1)->kind == TOP_STAR) {
+            bool arrow = cur()->kind == TOP_ARROW;
+            advance();
+            advance(); /* '*' */
+            CppExpr *mp = new_expr(CE_MEMBERPTR, line);
+            mp->a = e;
+            snprintf(mp->name, sizeof(mp->name), "%s", arrow ? "->*" : ".*");
+            mp->b = parse_unary_expr();
+            e = mp;
         } else if (cur()->kind == TOP_DOT || cur()->kind == TOP_ARROW) {
             bool arrow = cur()->kind == TOP_ARROW;
             advance();
@@ -849,6 +921,8 @@ static CppExpr *parse_binary(int min_prec) {
     for (;;) {
         int op = cur()->kind;
         if (!is_bin_op(op)) break;
+        if (tpl_arg_depth > 0 && expr_paren_depth == 0 &&
+            (op == TOP_GT || op == TOP_RSHIFT)) break;
         int prec = bin_prec(op);
         if (prec < min_prec) break;
         int line = cur()->line;
@@ -1065,6 +1139,7 @@ static void elem_key(const CppType *t, char *out, size_t cap) {
     strncat(out, tmp, cap - strlen(out) - 1);
 }
 
+static int make_reviter_struct(CppType elem);
 static int make_vector_struct(CppType elem) {
     char key[256];
     elem_key(&elem, key, sizeof(key));
@@ -1098,6 +1173,7 @@ static int make_vector_struct(CppType elem) {
     }
     s->size = 24;
     register_struct_ir(s);
+    (void)make_reviter_struct(elem);
     return id;
 }
 
@@ -1114,6 +1190,8 @@ static bool accept_gt(void) {
 
 /* Parse `<Elem>` after a consumed `vector` name, plus an optional
  * `::iterator`/`::size_type`/... suffix. Returns the resulting type. */
+static int make_reviter_struct(CppType elem);
+
 static CppType parse_vector_type(void) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after 'vector'");
@@ -1132,14 +1210,20 @@ static CppType parse_vector_type(void) {
     if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
         char suffix[128];
         snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
-        if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator") ||
-            !strcmp(suffix, "reverse_iterator") || !strcmp(suffix, "const_reverse_iterator")) {
+        if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator")) {
             advance();
             advance();
             CppType it = elem;
             it.is_ref = 0;
             it.ptr++;
             it.ndims = 0;
+            return it;
+        }
+        if (!strcmp(suffix, "reverse_iterator") || !strcmp(suffix, "const_reverse_iterator")) {
+            advance();
+            advance();
+            CppType it = cpp_type_scalar(TY_VOID);
+            it.struct_id = make_reviter_struct(elem);
             return it;
         }
         if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
@@ -1169,6 +1253,146 @@ static CppType parse_vector_type(void) {
     }
     CppType t = cpp_type_scalar(TY_VOID);
     t.struct_id = make_vector_struct(elem);
+    return t;
+}
+
+
+static int make_reviter_struct(CppType elem) {
+    char key[256];
+    elem_key(&elem, key, sizeof(key));
+    char name[320];
+    snprintf(name, sizeof(name), "__cf_reviter_%s", key);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_reviter = true;
+    s->vec_elem = elem;
+    CppField *f = &s->fields[0];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "ptr");
+    f->type = elem;
+    f->type.is_ref = 0;
+    f->type.ref_kind = 0;
+    f->type.ndims = 0;
+    f->type.ptr++;
+    f->size = 8;
+    f->offset = 0;
+    s->nfields = 1;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    return id;
+}
+
+static int make_array_struct(CppType elem, CppExpr *size_expr, int64_t const_n) {
+    char key[256];
+    elem_key(&elem, key, sizeof(key));
+    char name[320];
+    if (const_n >= 0)
+        snprintf(name, sizeof(name), "__cf_array_%s_%lld", key, (long long)const_n);
+    else
+        snprintf(name, sizeof(name), "__cf_array_%s_x%d", key, P->nstruct);
+    int existing = const_n >= 0 ? cpp_struct_find(P, name) : -1;
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_array = true;
+    s->vec_elem = elem;
+    /* single array field */
+    CppField *f = &s->fields[0];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "elems");
+    f->type = elem;
+    f->type.ndims = 1;
+    f->type.dims[0] = const_n >= 0 ? (int32_t)const_n : -1;
+    f->type.size_expr = size_expr;
+    f->type.ptr = elem.ptr;
+    uint32_t esz = cpp_type_size(&elem);
+    uint32_t al = cpp_type_align(&elem);
+    uint32_t n = const_n >= 0 ? (uint32_t)const_n : 0;
+    f->size = esz * n;
+    f->offset = 0;
+    s->nfields = 1;
+    s->align = al ? al : 1;
+    s->size = f->size;
+    register_struct_ir(s);
+    (void)make_reviter_struct(elem);
+    return id;
+}
+
+/* Parse `<Elem, N>` after a consumed `array` name, plus optional
+ * `::value_type`/`::size_type`/`::iterator` suffix. */
+static CppType parse_array_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after 'array'");
+    SpecFlags flags;
+    memset(&flags, 0, sizeof(flags));
+    bool defined = false;
+    CppType elem = parse_decl_type(&flags, &defined);
+    while (accept(TOP_STAR)) elem.ptr++;
+    if (accept(TOP_AMP)) { elem.is_ref = 1; elem.ref_kind = 1; }
+    if (elem.base == 0xFFFE)
+        cpp_die(line, "array of this element type is not supported yet");
+    if (!accept(TOP_COMMA))
+        cpp_die(line, "std::array requires <T, N>");
+    tpl_arg_depth++;
+    CppExpr *size_expr = parse_assign_expr();
+    tpl_arg_depth--;
+    if (!accept_gt()) cpp_die(line, "expected '>' after array arguments");
+    int64_t const_n = -1;
+    int64_t v;
+    if (eval_const(size_expr, &v)) const_n = v;
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+        char suffix[128];
+        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
+            advance();
+            advance();
+            return cpp_type_scalar(TY_U64);
+        }
+        if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator")) {
+            advance();
+            advance();
+            CppType it = elem;
+            it.is_ref = 0;
+            it.ref_kind = 0;
+            it.ptr++;
+            it.ndims = 0;
+            return it;
+        }
+        if (!strcmp(suffix, "reverse_iterator") || !strcmp(suffix, "const_reverse_iterator")) {
+            advance();
+            advance();
+            CppType it = cpp_type_scalar(TY_VOID);
+            it.struct_id = make_reviter_struct(elem);
+            return it;
+        }
+        if (!strcmp(suffix, "value_type")) {
+            advance();
+            advance();
+            return elem;
+        }
+        if (!strcmp(suffix, "reference")) {
+            advance();
+            advance();
+            CppType r = elem;
+            r.is_ref = 1;
+            r.ref_kind = 1;
+            return r;
+        }
+        if (!strcmp(suffix, "pointer")) {
+            advance();
+            advance();
+            CppType p = elem;
+            p.ptr++;
+            return p;
+        }
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_array_struct(elem, const_n >= 0 ? NULL : size_expr, const_n);
     return t;
 }
 
@@ -1865,6 +2089,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (!strcmp(sub, "vector") && cur()->kind == TOP_LT && !seen) {
                 t = parse_vector_type();
                 seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "array") && cur()->kind == TOP_LT && !seen) {
+                t = parse_array_type();
+                seen = true;
+                have_type = true;
                 continue;
             }
             /* std::string / other std types: mark unsupported sentinel;
@@ -1916,6 +2147,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 advance(); /* name */
                 t = parse_vector_type();
                 seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "array") && tok_at(1)->kind == TOP_LT && !seen) {
+                advance(); /* name */
+                t = parse_array_type();
+                seen = true;
+                have_type = true;
                 continue;
             }
             if (is_stl && tok_at(1)->kind == TOP_LT) {
@@ -1962,6 +2201,69 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     return t;
 }
 
+/* Speculatively parse `Class::*` (or `vector<Elem>::*`) at the cursor.
+ * On success consumes through the '*' and returns the class index. */
+static bool try_parse_member_ptr_class(int *sid_out) {
+    int save = tok_pos;
+    if (cur()->kind != TOP_IDENT) return false;
+    char first[128];
+    snprintf(first, sizeof(first), "%s", cur()->text);
+    if (tok_at(1)->kind == TOP_LT) {
+        advance();
+        advance(); /* '<' */
+        bool ok = false;
+        CppType elem = parse_type_name(&ok);
+        if (!ok || !accept_gt()) { tok_pos = save; return false; }
+        if (!strcmp(first, "vector") && cur()->kind == TOP_COLONCOLON &&
+            tok_at(1)->kind == TOP_STAR) {
+            advance();
+            advance();
+            *sid_out = make_vector_struct(elem);
+            return true;
+        }
+        tok_pos = save;
+        return false;
+    }
+    char qq[256] = "";
+    while (cur()->kind == TOP_IDENT) {
+        char seg[128];
+        snprintf(seg, sizeof(seg), "%s", cur()->text);
+        if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
+        strncat(qq, seg, sizeof(qq) - strlen(qq) - 1);
+        advance();
+        if (cur()->kind == TOP_LT) {
+            int save2 = tok_pos;
+            advance();
+            bool ok2 = false;
+            CppType elem2 = parse_type_name(&ok2);
+            if (ok2 && accept_gt()) {
+                if (!strcmp(seg, "vector") && cur()->kind == TOP_COLONCOLON &&
+                    tok_at(1)->kind == TOP_STAR) {
+                    advance();
+                    advance();
+                    *sid_out = make_vector_struct(elem2);
+                    return true;
+                }
+                /* other template-id segment: keep scanning (find will fail) */
+            } else {
+                tok_pos = save2;
+            }
+        }
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_STAR) {
+            advance();
+            advance();
+            int sid = struct_find_qname(qq);
+            if (sid < 0) { tok_pos = save; return false; }
+            *sid_out = sid;
+            return true;
+        }
+        if (cur()->kind != TOP_COLONCOLON) break;
+        advance(); /* consume '::', loop expects an identifier segment */
+    }
+    tok_pos = save;
+    return false;
+}
+
 static bool try_parse_type(CppType *out) {
     int save = tok_pos;
     SpecFlags flags;
@@ -1978,6 +2280,15 @@ static bool try_parse_type(CppType *out) {
         accept_ident("const");
     }
     if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
+    {
+        int msid;
+        if (try_parse_member_ptr_class(&msid)) {
+            t.member_class = msid;
+            t.is_member_ptr = 1;
+            t.struct_id = -1;
+            t.ptr = 0;
+        }
+    }
     *out = t;
     return true;
 }
@@ -2016,9 +2327,41 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
         }
         if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
         accept(TOP_AMP);
+        {
+            int msid;
+            if (try_parse_member_ptr_class(&msid)) {
+                type.member_class = msid;
+                type.is_member_ptr = 1;
+                type.struct_id = -1;
+                type.ptr = 0;
+            }
+        }
         char pname[128] = "";
         if (cur()->kind == TOP_LPAREN) {
-            cpp_die(cur()->line, "function-pointer parameters are not supported yet");
+            int savep = tok_pos;
+            advance();
+            int msid2;
+            if (try_parse_member_ptr_class(&msid2)) {
+                type.member_class = msid2;
+                type.is_member_ptr = 1;
+                type.struct_id = -1;
+                type.ptr = 0;
+                if (cur()->kind == TOP_IDENT) {
+                    snprintf(pname, sizeof(pname), "%s", cur()->text);
+                    advance();
+                }
+                expect(TOP_RPAREN, "')' in member pointer parameter");
+                if (cur()->kind == TOP_LPAREN) {
+                    CppParam disc[CPP_MAX_PARAMS];
+                    int nd = 0;
+                    bool vd = false;
+                    parse_params(disc, &nd, &vd);
+                    type.is_member_ptr = 2;
+                }
+            } else {
+                tok_pos = savep;
+                cpp_die(cur()->line, "function-pointer parameters are not supported yet");
+            }
         }
         if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
             snprintf(pname, sizeof(pname), "%s", cur()->text);
@@ -2082,7 +2425,39 @@ static void parse_declarator(Declarator *d, bool allow_function) {
             accept_ident("const");
         }
     }
+    {
+        int msid;
+        if (try_parse_member_ptr_class(&msid)) {
+            d->type.member_class = msid;
+            d->type.is_member_ptr = 1;
+            d->type.struct_id = -1;
+            d->type.ptr = 0;
+        }
+    }
     if (cur()->kind == TOP_LPAREN) {
+        int save_pt = tok_pos;
+        advance(); /* '(' */
+        int msid2;
+        if (try_parse_member_ptr_class(&msid2)) {
+            d->type.member_class = msid2;
+            d->type.is_member_ptr = 1;
+            d->type.struct_id = -1;
+            d->type.ptr = 0;
+            if (cur()->kind == TOP_IDENT) {
+                snprintf(d->name, sizeof(d->name), "%s", cur()->text);
+                advance();
+            }
+            expect(TOP_RPAREN, "')' in member pointer declarator");
+            if (cur()->kind == TOP_LPAREN) {
+                CppParam disc[CPP_MAX_PARAMS];
+                int nd = 0;
+                bool vd = false;
+                parse_params(disc, &nd, &vd);
+                d->type.is_member_ptr = 2;
+            }
+            goto suffixes;
+        }
+        tok_pos = save_pt;
         if (tok_at(1)->kind == TOP_STAR)
             cpp_die(cur()->line, "function pointers are not supported yet");
         /* parenthesised declarator: (name) suffixes... */
@@ -2106,6 +2481,7 @@ static void parse_declarator(Declarator *d, bool allow_function) {
             advance();
         }
     }
+suffixes:
     /* suffixes: arrays and (for functions) parameter lists */
     for (;;) {
         if (cur()->kind == TOP_LBRACK) {
@@ -2179,6 +2555,7 @@ static bool is_decl_start(void) {
         tok_at(2)->kind == TOP_IDENT &&
         (typedef_find_scoped(tok_at(2)->text) || is_stl_name(tok_at(2)->text))) return true;
     if (!strcmp(t->text, "vector") && tok_at(1)->kind == TOP_LT) return true;
+    if (!strcmp(t->text, "array") && tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;
     if (tok_at(1)->kind == TOP_COLONCOLON) {

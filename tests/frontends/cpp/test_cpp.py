@@ -228,6 +228,34 @@ CASES = [
      '<< getx(b) << " " << (c == Vec(4, 6)) << std::endl;\n'
      '  return (c == Vec(4, 6) && d.x == 11 && a.x == 1 && getx(b) == 3) ? 0 : 1; }\n',
      "", "4,6 11,1 3 1\n", 0),
+    ("member-pointers",
+     '#include <iostream>\n#include <vector>\n'
+     'struct S { int x; int get() { return x; } int add(int d) { return x + d; } };\n'
+     'int main() {\n'
+     '  S s; s.x = 10;\n'
+     '  int S::*dx = &S::x;\n'
+     '  int (S::*gm)() = &S::get;\n'
+     '  int (S::*am)(int) = &S::add;\n'
+     '  s.*dx = 20;\n'
+     '  std::vector<int> v;\n'
+     '  void (std::vector<int>::*rz)(std::vector<int>::size_type, const int &) '
+     '= &std::vector<int>::resize;\n'
+     '  for (int i = 0; i < 6; i++) v.push_back(i);\n'
+     '  (v.*rz)(3, 9);\n'
+     '  std::cout << s.*dx << " " << (s.*gm)() << " " << (s.*am)(5) << " " '
+     '<< v.size() << std::endl;\n'
+     '  return (s.*dx == 20 && (s.*gm)() == 20 && (s.*am)(5) == 25 && v.size() == 3) ? 0 : 1; }\n',
+     "", "20 20 25 3\n", 0),
+    ("array-reviter",
+     '#include <iostream>\n#include <array>\n'
+     'int main() {\n'
+     '  const int N = 4;\n'
+     '  std::array<int, N> a{1, 2, 3, 4};\n'
+     '  int s = 0;\n'
+     '  for (auto it = a.rbegin(); it != a.rend(); ++it) s += *it;\n'
+     '  std::cout << s << " " << a.size() << " " << a[2] << std::endl;\n'
+     '  return (s == 10 && a.size() == 4) ? 0 : 1; }\n',
+     "", "10 4 3\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

@@ -21,6 +21,8 @@ void cpp_compile_pipeline(const char *source, const char *path);
 #define CPP_MAX_FIELDS 128
 #define CPP_MAX_PARAMS 127
 
+typedef struct CppExpr CppExpr;
+
 typedef struct CppType {
     uint16_t base;        /* IR BaseType of the element/scalar */
     uint8_t ptr;          /* pointer depth */
@@ -30,8 +32,11 @@ typedef struct CppType {
     uint8_t is_volatile;
     uint8_t is_auto;      /* deduced from the initializer at lowering */
     int32_t struct_id;    /* own-struct index or -1 */
+    int32_t member_class; /* class for member pointers, else -1 */
+    uint8_t is_member_ptr;/* 0 none, 1 data member, 2 member function */
     int32_t dims[CPP_MAX_DIMS];
     uint8_t ndims;
+    CppExpr *size_expr;   /* unresolved array bound (std::array) */
 } CppType;
 
 enum CppAccess { CPP_ACC_PUBLIC = 0, CPP_ACC_PRIVATE = 1, CPP_ACC_PROTECTED = 2 };
@@ -64,6 +69,8 @@ typedef struct CppStruct {
     bool is_union;
     bool is_class;
     bool is_vector;       /* builtin std::vector<vec_elem> */
+    bool is_array;        /* builtin std::array<elem, N> (single field) */
+    bool is_reviter;      /* builtin reverse-iterator wrapper { T *ptr; } */
     CppType vec_elem;
     int ns_id;            /* declaring namespace node */
     CppBase bases[16];
@@ -100,10 +107,9 @@ typedef struct CppUsing {
 enum CppExprKind {
     CE_INT, CE_FLOAT, CE_CHAR, CE_STR, CE_IDENT, CE_BIN, CE_UN, CE_POST,
     CE_ASSIGN, CE_CALL, CE_INDEX, CE_MEMBER, CE_CAST, CE_TERN, CE_SIZEOF,
-    CE_NEW, CE_DELETE, CE_SCOPE_IDENT, CE_INITLIST, CE_THIS
+    CE_NEW, CE_DELETE, CE_SCOPE_IDENT, CE_INITLIST, CE_THIS, CE_MEMBERPTR
 };
 
-typedef struct CppExpr CppExpr;
 struct CppExpr {
     int kind;
     int line;
