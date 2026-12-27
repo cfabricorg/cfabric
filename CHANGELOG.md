@@ -707,6 +707,16 @@ All notable changes to CFabric are recorded here. The format follows
   instructions — the kernel exec itself was correct). Fixed to
   `uint16_t` at both sites; regression coverage in the
   correctness suite (257 checks).
+- **cfpkg builtin initramfs: fix `nod` rdev parsing (console ENXIO)**:
+  `gen_initramfs_inc` read major/minor from the wrong words of
+  `nod` lines in `default_cpio_list` (device-type word taken as
+  major), generating `/dev/console` with rdev (0,5) instead of
+  (5,1). The kernel's `filp_open("/dev/console")` then failed
+  with ENXIO in most cfpkg boots (the external initrd's correct
+  node cannot replace the builtin one) -- this was the
+  long-standing intermittent console warning, misattributed to
+  a compiler miscompile/timing race. Fixed to words[6]/words[7]
+  with an nw>=8 check; boots now print the /init marker 3/3.
 - **Template batch mode (stage 2b, opt-in)**: `cfabric
   --batch-template` lexes+synths the forced-include prefix
   once, snapshots lexer state, then forks per TU from stdin

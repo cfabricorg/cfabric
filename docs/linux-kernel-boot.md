@@ -425,15 +425,18 @@ TU compilation dominates serial time (~89%); at `-j32` the
 fixed costs (headers ~1.9 s — bounds/asm-offsets gcc compiles,
 hostprog builds, shipped-file copies — and images 2.2 s —
 compressed/setup object compiles plus the DEFLATE-gzip write)
-are ~45% of wall. The cfpkg-built bzImage intermittently loses
-the `/dev/console` open in `console_on_rootfs` (and the
-kbuild+shim build intermittently crashes in `/init` signal
-delivery). Instrumenting `console_on_rootfs` shows the open
-fails with ENXIO (-6) in 3/4 CF boots (the ttyS0 registration
-line already printed), while a GCC build of the same config
-boots and prints cleanly 3/3 -- so this is a CF-specific
-timing/miscompile in the probe/tty path, not a generic kernel
-race. Still unrootcaused.
+are ~45% of wall. The cfpkg-built bzImage used to intermittently
+lose the `/dev/console` open in `console_on_rootfs` (and the
+kbuild+shim build intermittently crashed in `/init` signal
+delivery). Root cause found: cfpkg's builtin-cpio generator
+parsed `nod` lines off by one word (reading the device-type
+word as major and major as minor), so the builtin
+`/dev/console` node got rdev (0,5) instead of (5,1) and
+`filp_open` failed with ENXIO; the external initrd's correct
+node could not replace it. Fixed in cfpkg's
+`gen_initramfs_inc` (words[6]/words[7]); boots are now clean
+3/3 with the /init marker printing (poweroff then halts, as on
+GCC with this config).
 
 Compile-time work (per-TU phase profile via `CF_LINK_TRACE` over a
 40-TU sample: lex 36%, synth 41%, opt 20%, PnR 2%, emit ~0%;
