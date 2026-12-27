@@ -3296,6 +3296,20 @@ check(Custom(id: 2))
     r = compiler("--lang=swift", "-e", invalid)
     assert r.returncode != 0 and "duplicate protocol method" in r.stderr, r.stderr
 
+def check_static_math():
+    source = r"""struct Constants {
+    static let bytes = 64 * 1024 * 1024
+    static let offset = 2 + 3 * (8 - 1) / 2
+    static let remainder = -13 % 4
+}
+print(Constants.bytes, Constants.offset, Constants.remainder)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "67108864 12 -1\n", (r.stdout, r.stderr)
+    for expr, error in [("9223372036854775807 + 1", "overflow"), ("1 / 0", "division by zero")]:
+        r = compiler("--lang=swift", "-e", source.replace("64 * 1024 * 1024", expr))
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6382,6 +6396,7 @@ def run_fast_tier(s2_cases):
     check_effects_generic()
     check_static_enum()
     check_protocol_arity()
+    check_static_math()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
