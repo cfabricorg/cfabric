@@ -2364,6 +2364,14 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             } else if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_ENUM) {
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, p->enums[param.ref].name))
+                    sw_next(&p->lex);
+                sw_expect_sym(p, ".");
+                if (p->lex.t.kind != SW_ID) sw_die(line, "expected enum case default");
+                sw_resolve_enum_default(p, ptypes[nparams], &p->lex.t);
+                defaults->default_int[nparams] = p->lex.t.value;
+                sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_ACTOR &&
                        (!sw_is_actor(p, p->type_scope) || strchr(defaults->name, '.'))) {
                 if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, p->actors[param.ref].name))

@@ -5571,6 +5571,31 @@ print(sum(7), sum(1, adding: 2, 3))
         assert r.returncode != 0, invalid
 
 
+def check_enum_arg():
+    source = r"""enum Strategy: String { case parallel, balanced }
+enum Mode { case value(Int); case idle }
+struct Tools {
+    static func strategy(_ mode: Strategy = .balanced) -> String { mode.rawValue }
+}
+func idle(_ mode: Mode = Mode.idle) -> Bool {
+    switch mode {
+    case .idle: return true
+    default: return false
+    }
+}
+print(Tools.strategy(), Tools.strategy(Strategy.parallel), idle(), idle(Mode.value(3)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "balanced parallel true false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source.replace("Mode = Mode.idle", "Mode = .value"))
+    assert r.returncode != 0 and "requires a payload" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8782,6 +8807,7 @@ def run_fast_tier(s2_cases):
     check_fold()
     check_home()
     check_variadic()
+    check_enum_arg()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -1025,6 +1025,11 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
+    if (sw_is_enum(p, type)) {
+        SwVal value = {.type = type, .n = sw_type_nvals(p, type), .w = {sw_const(f->default_int[index])}};
+        for (int i = 1; i < value.n; i++) value.w[i] = sw_const(0);
+        return value;
+    }
     if (sw_is_actor(p, type))
         return sw_actor_instance(p, &p->actors[p->types[type].ref], (int)f->default_int[index], line);
     if (p->types[type].kind == SW_T_URL) {
