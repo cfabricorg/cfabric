@@ -1495,10 +1495,22 @@ static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line) {
 }
 
 static SwVal sw_url_path_operation(SwiftParser *p, SwVal value, const char *selector, int line) {
+    int append = !strcmp(selector, "URLByAppendingPathExtension:");
+    SwVal suffix = {0};
+    if (append) {
+        sw_expect_sym(p, "(");
+        suffix = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+    }
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t url = sw_foundation_file_url(p, value, line);
     int extension = !strcmp(selector, "pathExtension");
-    uint16_t result = sw_objc_send(p, NULL, selector, url, NULL, 0);
+    uint16_t arg = append ? sw_nsstring_object(p, suffix, line) : WIRE_NONE;
+    uint16_t result = sw_objc_send(p, NULL, selector, url, append ? &arg : NULL, append);
+    if (append) {
+        sw_objc_reference(p, arg, 0);
+        result = sw_node(OP_MUX, FLAG_PURE, 0, result, url, result, 0);
+    }
     uint16_t path = extension ? result : sw_objc_send(p, NULL, "path", result, NULL, 0);
     SwVal text = sw_nsstring_copy(p, path, SW_TYPE_STRING, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);

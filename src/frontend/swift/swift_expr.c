@@ -6193,6 +6193,8 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
             if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
                 v = sw_url_path_operation(p, v, "URLByStandardizingPath", line);
+            else if (cf_target_darwin() && !strcmp(field, "appendingPathExtension"))
+                v = sw_url_path_operation(p, v, "URLByAppendingPathExtension:", line);
             else if (cf_target_darwin() && !strcmp(field, "pathExtension"))
                 v = sw_url_path_operation(p, v, "pathExtension", line);
             else if (cf_target_darwin() && (!strcmp(field, "resolvingSymlinksInPath") ||
