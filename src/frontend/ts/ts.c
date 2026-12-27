@@ -398,13 +398,12 @@ static bool try_emit_ts_parallel_loop(TsParser *p, unsigned first);
 #include "callbacks.inc"
 #include "closure_bodies.inc"
 #include "modules.inc"
-#include "native_batches.inc"
 #include "declarations.inc"
 #include "syntax.inc"
 
 static void compile_program(const char *source, const char *path) {
     int64_t start = cf_now_ns();
-    reset_batches();
+    cf_native_batches_reset();
     ts_reset_parallel();
     /* After a restart, initial values of the earlier pass must not end up
      * under other globals. */
@@ -459,24 +458,25 @@ static void compile_program(const char *source, const char *path) {
     lowering_functions = true;
     while (next < g_cf.core_count) {
         lower_function(&p, next++);
-        save_batch(false);
+        cf_native_batch_save(MAX_NODES / 3);
     }
     if ((g_cf.cli_flags & CLI_SHARED) || entry >= 0 || initializer_count) {
         p.type_params = 0;
         if (g_cf.cli_flags & CLI_SHARED) lower_library(&p);
         else lower_entry(&p, entry);
-        save_batch(false);
+        cf_native_batch_save(MAX_NODES / 3);
         while (next < g_cf.core_count) {
             uint32_t id = next++;
             if (g_cf.cores[id].is_defined) continue; /* entry or initializer group */
             lower_function(&p, id);
-            save_batch(false);
+            cf_native_batch_save(MAX_NODES / 3);
         }
     }
     /* Collect every affected method before retrying instead of restarting
      * the module once per dynamic argument. */
     if (rebox_methods) longjmp(ts_restart, 1);
-    emit_program(start, parsed);
+    for (uint32_t id = 0; id < g_cf.core_count; id++) g_cf.cores[id].is_defined = true;
+    cf_native_batches_emit(start, parsed);
     g_cf.diagnostic_file = NULL;
 }
 

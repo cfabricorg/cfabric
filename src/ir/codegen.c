@@ -2,6 +2,9 @@
 #include "policy.h"
 
 #include <stdlib.h>
+#include <string.h>
+
+#include "native_batches.inc"
 
 /* Match direct extern calls after the frontend has resolved local definitions.
  * Numbers come from Linux x86 syscall_64.tbl, asm-generic/unistd.h and s390

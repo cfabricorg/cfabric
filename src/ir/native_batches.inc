@@ -3,32 +3,33 @@
 typedef struct {
     Node *nodes;
     uint32_t count;
-} TsBatch;
+} CfNativeBatch;
 
-static TsBatch batches[MAX_CORES];
+static CfNativeBatch batches[MAX_CORES];
 static const Node *body_nodes[MAX_CORES];
 static uint32_t batch_count, next_batch;
 static size_t debug_offset;
 static uint32_t batch_start[MAX_CORES], batch_end[MAX_CORES];
 
-static void reset_batches(void) {
+void cf_native_batches_reset(void) {
     for (uint32_t i = 0; i < batch_count; i++) free(batches[i].nodes);
     batch_count = next_batch = 0;
     memset(body_nodes, 0, sizeof(body_nodes));
 }
 
-static void save_batch(bool final) {
+void cf_native_batch_save(uint32_t threshold) {
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return;
-    if (!g_cf.node_count || (!final && g_cf.node_count < MAX_NODES / 3)) return;
+    if (!g_cf.node_count || g_cf.node_count < threshold) return;
+    if (batch_count == MAX_CORES) cf_die(0, "too many native function batches");
     Node *nodes = malloc(g_cf.node_count * sizeof(*nodes));
-    if (!nodes) ts_die(0, "cannot save function bodies");
+    if (!nodes) cf_die(0, "cannot save function bodies");
     memcpy(nodes, g_cf.nodes, g_cf.node_count * sizeof(*nodes));
     if (CF_DEBUG) {
         if (!batch_count) debug_offset = 0;
         cf_debug_save(debug_offset);
         debug_offset += g_cf.node_count;
     }
-    batches[batch_count++] = (TsBatch){nodes, g_cf.node_count};
+    batches[batch_count++] = (CfNativeBatch){nodes, g_cf.node_count};
     for (uint32_t id = 0; id < g_cf.core_count; id++) {
         const IPCore *core = &g_cf.cores[id];
         if (body_nodes[id] || core->start_node >= core->end_node) continue;
@@ -42,7 +43,7 @@ static void save_batch(bool final) {
 static bool load_batch(void *context) {
     (void)context;
     if (next_batch == batch_count) return false;
-    const TsBatch *batch = &batches[next_batch++];
+    const CfNativeBatch *batch = &batches[next_batch++];
     g_cf.partial_object_ir = batch_count > 1;
     g_cf.node_count = batch->count;
     if (CF_DEBUG) {
@@ -59,13 +60,12 @@ static bool load_batch(void *context) {
     return true;
 }
 
-static void emit_program(int64_t start, int64_t parsed) {
-    for (uint32_t id = 0; id < g_cf.core_count; id++) g_cf.cores[id].is_defined = true;
+void cf_native_batches_emit(int64_t start, int64_t parsed) {
     if (!batch_count) {
         cf_codegen(start, parsed, cf_now_ns());
         return;
     }
-    save_batch(true);
+    cf_native_batch_save(0);
     cf_function_gc_prepare_batches(false, body_nodes);
     if (!cf_function_gc_discovering()) {
         /* Relocations span all batches, unlike the per-batch wire table. */
@@ -74,5 +74,5 @@ static void emit_program(int64_t start, int64_t parsed) {
         cf_codegen_object_batches(start, parsed, cf_now_ns(), load_batch, NULL);
         g_cf.allow_buffer_growth = growth;
     }
-    reset_batches();
+    cf_native_batches_reset();
 }

@@ -2661,6 +2661,10 @@ void     cf_function_gc_end(void);
 void     cf_function_gc_prepare(bool c_initializers);
 void     cf_function_gc_prepare_batches(bool c_initializers, const Node *const *body_nodes);
 bool     cf_function_gc_init_live(uint32_t offset);
+/* Direct IR frontends can snapshot completed bodies between functions. */
+void     cf_native_batches_reset(void);
+void     cf_native_batch_save(uint32_t threshold);
+void     cf_native_batches_emit(int64_t start, int64_t parsed);
 int      cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,
                                    bool (*load)(void *), void *context);
 

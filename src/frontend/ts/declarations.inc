@@ -816,7 +816,7 @@ static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) 
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     groups[(*count)++] = id;
-    save_batch(false);
+    cf_native_batch_save(MAX_NODES / 3);
     begin_entry(p);
     load_promoted(p);
 }
@@ -924,7 +924,7 @@ static void library_hook(TsParser *p, CfStr name, uint32_t users, int initialize
     branch(p, OP_LABEL, WIRE_NONE, done);
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
-    save_batch(false);
+    cf_native_batch_save(MAX_NODES / 3);
 }
 
 static void lower_library(TsParser *p) {
@@ -937,7 +937,7 @@ static void lower_library(TsParser *p) {
     p->core->ret_type = abi_type(TY_VOID);
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
     p->core->end_node = g_cf.node_count;
-    save_batch(false);
+    cf_native_batch_save(MAX_NODES / 3);
     uint32_t users = allocate_global(0);
     g_cf.globals[users].type = abi_type(TY_I64);
     library_hook(p, CF_STR_LIT("cf_ts_init"), users, initializer);
