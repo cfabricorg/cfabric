@@ -4034,6 +4034,30 @@ print(Int32.min, Int32.max, Int32(UInt32(10)) + 3)
         r = compiler("--lang=swift", "-e", "let v: Int32 = " + invalid)
         assert r.returncode != 0 and "out of range" in r.stderr, r.stderr
 
+def check_session_task():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+final class Lifetime {
+    let task: URLSessionTask
+    init(_ task: URLSessionTask) { self.task = task }
+    deinit { task.cancel() }
+}
+let url = URL(fileURLWithPath: "/tmp/example")
+let one = URLSession.shared.dataTask(with: URLRequest(url: url))
+let two = URLSession.shared.dataTask(with: url)
+let owner = Lifetime(one)
+print(owner.task.taskIdentifier == one.taskIdentifier, one.taskIdentifier != two.taskIdentifier)
+two.cancel()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7156,6 +7180,7 @@ def run_fast_tier(s2_cases):
     check_builtin_extension()
     check_class_conformance()
     check_int32()
+    check_session_task()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

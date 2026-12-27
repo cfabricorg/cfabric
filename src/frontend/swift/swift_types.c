@@ -85,6 +85,10 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_PIPE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Process"))
         return sw_type_intern(p, SW_T_PROCESS, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSessionTask"))
+        return sw_type_intern(p, SW_T_URL_TASK, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSessionDataTask"))
+        return sw_type_intern(p, SW_T_URL_DATA_TASK, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSession"))
         return sw_type_intern(p, SW_T_URL_SESSION, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLResponse"))
@@ -607,6 +611,8 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == want) return v;
     if ((wt->kind == SW_T_ANY || wt->kind == SW_T_PROTOCOL) && sw_managed_type(p, v.type))
         sw_die(line, "boxing values with managed references is unsupported");
+    if (wt->kind == SW_T_URL_TASK && v.type >= 0 && p->types[v.type].kind == SW_T_URL_DATA_TASK)
+        return (SwVal){.type = want, .n = 1, .w = {v.w[0]}};
     if (wt->kind == SW_T_MAIN_CALLBACK && v.type >= 0 && p->types[v.type].kind == SW_T_CALLBACK &&
         p->types[v.type].ref == wt->ref && p->types[v.type].inner == wt->inner) {
         v.type = want;
@@ -1395,6 +1401,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_PIPE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_PROCESS) snprintf(out, cap, "Process");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
+    else if (ty->kind == SW_T_URL_TASK) snprintf(out, cap, "URLSessionTask");
+    else if (ty->kind == SW_T_URL_DATA_TASK) snprintf(out, cap, "URLSessionDataTask");
     else if (ty->kind == SW_T_URL_SESSION) snprintf(out, cap, "URLSession");
     else if (ty->kind == SW_T_URL_RESPONSE) snprintf(out, cap, "URLResponse");
     else if (ty->kind == SW_T_URL_REQUEST) snprintf(out, cap, "URLRequest");

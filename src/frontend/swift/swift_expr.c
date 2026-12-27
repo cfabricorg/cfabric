@@ -3683,6 +3683,14 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_queue_label(p, v, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION && !strcmp(field, "dataTask")) {
+            v = sw_session_task(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_URL_TASK || p->types[v.type].kind == SW_T_URL_DATA_TASK)) {
+            v = sw_session_task_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_PROCESS) {
             v = sw_process_member(p, v, field, line);
             continue;

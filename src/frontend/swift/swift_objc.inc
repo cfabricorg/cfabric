@@ -292,15 +292,54 @@ static uint16_t sw_process_arguments(SwiftParser *p, SwVal value, int line) {
     return array;
 }
 
+static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line) {
+    uint16_t path = sw_nsstring_object(p, value, line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
+    uint16_t url = sw_objc_send(p, "NSURL", "fileURLWithPath:", cls, &path, 1);
+    sw_objc_reference(p, path, 0);
+    return url;
+}
+
+static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
+    sw_expect_sym(p, "(");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "with"))
+        sw_die(line, "dataTask requires with:");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    SwVal input = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (input.type < 0 || (p->types[input.type].kind != SW_T_URL &&
+                           p->types[input.type].kind != SW_T_URL_REQUEST))
+        sw_die(line, "dataTask requires URL or URLRequest");
+    /* Supported requests carry only a file URL. The task starts suspended. */
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t url = sw_foundation_file_url(p, input, line);
+    uint16_t task = sw_objc_send(p, NULL, "dataTaskWithURL:", session.w[0], &url, 1);
+    sw_objc_reference(p, task, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_type_intern(p, SW_T_URL_DATA_TASK, 0, 0), .n = 1, .w = {task}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_session_task_member(SwiftParser *p, SwVal task, const char *field, int line) {
+    if (!strcmp(field, "taskIdentifier"))
+        return (SwVal){.type = SW_TYPE_INT, .n = 1,
+                       .w = {sw_objc_send(p, NULL, field, task.w[0], NULL, 0)}};
+    if (strcmp(field, "cancel") && strcmp(field, "resume") && strcmp(field, "suspend"))
+        sw_die(line, "unsupported URLSessionTask member '%s'", field);
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    sw_objc_send(p, NULL, field, task.w[0], NULL, 0);
+    return sw_void_value();
+}
+
 void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value, int line) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     if (!strcmp(name, "executableURL")) {
         if (value.type < 0 || p->types[value.type].kind != SW_T_URL)
             sw_die(line, "Process.executableURL requires a file URL");
-        uint16_t path = sw_nsstring_object(p, value, line);
-        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
-        uint16_t url = sw_objc_send(p, "NSURL", "fileURLWithPath:", cls, &path, 1);
-        sw_objc_reference(p, path, 0);
+        uint16_t url = sw_foundation_file_url(p, value, line);
         sw_objc_send(p, NULL, "setExecutableURL:", process.w[0], &url, 1);
     } else if (!strcmp(name, "arguments")) {
         uint16_t array = sw_process_arguments(p, value, line);
