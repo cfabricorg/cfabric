@@ -307,9 +307,9 @@ int cfpkg_cmd_import_module(int argc, char **argv, int cpan) {
             file = slash + 1;
         }
     }
-    const char *dest = "cfabric.toml";
+    const char *dest = cfpkg_manifest_name(".");
     if (!print && !force && cfpkg_path_exists(dest)) {
-        fputs("cfpkg: cfabric.toml already exists (use --force to replace it)\n", stderr);
+        fprintf(stderr, "cfpkg: %s already exists (use --force to replace it)\n", dest);
         return 1;
     }
     char *data, *text = NULL, error[512];

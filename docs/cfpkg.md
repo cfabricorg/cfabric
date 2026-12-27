@@ -131,7 +131,7 @@ cd demo
 cfpkg run
 ```
 
-`cfpkg new` creates `cfabric.toml` and `src/main.rs`. Options:
+`cfpkg new` creates `cfpkg.toml` and `src/main.rs`. Options:
 
 - `--lib` — create a library package with `src/lib.rs`
 - `--bin` — create a binary package (default)
@@ -143,7 +143,15 @@ cfpkg run
 `--workspace` options in an existing or new directory. Existing source files
 are preserved.
 
-### Package manifest (`cfabric.toml`)
+### Package manifest (`cfpkg.toml`)
+
+`cfpkg` searches the current directory and then its parents for either
+`cfpkg.toml` or `cfabric.toml`. The nearest directory wins. If both files
+exist there, only `cfpkg.toml` is used, even if it contains errors.
+
+New packages and imports default to `cfpkg.toml`. Commands that edit an
+existing manifest keep its filename. To migrate a package, rename
+`cfabric.toml` to `cfpkg.toml`. Workspace members can use either name.
 
 ```toml
 [package]
@@ -312,7 +320,7 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
   caches first:
   1. project/workspace `vendor/` directories (`vendor/<name>/`,
      `vendor/<name>-<version>/`, or any directory containing matching
-     `Cargo.toml`/`cfabric.toml` package metadata)
+     `Cargo.toml`/`cfpkg.toml` package metadata)
   2. `$CFPKG_HOME/registry/cache/.../<name>-<version>.crate` and
      `$CFPKG_HOME/cache/.../<name>-<version>.crate` Cargo `.crate` archives
      (default `$CFPKG_HOME` is `$HOME/.cache/cfpkg`)
@@ -354,7 +362,7 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
   written atomically and verified against the sparse-index SHA-256 before
   becoming visible. External crate trees are rejected if they contain
   symlinks, and `.cargo-checksum.json` file hashes are verified when present.
-- External registry/git packages may have `cfabric.toml` or Cargo-only
+- External registry/git packages may have `cfpkg.toml` or Cargo-only
   `Cargo.toml`. Cargo manifests are read in-memory (package metadata, library
   path, direct dependencies, and features); external build scripts are
   disabled and `proc-macro = true` dependency crates are skipped (the Rust
@@ -429,7 +437,7 @@ Unset the variable for normal builds.
 ### Rust packages requiring the standard library
 
 CFabric is the default compiler. For a Rust package with a matching
-`Cargo.toml`, set `toolchain = "cargo"` under `[package]` in `cfabric.toml`
+`Cargo.toml`, set `toolchain = "cargo"` under `[package]` in `cfpkg.toml`
 to use Cargo on the host for `build`, `check`, `test`, and `run`. This requires
 `cargo` on PATH. Pass `--cfabric <path>` to explicitly use CFabric instead.
 
@@ -491,7 +499,7 @@ Use `--stdout` with a single file or `--lang LANGUAGE -` with stdin.
 
 With no paths, formatting starts at the project root. With one path, configuration
 discovery starts there. With multiple paths or stdin it starts in the current
-directory. The nearest directory containing `cfpkg-fmt.toml` or `cfabric.toml`
+directory. The nearest directory containing `cfpkg-fmt.toml` or either package manifest
 wins, with the standalone file taking priority in the same directory.
 `--config PATH` chooses a file explicitly. `--no-config` bypasses discovery and
 requires explicit input. Directory scans skip symlinks, hidden entries, nested
@@ -913,7 +921,7 @@ the cfpkg test suites.
 
 ## V modules
 
-Run `cfpkg import v [directory|v.mod]` to create `cfabric.toml` beside the
+Run `cfpkg import v [directory|v.mod]` to create `cfpkg.toml` beside the
 module. Use `--print` or `--dry-run` to preview and `--force` to replace an
 existing manifest. The importer reads literal module fields and lists external
 dependencies in comments. Install those dependencies separately.
@@ -981,7 +989,7 @@ cfpkg import cargo [--workspace] [--dry-run|--print] [--force]
 ```
 
 Converts Cargo manifests (including workspace roots/members) to
-`cfabric.toml` without modifying Cargo files or sources.
+`cfpkg.toml` without modifying Cargo files or sources.
 
 Supported conversions:
 

@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
     }
     cf_project_refresh(&project);
     if (!project.metadata) {
-        fputs("cfdoc: expected cfabric.toml and cfpkg metadata\n", stderr);
+        fputs("cfdoc: expected cfpkg.toml or cfabric.toml and cfpkg metadata\n", stderr);
         return 1;
     }
     Module *modules = cf_catalog(&project, deps, files ? stdin : NULL, outline, recursive);

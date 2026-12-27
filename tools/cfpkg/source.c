@@ -394,7 +394,7 @@ static int read_package_identity(const char *root, char **out_name,
                                  char **out_version, char *error,
                                  size_t error_size) {
     char *cargo = src_join(root, "Cargo.toml");
-    char *cfabric = src_join(root, "cfabric.toml");
+    char *cfabric = src_join(root, cfpkg_manifest_name(root));
     if (!cargo || !cfabric) {
         free(cargo);
         free(cfabric);
@@ -406,11 +406,11 @@ static int read_package_identity(const char *root, char **out_name,
         rc = read_identity_from_toml(root, "Cargo.toml", out_name,
                                      out_version, error, error_size);
     else if (cfpkg_is_regular_file(cfabric))
-        rc = read_identity_from_toml(root, "cfabric.toml", out_name,
+        rc = read_identity_from_toml(root, cfpkg_manifest_name(root), out_name,
                                      out_version, error, error_size);
     else {
         src_error(error, error_size,
-                  "crate '%s' has neither Cargo.toml nor cfabric.toml", root);
+                  "crate '%s' has no Cargo.toml, cfpkg.toml or cfabric.toml", root);
         rc = -1;
     }
     free(cargo);
@@ -2384,7 +2384,7 @@ fail:
 
 int cfpkg_load_crate_manifest(const char *root, CfPkgManifest **out,
                               char *error, size_t error_size) {
-    char *cfabric = src_join(root, "cfabric.toml");
+    char *cfabric = src_join(root, cfpkg_manifest_name(root));
     if (!cfabric) {
         src_error(error, error_size, "out of memory");
         return -1;

@@ -1130,7 +1130,7 @@ static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
             }
             if (tdeps->value->as.table.count > 0) {
                 diag_warn(conv, file, tentry->line, tentry->column,
-                          "target-specific [%s] under [target.%.*s] applied unconditionally (target conditions are not supported by cfabric.toml)",
+                          "target-specific [%s] under [target.%.*s] applied unconditionally (target conditions are not supported by cfpkg.toml)",
                           section, (int)tentry->key_len, tentry->key);
             }
             for (size_t j = 0; j < tdeps->value->as.table.count; j++) {
@@ -2076,14 +2076,14 @@ static char *find_cargo_upward(void) {
 static void import_help(FILE *out) {
     fputs("Usage: cfpkg import cargo [options] [Cargo.toml]\n"
           "\n"
-          "Convert a Cargo manifest (or workspace) to cfabric.toml.\n"
+          "Convert a Cargo manifest (or workspace) to cfpkg.toml.\n"
           "Existing Cargo.toml, Cargo.lock and sources are left untouched.\n"
           "\n"
           "Options:\n"
           "  --workspace     Convert the workspace root and all member packages\n"
           "  --dry-run       Print generated manifests without writing files\n"
           "  --print         Alias for --dry-run\n"
-          "  --force         Overwrite an existing cfabric.toml\n"
+          "  --force         Overwrite an existing cfpkg.toml\n"
           "  --best-effort   Comment out unsupported deps and continue when possible\n"
           "  -h, --help      Show this help\n",
           out);
@@ -2240,7 +2240,7 @@ int cfpkg_cmd_import_cargo(int argc, char **argv) {
                                              &root_content) != 0)
                 first_status = 1;
         }
-        char *root_out = ic_join(root_dir, "cfabric.toml");
+        char *root_out = ic_join(root_dir, cfpkg_manifest_name(root_dir));
         if (!root_out || outlist_add(&outputs, root_out, &root_content) != 0) {
             diag_error(&conv, manifest_path, 1, 1, "out of memory");
             istr_free(&root_content);
@@ -2281,7 +2281,7 @@ int cfpkg_cmd_import_cargo(int argc, char **argv) {
                                     member_cargo, members.items[i], &content,
                                     0, NULL) != 0)
                     first_status = 1;
-                char *out_path = ic_join(members.items[i], "cfabric.toml");
+                char *out_path = ic_join(members.items[i], cfpkg_manifest_name(members.items[i]));
                 if (!out_path ||
                     outlist_add(&outputs, out_path, &content) != 0) {
                     diag_error(&conv, member_cargo, 1, 1, "out of memory");
@@ -2313,7 +2313,7 @@ int cfpkg_cmd_import_cargo(int argc, char **argv) {
             if (convert_package(&conv, &ctx, root_doc, manifest_path,
                                 root_dir, &content, 0, NULL) != 0)
                 first_status = 1;
-            char *out_path = ic_join(root_dir, "cfabric.toml");
+            char *out_path = ic_join(root_dir, cfpkg_manifest_name(root_dir));
             if (!out_path || outlist_add(&outputs, out_path, &content) != 0) {
                 diag_error(&conv, manifest_path, 1, 1, "out of memory");
                 istr_free(&content);
@@ -2329,7 +2329,7 @@ int cfpkg_cmd_import_cargo(int argc, char **argv) {
         for (size_t i = 0; i < outputs.count; i++) {
             if (cfpkg_path_exists(outputs.items[i].path)) {
                 diag_error(&conv, outputs.items[i].path, 1, 1,
-                           "cfabric.toml already exists (use --force to overwrite)");
+                           "manifest already exists (use --force to overwrite)");
             }
         }
     }

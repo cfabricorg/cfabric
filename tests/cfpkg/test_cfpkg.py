@@ -52,7 +52,7 @@ def simple_manifest(name="demo", extra=""):
 def copy_example(name, dest, ignore_generated_manifests=False):
     patterns = ["target", "cfpkg.lock"]
     if ignore_generated_manifests:
-        patterns.append("cfabric.toml")
+        patterns.extend(["cfpkg.toml", "cfabric.toml"])
     shutil.copytree(
         ROOT / "examples" / name,
         dest,
@@ -103,7 +103,7 @@ def test_import_v():
         mod.write_text("Module {\n name: 'v2048', // example\n version: '1.2.3'\n"
                        " dependencies: [\n 'user.lib', 'other',\n ]\n}\n")
         (root / "2048.v").write_text("module main\nfn main() { println(42) }\n")
-        dest = root / "cfabric.toml"
+        dest = root / "cfpkg.toml"
         res = run(["import", "v", "--print", str(mod)])
         assert res.returncode == 0 and not dest.exists(), res
         assert 'name = "v2048"' in res.stdout and 'version = "1.2.3"' in res.stdout
@@ -133,7 +133,7 @@ def test_import_cpan():
         lib = root / "lib/Demo"
         lib.mkdir(parents=True)
         (lib / "Example.pm").write_text("package Demo::Example; sub value { 42 } 1;")
-        dest = root / "cfabric.toml"
+        dest = root / "cfpkg.toml"
         res = run(["import", "cpan", "--dry-run", str(meta)])
         assert res.returncode == 0 and not dest.exists(), res
         assert 'kind = "lib"' in res.stdout and 'path = "lib/Demo/Example.pm"' in res.stdout
@@ -780,7 +780,7 @@ def test_new_build_run_clean():
         assert res.returncode == 0, res.stderr
         assert "Created binary package 'demo'" in res.stdout
         demo = tmp / "demo"
-        manifest = (demo / "cfabric.toml").read_text()
+        manifest = (demo / "cfpkg.toml").read_text()
         assert 'name = "demo"' in manifest
         assert 'language = "rust"' in manifest
         assert (demo / "src" / "main.rs").is_file()
@@ -854,7 +854,7 @@ def test_scaffold_variants():
         assert res.returncode == 0, res.stderr
         assert "Created library package 'libpkg'" in res.stdout
         libpkg = tmp / "libpkg"
-        manifest = (libpkg / "cfabric.toml").read_text()
+        manifest = (libpkg / "cfpkg.toml").read_text()
         assert 'kind = "lib"' in manifest
         assert (libpkg / "src" / "lib.rs").is_file()
         assert not (libpkg / "src" / "main.rs").exists()
@@ -883,7 +883,7 @@ def test_scaffold_variants():
         res = run(["new", "--name", "custom-name", "weird-dir"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         custom = tmp / "weird-dir"
-        assert 'name = "custom-name"' in (custom / "cfabric.toml").read_text()
+        assert 'name = "custom-name"' in (custom / "cfpkg.toml").read_text()
         res = run(["run"], cwd=custom)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "Hello, world!\n"
@@ -897,7 +897,7 @@ def test_scaffold_variants():
         res = run(["init", "--lib"], cwd=existing)
         assert res.returncode == 0, res.stderr
         assert "Initialized library package 'existing-lib'" in res.stdout
-        assert 'kind = "lib"' in (existing / "cfabric.toml").read_text()
+        assert 'kind = "lib"' in (existing / "cfpkg.toml").read_text()
         assert (existing / "src" / "lib.rs").read_text() == (
             "pub fn value() -> i32 { 7 }\n"
         )
@@ -906,7 +906,7 @@ def test_scaffold_variants():
         assert res.returncode == 0, res.stderr
         assert (tmp / "another" / "src" / "main.rs").is_file()
         assert 'name = "renamed"' in (
-            tmp / "another" / "cfabric.toml"
+            tmp / "another" / "cfpkg.toml"
         ).read_text()
 
         # Workspace scaffolding for new and init.
@@ -915,7 +915,7 @@ def test_scaffold_variants():
         assert "Created workspace at ws" in res.stdout
         ws = tmp / "ws"
         assert (ws / "crates").is_dir()
-        assert 'members = ["crates/*"]' in (ws / "cfabric.toml").read_text()
+        assert 'members = ["crates/*"]' in (ws / "cfpkg.toml").read_text()
         res = run(["new", "--name", "member", "crates/app"], cwd=ws)
         assert res.returncode == 0, res.stderr
         res = run(["run"], cwd=ws)
@@ -930,11 +930,13 @@ def test_scaffold_variants():
         assert "Initialized workspace at ." in res.stdout
         assert (existing_ws / "README.md").read_text() == "keep me\n"
         assert 'members = ["crates/*"]' in (
-            existing_ws / "cfabric.toml"
+            existing_ws / "cfpkg.toml"
         ).read_text()
         assert (existing_ws / "crates").is_dir()
         res = run(["new", "crates/app"], cwd=existing_ws)
         assert res.returncode == 0, res.stderr
+        member = existing_ws / "crates/app"
+        (member / "cfpkg.toml").rename(member / "cfabric.toml")
         res = run(["build"], cwd=existing_ws)
         assert res.returncode == 0, res.stderr
         assert (existing_ws / "target" / "host" / "dev" / "bin" / "app").is_file()
@@ -972,8 +974,8 @@ def test_init_preserves_source():
         )
         res = run(["init"], cwd=project)
         assert res.returncode == 0, res.stderr
-        assert (project / "cfabric.toml").is_file()
-        assert 'name = "existing"' in (project / "cfabric.toml").read_text()
+        assert (project / "cfpkg.toml").is_file()
+        assert 'name = "existing"' in (project / "cfpkg.toml").read_text()
         res = run(["run"], cwd=project)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "custom\n"
@@ -987,11 +989,32 @@ def test_init_preserves_source():
         res = run(["init", "fresh"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         fresh = tmp / "fresh"
-        assert (fresh / "cfabric.toml").is_file()
+        assert (fresh / "cfpkg.toml").is_file()
         assert (fresh / "src" / "main.rs").is_file()
         res = run(["run"], cwd=fresh)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "Hello, world!\n"
+
+
+def test_manifest_precedence():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        app = root / "app"
+        write_project(app, simple_manifest("legacy"))
+        legacy = app / "cfabric.toml"
+        preferred = app / "cfpkg.toml"
+        assert run(["init"], app).returncode != 0
+        assert not preferred.exists()
+        preferred.write_text("invalid TOML")
+        result = run(["build"], app / "src")
+        assert result.returncode != 0 and "cfpkg.toml:1:" in result.stderr, result
+        preferred.write_text(simple_manifest("app"))
+        write_project(root / "base", simple_manifest("base").replace('"bin"', '"lib"'), None)
+        (root / "base/src/lib.rs").write_text("pub fn value() -> i32 { 1 }")
+        result = run(["add", "base", "--path", "../base"], app)
+        assert result.returncode == 0, result.stderr
+        assert 'base = { path = "../base" }' in preferred.read_text()
+        assert legacy.read_text() == simple_manifest("legacy")
 
 
 def test_build_from_subdirectory():
@@ -1008,7 +1031,7 @@ def test_build_failures():
         tmp = Path(tmp)
         res = run(["build"], cwd=tmp)
         assert res.returncode != 0
-        assert "could not find cfabric.toml" in res.stderr
+        assert "could not find cfpkg.toml or cfabric.toml" in res.stderr
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -2246,7 +2269,7 @@ def test_import_cargo_multiple_and_mixed_targets():
         )
         res = run(["import", "cargo"], cwd=tmp)
         assert res.returncode == 0, res.stderr
-        manifest = (tmp / "cfabric.toml").read_text()
+        manifest = (tmp / "cfpkg.toml").read_text()
         assert 'kind = "bin"' in manifest
         assert "[lib]" in manifest
         assert manifest.count("[[bin]]") == 2
@@ -2566,7 +2589,7 @@ def test_import_cargo_dependency_features():
         for pkg in (real, maybe, app):
             res = run(["import", "cargo"], cwd=pkg)
             assert res.returncode == 0, res.stderr
-        manifest = (app / "cfabric.toml").read_text()
+        manifest = (app / "cfpkg.toml").read_text()
         assert 'alias = { path = "../real", package = "real", default-features = false, features = ["magic"] }' in manifest
         assert 'maybe = { path = "../maybe", optional = true }' in manifest
         assert 'with-maybe = ["dep:maybe"]' in manifest
@@ -3134,7 +3157,7 @@ def test_import_cargo_build_scripts():
         )
         res = run(["import", "cargo"], cwd=auto)
         assert res.returncode == 0, res.stderr
-        auto_manifest = (auto / "cfabric.toml").read_text()
+        auto_manifest = (auto / "cfpkg.toml").read_text()
         assert "build =" not in auto_manifest
         res = run(["run"], cwd=auto)
         assert res.returncode == 0, res.stderr
@@ -3160,7 +3183,7 @@ def test_import_cargo_build_scripts():
         )
         res = run(["import", "cargo"], cwd=custom)
         assert res.returncode == 0, res.stderr
-        manifest = (custom / "cfabric.toml").read_text()
+        manifest = (custom / "cfpkg.toml").read_text()
         assert 'build = "tools/gen.rs"' in manifest
         res = run(["run"], cwd=custom)
         assert res.returncode == 0, res.stderr
@@ -3185,7 +3208,7 @@ def test_import_cargo_build_scripts():
         )
         res = run(["import", "cargo"], cwd=disabled)
         assert res.returncode == 0, res.stderr
-        manifest = (disabled / "cfabric.toml").read_text()
+        manifest = (disabled / "cfpkg.toml").read_text()
         assert "build = false" in manifest
         res = run(["run"], cwd=disabled)
         assert res.returncode == 0, res.stderr
@@ -3398,9 +3421,9 @@ def test_import_cargo_target_specific_deps_and_default_members():
         assert res.returncode == 0, res.stderr
         assert "target-specific [dependencies] under [target.cfg(unix)] applied unconditionally" in res.stderr
         assert "ignoring duplicate target-specific dependency 'base'" in res.stderr
-        root = (tmp / "cfabric.toml").read_text()
+        root = (tmp / "cfpkg.toml").read_text()
         assert 'default-members = ["crates/app"]' in root
-        app_manifest = (app / "cfabric.toml").read_text()
+        app_manifest = (app / "cfpkg.toml").read_text()
         assert 'base = { path = "../base" }' in app_manifest
         assert app_manifest.count("base = {") == 1
         assert 'boost = ["base?/magic"]' in app_manifest
@@ -3873,7 +3896,7 @@ def test_import_cargo_basic():
         assert "debug = true" in res.stdout
         assert "ignored package.edition" in res.stderr
         assert "ignored version field for path dependency" in res.stderr
-        assert not (app / "cfabric.toml").exists()
+        assert not (app / "cfpkg.toml").exists()
         assert (app / "Cargo.toml").read_text() == app_cargo
         assert (app / "src" / "main.rs").read_text() == main_rs
 
@@ -3881,7 +3904,7 @@ def test_import_cargo_basic():
         res = run(["import", "cargo"], cwd=lib)
         assert res.returncode == 0, res.stderr
         assert "Wrote " in res.stdout
-        lib_cfabric = (lib / "cfabric.toml").read_text()
+        lib_cfabric = (lib / "cfpkg.toml").read_text()
         assert 'name = "shared"' in lib_cfabric
         assert 'kind = "lib"' in lib_cfabric
         assert '[lib]' in lib_cfabric
@@ -3890,16 +3913,20 @@ def test_import_cargo_basic():
 
         res = run(["import", "cargo", "Cargo.toml"], cwd=app)
         assert res.returncode == 0, res.stderr
-        manifest = (app / "cfabric.toml").read_text()
+        manifest = (app / "cfpkg.toml").read_text()
         assert 'name = "demo-app"' in manifest
         assert "shared = { path = \"../lib\" }" in manifest
 
-        # Refuses to overwrite without --force; --force rewrites.
+        # A forced import preserves the existing manifest name.
+        (app / "cfpkg.toml").rename(app / "cfabric.toml")
         res = run(["import", "cargo"], cwd=app)
         assert res.returncode != 0
         assert "already exists (use --force to overwrite)" in res.stderr
-        res = run(["import", "cargo", "--force"], cwd=app)
+        (app / "cfabric.toml").write_text("# stale")
+        res = run(["import", "cargo", "--force", "Cargo.toml"], cwd=app)
         assert res.returncode == 0, res.stderr
+        assert not (app / "cfpkg.toml").exists()
+        assert (app / "cfabric.toml").read_text() == manifest
 
         # The generated manifests are directly buildable and runnable.
         res = run(["run"], cwd=app)
@@ -3967,18 +3994,18 @@ def test_import_cargo_workspace():
 
         res = run(["import", "cargo", "--workspace"], cwd=tmp)
         assert res.returncode == 0, res.stderr
-        root = (tmp / "cfabric.toml").read_text()
+        root = (tmp / "cfpkg.toml").read_text()
         assert "[workspace]" in root
         assert 'members = ["crates/*"]' in root
         assert 'exclude = ["crates/old"]' in root
         assert root.count("Generated by cfpkg import cargo") == 1
-        assert (app / "cfabric.toml").is_file()
-        assert (shared / "cfabric.toml").is_file()
-        assert not (old / "cfabric.toml").exists()
-        app_manifest = (app / "cfabric.toml").read_text()
+        assert (app / "cfpkg.toml").is_file()
+        assert (shared / "cfpkg.toml").is_file()
+        assert not (old / "cfpkg.toml").exists()
+        app_manifest = (app / "cfpkg.toml").read_text()
         assert 'version = "0.3.0"' in app_manifest
         assert 'shared = { path = "../shared" }' in app_manifest
-        shared_manifest = (shared / "cfabric.toml").read_text()
+        shared_manifest = (shared / "cfpkg.toml").read_text()
         assert 'version = "0.3.0"' in shared_manifest
         assert 'kind = "lib"' in shared_manifest
 
@@ -3987,9 +4014,9 @@ def test_import_cargo_workspace():
         assert res.stdout == "42\n"
 
         # Virtual workspace requires --workspace.
-        for d in (app / "cfabric.toml", shared / "cfabric.toml"):
+        for d in (app / "cfpkg.toml", shared / "cfpkg.toml"):
             d.unlink()
-        (tmp / "cfabric.toml").unlink()
+        (tmp / "cfpkg.toml").unlink()
         res = run(["import", "cargo"], cwd=tmp)
         assert res.returncode != 0
         assert "virtual Cargo workspace" in res.stderr
@@ -4023,7 +4050,7 @@ def test_import_cargo_unsupported_and_best_effort():
         assert "build-dependencies are not supported" in res.stderr
         assert "crates.io dependency" not in res.stderr
         assert "git dependencies are not supported" not in res.stderr
-        assert not (tmp / "cfabric.toml").exists()
+        assert not (tmp / "cfpkg.toml").exists()
 
         res = run(["import", "cargo", "--dry-run", "--best-effort"], cwd=tmp)
         assert res.returncode == 0, res.stderr
@@ -4033,11 +4060,11 @@ def test_import_cargo_unsupported_and_best_effort():
         assert 'tokio = { version = "1" }' in res.stdout
         assert "# TODO: build-dependencies are not supported yet" in res.stdout
         assert "warning:" in res.stderr
-        assert not (tmp / "cfabric.toml").exists()
+        assert not (tmp / "cfpkg.toml").exists()
 
         res = run(["import", "cargo", "--best-effort"], cwd=tmp)
         assert res.returncode == 0, res.stderr
-        manifest = (tmp / "cfabric.toml").read_text()
+        manifest = (tmp / "cfpkg.toml").read_text()
         assert "Best-effort conversion" in manifest
         assert 'serde = { version = "1.0" }' in manifest
         assert 'gitdep = { git = "https://example.com/gitdep.git", rev = "abc123" }' in manifest
@@ -4060,7 +4087,7 @@ def test_import_cargo_unsupported_and_best_effort():
         res = run(["import", "cargo", "--best-effort"], cwd=feat_proj)
         assert res.returncode == 0, res.stderr
         assert "unavailable dependency 'cc'" in res.stderr
-        generated = (feat_proj / "cfabric.toml").read_text()
+        generated = (feat_proj / "cfpkg.toml").read_text()
         assert 'bench_extra = []' in generated
         non_comment = "\n".join(
             line for line in generated.split("[features]")[1].splitlines()
@@ -4646,7 +4673,7 @@ def test_import_cargo_registry_and_git_build():
         )
         res = run(["import", "cargo"], cwd=app)
         assert res.returncode == 0, res.stderr
-        manifest = (app / "cfabric.toml").read_text()
+        manifest = (app / "cfpkg.toml").read_text()
         assert 'helper = { version = "1.2.0" }' in manifest
         assert 'gitdep = { git = "../gitdep" }' in manifest
         res = run(["run"], cwd=app)
@@ -4782,17 +4809,17 @@ def test_examples_cargo_import_demo():
     with tempfile.TemporaryDirectory() as tmp:
         demo = Path(tmp) / "cargo-import-demo"
         copy_example("cargo-import-demo", demo, ignore_generated_manifests=True)
-        assert not list(demo.rglob("cfabric.toml"))
+        assert not list(demo.rglob("cfpkg.toml"))
 
         res = run(["import", "cargo", "--workspace"], cwd=demo)
         assert res.returncode == 0, res.stderr
         assert "ignored package.edition" in res.stderr
-        root = (demo / "cfabric.toml").read_text()
+        root = (demo / "cfpkg.toml").read_text()
         assert "[workspace]" in root
         assert 'members = ["crates/*"]' in root
         assert 'default-members = ["crates/app"]' in root
 
-        app = (demo / "crates" / "app" / "cfabric.toml").read_text()
+        app = (demo / "crates" / "app" / "cfpkg.toml").read_text()
         assert 'version = "0.2.0"' in app
         assert 'checksum = { path = "../checksum" }' in app
         assert ('fancy = { path = "../extra", package = "extra", '
@@ -4800,14 +4827,14 @@ def test_examples_cargo_import_demo():
         assert 'default = ["with-fancy"]' in app
         assert 'with-fancy = ["dep:fancy", "fancy/double"]' in app
 
-        checksum = (demo / "crates" / "checksum" / "cfabric.toml").read_text()
+        checksum = (demo / "crates" / "checksum" / "cfpkg.toml").read_text()
         assert 'kind = "lib"' in checksum
         assert "[lib]" in checksum
         assert 'name = "digest"' in checksum
         assert "adler32 = []" in checksum
-        extra = (demo / "crates" / "extra" / "cfabric.toml").read_text()
+        extra = (demo / "crates" / "extra" / "cfpkg.toml").read_text()
         assert "double = []" in extra
-        assert (demo / "crates" / "tools" / "cfabric.toml").is_file()
+        assert (demo / "crates" / "tools" / "cfpkg.toml").is_file()
 
         expected_default = (
             "crc32: 3421780262\n"
@@ -4914,7 +4941,7 @@ def test_all_frontend_providers():
             app, math = Path(tmp) / "swapp", Path(tmp) / "mathobjc"
             assert run(["new", "--lang", "swift", str(app)]).returncode == 0
             assert run(["new", "--lang", "objc", "--lib", str(math)]).returncode == 0
-            with (app / "cfabric.toml").open("a") as f:
+            with (app / "cfpkg.toml").open("a") as f:
                 f.write('\n[dependencies]\nmathobjc = { path = "../mathobjc" }\n')
             (app / "src/main.swift").write_text(
                 '@_extern(c) func add(_ a: Int, _ b: Int) -> Int\nprint(add(20, 22))\n')
@@ -4926,7 +4953,7 @@ def test_all_frontend_providers():
             app, math = Path(tmp) / "app", Path(tmp) / "math"
             assert run(["new", "--lang", "typescript", str(app)]).returncode == 0
             assert run(["new", "--lang", "c", "--lib", str(math)]).returncode == 0
-            with (app / "cfabric.toml").open("a") as f:
+            with (app / "cfpkg.toml").open("a") as f:
                 f.write('\n[dependencies]\nmath = { path = "../math" }\n')
             (app / "src/Math.ts").write_text(
                 'import type { Int32, NativeModule } from "cfabric:native";\n'
@@ -5342,8 +5369,8 @@ def test_import_swiftpm():
         sample = ROOT / "examples/swift"
         for name in ("Package.swift", "dice.swift"):
             shutil.copy(sample / name, root)
-        dest = root / "cfabric.toml"
-        expected = (sample / dest.name).read_text()
+        dest = root / "cfpkg.toml"
+        expected = (sample / "cfabric.toml").read_text()
         r = run(["import", "swiftpm", "--print", str(root / "Package.swift")])
         assert r.returncode == 0 and r.stdout == expected and not dest.exists(), r
         r = run(["import", "swiftpm"], root)
@@ -5384,7 +5411,7 @@ let package = Package(name: "Suite", targets: [
         (tests / "Tests.swift").touch()
         r = run(["import", "swiftpm"], root)
         assert r.returncode == 0, r.stderr
-        dest = root / "cfabric.toml"
+        dest = root / "cfpkg.toml"
         text = dest.read_text()
         assert 'path = "App/Answer.swift"' in text and '"App/main.swift"' in text, text
         assert 'Ignored.swift' not in text and 'Tests.swift' not in text
@@ -5465,6 +5492,7 @@ def main():
         test_new_existing_path_fails,
         test_init_preserves_source,
         test_scaffold_variants,
+        test_manifest_precedence,
         test_build_from_subdirectory,
         test_build_failures,
         test_cargo_toolchain,

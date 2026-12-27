@@ -25,7 +25,7 @@ int main(void) {
 }
 ```
 
-and `cfabric.toml`:
+and `cfpkg.toml`:
 
 ```toml
 [package]
@@ -51,7 +51,7 @@ so target entry points use the manifest's language rather than guessing
 from their filenames. The metadata includes the package graph, local path
 dependencies and targets. Clients can request refreshed metadata with
 `cfabric/project` (no parameters; returns the metadata object or null).
-Saving an open `cfabric.toml` also refreshes this metadata. For loose files
+Saving an open `cfpkg.toml` or `cfabric.toml` also refreshes this metadata. For loose files
 without a manifest, the editor's language ID selects the frontend.
 
 The server never calls `cfpkg build`, `run` or `check`, a build script,
@@ -63,7 +63,7 @@ under the workspace and document directory. It does not emit or execute code.
 
 The server uses the nearest enclosing package in the project metadata.
 For `toolchain = "cc"`, it searches the directories listed in
-`[build].includes` in `cfabric.toml` before any profile include paths.
+`[build].includes` in `cfpkg.toml` before any profile include paths.
 It then reads `-I` and `--grow-buffers` from `[profile.dev]` and
 `[profile.lsp]`, in that order. This also applies to files outside the
 package's build targets.
@@ -109,7 +109,7 @@ endif
 ```
 
 Use `:LspDocumentSymbol` for the outline and `:LspDocumentDiagnostics`
-for diagnostics. Start Vim in the directory containing `cfabric.toml`.
+for diagnostics. Start Vim in the directory containing `cfpkg.toml`.
 
 ## Neovim 0.11+
 
@@ -119,7 +119,7 @@ No language-server plugin is needed. Add to `init.lua`:
 vim.lsp.config('cfabric', {
   cmd = { 'cfabric', 'lsp' },
   filetypes = { 'c', 'typescript' },
-  root_markers = { 'cfabric.toml', '.git' },
+  root_markers = { 'cfpkg.toml', 'cfabric.toml', '.git' },
 })
 vim.lsp.enable('cfabric')
 ```

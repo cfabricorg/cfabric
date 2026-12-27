@@ -94,7 +94,7 @@ still require the declared machine type.
   - `json` (`dumps`, `get_str`, `get_i64` on `cfrt_json_*`)
 - **Additional syntax & dynamic CORE**: `with <expr> [as <var>]:` context managers (`open()` auto-close + `__enter__`/`__exit__`), keyword arguments at call sites, parenthesized tuple literals + `for a, b in iter:` unpacking, module-level globals, `CfDynBox` tagged values, dict methods (`.pop/.setdefault/.update/.keys/.values`), multiple inheritance with C3 MRO (`class D(B, C):`), `getattr`/`setattr`/`hasattr`/`delattr`/`issubclass`, `cls.__name__`, `obj.__class__`, `__init_subclass__`, `async def` / `await` / `asyncio.run` on `CF_RT_GROUP_ASYNC` (`cfrt_fiber_*`).
 - **Built-in native HTTP/1.1 (`CF_RT_GROUP_HTTP`)**: optional, **enabled by default** (`CF_RT_HTTP ?= 1`; disable with `make CF_RT_HTTP=0`). Exposes `cf_http.{app,route,route_match,query_get,dispatch,serve}` backed by a reusable, zero-`pthread` **`poll()`-multiplexed** POSIX keep-alive router & TCP server (up to 64 concurrent sockets, query-string & POST/PUT body parsing) in `src/runtime/http/http_core.{h,c}`, **shared across both Python and TypeScript** frontends.
-- **PyPI `requirements.txt` support**: `cfpkg import requirements` parses standard `pip` `requirements.txt`, downloads pure-Python `.whl`/`.tar.gz` archives from PyPI, verifies SHA-256 via `tools/cfpkg/sha256.c`, unpacks to `vendor/<pkg>/`, and wires them into `cfabric.toml` (tested end-to-end on unmodified PyPI `roman==4.2` in [`examples/cfpkg-pypi-demo`](../examples/cfpkg-pypi-demo)).
+- **PyPI `requirements.txt` support**: `cfpkg import requirements` parses standard `pip` `requirements.txt`, downloads pure-Python `.whl`/`.tar.gz` archives from PyPI, verifies SHA-256 via `tools/cfpkg/sha256.c`, unpacks to `vendor/<pkg>/`, and wires them into the package manifest (tested end-to-end on unmodified PyPI `roman==4.2` in [`examples/cfpkg-pypi-demo`](../examples/cfpkg-pypi-demo)).
 - **Hybrid `pyhost` + Auto-JIT (`--py-hybrid`)**: `dlopen()`s `libpython` via Stable ABI (`abi3`, zero compile-time `<Python.h>` dependency) to run unmodified PyPI `fastapi`/`pydantic`/`uvicorn`/`django` while automatically JIT-compiling eligible functions straight to native ARM64 via a zero-`ctypes` **`METH_FASTCALL` C trampoline** (runtime `ob_type` self-check, automatic `ctypes`/CPython fallback, arity `0..6` `int`/`float`/mixed signatures, loop + self-recursion + pure call-graph cost gate, `if <cond>: raise ...` guard fallback, `__code__` pre-filter, `PyUnicode_*` ABI readiness).
 - **Execution Modes** (4 modes):
   1. In-process JIT (`./cfabric file.py`)
@@ -141,7 +141,7 @@ cfpkg run
 cfpkg tree
 cfpkg test -p py_math
 
-# Convert a PEP 621 pyproject.toml to cfabric.toml
+# Convert a PEP 621 pyproject.toml to cfpkg.toml
 cfpkg import pyproject --dry-run pyproject.toml
 
 # Fetch & SHA-256-verify pure-Python deps from requirements.txt into vendor/

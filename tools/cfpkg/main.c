@@ -17,6 +17,8 @@
 static void print_help(FILE *out) {
     fputs("Usage: cfpkg <command> [options]\n"
           "\n"
+          "Uses cfpkg.toml, falling back to cfabric.toml in the same directory.\n"
+          "\n"
           "Commands:\n"
           "  new <path>       Create a new binary package\n"
           "  init [path]      Create a package in an existing directory\n"
@@ -31,8 +33,8 @@ static void print_help(FILE *out) {
           "  fmt              Format source files or check their formatting\n"
           "  features         Inspect package features and their activation\n"
           "  metadata         Print package metadata as JSON\n"
-          "  add              Add a path dependency to cfabric.toml\n"
-          "  remove           Remove a dependency from cfabric.toml\n"
+          "  add              Add a path dependency to cfpkg.toml\n"
+          "  remove           Remove a dependency from cfpkg.toml\n"
           "  distcheck        Build and verify an extracted release\n"
           "  dist             Create a versioned source release and checksum\n"
           "  package          Create a source archive for a standalone package\n"
@@ -87,12 +89,12 @@ static int extra_argument(const char *command, int argc, char **argv) {
 static int cmd_import(int argc, char **argv) {
     const char *usage =
         "Usage: cfpkg import <source> [options] [path]\n"
-        "  cargo         Convert Cargo.toml to cfabric.toml\n"
-        "  swiftpm       Convert a local SwiftPM executable to cfabric.toml\n"
-        "  pyproject     Convert pyproject.toml to cfabric.toml\n"
+        "  cargo         Convert Cargo.toml to cfpkg.toml\n"
+        "  swiftpm       Convert a local SwiftPM executable to cfpkg.toml\n"
+        "  pyproject     Convert pyproject.toml to cfpkg.toml\n"
         "  requirements  Fetch PyPI dependencies from requirements.txt into vendor/\n"
-        "  v             Convert a V module (v.mod) to cfabric.toml\n"
-        "  cpan          Convert Perl META.json or cpanfile to cfabric.toml\n"
+        "  v             Convert a V module (v.mod) to cfpkg.toml\n"
+        "  cpan          Convert Perl META.json or cpanfile to cfpkg.toml\n"
         "Run 'cfpkg import <source> --help' for source-specific options.\n";
     if (argc < 3) {
         fputs(usage, stderr);

@@ -17,13 +17,13 @@
 static const char *const import_pyproject_help =
     "Usage: cfpkg import pyproject [options] [pyproject.toml]\n"
     "\n"
-    "Convert a PEP 621 pyproject.toml manifest to cfabric.toml without\n"
+    "Convert a PEP 621 pyproject.toml manifest to cfpkg.toml without\n"
     "modifying pyproject.toml or Python sources.\n"
     "\n"
     "Options:\n"
-    "  --dry-run        Validate and print the generated cfabric.toml\n"
+    "  --dry-run        Validate and print the generated cfpkg.toml\n"
     "  --print          Alias for --dry-run\n"
-    "  --force          Overwrite existing cfabric.toml\n"
+    "  --force          Overwrite existing cfpkg.toml\n"
     "  --best-effort    Warn and skip unsupported dependencies instead of failing\n"
     "  -h, --help       Show this help\n";
 
@@ -440,7 +440,7 @@ int cfpkg_cmd_import_pyproject(int argc, char **argv) {
         free(pkg_dir);
         return 0;
     }
-    char *target = ip_join(pkg_dir, "cfabric.toml");
+    char *target = ip_join(pkg_dir, cfpkg_manifest_name(pkg_dir));
     if (!target) {
         ip_error("out of memory");
         free(out.data);

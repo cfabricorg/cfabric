@@ -752,9 +752,13 @@ static void scan(Package *pkg, const char *path, enum ScanMode mode) {
     if (S_ISDIR(st.st_mode)) {
         if (mode == FILE_ONLY || mode == TARGET) return;
         char child[PATH_MAX];
-        if (strcmp(path, pkg->root) && snprintf(child, sizeof child, "%s/cfabric.toml", path) < PATH_MAX &&
-            !access(child, F_OK))
-            return;
+        if (strcmp(path, pkg->root)) {
+            const char *names[] = {"cfpkg.toml", "cfabric.toml"};
+            for (size_t i = 0; i < 2; i++)
+                if (snprintf(child, sizeof child, "%s/%s", path, names[i]) < PATH_MAX &&
+                    !access(child, F_OK))
+                    return;
+        }
         DIR *d = opendir(path);
         if (!d) return;
         struct dirent *e;

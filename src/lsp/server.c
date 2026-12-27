@@ -443,7 +443,7 @@ static bool dispatch(Server *s, const Json *j) {
         size_t td = json_get(j, params, "textDocument");
         char *uri = json_string(j, json_get(j, td, "uri"));
         const char *base = uri ? strrchr(uri, '/') : NULL;
-        if (base && !strcmp(base, "/cfabric.toml")) cf_project_refresh(&s->index);
+        if (base && (!strcmp(base, "/cfpkg.toml") || !strcmp(base, "/cfabric.toml"))) cf_project_refresh(&s->index);
         free(uri);
     } else if (!strcmp(method, "textDocument/documentSymbol") && id) {
         Document **at = document(s, j, params);

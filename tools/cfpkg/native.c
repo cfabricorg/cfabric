@@ -984,7 +984,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     size_t len;
     CfPkgTomlError err;
     if (!dir) return -1;
-    char *manifest_path = fmt("%s/cfabric.toml", dir);
+    char *manifest_path = fmt("%s/%s", dir, cfpkg_manifest_name(dir));
     int read_status = cfpkg_read_file(manifest_path, &text, &len, error, sizeof(error));
     free(manifest_path);
     if (read_status) {

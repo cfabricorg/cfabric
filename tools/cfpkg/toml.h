@@ -1,4 +1,4 @@
-/* Minimal TOML subset shared by cfabric.toml validation and Cargo import.
+/* Minimal TOML subset shared by manifest validation and Cargo import.
  *
  * Supported syntax: tables, arrays of tables, dotted keys, inline tables,
  * arrays, basic/literal/multiline strings, integers and booleans. Floats and

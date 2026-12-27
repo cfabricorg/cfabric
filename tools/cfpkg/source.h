@@ -18,7 +18,7 @@ int cfpkg_resolve_dependency(const char *workspace_base, const char *manifest_di
                              char **out_git_url, char **out_git_rev,
                              char *error, size_t error_size);
 
-/* Load cfabric.toml or, when absent, a Cargo.toml as a library manifest. */
+/* Load the package manifest or, when absent, a Cargo.toml as a library manifest. */
 int cfpkg_load_crate_manifest(const char *root, CfPkgManifest **out,
                               char *error, size_t error_size);
 

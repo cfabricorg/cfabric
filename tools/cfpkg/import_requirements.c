@@ -363,7 +363,7 @@ static void print_help(FILE *out) {
     fputs("Usage: cfpkg import requirements [requirements.txt] [options]\n"
           "\n"
           "Parse requirements.txt, download pure-Python wheels/sdists from PyPI,\n"
-          "verify SHA-256, unpack into vendor/<pkg>/, and add path deps to cfabric.toml.\n"
+          "verify SHA-256, unpack into vendor/<pkg>/, and add path deps to the package manifest.\n"
           "\n"
           "Options:\n"
           "  --vendor-dir <dir>  Output vendor directory (default: vendor)\n"
@@ -431,6 +431,7 @@ int cfpkg_cmd_import_requirements(int argc, char **argv) {
         return 1;
     }
 
+    const char *project_manifest = cfpkg_manifest_name(".");
     for (size_t i = 0; i < req_count; i++) {
         const CfPkgReq *r = &reqs[i];
         char pkg_dir[CFPKG_PATH_MAX];
@@ -439,13 +440,13 @@ int cfpkg_cmd_import_requirements(int argc, char **argv) {
         char rel_vendor[CFPKG_PATH_MAX];
         path_fmt(pkg_dir, sizeof(pkg_dir), "%s/%s", vendor_dir, r->mod_name);
         path_fmt(stamp_path, sizeof(stamp_path), "%s/.cfpkg-sha256", pkg_dir);
-        path_fmt(manifest_out, sizeof(manifest_out), "%s/cfabric.toml", pkg_dir);
+        path_fmt(manifest_out, sizeof(manifest_out), "%s/%s", pkg_dir, cfpkg_manifest_name(pkg_dir));
         path_fmt(rel_vendor, sizeof(rel_vendor), "%s/%s", vendor_dir, r->mod_name);
 
         if (offline && cfpkg_is_regular_file(manifest_out)) {
             printf("cfpkg: using vendored %s (offline)\n", r->mod_name);
-            if (cfpkg_is_regular_file("cfabric.toml"))
-                ensure_dep_in_manifest("cfabric.toml", r->mod_name, rel_vendor, err, sizeof(err));
+            if (cfpkg_is_regular_file(project_manifest))
+                ensure_dep_in_manifest(project_manifest, r->mod_name, rel_vendor, err, sizeof(err));
             continue;
         }
 
@@ -485,8 +486,8 @@ int cfpkg_cmd_import_requirements(int argc, char **argv) {
             if (!strcmp(old_sha, expected_sha)) {
                 free(old_sha);
                 printf("cfpkg: %s==%s already vendored (sha256 ok)\n", r->name, ver);
-                if (cfpkg_is_regular_file("cfabric.toml"))
-                    ensure_dep_in_manifest("cfabric.toml", r->mod_name, rel_vendor, err, sizeof(err));
+                if (cfpkg_is_regular_file(project_manifest))
+                    ensure_dep_in_manifest(project_manifest, r->mod_name, rel_vendor, err, sizeof(err));
                 continue;
             }
             free(old_sha);
@@ -564,8 +565,8 @@ int cfpkg_cmd_import_requirements(int argc, char **argv) {
             fprintf(stderr, "cfpkg: error: %s\n", err);
             return 1;
         }
-        if (cfpkg_is_regular_file("cfabric.toml")) {
-            if (ensure_dep_in_manifest("cfabric.toml", r->mod_name, rel_vendor, err, sizeof(err)) != 0) {
+        if (cfpkg_is_regular_file(project_manifest)) {
+            if (ensure_dep_in_manifest(project_manifest, r->mod_name, rel_vendor, err, sizeof(err)) != 0) {
                 cfpkg_reqs_free(reqs, req_count);
                 fprintf(stderr, "cfpkg: error: %s\n", err);
                 return 1;

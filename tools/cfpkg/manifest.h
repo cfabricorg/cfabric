@@ -117,7 +117,7 @@ typedef struct CfPkgManifestError {
     char message[240];
 } CfPkgManifestError;
 
-/* Parse and strictly validate a cfabric.toml document. Returns 0 on success
+/* Parse and strictly validate a package manifest. Returns 0 on success
  * and stores an allocated manifest in *out. On failure returns -1 and fills
  * *error; *out is unchanged. */
 int cfpkg_manifest_parse(const char *source, size_t length,

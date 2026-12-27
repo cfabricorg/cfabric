@@ -7,7 +7,7 @@ dependency, and a second binary excluded from the default selection. The source
 workspace also builds and tests with Cargo (`cargo test --workspace`).
 
 Only `Cargo.toml` files and sources are checked in. `cfpkg import cargo`
-generates `cfabric.toml` files, so run the conversion in a disposable copy:
+generates `cfpkg.toml` files, so run the conversion in a disposable copy:
 
 ```sh
 tmp=$(mktemp -d)

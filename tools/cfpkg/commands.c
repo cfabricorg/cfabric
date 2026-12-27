@@ -104,7 +104,7 @@ static int win_dprintf(int fd, const char *fmt, ...) {
 static const char *const new_help =
     "Usage: cfpkg new [options] <path>\n"
     "\n"
-    "Create a new package directory with cfabric.toml and a starter source.\n"
+    "Create a new package directory with cfpkg.toml and a starter source.\n"
     "\n"
     "Options:\n"
     "  --lib              Create a library package (default: binary)\n"
@@ -116,7 +116,7 @@ static const char *const new_help =
 static const char *const init_help =
     "Usage: cfpkg init [options] [path]\n"
     "\n"
-    "Create cfabric.toml and a starter source in an existing directory (default: .).\n"
+    "Create cfpkg.toml and a starter source in an existing directory (default: .).\n"
     "Existing source files are left untouched.\n"
     "\n"
     "Options:\n"
@@ -267,6 +267,10 @@ static char *join_path(const char *left, const char *right) {
     return joined;
 }
 
+static char *package_manifest_path(const char *dir) {
+    return join_path(dir, cfpkg_manifest_name(dir));
+}
+
 static const char *base_name(const char *path) {
     const char *slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
@@ -401,7 +405,7 @@ static int write_scaffold_manifest(const char *dir, const char *name,
                                    const char *source_name,
                                    const char *source_text, int preserve_source,
                                    char *error, size_t error_size) {
-    char *manifest_path = join_path(dir, "cfabric.toml");
+    char *manifest_path = package_manifest_path(dir);
     char *src_dir = join_path(dir, "src");
     char *source_path = src_dir ? join_path(src_dir, source_name) : NULL;
     if (!manifest_path || !src_dir || !source_path) {
@@ -474,7 +478,7 @@ int cfpkg_cmd_new(int argc, char **argv) {
             free(dir);
             return 1;
         }
-        char *manifest_path = join_path(dir, "cfabric.toml");
+        char *manifest_path = package_manifest_path(dir);
         char *crates_dir = join_path(dir, "crates");
         int status = 0;
         if (!manifest_path || !crates_dir ||
@@ -562,14 +566,14 @@ int cfpkg_cmd_init(int argc, char **argv) {
         errorf("out of memory");
         return 1;
     }
-    char *manifest_path = join_path(dir, "cfabric.toml");
+    char *manifest_path = package_manifest_path(dir);
     if (!manifest_path) {
         errorf("out of memory");
         free(dir);
         return 1;
     }
     if (cfpkg_path_exists(manifest_path)) {
-        errorf("cfabric.toml already exists in '%s'", dir);
+        errorf("%s already exists in '%s'", base_name(manifest_path), dir);
         free(manifest_path);
         free(dir);
         return 1;
@@ -1991,7 +1995,7 @@ static int glob_walk_members(const char *cur_abs, const char *pattern_rest,
                              DirList *out, char *error, size_t error_size) {
     while (*pattern_rest == '/') pattern_rest++;
     if (!*pattern_rest) {
-        char *manifest = join_path(cur_abs, "cfabric.toml");
+        char *manifest = package_manifest_path(cur_abs);
         if (!manifest) {
             snprintf(error, error_size, "out of memory");
             return -1;
@@ -2056,7 +2060,7 @@ static int glob_walk_members(const char *cur_abs, const char *pattern_rest,
 
 static int load_manifest_at(const char *root_abs, CfPkgManifest **out,
                             char *error, size_t error_size) {
-    char *manifest_path = join_path(root_abs, "cfabric.toml");
+    char *manifest_path = package_manifest_path(root_abs);
     if (!manifest_path) {
         snprintf(error, error_size, "out of memory");
         return -1;
@@ -2240,7 +2244,7 @@ static char *discover_workspace_root(const char *pkg_root_abs,
         if (!slash) break;
         if (slash == dir) dir[1] = '\0';
         else *slash = '\0';
-        char *manifest_path = join_path(dir, "cfabric.toml");
+        char *manifest_path = package_manifest_path(dir);
         if (!manifest_path) break;
         int has_manifest = cfpkg_is_regular_file(manifest_path);
         free(manifest_path);
@@ -2366,7 +2370,7 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
         if (watch && at_root && !strcmp(name, "compile_commands.json")) continue;
         if (!strcmp(name, "target") || !strcmp(name, "cfpkg.lock")) {
             if (at_root) continue;
-            char *manifest = join_path(dir_path, "cfabric.toml");
+            char *manifest = package_manifest_path(dir_path);
             if (!manifest) {
                 snprintf(error, error_size, "out of memory");
                 status = -1;
@@ -2781,7 +2785,7 @@ static int load_package(LoadedPackage *out) {
         errorf("%s", error);
         return 1;
     }
-    char *manifest_path = join_path(out->root, "cfabric.toml");
+    char *manifest_path = package_manifest_path(out->root);
     if (!manifest_path) {
         errorf("out of memory");
         free_loaded(out);
@@ -2799,7 +2803,7 @@ static int load_package(LoadedPackage *out) {
     CfPkgManifestError manifest_error;
     if (cfpkg_manifest_parse(source, source_len, &out->manifest,
                              &manifest_error) != 0) {
-        fprintf(stderr, "cfabric.toml:%d:%d: error: %s\n",
+        fprintf(stderr, "%s:%d:%d: error: %s\n", base_name(manifest_path),
                 manifest_error.line, manifest_error.column,
                 manifest_error.message);
         free(source);
@@ -3703,7 +3707,7 @@ static int compute_target_graph_cache_key(const LoadedPackage *pkg,
         cache_hash_kv(&ctx, "opt", features->activation.active_optional[i]);
     for (size_t i = 0; i < features->activation.dep_feature_spec_count; i++)
         cache_hash_kv(&ctx, "spec", features->activation.dep_feature_specs[i]);
-    char *manifest = join_path(pkg->root, "cfabric.toml");
+    char *manifest = package_manifest_path(pkg->root);
     if (!manifest) {
         snprintf(error, error_size, "out of memory");
         return -1;
@@ -3711,7 +3715,7 @@ static int compute_target_graph_cache_key(const LoadedPackage *pkg,
     cache_hash_file_or_text(&ctx, "manifest", manifest, error, error_size);
     free(manifest);
     if (pkg->workspace_root) {
-        char *ws_manifest = join_path(pkg->workspace_root, "cfabric.toml");
+        char *ws_manifest = package_manifest_path(pkg->workspace_root);
         if (!ws_manifest) {
             snprintf(error, error_size, "out of memory");
             return -1;
@@ -4488,7 +4492,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(build_root);
             return -1;
         }
-        char *manifest_path = join_path(node->root, "cfabric.toml");
+        char *manifest_path = package_manifest_path(node->root);
         if (!manifest_path) {
             snprintf(error, error_size, "out of memory");
             free(script_abs);
@@ -6900,7 +6904,7 @@ int cfpkg_watch_build(int argc, char **argv) {
         } else {
             /* Snapshot *before* dispatch, so edits made while compiling are
              * still visible on the next poll. The build remains synchronous. */
-            char *manifest_path = join_path(root, "cfabric.toml");
+            char *manifest_path = package_manifest_path(root);
             int status = 1;
             if (manifest_path && cfpkg_is_regular_file(manifest_path) &&
                 chdir(root) == 0)
@@ -7489,7 +7493,7 @@ static int meta_load_package(MetaPkgList *list, const char *dir,
         }
     }
     CfPkgManifest *manifest = NULL;
-    char *mdir_path = join_path(root, "cfabric.toml");
+    char *mdir_path = package_manifest_path(root);
     if (!mdir_path) {
         free(root);
         snprintf(error, error_size, "out of memory");
@@ -8247,7 +8251,7 @@ metadata_cleanup:
 static void add_help(FILE *out) {
     fputs("Usage: cfpkg add <dependency> --path <path> [options]\n"
           "\n"
-          "Add or update a path dependency in cfabric.toml.\n"
+          "Add or update a path dependency in cfpkg.toml.\n"
           "\n"
           "Options:\n"
           "  --path <path>             Path to the local dependency package\n"
@@ -8263,7 +8267,7 @@ static void add_help(FILE *out) {
 static void remove_help(FILE *out) {
     fputs("Usage: cfpkg remove <dependency> [--dev]\n"
           "\n"
-          "Remove a dependency from cfabric.toml.\n"
+          "Remove a dependency from cfpkg.toml.\n"
           "\n"
           "Options:\n"
           "  --dev       Remove from [dev-dependencies]\n"
@@ -8737,7 +8741,7 @@ int cfpkg_cmd_add(int argc, char **argv) {
         free(root);
         return 1;
     }
-    char *manifest_path = join_path(root_abs, "cfabric.toml");
+    char *manifest_path = package_manifest_path(root_abs);
     char *source = NULL;
     size_t source_len = 0;
     if (!manifest_path ||
@@ -8770,7 +8774,7 @@ int cfpkg_cmd_add(int argc, char **argv) {
     CfPkgManifest *check = NULL;
     CfPkgManifestError merr;
     if (cfpkg_manifest_parse(new_text, new_len, &check, &merr) != 0) {
-        errorf("cfabric.toml validation failed: %s", merr.message);
+        errorf("%s validation failed: %s", manifest_path, merr.message);
         cfpkg_manifest_free(check);
         free(new_text);
         free(source);
@@ -8905,7 +8909,7 @@ int cfpkg_cmd_remove(int argc, char **argv) {
             }
         }
     }
-    char *manifest_path = join_path(root_abs, "cfabric.toml");
+    char *manifest_path = package_manifest_path(root_abs);
     char *source = NULL;
     size_t source_len = 0;
     if (!manifest_path ||
@@ -8935,7 +8939,7 @@ int cfpkg_cmd_remove(int argc, char **argv) {
     CfPkgManifest *check = NULL;
     CfPkgManifestError merr;
     if (cfpkg_manifest_parse(new_text, new_len, &check, &merr) != 0) {
-        errorf("cfabric.toml validation failed: %s", merr.message);
+        errorf("%s validation failed: %s", manifest_path, merr.message);
         cfpkg_manifest_free(check);
         free(new_text);
         free(source);
@@ -9588,11 +9592,12 @@ int cfpkg_cmd_dist(int argc, char **argv) {
         errorf("%s", error);
         goto done;
     }
+    const char *name = cfpkg_manifest_name(root);
     int manifest = 0;
     for (size_t i = 0; i < files.count; i++)
-        if (!strcmp(files.items[i].rel, "cfabric.toml")) manifest = 1;
+        if (!strcmp(files.items[i].rel, name)) manifest = 1;
     if (!manifest) {
-        errorf("cfabric.toml is absent from the distribution file list");
+        errorf("%s is absent from the distribution file list", name);
         goto done;
     }
     if (list) {

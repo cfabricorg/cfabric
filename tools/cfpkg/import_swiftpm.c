@@ -148,7 +148,7 @@ int cfpkg_cmd_import_swiftpm(int argc, char **argv) {
     const char *selected = NULL;
     char *dir = NULL;
     const char *usage = "Usage: cfpkg import swiftpm [--dry-run|--print] [--target NAME] [--sources-only] [directory|Package.swift]\n"
-                        "Evaluate a trusted local SwiftPM manifest and create cfabric.toml.\n"
+                        "Evaluate a trusted local SwiftPM manifest and create cfpkg.toml.\n"
                         "  --target NAME   Select an executable target by name.\n"
                         "  --sources-only  Omit target dependencies and list them in comments.\n";
     for (int i = 2; i < argc; i++) {
@@ -169,7 +169,7 @@ int cfpkg_cmd_import_swiftpm(int argc, char **argv) {
         else *slash = 0;
     }
     char dest[CFPKG_PATH_MAX];
-    if (snprintf(dest, sizeof(dest), "%s/cfabric.toml", dir) >= (int)sizeof(dest)) {
+    if (snprintf(dest, sizeof(dest), "%s/%s", dir, cfpkg_manifest_name(dir)) >= (int)sizeof(dest)) {
         fprintf(stderr, "cfpkg: package path too long\n");
         return 1;
     }

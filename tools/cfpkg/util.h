@@ -23,7 +23,11 @@ int cfpkg_path_exists(const char *path);
 int cfpkg_is_regular_file(const char *path);
 int cfpkg_is_directory(const char *path);
 
-/* Finds the nearest ancestor directory containing cfabric.toml. Returns an
+/* Prefer cfpkg.toml for new packages and when both manifests exist.
+ * Preserve an existing cfabric.toml on edits and forced imports. */
+const char *cfpkg_manifest_name(const char *dir);
+
+/* Finds the nearest ancestor directory containing either package manifest. Returns an
  * allocated absolute directory path, or NULL with error set. */
 char *cfpkg_find_package_root(char *error, size_t error_size);
 

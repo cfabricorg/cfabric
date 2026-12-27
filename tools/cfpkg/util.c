@@ -722,6 +722,17 @@ int cfpkg_is_directory(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+const char *cfpkg_manifest_name(const char *dir) {
+    char path[CFPKG_PATH_MAX + sizeof("/cfabric.toml")];
+    if (snprintf(path, sizeof(path), "%s/cfpkg.toml", dir) < (int)sizeof(path) &&
+        cfpkg_path_exists(path))
+        return "cfpkg.toml";
+    if (snprintf(path, sizeof(path), "%s/cfabric.toml", dir) < (int)sizeof(path) &&
+        cfpkg_path_exists(path))
+        return "cfabric.toml";
+    return "cfpkg.toml";
+}
+
 char *cfpkg_find_package_root(char *error, size_t error_size) {
     char cwd[4096];
     if (!getcwd(cwd, sizeof(cwd))) {
@@ -742,7 +753,7 @@ char *cfpkg_find_package_root(char *error, size_t error_size) {
             free(dir);
             return NULL;
         }
-        snprintf(manifest, length, "%s/cfabric.toml", dir);
+        snprintf(manifest, length, "%s/%s", dir, cfpkg_manifest_name(dir));
         int found = cfpkg_is_regular_file(manifest);
         free(manifest);
         if (found) return dir;
@@ -758,7 +769,7 @@ char *cfpkg_find_package_root(char *error, size_t error_size) {
     }
     free(dir);
     set_error(error, error_size,
-              "could not find cfabric.toml in current directory or any parent");
+              "could not find cfpkg.toml or cfabric.toml in current directory or any parent");
     return NULL;
 }
 

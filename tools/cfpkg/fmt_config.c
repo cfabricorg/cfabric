@@ -35,7 +35,7 @@ static char *discover(const char *start, char **root) {
     if (!dir) die("cannot resolve '%s'", start);
     if (!cfpkg_is_directory(dir)) parent(dir);
     do {
-        const char *names[] = {"cfpkg-fmt.toml", "cfabric.toml", NULL};
+        const char *names[] = {"cfpkg-fmt.toml", cfpkg_manifest_name(dir), NULL};
         for (size_t i = 0; names[i]; i++) {
             char *path = fmt("%s/%s", dir, names[i]);
             if (cfpkg_is_regular_file(path)) {
