@@ -9800,6 +9800,23 @@ if let data = try? encoder.encode(3) { print(data.count) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_data_text():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let text = "a\0é"
+print(String(data: Data(text.utf8), encoding: .utf8) == text)
+print(String(data: Data(), encoding: .utf8) == "")
+print(String(data: Data("é".utf8.prefix(1)), encoding: .utf8) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13247,6 +13264,7 @@ def run_fast_tier(s2_cases):
     check_optional_string_case()
     check_dict_map_values()
     check_encoder_format()
+    check_data_text()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

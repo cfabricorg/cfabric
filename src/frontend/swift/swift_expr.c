@@ -3462,6 +3462,27 @@ SwVal sw_primary(SwiftParser *p) {
                 p->lex = look;
                 return sw_data_file(p, NULL, 1, sline);
             }
+            if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "data")) {
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+                    p->lex = look;
+                    sw_next(&p->lex);
+                    SwVal data = sw_expr(p, 1);
+                    if (data.type < 0 || p->types[data.type].kind != SW_T_DATA) sw_die(sline, "expected Data");
+                    sw_expect_sym(p, ",");
+                    sw_expect_word(p, "encoding");
+                    sw_expect_sym(p, ":");
+                    sw_expect_sym(p, ".");
+                    sw_expect_word(p, "utf8");
+                    sw_expect_sym(p, ")");
+                    /* Validate with Foundation and keep the original UTF-8 bytes. */
+                    uint16_t object = sw_nsstring_object(p, data, sline);
+                    uint16_t valid = sw_compare(CC_NE, object, sw_const(0));
+                    sw_objc_send(p, NULL, "release", object, NULL, 0);
+                    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING),
+                                   .n = 3, .w = {valid, data.w[0], data.w[1]}};
+                }
+            }
             if (look.t.kind == SW_ID && !strcmp(look.t.text, "decoding")) {
                 p->lex = look;
                 return sw_decode_utf8_view(p, sline);
