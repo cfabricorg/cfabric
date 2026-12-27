@@ -7611,6 +7611,21 @@ print(nums.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_field_initializer():
+    source = r"""struct Child { let x: Int }
+struct Parent { var child: Child? }
+var p = Parent(child: nil)
+p.child = .init(x: 7)
+print(p.child!.x)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10934,6 +10949,7 @@ def run_fast_tier(s2_cases):
     check_optional_transform()
     check_contains_where()
     check_collection_clear()
+    check_field_initializer()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

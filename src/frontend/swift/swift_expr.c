@@ -2678,14 +2678,16 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_DURATION && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
-    if (sw_is_struct(p, type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+    int target = type;
+    while (sw_is_optional(p, target)) target = p->types[target].inner;
+    if (sw_is_struct(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
             p->lex = look;
             sw_next(&p->lex);
             sw_nest_enter(p, look.t.line);
-            SwVal value = sw_construct_struct(p, &p->structs[p->types[type].ref], look.t.line);
+            SwVal value = sw_construct_struct(p, &p->structs[p->types[target].ref], look.t.line);
             sw_nest_leave(p);
             return value;
         }

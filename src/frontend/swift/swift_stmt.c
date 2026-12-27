@@ -1874,7 +1874,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
             int line = p->lex.t.line;
             sw_next(&p->lex);
-            SwVal value = sw_expr(p, 1);
+            SwVal value = sw_typed_expr(p, lv.type);
             (void)sw_accept_sym(p, ";");
             sw_lv_store_value(p, lv, value, line);
             if (p->class_init_mask_slot && lv.lv_mem && (!rootv || rootv == &p->vars[0])) {
@@ -2022,9 +2022,24 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                     return;
                 }
             }
-            SwVal value = sw_expr(p, 1);
-            (void)sw_accept_sym(p, ";");
             SwVar *v = sw_var(p, name.text, name.line);
+            int expected = v->type;
+            for (int i = 0; i < path_n; i++) {
+                if (sw_is_struct(p, expected)) {
+                    SwStruct *sd = &p->structs[p->types[expected].ref];
+                    int fi = sw_struct_field_index(sd, path[i]);
+                    expected = fi < 0 ? SW_TYPE_INVALID : sd->fields[fi].type;
+                } else if (sw_is_class(p, expected)) {
+                    SwClass *cd = &p->classes[p->types[expected].ref];
+                    int fi = sw_class_field_index(cd, path[i]);
+                    expected = fi < 0 ? SW_TYPE_INVALID : cd->fields[fi].type;
+                } else {
+                    expected = SW_TYPE_INVALID;
+                    break;
+                }
+            }
+            SwVal value = sw_typed_expr(p, expected);
+            (void)sw_accept_sym(p, ";");
             if (v->is_pending)
                 sw_die(name.line, "cannot assign to async let value '%s'", v->name);
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_DATE_FORMATTER) {
