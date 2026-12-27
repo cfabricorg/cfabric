@@ -2971,6 +2971,14 @@ static CppField *lambda_this_field(const char *name, int *owner_out, uint32_t *o
     return NULL;
 }
 
+static int subst_struct_id(int sid, const Subst *sb, int line);
+static CppType resolve_depinst_type(CppType t, int line) {
+    if (t.struct_id >= 0 && t.struct_id < TU->nstruct && t.ptr == 0 &&
+        TU->structs[t.struct_id].tpl_template == -2)
+        t.struct_id = subst_struct_id(t.struct_id, NULL, line);
+    return t;
+}
+
 static CppValue lower_lvalue(CppExpr *e) {
     switch (e->kind) {
     case CE_IDENT:
@@ -3003,9 +3011,9 @@ static CppValue lower_lvalue(CppExpr *e) {
                 CppType lt = t;
                 lt.is_ref = 0;
                 lt.ndims = t.ndims;
-                return make_lvalue(load_at(addr, &pt, 0), lt);
+                return make_lvalue(load_at(addr, &pt, 0), resolve_depinst_type(lt, e->line));
             }
-            return make_lvalue(addr, t);
+            return make_lvalue(addr, resolve_depinst_type(t, e->line));
         }
         bool found;
         const_lookup_scoped(e->name, &found);
@@ -15194,8 +15202,22 @@ static CppValue lower_call(CppExpr *e) {
                      * non-type argument (pointer-to-function) */
                     CppExpr *ie9 = ve;
                     if (ie9 && ie9->kind == CE_UN && ie9->op == TOP_AMP) ie9 = ie9->a;
+                    bool is_glob9 = false;
+                    if (ie9 && (ie9->kind == CE_IDENT || ie9->kind == CE_SCOPE_IDENT)) {
+                        const char *wn9 = ie9->name;
+                        if (wn9[0] == ':' && wn9[1] == ':') wn9 += 2;
+                        for (int gi9 = 0; gi9 < TU->nglobal && !is_glob9; gi9++) {
+                            char full9[384];
+                            if (TU->globals[gi9].ns[0])
+                                snprintf(full9, sizeof(full9), "%s::%s", TU->globals[gi9].ns, TU->globals[gi9].name);
+                            else
+                                snprintf(full9, sizeof(full9), "%s", TU->globals[gi9].name);
+                            if (!strcmp(full9, wn9) || !strcmp(TU->globals[gi9].name, wn9))
+                                is_glob9 = true;
+                        }
+                    }
                     if (!ie9 || (ie9->kind != CE_IDENT && ie9->kind != CE_SCOPE_IDENT) ||
-                        !find_fn_by_qname(ie9->name))
+                        (!find_fn_by_qname(ie9->name) && !is_glob9))
                     cpp_die(e->line, "template argument is not a compile-time constant here");
                     vv = 0;
                 }

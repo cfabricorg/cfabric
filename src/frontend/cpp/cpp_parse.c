@@ -107,6 +107,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic);
 static int register_fn_sig(CppParam *params, int nparams, bool variadic);
 static bool fn_ptr_type_for_name(const char *qname, CppType *out);
 static bool fn_ptr_type_for_expr(CppExpr *e, CppType *out);
+static bool ctad_global_decay_type(CppExpr *e, CppType *out);
 static void append_operator_name(char *buf, size_t cap);
 static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref);
 static bool trait_name_is_builtin(const char *n);
@@ -6559,6 +6560,7 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
             {
                 CppType fpt9;
                 if (fn_ptr_type_for_expr(ve, &fpt9)) targs[n] = fpt9;
+                else if (ctad_global_decay_type(ve, &fpt9)) targs[n] = fpt9;
             }
             if (targs[n].is_ref) { targs[n].is_ref = 0; targs[n].ref_kind = 0; }
             tvals[n] = 0;
@@ -6596,6 +6598,40 @@ static bool fn_ptr_type_for_name(const char *qname, CppType *out) {
         CppType t = cpp_type_scalar(TY_VOID);
         t.fn_sig = fs;
         t.ptr = 1;
+        t.template_param = -1;
+        *out = t;
+        return true;
+    }
+    return false;
+}
+
+/* Decayed type of a global named by an identifier (array NTTP args
+ * like B<ca> deduce const char*) */
+static bool ctad_global_decay_type(CppExpr *e, CppType *out) {
+    bool addr_of = false;
+    if (e->kind == CE_UN && e->op == TOP_AMP) { e = e->a; addr_of = true; }
+    if (e->kind != CE_IDENT && e->kind != CE_SCOPE_IDENT) return false;
+    const char *want = e->name;
+    if (want[0] == ':' && want[1] == ':') want += 2;
+    for (int i = 0; i < P->nglobal; i++) {
+        CppGlobal *g = &P->globals[i];
+        char full[384];
+        if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
+        else snprintf(full, sizeof(full), "%s", g->name);
+        if (strcmp(full, want) && strcmp(g->name, want)) continue;
+        CppType t = g->type;
+        if (t.ndims > 0 && addr_of) {
+            t.ptr++;
+            t.ptr_to_array = 1;
+        } else if (t.ndims > 0) {
+            t.ndims = 0;
+            t.ptr++;
+            t.is_decayed = 1;
+        } else if (addr_of) {
+            t.ptr++;
+        }
+        t.is_ref = 0;
+        t.ref_kind = 0;
         t.template_param = -1;
         *out = t;
         return true;
@@ -8410,7 +8446,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                     if (fn_ptr_type_for_expr(texprs[ai], &fpt9)) {
                                         targs[ai] = fpt9;
                                         tvals[ai] = 0;
-                                    } else dep = true;
+                                        } else if (ctad_global_decay_type(texprs[ai], &fpt9)) {
+                                        targs[ai] = fpt9;
+                                        tvals[ai] = 0;
+                                        } else dep = true;
                                 } else tvals[ai] = vv;
                             } else if (targs[ai].template_param >= 0 || targs[ai].dt_expr) dep = true;
                         }
@@ -8497,7 +8536,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                     if (fn_ptr_type_for_expr(texprs[ai], &fpt9)) {
                                         targs[ai] = fpt9;
                                         tvals[ai] = 0;
-                                    } else dep = true;
+                                        } else if (ctad_global_decay_type(texprs[ai], &fpt9)) {
+                                        targs[ai] = fpt9;
+                                        tvals[ai] = 0;
+                                        } else dep = true;
                                 } else tvals[ai] = vv;
                             } else if (targs[ai].template_param >= 0 || targs[ai].dt_expr) dep = true;
                         }
