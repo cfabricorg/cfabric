@@ -51,8 +51,20 @@ as other functions. Mixing this form with top-level statements is an error.
 The frontend accepts `public`, `package`, `internal`, `private` and `fileprivate`
 access modifiers and `final class` declarations. Package boundaries are
 not enforced. `Sendable` and `@unchecked Sendable`
-are marker conformances only. CFabric does not verify thread safety or actor
-isolation. Structs and enums can nest concrete structs and enums. Use a qualified
+are marker conformances only. CFabric does not perform Swift's full concurrency checks.
+Top-level code and main-actor contexts can construct and access supported
+`@MainActor` classes. Other contexts can call their `nonisolated static`
+helpers. There is no executor hopping. Actors also support nonisolated
+static functions without a mailbox send.
+Classes support nested concrete enums, stored string literals, restricted
+`private(set)` writes and fields whose simple type name is declared later.
+Structs support read-only single-index subscripts.
+On macOS, the Foundation bridge supports `UserDefaults.standard.bool(forKey:)`.
+Importing `UserNotifications` exposes `UNAuthorizationStatus` cases and raw
+values, `UNUserNotificationCenter.current()` and `supportsContentExtensions`.
+Use a bundled executable with a bundle identifier for the notification center.
+
+Structs and enums can nest concrete structs and enums. Use a qualified
 name such as `Tools.View` outside the enclosing type. Static methods and
 initializers can use the short name inside it.
 Concrete enums, classes and structs support static functions and read-only
@@ -63,6 +75,11 @@ are unsupported. The same types support
 string arrays, string-to-string dictionaries and direct constructors such as `static let shared = Store()`.
 Typed array literals can contain constructors and sibling constants, including
 arrays of structs declared in later files. Trailing commas are accepted.
+A static array can map a sibling array with a named closure parameter,
+as in `static let names: [String] = items.map { item in item.name }`.
+Without an annotation the transform assumes the source array type.
+Appending through an indexed nested array of value types preserves
+earlier copies of the original array.
 An explicit result type also allows function calls and immediately invoked
 zero-argument closures such as `static let answer: Int = { return 42 }()`.
 These initializers and constructors run on first access and share one cached value

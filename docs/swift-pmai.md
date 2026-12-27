@@ -30,8 +30,7 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
 compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, most recently at `5b2c82bd` with
-local edits.
+used a changing local checkout of pmai, most recently at `55faa7f0`.
 
 ## Reproduce the build probes
 
@@ -49,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentTodo.swift:265` initializes `scopedDefinitions` with a trailing `map` closure. |
+| MaiCore | 147 | `AwakeController.swift:2` imports `Observation`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -69,7 +68,10 @@ extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan reaches `AgentTodo.swift`, the 58th sorted file.
+The declaration scan reaches `AwakeController.swift`, the 70th sorted file.
+The class uses `@Observable` and `@ObservationIgnored`, main-actor closure
+aliases, and macOS power assertions from `IOKit.pwr_mgt`. Accepting the
+import alone would leave the observation behavior unimplemented.
 It has yet to resolve all declarations or check the method bodies. The declaration pass accepts the generic
 static method `resolvedName<Names: Collection>` in `AgentPrompts.swift`,
 including `Names.Element == String`. Instantiating its original body with
@@ -94,8 +96,17 @@ confirmed dispatch to the first and last methods.
 The declaration pass accepts the generic `AgentTodoList.updateFile`
 signature. A reduced example calls a throwing callback with an `inout`
 struct and infers the generic result. The full body also needs Foundation
-file operations and locking. The next failure is a static array transform
-that edits a tool definition's nested JSON schema.
+file operations and locking. The declaration scan
+accepts the static array transform in `AgentTodo.swift`. A reduced test
+maps structs and checks the original array. It does not exercise the full
+nested JSON schema edits.
+
+Other reduced tests cover the transcript subscript, appending to nested
+conversation turns, and nonisolated static methods. The scan passes
+`AppleReminderNotifications.swift` with a forward reference to
+`ReminderStore` and a nested error enum. A bundled macOS executable built
+by CFabric read `UNUserNotificationCenter.current().supportsContentExtensions`.
+Authorization requests, scheduling and delivery remain untested.
 
 The supervisor field and initializer signature are now recorded for later
 resolution. In reduced native tests the initializer accepts a default
