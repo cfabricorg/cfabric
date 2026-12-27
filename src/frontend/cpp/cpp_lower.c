@@ -2979,6 +2979,7 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
                 wires[nw] = copy_arg_addr(&p->type, args[ai], line);
                 types[nw] = p->type;
                 types[nw].ptr = 1;
+                nw++;
             } else if (p->type.ndims > 0) {
                 CppValue lv = lower_lvalue(args[ai]);
                 wires[nw] = lv.addr;
@@ -9572,7 +9573,14 @@ static void lower_stmt(CppStmt *s) {
         {
             uint16_t w = convert_wire(rvalue_of(v), &v.type, &cur_ret, s->line);
             emit_return_dtors(s->line);
-            node(OP_RET, 0, 0, w, WIRE_NONE, 0);
+            /* RET must carry the return wire's FP class: PnR pins an
+             * FFLOP_RD return operand to the flop's home register, so the
+             * emitter needs FLAG_FLOAT to move it into the ABI return
+             * register (mirrors the C frontend's type_wire_flags RET). */
+            uint8_t rfl = type_is_float(&cur_ret)
+                ? (uint8_t)(FLAG_FLOAT | (cur_ret.base == TY_F32 ? FLAG_F32 : 0u))
+                : 0;
+            node(OP_RET, rfl, 0, w, WIRE_NONE, 0);
             return;
         }
     }

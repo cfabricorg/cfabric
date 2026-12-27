@@ -4269,11 +4269,17 @@ static void emit_one_core_arm64(IPCore *core) {
 
         case OP_RET: {
             if (n->in0 != WIRE_NONE) {
+                /* Operand-node FP flags back up a RET node that lacks
+                 * FLAG_FLOAT (some frontends leave it unset). */
+                bool op_is_fp = is_fp ||
+                    ((g_cf.nodes[n->in0].flags & FLAG_FLOAT) != 0);
+                bool op_is_f32 = is_f32 ||
+                    ((g_cf.nodes[n->in0].flags & FLAG_F32) != 0);
                 if (n->aux & ARG_QUAD) {
                     a_vmem_op(false, 0, load_int_op(n->in0, 8), WIRE_NONE, 0);
-                } else if (is_fp) {
+                } else if (op_is_fp) {
                     uint32_t dn = load_fp_op(n->in0, 0);
-                    a_fmov_reg(0, dn, is_f32);
+                    a_fmov_reg(0, dn, op_is_f32);
                 } else {
                     uint32_t rn = load_int_op(n->in0, 0);
                     a_mov_reg(0, rn);

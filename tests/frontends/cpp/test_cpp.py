@@ -578,6 +578,30 @@ CASES = [
      '  std::cout << c.v << std::endl;\n'
      '  return 0; }\n',
      "", "3 6\n3\n5 5\n2\n", 0),
+    ("struct-by-value-args",
+     '#include <iostream>\n'
+     'struct P { int x; int y; };\n'
+     'int f1(P s) { return s.x + s.y; }\n'
+     'int f2(P s, int a) { return s.x + s.y + a; }\n'
+     'int f3(int a, P s, int b) { return s.x + s.y + a + b; }\n'
+     'int f4(P s, P t, int c) { return s.x + t.y + c; }\n'
+     'int main() {\n'
+     '  P s{1, 2};\n'
+     '  P t{30, 40};\n'
+     '  std::cout << f1(s) << " " << f2(s, 10) << " " << f3(10, s, 20) << " " << f4(s, t, 100) << std::endl;\n'
+     '  return 0; }\n',
+     "", "3 13 33 141\n", 0),
+    ("fp-return-two-loops",
+     '#include <cstdio>\n'
+     'double func(void) {\n'
+     '  double x = 2.0;\n'
+     '  for (int i = 0; i < 10; i++) x = x * 2.0;\n'
+     '  double s = 0.0;\n'
+     '  for (int i = 0; i < 10; i++) s = s + x;\n'
+     '  return s;\n'
+     '}\n'
+     'int main(void) { printf("%f\\n", func()); return 0; }\n',
+     "", "20480.000000\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

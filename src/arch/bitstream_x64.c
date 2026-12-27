@@ -3285,13 +3285,22 @@ static void emit_one_core_x64(IPCore *core) {
 
         case OP_RET: {
             if (n->in0 != WIRE_NONE) {
+                /* A frontend may leave FLAG_FLOAT off OP_RET (the C++
+                 * frontend did); the operand node's own flags still say
+                 * which register class the value lives in.  Without this,
+                 * load_xint reads the FP physical register index as a GP
+                 * register and returns garbage. */
+                bool op_is_fp = is_fp ||
+                    ((g_cf.nodes[n->in0].flags & FLAG_FLOAT) != 0);
+                bool op_is_f32 = is_f32 ||
+                    ((g_cf.nodes[n->in0].flags & FLAG_F32) != 0);
                 if (n->aux & ARG_QUAD) {
                     /* x87 extended result is returned in st(0). */
                     int rn = load_xint(n->in0, X_RAX);
                     x87_fldt(rn, 0);
-                } else if (is_fp) {
+                } else if (op_is_fp) {
                     int xn = load_xfp(n->in0, 0);
-                    x_movsd_rr(0, xn, is_f32);
+                    x_movsd_rr(0, xn, op_is_f32);
                 } else {
                     int rn = load_xint(n->in0, X_RAX);
                     x_mov_rr(X_RAX, rn);

@@ -2005,9 +2005,15 @@ static void emit_one_core_rv64(IPCore *core) {
         }
         case OP_RET: {
             if (n->in0 != WIRE_NONE) {
-                if (is_fp) {
+                /* Operand-node FP flags back up a RET node that lacks
+                 * FLAG_FLOAT (some frontends leave it unset). */
+                bool op_is_fp = is_fp ||
+                    ((g_cf.nodes[n->in0].flags & FLAG_FLOAT) != 0);
+                bool op_is_f32 = is_f32 ||
+                    ((g_cf.nodes[n->in0].flags & FLAG_F32) != 0);
+                if (op_is_fp) {
                     uint32_t fs = load_fp_op(n->in0, RV_FT0);
-                    rv_fmv(RV_FA0, fs, is_f32);
+                    rv_fmv(RV_FA0, fs, op_is_f32);
                 } else {
                     uint32_t rs = load_int_op(n->in0, RV_T0);
                     rv_mv(RV_A0, rs);
