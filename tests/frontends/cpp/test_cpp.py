@@ -578,6 +578,34 @@ CASES = [
      '  std::cout << c.v << std::endl;\n'
      '  return 0; }\n',
      "", "3 6\n3\n5 5\n2\n", 0),
+    ("stringstream-quoted",
+     '#include <sstream>\n'
+     '#include <iomanip>\n'
+     '#include <string>\n'
+     '#include <iostream>\n'
+     'std::string quote(const std::string &p, char delim = \'"\', char escape = \'\\\\\')\n'
+     '{\n'
+     '  std::stringstream ss;\n'
+     '  ss << p;\n'
+     '  std::string s;\n'
+     '  ss >> std::quoted(s, delim, escape);\n'
+     '  return s;\n'
+     '}\n'
+     'int main(){\n'
+     '  std::stringstream ss;\n'
+     '  ss << "n=" << 42 << " d=" << 2.5;\n'
+     '  std::string w;\n'
+     '  int n = 0;\n'
+     '  ss >> w >> n;\n'
+     '  std::cout << w << " " << n << " " << quote("\\"a b\\"") << " " << quote("plain") << std::endl;\n'
+     '  std::stringstream ss2;\n'
+     '  std::string src = "x y";\n'
+     '  ss2 << std::quoted(src);\n'
+     '  std::string t;\n'
+     '  ss2 >> std::quoted(t);\n'
+     '  std::cout << t << std::endl;\n'
+     '  return 0; }\n',
+     "", "n=42 0 a b plain\nx y\n", 0),
     ("struct-by-value-args",
      '#include <iostream>\n'
      'struct P { int x; int y; };\n'

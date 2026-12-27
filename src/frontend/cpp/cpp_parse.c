@@ -1922,6 +1922,69 @@ static int make_string_struct(void) {
 
 int cpp_make_string_struct_for(void) { return make_string_struct(); }
 
+/* std::stringstream: string buffer (field 0, string layout) + get-pos */
+static int make_stringstream_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_stringstream");
+    if (existing >= 0) return existing;
+    int str_id = make_string_struct();
+    CppStruct *s = struct_new("__cf_stringstream", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_stringstream = true;
+    CppType buft = cpp_type_scalar(TY_VOID);
+    buft.struct_id = str_id;
+    s->nfields = 2;
+    s->align = 8;
+    {
+        CppField *f = &s->fields[0];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__buf");
+        f->type = buft;
+        f->size = 24;
+        f->offset = 0;
+    }
+    {
+        CppField *f = &s->fields[1];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__pos");
+        f->type = cpp_type_scalar(TY_U64);
+        f->size = 8;
+        f->offset = 24;
+    }
+    s->size = 32;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_stringstream_struct_for(void) { return make_stringstream_struct(); }
+
+/* std::quoted proxy: target address, delimiter, escape, target kind */
+static int make_quoted_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_quoted");
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new("__cf_quoted", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_quoted = true;
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    s->nfields = 4;
+    s->align = 8;
+    for (int i = 0; i < 4; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", i == 0 ? "__target" : i == 1 ? "__delim" : i == 2 ? "__escape" : "__kind");
+        f->type = i == 0 ? pt : cpp_type_scalar(TY_I64);
+        f->size = 8;
+        f->offset = (uint32_t)i * 8;
+    }
+    s->size = 32;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_quoted_struct_for(void) { return make_quoted_struct(); }
+
 /* std::string type with optional ::size_type/::iterator/etc suffix */
 static CppType parse_string_type(void) {
     if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
@@ -2188,7 +2251,7 @@ static bool is_stl_name(const char *w) {
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
         "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
-        "ostream", "istream", "iostream", "stringstream", "fstream",
+        "ostream", "istream", "iostream", "stringstream", "wstringstream", "fstream",
         "ifstream", "ofstream", "function", "optional", "variant",
         NULL
     };
@@ -3346,7 +3409,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if (!strcmp(sub, "string") && !have_type) {
+            if ((!strcmp(sub, "string") || !strcmp(sub, "wstring")) && !have_type) {
                 t = parse_string_type();
                 seen = true;
                 have_type = true;
@@ -3355,6 +3418,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (!strcmp(sub, "basic_string") && cur()->kind == TOP_LT && !have_type) {
                 skip_template_args();
                 t = parse_string_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "stringstream") || !strcmp(sub, "wstringstream")) && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_stringstream_struct();
                 seen = true;
                 have_type = true;
                 continue;
@@ -3591,7 +3661,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if (is_stl && !strcmp(w, "string") && !have_type) {
+            if (is_stl && (!strcmp(w, "string") || !strcmp(w, "wstring")) && !have_type) {
                 advance();
                 t = parse_string_type();
                 seen = true;
@@ -3602,6 +3672,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 advance(); /* name */
                 skip_template_args();
                 t = parse_string_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "stringstream") || !strcmp(w, "wstringstream")) && !have_type) {
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_stringstream_struct();
                 seen = true;
                 have_type = true;
                 continue;

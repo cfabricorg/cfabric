@@ -370,6 +370,9 @@ static CppValue lower_lvalue(CppExpr *e);
 static uint16_t truth_wire(CppValue v, int line);
 static bool type_is_vector(const CppType *t);
 static bool type_is_string(const CppType *t);
+static void str_assign_cstr(uint16_t addr, uint16_t cstr, int line);
+static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
+                               CppExpr **args, int nargs, int line);
 static CppType str_elem_type(void);
 static uint16_t vec_load_cap(uint16_t addr);
 static uint16_t vec_load_size(uint16_t addr);
@@ -481,6 +484,26 @@ static uint16_t ref_arg_addr(const CppType *param, CppExpr *arg, int line) {
         if (v.lvalue) return v.addr;
         if (v.type.is_ref) return v.wire;
         zero_fill(addr, sz, line);
+        if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0 &&
+            v.type.struct_id != rt.struct_id) {
+            /* converting construction into the temporary (e.g. a string
+             * literal bound to const std::string&): the prvalue wire is
+             * not a struct address, so a block copy would be garbage */
+            if (type_is_string(&rt) &&
+                ((v.type.ptr > 0 && v.type.base == TY_I8) || v.type.ndims > 0)) {
+                str_assign_cstr(addr, rvalue_of(v), line);
+                return addr;
+            }
+            if (noemit == 0) {
+                CppType at1 = v.type;
+                CppFunction *ctor = resolve_ctor(rt.struct_id, &at1, 1, &arg, line);
+                if (ctor && ctor->defined && !ctor->defaulted) {
+                    CppExpr *one[1] = {arg};
+                    (void)call_method_fn(ctor, addr, one, 1, line);
+                    return addr;
+                }
+            }
+        }
         if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0) {
             node(OP_MEM_BLOCK, 0, 0, addr, v.wire, (int32_t)sz);
         } else if (rt.ndims > 0 && arg->kind == CE_INITLIST) {
@@ -5198,6 +5221,355 @@ static CppType str_elem_type(void) {
     return cpp_type_scalar(TY_I8);
 }
 
+static void str_append_cstr(uint16_t addr, uint16_t cstr, int line);
+static void str_append_string(uint16_t addr, uint16_t src_addr, int line);
+static void str_terminate(uint16_t addr);
+
+/* ---- builtin std::stringstream / std::quoted ---- */
+static bool type_is_stringstream(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           TU->structs[t->struct_id].is_stringstream;
+}
+
+static bool type_is_quoted(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           TU->structs[t->struct_id].is_quoted;
+}
+
+#define SS_POS_OFF 24
+#define SS_WS " \t\n\v\f\r"
+
+static uint16_t ss_load_pos(uint16_t ss) {
+    CppType u = cpp_type_scalar(TY_U64);
+    return load_at(add_off(ss, SS_POS_OFF), &u, 0);
+}
+
+static void ss_store_pos(uint16_t ss, uint16_t w) {
+    CppType u = cpp_type_scalar(TY_U64);
+    store_at(add_off(ss, SS_POS_OFF), &u, 0, w);
+}
+
+static uint16_t ss_data(uint16_t ss) {
+    CppType chart = str_elem_type();
+    return vec_load_data(ss, &chart); /* buffer string at offset 0 */
+}
+
+static uint16_t ss_libc(const char *name, uint16_t *aws, CppType *ats, int n, int line) {
+    return emit_extern_call(name, aws, ats, n, line);
+}
+
+/* advance pos past whitespace; returns wire for data+pos after skipping */
+static uint16_t ss_skip_ws(uint16_t ss, int line) {
+    CppType chart = str_elem_type();
+    CppType cpt = chart;
+    cpt.ptr = 1;
+    uint16_t data = ss_data(ss);
+    uint16_t p = node(OP_ADD, FLAG_PURE, 0, data, ss_load_pos(ss), 0);
+    uint16_t aws[2] = {p, str_addr(SS_WS, sizeof(SS_WS) - 1)};
+    CppType ats[2] = {cpt, cpt};
+    uint16_t n = ss_libc("strspn", aws, ats, 2, line);
+    uint16_t npos = node(OP_ADD, FLAG_PURE, 0, ss_load_pos(ss), n, 0);
+    ss_store_pos(ss, npos);
+    return node(OP_ADD, FLAG_PURE, 0, data, npos, 0);
+}
+
+static void ss_append_fmt(uint16_t ss, const char *fmt, uint16_t val,
+                          CppType vt, int line) {
+    uint32_t off = stack_alloc(64, 8);
+    uint16_t buf = stack_addr(off);
+    CppType ct = cpp_type_scalar(TY_I8);
+    ct.ptr = 1;
+    CppType it = cpp_type_scalar(TY_I32);
+    uint16_t aws[4] = {buf, const_int(64), str_addr(fmt, strlen(fmt)), val};
+    CppType ats[4] = {ct, it, ct, vt};
+    ss_libc("snprintf", aws, ats, 4, line);
+    str_append_cstr(ss, buf, line);
+}
+
+static void ss_insert_formatted(uint16_t ss, CppValue *v, int line) {
+    CppType chart = str_elem_type();
+    CppType i64t = cpp_type_scalar(TY_I64);
+    CppType u64t = cpp_type_scalar(TY_U64);
+    if (type_is_string(&v->type)) {
+        str_append_string(ss, v->lvalue ? v->addr : v->wire, line);
+    } else if ((v->type.ptr > 0 && v->type.base == TY_I8) ||
+               (v->type.ndims > 0 && decay_type(&v->type).base == TY_I8)) {
+        str_append_cstr(ss, rvalue_of(*v), line);
+    } else if (v->type.base == TY_I8 && v->type.ptr == 0 && v->type.ndims == 0 &&
+               v->type.struct_id < 0) {
+        vec_push_back(ss, &chart, v, line);
+    } else if (type_is_float(&v->type)) {
+        CppType f64t = cpp_type_scalar(TY_F64);
+        uint16_t w = convert_wire(rvalue_of(*v), &v->type, &f64t, line);
+        ss_append_fmt(ss, "%g", w, f64t, line);
+    } else if (v->type.ptr > 0) {
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.ptr = 1;
+        ss_append_fmt(ss, "%p", rvalue_of(*v), pt, line);
+    } else if (v->type.base == TY_BOOL) {
+        CppType it = cpp_type_scalar(TY_I32);
+        uint16_t w = convert_wire(rvalue_of(*v), &v->type, &it, line);
+        ss_append_fmt(ss, "%d", w, it, line);
+    } else if (type_is_unsigned(&v->type)) {
+        uint16_t w = convert_wire(rvalue_of(*v), &v->type, &u64t, line);
+        ss_append_fmt(ss, "%llu", w, u64t, line);
+    } else if (type_is_integral(&v->type)) {
+        uint16_t w = convert_wire(rvalue_of(*v), &v->type, &i64t, line);
+        ss_append_fmt(ss, "%lld", w, i64t, line);
+    } else {
+        cpp_die(line, "unsupported stringstream insertion type");
+    }
+}
+
+static void ss_push_byte(uint16_t ss, uint16_t byte_wire, int line) {
+    CppType chart = str_elem_type();
+    CppValue cv = make_value(byte_wire, cpp_type_scalar(TY_I64));
+    vec_push_back(ss, &chart, &cv, line);
+}
+
+/* quoted inserter: delim, escaped content, delim */
+static void ss_insert_quoted(uint16_t ss, uint16_t proxy, int line) {
+    CppType i64t = cpp_type_scalar(TY_I64);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    CppType chart = str_elem_type();
+    CppType cpt = chart;
+    cpt.ptr = 1;
+    uint16_t target = load_at(proxy, &pt, 0);
+    uint16_t delim = load_at(add_off(proxy, 8), &i64t, 0);
+    uint16_t esc = load_at(add_off(proxy, 16), &i64t, 0);
+    uint16_t kind = load_at(add_off(proxy, 24), &i64t, 0);
+    ss_push_byte(ss, delim, line);
+    uint16_t data, len;
+    {
+        uint16_t is0 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind, const_int(0), 0);
+        uint32_t l0 = cf_new_label(line), l1 = cf_new_label(line);
+        node(OP_BRNZ, 0, 0, is0, WIRE_NONE, (int32_t)l0);
+        emit_jump(l1);
+        emit_label(l0);
+        data = vec_load_data(target, &chart);
+        len = vec_load_size(target);
+        emit_jump(l1);
+        emit_label(l1);
+        /* kind 1: data = *target (char*), len = strlen — handled by
+         * muxing after the fact is complex; instead recompute below via
+         * a second branchless select using OP_MUX on pointers/lengths */
+        uint16_t aws[1] = {load_at(target, &cpt, 0)};
+        CppType ats[1] = {cpt};
+        uint16_t d1 = aws[0];
+        uint16_t l1v = ss_libc("strlen", aws, ats, 1, line);
+        uint16_t is1 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, kind, const_int(0), 0);
+        data = node3(OP_MUX, FLAG_PURE, 0, d1, data, is1, 0);
+        len = node3(OP_MUX, FLAG_PURE, 0, l1v, len, is1, 0);
+        (void)l0;
+    }
+    uint32_t idxoff = stack_alloc(8, 8);
+    uint16_t idxaddr = stack_addr(idxoff);
+    store_at(idxaddr, &i64t, 0, const_int(0));
+    uint32_t loop_lbl = cf_new_label(line), end_lbl = cf_new_label(line);
+    emit_label(loop_lbl);
+    uint16_t idx = load_at(idxaddr, &i64t, 0);
+    uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, idx, len, 0);
+    node(OP_BRZ, 0, 0, lt, WIRE_NONE, (int32_t)end_lbl);
+    uint16_t c = load_at(node(OP_ADD, FLAG_PURE, 0, data, idx, 0), &chart, 0);
+    uint16_t c64 = convert_wire(c, &chart, &i64t, line);
+    uint16_t eqd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, c64, delim, 0);
+    uint16_t eqe = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, c64, esc, 0);
+    uint16_t either = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, eqd, eqe, 0);
+    uint32_t noesc = cf_new_label(line);
+    node(OP_BRZ, 0, 0, either, WIRE_NONE, (int32_t)noesc);
+    ss_push_byte(ss, esc, line);
+    emit_label(noesc);
+    ss_push_byte(ss, c64, line);
+    store_at(idxaddr, &i64t, 0, node(OP_ADD, FLAG_PURE, 0, idx, const_int(1), 0));
+    emit_jump(loop_lbl);
+    emit_label(end_lbl);
+    ss_push_byte(ss, delim, line);
+}
+
+/* quoted extractor: delim, escaped content, delim -> target */
+static void ss_extract_quoted(uint16_t ss, uint16_t proxy, int line) {
+    CppType i64t = cpp_type_scalar(TY_I64);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    CppType chart = str_elem_type();
+    CppType cpt = chart;
+    cpt.ptr = 1;
+    uint16_t target = load_at(proxy, &pt, 0);
+    uint16_t delim = load_at(add_off(proxy, 8), &i64t, 0);
+    uint16_t esc = load_at(add_off(proxy, 16), &i64t, 0);
+    uint16_t kind = load_at(add_off(proxy, 24), &i64t, 0);
+    uint32_t done0 = cf_new_label(line);
+    {
+        uint16_t sz0 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, vec_load_size(ss), const_int(0), 0);
+        node(OP_BRNZ, 0, 0, sz0, WIRE_NONE, (int32_t)done0);
+    }
+    uint16_t data = ss_skip_ws(ss, line);
+    uint16_t pos = ss_load_pos(ss);
+    uint16_t c0 = convert_wire(load_at(node(OP_ADD, FLAG_PURE, 0, data, pos, 0),
+                                       &chart, 0), &chart, &i64t, line);
+    uint32_t done = cf_new_label(line);
+    /* destination string: the target itself for kind 0; a temp for kind 1 */
+    uint32_t toff = stack_alloc(24, 8);
+    uint16_t tmpaddr = stack_addr(toff);
+    uint16_t is1k = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, kind, const_int(0), 0);
+    {
+        uint32_t lend = cf_new_label(line);
+        node(OP_BRZ, 0, 0, is1k, WIRE_NONE, (int32_t)lend); /* kind 0: use target */
+        zero_fill(tmpaddr, 24, line);
+        emit_label(lend);
+    }
+    uint16_t taddr = node3(OP_MUX, FLAG_PURE, 0, tmpaddr, target, is1k, 0);
+    {
+        /* no opening delimiter: libstdc++ falls back to a plain
+         * whitespace-delimited token read */
+        uint32_t quoted_lbl = cf_new_label(line);
+        uint16_t bad = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, c0, delim, 0);
+        node(OP_BRZ, 0, 0, bad, WIRE_NONE, (int32_t)quoted_lbl);
+        uint16_t p = node(OP_ADD, FLAG_PURE, 0, data, pos, 0);
+        uint16_t aws[2] = {p, str_addr(SS_WS, sizeof(SS_WS) - 1)};
+        uint16_t len = ss_libc("strcspn", aws, (CppType[]){cpt, cpt}, 2, line);
+        vec_resize(taddr, &chart, len, NULL, line);
+        uint16_t dst = vec_load_data(taddr, &chart);
+        uint16_t maws[3] = {dst, p, len};
+        CppType mats[3] = {cpt, cpt, cpp_type_scalar(TY_U64)};
+        ss_libc("memcpy", maws, mats, 3, line);
+        str_terminate(taddr);
+        ss_store_pos(ss, node(OP_ADD, FLAG_PURE, 0, pos, len, 0));
+        emit_jump(done);
+        emit_label(quoted_lbl);
+    }
+    pos = node(OP_ADD, FLAG_PURE, 0, pos, const_int(1), 0);
+    ss_store_pos(ss, pos);
+    vec_set_size(taddr, const_int(0));
+    uint32_t loop_lbl = cf_new_label(line), end_lbl = cf_new_label(line);
+    uint32_t finish_lbl = cf_new_label(line);
+    emit_label(loop_lbl);
+    pos = ss_load_pos(ss);
+    {
+        /* EOF: pos at/past buffer size ends extraction (no closing delim) */
+        uint16_t sz = vec_load_size(ss);
+        uint16_t eof = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, pos, sz, 0);
+        node(OP_BRNZ, 0, 0, eof, WIRE_NONE, (int32_t)finish_lbl);
+    }
+    data = ss_data(ss);
+    uint16_t c = convert_wire(load_at(node(OP_ADD, FLAG_PURE, 0, data, pos, 0),
+                                      &chart, 0), &chart, &i64t, line);
+    uint16_t isdelim = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, c, delim, 0);
+    node(OP_BRNZ, 0, 0, isdelim, WIRE_NONE, (int32_t)end_lbl);
+    uint16_t isesc = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, c, esc, 0);
+    uint32_t noskip = cf_new_label(line);
+    node(OP_BRZ, 0, 0, isesc, WIRE_NONE, (int32_t)noskip);
+    pos = node(OP_ADD, FLAG_PURE, 0, pos, const_int(1), 0);
+    ss_store_pos(ss, pos);
+    data = ss_data(ss);
+    {
+        uint16_t c2 = convert_wire(load_at(node(OP_ADD, FLAG_PURE, 0, data, pos, 0),
+                                           &chart, 0), &chart, &i64t, line);
+        emit_label(noskip);
+        /* on the non-escape path c2's node never executes: select */
+        c = node3(OP_MUX, FLAG_PURE, 0, c2, c, isesc, 0);
+    }
+    {
+        CppValue cv = make_value(c, i64t);
+        vec_push_back(taddr, &chart, &cv, line);
+    }
+    pos = node(OP_ADD, FLAG_PURE, 0, ss_load_pos(ss), const_int(1), 0);
+    ss_store_pos(ss, pos);
+    emit_jump(loop_lbl);
+    emit_label(end_lbl);
+    pos = node(OP_ADD, FLAG_PURE, 0, ss_load_pos(ss), const_int(1), 0);
+    ss_store_pos(ss, pos);
+    emit_label(finish_lbl);
+    str_terminate(taddr);
+    emit_label(done);
+    {
+        /* kind 1: *target = strdup(temp) */
+        uint16_t is1 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, kind, const_int(0), 0);
+        uint32_t lok = cf_new_label(line);
+        node(OP_BRZ, 0, 0, is1, WIRE_NONE, (int32_t)lok);
+        uint16_t aws2[1] = {vec_load_data(taddr, &chart)};
+        CppType ats2[1] = {cpt};
+        uint16_t dup = ss_libc("strdup", aws2, ats2, 1, line);
+        store_at(target, &cpt, 0, dup);
+        emit_label(lok);
+    }
+    emit_label(done0);
+    (void)toff;
+}
+
+static void ss_extract_value(uint16_t ss, CppValue *lv, int line) {
+    /* empty stream: extraction fails, target untouched */
+    uint32_t lend = cf_new_label(line);
+    {
+        uint16_t is0 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, vec_load_size(ss), const_int(0), 0);
+        node(OP_BRNZ, 0, 0, is0, WIRE_NONE, (int32_t)lend);
+    }
+    CppType chart = str_elem_type();
+    CppType cpt = chart;
+    cpt.ptr = 1;
+    CppType i64t = cpp_type_scalar(TY_I64);
+    if (type_is_string(&lv->type)) {
+        uint16_t p = ss_skip_ws(ss, line);
+        uint16_t aws[2] = {p, str_addr(SS_WS, sizeof(SS_WS) - 1)};
+        uint16_t len = ss_libc("strcspn", aws, (CppType[]){cpt, cpt}, 2, line);
+        vec_resize(lv->addr, &chart, len, NULL, line);
+        uint16_t dst = vec_load_data(lv->addr, &chart);
+        uint16_t maws[3] = {dst, p, len};
+        CppType mats[3] = {cpt, cpt, cpp_type_scalar(TY_U64)};
+        ss_libc("memcpy", maws, mats, 3, line);
+        str_terminate(lv->addr);
+        uint16_t npos = node(OP_ADD, FLAG_PURE, 0, ss_load_pos(ss), len, 0);
+        ss_store_pos(ss, npos);
+        return;
+    }
+    if (lv->type.base == TY_I8 && lv->type.ptr == 0 && lv->type.ndims == 0 &&
+        lv->type.struct_id < 0) {
+        uint16_t p = ss_skip_ws(ss, line);
+        uint16_t c = load_at(p, &chart, 0);
+        store_at(lv->addr, &lv->type, 0, convert_wire(c, &chart, &lv->type, line));
+        ss_store_pos(ss, node(OP_ADD, FLAG_PURE, 0, ss_load_pos(ss), const_int(1), 0));
+        return;
+    }
+    if (type_is_float(&lv->type) || type_is_integral(&lv->type)) {
+        uint16_t p = ss_skip_ws(ss, line);
+        uint32_t eoff = stack_alloc(8, 8);
+        uint16_t eaddr = stack_addr(eoff);
+        CppType ppt = cpp_type_scalar(TY_VOID);
+        ppt.ptr = 2;
+        uint16_t aws[3] = {p, eaddr, const_int(10)};
+        CppType its[3] = {cpt, ppt, cpp_type_scalar(TY_I32)};
+        uint16_t raw;
+        if (type_is_float(&lv->type)) {
+            CppType f64t = cpp_type_scalar(TY_F64);
+            uint16_t aws2[2] = {p, eaddr};
+            CppType ats2[2] = {cpt, ppt};
+            raw = ss_libc("strtod", aws2, ats2, 2, line);
+            store_at(lv->addr, &lv->type, 0,
+                     convert_wire(raw, &f64t, &lv->type, line));
+        } else {
+            const char *fn = type_is_unsigned(&lv->type) ? "strtoul" : "strtol";
+            CppType rt = type_is_unsigned(&lv->type) ? cpp_type_scalar(TY_U64) : i64t;
+            raw = ss_libc(fn, aws, its, 3, line);
+            if (lv->type.base == TY_BOOL) {
+                uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, raw, const_int(0), 0);
+                store_at(lv->addr, &lv->type, 0,
+                         convert_wire(nz, &i64t, &lv->type, line));
+            } else {
+                store_at(lv->addr, &lv->type, 0,
+                         convert_wire(raw, &rt, &lv->type, line));
+            }
+            (void)raw;
+        }
+        uint16_t endp = load_at(eaddr, &cpt, 0);
+        uint16_t npos = node(OP_SUB, FLAG_PURE, 0, endp, ss_data(ss), 0);
+        ss_store_pos(ss, npos);
+        return;
+    }
+    emit_label(lend);
+    cpp_die(line, "unsupported stringstream extraction target");
+}
+
 static void str_terminate(uint16_t addr) {
     CppType chart = str_elem_type();
     uint16_t data = vec_load_data(addr, &chart);
@@ -5269,12 +5641,20 @@ static void str_append_string(uint16_t addr, uint16_t src_addr, int line) {
     str_terminate(addr);
 }
 
-static uint16_t str_ptr_of(CppValue v) {
+/* string data pointer, "" instead of NULL for empty strings (libstdc++
+ * guarantees c_str() is never null; strcmp/printf would crash on NULL) */
+static uint16_t str_data_nonnull(uint16_t addr) {
     CppType chart = str_elem_type();
+    uint16_t d = vec_load_data(addr, &chart);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, d, const_int(0), 0);
+    return node3(OP_MUX, FLAG_PURE, 0, str_addr("", 1), d, isnull, 0);
+}
+
+static uint16_t str_ptr_of(CppValue v) {
     uint16_t addr = v.lvalue ? v.addr : v.wire;
     if (v.type.ndims > 0) return addr;
     if (v.type.ptr > 0) return v.wire;
-    return vec_load_data(addr, &chart);
+    return str_data_nonnull(addr);
 }
 
 static CppValue lower_string_method_call(int sid, uint16_t addr, const char *mname,
@@ -5295,9 +5675,9 @@ static CppValue lower_string_method_call(int sid, uint16_t addr, const char *mna
         return make_value(eq, cpp_type_scalar(TY_BOOL));
     }
     if (!strcmp(mname, "data") && nargs == 0)
-        return make_value(vec_load_data(addr, &chart), cpt);
+        return make_value(str_data_nonnull(addr), cpt);
     if (!strcmp(mname, "c_str") && nargs == 0)
-        return make_value(vec_load_data(addr, &chart), cpt);
+        return make_value(str_data_nonnull(addr), cpt);
     if (!strcmp(mname, "at") && nargs == 1) {
         CppValue v = lower_expr(args[0]);
         uint16_t iw = convert_wire(rvalue_of(v), &v.type, &u64t, line);
@@ -6978,6 +7358,60 @@ static CppFunction *find_default_ctor(int sid) {
 
 static CppValue lower_call(CppExpr *e) {
     CppExpr *callee = e->a;
+    if ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
+        e->nargs >= 1 && e->nargs <= 3) {
+        const char *nm = callee->name;
+        const char *qlast = nm;
+        for (const char *q = nm; *q; q++)
+            if (q[0] == ':' && q[1] == ':') qlast = q + 2;
+        bool user_quoted = false;
+        if (!strstr(nm, "::"))
+            for (int i = 0; i < TU->nfn; i++)
+                if (!strcmp(TU->fns[i].name, "quoted") && TU->fns[i].defined)
+                    user_quoted = true;
+        if (!strcmp(qlast, "quoted") && !user_quoted &&
+            (!strstr(nm, "::") || !strncmp(nm, "std::", 5))) {
+            /* std::quoted proxy construction */
+            CppType i64t = cpp_type_scalar(TY_I64);
+            CppType pt = cpp_type_scalar(TY_VOID);
+            pt.ptr = 1;
+            uint32_t off = stack_alloc(32, 8);
+            uint16_t addr = stack_addr(off);
+            zero_fill(addr, 32, e->line);
+            CppValue tv = lower_expr(e->args[0]);
+            uint16_t taddr;
+            uint16_t kind;
+            if (type_is_string(&tv.type)) {
+                kind = const_int(0);
+                taddr = tv.lvalue ? tv.addr : tv.wire;
+            } else if (tv.type.ptr > 0 && tv.type.struct_id < 0 &&
+                       !type_is_float(&tv.type)) {
+                kind = const_int(1);
+                CppValue lv = lower_lvalue(e->args[0]);
+                taddr = lv.addr;
+            } else {
+                cpp_die(e->line, "std::quoted target must be a string or char*");
+                taddr = const_int(0);
+                kind = const_int(0);
+            }
+            uint16_t delim = const_int('"'), esc = const_int('\\');
+            if (e->nargs > 1) {
+                CppValue dv = lower_expr(e->args[1]);
+                delim = convert_wire(rvalue_of(dv), &dv.type, &i64t, e->line);
+            }
+            if (e->nargs > 2) {
+                CppValue ev = lower_expr(e->args[2]);
+                esc = convert_wire(rvalue_of(ev), &ev.type, &i64t, e->line);
+            }
+            store_at(addr, &pt, 0, taddr);
+            store_at(add_off(addr, 8), &i64t, 0, delim);
+            store_at(add_off(addr, 16), &i64t, 0, esc);
+            store_at(add_off(addr, 24), &i64t, 0, kind);
+            CppType qt = cpp_type_scalar(TY_VOID);
+            qt.struct_id = cpp_make_quoted_struct_for();
+            return make_value(addr, qt);
+        }
+    }
     if (callee->kind == CE_MEMBER) {
         bool arrow = callee->name[0] == '-';
         const char *mname = callee->name + (arrow ? 2 : 1);
@@ -7010,6 +7444,29 @@ static CppValue lower_call(CppExpr *e) {
         }
         if (sid < 0) {
             cpp_die(e->line, "member call on a non-struct value");
+        }
+        if (TU->structs[sid].is_stringstream) {
+            CppType chart2 = str_elem_type();
+            if (!strcmp(mname, "str") && e->nargs == 0) {
+                uint32_t tsz = 24; /* string layout */
+                uint32_t toff = stack_alloc(tsz ? tsz : 24, 8);
+                uint16_t taddr = stack_addr(toff);
+                zero_fill(taddr, tsz ? tsz : 24, e->line);
+                vec_copy_assign(taddr, addr, &chart2, e->line);
+                CppType rt = cpp_type_scalar(TY_VOID);
+                rt.struct_id = cpp_make_string_struct_for();
+                return make_value(taddr, rt);
+            }
+            if (!strcmp(mname, "str") && e->nargs == 1) {
+                CppValue av = lower_expr(e->args[0]);
+                vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart2, e->line);
+                ss_store_pos(addr, const_int(0));
+                {
+                    CppType rt = cpp_type_scalar(TY_VOID);
+                    rt.struct_id = sid;
+                    return make_value(addr, rt);
+                }
+            }
         }
         if (TU->structs[sid].is_bitref) {
             if (!strcmp(mname, "flip") && e->nargs == 0) {
@@ -7965,6 +8422,31 @@ static CppValue lower_expr(CppExpr *e) {
                         uint16_t res = node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, r, const_int(0), 0);
                         return make_value(res, cpp_type_scalar(TY_BOOL));
                     }
+                }
+                if (type_is_stringstream(&lt2) &&
+                    (e->op == TOP_LSHIFT || e->op == TOP_RSHIFT)) {
+                    if (saved_noemit > 0)
+                        return make_value(WIRE_NONE, lt2);
+                    CppValue vl = lower_expr(e->a);
+                    uint16_t ss = vl.lvalue ? vl.addr : vl.wire;
+                    if (e->op == TOP_LSHIFT) {
+                        CppValue vr = lower_expr(e->b);
+                        if (type_is_quoted(&vr.type)) {
+                            ss_insert_quoted(ss, vr.lvalue ? vr.addr : vr.wire, e->line);
+                        } else {
+                            ss_insert_formatted(ss, &vr, e->line);
+                        }
+                        str_terminate(ss);
+                    } else {
+                        if (type_is_quoted(&rt2)) {
+                            CppValue vr = lower_expr(e->b);
+                            ss_extract_quoted(ss, vr.lvalue ? vr.addr : vr.wire, e->line);
+                        } else {
+                            CppValue lv = lower_lvalue(e->b);
+                            ss_extract_value(ss, &lv, e->line);
+                        }
+                    }
+                    return make_value(ss, lt2);
                 }
                 if (type_is_reviter(&lt2) && type_is_reviter(&rt2)) {
                     uint8_t cc;
@@ -9290,6 +9772,22 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             for (int i = 0; i < ncargs && i < strct->nfields; i++)
                 seq_store_field_init(add_off(addr, (int32_t)strct->fields[i].offset),
                                      &strct->fields[i].type, cargs[i], line);
+            return;
+        }
+        if (strct->is_stringstream && ncargs <= 1) {
+            /* builtin stringstream construction from an optional string */
+            CppType chart3 = str_elem_type();
+            zero_fill(addr, sz, line);
+            CppExpr *initarg = ncargs == 1 ? cargs[0] : (ncargs < 0 ? cd->init : NULL);
+            if (initarg && initarg->kind != CE_INITLIST) {
+                CppValue av = lower_expr(initarg);
+                if (type_is_string(&av.type))
+                    vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart3, line);
+                else if (av.type.ptr > 0 || av.type.ndims > 0)
+                    str_assign_cstr(addr, rvalue_of(av), line);
+                else
+                    cpp_die(line, "stringstream constructor argument must be a string");
+            }
             return;
         }
         if (ncargs >= 0 || (any_ctor && init_is_list)) {

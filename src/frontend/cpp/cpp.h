@@ -81,6 +81,8 @@ typedef struct CppStruct {
     CppType tpl_args[8];
     int64_t tpl_vals[8];
     bool is_string;       /* builtin std::string (data/size/capacity) */
+    bool is_stringstream; /* builtin std::stringstream (string buf + pos) */
+    bool is_quoted;       /* builtin std::quoted proxy */
     bool is_list;         /* builtin std::list (array-backed) */
     bool is_set;          /* builtin std::set (sorted array-backed) */
     bool is_map;          /* builtin std::map (sorted pair array) */
@@ -374,6 +376,8 @@ int cpp_make_pair_struct_for(CppType first, CppType second);
 int cpp_make_seq_struct_for(CppType elem, int kind);
 int cpp_make_bitset_struct_for(int64_t n);
 int cpp_make_string_struct_for(void);
+int cpp_make_stringstream_struct_for(void);
+int cpp_make_quoted_struct_for(void);
 int cpp_bitref_struct_id(void);
 int cpp_make_typeinfo_struct_for(void);
 int cpp_make_reviter_struct_for(CppType elem);
