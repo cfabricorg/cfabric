@@ -4311,6 +4311,20 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_collection_clear(p, v, line);
             continue;
         }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+            (!strcmp(field, "first") || !strcmp(field, "last"))) {
+            int last = field[0] == 'l';
+            int predicate = !last && !strcmp(p->lex.t.text, "{");
+            if (!strcmp(p->lex.t.text, "(")) {
+                SwLexer look = p->lex;
+                sw_next(&look);
+                if (last || strcmp(look.t.text, "where"))
+                    sw_die(line, "array '%s' is a property, not a method", field);
+                predicate = 1;
+            }
+            v = sw_array_first_last(p, v, last, predicate, line);
+            continue;
+        }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
             sw_array_operation(field, &op)) {
@@ -4784,13 +4798,6 @@ SwVal sw_postfix(SwiftParser *p) {
                 if (is_call)
                     sw_die(line, "array 'isEmpty' is a property, not a method");
                 v = sw_array_is_empty(p, v, line);
-                continue;
-            }
-            if (!strcmp(field, "first") || !strcmp(field, "last")) {
-                if (is_call)
-                    sw_die(line, "array '%s' is a property, not a method",
-                           field);
-                v = sw_array_first_last(p, v, field[0] == 'l', line);
                 continue;
             }
             if (is_call) {

@@ -7704,6 +7704,21 @@ run()
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_typed_first():
+    source = r"""struct Row { let id: Int; let text: String }
+let rows = [Row(id: 1, text: "a"), Row(id: 2, text: "b")]
+print(rows.first!.text, rows.last!.text)
+print(rows.first { $0.id == 2 }!.text)
+print(rows.first(where: { $0.id == 3 })?.text ?? "empty")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "a b\nb\nempty\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11032,6 +11047,7 @@ def run_fast_tier(s2_cases):
     check_whitespace_split()
     check_ternary_array_context()
     check_managed_transform()
+    check_typed_first()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

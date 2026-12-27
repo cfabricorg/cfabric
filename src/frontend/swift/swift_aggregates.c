@@ -159,31 +159,34 @@ SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line) {
 
 /* `first`/`last` are Int?; the payload load sits in a branch so an empty
  * array never forms a negative element address. */
-SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int line) {
+SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int line) {
     if (v.n != 2) sw_die(line, "malformed array value");
-    int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT);
-    unsigned slot = sw_new_slot(p->core);
-    sw_write_slot(slot, sw_const(0));
-    uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, v.w[1],
-                           sw_const(0), WIRE_NONE, 0);
-    uint32_t body = cf_new_label(line);
+    int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+    int width = sw_type_nvals(p, elem);
+    if (width >= SW_MAX_WIRES) sw_die(line, "optional element exceeds wire limit");
+    uint16_t has, idx;
+    if (predicate) {
+        SwVal index = sw_array_transform(p, v, SW_FIRST_INDEX, line);
+        has = index.w[0];
+        idx = index.w[1];
+    } else {
+        has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, v.w[1], sw_const(0), WIRE_NONE, 0);
+        idx = last ? sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1), WIRE_NONE, 0) : sw_const(0);
+    }
+    unsigned slots[SW_MAX_WIRES];
+    for (int i = 0; i < width; i++) {
+        slots[i] = sw_new_slot(p->core);
+        sw_write_slot(slots[i], sw_const(0));
+    }
     uint32_t done = cf_new_label(line);
-    sw_node(OP_BRNZ, 0, 0, has, WIRE_NONE, WIRE_NONE, (int32_t)body);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
-    uint16_t idx = last ? sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1),
-                                  WIRE_NONE, 0) : sw_const(0);
-    uint16_t addr = sw_array_elem_addr(p, v.w[0], idx, line);
-    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
-                            WIRE_NONE, WIRE_NONE, 0);
-    sw_write_slot(slot, word);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
-    SwVal out;
-    memset(&out, 0, sizeof(out));
-    out.type = opt;
-    out.n = 2;
-    out.w[0] = has;
-    out.w[1] = sw_read_slot(slot);
+    sw_node(OP_BRZ, 0, 0, has, WIRE_NONE, WIRE_NONE, done);
+    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, idx, sw_const(width), WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, v.w[0], offset, line);
+    for (int i = 0; i < width; i++)
+        sw_write_slot(slots[i], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, i*8));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    SwVal out = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, elem), .n = width + 1, .w = {has}};
+    for (int i = 0; i < width; i++) out.w[i+1] = sw_read_slot(slots[i]);
     return out;
 }
 
@@ -524,7 +527,7 @@ SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line) {
 static SwVal sw_int_array_extremum(SwiftParser *p, SwVal v, int maximum, int line) {
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
-    SwVal result = sw_array_first_last(p, v, 0, line);
+    SwVal result = sw_array_first_last(p, v, 0, 0, line);
     unsigned best = sw_new_slot(p->core), index = sw_new_slot(p->core);
     sw_write_slot(best, result.w[1]);
     sw_write_slot(index, sw_const(1));
