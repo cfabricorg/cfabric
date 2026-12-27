@@ -7658,6 +7658,25 @@ print("    ".split(whereSeparator: \.isWhitespace).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_ternary_array_context():
+    source = r"""struct Message {
+  let text: String
+  static func system(_ text: String) -> Message { Message(text: text) }
+}
+func history(_ s: String) -> [Message] {
+  return s.isEmpty ? [] : [.system(s)]
+}
+print(history("").count)
+print(history("hello")[0].text)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\nhello\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10984,6 +11003,7 @@ def run_fast_tier(s2_cases):
     check_field_initializer()
     check_optional_assignment()
     check_whitespace_split()
+    check_ternary_array_context()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

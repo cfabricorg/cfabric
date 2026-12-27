@@ -2216,7 +2216,8 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
             sw_die(line, "array literal exceeds the %d-element limit",
                    SW_MAX_ARRAY);
         SwVal item = context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY &&
-                     (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY || sw_is_enum(p, p->types[context].inner))
+                     (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY ||
+                      sw_is_struct(p, p->types[context].inner) || sw_is_enum(p, p->types[context].inner))
             ? sw_typed_expr(p, p->types[context].inner) : sw_expr(p, 1);
         if (!n && sw_accept_sym(p, ":")) {
             int expected = context >= 0 && p->types[context].kind == SW_T_DICT ? p->types[context].inner : -1;
@@ -2673,6 +2674,8 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
     return sw_static_value(p, item, line);
 }
 
+static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected);
+
 SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_URL_ERROR_CODE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
@@ -2691,6 +2694,17 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
             sw_nest_leave(p);
             return value;
         }
+        if (look.t.kind == SW_ID) {
+            char qualified[SW_FUNCTION_NAME_SIZE];
+            SwStruct *sd = &p->structs[p->types[target].ref];
+            sw_static_name(qualified, sizeof(qualified), sd->name, &look.t);
+            SwFunc *method = sw_func(p, qualified);
+            if (method) {
+                p->lex = look;
+                sw_next(&p->lex);
+                return sw_named_call(p, method, look.t.line);
+            }
+        }
     }
     if (sw_is_enum(p, type) && sw_accept_sym(p, ".")) {
         SwEnum *en = &p->enums[p->types[type].ref];
@@ -2705,7 +2719,8 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
         return sw_array_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
-        (p->types[type].inner == SW_TYPE_FLOAT || p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
+        (p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
+         p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
@@ -2713,7 +2728,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         !strcmp(p->lex.t.text, "[") && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                                         p->types[type].kind == SW_T_DICT))
         return sw_array_literal(p, type);
-    if (!sw_is_option_set(p, type)) return sw_expr(p, 1);
+    if (!sw_is_option_set(p, type)) return sw_expr_expected(p, 1, type);
     int line = p->lex.t.line;
     if (!sw_accept_sym(p, "[")) return sw_option_element(p, type, line);
     uint16_t bits = sw_const(0);
@@ -5578,13 +5593,15 @@ SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op,
 
 
 
-static SwVal sw_ternary(SwiftParser *p, SwVal condition, int line) {
+static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line) {
     uint16_t test = sw_bool_wire(p, condition, "ternary condition", line);
     uint32_t otherwise = cf_new_label(line), end = cf_new_label(line);
     unsigned slots[SW_MAX_WIRES];
     unsigned present = sw_new_slot(p->core);
     sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, otherwise);
-    SwVal yes = sw_expr(p, 1);
+    SwVal yes = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
+    if (expected >= 0 && (yes.type == SW_TYPE_EMPTY_ARRAY || yes.type == SW_TYPE_EMPTY_DICT))
+        yes = sw_convert(p, yes, expected, line);
     sw_expect_sym(p, ":");
     int missing = yes.type == SW_TYPE_NIL;
     if (!missing && yes.type < 0) sw_die(line, "expected a value in ternary expression");
@@ -5596,7 +5613,7 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int line) {
     }
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, otherwise);
-    SwVal no = sw_expr(p, 1);
+    SwVal no = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
     int type = missing ? no.type : yes.type;
     if (type < 0) sw_die(line, "cannot infer ternary result type");
     int optional = missing || no.type == SW_TYPE_NIL;
@@ -5662,6 +5679,10 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
 }
 
 SwVal sw_expr(SwiftParser *p, int minprec) {
+    return sw_expr_expected(p, minprec, SW_TYPE_INVALID);
+}
+
+static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
     SwVal left = sw_unary(p);
@@ -5714,7 +5735,7 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
         left = sw_binary(p, left, op.text, right, op.line);
     }
     if (minprec == 1 && sw_accept_sym(p, "?"))
-        left = sw_ternary(p, left, nest_line);
+        left = sw_ternary(p, left, expected, nest_line);
     sw_nest_leave(p);
     return left;
 }

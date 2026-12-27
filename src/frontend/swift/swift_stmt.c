@@ -1643,7 +1643,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             sw_emit_return(p, 0, (SwVal){0}, tok.line);
             return;
         }
-        SwVal value = sw_expr(p, 1);
+        SwVal value = sw_typed_expr(p, p->cur_ret_type);
         (void)sw_accept_sym(p, ";");
         sw_emit_return(p, 1, value, tok.line);
         return;
@@ -2301,7 +2301,7 @@ assigned:
         p->lex.line = save.line;
         p->lex.t = save.t;
     }
-    SwVal value = sw_expr(p, 1);
+    SwVal value = implicit_return ? sw_typed_expr(p, p->cur_ret_type) : sw_expr(p, 1);
     (void)sw_accept_sym(p, ";");
     if (implicit_return && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))
         sw_emit_return(p, 1, value, tok.line);
