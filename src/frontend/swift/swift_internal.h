@@ -305,7 +305,7 @@ typedef struct {
     int ncases;
     int has_payload;
     int payload_nvals, pending_layout, laying_out;
-    int string_raw, coding_key, codable, equatable, decl_line;
+    int string_raw, integer_raw, coding_key, codable, equatable, decl_line;
     int emitting_print;
     SwSave encoder_body;
     char encoder_name[48];
@@ -555,6 +555,7 @@ typedef struct {
     uint32_t actor_done_label;
     int imports_foundation;
     int imports_security;
+    int imports_notifications;
     int in_top_level;
     int in_continuation;
     int in_locked_body;

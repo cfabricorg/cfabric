@@ -3090,6 +3090,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (sw_is_enum(p, v.type)) {
             SwEnum *en = &p->enums[p->types[v.type].ref];
+            if (en->integer_raw && !strcmp(field, "rawValue")) {
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[0]}};
+                continue;
+            }
             if (en->string_raw && (!strcmp(field, "rawValue") ||
                 (en->coding_key && !strcmp(field, "stringValue")))) {
                 v = sw_enum_raw_string(p, v, line);

@@ -3485,6 +3485,20 @@ static int sw_native_type(SwiftParser *p) {
     return SW_TYPE_INT;
 }
 
+/* The macOS UNAuthorizationStatus cases have consecutive NSInteger
+ * values starting at zero. The ephemeral case is unavailable on macOS. */
+static void sw_import_notifications(SwiftParser *p) {
+    if (p->imports_notifications) return;
+    p->imports_notifications = 1;
+    SwLexer saved = p->lex;
+    p->lex = (SwLexer){.line = saved.line,
+        .src = "enum UNAuthorizationStatus { case notDetermined, denied, authorized, provisional }"};
+    sw_next(&p->lex);
+    sw_enum_def(p);
+    p->enums[p->enum_count - 1].integer_raw = 1;
+    p->lex = saved;
+}
+
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
     int main_line = 0;
@@ -3533,6 +3547,8 @@ int sw_native_decl(SwiftParser *p, int declare) {
             p->imports_foundation = 1;
         else if (cf_target_darwin() && !strcmp(module, "Security"))
             p->imports_security = 1;
+        else if (cf_target_darwin() && !strcmp(module, "UserNotifications"))
+            sw_import_notifications(p);
         else
             sw_die(p->lex.t.line, "unsupported Swift module '%s' for this target", module);
         sw_next(&p->lex);

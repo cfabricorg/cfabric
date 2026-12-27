@@ -1305,6 +1305,25 @@ print(Conversation().history.count)
     r = compiler("--lang=swift", "-e", source.replace("var turns:", "let turns:"))
     assert r.returncode != 0 and "mutable array" in r.stderr, r.stderr
 
+def check_authorization_status():
+    if sys.platform != "darwin":
+        return
+    source = """#if canImport(UserNotifications)
+import UserNotifications
+import UserNotifications
+func available(_ status: UNAuthorizationStatus) -> Bool {
+    status == .authorized || status == .provisional
+}
+print(UNAuthorizationStatus.notDetermined.rawValue, UNAuthorizationStatus.denied.rawValue)
+print(UNAuthorizationStatus.authorized.rawValue, UNAuthorizationStatus.provisional.rawValue)
+print(available(.denied), available(.authorized), available(.provisional))
+#endif
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 1\n2 3\nfalse true true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace(".notDetermined", ".ephemeral"))
+    assert r.returncode != 0 and "no case" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4273,6 +4292,7 @@ def run_fast_tier(s2_cases):
     check_nonisolated_static()
     check_struct_subscript()
     check_nested_turns()
+    check_authorization_status()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
