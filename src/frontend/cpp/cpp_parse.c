@@ -7684,7 +7684,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 int enclosing_sid9 = parsing_struct_id;
                 int enclosing_tpl9 = tpl_active_count;
                 advance();
-                if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                while (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
                     skip_attribute_spec();
                 char name[256] = "";
                 if (cur()->kind == TOP_IDENT) {
@@ -7873,7 +7873,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 advance();
                 bool scoped_enum = accept_ident("class");
                 scoped_enum = accept_ident("struct") || scoped_enum;
-                if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                while (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
                     skip_attribute_spec();
                 char name[256] = "";
                 if (cur()->kind == TOP_IDENT) {
@@ -9196,18 +9196,6 @@ static void apply_abstract_suffixes(CppType *tp) {
         }
         expect(TOP_RBRACK, "']' in array type");
         if (t.ndims < CPP_MAX_DIMS) t.dims[t.ndims++] = (int32_t)d9;
-    }
-    if (cur()->kind == TOP_LPAREN && tok_can_start_param(tok_at(1))) {
-        CppParam ps9[CPP_MAX_PARAMS];
-        int np9 = 0;
-        bool var9 = false;
-        parse_params(ps9, &np9, &var9);
-        int fs9 = register_fn_sig(ps9, np9, var9);
-        apply_fn_sig_ret(fs9, t, 0, 0);
-        t.fn_sig = fs9;
-        t.base = TY_VOID;
-        t.struct_id = -1;
-        t.template_param = -1;
     }
     *tp = t;
 }
@@ -11370,7 +11358,7 @@ static void parse_tu_items(bool in_block) {
                     if (pidx >= 0) {
                         bool is_union2 = is_ident("union");
                         advance(); /* class/struct/union */
-                        if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                        while (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
                             skip_attribute_spec();
                         while (cur()->kind == TOP_IDENT) {
                             advance();

@@ -18033,6 +18033,12 @@ static CppValue lower_expr(CppExpr *e) {
                 noemit--;
                 argt7[i] = av.type;
             }
+            if (ncargs == 1 && argt7[0].struct_id == e->type.struct_id &&
+                argt7[0].ptr == 0 && !argt7[0].is_ref &&
+                (cargs[0]->kind == CE_CAST || cargs[0]->kind == CE_CALL)) {
+                /* prvalue of the same type: elide the copy/move ctor */
+                return lower_expr(cargs[0]);
+            }
             CppFunction *ctor = resolve_ctor(e->type.struct_id, argt7, ncargs, cargs, e->line);
             uint32_t sz = cpp_type_size(&e->type);
             uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&e->type));
