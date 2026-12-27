@@ -137,6 +137,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"URLByDeletingPathExtension", NULL, '@', "", false},
         {"pathExtension", NULL, '@', "", false},
         {"URLByAppendingPathExtension:", NULL, '@', "@", false},
+        {"alphanumericCharacterSet", "NSCharacterSet", '@', "", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

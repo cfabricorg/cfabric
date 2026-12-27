@@ -1869,7 +1869,8 @@ uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line) {
     sw_expect_sym(p, "{");
     char name[48] = "$0";
     (void)sw_transform_parameter(p, name);
-    item.type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+    if (item.type < 0 || p->types[item.type].kind != SW_T_SCALAR)
+        item.type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     sw_transform_binding(p, name, item, line);
     SwVal value = sw_transform_body(p, SW_TYPE_BOOL, item.type, 0, line);
     sw_expect_sym(p, "}");

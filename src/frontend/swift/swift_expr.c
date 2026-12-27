@@ -3340,7 +3340,9 @@ static SwVal sw_character_set_contains(SwiftParser *p, int line) {
     int both = !strcmp(p->lex.t.text, "whitespacesAndNewlines");
     int spaces = both || !strcmp(p->lex.t.text, "whitespaces");
     int lines = both || !strcmp(p->lex.t.text, "newlines");
-    if (!spaces && !lines) sw_die(line, "unsupported CharacterSet");
+    int alphanumeric = cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) &&
+                       !strcmp(p->lex.t.text, "alphanumerics");
+    if (!spaces && !lines && !alphanumeric) sw_die(line, "unsupported CharacterSet");
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "contains"))
@@ -3350,7 +3352,12 @@ static SwVal sw_character_set_contains(SwiftParser *p, int line) {
     SwVal scalar = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_SCALAR, 0, 0), line);
     sw_expect_sym(p, ")");
     uint16_t code = sw_scalar_code(p, scalar, line);
-    uint16_t hit = sw_whitespace(code, spaces, lines, 1);
+    uint16_t hit;
+    if (alphanumeric) {
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCharacterSet");
+        uint16_t set = sw_objc_send(p, "NSCharacterSet", "alphanumericCharacterSet", cls, NULL, 0);
+        hit = sw_actor_norm(sw_objc_send(p, NULL, "longCharacterIsMember:", set, &code, 1), 1, true);
+    } else hit = sw_whitespace(code, spaces, lines, 1);
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {hit}};
 }
 
@@ -5464,18 +5471,32 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, v, 0, line)}};
     if (!strcmp(field, "isEmpty"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, v.w[1], sw_const(0))}};
-    if (!strcmp(field, "contains") && p->imports_foundation && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
-        sw_expect_sym(p, "(");
-        sw_expect_word(p, "where");
-        sw_expect_sym(p, ":");
-        sw_expect_word(p, "CharacterSet");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "controlCharacters");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "contains");
-        sw_expect_sym(p, ")");
-        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCharacterSet");
-        uint16_t set = sw_objc_send(p, "NSCharacterSet", "controlCharacterSet", cls, NULL, 0);
+    int all = !strcmp(field, "allSatisfy");
+    if (all || !strcmp(field, "contains")) {
+        int wrapped = sw_accept_sym(p, "(");
+        int closure = !strcmp(p->lex.t.text, "{");
+        uint16_t set = WIRE_NONE, needle = WIRE_NONE;
+        if (!all && !closure) {
+            if (!wrapped) sw_die(line, "expected scalar or predicate");
+            if (!strcmp(p->lex.t.text, "where") && p->imports_foundation &&
+                cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                if (!strcmp(p->lex.t.text, "{")) closure = 1;
+                else {
+                    sw_expect_word(p, "CharacterSet");
+                    sw_expect_sym(p, ".");
+                    sw_expect_word(p, "controlCharacters");
+                    sw_expect_sym(p, ".");
+                    sw_expect_word(p, "contains");
+                    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCharacterSet");
+                    set = sw_objc_send(p, "NSCharacterSet", "controlCharacterSet", cls, NULL, 0);
+                }
+            } else {
+                SwVal value = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_SCALAR, 0, 0), line);
+                needle = sw_scalar_code(p, value, line);
+            }
+        }
         unsigned cursor = sw_new_slot(p->core);
         sw_write_slot(cursor, sw_const(0));
         uint32_t loop = cf_new_label(line), done = cf_new_label(line);
@@ -5484,13 +5505,19 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, v.w[1]), WIRE_NONE, WIRE_NONE, done);
         uint16_t end = sw_index_step(p, v, pos, 0, line);
         SwVal scalar = sw_string_view(p, v, pos, end, SW_T_SCALAR, line);
-        uint16_t code = sw_scalar_code(p, scalar, line);
-        uint16_t hit = sw_objc_send(p, NULL, "longCharacterIsMember:", set, &code, 1);
-        sw_node(OP_BRNZ, 0, 0, hit, WIRE_NONE, WIRE_NONE, done);
+        uint16_t hit;
+        if (all || closure) hit = sw_character_predicate(p, scalar, line);
+        else {
+            uint16_t code = sw_scalar_code(p, scalar, line);
+            hit = set == WIRE_NONE ? sw_compare(CC_EQ, code, needle) :
+                  sw_objc_send(p, NULL, "longCharacterIsMember:", set, &code, 1);
+        }
+        if (wrapped) sw_expect_sym(p, ")");
+        sw_node(all ? OP_BRZ : OP_BRNZ, 0, 0, hit, WIRE_NONE, WIRE_NONE, done);
         sw_write_slot(cursor, end);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_LO, sw_read_slot(cursor), v.w[1])}};
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(all ? CC_EQ : CC_LO, sw_read_slot(cursor), v.w[1])}};
     }
     int pop = !strcmp(field, "popFirst");
     int drop = !strcmp(field, "dropFirst");
