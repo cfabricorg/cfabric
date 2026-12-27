@@ -5519,6 +5519,11 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_string_split(p, v, !strcmp(field, "components"), line);
             continue;
         }
+        if (!strcmp(field, "allSatisfy") && (sw_is_string(p, v.type) ||
+            (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
+            v = sw_string_all_satisfy(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
             (!strcmp(field, "trimmingCharacters") || !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
              !strcmp(field, "count") || !strcmp(field, "utf8") || !strcmp(field, "uppercased") ||

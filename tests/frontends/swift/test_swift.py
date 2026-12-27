@@ -9917,6 +9917,24 @@ print(fields.first == "-h")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_character_predicate():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+print("123Ⅷ".allSatisfy(\.isNumber))
+print("1a".allSatisfy(\.isNumber))
+print("".allSatisfy(\.isNumber))
+print("aF09".allSatisfy(\.isHexDigit))
+print(" \t".allSatisfy(\.isWhitespace))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13370,6 +13388,7 @@ def run_fast_tier(s2_cases):
     check_enum_init_switch()
     check_decoder_context()
     check_substring_eq()
+    check_character_predicate()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

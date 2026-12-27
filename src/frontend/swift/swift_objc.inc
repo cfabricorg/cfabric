@@ -503,6 +503,34 @@ static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
                    .w = {found, sw_read_slot(bounds[0]), sw_read_slot(bounds[1])}};
 }
 
+static SwVal sw_string_all_satisfy(SwiftParser *p, SwVal value, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, "\\");
+    sw_expect_sym(p, ".");
+    const char *pattern;
+    if (!strcmp(p->lex.t.text, "isNumber")) pattern = "\\A\\p{N}*\\z";
+    else if (!strcmp(p->lex.t.text, "isHexDigit")) pattern = "\\A[0-9a-fA-F]*\\z";
+    else if (!strcmp(p->lex.t.text, "isWhitespace")) pattern = "\\A\\p{White_Space}*\\z";
+    else sw_die(line, "unsupported Character predicate");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t input = sw_nsstring_object(p, value, line);
+    uint16_t regex = sw_nsstring_object(p, sw_string_value(p, pattern, strlen(pattern), line), line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSRegularExpression");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    uint16_t init[] = {regex, sw_const(0), sw_const(0)};
+    obj = sw_objc_send(p, NULL, "initWithPattern:options:error:", obj, init, 3);
+    uint16_t length = sw_objc_send(p, NULL, "length", input, NULL, 0);
+    uint16_t args[] = {input, sw_const(0), sw_const(0), length};
+    uint16_t matches = sw_objc_send(p, NULL, "numberOfMatchesInString:options:range:", obj, args, 4);
+    sw_objc_send(p, NULL, "release", obj, NULL, 0);
+    sw_objc_send(p, NULL, "release", regex, NULL, 0);
+    sw_objc_send(p, NULL, "release", input, NULL, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, matches, sw_const(0), WIRE_NONE, 0)}};
+}
+
 static SwVal sw_foundation_regex(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "NSRegularExpression requires native macOS");
