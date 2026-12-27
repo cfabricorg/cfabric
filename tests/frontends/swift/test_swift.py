@@ -6438,6 +6438,23 @@ print(flag, message)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_window():
+    source = r"""struct Window: Sendable { let range: Range<Int> }
+actor Transcript {
+    func page(_ range: Range<Int>) async throws -> Window? { Window(range: range) }
+}
+let transcript = Transcript()
+let page = try! await transcript.page(3..<9)
+print(page!.range.lowerBound, page!.range.upperBound)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 9\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9690,6 +9707,7 @@ def run_fast_tier(s2_cases):
     check_actor_value_results()
     check_actor_handle_reply()
     check_generic_actor_effects()
+    check_actor_window()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
