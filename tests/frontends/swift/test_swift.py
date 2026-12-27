@@ -6316,6 +6316,35 @@ print(result.r0.n0, result.r9.n12)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_writeback():
+    source = r"""struct State: Sendable { var count: Int; var flag: Bool }
+actor Runner {
+    func advance(_ state: inout State, _ n: inout Int) async throws -> Int {
+        state.count += 2
+        n += 1
+        if state.flag { throw CancellationError() }
+        state.flag = true
+        return state.count
+    }
+}
+let runner = Runner()
+if true {
+var state = State(count: 0, flag: false)
+var n = 0
+let first = try! await runner.advance(&state, &n)
+print(first, state.count, state.flag, n)
+let other = try? await runner.advance(&state, &n)
+print(other == nil, state.count, n)
+}
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 2 true 1\ntrue 4 2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9563,6 +9592,7 @@ def run_fast_tier(s2_cases):
     check_enum_arg_literal()
     check_actor_array_reply()
     check_wide_actor_reply()
+    check_actor_writeback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -9855,7 +9885,12 @@ def run_fast_tier(s2_cases):
         ("protocol P { func f(_ a: inout [Int]) }; print(1)",
          "'inout' parameters are only supported on free functions"),
         ("actor A { init() {}; func f(_ a: inout [Int]) { } }; print(1)",
-         "'inout' parameters are only supported on free functions"),
+         "actor 'A' method parameters must be Int"),
+        ("actor A { func f(_ n: inout Int) -> Int { return n } }; let a = A(); "
+         "var n = 0; async let x = a.f(&n); print(await x)",
+         "async let cannot borrow inout arguments"),
+        ("actor A { func f(_ n: inout Int) -> Int { return n } }; let a = A(); "
+         "let n = 0; print(await a.f(&n))", "inout Int requires a mutable variable"),
         ("func f(_ n: inout Int) { }; let n = 1; f(&n)",
          "inout Int requires a mutable variable"),
         ("func f(_ a: inout [Int]) { a[0] = 4 }; let a = [1]; f(&a)",

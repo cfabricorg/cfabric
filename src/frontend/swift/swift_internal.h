@@ -930,6 +930,7 @@ uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line);
 int sw_actor_value_type(SwiftParser *p, int type);
 int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args, unsigned *nargs, int line);
+void sw_actor_writeback(SwiftParser *p, SwFunc *f, SwVal *args, const uint16_t *direct, int line);
 unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f, SwVal *args, unsigned nargs, int line, uint16_t *flat);
 uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off, int method_id, const uint16_t *flat, unsigned nargs, int line);
 void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id, uint16_t handle, const uint16_t *flat, unsigned nargs, uint16_t token, int line);

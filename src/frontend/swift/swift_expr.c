@@ -1577,7 +1577,8 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
     if ((int)nargs != expected)
         sw_die(line, "actor '%s' method expects %d arguments, got %u",
                ac->name, expected, nargs);
-    unsigned words = 0;
+    unsigned words = 0, nborrow = 0;
+    SwVar *borrowed[16];
     for (unsigned i = 0; i < nargs; i++) {
         if ((int)i + 1 == f->isolated_param) continue;
         int type = f->ptypes[i];
@@ -1589,7 +1590,7 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
         if ((sw_is_struct(p, f->ptypes[i]) || sw_is_enum(p, f->ptypes[i])) &&
             !sw_actor_value_type(p, f->ptypes[i]))
             sw_die(line, "unsupported actor %s argument payload", sw_is_enum(p, f->ptypes[i]) ? "enum" : "struct");
-        SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
+        SwVal a = sw_call_argument(p, f, i, args[i], borrowed, &nborrow, line);
         /* A queued call can outlive a mutable String's current contents. */
         a = sw_copy_aggregate_field(p, a, f->ptypes[i], line);
         if (a.n != sw_type_nvals(p, f->ptypes[i]) || words + a.n > MAX_CALL_ARGS)
@@ -1827,6 +1828,8 @@ static SwVal sw_actor_invoke(SwiftParser *p, SwActor *ac, int message, SwFunc *m
     out.w[0] = ret;
     for (int i = 1; i < out.n; i++)
         out.w[i] = sw_actor_recv_int(p, sw_actor_reply_off(p), line);
+    /* Drain every writeback before propagating a thrown result. */
+    sw_actor_writeback(p, m, args, NULL, line);
     out = sw_effect_result(p, out, p->try_mode, line);
     if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;

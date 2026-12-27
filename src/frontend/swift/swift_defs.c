@@ -3392,8 +3392,12 @@ static void sw_resolve_actor_method(SwiftParser *p, SwActor *ac, int mi) {
     unsigned nparams = 0;
     int mline = m->body_line;
     const char *mname = m->name;
+    int allowed = p->inout_allowed;
+    p->inout_allowed = (g_cf.cli_flags & CLI_VERILOG) ? 0 : 2;
     m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
                                  mline, m, ac->method_labels[mi], 1);
+    p->inout_allowed = allowed;
+    m->inout_mask = p->sig_inout_mask;
     for (int i = 0; i < mi; i++) {
         SwFunc *other = &ac->methods[i];
         if (strcmp(other->name, mname) || other->nparams != (int)nparams) continue;

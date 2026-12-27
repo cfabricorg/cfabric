@@ -1118,6 +1118,7 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
     unsigned nargs = 0;
     mi = sw_actor_method_args(p, ac, mi, args, &nargs, mline);
     SwFunc *m = &ac->methods[mi];
+    if (m->inout_mask) sw_die(mline, "async let cannot borrow inout arguments");
     if (m->ret_type != SW_TYPE_INT)
         sw_die(mline, "async let requires a nonthrowing Int actor result");
     uint16_t flat[MAX_CALL_ARGS];

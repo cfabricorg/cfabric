@@ -1502,6 +1502,7 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
         SwVar *v = &p->vars[p->var_count++];
         memset(v, 0, sizeof(*v));
         snprintf(v->name, sizeof(v->name), "%s", f->pnames[i]);
+        v->is_var = v->is_inout = (f->inout_mask >> i) & 1u;
         v->type = f->ptypes[i];
         v->n = sw_type_nvals(p, v->type);
         words += v->n;
@@ -1523,6 +1524,16 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_ret_label);
     for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(slots[i]);
+    /* The isolated receiver occupies slot zero. All exits join here,
+     * including throws. Append updated values in parameter order. */
+    if (f && f->inout_mask) {
+        for (int i = 0; i < nparams; i++) {
+            if (!((f->inout_mask >> i) & 1u)) continue;
+            SwVar *v = &p->vars[i + 1];
+            if (v->n > SW_MAX_WIRES - result.n) sw_die(line, "actor writeback exceeds the wire limit");
+            for (int j = 0; j < v->n; j++) result.w[result.n++] = sw_read_slot(v->slots[j]);
+        }
+    }
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
     p->in_actor_method = saved_method;
@@ -1532,6 +1543,16 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     p->actor_ret_slots = saved_ret_slots;
     p->actor_ret_label = saved_ret_label;
     return result;
+}
+
+void sw_actor_writeback(SwiftParser *p, SwFunc *f, SwVal *args, const uint16_t *direct, int line) {
+    for (int i = 0; i < f->nparams; i++) {
+        if (!((f->inout_mask >> i) & 1u)) continue;
+        SwVal value = {.type = f->ptypes[i], .n = sw_type_nvals(p, f->ptypes[i])};
+        for (int j = 0; j < value.n; j++)
+            value.w[j] = direct ? *direct++ : sw_actor_recv_int(p, sw_actor_reply_off(p), line);
+        sw_lv_store_value(p, args[i], value, line);
+    }
 }
 
 /* A synchronous call on the isolated receiver must not enqueue a
@@ -1561,6 +1582,8 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     free(locals);
     p->cleanup = cleanup;
     p->lex = lex;
+    result.n = sw_type_nvals(p, method->ret_type);
+    sw_actor_writeback(p, method, args, result.w + result.n, line);
     return result;
 }
 
