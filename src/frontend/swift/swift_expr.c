@@ -2764,6 +2764,18 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
             return sw_file_url(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "CodingUserInfoKey") && sw_accept_sym(p, "(")) {
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "rawValue"))
+                sw_die(line, "CodingUserInfoKey requires rawValue:");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            SwVal raw = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+            sw_expect_sym(p, ")");
+            raw = sw_copy_aggregate_field(p, raw, SW_TYPE_STRING, line);
+            int key = sw_named_type(p, tok.text);
+            int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, key);
+            return (SwVal){.type = opt, .n = 3, .w = {sw_const(1), raw.w[0], raw.w[1]}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             return sw_make_uuid(p, line);
@@ -3632,6 +3644,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_url_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_USER_INFO_KEY && !strcmp(field, "rawValue")) {
+            v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {v.w[0], v.w[1]}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_UUID && !strcmp(field, "uuidString")) {
             v = sw_uuid_string(p, v, line);
             continue;
@@ -4438,6 +4454,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
         (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_OPAQUE_POINTER ||
+         p->types[left.type].kind == SW_T_USER_INFO_KEY ||
          p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
          p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
          p->types[left.type].kind == SW_T_VALUE_ARRAY ||

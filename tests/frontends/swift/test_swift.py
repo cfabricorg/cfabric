@@ -3859,6 +3859,27 @@ print(try await item.complete(7) { _ in })
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_coding_info():
+    source = r"""import Foundation
+extension CodingUserInfoKey {
+    public static let directory = CodingUserInfoKey(rawValue: "chat.storage")!
+}
+var source = "chat.storage"
+let key = CodingUserInfoKey(rawValue: source)!
+source += "other"
+print(key.rawValue, key == CodingUserInfoKey.directory)
+var lookup: [CodingUserInfoKey: Int] = [:]
+lookup[key] = 7
+print(lookup[CodingUserInfoKey.directory] ?? 0, CodingUserInfoKey(rawValue: "") != nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "chat.storage true\n7 true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6973,6 +6994,7 @@ def run_fast_tier(s2_cases):
     check_array_map()
     check_protocol_helper()
     check_protocol_trailing()
+    check_coding_info()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

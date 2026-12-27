@@ -754,6 +754,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             if (depth) sw_next(&p->lex);
         }
     }
+    if (!bare && literal.kind == SW_STATIC_INIT && !inferred_member[0] &&
+        !strcmp(literal.text, "CodingUserInfoKey") && p->imports_foundation) {
+        sw_next(&p->lex);
+        bare = 1;
+        if (!sw_accept_sym(p, "!") && annotation < 0)
+            type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    }
     if (deferred.line && literal.kind != SW_STATIC_INIT)
         sw_die(deferred.line, "unknown type '%s'", deferred.text);
     if (annotation >= 0 && annotation != type)
@@ -3172,7 +3179,8 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
 
 int sw_builtin_extension(SwiftParser *p, const char *name) {
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
-    if (p->imports_foundation && !strcmp(name, "UUID")) return sw_type_intern(p, SW_T_UUID, 0, 0);
+    if (p->imports_foundation && (!strcmp(name, "UUID") || !strcmp(name, "CodingUserInfoKey")))
+        return sw_named_type(p, name);
     return -1;
 }
 
