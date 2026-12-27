@@ -3,9 +3,9 @@
 CFabric can now emit GPU kernel source from the flat netlist:
 
 ```sh
-./cfabric --gpu=cuda   tests/programs/01_arithmetic.c --gpu-dump=kernel.ptx
-./cfabric --gpu=hip    tests/programs/01_arithmetic.c -o kernel.hip
-./cfabric --gpu=metal  tests/programs/01_arithmetic.c -o kernel.metal
+./cfabric --gpu=cuda   tests/programs/03_dsp_fusion.c --gpu-dump=kernel.ptx
+./cfabric --gpu=hip    tests/programs/03_dsp_fusion.c -o kernel.hip
+./cfabric --gpu=metal  tests/programs/03_dsp_fusion.c -o kernel.metal
 ```
 
 `--gpu=cuda` emits PTX loaded in-process through the CUDA driver
@@ -60,20 +60,17 @@ Debian) and the `amdgpu` kernel driver; `hipcc` is not invoked at run time.
   `-o <path>`; output defaults to
   stdout. GPU targets conflict with `--link`, `-shared`, `--exe`, `-c`,
   `--bare-metal`, `--verilog` and `--parallel`.
-- `src/gpu_emitter.c`: one kernel per defined IP core. Wire indices become
-  virtual registers (`%rN` in PTX, `rN` in HIP); `OP_ARG` reads `args[i]`,
-  `OP_GLOB_ADDR` offsets the device globals pointer, `OP_RET` writes the return
-  value to `args[255]`. FFLOP slots become a per-kernel local array (slots with
-  a writer in the core) or argument reads (parameter slots). The compiler's
-  text buffer is static: zero `malloc` still holds.
-- `src/gpu_runtime.c`: `cf_gpu_launch()` (public in `cfabric.h`) loads the
+- `src/gpu/gpu_emitter.c`: one selected kernel with reachable helpers.
+  Wires become virtual registers. PTX uses register slots for scalar locals
+  and native branches. The compiler emits text into a static buffer.
+- `src/gpu/gpu_runtime.c`: `cf_gpu_launch()` (public in `cfabric.h`) loads the
   vendor libraries lazily, allocates/copies arguments and globals, launches a
   grid of `blocks × threads`, synchronizes, copies results back. Missing libraries or
   devices produce a clear `cf_last_error()` instead of a crash. The HIP path
   mirrors the Metal launcher: modules/functions and host-mapped argument and
   globals buffers are cached, compile logs are reported, and batch/resident and
   persistent APIs dispatch through the same entry points.
-- `src/gpu_metal.c`: pure-C Metal launcher. `dlopen`s `libobjc` and
+- `src/gpu/gpu_metal.c`: pure-C Metal launcher. `dlopen`s `libobjc` and
   `Metal.framework` and calls Objective-C through typed `objc_msgSend` casts —
   there is no Objective-C source and no `-framework` link flag. An autorelease
   pool brackets each launch; every device buffer argument is bound, including
@@ -89,22 +86,89 @@ Debian) and the `amdgpu` kernel driver; `hipcc` is not invoked at run time.
   unsupported-op diagnostics, offline MSL and `hiprtc` compilation, live Metal
   and HIP kernel runs, and the no-driver failure path.
 
+## NVIDIA CUDA
+
+Build and run the [warp sum example](../examples/gpu/warp_sum.c) from the repository root.
+The first command works without CUDA. Execution requires an NVIDIA GPU and the Linux driver.
+
+```sh
+./cfabric --gpu=cuda -Iinclude examples/gpu/warp_sum.c -o warp.ptx
+./cfabric --gpu=cuda -Iinclude --gpu-run --gpu-blocks=2 --gpu-threads=64 examples/gpu/warp_sum.c
+# result=1552
+```
+
+The example launches two blocks of 64 threads. Every thread takes part in its
+warp reduction and the block barrier. Only global thread zero writes the scalar
+return value, here the sum of 33 through 64. Use output pointers for array results.
+Grid and block sizes are one-dimensional. Use a bounds check for partial arrays
+and keep barriers outside divergent branches.
+
+### Device operations
+
+Include [cf_cuda.h](../include/cf_cuda.h) for the C declarations.
+The compiler emits PTX 7.0 targeting sm_70 by default, sm_75 for approximate
+hyperbolic tangent and sm_80 for packed half conversion, float-to-BF16 conversion
+and the matrix operations below.
+
+| Operation | Device interface |
+| --- | --- |
+| Indexing | `__cf_tid()` is the global index. `cf_cuda_thread()`, `cf_cuda_block()`, `cf_cuda_block_size()`, `cf_cuda_grid_size()` and `cf_cuda_lane()` read the corresponding hardware registers. |
+| Block communication | `cf_cuda_shared()` gives a 16-byte-aligned, 16 KiB scratch area per block. `cf_cuda_barrier()` synchronizes the block. |
+| Warp communication | `cf_cuda_shuffle_down`, `cf_cuda_shuffle_xor`, `cf_cuda_warp_sum` and `cf_cuda_warp_max` operate on FP32 values. All 32 lanes must participate. Each lane receives the reduction. |
+| FP32 math | `cf_cuda_rsqrt`, `cf_cuda_exp2` and `cf_cuda_log2` use approximate hardware instructions. The same accuracy caveat applies to `expf`, `exp2f`, `logf`, `log2f`, `sinf`, `cosf` and `tanhf`. |
+| Atomics | `cf_cuda_atomic_add` returns the previous float. Integer `__atomic_*` operations support naturally aligned 32- and 64-bit objects at device scope. |
+| FP16 and BF16 | `cf_cuda_to_f16` and `cf_cuda_to_bf16` round FP32 to raw unsigned shorts. The corresponding `from` functions expand to FP32. The `pack` functions combine two floats into a 32-bit pair, first input in the low half. |
+| Tensor Cores | `cf_cuda_mma_f16` and `cf_cuda_mma_bf16` perform a warp-wide m16n8k16 row/column product with FP32 accumulation. |
+
+For MMA, every lane passes a 16-byte-aligned pointer to four contiguous FP32
+accumulators, two 64-bit words containing A and one containing B. Each word
+contains two consecutive packed register pairs, lower-numbered register first.
+The operation updates the four accumulators in place. Use the
+[NVIDIA fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#matrix-fragments-for-mma-m16n8k16)
+to distribute tiles across lanes. Every lane of the warp must execute the same MMA.
+
+### Embedding
+
+`cf_compile_ptx(source, include_dir)` and `cf_compile_fab_ptx(source, include_dir)`
+return compiler-owned text or NULL on error. Use `cf_gpu_set_kernel_filter(name)`
+to select a function, especially for Fab sources with prelude helpers. Clear it
+with NULL after compilation. Load or copy the text before compiling another kernel.
+
+The entry takes two 64-bit device addresses. The first points to 256 uint64_t
+slots in device memory. Put arguments in declaration order, using device addresses
+for pointers and raw IEEE bits for FP arguments (low 32 bits for float).
+Slot 255 holds the return bits. The second address points to device globals
+and can be zero when unused. The host-copy API `cf_gpu_launch` copies back
+the requested slot count, so pass 256 to retrieve a scalar result.
+`cf_gpu_launch_batch` reuses allocations and a module across up to 64 calls.
+
+For a separate native application, make its CUDA context current and use
+`cf_cuda_load` once on a zero-initialized `CfCudaKernel`. With no current context
+the first initialization creates one on device zero. Call `cf_cuda_launch_device`
+with the two device addresses, block count, threads per block and a CUDA stream.
+The caller owns the buffers and synchronizes the stream before reading results or
+calling `cf_cuda_unload`. Keep the same context current. The
+[C driver test](../tests/backends/gpu/cuda_device_probe.c) exercises this lifecycle.
+
+The frontend accepts CFabric languages. CUDA C++ syntax, arbitrary vendor
+library calls, multidimensional launch geometry and persistent GPU workers
+are outside this interface. PTX uses native device functions for scalar calls,
+local storage for private arrays and driver-provided device malloc/free.
+Unsupported IR operations produce a diagnostic.
+
 ## Supported netlist subset
 
 `CONST`, `COPY`, `ADD/SUB/MUL/AND/OR/XOR/SHL`, `SHL/ASR/LSR/ADD/SUB/AND_IMM`,
-`CMP/CMP_IMM`, `MUX`, `GLOB_ADDR`, `MEM_LD`/`MEM_ST` (all widths, C-like
-backends), `ARG`, `LABEL/JMP/BRZ/BRNZ/BR_CMP/BR_CMP_IMM`, `FFLOP_RD/WR`,
+`CMP/CMP_IMM`, `MUX`, `GLOB_ADDR`, `MEM_LD`/`MEM_ST` (all scalar widths), `ARG`, `LABEL/JMP/BRZ/BRNZ/BR_CMP/BR_CMP_IMM`, `FFLOP_RD/WR`,
 `RET`, plus FP add/sub/mul/div/neg/abs/sqrt/floor/fcmp, integer div/mod and
-`DSP_*` fused ops (C-like backends only). PTX still accepts only 64-bit loads
-and integer ops; FP and narrow loads are diagnosed there.
+`DSP_*` fused ops.
 
 Metal and HIP additionally lower device-side calls and recursion (an explicit
 frame stack in the per-thread region), indirect calls (function pointers encoded
 as core id + 1), 128-bit SIMD lanes, leading and trailing zero counts, and FP64
 memory. Metal stores binary64 bits and uses software binary64 arithmetic. HIP
 uses native `double`. PTX supports string literals and CUDA device `printf`.
-It rejects internal calls, SIMD and FP memory with a diagnostic naming the
-op, node and core. Metal supports pointers to string
+It lowers vectorized loops into scalar lane operations. Metal supports pointers to string
 literals in device code and supports `puts` in ordinary kernels. Bare-metal intrinsics remain
 unsupported everywhere.
 
@@ -119,7 +183,7 @@ and `powf` to the corresponding MSL functions.
 
 `__cf_tid()` (declared in the virtual `<stdlib.h>`) returns the GPU thread
 index. The GPU emitter lowers it to `thread_position_in_grid` (MSL),
-`blockIdx.x * blockDim.x + threadIdx.x` (HIP) or `ctaid.x` (PTX); it has no host
+`blockIdx.x * blockDim.x + threadIdx.x` (HIP and PTX); it has no host
 symbol and is skipped by the FFI audit.
 `--gpu-threads=<N>` selects the launch width, so a kernel can do real
 data-parallel work:
@@ -263,29 +327,15 @@ counter only when a new generation is observed.
 **Metal and HIP are validated end-to-end** (see above; `make test-gpu` on Apple
 Silicon with the Metal Toolchain installed, and the HIP `hiprtc` runs on the
 AMD `gfx1036` iGPU): emitted code compiles with the vendor toolchain and a
-generated kernel runs on the device with the expected result. CUDA remains
-text- and failure-path-only here: its tests prove emission and clean failures
-but not execution. Before CUDA is used for real work:
+generated kernel runs on the device with the expected result. The CUDA suite runs with `make test-gpu` or
+`make cfabric lib && python3 tests/backends/gpu/test_ptx.py`. With
+`ptxas` in PATH it also assembles the kernels for sm_80. When a CUDA driver
+and device are present, it checks a two-block reduction, repeated asynchronous
+launches and a batch. On sm_80 or newer it checks FP16 and BF16 matrix results.
+Check the skip messages to distinguish assembly from device execution.
+Hardware results and throughput still need validation on the intended GPU.
 
-1. Assemble the PTX with `ptxas`.
-2. Run the differential corpus on an NVIDIA GPU and compare against the CPU JIT
-   (use a tolerance for floating point: GPU FMA contraction can change exact
-   bits).
-3. Add that run to a CI runner that has CUDA installed.
-
-Known first-stage limitations: loops are not automatically mapped to threads
-(use `__cf_tid()` explicitly), the MSL pipeline is recompiled on every launch
-(no cache), the PTX target is `sm_70`, the HIP code object buffer is bounded at
-4 KiB, and the argument array is a flat `uint64_t` buffer. These are scaffolding,
-not a finished automatic SIMT mapping.
-
-## Next phase
-
-Map outlined `--parallel` cores (`src/opt.c:16-140`) to thread blocks (Metal
-`thread_position_in_grid`, CUDA `threadIdx`, HIP `hipThreadIdx_x`), add FP
-and division ops, device math intrinsics for externs, reductions/atomics, and
-grow the launch API beyond a single kernel. Only after hardware validation
-should any of this be considered production-ready.
+## Metal and HIP device memory
 
 `malloc`/`free` in device code are lowered to a static bump allocator in the
 device globals buffer (atomic offset counter; `free` is a no-op). The compiler
