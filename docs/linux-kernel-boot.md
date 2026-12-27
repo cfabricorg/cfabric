@@ -484,17 +484,24 @@ children start pristine and outputs are identical to standalone
 invocations by construction (verified on samples; job lines are
 read fully before forking -- children inheriting the shared
 jobs FILE stream would rewind its offset on exit and re-run
-jobs). cfpkg does not use it yet. Stage 2b (template state):
-the template child must parse template argv, lex+synth the
-forced-include prefix, snapshot registry counts, then per job
-fork, truncate to the snapshot (not zero), run a selective
-synth reset that preserves registries/func-bodies/enum counts
-while resetting transient locals/scopes/labels and the
-static-local sequence, apply per-TU defines, and synth+emit.
-`cf_reset_ir` currently truncates everything and
-`reset_synthesis` also wipes func-bodies/enums/seq, so both
-need snapshot-aware variants -- that audit is the remaining
-work. A
+jobs). cfpkg does not use it yet. Stage 2b (template state) was audited and found blocked on
+token-index coupling, not just reset lists: synth works on
+token indices into a per-TU token array (synth-inline bodies
+via `s_func_bodies` body_tok ranges, struct/typedef
+registration order), so a forked child that re-lexes its TU
+overwrites the very tokens template inline bodies point into,
+and re-processing forced-include tokens to rebuild them
+double-registers structs/typedefs (different indices than a
+fresh compile). `cf_reset_ir` truncates all registries and
+`reset_synthesis` additionally wipes func-bodies, enum counts,
+symbol indexes and the static-local sequence, so both would
+need snapshot-aware variants -- but even with those, identity
+with fresh compiles requires synth to stop depending on
+per-TU token indices for shared (header) bodies. That refactor
+is the remaining work; until then template sharing would
+change codegen (no synth-inlining of header inlines, different
+registration order) in ways that are correct-emitting but not
+byte-identical, so it is not shipped. A
 preprocessed-include cache (per-file pp text + macro-delta replay,
 consulted-set agreement, on-disk) was implemented and reverted:
 exact-state entries almost never re-hit across TUs because entry
