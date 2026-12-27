@@ -504,7 +504,7 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "thread") || !strcmp(hdr, "memory") ||
             !strcmp(hdr, "valarray") || !strcmp(hdr, "typeindex") ||
             !strcmp(hdr, "complex") || !strcmp(hdr, "utility") ||
-            !strcmp(hdr, "functional")) {
+            !strcmp(hdr, "functional") || !strcmp(hdr, "regex")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);
                 lex_push_frame(tcopy, tcopy, "", f->line);

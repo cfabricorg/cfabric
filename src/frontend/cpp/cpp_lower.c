@@ -454,6 +454,7 @@ static void sp_destroy_unique_addr(uint16_t addr, const CppType *type, int line)
 static bool type_is_smart_ptr(const CppType *t);
 static CppType smart_elem_type(const CppType *t);
 static uint16_t sp_load_ptr_field(uint16_t addr);
+static void str_terminate(uint16_t addr);
 static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
                                      int nargs, int depth, int *owner_out);
 static uint16_t adjust_this(uint16_t addr, int sid, int owner);
@@ -915,6 +916,7 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
         for (const char *q = prefix; *q; q++)
             if (q[0] == ':' && q[1] == ':') lseg0 = q + 2;
         if (!strcmp(lseg0, "is_same") || !strcmp(lseg0, "is_base_of") ||
+            !strcmp(lseg0, "is_reference") ||
             !strcmp(lseg0, "is_lvalue_reference") || !strcmp(lseg0, "is_rvalue_reference") ||
             !strcmp(lseg0, "is_const") || !strcmp(lseg0, "is_volatile")) tidx = -1; /* builtin maker handles
             decltype arguments the prelude partial specialization cannot */
@@ -930,7 +932,7 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             "is_enum", "is_trivial", "is_standard_layout",
             "is_void", "is_array",
             "is_null_pointer", "is_member_pointer", "is_abstract",
-            "is_polymorphic", "is_same", "is_lvalue_reference",
+            "is_polymorphic", "is_same", "is_reference", "is_lvalue_reference",
             "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
             "is_placeholder", "is_nothrow_default_constructible", "is_final", NULL
         };
@@ -2051,6 +2053,40 @@ static CppValue lower_lvalue(CppExpr *e) {
             proxy_t.struct_id = cpp_bitref_struct_id();
             return make_lvalue(saddr, proxy_t);
         }
+        if (base.type.struct_id >= 0 && TU->structs[base.type.struct_id].is_match_results) {
+            CppType uchart = str_elem_type();
+            CppType u64z = cpp_type_scalar(TY_U64);
+            uint16_t maddr2 = base.lvalue ? base.addr : base.wire;
+            CppValue idx = lower_expr(e->b);
+            uint16_t iw = convert_wire(rvalue_of(idx), &idx.type, &u64z, e->line);
+            uint16_t so = load_at(add_off(maddr2, 32), &u64z, 0);
+            /* so/eo arrays are indexed: load via computed address */
+            {
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                uint16_t sobase = add_off(maddr2, 32);
+                uint16_t eobase = add_off(maddr2, 160);
+                so = load_at(node(OP_ADD, FLAG_PURE, 0, sobase, scale_index(iw, 8), 0), &u64z, 0);
+                uint16_t eo = load_at(node(OP_ADD, FLAG_PURE, 0, eobase, scale_index(iw, 8), 0), &u64z, 0);
+                uint16_t len9 = node(OP_SUB, FLAG_PURE, 0, eo, so, 0);
+                uint32_t toff = stack_alloc(24, 8);
+                uint16_t taddr = stack_addr(toff);
+                zero_fill(taddr, 24, e->line);
+                vec_reserve(taddr, &uchart, node(OP_ADD, FLAG_PURE, 0, len9, const_int(1), 0), e->line);
+                uint16_t srcp = node(OP_ADD, FLAG_PURE, 0, vec_load_data(maddr2, &uchart), so, 0);
+                uint16_t maws[3] = {vec_load_data(taddr, &uchart), srcp, len9};
+                CppType mats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64z};
+                mats[0].ptr = 1;
+                mats[1].ptr = 1;
+                emit_extern_call("memcpy", maws, mats, 3, e->line);
+                vec_set_size(taddr, len9);
+                str_terminate(taddr);
+                CppType rt9 = cpp_type_scalar(TY_VOID);
+                rt9.struct_id = cpp_make_string_struct_for();
+                rt9.template_param = -1;
+                return make_lvalue(taddr, rt9);
+            }
+        }
         if (type_is_smart_ptr(&base.type)) {
             CppType et2 = smart_elem_type(&base.type);
             uint16_t baddr = base.lvalue ? base.addr : base.wire;
@@ -2936,6 +2972,24 @@ static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line) {
         }
     }
     CppValue v = lower_expr(arg);
+    if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0 && v.type.struct_id < 0 &&
+        !TU->structs[rt.struct_id].is_string && sz <= 8) {
+        /* scalar/enum passed to a small struct-by-value parameter
+         * (e.g. syntax_option_type): store the scalar bits */
+        CppType st9 = v.type;
+        if (st9.ptr > 0) st9.ptr = 0;
+        store_at(addr, &st9, 0, convert_wire(rvalue_of(v), &v.type, &st9, line));
+        {
+            uint32_t off2 = stack_alloc(sz, cpp_type_align(&rt));
+            uint16_t addr2 = stack_addr(off2);
+            node(OP_MEM_BLOCK, 0, 0, addr2, addr, (int32_t)sz);
+            uint32_t poff = stack_alloc(8, 8);
+            CppType vpt = cpp_type_scalar(TY_VOID);
+            vpt.ptr = 1;
+            store_at(stack_addr(poff), &vpt, 0, addr2);
+            return load_at(stack_addr(poff), &vpt, 0);
+        }
+    }
     if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0 &&
         TU->structs[rt.struct_id].is_string &&
         ((v.type.ptr > 0 && v.type.base == TY_I8) || v.type.ndims > 0)) {
@@ -3674,6 +3728,190 @@ static void smart_assign(uint16_t addr, const CppType *type, CppValue rv, CppExp
         return;
     }
     cpp_die(line, "unsupported smart pointer assignment");
+}
+
+
+/* ---- builtin std::regex (POSIX regcomp/regexec) ---- */
+extern int cpp_make_regex_struct_for(void);
+extern int cpp_make_match_results_for(CppType iter);
+
+static void regex_count_marks(uint16_t saddr, CppType *chart, uint16_t *out_marks, int line) {
+    /* count capturing groups: '(' outside classes, honoring escapes */
+    CppType u64z = cpp_type_scalar(TY_U64);
+    CppType i64z = cpp_type_scalar(TY_I64);
+    uint16_t data = vec_load_data(saddr, chart);
+    uint16_t sz = vec_load_size(saddr);
+    uint32_t idxoff = stack_alloc(8, 8);
+    uint32_t cntoff = stack_alloc(8, 8);
+    uint32_t intoff = stack_alloc(8, 8);
+    store_at(stack_addr(idxoff), &u64z, 0, const_int(0));
+    store_at(stack_addr(cntoff), &u64z, 0, const_int(0));
+    store_at(stack_addr(intoff), &u64z, 0, const_int(0));
+    uint32_t loop = cf_new_label(line);
+    uint32_t done = cf_new_label(line);
+    emit_label(loop);
+    uint16_t idx = load_at(stack_addr(idxoff), &u64z, 0);
+    uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, idx, sz, 0);
+    node(OP_BRZ, 0, 0, lt, WIRE_NONE, (int32_t)done);
+    uint16_t ch = load_at(node(OP_ADD, FLAG_PURE, 0, data, idx, 0), chart, 0);
+    uint16_t inch = load_at(stack_addr(intoff), &u64z, 0);
+    uint16_t is_bs = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, const_int('\\'), 0);
+    uint16_t is_lb = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, const_int('['), 0);
+    uint16_t is_rb = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, const_int(']'), 0);
+    uint16_t is_lp = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, const_int('('), 0);
+    /* if backslash: skip next char (idx += 2) */
+    uint32_t skip2 = cf_new_label(line);
+    uint32_t normal = cf_new_label(line);
+    uint16_t inclass = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, inch, const_int(0), 0);
+    uint16_t do_bs = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, is_bs,
+                          node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, inch, const_int(0), 0), 0);
+    node(OP_BRNZ, 0, 0, do_bs, WIRE_NONE, (int32_t)skip2);
+    /* '[' enters class when not in class */
+    uint16_t do_lb = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, is_lb,
+                          node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, inch, const_int(0), 0), 0);
+    uint32_t setin = cf_new_label(line);
+    node(OP_BRNZ, 0, 0, do_lb, WIRE_NONE, (int32_t)setin);
+    emit_jump(normal);
+    emit_label(setin);
+    store_at(stack_addr(intoff), &u64z, 0, const_int(1));
+    emit_jump(normal);
+    emit_label(skip2);
+    store_at(stack_addr(idxoff), &u64z, 0, node(OP_ADD, FLAG_PURE, 0, idx, const_int(2), 0));
+    emit_jump(loop);
+    emit_label(normal);
+    /* ']' exits class */
+    uint32_t after_rb = cf_new_label(line);
+    uint16_t do_rb = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, is_rb, inclass, 0);
+    node(OP_BRNZ, 0, 0, do_rb, WIRE_NONE, (int32_t)after_rb);
+    /* '(' counts when not in class */
+    uint32_t cntlbl = cf_new_label(line);
+    uint16_t do_lp = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, is_lp,
+                          node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, inch, const_int(0), 0), 0);
+    node(OP_BRNZ, 0, 0, do_lp, WIRE_NONE, (int32_t)cntlbl);
+    emit_jump(after_rb);
+    emit_label(cntlbl);
+    {
+        uint16_t cur = load_at(stack_addr(cntoff), &u64z, 0);
+        store_at(stack_addr(cntoff), &u64z, 0, node(OP_ADD, FLAG_PURE, 0, cur, const_int(1), 0));
+    }
+    emit_label(after_rb);
+    {
+        uint16_t cur2 = load_at(stack_addr(idxoff), &u64z, 0);
+        store_at(stack_addr(idxoff), &u64z, 0, node(OP_ADD, FLAG_PURE, 0, cur2, const_int(1), 0));
+    }
+    emit_jump(loop);
+    emit_label(done);
+    *out_marks = load_at(stack_addr(cntoff), &u64z, 0);
+    (void)i64z;
+}
+
+static void regex_construct_into(uint16_t addr, CppExpr **args, int nargs, int line) {
+    CppType chart = str_elem_type();
+    CppType u64z = cpp_type_scalar(TY_U64);
+    store_at(add_off(addr, 24), &u64z, 0, const_int(16)); /* ECMAScript */
+    if (nargs >= 1 && args[0]) {
+        int saved_noemit = noemit;
+        noemit++;
+        CppValue probe = lower_expr(args[0]);
+        noemit = saved_noemit;
+        if (type_is_string(&probe.type)) {
+            CppValue sv = lower_expr(args[0]);
+            vec_copy_assign(addr, sv.lvalue ? sv.addr : sv.wire, &chart, line);
+        } else {
+            CppValue pv = lower_expr(args[0]);
+            str_assign_cstr(addr, rvalue_of(pv), line);
+        }
+    }
+    if (nargs >= 2 && args[1]) {
+        CppValue fv = lower_expr(args[1]);
+        store_at(add_off(addr, 24), &u64z, 0, convert_wire(rvalue_of(fv), &fv.type, &u64z, line));
+    }
+    uint16_t marks;
+    regex_count_marks(addr, &chart, &marks, line);
+    store_at(add_off(addr, 32), &u64z, 0, marks);
+}
+
+static uint16_t regex_exec_common(uint16_t sptr, uint16_t maddr, uint16_t readdr,
+                                  bool full_match, int line) {
+    CppType chart = str_elem_type();
+    CppType cpt = chart;
+    cpt.ptr = 1;
+    CppType pt2 = cpp_type_scalar(TY_VOID);
+    pt2.ptr = 1;
+    CppType u64z = cpp_type_scalar(TY_U64);
+    CppType i32z = cpp_type_scalar(TY_I32);
+    uint16_t pat = vec_load_data(readdr, &chart);
+    uint16_t flags = load_at(add_off(readdr, 24), &u64z, 0);
+    uint16_t cflags = const_int(1); /* REG_EXTENDED */
+    uint16_t is_icase = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                             node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, flags, const_int(0), 0),
+                             node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                  node(OP_AND, FLAG_PURE, 0, flags, const_int(1), 0), const_int(0), 0), 0);
+    /* icase bit (1) overlaps ECMAScript(16) check below instead: use bit 1 value */
+    (void)is_icase;
+    uint16_t aws0[2] = {const_int(1), const_int(128)};
+    CppType ats0[2] = {u64z, u64z};
+    uint16_t buf = emit_extern_call("calloc", aws0, ats0, 2, line);
+    uint16_t aws[3] = {buf, pat, cflags};
+    CppType ats[3] = {pt2, cpt, i32z};
+    uint16_t rc = emit_extern_call("regcomp", aws, ats, 3, line);
+    uint16_t pm;
+    {
+        uint16_t aws1[2] = {const_int(1), const_int(128)};
+        pm = emit_extern_call("calloc", aws1, ats0, 2, line);
+    }
+    uint16_t aws2[5] = {buf, sptr, const_int(16), pm, const_int(0)};
+    CppType ats2[5] = {pt2, cpt, i32z, pt2, i32z};
+    uint16_t rc2 = emit_extern_call("regexec", aws2, ats2, 5, line);
+    uint16_t matched = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, rc2, const_int(0), 0);
+    matched = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, matched,
+                   node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, rc, const_int(0), 0), 0);
+    if (full_match) {
+        uint16_t aws3[1] = {sptr};
+        CppType ats3[1] = {cpt};
+        uint16_t slen = emit_extern_call("strlen", aws3, ats3, 1, line);
+        uint16_t so0 = load_at(pm, &i32z, 0);
+        uint16_t eo0 = load_at(add_off(pm, 4), &i32z, 0);
+        uint16_t full2 = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+            node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, so0, const_int(0), 0),
+            node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eo0,
+                  convert_wire(slen, &u64z, &i32z, line), 0), 0);
+        matched = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, matched, full2, 0);
+    }
+    if (maddr != WIRE_NONE) {
+        /* fill subject + count + so/eo arrays */
+        str_assign_cstr(maddr, sptr, line);
+        uint32_t cntoff = stack_alloc(8, 8);
+        store_at(stack_addr(cntoff), &u64z, 0, const_int(0));
+        for (int gi = 0; gi < 16; gi++) {
+            uint16_t so = load_at(add_off(pm, gi * 8), &i32z, 0);
+            uint16_t eo = load_at(add_off(pm, gi * 8 + 4), &i32z, 0);
+            store_at(add_off(maddr, 32 + gi * 8), &u64z, 0,
+                     convert_wire(so, &i32z, &u64z, line));
+            store_at(add_off(maddr, 160 + gi * 8), &u64z, 0,
+                     convert_wire(eo, &i32z, &u64z, line));
+            uint32_t isn = cf_new_label(line);
+            uint16_t n56 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, so, const_int(-1), 0);
+            node(OP_BRNZ, 0, 0, n56, WIRE_NONE, (int32_t)isn);
+            store_at(stack_addr(cntoff), &u64z, 0, const_int(gi + 1));
+            emit_label(isn);
+        }
+        {
+            uint16_t cntw = load_at(stack_addr(cntoff), &u64z, 0);
+            uint32_t usem = cf_new_label(line);
+            uint32_t done2 = cf_new_label(line);
+            node(OP_BRNZ, 0, 0, matched, WIRE_NONE, (int32_t)usem);
+            emit_jump(done2);
+            emit_label(usem);
+            store_at(add_off(maddr, 24), &u64z, 0, cntw);
+            emit_jump(done2);
+            emit_label(done2);
+        }
+        /* no-match: count stays whatever it was; libstdc++ leaves the
+         * match_results empty-sized (size() of a failed search is 0
+         * only if it was freshly default-constructed or reset) */
+    }
+    return matched;
 }
 
 static void vec_resize(uint16_t addr, const CppType *elem, uint16_t nwire,
@@ -8699,6 +8937,49 @@ static CppValue lower_call(CppExpr *e) {
         for (const char *q = nmq; *q; q++)
             if (q[0] == ':' && q[1] == ':') ql = q + 2;
         bool std_ok = !strstr(nmq, "::") || !strncmp(nmq, "std::", 5);
+        if (std_ok && e->nargs >= 2 &&
+            (!strcmp(ql, "regex_search") || !strcmp(ql, "regex_match"))) {
+            bool full_match = !strcmp(ql, "regex_match");
+            CppValue sv0 = lower_expr(e->args[0]);
+            uint16_t sptr;
+            if (type_is_string(&sv0.type)) {
+                CppType chart9 = str_elem_type();
+                sptr = vec_load_data(sv0.lvalue ? sv0.addr : sv0.wire, &chart9);
+                /* empty string data is NULL in our layout: use "" */
+                uint32_t done9 = cf_new_label(e->line);
+                uint16_t isn9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sptr, const_int(0), 0);
+                node(OP_BRZ, 0, 0, isn9, WIRE_NONE, (int32_t)done9);
+                uint16_t empty9 = str_addr("", 0);
+                uint32_t al9 = cf_new_label(e->line);
+                emit_jump(al9);
+                emit_label(done9);
+                uint32_t keep9 = cf_new_label(e->line);
+                emit_jump(keep9);
+                emit_label(al9);
+                sptr = empty9;
+                emit_label(keep9);
+            } else {
+                sptr = rvalue_of(sv0);
+            }
+            uint16_t maddr = WIRE_NONE;
+            CppValue rv9;
+            bool have_re = false;
+            if (e->nargs >= 3) {
+                CppValue mv = lower_expr(e->args[1]);
+                if (mv.type.struct_id >= 0 && TU->structs[mv.type.struct_id].is_match_results) {
+                    CppValue mlv = lower_lvalue(e->args[1]);
+                    maddr = mlv.lvalue ? mlv.addr : mlv.wire;
+                    rv9 = lower_expr(e->args[2]);
+                    have_re = true;
+                }
+            }
+            if (!have_re) {
+                rv9 = lower_expr(e->args[1]);
+            }
+            uint16_t readdr = rv9.lvalue ? rv9.addr : rv9.wire;
+            uint16_t matched = regex_exec_common(sptr, maddr, readdr, full_match, e->line);
+            return make_value(matched, cpp_type_scalar(TY_BOOL));
+        }
         if (std_ok && e->nargs >= 1 &&
             (!strcmp(ql, "isfinite") || !strcmp(ql, "isinf") || !strcmp(ql, "isnan") ||
              !strcmp(ql, "isnormal") || !strcmp(ql, "signbit") || !strcmp(ql, "fpclassify") ||
@@ -9318,6 +9599,57 @@ static CppValue lower_call(CppExpr *e) {
                 return make_value(taddr9, st9);
             }
             cpp_die(e->line, "unsupported smart pointer member '%s'", mname);
+        }
+        if (TU->structs[sid].is_regex) {
+            CppType u64z = cpp_type_scalar(TY_U64);
+            if (!strcmp(mname, "flags") && e->nargs == 0)
+                return make_value(load_at(add_off(addr, 24), &u64z, 0), cpp_type_scalar(TY_I32));
+            if (!strcmp(mname, "mark_count") && e->nargs == 0)
+                return make_value(load_at(add_off(addr, 32), &u64z, 0), cpp_type_scalar(TY_I32));
+            if (!strcmp(mname, "swap") && e->nargs == 1) {
+                CppValue ov = lower_expr(e->args[0]);
+                uint16_t oa = ov.lvalue ? ov.addr : ov.wire;
+                uint32_t toff = stack_alloc(48, 8);
+                uint16_t ta = stack_addr(toff);
+                node(OP_MEM_BLOCK, 0, 0, ta, addr, 48);
+                node(OP_MEM_BLOCK, 0, 0, addr, oa, 48);
+                node(OP_MEM_BLOCK, 0, 0, oa, ta, 48);
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+            if (!strcmp(mname, "assign") && e->nargs >= 1) {
+                zero_fill(addr, 48, e->line);
+                regex_construct_into(addr, e->args, e->nargs, e->line);
+                CppType rt2 = cpp_type_scalar(TY_VOID);
+                rt2.struct_id = sid;
+                rt2.template_param = -1;
+                return make_lvalue(addr, rt2);
+            }
+            cpp_die(e->line, "unsupported regex member '%s'", mname);
+        }
+        if (TU->structs[sid].is_match_results) {
+            CppType u64z = cpp_type_scalar(TY_U64);
+            if (!strcmp(mname, "size") && e->nargs == 0)
+                return make_value(load_at(add_off(addr, 24), &u64z, 0), u64z);
+            if (!strcmp(mname, "empty") && e->nargs == 0) {
+                uint16_t eqw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                    load_at(add_off(addr, 24), &u64z, 0), const_int(0), 0);
+                return make_value(eqw, cpp_type_scalar(TY_BOOL));
+            }
+            if (!strcmp(mname, "swap") && e->nargs == 1) {
+                CppValue ov = lower_expr(e->args[0]);
+                uint16_t oa = ov.lvalue ? ov.addr : ov.wire;
+                uint32_t toff = stack_alloc(288, 8);
+                uint16_t ta = stack_addr(toff);
+                node(OP_MEM_BLOCK, 0, 0, ta, addr, 288);
+                node(OP_MEM_BLOCK, 0, 0, addr, oa, 288);
+                node(OP_MEM_BLOCK, 0, 0, oa, ta, 288);
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+            if ((!strcmp(mname, "str") || !strcmp(mname, "operator[]")) && e->nargs >= 1) {
+                /* handled in CE_INDEX / below via index arg forms */
+                cpp_die(e->line, "match_results::str(i) is not supported yet");
+            }
+            cpp_die(e->line, "unsupported match_results member '%s'", mname);
         }
         if (TU->structs[sid].is_typeinfo) {
             CppType u64t = cpp_type_scalar(TY_U64);
@@ -11247,6 +11579,41 @@ static CppValue lower_expr(CppExpr *e) {
                     }
                     return make_value(ss, lt2);
                 }
+                if (lt2.struct_id >= 0 && rt2.struct_id >= 0 &&
+                    TU->structs[lt2.struct_id].is_match_results &&
+                    TU->structs[rt2.struct_id].is_match_results &&
+                    (e->op == TOP_EQ || e->op == TOP_NE)) {
+                    if (saved_noemit > 0)
+                        return make_value(WIRE_NONE, cpp_type_scalar(TY_BOOL));
+                    CppValue vl = lower_expr(e->a);
+                    CppValue vr = lower_expr(e->b);
+                    uint16_t la = vl.lvalue ? vl.addr : vl.wire;
+                    uint16_t ra = vr.lvalue ? vr.addr : vr.wire;
+                    CppType chart9 = str_elem_type();
+                    CppType cpt9 = chart9; cpt9.ptr = 1;
+                    CppType u64z = cpp_type_scalar(TY_U64);
+                    uint16_t aws9[2] = {str_data_nonnull(la), str_data_nonnull(ra)};
+                    CppType ats9[2] = {cpt9, cpt9};
+                    uint16_t scmp = emit_extern_call("strcmp", aws9, ats9, 2, e->line);
+                    uint16_t eqw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, scmp, const_int(0), 0);
+                    uint16_t cntl = load_at(add_off(la, 24), &u64z, 0);
+                    uint16_t cntr = load_at(add_off(ra, 24), &u64z, 0);
+                    eqw = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eqw,
+                               node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cntl, cntr, 0), 0);
+                    for (int gi2 = 0; gi2 < 16; gi2++) {
+                        uint16_t sol = load_at(add_off(la, 32 + gi2 * 8), &u64z, 0);
+                        uint16_t sor = load_at(add_off(ra, 32 + gi2 * 8), &u64z, 0);
+                        uint16_t eol = load_at(add_off(la, 160 + gi2 * 8), &u64z, 0);
+                        uint16_t eor = load_at(add_off(ra, 160 + gi2 * 8), &u64z, 0);
+                        eqw = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eqw,
+                            node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sol, sor, 0), 0);
+                        eqw = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eqw,
+                            node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eol, eor, 0), 0);
+                    }
+                    if (e->op == TOP_NE)
+                        eqw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eqw, const_int(0), 0);
+                    return make_value(eqw, cpp_type_scalar(TY_BOOL));
+                }
                 if (type_is_reviter(&lt2) && type_is_reviter(&rt2)) {
                     uint8_t cc;
                     switch (e->op) {
@@ -12106,6 +12473,10 @@ static CppValue lower_expr(CppExpr *e) {
                                          &TU->structs[e->type.struct_id].fields[0].type, cargs[0], e->line);
                 return make_value(addr, e->type);
             }
+            if (TU->structs[e->type.struct_id].is_regex) {
+                regex_construct_into(addr, cargs, ncargs, e->line);
+                return make_value(addr, e->type);
+            }
             if (TU->structs[e->type.struct_id].is_pair ||
                 TU->structs[e->type.struct_id].is_tuple) {
                 CppStruct *ps = &TU->structs[e->type.struct_id];
@@ -12785,6 +13156,25 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             else if (cd->init) {
                 CppExpr *one9[1] = {cd->init};
                 smart_construct(addr, &type, one9, 1, line);
+            }
+            return;
+        }
+        if (TU->structs[type.struct_id].is_regex) {
+            zero_fill(addr, sz, line);
+            if (cd->nctor_args >= 0) {
+                regex_construct_into(addr, cd->ctor_args, cd->nctor_args, line);
+            } else if (cd->init) {
+                CppValue iv = lower_expr(cd->init);
+                uint16_t isrc = iv.lvalue ? iv.addr : iv.wire;
+                if (iv.type.struct_id == type.struct_id)
+                    node(OP_MEM_BLOCK, 0, 0, addr, isrc, (int32_t)sz);
+                else {
+                    CppExpr *one[1] = {cd->init};
+                    regex_construct_into(addr, one, 1, line);
+                }
+            } else {
+                CppType u64z = cpp_type_scalar(TY_U64);
+                store_at(add_off(addr, 24), &u64z, 0, const_int(16));
             }
             return;
         }

@@ -116,6 +116,9 @@ typedef struct CppStruct {
     bool is_shared_ptr;   /* builtin std::shared_ptr (ptr+ctrl fields) */
     bool is_unique_ptr;   /* builtin std::unique_ptr (ptr field) */
     bool is_weak_ptr;     /* builtin std::weak_ptr (ptr+ctrl fields) */
+    bool is_regex;        /* builtin std::regex */
+    bool is_match_results;/* builtin std::match_results */
+    bool is_enum_type;    /* enum type placeholder (syntax_option_type) */
     bool is_tuple;        /* builtin std::tuple (indexed fields) */
     CppType vec_elem;
     CppType vec_elem2;    /* pair second / map mapped type */

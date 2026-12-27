@@ -93,6 +93,8 @@ static int tpl_active_count;
 static char tpl_active_names[16][128];
 static bool tpl_active_is_value[16];
 static int make_complex_struct(CppType elem);
+int cpp_make_regex_struct_for(void);
+int cpp_make_match_results_for(CppType iter);
 static int make_placeholder_struct(CppType arg);
 static int make_named_type_struct(const char *name, const char *tdname, CppType td);
 static CppType parse_tpl_component_type(int line);
@@ -1089,6 +1091,37 @@ static CppExpr *parse_primary(void) {
                 }
             }
         }
+        {
+            static const struct { const char *name; int64_t v; } regex_flags[] = {
+                {"ECMAScript", 16}, {"basic", 32}, {"extended", 64}, {"awk", 128},
+                {"grep", 256}, {"egrep", 512}, {"optimize", 4}, {"collate", 8},
+                {"nosubs", 2}, {"icase", 1}, {NULL, 0}
+            };
+            const char *fq = full[0] == ':' ? full + 2 : full;
+            const char *lseg = fq;
+            const char *pseg = NULL;
+            for (const char *q2 = fq; *q2; q2++)
+                if (q2[0] == ':' && q2[1] == ':') { pseg = fq; lseg = q2 + 2; }
+            if (pseg) {
+                char pfx[256];
+                size_t pfl = (size_t)(lseg - fq) - 2;
+                if (pfl < sizeof(pfx)) {
+                    memcpy(pfx, fq, pfl);
+                    pfx[pfl] = '\0';
+                    if (!strcmp(pfx, "std::regex") || !strcmp(pfx, "std::regex_constants") ||
+                        !strcmp(pfx, "regex") || !strcmp(pfx, "regex_constants")) {
+                        for (int fi = 0; regex_flags[fi].name; fi++) {
+                            if (!strcmp(lseg, regex_flags[fi].name)) {
+                                CppExpr *e = new_expr(CE_INT, line);
+                                e->ival = regex_flags[fi].v;
+                                e->type = cpp_type_scalar(TY_I32);
+                                return e;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         CppExpr *e = new_expr(qualified ? CE_SCOPE_IDENT : CE_IDENT, line);
         snprintf(e->name, sizeof(e->name), "%s", full);
         if (has_templ_elem) {
@@ -2033,6 +2066,125 @@ static CppType parse_smart_ptr_type(const char *kind) {
     return t;
 }
 
+
+/* builtin std::regex / match_results / regex_constants */
+static int make_regex_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_regex");
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new("__cf_regex", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_regex = true;
+    s->nfields = 4;
+    struct { const char *n; CppType t; uint32_t off; } fields[4];
+    CppType str_t = cpp_type_scalar(TY_VOID);
+    str_t.struct_id = cpp_make_string_struct_for();
+    str_t.template_param = -1;
+    fields[0].n = "_M_pat"; fields[0].t = str_t; fields[0].off = 0;
+    fields[1].n = "_M_flags"; fields[1].t = cpp_type_scalar(TY_I64); fields[1].off = 24;
+    fields[2].n = "_M_marks"; fields[2].t = cpp_type_scalar(TY_I64); fields[2].off = 32;
+    fields[3].n = "_M_buf"; fields[3].t = cpp_type_scalar(TY_VOID); fields[3].off = 40;
+    fields[3].t.ptr = 1;
+    for (int i = 0; i < 4; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].n);
+        f->type = fields[i].t;
+        f->size = 8;
+        if (i == 0) f->size = 24;
+        f->offset = fields[i].off;
+    }
+    s->align = 8;
+    s->size = 48;
+    register_struct_ir(s);
+    /* nested flag enumerators as typedefs to int via consts are handled
+     * in the expression parser (std::regex::ECMAScript etc.) */
+    return id;
+}
+
+static int make_match_results_struct(CppType iter) {
+    char k1[128], name[320];
+    elem_key(&iter, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_match_results_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_match_results = true;
+    s->vec_elem = iter;
+    s->nfields = 4;
+    CppType str_t = cpp_type_scalar(TY_VOID);
+    str_t.struct_id = cpp_make_string_struct_for();
+    str_t.template_param = -1;
+    CppField *f0 = &s->fields[0];
+    memset(f0, 0, sizeof(*f0));
+    snprintf(f0->name, sizeof(f0->name), "%s", "_M_str");
+    f0->type = str_t;
+    f0->size = 24;
+    f0->offset = 0;
+    CppField *f1 = &s->fields[1];
+    memset(f1, 0, sizeof(*f1));
+    snprintf(f1->name, sizeof(f1->name), "%s", "_M_count");
+    f1->type = cpp_type_scalar(TY_U64);
+    f1->size = 8;
+    f1->offset = 24;
+    for (int k = 0; k < 2; k++) {
+        CppField *f = &s->fields[2 + k];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", k ? "_M_eo" : "_M_so");
+        CppType at = cpp_type_scalar(TY_I64);
+        at.ndims = 1;
+        at.dims[0] = 16;
+        f->type = at;
+        f->size = 128;
+        f->offset = 32 + (uint32_t)k * 128;
+    }
+    s->align = 8;
+    s->size = 288;
+    register_struct_ir(s);
+    /* nested typedefs */
+    {
+        CppType val = iter;
+        val.ptr = 0;
+        val.is_ref = 0;
+        val.ref_kind = 0;
+        val.ndims = 0;
+        CppType val_nc = val;
+        val_nc.is_const = 0;
+        char qn[384], qn2[384];
+        snprintf(qn, sizeof(qn), "%s::value_type", name);
+        typedef_add(qn, val_nc);
+        CppType ref_t = iter;
+        ref_t.ptr = 0;
+        ref_t.is_ref = 1;
+        ref_t.ref_kind = 1;
+        ref_t.ndims = 0;
+        snprintf(qn2, sizeof(qn2), "%s::reference", name);
+        typedef_add(qn2, ref_t);
+        CppType cref_t = ref_t;
+        cref_t.is_const = iter.is_const;
+        snprintf(qn2, sizeof(qn2), "%s::const_reference", name);
+        typedef_add(qn2, cref_t);
+        typedef_add(qn, val_nc);
+    }
+    return id;
+}
+
+static int make_syntax_option_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_syntax_option_type");
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new("__cf_syntax_option_type", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_enum_type = true;
+    s->nfields = 0;
+    s->align = 4;
+    s->size = 4;
+    register_struct_ir(s);
+    return id;
+}
+
 static CppType parse_tuple_element(bool alias_t) {
     int line = cur()->line;
     /* cursor at '<' */
@@ -2101,6 +2253,9 @@ static int make_chrono_struct(const char *dname) {
     register_struct_ir(s);
     return id;
 }
+
+int cpp_make_regex_struct_for(void) { return make_regex_struct(); }
+int cpp_make_match_results_for(CppType iter) { return make_match_results_struct(iter); }
 
 /* ---- conditional/common type and integer_sequence makers ---- */
 static CppType decay_type_simple(CppType t) {
@@ -2584,7 +2739,7 @@ static bool trait_name_is_builtin(const char *n) {
         "is_enum", "is_trivial", "is_standard_layout",
         "is_void", "is_array",
         "is_null_pointer", "is_member_pointer", "is_abstract",
-        "is_polymorphic", "is_same", "is_lvalue_reference",
+        "is_polymorphic", "is_same", "is_reference", "is_lvalue_reference",
         "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
         "is_placeholder", "is_nothrow_default_constructible", "is_final", NULL
     };
@@ -2610,7 +2765,8 @@ static bool trait_compute(const char *n, const CppType *a) {
     if (!strcmp(n, "is_fundamental"))
         return trait_is_integral_t(a) || trait_is_floating_t(a) ||
                a->base == TY_VOID;
-    if (!strcmp(n, "is_enum")) return false;
+    if (!strcmp(n, "is_enum"))
+        return a->struct_id >= 0 && !a->ptr && !a->ndims && P->structs[a->struct_id].is_enum_type;
     if (!strcmp(n, "is_trivial") || !strcmp(n, "is_standard_layout")) {
         if (a->struct_id < 0) return trait_is_integral_t(a) || trait_is_floating_t(a) || a->ptr > 0;
         return P->structs[a->struct_id].dtor_fn < 0;
@@ -3464,6 +3620,7 @@ static bool is_stl_name(const char *w) {
         "codecvt_utf8", "codecvt_utf16", "codecvt_utf32", "codecvt_utf8_utf16",
         "codecvt", "wstring_convert", "wbuffer_convert",
         "shared_ptr", "unique_ptr", "weak_ptr",
+        "regex", "match_results", "cmatch", "regex_constants",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
@@ -5135,6 +5292,90 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "regex") && !have_type) {
+                if (cur()->kind == TOP_LT) skip_template_args();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_regex_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "cmatch") && !have_type) {
+                CppType it = cpp_type_scalar(TY_I8);
+                it.is_const = 1;
+                it.ptr = 1;
+                it.template_param = -1;
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_match_results_struct(it);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "regex_constants") && cur()->kind == TOP_COLONCOLON &&
+                tok_at(1)->kind == TOP_IDENT && !strcmp(tok_at(1)->text, "syntax_option_type") &&
+                !have_type) {
+                advance();
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_syntax_option_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "match_results") && cur()->kind == TOP_LT && !have_type) {
+                int ln4 = cur()->line;
+                expect(TOP_LT, "'<' after match_results");
+                CppType it = parse_tpl_component_type(ln4);
+                if (!accept_gt()) cpp_die(ln4, "expected '>' after match_results argument");
+                int msid = make_match_results_struct(it);
+                /* nested suffixes */
+                if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+                    const char *suf = tok_at(1)->text;
+                    CppType pt = it;
+                    pt.ptr = 0;
+                    pt.ndims = 0;
+                    pt.dims[0] = 0;
+                    if (!strcmp(suf, "reference")) {
+                        pt.is_ref = 1;
+                        pt.ref_kind = 1;
+                        advance(); advance();
+                        t = pt;
+                    } else if (!strcmp(suf, "const_reference")) {
+                        pt.is_const = 1;
+                        pt.is_ref = 1;
+                        pt.ref_kind = 1;
+                        advance(); advance();
+                        t = pt;
+                    } else if (!strcmp(suf, "value_type")) {
+                        pt.is_const = 0;
+                        advance(); advance();
+                        t = pt;
+                    } else if (!strcmp(suf, "iterator") || !strcmp(suf, "const_iterator")) {
+                        advance(); advance();
+                        t = it;
+                    } else if (!strcmp(suf, "size_type")) {
+                        advance(); advance();
+                        t = cpp_type_scalar(TY_U64);
+                    } else if (!strcmp(suf, "difference_type")) {
+                        advance(); advance();
+                        t = cpp_type_scalar(TY_I64);
+                    } else {
+                        t = cpp_type_scalar(TY_VOID);
+                        t.struct_id = msid;
+                        t.template_param = -1;
+                    }
+                } else {
+                    t = cpp_type_scalar(TY_VOID);
+                    t.struct_id = msid;
+                    t.template_param = -1;
+                }
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "valarray") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_valarray_type();
                 seen = true;
@@ -5407,7 +5648,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if (is_stl && trait_name_is_builtin(w) && tok_at(1)->kind == TOP_LT && !have_type) {
+            if (trait_name_is_builtin(w) && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 t = parse_trait_type(w);
                 seen = true;
@@ -5491,6 +5732,80 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                            !strcmp(w, "weak_ptr")) && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance();
                 t = parse_smart_ptr_type(w);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "regex") && !have_type) {
+                advance();
+                if (cur()->kind == TOP_LT) skip_template_args();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_regex_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "match_results") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                int ln4 = cur()->line;
+                expect(TOP_LT, "'<' after match_results");
+                CppType it = parse_tpl_component_type(ln4);
+                if (!accept_gt()) cpp_die(ln4, "expected '>' after match_results argument");
+                int msid = make_match_results_struct(it);
+                if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+                    const char *suf = tok_at(1)->text;
+                    CppType pt = it;
+                    pt.ptr = 0;
+                    pt.ndims = 0;
+                    pt.dims[0] = 0;
+                    if (!strcmp(suf, "reference")) {
+                        pt.is_ref = 1;
+                        pt.ref_kind = 1;
+                        advance(); advance();
+                        t = pt;
+                    } else if (!strcmp(suf, "const_reference")) {
+                        pt.is_const = 1;
+                        pt.is_ref = 1;
+                        pt.ref_kind = 1;
+                        advance(); advance();
+                        t = pt;
+                    } else if (!strcmp(suf, "value_type")) {
+                        pt.is_const = 0;
+                        advance(); advance();
+                        t = pt;
+                    } else if (!strcmp(suf, "iterator") || !strcmp(suf, "const_iterator")) {
+                        advance(); advance();
+                        t = it;
+                    } else if (!strcmp(suf, "size_type")) {
+                        advance(); advance();
+                        t = cpp_type_scalar(TY_U64);
+                    } else if (!strcmp(suf, "difference_type")) {
+                        advance(); advance();
+                        t = cpp_type_scalar(TY_I64);
+                    } else {
+                        t = cpp_type_scalar(TY_VOID);
+                        t.struct_id = msid;
+                        t.template_param = -1;
+                    }
+                } else {
+                    t = cpp_type_scalar(TY_VOID);
+                    t.struct_id = msid;
+                    t.template_param = -1;
+                }
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "cmatch") && !have_type) {
+                advance();
+                CppType it = cpp_type_scalar(TY_I8);
+                it.is_const = 1;
+                it.ptr = 1;
+                it.template_param = -1;
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_match_results_struct(it);
+                t.template_param = -1;
                 seen = true;
                 have_type = true;
                 continue;
