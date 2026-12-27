@@ -1118,7 +1118,8 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         sw_expect_sym(p, "]");
         if (declare) *dest = token;
         return type;
-    } else if (token.kind == SW_ID && sd && !strcmp(token.text, sd->name)) {
+    } else if (token.kind == SW_ID && sd &&
+               (!strcmp(token.text, sd->name) || !strcmp(token.text, "Self"))) {
         sw_next(&p->lex);
         sw_expect_sym(p, ".");
         SwStaticLet *item = sw_static_let(p, sd->type_id, p->lex.t.text);
