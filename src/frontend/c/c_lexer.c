@@ -2402,7 +2402,11 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
             } else if (active && (cf_str_eq(directive, CF_STR_LIT("warning")) ||
                                   cf_str_eq(directive, CF_STR_LIT("ident")))) {
                 /* accepted and ignored (no warning infrastructure) */
-            } else if (active && directive.len) {
+            } else if (active && directive.len &&
+                       find_macro(CF_STR_LIT("__ASSEMBLER__")) < 0) {
+                /* In assembly mode a '#' comment line (e.g. "# Setup stack"
+                 * in trampoline_64.S) reaches here; gcc -E accepts it as a
+                 * null directive, so only C mode dies on unknown names. */
                 directive = cf_str_clip(directive, 31);
                 cf_die(line, "unknown preprocessing directive '#%.*s'", CF_STR_FMT(directive));
             }

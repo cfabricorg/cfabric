@@ -35,6 +35,8 @@ typedef struct {
     bool    has_index;
     bool    has_disp;
     uint8_t addr_size; /* MEM: 1 = 32-bit addressing (0x67 prefix in 64-bit mode), 3 = 64-bit, 0 = unspecified */
+    uint8_t base_size; /* MEM base register size code (0=32, 1=8, 2=16, 3=64) */
+    uint8_t idx_size;  /* MEM index register size code */
     bool    no_base;   /* MEM: baseless SIB form (disp32 + index*scale, no base) */
     bool    force_disp32; /* MEM: displacement written wide; keep mod=2 */
     bool    rip_rel;   /* MEM: disp32(%rip) form, imm is the displacement */
@@ -45,7 +47,8 @@ typedef struct {
 
 #define X86_ASM_MAX_BYTES 32
 enum X86RelocKind {
-    X86_RELOC_NONE = 0, X86_RELOC_PC32, X86_RELOC_PLT32, X86_RELOC_ABS32, X86_RELOC_ABS64
+    X86_RELOC_NONE = 0, X86_RELOC_PC32, X86_RELOC_PLT32, X86_RELOC_ABS32, X86_RELOC_ABS64,
+    X86_RELOC_PC16, X86_RELOC_ABS16
 };
 typedef struct {
     uint8_t bytes[X86_ASM_MAX_BYTES];
@@ -56,6 +59,7 @@ typedef struct {
      * symbolic labels (empty for numeric/IR labels, whose id or the
      * addend lives in reloc_imm). */
     uint8_t reloc_off;
+    uint8_t reloc_width;   /* placeholder field width in bytes (2 or 4) */
     uint8_t reloc_kind;    /* enum X86RelocKind */
     uint8_t reloc_irlabel; /* target is a numeric/IR label id */
     int32_t reloc_imm;
@@ -65,6 +69,8 @@ typedef struct {
 /* Encode one AT&T-syntax IA-32 instruction with already-resolved operands.
  * Returns false when the mnemonic or operand shape is unsupported. */
 bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out);
+/* Same in .code16 mode (16-bit operand/address defaults, rel16 branches). */
+bool cf_x86_asm_encode16(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out);
 /* Same, in 64-bit mode: size 3 operands get REX.W, registers 8..15 get
  * REX.R/B/X, and the 'q' suffix is accepted. */
 bool cf_x64_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out);
