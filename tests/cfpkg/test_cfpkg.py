@@ -96,12 +96,40 @@ def test_help():
         assert res.stderr == ""
 
 
+def test_import_v():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        mod = root / "v.mod"
+        mod.write_text("Module {\n name: 'v2048', // example\n version: '1.2.3'\n"
+                       " dependencies: [\n 'user.lib', 'other',\n ]\n}\n")
+        (root / "2048.v").write_text("module main\nfn main() { println(42) }\n")
+        dest = root / "cfabric.toml"
+        res = run(["import", "v", "--print", str(mod)])
+        assert res.returncode == 0 and not dest.exists(), res
+        assert 'name = "v2048"' in res.stdout and 'version = "1.2.3"' in res.stdout
+        assert 'path = "2048.v"' in res.stdout and 'language = "v"' in res.stdout
+        assert '# "user.lib"' in res.stdout and "dependencies" in res.stderr
+        assert run(["import", "v", tmp]).returncode == 0
+        assert dest.read_text() == res.stdout
+        assert run(["import", "v"], root).returncode == 1
+        res = run(["run"], root)
+        assert res.returncode == 0 and res.stdout.strip() == "42", res
+        (root / "other.v").write_text("module other\npub fn answer() int { return 42 }\n")
+        assert run(["import", "v", "--force"], root).returncode == 1
+        assert run(["import", "v", "--entry", "other.v", "--force"], root).returncode == 0
+        saved = dest.read_text()
+        assert 'kind = "lib"' in saved and 'path = "other.v"' in saved
+        mod.write_text("Module { name: 'unfinished'")
+        assert run(["import", "v", "--force"], root).returncode == 1
+        assert dest.read_text() == saved
+
+
 def test_import_command():
     usage = run(["import", "--help"]).stdout
     assert run(["import"]).returncode == 2
     res = run(["import", "unknown"])
     assert res.returncode == 2 and "unknown import source 'unknown'" in res.stderr
-    for source in ("cargo", "swiftpm", "pyproject", "requirements"):
+    for source in ("cargo", "swiftpm", "pyproject", "requirements", "v"):
         assert source in usage
         res = run(["import", source, "--help"])
         assert res.returncode == 0 and not res.stderr, res
@@ -4943,6 +4971,7 @@ def main():
         test_help,
         test_help_command,
         test_import_command,
+        test_import_v,
         test_kernel_tools,
         test_watch_providers,
         test_build_watch,

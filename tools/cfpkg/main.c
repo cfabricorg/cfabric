@@ -38,7 +38,7 @@ static void print_help(FILE *out) {
           "  package          Create a source archive for a standalone package\n"
           "  install          Build and install package binaries\n"
           "  uninstall        Remove files installed by a native cc build\n"
-          "  import <source>  Import from cargo, swiftpm, pyproject or requirements\n"
+          "  import <source>  Import from cargo, swiftpm, pyproject, requirements or v\n"
           "  kernel           Build OS kernels (linux config, internal binary tools)\n"
           "  help             Show this help\n"
           "  version          Print the cfpkg version\n"
@@ -91,6 +91,7 @@ static int cmd_import(int argc, char **argv) {
         "  swiftpm       Convert a local SwiftPM executable to cfabric.toml\n"
         "  pyproject     Convert pyproject.toml to cfabric.toml\n"
         "  requirements  Fetch PyPI dependencies from requirements.txt into vendor/\n"
+        "  v             Convert a V module (v.mod) to cfabric.toml\n"
         "Run 'cfpkg import <source> --help' for source-specific options.\n";
     if (argc < 3) {
         fputs(usage, stderr);
@@ -101,6 +102,8 @@ static int cmd_import(int argc, char **argv) {
         fputs(usage, stdout);
         return 0;
     }
+    if (!strcmp(source, "v") || !strcmp(source, "vmod") || !strcmp(source, "vlang"))
+        return cfpkg_cmd_import_module(argc - 1, argv + 1);
     if (!strcmp(source, "cargo")) return cfpkg_cmd_import_cargo(argc - 1, argv + 1);
     if (!strcmp(source, "swiftpm")) return cfpkg_cmd_import_swiftpm(argc - 1, argv + 1);
     if (!strcmp(source, "pyproject")) return cfpkg_cmd_import_pyproject(argc - 1, argv + 1);

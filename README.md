@@ -91,6 +91,7 @@ export PATH="$PWD/target/host/dev/bin:$PATH"
 ../cfpkg import cargo --workspace ../some-cargo-workspace
 ../cfpkg import pyproject --dry-run pyproject.toml
 ../cfpkg import requirements
+../cfpkg import v --print ../some-v-project/v.mod
 ```
 
 It supports Cargo-style manifests, path/registry/local-git dependencies

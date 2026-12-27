@@ -243,7 +243,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
-| `cfpkg import <source> [options] [path]` | Import from `cargo`, `swiftpm`, `pyproject` or `requirements`. See `cfpkg import <source> --help` for options. |
+| `cfpkg import <source> [options] [path]` | Import from `cargo`, `swiftpm`, `pyproject`, `requirements` or `v`. See `cfpkg import <source> --help` for options. |
 | `cfpkg help <command>` | Show command help |
 
 Common build options:
@@ -910,6 +910,18 @@ the cfpkg test suites.
 - Supports `--root <dir>`, `--profile`, `--bin`, `--target`, `--features`,
   `--no-default-features`, `--all-features`, `--cfabric`.
 - Only native targets are supported; library targets cannot be installed.
+
+## V modules
+
+Run `cfpkg import v [directory|v.mod]` to create `cfabric.toml` beside the
+module. Use `--print` or `--dry-run` to preview and `--force` to replace an
+existing manifest. The importer reads literal module fields and lists external
+dependencies in comments. Install those dependencies separately.
+
+It looks for `main.v`, `src/main.v`, `src/lib.v`, a file named after the
+package, or a single non-test V source. Use `--entry path/to/file.v` relative
+to the module to select a different source. A module declaration other than
+`module main` selects a library. Only one source is imported.
 
 ## import swiftpm
 
