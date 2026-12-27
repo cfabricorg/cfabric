@@ -2627,6 +2627,14 @@ SwVal sw_set_union(SwiftParser *p, SwVal set, SwVal other, int line) {
     return sw_extend_set(p, set.type, &set, other, SW_UNION, line);
 }
 
+SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line) {
+    int elem = p->types[v.type].inner;
+    uint16_t start = v.w[2];
+    uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], start, WIRE_NONE, 0);
+    uint16_t base = sw_sequence_address(p, v, start, sw_type_nvals(p, elem), line);
+    return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, size}};
+}
+
 SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line) {
     return sw_extend_set(p, type, NULL, array, SW_UNION, line);
 }
@@ -2640,6 +2648,7 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
     }
     if (array.type < 0) sw_die(line, "Set requires an array of supported elements");
+    if (p->types[array.type].kind == SW_T_VALUE_SLICE) array = sw_rebase_slice(p, array, line);
     SwType input = p->types[array.type];
     if (input.kind != SW_T_ARRAY && input.kind != SW_T_VALUE_ARRAY && input.kind != SW_T_KEYS && input.kind != SW_T_SET)
         sw_die(line, "Set requires an array of supported elements");

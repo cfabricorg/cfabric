@@ -3313,14 +3313,6 @@ static SwVal sw_string_repeat(SwiftParser *p, SwVal text, SwVal count, int line)
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {base, size}};
 }
 
-static SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line) {
-    int elem = p->types[v.type].inner;
-    uint16_t start = v.w[2];
-    uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], start, WIRE_NONE, 0);
-    uint16_t base = sw_sequence_address(p, v, start, sw_type_nvals(p, elem), line);
-    return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, size}};
-}
-
 static SwVal sw_decode_utf8_view(SwiftParser *p, int line);
 
 SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {

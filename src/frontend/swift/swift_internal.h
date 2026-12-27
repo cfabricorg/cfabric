@@ -1025,6 +1025,7 @@ SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line);
 SwVal sw_set_operation(SwiftParser *p, SwVal set, const char *member, int line);
 SwVal sw_set_disjoint(SwiftParser *p, SwVal set, SwVal other, int line);
 SwVal sw_set_union(SwiftParser *p, SwVal set, SwVal other, int line);
+SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line);
 SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line);
 int sw_any_payload(SwiftParser *p, int type);
 SwVal sw_void_value(void);
