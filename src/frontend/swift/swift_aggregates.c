@@ -1767,7 +1767,7 @@ static void sw_transform_binding(SwiftParser *p, const char *name, SwVal item, i
 
 /* Each explicit return joins the current iteration, including returns
  * from guard and switch arms inside nested transforms. */
-static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int line) {
+static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int compact, int line) {
     int statements = 0;
     if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "if") || !strcmp(p->lex.t.text, "switch"))) {
         SwLexer look = p->lex;
@@ -1791,7 +1791,7 @@ static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int line)
     }
     SwTransformScope *outer = p->transform;
     SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = p->var_count,
-                              .done = cf_new_label(line), .type = declared, .hint = elem};
+                              .done = cf_new_label(line), .type = declared, .hint = elem, .compact = compact};
     p->transform = &scope;
     int floor = p->break_floor;
     p->break_floor = p->break_depth;
@@ -1802,6 +1802,10 @@ static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int line)
     if (!scope.returns) sw_die(line, "expected return in transform closure");
     /* Falling through a value-producing closure cannot produce a value. */
     sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    if (scope.pending_nil) {
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.nil_label);
+        for (int j = 0; j < sw_type_nvals(p, scope.type); j++) sw_write_slot(scope.slots[j], sw_const(0));
+    }
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
     p->break_floor = floor;
     p->transform = outer;
@@ -1821,7 +1825,7 @@ uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line) {
     (void)sw_transform_parameter(p, name);
     item.type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     sw_transform_binding(p, name, item, line);
-    SwVal value = sw_transform_body(p, SW_TYPE_BOOL, item.type, line);
+    SwVal value = sw_transform_body(p, SW_TYPE_BOOL, item.type, 0, line);
     sw_expect_sym(p, "}");
     uint16_t test = sw_bool_wire(p, value, "character predicate", line);
     sw_release_locals(p, first, line);
@@ -2039,7 +2043,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             sw_expect_word(p, all ? "false" : "nil");
             sw_expect_sym(p, "}");
         }
-        value = sw_transform_body(p, declared, elem, line);
+        value = sw_transform_body(p, declared, elem, op == SW_COMPACT_MAP, line);
         if (declared >= 0) value = sw_convert(p, value, declared, line);
         sw_expect_sym(p, "}");
     }
@@ -2109,7 +2113,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             (void)sw_transform_parameter(p, param);
             for (unsigned k = saved; k < p->var_count; k++) p->vars[k].name[0] = 0;
             sw_transform_binding(p, param, value, line);
-            SwVal predicate = sw_transform_body(p, SW_TYPE_BOOL, value.type, line);
+            SwVal predicate = sw_transform_body(p, SW_TYPE_BOOL, value.type, 0, line);
             sw_expect_sym(p, "}");
             if (wrapped) sw_expect_sym(p, ")");
             uint16_t match = sw_bool_wire(p, predicate, "first predicate", line);

@@ -545,7 +545,8 @@ typedef struct {
     SwCleanup *cleanup;
     unsigned first, slots[SW_MAX_WIRES];
     uint32_t done;
-    int type, hint, returns;
+    int type, hint, returns, compact, pending_nil;
+    uint32_t nil_label;
 } SwTransformScope;
 
 typedef struct {

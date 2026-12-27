@@ -1748,21 +1748,31 @@ static void sw_check_default_integer(SwiftParser *p, SwVal value, int line) {
 }
 
 static void sw_transform_return(SwiftParser *p, SwTransformScope *transform, SwVal result, int type, int line) {
-    if (type < 0) type = result.type;
-    if (type < 0 || type == SW_TYPE_VOID) sw_die(line, "expected a transform result");
-    result = sw_convert(p, result, type, line);
-    if (!transform->returns) {
-        transform->type = type;
-        for (int i = 0; i < result.n; i++) transform->slots[i] = sw_new_slot(p->core);
+    uint32_t target = transform->done;
+    if (transform->compact && type < 0 && result.type == SW_TYPE_NIL) {
+        /* Earlier nil exits share a block once a payload fixes the width. */
+        if (!transform->pending_nil) transform->nil_label = cf_new_label(line);
+        transform->pending_nil = 1;
+        target = transform->nil_label;
+    } else {
+        if (type < 0) type = result.type;
+        if (type < 0 || type == SW_TYPE_VOID) sw_die(line, "expected a transform result");
+        if (transform->compact && !sw_is_optional(p, type))
+            type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+        result = sw_convert(p, result, type, line);
+        if (!transform->returns) {
+            transform->type = type;
+            for (int i = 0; i < result.n; i++) transform->slots[i] = sw_new_slot(p->core);
+        }
+        transform->returns++;
+        if (sw_managed_type(p, type)) sw_retain_value(p, result, line);
+        for (int i = 0; i < result.n; i++) sw_write_slot(transform->slots[i], result.w[i]);
     }
-    transform->returns++;
-    if (sw_managed_type(p, type)) sw_retain_value(p, result, line);
-    for (int i = 0; i < result.n; i++) sw_write_slot(transform->slots[i], result.w[i]);
     if (p->has_deinit)
         for (SwCleanup *s = p->cleanup; s && s != transform->cleanup; s = s->outer)
             sw_release_temps(p, s, line);
     sw_release_locals(p, transform->first, line);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, transform->done);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, target);
 }
 
 void sw_catch_jump(SwiftParser *p, uint16_t status, int line) {
