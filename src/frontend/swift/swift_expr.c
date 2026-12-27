@@ -5720,6 +5720,24 @@ static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
     return sw_string_view(p, s, lo, hi, range ? SW_T_SUBSTRING : SW_T_CHARACTER, line);
 }
 
+static uint16_t sw_character_class(SwiftParser *p, SwVal v, const char *field, int line) {
+    int letter = !strcmp(field, "isLetter");
+    /* Avoid allocating Foundation objects for ASCII identifiers. */
+    unsigned result = sw_new_slot(p->core);
+    uint32_t unicode = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_NE, v.w[1], sw_const(1)), WIRE_NONE, WIRE_NONE, unicode);
+    uint16_t byte = sw_index_byte(p, v, sw_const(0), line);
+    if (letter) byte = sw_node(OP_OR, FLAG_PURE, 0, byte, sw_const(32), WIRE_NONE, 0);
+    uint16_t offset = sw_node(OP_SUB, FLAG_PURE, 0, byte, sw_const(letter ? 'a' : '0'), WIRE_NONE, 0);
+    sw_write_slot(result, sw_compare(CC_LO, offset, sw_const(letter ? 26 : 10)));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unicode);
+    const char *pattern = letter ? "\\p{Alphabetic}" : "\\P{Numeric_Type=None}";
+    sw_write_slot(result, sw_unicode_match(p, v, pattern, line).w[0]);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_read_slot(result);
+}
+
 /* Scalar sequences share an immutable UTF-8 snapshot. Advancing a slice
  * changes its pointer and remaining byte count, never the source buffer. */
 static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int line) {
@@ -5732,14 +5750,17 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         window.type = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
         return window;
     }
+    int text = sw_is_string(p, v.type);
     int filter = !strcmp(field, "filter");
     int all = !strcmp(field, "allSatisfy");
     if (filter || all || !strcmp(field, "contains")) {
         int wrapped = sw_accept_sym(p, "(");
         int closure = !strcmp(p->lex.t.text, "{");
         uint16_t set = WIRE_NONE, needle = WIRE_NONE;
-        if (filter && !closure) sw_die(line, "expected scalar filter predicate");
-        if (!all && !closure) {
+        int keypath = filter && text && wrapped && sw_accept_sym(p, "\\");
+        if (keypath) sw_expect_sym(p, ".");
+        if (filter && !closure && !keypath) sw_die(line, "expected scalar filter predicate");
+        if (!all && !closure && !keypath) {
             if (!wrapped) sw_die(line, "expected scalar or predicate");
             if (!strcmp(p->lex.t.text, "where") && p->imports_foundation &&
                 cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
@@ -5774,9 +5795,16 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         uint16_t pos = sw_read_slot(cursor);
         sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, v.w[1]), WIRE_NONE, WIRE_NONE, done);
         uint16_t end = sw_index_step(p, v, pos, 0, line);
-        SwVal scalar = sw_string_view(p, v, pos, end, SW_T_SCALAR, line);
+        SwVal scalar = sw_string_view(p, v, pos, end, text ? SW_T_CHARACTER : SW_T_SCALAR, line);
         uint16_t hit;
-        if (filter || all || closure) hit = sw_character_predicate(p, scalar, line);
+        if (keypath) {
+            if (!strcmp(p->lex.t.text, "isLetter") || !strcmp(p->lex.t.text, "isNumber"))
+                hit = sw_character_class(p, scalar, p->lex.t.text, line);
+            else if (!strcmp(p->lex.t.text, "isWhitespace") || !strcmp(p->lex.t.text, "isNewline"))
+                hit = sw_whitespace(sw_scalar_code(p, scalar, line), !strcmp(p->lex.t.text, "isWhitespace"), 1, 0);
+            else sw_die(line, "unknown Character predicate");
+            sw_next(&p->lex);
+        } else if (all || closure) hit = sw_character_predicate(p, scalar, line);
         else {
             uint16_t code = sw_scalar_code(p, scalar, line);
             hit = set == WIRE_NONE ? sw_compare(CC_EQ, code, needle) :
@@ -5794,7 +5822,7 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
         sw_write_slot(cursor, end);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        if (filter) return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0), .n = 2,
+        if (filter) return (SwVal){.type = text ? SW_TYPE_STRING : sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0), .n = 2,
                                    .w = {output, sw_read_slot(written)}};
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(all ? CC_EQ : CC_LO, sw_read_slot(cursor), v.w[1])}};
     }
@@ -6801,6 +6829,10 @@ SwVal sw_postfix(SwiftParser *p) {
                         .w = {sw_scalar_code(p, v, line)}};
             continue;
         }
+        if (sw_is_string(p, v.type) && !strcmp(field, "filter")) {
+            v = sw_scalar_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_SCALAR_SLICE ||
                             p->types[v.type].kind == SW_T_SCALAR_VIEW ||
                             p->types[v.type].kind == SW_T_SCALAR_ARRAY)) {
@@ -6824,21 +6856,7 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER &&
             (!strcmp(field, "isLetter") || !strcmp(field, "isNumber"))) {
-            int letter = !strcmp(field, "isLetter");
-            /* Avoid allocating Foundation objects for ASCII identifiers. */
-            unsigned result = sw_new_slot(p->core);
-            uint32_t unicode = cf_new_label(line), done = cf_new_label(line);
-            sw_node(OP_BRNZ, 0, 0, sw_compare(CC_NE, v.w[1], sw_const(1)), WIRE_NONE, WIRE_NONE, unicode);
-            uint16_t byte = sw_index_byte(p, v, sw_const(0), line);
-            if (letter) byte = sw_node(OP_OR, FLAG_PURE, 0, byte, sw_const(32), WIRE_NONE, 0);
-            uint16_t offset = sw_node(OP_SUB, FLAG_PURE, 0, byte, sw_const(letter ? 'a' : '0'), WIRE_NONE, 0);
-            sw_write_slot(result, sw_compare(CC_LO, offset, sw_const(letter ? 26 : 10)));
-            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unicode);
-            const char *pattern = letter ? "\\p{Alphabetic}" : "\\P{Numeric_Type=None}";
-            sw_write_slot(result, sw_unicode_match(p, v, pattern, line).w[0]);
-            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_read_slot(result)}};
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_character_class(p, v, field, line)}};
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER &&
