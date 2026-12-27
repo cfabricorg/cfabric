@@ -2880,28 +2880,28 @@ static SwVal sw_contextual_literal(SwiftParser *p, int type) {
     return value;
 }
 
-static SwLexer sw_after_brackets(SwLexer look) {
+static SwLexer sw_after_delimiters(SwLexer look, const char *open, const char *close) {
     int depth = 1;
     while (depth) {
         sw_next(&look);
         if (look.t.kind == SW_EOF) return look;
         if (look.t.kind != SW_SYM) continue;
-        if (!strcmp(look.t.text, "[")) depth++;
-        if (!strcmp(look.t.text, "]")) depth--;
+        if (!strcmp(look.t.text, open)) depth++;
+        if (!strcmp(look.t.text, close)) depth--;
     }
     sw_next(&look);
     return look;
 }
 
 static int sw_collection_constructor(SwLexer look) {
-    look = sw_after_brackets(look);
+    look = sw_after_delimiters(look, "[", "]");
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return 0;
     sw_next(&look);
     return look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
 }
 
 static int sw_transformed_literal(SwLexer look) {
-    look = sw_after_brackets(look);
+    look = sw_after_delimiters(look, "[", "]");
     if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
     sw_next(&look);
     return look.t.kind == SW_ID && (!strcmp(look.t.text, "compactMap") ||
@@ -7534,11 +7534,24 @@ static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected,
             left = sw_coalesce(p, left, prec, op.line);
             continue;
         }
-        int array = !strcmp(op.text, "+") && left.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY &&
-                    p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex);
-        SwVal right = array ? sw_array_literal(p, left.type) : enum_case ? sw_typed_expr(p, comparison_type) :
-                      error_code ? sw_typed_expr(p, left.type) : duration ? sw_duration(p, op.line) :
-                      sw_expr(p, prec + 1);
+        int concat = !strcmp(op.text, "+") && left.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY &&
+                     p->lex.t.kind == SW_SYM;
+        int grouped = concat && !strcmp(p->lex.t.text, "(");
+        if (grouped) {
+            SwLexer tail = sw_after_delimiters(p->lex, "(", ")");
+            if (tail.t.kind == SW_SYM && (!strcmp(tail.t.text, ".") || !strcmp(tail.t.text, "[")))
+                grouped = 0;
+        }
+        SwVal right;
+        if (grouped) {
+            sw_next(&p->lex);
+            right = sw_typed_expr(p, left.type);
+            sw_expect_sym(p, ")");
+        } else if (concat && !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex))
+            right = sw_array_literal(p, left.type);
+        else if (enum_case || error_code) right = sw_typed_expr(p, comparison_type);
+        else if (duration) right = sw_duration(p, op.line);
+        else right = sw_expr(p, prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
     if (minprec == 1 && sw_accept_sym(p, "?"))

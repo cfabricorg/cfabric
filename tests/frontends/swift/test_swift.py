@@ -11476,6 +11476,26 @@ print(output[1].text)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_conditional_concat():
+    source = r"""enum Kind { case user }
+struct Message {
+    let text: String
+    static func user(_ text: String) -> Message { Message(text: text) }
+}
+func make(_ prompt: String) -> [Message] {
+    [.user("start")] + (prompt.isEmpty ? [] : [.user(prompt)])
+}
+print(make("").count)
+print(make("ok")[1].text)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\nok\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15010,6 +15030,7 @@ def run_fast_tier(s2_cases):
     check_last_condition()
     check_ternary_empty()
     check_ternary_binding()
+    check_conditional_concat()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
