@@ -2895,6 +2895,28 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
     int used[SW_MAX_ENUM_CASES] = {0};
     for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
     sw_expect_sym(p, "{");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "guard")) {
+        sw_next(&p->lex);
+        int field = sw_struct_field_index(sd, p->lex.t.text);
+        if (field < 0 || !sw_is_optional(p, sd->fields[field].type))
+            sw_die(body.line, "expected optional stored field in encoding guard");
+        sd->encode_guard = field + 1;
+        sw_next(&p->lex);
+        sw_expect_sym(p, "==");
+        sw_expect_word(p, "nil");
+        sw_expect_word(p, "else");
+        sw_expect_sym(p, "{");
+        sw_expect_word(p, "throw");
+        int error = sw_parse_type(p);
+        if (!sw_is_enum(p, error)) sw_die(body.line, "expected enum error in encoding guard");
+        sw_expect_sym(p, ".");
+        SwEnum *en = &p->enums[p->types[error].ref];
+        int k = sw_enum_case_index(p, en, p->lex.t.text, body.line);
+        if (en->cases[k].nfields) sw_die(body.line, "expected simple error case in encoding guard");
+        sw_next(&p->lex);
+        sw_expect_sym(p, "}");
+        (void)sw_accept_sym(p, ";");
+    }
     sw_expect_word(p, "var");
     if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected encoding container name");
     SwToken container = p->lex.t;
@@ -2913,6 +2935,20 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
     (void)sw_accept_sym(p, ";");
     while (!sw_accept_sym(p, "}")) {
         int line = p->lex.t.line;
+        int conditional = -1;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "!");
+            conditional = sw_struct_field_index(sd, p->lex.t.text);
+            if (conditional < 0) sw_die(line, "expected stored collection in encoding condition");
+            SwTKind kind = p->types[sd->fields[conditional].type].kind;
+            if (kind != SW_T_ARRAY && kind != SW_T_VALUE_ARRAY && kind != SW_T_DICT)
+                sw_die(line, "expected array or dictionary in encoding condition");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "isEmpty");
+            sw_expect_sym(p, "{");
+        }
         sw_expect_word(p, "try");
         sw_expect_word(p, container.text);
         sw_expect_sym(p, ".");
@@ -2942,6 +2978,12 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
         sd->encode_nil[i] = !omit;
         sw_next(&p->lex);
         sw_expect_sym(p, ")");
+        if (conditional >= 0) {
+            if (conditional != i) sw_die(line, "encoding condition must test the encoded field");
+            sd->omit_empty[i] = 1;
+            (void)sw_accept_sym(p, ";");
+            sw_expect_sym(p, "}");
+        }
         (void)sw_accept_sym(p, ";");
     }
     p->lex = saved;

@@ -6702,6 +6702,32 @@ print(Box().stored == nil, Box(reply).stored!.r9.n12)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_guarded_encoder():
+    source = r"""import Foundation
+enum Failure: Error { case partial }
+struct Page: Encodable {
+    let cursor: Int?
+    let rows: [Int]
+    enum CodingKeys: String, CodingKey { case rows }
+    func encode(to encoder: Encoder) throws {
+        guard cursor == nil else { throw Failure.partial }
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if !rows.isEmpty { try c.encode(rows, forKey: .rows) }
+    }
+}
+let failed = try? JSONEncoder().encode(Page(cursor: 1, rows: [3]))
+let empty = try! JSONEncoder().encode(Page(cursor: nil, rows: []))
+let full = try! JSONEncoder().encode(Page(cursor: nil, rows: [3]))
+print(failed == nil, empty.count, full.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 2 12\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9965,6 +9991,7 @@ def run_fast_tier(s2_cases):
     check_session_disposition()
     check_session_callback_types()
     check_wide_class_init()
+    check_guarded_encoder()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
