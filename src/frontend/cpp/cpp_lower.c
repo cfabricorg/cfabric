@@ -285,6 +285,7 @@ static uint16_t rvalue_of(CppValue v);
 static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
                                        uint16_t *out, int line);
 static CppFunction *find_fn_designator(CppExpr *e);
+static CppFunction *find_fn_by_qname(const char *qname);
 static bool type_same_key(const CppType *a, const CppType *b);
 static int arg_type_score(const CppType *param, const CppType *arg);
 static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
@@ -11266,7 +11267,9 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
                     CppType pt9 = sb->tmpl->param_defaults[i];
                     if (pt9.is_auto || pt9.is_decltype_auto || pt9.dt_expr) {
                         /* deduced type carried by the instantiation */
-                        if (sb->has_type[i] && sb->types[i].base != TY_VOID) {
+                        if (sb->has_type[i] &&
+                            (sb->types[i].base != TY_VOID || sb->types[i].fn_sig > 0 ||
+                             sb->types[i].struct_id >= 0)) {
                             c->type = sb->types[i].dt_expr
                                           ? resolve_decltype_type(sb->types[i], NULL, c->line)
                                           : sb->types[i];
@@ -14999,8 +15002,16 @@ static CppValue lower_call(CppExpr *e) {
             if (callee->tpl_is_value && callee->tpl_is_value[i]) {
                 int64_t vv;
                 CppExpr *ve = callee->tpl_exprs ? callee->tpl_exprs[i] : NULL;
-                if (!ve || !const_eval_local(ve, &vv))
+                if (!ve || !const_eval_local(ve, &vv)) {
+                    /* a plain or &-prefixed function name is a valid
+                     * non-type argument (pointer-to-function) */
+                    CppExpr *ie9 = ve;
+                    if (ie9 && ie9->kind == CE_UN && ie9->op == TOP_AMP) ie9 = ie9->a;
+                    if (!ie9 || (ie9->kind != CE_IDENT && ie9->kind != CE_SCOPE_IDENT) ||
+                        !find_fn_by_qname(ie9->name))
                     cpp_die(e->line, "template argument is not a compile-time constant here");
+                    vv = 0;
+                }
                 bvals[i] = vv;
                 bound_val[i] = true;
                 bound[i] = callee->tpl_args ? callee->tpl_args[i] : cpp_type_scalar(TY_I64);

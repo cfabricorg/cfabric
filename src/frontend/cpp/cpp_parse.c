@@ -105,6 +105,8 @@ static CppType parse_tpl_component_type(int line);
 static bool try_parse_member_ptr_class(int *sid_out);
 static bool parse_params(CppParam *params, int *nparams, bool *variadic);
 static int register_fn_sig(CppParam *params, int nparams, bool variadic);
+static bool fn_ptr_type_for_name(const char *qname, CppType *out);
+static bool fn_ptr_type_for_expr(CppExpr *e, CppType *out);
 static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
@@ -6426,6 +6428,10 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                         targs[n].base = TY_U32;
                 }
             }
+            {
+                CppType fpt9;
+                if (fn_ptr_type_for_expr(ve, &fpt9)) targs[n] = fpt9;
+            }
             if (targs[n].is_ref) { targs[n].is_ref = 0; targs[n].ref_kind = 0; }
             tvals[n] = 0;
             n++;
@@ -6438,6 +6444,42 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
     return true;
 }
 
+
+/* Pointer-to-function type for a plain function name (used when a
+ * function name appears as a non-type template argument: B<f>) */
+static bool fn_ptr_type_for_name(const char *qname, CppType *out) {
+    const char *last = qname;
+    for (const char *q = qname; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    for (int i = 0; i < P->nfn; i++) {
+        CppFunction *fn = &P->fns[i];
+        if (fn->is_method || fn->is_tpl_prototype || strcmp(fn->name, last)) continue;
+        if (strstr(qname, "::")) {
+            char full[384];
+            if (fn->ns[0]) snprintf(full, sizeof(full), "%s::%s", fn->ns, fn->name);
+            else snprintf(full, sizeof(full), "%s", fn->name);
+            if (strcmp(full, qname)) continue;
+        }
+        int np = fn->nparams;
+        CppParam *ps = cpp_alloc(sizeof(CppParam) * (size_t)(np > 0 ? np : 1));
+        for (int k = 0; k < np; k++) ps[k] = fn->params[k];
+        int fs = register_fn_sig(ps, np, fn->variadic);
+        apply_fn_sig_ret(fs, fn->ret, 0, 0);
+        CppType t = cpp_type_scalar(TY_VOID);
+        t.fn_sig = fs;
+        t.ptr = 1;
+        t.template_param = -1;
+        *out = t;
+        return true;
+    }
+    return false;
+}
+
+static bool fn_ptr_type_for_expr(CppExpr *e, CppType *out) {
+    if (e->kind == CE_UN && e->op == TOP_AMP) e = e->a;
+    if (e->kind != CE_IDENT && e->kind != CE_SCOPE_IDENT) return false;
+    return fn_ptr_type_for_name(e->name, out);
+}
 
 /* Parse a declaration specifier sequence. Handles scalar keywords, typedef
  * names, std:: names, struct/union/class/enum. Sets *defined_something when
@@ -7962,8 +8004,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         for (int ai = 0; ai < ntargs; ai++) {
                             if (isval[ai]) {
                                 int64_t vv;
-                                if (!eval_const(texprs[ai], &vv)) dep = true;
-                                else tvals[ai] = vv;
+                                if (!eval_const(texprs[ai], &vv)) {
+                                    CppType fpt9;
+                                    if (fn_ptr_type_for_expr(texprs[ai], &fpt9)) {
+                                        targs[ai] = fpt9;
+                                        tvals[ai] = 0;
+                                    } else dep = true;
+                                } else tvals[ai] = vv;
                             } else if (targs[ai].template_param >= 0 || targs[ai].dt_expr) dep = true;
                         }
                         int sid2 = dep
@@ -8044,8 +8091,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         for (int ai = 0; ai < ntargs; ai++) {
                             if (isval[ai]) {
                                 int64_t vv;
-                                if (!eval_const(texprs[ai], &vv)) dep = true;
-                                else tvals[ai] = vv;
+                                if (!eval_const(texprs[ai], &vv)) {
+                                    CppType fpt9;
+                                    if (fn_ptr_type_for_expr(texprs[ai], &fpt9)) {
+                                        targs[ai] = fpt9;
+                                        tvals[ai] = 0;
+                                    } else dep = true;
+                                } else tvals[ai] = vv;
                             } else if (targs[ai].template_param >= 0 || targs[ai].dt_expr) dep = true;
                         }
                         int sid2 = dep
