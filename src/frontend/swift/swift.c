@@ -124,6 +124,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     sw_collect_extensions(&p);
     /* Native Foundation references can also originate inside method bodies.
      * Enable their cleanup scopes before the first body is emitted. */
+    p.json_formatting = p.imports_foundation && strstr(source, "outputFormatting");
     p.json_date_strategy = p.imports_foundation && strstr(source, "dateEncodingStrategy");
     if (p.imports_foundation && (strstr(source, "Locale") || strstr(source, "DateFormatter") || strstr(source, "Calendar") || strstr(source, "NSRegularExpression") || strstr(source, "URLSession") || strstr(source, "Process") || strstr(source, "Pipe") || strstr(source, "Dispatch"))) p.has_deinit = 1;
     /* Uniqueness queries need counts even for classes without deinitializers. */

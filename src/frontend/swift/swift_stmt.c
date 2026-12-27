@@ -2448,10 +2448,14 @@ assigned:
         }
         if (ok && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
             sw_next(&p->lex);
-            if (path_n == 1 && !strcmp(path[0], "dateEncodingStrategy")) {
+            if (path_n == 1 && (!strcmp(path[0], "dateEncodingStrategy") || !strcmp(path[0], "outputFormatting"))) {
                 SwVar *encoder = sw_var(p, name.text, name.line);
                 if (encoder->type >= 0 && p->types[encoder->type].kind == SW_T_JSON_ENCODER) {
-                    sw_json_date_strategy(p, sw_read_var(p, encoder), path_line);
+                    SwVal target = sw_read_var(p, encoder);
+                    if (!strcmp(path[0], "outputFormatting")) {
+                        int options = sw_json_options(p, 1, 1, path_line);
+                        sw_node(OP_MEM_ST, 0, MEM_I64, target.w[0], WIRE_NONE, sw_const(options), 8);
+                    } else sw_json_date_strategy(p, target, path_line);
                     (void)sw_accept_sym(p, ";");
                     return;
                 }

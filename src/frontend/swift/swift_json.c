@@ -118,8 +118,9 @@ static void json_double(SwiftParser *p, SwVal *data, SwVal v, unsigned success, 
 
 SwVal sw_new_json_encoder(SwiftParser *p, int line) {
     int type = sw_type_intern(p, SW_T_JSON_ENCODER, 0, 0);
-    if (!p->json_date_strategy) return (SwVal){.type = type, .n = 1, .w = {sw_const(0)}};
-    uint16_t config = sw_field_arena_alloc_words(p, sw_const(1), line);
+    if (!p->json_date_strategy && !p->json_formatting) return (SwVal){.type = type, .n = 1, .w = {sw_const(0)}};
+    uint16_t config = sw_field_arena_alloc_words(p, sw_const(p->json_formatting ? 2 : 1), line);
+    if (p->json_formatting) sw_node(OP_MEM_ST, 0, MEM_I64, config, WIRE_NONE, sw_const(0), 8);
     sw_node(OP_MEM_ST, 0, MEM_I64, config, WIRE_NONE, sw_const(0), 0);
     return (SwVal){.type = type, .n = 1, .w = {config}};
 }
@@ -445,6 +446,10 @@ SwVal sw_json_encode(SwiftParser *p, SwVal encoder, int line) {
     data.w[0] = bytes;
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
     SwVal out = {.type = result, .n = 3, .w = {sw_read_slot(success), data.w[0], data.w[1]}};
+    if (p->json_formatting) {
+        uint16_t options = sw_node(OP_MEM_LD, 0, MEM_I64, encoder.w[0], WIRE_NONE, WIRE_NONE, 8);
+        out = sw_json_format_result(p, out, options, line);
+    }
     return sw_effect_result(p, out, p->try_mode, line);
 }
 

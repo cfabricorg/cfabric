@@ -9780,6 +9780,26 @@ print(words["a"] ?? "")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_encoder_format():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let encoder = JSONEncoder()
+encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+let dict = ["z": "end", "a": "/"]
+if let data = try? encoder.encode(dict) {
+    print(data == Data(#"{"a":"/","z":"end"}"#.utf8))
+}
+if let data = try? encoder.encode(3) { print(data.count) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13226,6 +13246,7 @@ def run_fast_tier(s2_cases):
     check_parse_double()
     check_optional_string_case()
     check_dict_map_values()
+    check_encoder_format()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

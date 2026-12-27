@@ -711,7 +711,7 @@ typedef struct {
     uint8_t cap_emitted[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
-    int json_ready[2], json_date_strategy;
+    int json_ready[2], json_date_strategy, json_formatting;
     uint32_t json_off[2];
     int field_arena_ready[2];
     int standard_handles_ready;
@@ -1081,6 +1081,8 @@ void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound, int *types, 
 SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
 SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
 SwVal sw_new_json_encoder(SwiftParser *p, int line);
+int sw_json_options(SwiftParser *p, int writing, int encoder, int line);
+SwVal sw_json_format_result(SwiftParser *p, SwVal out, uint16_t options, int line);
 void sw_json_date_strategy(SwiftParser *p, SwVal encoder, int line);
 SwVal sw_single_encode(SwiftParser *p, SwVal container, const char *name, int line);
 SwVal sw_base64_string(SwiftParser *p, SwVal bytes, int line);

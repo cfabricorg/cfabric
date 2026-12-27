@@ -489,6 +489,59 @@ static void json_emit_object(SwiftParser *p, int line) {
     sw_batch_boundary();
 }
 
+int sw_json_options(SwiftParser *p, int writing, int encoder, int line) {
+    int options = 0;
+    int list = sw_accept_sym(p, "[");
+    if (!list || !sw_accept_sym(p, "]")) {
+        do {
+            sw_expect_sym(p, ".");
+            if (!encoder && !strcmp(p->lex.t.text, "fragmentsAllowed")) options |= 4;
+            else if (writing && !strcmp(p->lex.t.text, "sortedKeys")) options |= 2;
+            else if (writing && !strcmp(p->lex.t.text, "prettyPrinted")) options |= 1;
+            else if (writing && !strcmp(p->lex.t.text, "withoutEscapingSlashes")) options |= 8;
+            else sw_die(line, "unsupported JSONSerialization option");
+            sw_next(&p->lex);
+        } while (list && sw_accept_sym(p, ","));
+        if (list) sw_expect_sym(p, "]");
+    }
+    return options;
+}
+
+/* Apply formatting once to the complete document, including nested
+ * custom Encodable results. Keep unconfigured encoder instances unchanged. */
+SwVal sw_json_format_result(SwiftParser *p, SwVal out, uint16_t options, int line) {
+    unsigned slots[3];
+    for (int i = 0; i < 3; i++) {
+        slots[i] = sw_new_slot(p->core);
+        sw_write_slot(slots[i], out.w[i]);
+    }
+    uint32_t done = cf_new_label(line), cleanup = cf_new_label(line);
+    json_require(options, done);
+    json_require(out.w[0], done);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    SwVal input = {.type = p->types[out.type].inner, .n = 2, .w = {out.w[1], out.w[2]}};
+    sw_write_slot(slots[0], sw_const(0));
+    uint16_t obj = json_parse_options(p, input, 4, line);
+    json_require(obj, cleanup);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSJSONSerialization");
+    uint16_t flags = sw_node(OP_OR, FLAG_PURE, 0, options, sw_const(4), WIRE_NONE, 0);
+    uint16_t args[] = {obj, flags, sw_const(0)};
+    uint16_t data = sw_objc_send(p, "NSJSONSerialization", "dataWithJSONObject:options:error:", cls, args, 3);
+    json_require(data, cleanup);
+    uint16_t count = sw_objc_send(p, NULL, "length", data, NULL, 0);
+    uint16_t bytes = sw_objc_send(p, NULL, "bytes", data, NULL, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, count, line);
+    sw_unpack_bytes(p, dst, bytes, count, line);
+    sw_write_slot(slots[0], sw_const(1));
+    sw_write_slot(slots[1], dst);
+    sw_write_slot(slots[2], count);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cleanup);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    for (int i = 0; i < 3; i++) out.w[i] = sw_read_slot(slots[i]);
+    return out;
+}
+
 static SwVal json_serialized_data(SwiftParser *p, SwVal input, int options, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "JSONSerialization requires native macOS");
@@ -534,19 +587,7 @@ static SwVal sw_json_serialization(SwiftParser *p, int line) {
     if (sw_accept_sym(p, ",")) {
         sw_expect_word(p, "options");
         sw_expect_sym(p, ":");
-        int list = sw_accept_sym(p, "[");
-        if (!list || !sw_accept_sym(p, "]")) {
-            do {
-                sw_expect_sym(p, ".");
-                if (!strcmp(p->lex.t.text, "fragmentsAllowed")) options |= 4;
-                else if (writing && !strcmp(p->lex.t.text, "sortedKeys")) options |= 2;
-                else if (writing && !strcmp(p->lex.t.text, "prettyPrinted")) options |= 1;
-                else if (writing && !strcmp(p->lex.t.text, "withoutEscapingSlashes")) options |= 8;
-                else sw_die(line, "unsupported JSONSerialization option");
-                sw_next(&p->lex);
-            } while (list && sw_accept_sym(p, ","));
-            if (list) sw_expect_sym(p, "]");
-        }
+        options = sw_json_options(p, writing, 0, line);
     }
     sw_expect_sym(p, ")");
     if (writing) return json_serialized_data(p, input, options, line);
