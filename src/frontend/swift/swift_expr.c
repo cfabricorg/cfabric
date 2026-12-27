@@ -4289,6 +4289,16 @@ SwVal sw_postfix(SwiftParser *p) {
                 sw_next(&p->lex);
                 int elem = p->types[v.type].inner;
                 uint16_t lower = v.n == 3 ? v.w[2] : sw_const(0);
+                if (sw_accept_sym(p, "..<")) {
+                    if (sw_managed_type(p, elem)) sw_die(line, "managed slice elements are unsupported");
+                    uint16_t end = sw_int_wire(p, sw_expr(p, 1), "slice end", line);
+                    sw_expect_sym(p, "]");
+                    sw_index_check(sw_compare(CC_LS, lower, end), line);
+                    sw_index_check(sw_compare(CC_LS, end, v.w[1]), line);
+                    v = (SwVal){.type = sw_type_intern(p, SW_T_VALUE_SLICE, 0, elem), .n = 3,
+                                .w = {v.w[0], end, lower}};
+                    continue;
+                }
                 int full = sw_accept_sym(p, "...");
                 SwVal index = full ? (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {lower}} : sw_expr(p, 1);
                 int suffix = full || sw_accept_sym(p, "...");
@@ -4548,11 +4558,16 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_array_sorted(p, v, line);
             continue;
         }
-        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
-            !strcmp(field, "enumerated")) {
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_VALUE_SLICE) && !strcmp(field, "enumerated")) {
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
             int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+            if (v.n == 3) {
+                uint16_t skip = sw_node(OP_MUL, FLAG_PURE, 0, v.w[2], sw_const(sw_type_nvals(p, elem)), WIRE_NONE, 0);
+                v.w[0] = sw_array_elem_addr(p, v.w[0], skip, line);
+                v.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], v.w[2], WIRE_NONE, 0);
+            }
             v = (SwVal){.type = sw_type_intern(p, SW_T_ENUMERATED, v.type, elem),
                         .n = 2, .w = {v.w[0], v.w[1]}};
             continue;
@@ -4577,7 +4592,7 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[v.type].kind == SW_T_VALUES) &&
+                            p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_ENUMERATED) &&
             sw_array_operation(field, &op)) {
             v = sw_array_transform(p, v, op, line);
             continue;

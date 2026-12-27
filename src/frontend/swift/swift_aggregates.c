@@ -1853,8 +1853,22 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     if (!path) sw_expect_sym(p, "{");
     char name[48] = "$0";
-    int declared = sw_transform_parameter(p, name);
     SwType source = p->types[input.type];
+    char second[48] = "";
+    int declared = SW_TYPE_INVALID;
+    if (source.kind == SW_T_ENUMERATED) {
+        if (op != SW_MAP && op != SW_COMPACT_MAP)
+            sw_die(line, "expected map or compactMap on enumerated elements");
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected an offset binding");
+        snprintf(name, sizeof(name), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ",");
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected an element binding");
+        snprintf(second, sizeof(second), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, "->")) declared = sw_parse_type(p);
+        sw_expect_word(p, "in");
+    } else declared = sw_transform_parameter(p, name);
     int range = source.kind == SW_T_RANGE;
     if (range) {
         if (source.ref != SW_TYPE_INT || source.inner || !search)
@@ -1920,6 +1934,10 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
             sw_add_local(p, "$0", accumulator, acc, line);
             sw_transform_binding(p, "$1", item, line);
+        } else if (second[0]) {
+            SwVal offset = {.type = SW_TYPE_INT, .n = 1, .w = {i}};
+            sw_transform_binding(p, name, offset, line);
+            sw_transform_binding(p, second, item, line);
         } else sw_transform_binding(p, name, item, line);
         if (op == SW_COMPACT_MAP && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "guard")) {
             sw_next(&p->lex);

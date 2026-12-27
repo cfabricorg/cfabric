@@ -8293,6 +8293,21 @@ print((4..<4).last { $0 > 1 } == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enumerated_map():
+    source = r"""let s = ["a","b","c","d"]
+let kept = s[..<3].enumerated().compactMap { i, item in i != 1 ? item : nil }
+print(kept.joined())
+let items = s.dropFirst().enumerated().map { i, item in String(i) + item }
+print(items.joined())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "ac\n0b1c2d\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11656,6 +11671,7 @@ def run_fast_tier(s2_cases):
     check_reverse_search()
     check_reversed_range()
     check_range_search()
+    check_enumerated_map()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
