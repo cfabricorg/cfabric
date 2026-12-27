@@ -6913,11 +6913,13 @@ SwVal sw_postfix(SwiftParser *p) {
             sw_expect_sym(p, "(");
             SwVal key = sw_expr(p, 1);
             if (key.integer_literal) key = sw_convert(p, key, p->types[v.type].ref, line);
-            if (v.literal_range && key.type >= 0 && p->types[key.type].kind == SW_T_UINT8) {
+            if (v.literal_range && key.type >= 0 && (p->types[key.type].kind == SW_T_UINT8 ||
+                p->types[key.type].kind == SW_T_UINT32)) {
+                int byte = p->types[key.type].kind == SW_T_UINT8;
                 for (int j = 0; j < 2; j++) {
                     long long n;
-                    if (!sw_const_eval(v.w[j], &n, 0) || n < 0 || n > 255)
-                        sw_die(line, "range bound overflows UInt8");
+                    if (!sw_const_eval(v.w[j], &n, 0) || n < 0 || n > (byte ? UINT8_MAX : UINT32_MAX))
+                        sw_die(line, "range bound overflows %s", byte ? "UInt8" : "UInt32");
                 }
             } else if (key.type != p->types[v.type].ref) sw_die(line, "range element type mismatch");
             uint16_t x = key.w[0];
