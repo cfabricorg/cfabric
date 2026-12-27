@@ -3964,6 +3964,27 @@ print(shared(session), session === URLSession.shared)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_builtin_extension():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+extension URLSession {
+    func matches(other session: URLSession) async throws -> Bool { self === session }
+}
+extension String {
+    func matches(other text: String) -> Bool { self == text }
+}
+let session = URLSession.shared
+print(try await session.matches(other: URLSession.shared), "a".matches(other: "b"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7083,6 +7104,7 @@ def run_fast_tier(s2_cases):
     check_keypath()
     check_protocol_getter()
     check_session_shared()
+    check_builtin_extension()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

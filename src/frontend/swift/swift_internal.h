@@ -552,6 +552,10 @@ typedef struct {
     /* S8c: generic type templates, instances and active type-parameter map. */
     SwSave extensions[SW_MAX_FUNCS];
     int extension_count;
+    int builtin_method_count;
+    int builtin_method_owner[SW_MAX_METHODS];
+    char builtin_method_labels[SW_MAX_METHODS][16][48];
+    SwFunc builtin_methods[SW_MAX_METHODS];
     int string_getter_count;
     SwFunc string_getters[SW_MAX_METHODS];
     int string_getter_file[SW_MAX_METHODS];

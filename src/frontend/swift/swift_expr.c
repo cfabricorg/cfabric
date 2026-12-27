@@ -535,6 +535,14 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         SwEnum *en = &p->enums[p->types[type_id].ref];
         m = sw_select_method(p, en->methods, en->method_labels, en->nmethods, en->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
+    } else if (!m->is_getter && !m->is_generic) {
+        char labels[16][48];
+        sw_labeled_args(p, args, &nargs, line, labels);
+        char (*expected)[48] = p->builtin_method_labels[m - p->builtin_methods];
+        int positions[16];
+        if (!sw_match_labels(m, expected, labels, nargs, positions))
+            sw_die(line, "missing or mislabeled argument to '%s.%s'", type_name, m->name);
+        nargs = sw_labeled_defaults(p, m, expected, labels, args, nargs, line);
     } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
     if (m->is_mutating && p->in_value_method && !p->in_mutating_method)
         sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
@@ -3553,6 +3561,17 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            int i = 0;
+            while (i < p->builtin_method_count && (p->builtin_method_owner[i] != v.type ||
+                   strcmp(p->builtin_methods[i].name, field))) i++;
+            if (i < p->builtin_method_count) {
+                char owner[48];
+                sw_type_display(p, v.type, owner, sizeof(owner));
+                v = sw_value_call_method(p, v.type, owner, &p->builtin_methods[i], v, line);
+                continue;
+            }
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_DEFAULTS ||
                             p->types[v.type].kind == SW_T_NOTIFICATION_CENTER)) {
             v = sw_system_member(p, v, field, line);

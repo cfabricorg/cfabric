@@ -3179,7 +3179,8 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
 
 int sw_builtin_extension(SwiftParser *p, const char *name) {
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
-    if (p->imports_foundation && (!strcmp(name, "UUID") || !strcmp(name, "CodingUserInfoKey")))
+    if (p->imports_foundation && (!strcmp(name, "UUID") || !strcmp(name, "CodingUserInfoKey") ||
+                                  !strcmp(name, "URLSession")))
         return sw_named_type(p, name);
     return -1;
 }
@@ -3193,6 +3194,43 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
             sw_die(p->lex.t.line, "private built-in extension members are unsupported");
         sw_access_modifier(p);
         if (!file && sw_static_member(p, owner_type, owner_name, declare)) continue;
+        if (!file && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+            sw_next(&p->lex);
+            SwToken method = p->lex.t;
+            if (method.kind != SW_ID || strlen(method.text) >= 48)
+                sw_die(method.line, "expected extension method name");
+            sw_next(&p->lex);
+            int i = 0;
+            while (i < p->builtin_method_count && (p->builtin_method_owner[i] != owner_type ||
+                   strcmp(p->builtin_methods[i].name, method.text))) i++;
+            if (declare) {
+                if (i < p->builtin_method_count) sw_die(method.line, "duplicate extension method '%s'", method.text);
+                if (i == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
+                    sw_die(method.line, "too many built-in extension methods");
+                p->builtin_method_owner[i] = owner_type;
+                SwFunc *m = &p->builtin_methods[p->builtin_method_count++];
+                sw_store_callable(m, method.text, g_cf.core_count++, NULL, NULL, 0, 0, 0);
+                unsigned count;
+                m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &count, &m->ret_type,
+                                             method.line, m, p->builtin_method_labels[i], 1);
+                m->nparams = (int)count;
+                m->has_result = p->sig_has_result;
+                m->body_pos = p->lex.pos;
+                m->body_line = p->lex.line;
+                m->body_tok = p->lex.t;
+                sw_skip_block(p);
+            } else {
+                if (i == p->builtin_method_count) sw_die(method.line, "undeclared extension method");
+                SwFunc *m = &p->builtin_methods[i];
+                p->lex.pos = m->body_pos;
+                p->lex.line = m->body_line;
+                p->lex.t = m->body_tok;
+                sw_emit_value_callable(p, owner_name, owner_type, m, m->pnames, m->ptypes,
+                                       m->nparams, method.line, -1);
+            }
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         if (owner_type != SW_TYPE_STRING)
             sw_die(p->lex.t.line, "expected a static member in %s extension", owner_name);
         sw_expect_word(p, "var");
