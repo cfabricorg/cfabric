@@ -244,6 +244,7 @@ static const char cf_prelude_memory[] =
     "#ifndef __CF_PRELUDE_MEMORY\n"
     "#define __CF_PRELUDE_MEMORY 1\n"
     "namespace std {\n"
+    "enum memory_order { memory_order_relaxed, memory_order_consume, memory_order_acquire, memory_order_release, memory_order_acq_rel, memory_order_seq_cst };\n"
     "template <typename T> struct allocator {\n"
     "  typedef T value_type;\n"
     "  allocator() noexcept {}\n"

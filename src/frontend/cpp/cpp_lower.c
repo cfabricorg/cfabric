@@ -448,10 +448,18 @@ static CppFunction *find_method(int sid, const char *mname, CppType *argt, int n
 static CppValue throw_value(CppValue v, CppType tt, int line);
 static void throw_std_exception(const char *tname, const char *msg, int line);
 static void register_function_core(CppFunction *fn);
+static void sp_decref_shared_addr(uint16_t addr, const CppType *type, int line);
+static void sp_decref_weak_addr(uint16_t addr, const CppType *type, int line);
+static void sp_destroy_unique_addr(uint16_t addr, const CppType *type, int line);
+static bool type_is_smart_ptr(const CppType *t);
+static CppType smart_elem_type(const CppType *t);
+static uint16_t sp_load_ptr_field(uint16_t addr);
 static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
                                      int nargs, int depth, int *owner_out);
 static uint16_t adjust_this(uint16_t addr, int sid, int owner);
 static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
+static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, int nargs, int line);
+static void vec_copy_assign(uint16_t dst_addr, uint16_t src_addr, const CppType *elem, int line);
 static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line);
 static void apply_default_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
 static void zero_fill(uint16_t addr, uint32_t size, int line);
@@ -596,6 +604,16 @@ static uint16_t rvalue_of(CppValue v) {
 
 static uint16_t truth_wire(CppValue v, int line) {
     (void)line;
+    if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0) {
+        CppStruct *ts9 = &TU->structs[v.type.struct_id];
+        if (ts9->is_shared_ptr || ts9->is_unique_ptr || ts9->is_weak_ptr) {
+            uint16_t a9 = v.lvalue ? v.addr : v.wire;
+            CppType pt9 = cpp_type_scalar(TY_VOID);
+            pt9.ptr = 1;
+            return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                        load_at(a9, &pt9, 0), const_int(0), 0);
+        }
+    }
     if (v.lvalue) {
         if (v.type.ndims > 0 || v.type.ptr > 0) {
             uint16_t w = v.lvalue ? v.addr : v.wire;
@@ -1518,6 +1536,30 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
             return;
         }
     }
+    if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0 && init->kind != CE_INITLIST) {
+        CppStruct *as2 = &TU->structs[type->struct_id];
+        if (as2->is_string) {
+            CppValue fv = lower_expr(init);
+            CppType chart = str_elem_type();
+            if (fv.type.struct_id >= 0 && TU->structs[fv.type.struct_id].is_string)
+                vec_copy_assign(addr, fv.lvalue ? fv.addr : fv.wire, &chart, line);
+            else
+                str_assign_cstr(addr, rvalue_of(fv), line);
+            return;
+        }
+        if (type_is_smart_ptr(type)) {
+            CppExpr *one[1] = {init};
+            smart_construct(addr, type, one, 1, line);
+            return;
+        }
+        if (as2->is_vector || as2->is_list || as2->is_set || as2->is_map ||
+            as2->is_forward_list) {
+            CppValue fv = lower_expr(init);
+            if (fv.type.struct_id == type->struct_id)
+                vec_copy_assign(addr, fv.lvalue ? fv.addr : fv.wire, &as2->vec_elem, line);
+            return;
+        }
+    }
     if (init->kind == CE_INITLIST) {
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             CppStruct *s = &TU->structs[type->struct_id];
@@ -2009,6 +2051,16 @@ static CppValue lower_lvalue(CppExpr *e) {
             proxy_t.struct_id = cpp_bitref_struct_id();
             return make_lvalue(saddr, proxy_t);
         }
+        if (type_is_smart_ptr(&base.type)) {
+            CppType et2 = smart_elem_type(&base.type);
+            uint16_t baddr = base.lvalue ? base.addr : base.wire;
+            uint16_t paddr = sp_load_ptr_field(baddr);
+            CppValue idx = lower_expr(e->b);
+            CppType u64z = cpp_type_scalar(TY_U64);
+            uint16_t iw = convert_wire(rvalue_of(idx), &idx.type, &u64z, e->line);
+            uint16_t ea = node(OP_ADD, FLAG_PURE, 0, paddr, scale_index(iw, cpp_type_size(&et2)), 0);
+            return make_lvalue(ea, et2);
+        }
         if (type_is_vector(&base.type) || type_is_string(&base.type)) {
             cur_core_uses_vector = true;
             CppType *elem = &TU->structs[base.type.struct_id].vec_elem;
@@ -2112,6 +2164,10 @@ static CppValue lower_lvalue(CppExpr *e) {
     case CE_UN:
         if (e->op == TOP_STAR) {
             CppValue p = lower_expr(e->a);
+            if (type_is_smart_ptr(&p.type)) {
+                CppType et = smart_elem_type(&p.type);
+                return make_lvalue(sp_load_ptr_field(rvalue_of(p)), et);
+            }
             if (type_is_reviter(&p.type)) {
                 const CppType *elem = &TU->structs[p.type.struct_id].vec_elem;
                 return make_lvalue(reviter_ptr_of(p, elem), *elem);
@@ -2130,7 +2186,10 @@ static CppValue lower_lvalue(CppExpr *e) {
         CppType base_type;
         if (arrow) {
             CppValue pv = lower_expr(e->a);
-            if (type_is_reviter(&pv.type)) {
+            if (type_is_smart_ptr(&pv.type)) {
+                base_type = smart_elem_type(&pv.type);
+                base_addr = sp_load_ptr_field(rvalue_of(pv));
+            } else if (type_is_reviter(&pv.type)) {
                 const CppType *elem = &TU->structs[pv.type.struct_id].vec_elem;
                 base_type = *elem;
                 base_addr = reviter_ptr_of(pv, elem);
@@ -2726,6 +2785,7 @@ static uint16_t adjust_this(uint16_t addr, int sid, int owner) {
 static bool struct_has_dtor(int sid, int depth) {
     if (sid < 0 || depth > 8) return false;
     CppStruct *s = &TU->structs[sid];
+    if (s->is_shared_ptr || s->is_unique_ptr || s->is_weak_ptr) return true;
     if (s->dtor_fn >= 0 && TU->fns[s->dtor_fn].defined) return true;
     for (int i = 0; i < s->nbases; i++)
         if (struct_has_dtor(s->bases[i].struct_id, depth + 1)) return true;
@@ -2739,6 +2799,27 @@ static bool struct_has_dtor(int sid, int depth) {
 static void emit_dtor_chain(int sid, uint16_t addr, int line, int depth) {
     if (sid < 0 || sid >= TU->nstruct || depth > 8) return;
     CppStruct *s = &TU->structs[sid];
+    if (s->is_shared_ptr) {
+        CppType tt = cpp_type_scalar(TY_VOID);
+        tt.struct_id = sid;
+        tt.template_param = -1;
+        sp_decref_shared_addr(addr, &tt, line);
+        return;
+    }
+    if (s->is_unique_ptr) {
+        CppType tt = cpp_type_scalar(TY_VOID);
+        tt.struct_id = sid;
+        tt.template_param = -1;
+        sp_destroy_unique_addr(addr, &tt, line);
+        return;
+    }
+    if (s->is_weak_ptr) {
+        CppType tt = cpp_type_scalar(TY_VOID);
+        tt.struct_id = sid;
+        tt.template_param = -1;
+        sp_decref_weak_addr(addr, &tt, line);
+        return;
+    }
     if (s->dtor_fn >= 0 && TU->fns[s->dtor_fn].defined) {
         /* the dtor body self-chains members/bases at its end (see
          * lower_function), so emit only the call itself */
@@ -2855,7 +2936,14 @@ static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line) {
         }
     }
     CppValue v = lower_expr(arg);
-    if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0) {
+    if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0 &&
+        TU->structs[rt.struct_id].is_string &&
+        ((v.type.ptr > 0 && v.type.base == TY_I8) || v.type.ndims > 0)) {
+        /* by-value std::string parameter from a C string: construct
+         * the string in the temp instead of block-copying the literal */
+        zero_fill(addr, sz, line);
+        str_assign_cstr(addr, rvalue_of(v), line);
+    } else if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0) {
         uint16_t src = v.lvalue ? v.addr : v.wire;
         node(OP_MEM_BLOCK, 0, 0, addr, src, (int32_t)sz);
     } else if (rt.ndims == 0) {
@@ -3232,6 +3320,360 @@ static void vec_move_assign(uint16_t dst_addr, uint16_t src_addr,
     vec_set_size(src_addr, const_int(0));
     vec_set_cap(src_addr, const_int(0));
     emit_label(done);
+}
+
+
+/* ---- builtin smart pointers ---- */
+static bool type_is_smart_ptr(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           (TU->structs[t->struct_id].is_shared_ptr ||
+            TU->structs[t->struct_id].is_unique_ptr ||
+            TU->structs[t->struct_id].is_weak_ptr);
+}
+
+static CppType smart_elem_type(const CppType *t) {
+    CppType e = TU->structs[t->struct_id].vec_elem;
+    e.ndims = 0;
+    e.dims[0] = 0;
+    return e;
+}
+
+static uint16_t sp_load_ptr_field(uint16_t addr) {
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    return load_at(addr, &pt, 0);
+}
+
+static uint16_t sp_load_ctrl(uint16_t addr) {
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    return load_at(add_off(addr, 8), &pt, 0);
+}
+
+static void sp_store_ptr_field(uint16_t addr, uint16_t v) {
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    store_at(addr, &pt, 0, v);
+}
+
+static void sp_store_ctrl(uint16_t addr, uint16_t v) {
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    store_at(add_off(addr, 8), &pt, 0, v);
+}
+
+static void sp_free_ptr(uint16_t p, int line) {
+    uint16_t aws[1] = {p};
+    CppType ats[1];
+    ats[0] = cpp_type_scalar(TY_VOID);
+    ats[0].ptr = 1;
+    emit_extern_call("free", aws, ats, 1, line);
+}
+
+static void sp_destroy_obj(uint16_t obj, const CppType *elem_full, uint16_t countw, int line) {
+    if (obj == WIRE_NONE) return;
+    CppType elem = *elem_full;
+    bool is_array = elem.ndims > 0;
+    elem.ndims = 0;
+    elem.dims[0] = 0;
+    uint32_t done = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, obj, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+    if (elem.struct_id >= 0 && struct_has_dtor(elem.struct_id, 0)) {
+        if (is_array) {
+            uint32_t esz = cpp_type_size(&elem);
+            uint32_t idxoff = stack_alloc(8, 8);
+            CppType u64z = cpp_type_scalar(TY_U64);
+            store_at(stack_addr(idxoff), &u64z, 0, const_int(0));
+            uint32_t loop = cf_new_label(line);
+            uint32_t exits = cf_new_label(line);
+            emit_label(loop);
+            uint16_t idx = load_at(stack_addr(idxoff), &u64z, 0);
+            uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, idx, countw, 0);
+            node(OP_BRZ, 0, 0, lt, WIRE_NONE, (int32_t)exits);
+            emit_dtor_chain(elem.struct_id, add_off(obj, (int32_t)(idx * esz)), line, 0);
+            store_at(stack_addr(idxoff), &u64z, 0, node(OP_ADD, FLAG_PURE, 0, idx, const_int(1), 0));
+            emit_jump(loop);
+            emit_label(exits);
+        } else {
+            emit_dtor_chain(elem.struct_id, obj, line, 0);
+        }
+    }
+    sp_free_ptr(obj, line);
+    emit_label(done);
+}
+
+static uint16_t sp_ctrl_new(uint16_t obj, int line) {
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint16_t aws[1] = {const_int(24)};
+    CppType ats[1] = {u64z};
+    uint16_t blk = emit_extern_call("malloc", aws, ats, 1, line);
+    store_at(blk, &u64z, 0, const_int(1));
+    store_at(add_off(blk, 8), &u64z, 0, const_int(1));
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    store_at(add_off(blk, 16), &pt, 0, obj);
+    return blk;
+}
+
+static void sp_incref(uint16_t ctrl, int off, int line) {
+    (void)line;
+    if (ctrl == WIRE_NONE) return;
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint32_t done = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+    uint16_t cur = load_at(add_off(ctrl, off), &u64z, 0);
+    store_at(add_off(ctrl, off), &u64z, 0, node(OP_ADD, FLAG_PURE, 0, cur, const_int(1), 0));
+    emit_label(done);
+}
+
+static void sp_decref_shared_addr(uint16_t addr, const CppType *type, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    CppType *elem_full = &s->vec_elem;
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint16_t ctrl = sp_load_ctrl(addr);
+    uint32_t done = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+    uint16_t strong = node(OP_SUB, FLAG_PURE, 0, load_at(ctrl, &u64z, 0), const_int(1), 0);
+    store_at(ctrl, &u64z, 0, strong);
+    uint32_t skip = cf_new_label(line);
+    uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, strong, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, nz, WIRE_NONE, (int32_t)skip);
+    sp_destroy_obj(sp_load_ptr_field(addr), elem_full, const_int(1), line);
+    {
+        uint16_t weak = node(OP_SUB, FLAG_PURE, 0, load_at(add_off(ctrl, 8), &u64z, 0), const_int(1), 0);
+        store_at(add_off(ctrl, 8), &u64z, 0, weak);
+        uint32_t keep = cf_new_label(line);
+        uint16_t wnz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, weak, const_int(0), 0);
+        node(OP_BRNZ, 0, 0, wnz, WIRE_NONE, (int32_t)keep);
+        sp_free_ptr(ctrl, line);
+        emit_label(keep);
+    }
+    emit_label(skip);
+    emit_label(done);
+}
+
+static void sp_decref_weak_addr(uint16_t addr, const CppType *type, int line) {
+    (void)type;
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint16_t ctrl = sp_load_ctrl(addr);
+    uint32_t done = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+    uint16_t weak = node(OP_SUB, FLAG_PURE, 0, load_at(add_off(ctrl, 8), &u64z, 0), const_int(1), 0);
+    store_at(add_off(ctrl, 8), &u64z, 0, weak);
+    uint32_t keep = cf_new_label(line);
+    uint16_t wnz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, weak, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, wnz, WIRE_NONE, (int32_t)keep);
+    uint16_t strong = load_at(ctrl, &u64z, 0);
+    uint16_t snz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, strong, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, snz, WIRE_NONE, (int32_t)keep);
+    sp_free_ptr(ctrl, line);
+    emit_label(keep);
+    emit_label(done);
+}
+
+static void sp_destroy_unique_addr(uint16_t addr, const CppType *type, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint16_t cnt = load_at(add_off(addr, 8), &u64z, 0);
+    sp_destroy_obj(sp_load_ptr_field(addr), &s->vec_elem, cnt, line);
+}
+
+static bool sp_rhs_is_move(CppExpr *e) {
+    if (!e || e->kind != CE_CALL || !e->a) return false;
+    CppExpr *callee = e->a;
+    if (callee->kind != CE_IDENT && callee->kind != CE_SCOPE_IDENT) return false;
+    const char *last = callee->name;
+    for (const char *q = callee->name; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    return !strcmp(last, "move");
+}
+
+static void smart_adopt_ptr(uint16_t addr, const CppType *type, uint16_t p, int line) {
+    sp_store_ptr_field(addr, p);
+    if (TU->structs[type->struct_id].is_shared_ptr) {
+        uint32_t done = cf_new_label(line);
+        uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, p, const_int(0), 0);
+        node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+        sp_store_ctrl(addr, sp_ctrl_new(p, line));
+        emit_label(done);
+    } else if (TU->structs[type->struct_id].is_unique_ptr) {
+        CppType u64z = cpp_type_scalar(TY_U64);
+        store_at(add_off(addr, 8), &u64z, 0, const_int(1));
+    }
+}
+
+static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, int nargs, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    if (nargs == 0 || !args || !args[0]) return;
+    bool is_move = sp_rhs_is_move(args[0]);
+    int saved_noemit = noemit;
+    noemit++;
+    CppValue probe = lower_expr(args[0]);
+    noemit = saved_noemit;
+    if (probe.type.struct_id >= 0 && type_is_smart_ptr(&probe.type)) {
+        CppValue sv = lower_expr(args[0]);
+        uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
+        CppStruct *ss = &TU->structs[probe.type.struct_id];
+        if (s->is_shared_ptr) {
+            if (ss->is_shared_ptr) {
+                sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+                sp_store_ctrl(addr, sp_load_ctrl(saddr));
+                if (is_move) {
+                    sp_store_ptr_field(saddr, const_int(0));
+                    sp_store_ctrl(saddr, const_int(0));
+                } else {
+                    sp_incref(sp_load_ctrl(addr), 0, line);
+                }
+            } else if (ss->is_weak_ptr) {
+                uint16_t ctrl = sp_load_ctrl(saddr);
+                CppType u64z = cpp_type_scalar(TY_U64);
+                uint16_t strong = load_at(ctrl, &u64z, 0);
+                uint32_t done = cf_new_label(line);
+                uint16_t dead = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl, const_int(0), 0);
+                dead = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, dead,
+                            node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, strong, const_int(0), 0), 0);
+                node(OP_BRNZ, 0, 0, dead, WIRE_NONE, (int32_t)done);
+                sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+                sp_store_ctrl(addr, ctrl);
+                sp_incref(ctrl, 0, line);
+                emit_label(done);
+            } else if (ss->is_unique_ptr) {
+                uint16_t p = sp_load_ptr_field(saddr);
+                sp_store_ptr_field(addr, p);
+                if (p != WIRE_NONE) {
+                    uint32_t done = cf_new_label(line);
+                    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, p, const_int(0), 0);
+                    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+                    sp_store_ctrl(addr, sp_ctrl_new(p, line));
+                    emit_label(done);
+                }
+                sp_store_ptr_field(saddr, const_int(0));
+            }
+            return;
+        }
+        if (s->is_unique_ptr && ss->is_unique_ptr) {
+            sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+            {
+                CppType u64z = cpp_type_scalar(TY_U64);
+                store_at(add_off(addr, 8), &u64z, 0, load_at(add_off(saddr, 8), &u64z, 0));
+            }
+            sp_store_ptr_field(saddr, const_int(0));
+            return;
+        }
+        if (s->is_weak_ptr && (ss->is_shared_ptr || ss->is_weak_ptr)) {
+            sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+            sp_store_ctrl(addr, sp_load_ctrl(saddr));
+            if (is_move) {
+                sp_store_ptr_field(saddr, const_int(0));
+                sp_store_ctrl(saddr, const_int(0));
+            } else {
+                sp_incref(sp_load_ctrl(addr), 8, line);
+            }
+            return;
+        }
+        cpp_die(line, "unsupported smart pointer construction");
+    }
+    if (probe.type.ptr > 0 || probe.type.ndims > 0 || probe.type.is_nullptr_t) {
+        if (s->is_weak_ptr) cpp_die(line, "weak_ptr cannot be constructed from a raw pointer");
+        CppValue pv = lower_expr(args[0]);
+        smart_adopt_ptr(addr, type, rvalue_of(pv), line);
+        return;
+    }
+    if (nargs >= 2 && probe.type.struct_id >= 0 && type_is_smart_ptr(&probe.type)) {
+        /* aliasing constructor */
+        CppValue sv = lower_expr(args[0]);
+        uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
+        CppValue pv = lower_expr(args[1]);
+        sp_store_ptr_field(addr, rvalue_of(pv));
+        sp_store_ctrl(addr, sp_load_ctrl(saddr));
+        if (s->is_shared_ptr) sp_incref(sp_load_ctrl(addr), 0, line);
+        else if (s->is_weak_ptr) sp_incref(sp_load_ctrl(addr), 8, line);
+        return;
+    }
+    cpp_die(line, "unsupported smart pointer constructor argument");
+}
+
+static void smart_assign(uint16_t addr, const CppType *type, CppValue rv, CppExpr *rhs, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    uint16_t saddr = rv.lvalue ? rv.addr : rv.wire;
+    if (type_is_smart_ptr(&rv.type)) {
+        bool is_move = sp_rhs_is_move(rhs);
+        CppStruct *ss = &TU->structs[rv.type.struct_id];
+        if (s->is_shared_ptr && ss->is_shared_ptr) {
+            if (is_move) {
+                sp_decref_shared_addr(addr, type, line);
+                sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+                sp_store_ctrl(addr, sp_load_ctrl(saddr));
+                sp_store_ptr_field(saddr, const_int(0));
+                sp_store_ctrl(saddr, const_int(0));
+            } else {
+                sp_incref(sp_load_ctrl(saddr), 0, line);
+                sp_decref_shared_addr(addr, type, line);
+                sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+                sp_store_ctrl(addr, sp_load_ctrl(saddr));
+            }
+            return;
+        }
+        if (s->is_shared_ptr && ss->is_unique_ptr) {
+            sp_decref_shared_addr(addr, type, line);
+            uint16_t p = sp_load_ptr_field(saddr);
+            sp_store_ptr_field(addr, p);
+            uint32_t done = cf_new_label(line);
+            uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, p, const_int(0), 0);
+            node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)done);
+            sp_store_ctrl(addr, sp_ctrl_new(p, line));
+            emit_label(done);
+            sp_store_ptr_field(saddr, const_int(0));
+            return;
+        }
+        if (s->is_unique_ptr && ss->is_unique_ptr) {
+            sp_destroy_unique_addr(addr, type, line);
+            sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+            {
+                CppType u64z = cpp_type_scalar(TY_U64);
+                store_at(add_off(addr, 8), &u64z, 0, load_at(add_off(saddr, 8), &u64z, 0));
+            }
+            sp_store_ptr_field(saddr, const_int(0));
+            CppType u64z = cpp_type_scalar(TY_U64);
+            store_at(add_off(saddr, 8), &u64z, 0, const_int(0));
+            return;
+        }
+        if (s->is_weak_ptr && (ss->is_shared_ptr || ss->is_weak_ptr)) {
+            if (is_move) {
+                sp_decref_weak_addr(addr, type, line);
+                sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+                sp_store_ctrl(addr, sp_load_ctrl(saddr));
+                sp_store_ptr_field(saddr, const_int(0));
+                sp_store_ctrl(saddr, const_int(0));
+            } else {
+                sp_incref(sp_load_ctrl(saddr), 8, line);
+                sp_decref_weak_addr(addr, type, line);
+                sp_store_ptr_field(addr, sp_load_ptr_field(saddr));
+                sp_store_ctrl(addr, sp_load_ctrl(saddr));
+            }
+            return;
+        }
+        if (s->is_shared_ptr && ss->is_weak_ptr) {
+            CppType stmp = *type;
+            smart_construct(addr, &stmp, &rhs, 1, line);
+            return;
+        }
+        cpp_die(line, "unsupported smart pointer assignment");
+    }
+    if (rv.type.ptr > 0 || rv.type.ndims > 0 || rv.type.is_nullptr_t) {
+        if (s->is_weak_ptr) cpp_die(line, "weak_ptr cannot be assigned from a raw pointer");
+        if (s->is_shared_ptr) sp_decref_shared_addr(addr, type, line);
+        else sp_destroy_unique_addr(addr, type, line);
+        sp_store_ptr_field(addr, const_int(0));
+        sp_store_ctrl(addr, const_int(0));
+        smart_adopt_ptr(addr, type, rvalue_of(rv), line);
+        return;
+    }
+    cpp_die(line, "unsupported smart pointer assignment");
 }
 
 static void vec_resize(uint16_t addr, const CppType *elem, uint16_t nwire,
@@ -8251,8 +8693,7 @@ static CppValue lower_call(CppExpr *e) {
             return make_value(addr, qt);
         }
     }
-    if ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
-        e->nargs >= 1) {
+    if ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT)) {
         const char *nmq = callee->name;
         const char *ql = nmq;
         for (const char *q = nmq; *q; q++)
@@ -8333,6 +8774,124 @@ static CppValue lower_call(CppExpr *e) {
                 cw = binop_wire(cmpop, xw, &f64t, yw, &f64t, &dt9, e->line);
             }
             return make_value(cw, bt2);
+        }
+        if (std_ok && callee->ntpl >= 1 &&
+            (!strcmp(ql, "make_shared") || !strcmp(ql, "make_unique"))) {
+            bool mk_shared = !strcmp(ql, "make_shared");
+            CppType elem_full = callee->tpl_args[0];
+            bool is_array_elem = elem_full.ndims > 0;
+            CppType elem = elem_full;
+            elem.ndims = 0;
+            elem.dims[0] = 0;
+            uint32_t esz = cpp_type_size(&elem);
+            uint16_t countw = const_int(1);
+            int ctor_off = 0;
+            if (is_array_elem && e->nargs >= 1) {
+                CppValue cv9 = lower_expr(e->args[0]);
+                CppType u64z = cpp_type_scalar(TY_U64);
+                countw = convert_wire(rvalue_of(cv9), &cv9.type, &u64z, e->line);
+                ctor_off = 1;
+            }
+            uint16_t total9 = node(OP_MUL, FLAG_PURE, 0, countw, const_int((int64_t)(esz ? esz : 8)), 0);
+            uint16_t aws9[2] = {const_int(1), total9};
+            CppType ats9[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
+            uint16_t obj9 = emit_extern_call("calloc", aws9, ats9, 2, e->line);
+            if (elem.struct_id >= 0) {
+                int nc9 = e->nargs - ctor_off;
+                CppType argt9[16];
+                for (int ai = 0; ai < nc9 && ai < 16; ai++) {
+                    noemit++;
+                    CppValue av9 = lower_expr(e->args[ctor_off + ai]);
+                    noemit--;
+                    argt9[ai] = av9.type;
+                }
+                CppFunction *ctor9 = resolve_ctor(elem.struct_id, argt9, nc9,
+                                                   &e->args[ctor_off], e->line);
+                if (ctor9 && ctor9->is_ctor && ctor9->defined) {
+                    if (is_array_elem) {
+                        /* default-construct each element */
+                        uint32_t idxo9 = stack_alloc(8, 8);
+                        CppType u64z2 = cpp_type_scalar(TY_U64);
+                        store_at(stack_addr(idxo9), &u64z2, 0, const_int(0));
+                        uint32_t loop9 = cf_new_label(e->line);
+                        uint32_t exit9 = cf_new_label(e->line);
+                        emit_label(loop9);
+                        uint16_t idx9 = load_at(stack_addr(idxo9), &u64z2, 0);
+                        uint16_t lt9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, idx9, countw, 0);
+                        node(OP_BRZ, 0, 0, lt9, WIRE_NONE, (int32_t)exit9);
+                        uint16_t eo9 = node(OP_ADD, FLAG_PURE, 0, obj9, scale_index(idx9, esz), 0);
+                        (void)call_method_fn(ctor9, eo9, NULL, 0, e->line);
+                        store_at(stack_addr(idxo9), &u64z2, 0, node(OP_ADD, FLAG_PURE, 0, idx9, const_int(1), 0));
+                        emit_jump(loop9);
+                        emit_label(exit9);
+                    } else {
+                        (void)call_method_fn(ctor9, obj9, &e->args[ctor_off], nc9, e->line);
+                    }
+                } else if (!is_array_elem && nc9 >= 1) {
+                    /* scalar or aggregate field init from first arg */
+                    if (elem.struct_id >= 0) {
+                        CppStruct *es9 = &TU->structs[elem.struct_id];
+                        for (int fi = 0; fi < nc9 && fi < es9->nfields; fi++)
+                            seq_store_field_init(add_off(obj9, (int32_t)es9->fields[fi].offset),
+                                                 &es9->fields[fi].type, e->args[ctor_off + fi], e->line);
+                    }
+                }
+            } else if (!is_array_elem && e->nargs >= 1) {
+                CppValue av9 = lower_expr(e->args[0]);
+                store_at(obj9, &elem, 0, convert_wire(rvalue_of(av9), &av9.type, &elem, e->line));
+            }
+            extern int cpp_make_smart_ptr_for(const char *kind, CppType elem);
+            uint32_t soff9 = stack_alloc(16, 8);
+            uint16_t saddr9 = stack_addr(soff9);
+            zero_fill(saddr9, 16, e->line);
+            CppType stt9 = cpp_type_scalar(TY_VOID);
+            stt9.struct_id = cpp_make_smart_ptr_for(mk_shared ? "shared_ptr" : "unique_ptr", elem_full);
+            stt9.template_param = -1;
+            sp_store_ptr_field(saddr9, obj9);
+            if (mk_shared) {
+                sp_store_ctrl(saddr9, sp_ctrl_new(obj9, e->line));
+            } else {
+                CppType u64z = cpp_type_scalar(TY_U64);
+                store_at(add_off(saddr9, 8), &u64z, 0, is_array_elem ? countw : const_int(1));
+            }
+            return make_value(saddr9, stt9);
+        }
+        if (std_ok && e->nargs >= 3 &&
+            (!strncmp(ql, "atomic_compare_exchange", 23))) {
+            /* atomic_compare_exchange_weak[explicit](shared_ptr<T>* p,
+             * shared_ptr<T>* expected, shared_ptr<T> desired[, orders]) */
+            CppValue pv9 = lower_expr(e->args[0]);
+            CppValue ev9 = lower_expr(e->args[1]);
+            CppValue dv9 = lower_expr(e->args[2]);
+            uint16_t paddr9 = rvalue_of(pv9);
+            uint16_t eaddr9 = rvalue_of(ev9);
+            uint16_t daddr9 = dv9.lvalue ? dv9.addr : dv9.wire;
+            CppType pt9 = cpp_type_scalar(TY_VOID);
+            pt9.ptr = 1;
+            uint16_t eq9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                load_at(paddr9, &pt9, 0), load_at(eaddr9, &pt9, 0), 0);
+            uint16_t eqc9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                 load_at(add_off(paddr9, 8), &pt9, 0),
+                                 load_at(add_off(eaddr9, 8), &pt9, 0), 0);
+            uint16_t alleq9 = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq9, eqc9, 0);
+            uint32_t else9 = cf_new_label(e->line);
+            uint32_t done9 = cf_new_label(e->line);
+            node(OP_BRZ, 0, 0, alleq9, WIRE_NONE, (int32_t)else9);
+            {
+                CppType stt9 = dv9.type;
+                CppValue dv9c = dv9;
+                smart_assign(paddr9, &stt9, dv9c, e->args[2], e->line);
+            }
+            emit_jump(done9);
+            emit_label(else9);
+            {
+                CppType stt9 = dv9.type;
+                CppValue pv9c = make_lvalue(paddr9, stt9);
+                smart_assign(eaddr9, &stt9, pv9c, e->args[0], e->line);
+            }
+            emit_label(done9);
+            (void)daddr9;
+            return make_value(alleq9, cpp_type_scalar(TY_BOOL));
         }
         if (std_ok && e->nargs >= 1 &&
             (!strcmp(ql, "stod") || !strcmp(ql, "stof") || !strcmp(ql, "stold") ||
@@ -8565,9 +9124,19 @@ static CppValue lower_call(CppExpr *e) {
         int sid;
         if (arrow) {
             CppValue pv = lower_expr(callee->a);
-            CppType et = elem_type(&pv.type);
-            sid = et.struct_id;
-            addr = rvalue_of(pv);
+            if (type_is_smart_ptr(&pv.type) &&
+                strcmp(mname, "get") && strcmp(mname, "use_count") &&
+                strcmp(mname, "reset") && strcmp(mname, "release") &&
+                strcmp(mname, "lock") && strcmp(mname, "expired")) {
+                /* pointee member call: this = stored pointer */
+                CppType et = smart_elem_type(&pv.type);
+                sid = et.struct_id;
+                addr = sp_load_ptr_field(rvalue_of(pv));
+            } else {
+                CppType et = elem_type(&pv.type);
+                sid = et.struct_id;
+                addr = rvalue_of(pv);
+            }
         } else if (callee->a->kind == CE_IDENT || callee->a->kind == CE_SCOPE_IDENT ||
                    callee->a->kind == CE_INDEX || callee->a->kind == CE_MEMBER ||
                    callee->a->kind == CE_TERN ||
@@ -8660,6 +9229,95 @@ static CppValue lower_call(CppExpr *e) {
                 return make_value(taddr, rt9);
             }
             cpp_die(e->line, "unsupported wstring_convert member '%s'", mname);
+        }
+        if (TU->structs[sid].is_shared_ptr || TU->structs[sid].is_unique_ptr ||
+            TU->structs[sid].is_weak_ptr) {
+            CppStruct *ss9 = &TU->structs[sid];
+            CppType et9 = ss9->vec_elem;
+            et9.ndims = 0;
+            et9.dims[0] = 0;
+            CppType pt9 = et9;
+            pt9.is_ref = 0;
+            pt9.ref_kind = 0;
+            pt9.ptr = 1;
+            CppType u64z = cpp_type_scalar(TY_U64);
+            uint16_t p9 = sp_load_ptr_field(addr);
+            if (!strcmp(mname, "get") && e->nargs == 0)
+                return make_value(p9, pt9);
+            if (!strcmp(mname, "use_count") && e->nargs == 0) {
+                if (ss9->is_unique_ptr)
+                    return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, p9, const_int(0), 0), u64z);
+                uint16_t ctrl9 = sp_load_ctrl(addr);
+                uint32_t scslot = stack_alloc(8, 8);
+                store_at(stack_addr(scslot), &u64z, 0, const_int(0));
+                uint32_t done9 = cf_new_label(e->line);
+                uint16_t isn9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl9, const_int(0), 0);
+                node(OP_BRNZ, 0, 0, isn9, WIRE_NONE, (int32_t)done9);
+                store_at(stack_addr(scslot), &u64z, 0, load_at(ctrl9, &u64z, 0));
+                emit_label(done9);
+                return make_value(load_at(stack_addr(scslot), &u64z, 0), u64z);
+            }
+            if (!strcmp(mname, "reset") && e->nargs == 0) {
+                CppType tt9 = cpp_type_scalar(TY_VOID);
+                tt9.struct_id = sid;
+                tt9.template_param = -1;
+                if (ss9->is_shared_ptr) sp_decref_shared_addr(addr, &tt9, e->line);
+                else if (ss9->is_weak_ptr) sp_decref_weak_addr(addr, &tt9, e->line);
+                else sp_destroy_unique_addr(addr, &tt9, e->line);
+                sp_store_ptr_field(addr, const_int(0));
+                sp_store_ctrl(addr, const_int(0));
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+            if (!strcmp(mname, "reset") && e->nargs == 1) {
+                CppType tt9 = cpp_type_scalar(TY_VOID);
+                tt9.struct_id = sid;
+                tt9.template_param = -1;
+                if (ss9->is_shared_ptr) sp_decref_shared_addr(addr, &tt9, e->line);
+                else if (ss9->is_weak_ptr) sp_decref_weak_addr(addr, &tt9, e->line);
+                else sp_destroy_unique_addr(addr, &tt9, e->line);
+                sp_store_ptr_field(addr, const_int(0));
+                sp_store_ctrl(addr, const_int(0));
+                CppValue av9 = lower_expr(e->args[0]);
+                smart_adopt_ptr(addr, &tt9, rvalue_of(av9), e->line);
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+            if (!strcmp(mname, "release") && ss9->is_unique_ptr && e->nargs == 0) {
+                store_at(add_off(addr, 8), &u64z, 0, const_int(0));
+                uint16_t rv9 = p9;
+                sp_store_ptr_field(addr, const_int(0));
+                return make_value(rv9, pt9);
+            }
+            if (!strcmp(mname, "expired") && ss9->is_weak_ptr && e->nargs == 0) {
+                uint16_t ctrl9 = sp_load_ctrl(addr);
+                uint16_t sc9 = load_at(ctrl9, &u64z, 0);
+                uint16_t dead9 = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0,
+                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl9, const_int(0), 0),
+                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sc9, const_int(0), 0), 0);
+                return make_value(dead9, cpp_type_scalar(TY_BOOL));
+            }
+            if (!strcmp(mname, "lock") && ss9->is_weak_ptr && e->nargs == 0) {
+                extern int cpp_make_smart_ptr_for(const char *kind, CppType elem);
+                uint32_t toff9 = stack_alloc(16, 8);
+                uint16_t taddr9 = stack_addr(toff9);
+                zero_fill(taddr9, 16, e->line);
+                CppType st9 = cpp_type_scalar(TY_VOID);
+                st9.struct_id = cpp_make_smart_ptr_for("shared_ptr", ss9->vec_elem);
+                st9.template_param = -1;
+                uint16_t ctrl9 = sp_load_ctrl(addr);
+                CppType u64q = cpp_type_scalar(TY_U64);
+                uint16_t strong9 = load_at(ctrl9, &u64q, 0);
+                uint32_t done9 = cf_new_label(e->line);
+                uint16_t dead9 = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0,
+                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ctrl9, const_int(0), 0),
+                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, strong9, const_int(0), 0), 0);
+                node(OP_BRNZ, 0, 0, dead9, WIRE_NONE, (int32_t)done9);
+                sp_incref(ctrl9, 0, e->line);
+                sp_store_ptr_field(taddr9, p9);
+                sp_store_ctrl(taddr9, ctrl9);
+                emit_label(done9);
+                return make_value(taddr9, st9);
+            }
+            cpp_die(e->line, "unsupported smart pointer member '%s'", mname);
         }
         if (TU->structs[sid].is_typeinfo) {
             CppType u64t = cpp_type_scalar(TY_U64);
@@ -10490,6 +11148,23 @@ static CppValue lower_expr(CppExpr *e) {
                 return lower_complex_binop(e, vl, vr);
             }
         }
+        if (e->op == TOP_EQ || e->op == TOP_NE) {
+            CppValue pl = probe_expr_type(e->a);
+            CppValue pr = probe_expr_type(e->b);
+            if (type_is_smart_ptr(&pl.type) || type_is_smart_ptr(&pr.type)) {
+                if (noemit > 0)
+                    return make_value(WIRE_NONE, cpp_type_scalar(TY_BOOL));
+                CppValue vl = lower_expr(e->a);
+                CppValue vr = lower_expr(e->b);
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                uint16_t lw9 = type_is_smart_ptr(&vl.type) ? sp_load_ptr_field(vl.lvalue ? vl.addr : vl.wire) : rvalue_of(vl);
+                uint16_t rw9 = type_is_smart_ptr(&vr.type) ? sp_load_ptr_field(vr.lvalue ? vr.addr : vr.wire) : rvalue_of(vr);
+                uint16_t ccw = node(OP_CMP, FLAG_PURE | FLAG_BOOL,
+                                     e->op == TOP_EQ ? CC_EQ : CC_NE, lw9, rw9, 0);
+                return make_value(ccw, cpp_type_scalar(TY_BOOL));
+            }
+        }
         {
             const char *sym = binop_symbol(e->op);
             if (sym && e->a->kind != CE_INITLIST && e->b->kind != CE_INITLIST) {
@@ -11136,6 +11811,10 @@ static CppValue lower_expr(CppExpr *e) {
                 return make_value(lv.addr, lt);
             }
             CppValue rv = lower_expr(e->b);
+            if (type_is_smart_ptr(&lt)) {
+                smart_assign(lv.addr, &lt, rv, e->b, e->line);
+                return make_value(lv.addr, lt);
+            }
             if (lt.struct_id >= 0 && lt.ptr == 0) {
                 if (type_is_string(&lt) && type_is_string(&rv.type)) {
                     CppType chart = str_elem_type();
@@ -11380,6 +12059,10 @@ static CppValue lower_expr(CppExpr *e) {
             uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&e->type));
             uint16_t addr = stack_addr(off);
             zero_fill(addr, sz, e->line);
+            if (type_is_smart_ptr(&e->type)) {
+                smart_construct(addr, &e->type, cargs, ncargs, e->line);
+                return make_value(addr, e->type);
+            }
             if (ctor && ctor->is_ctor) {
                 (void)call_method_fn(ctor, addr, cargs, ncargs, e->line);
                 return make_value(addr, e->type);
@@ -12093,6 +12776,16 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                 store_at(add_off(addr, 8), &pt9, 0, rvalue_of(av));
             }
             for (int ai = 0; ai < cd->nctor_args; ai++) (void)lower_expr(cd->ctor_args[ai]);
+            return;
+        }
+        if (type_is_smart_ptr(&type)) {
+            zero_fill(addr, sz, line);
+            if (cd->nctor_args >= 0)
+                smart_construct(addr, &type, cd->ctor_args, cd->nctor_args, line);
+            else if (cd->init) {
+                CppExpr *one9[1] = {cd->init};
+                smart_construct(addr, &type, one9, 1, line);
+            }
             return;
         }
         if (TU->structs[type.struct_id].is_string) {

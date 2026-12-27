@@ -1968,6 +1968,71 @@ static int make_wconv_struct(const char *dname, CppType cvt) {
     return id;
 }
 
+/* builtin std::shared_ptr/unique_ptr/weak_ptr: {T* ptr; ctrl/count} */
+static int make_smart_ptr_struct(const char *kind, CppType elem) {
+    char k1[256], name[320];
+    elem_key(&elem, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_%s_%s", kind, k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    if (!strcmp(kind, "shared_ptr")) s->is_shared_ptr = true;
+    else if (!strcmp(kind, "unique_ptr")) s->is_unique_ptr = true;
+    else s->is_weak_ptr = true;
+    s->vec_elem = elem;
+    CppType ptr_t = elem;
+    ptr_t.is_ref = 0;
+    ptr_t.ref_kind = 0;
+    ptr_t.ndims = 0;
+    ptr_t.ptr = 1;
+    s->nfields = 2;
+    CppField *f0 = &s->fields[0];
+    memset(f0, 0, sizeof(*f0));
+    snprintf(f0->name, sizeof(f0->name), "%s", "_M_ptr");
+    f0->type = ptr_t;
+    f0->size = 8;
+    f0->offset = 0;
+    CppField *f1 = &s->fields[1];
+    memset(f1, 0, sizeof(*f1));
+    snprintf(f1->name, sizeof(f1->name), "%s", s->is_unique_ptr ? "_M_count" : "_M_ctrl");
+    f1->type = s->is_unique_ptr ? cpp_type_scalar(TY_U64) : ptr_t;
+    f1->size = 8;
+    f1->offset = 8;
+    s->align = 8;
+    s->size = 16;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_smart_ptr_for(const char *kind, CppType elem) {
+    return make_smart_ptr_struct(kind, elem);
+}
+
+static CppType parse_smart_ptr_type(const char *kind) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after smart pointer name");
+    tpl_arg_depth++;
+    CppType elem = parse_tpl_component_type(line);
+    while (cur()->kind == TOP_LBRACK) {
+        advance();
+        CppExpr *se = NULL;
+        int64_t dv = -1;
+        if (cur()->kind != TOP_RBRACK) se = parse_assign_expr();
+        if (se && eval_const(se, &dv)) { /* sized array elem */ }
+        expect(TOP_RBRACK, "']' in smart pointer element type");
+        if (elem.ndims < CPP_MAX_DIMS) elem.dims[elem.ndims++] = (int32_t)dv;
+    }
+    while (accept(TOP_COMMA)) (void)parse_tpl_component_type(line);
+    tpl_arg_depth--;
+    if (!accept_gt()) cpp_die(line, "expected '>' after smart pointer element type");
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_smart_ptr_struct(kind, elem);
+    t.template_param = -1;
+    return t;
+}
+
 static CppType parse_tuple_element(bool alias_t) {
     int line = cur()->line;
     /* cursor at '<' */
@@ -3398,6 +3463,7 @@ static bool is_stl_name(const char *w) {
         "integral_constant", "tuple_size", "reverse_iterator", "const_reverse_iterator",
         "codecvt_utf8", "codecvt_utf16", "codecvt_utf32", "codecvt_utf8_utf16",
         "codecvt", "wstring_convert", "wbuffer_convert",
+        "shared_ptr", "unique_ptr", "weak_ptr",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
@@ -5062,6 +5128,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if ((!strcmp(sub, "shared_ptr") || !strcmp(sub, "unique_ptr") ||
+                 !strcmp(sub, "weak_ptr")) && cur()->kind == TOP_LT && !have_type) {
+                t = parse_smart_ptr_type(sub);
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "valarray") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_valarray_type();
                 seen = true;
@@ -5410,6 +5483,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 t = cpp_type_scalar(TY_VOID);
                 t.struct_id = make_wconv_struct(dn3, cvt);
                 t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "shared_ptr") || !strcmp(w, "unique_ptr") ||
+                           !strcmp(w, "weak_ptr")) && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_smart_ptr_type(w);
                 seen = true;
                 have_type = true;
                 continue;
@@ -6135,6 +6216,8 @@ static bool is_decl_start(void) {
          !strcmp(t->text, "map") || !strcmp(t->text, "pair") ||
          !strcmp(t->text, "forward_list") || !strcmp(t->text, "initializer_list") ||
          !strcmp(t->text, "bitset") || !strcmp(t->text, "valarray") ||
+         !strcmp(t->text, "shared_ptr") || !strcmp(t->text, "unique_ptr") ||
+         !strcmp(t->text, "weak_ptr") ||
          !strcmp(t->text, "codecvt_utf8") || !strcmp(t->text, "codecvt_utf16") ||
          !strcmp(t->text, "codecvt_utf32") || !strcmp(t->text, "codecvt_utf8_utf16") ||
          !strcmp(t->text, "codecvt") || !strcmp(t->text, "wstring_convert") ||

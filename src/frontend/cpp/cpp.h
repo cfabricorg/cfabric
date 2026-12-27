@@ -113,6 +113,9 @@ typedef struct CppStruct {
     bool is_valarray;     /* builtin std::valarray (vector layout) */
     bool is_final_spec;   /* declared with the final specifier */
     bool is_wconv;        /* builtin std::wstring_convert / wbuffer_convert */
+    bool is_shared_ptr;   /* builtin std::shared_ptr (ptr+ctrl fields) */
+    bool is_unique_ptr;   /* builtin std::unique_ptr (ptr field) */
+    bool is_weak_ptr;     /* builtin std::weak_ptr (ptr+ctrl fields) */
     bool is_tuple;        /* builtin std::tuple (indexed fields) */
     CppType vec_elem;
     CppType vec_elem2;    /* pair second / map mapped type */
