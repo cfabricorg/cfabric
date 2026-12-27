@@ -354,7 +354,20 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
     int types[16], count = 0, width = 0;
     char params[16][48] = {{0}};
     int arg = type.ref - 1;
-    if (arg >= 0) {
+    int local_function = 0;
+    for (int i = 0; i < p->default_closure_count; i++)
+        if (p->default_closures[i].core == item->init_core)
+            local_function = p->default_closures[i].local_function;
+    if (local_function) {
+        SwGenMethod fn = {0};
+        sw_local_signature(p, &fn, line);
+        count = fn.nparams;
+        for (int i = 0; i < count; i++) {
+            strcpy(params[i], fn.pnames[i]);
+            types[i] = fn.ptypes[i];
+            width += sw_value_arg_count(sw_type_nvals(p, types[i]));
+        }
+    } else if (arg >= 0) {
         SwToken open = p->lex.t;
         sw_expect_sym(p, "{");
         for (;;) {
@@ -2402,13 +2415,15 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
 
 /* Keep function references thin. An escaping closure with captures uses
  * a negated arena address so the same Swift slot can hold either form. */
-static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int borrowed, SwCaptureUpdates *updates) {
+static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int borrowed, SwCaptureUpdates *updates, SwGenMethod *local) {
     SwLexer scan = p->lex;
     int count = 0, words = 1, depth = 1, member = 0;
     SwVar *vars[16], *shadowed[16];
     int nparams = 0;
     sw_next(&scan);
-    if (p->types[type].ref) {
+    if (local) {
+        for (int i = 0; i < local->nparams; i++) shadowed[nparams++] = sw_find_var(p, local->pnames[i]);
+    } else if (p->types[type].ref) {
         while (scan.t.kind == SW_ID && strcmp(scan.t.text, "in")) {
             if (nparams == 16) sw_die(line, "too many closure parameters");
             shadowed[nparams++] = sw_find_var(p, scan.t.text);
@@ -2429,6 +2444,10 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
                     SwStruct *sd = &p->structs[p->types[self->type].ref];
                     if (sw_struct_field_index(sd, scan.t.text) >= 0 ||
                         sw_struct_method_index(sd, scan.t.text) >= 0) v = self;
+                } else if (self && sw_is_class(p, self->type)) {
+                    SwClass *cd = &p->classes[p->types[self->type].ref];
+                    if (sw_class_field_index(cd, scan.t.text) >= 0 ||
+                        sw_class_method_index(cd, scan.t.text) >= 0) v = self;
                 }
             }
             for (int j = 0; j < nparams; j++) if (v == shadowed[j]) v = NULL;
@@ -2480,12 +2499,32 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     return value;
 }
 
+SwVal sw_local_callback(SwiftParser *p, SwVar *local, int type, int line, SwCaptureUpdates *updates) {
+    SwLexer call = p->lex;
+    unsigned saved = p->var_count;
+    p->var_count = (unsigned)(local - p->vars);
+    p->lex.pos = local->local_function.pos;
+    p->lex.line = local->local_function.line;
+    p->lex.t = local->local_function.t;
+    SwGenMethod fn = {0};
+    sw_local_signature(p, &fn, line);
+    if (fn.ret_type != p->types[type].inner || sw_callback_parameters(p, fn.ptypes, fn.nparams) != p->types[type].ref)
+        sw_die(line, "local function does not match callback parameter");
+    int index = p->default_closure_count;
+    SwVal value = sw_capture_closure(p, type, line, 0, 1, updates, &fn);
+    p->default_closures[index].local_function = 1;
+    p->default_closures[index].body = local->local_function;
+    p->var_count = saved;
+    p->lex = call;
+    return value;
+}
+
 SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *updates) {
-    return sw_capture_closure(p, type, line, 0, 1, updates);
+    return sw_capture_closure(p, type, line, 0, 1, updates, NULL);
 }
 
 SwVal sw_closure_value(SwiftParser *p, int type, int line) {
-    return sw_capture_closure(p, type, line, 0, 0, NULL);
+    return sw_capture_closure(p, type, line, 0, 0, NULL, NULL);
 }
 
 /* At a direct return, local scalar values have reached their last write
@@ -2494,7 +2533,7 @@ SwVal sw_closure_value(SwiftParser *p, int type, int line) {
 SwVal sw_return_closure(SwiftParser *p, int type, int line) {
     for (unsigned i = 0; i < p->var_count; i++)
         if (p->vars[i].is_defer) return sw_closure_value(p, type, line);
-    return sw_capture_closure(p, type, line, 1, 0, NULL);
+    return sw_capture_closure(p, type, line, 1, 0, NULL, NULL);
 }
 
 /* Emit defaults outside the caller's node range, with their declaration

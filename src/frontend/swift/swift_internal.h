@@ -576,7 +576,7 @@ typedef struct {
     int callback_default_count;
     struct {
         SwSave body;
-        int type, owner, count;
+        int type, owner, count, local_function;
         unsigned core;
         struct { char name[48]; int type, mutable; } captures[16];
     } default_closures[SW_MAX_FUNCS];
@@ -971,6 +971,7 @@ typedef struct {
     uint16_t base;
     unsigned count, slots[16], offsets[16];
 } SwCaptureUpdates;
+SwVal sw_local_callback(SwiftParser *p, SwVar *local, int type, int line, SwCaptureUpdates *updates);
 SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *updates);
 SwVal sw_return_closure(SwiftParser *p, int type, int line);
 SwVal sw_closure_value(SwiftParser *p, int type, int line);
