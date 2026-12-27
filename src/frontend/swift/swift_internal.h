@@ -685,6 +685,7 @@ typedef struct {
     int *task_failure;
     unsigned task_status;
     unsigned task_key_core, task_key_offset;
+    unsigned authorization_core;
     int loop_depth;
     int in_actor_method, in_isolated_function;
     int actor_self_id;
@@ -1159,6 +1160,9 @@ SwVal sw_make_stream(SwiftParser *p, int throwing, int line);
 SwVal sw_stream_member(SwiftParser *p, SwVal v, const char *name, int line);
 int sw_async_handle_type(SwiftParser *p, SwTKind kind, int line);
 void sw_emit_task_key(SwiftParser *p);
+void sw_emit_authorization_callback(SwiftParser *p);
+uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, int line);
+uint16_t sw_wait_completion(SwiftParser *p, uint16_t context, int line);
 SwVal sw_current_task(SwiftParser *p, int line);
 SwVal sw_deadline_group(SwiftParser *p, int line);
 SwVal sw_make_task(SwiftParser *p, int line);

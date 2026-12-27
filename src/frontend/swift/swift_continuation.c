@@ -172,6 +172,72 @@ static const CType ptr = {.base = TY_VOID, .ptr_depth = 1};
 static const CType unit = {.base = TY_VOID};
 static const CType integer = {.base = TY_I64};
 
+/* Darwin block ABI with a single borrowed capture. A framework may copy
+ * the block before returning. Its capture points to the waiting frame,
+ * which stays live until the one-shot callback publishes its result. */
+uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, int line) {
+    if (!*core) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many completion handlers");
+        *core = g_cf.core_count++;
+    }
+    static const char symbol[] = "_NSConcreteStackBlock";
+    uint32_t name = cf_store_literal(symbol, sizeof(symbol));
+    uint16_t lookup[] = {sw_const(-2), sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, name)};
+    CType pointers[] = {ptr, ptr};
+    uint16_t isa = sw_extern_call(p, "dlsym", ptr, lookup, 2, pointers, line);
+    require_wire(isa, line);
+    uint16_t zero = sw_const(0);
+    uint16_t sem = sw_extern_call(p, "dispatch_semaphore_create", ptr, &zero, 1, &integer, line);
+    require_wire(sem, line);
+    *context = sw_stack_buffer(p, 24);
+    store_word(*context, 0, sem);
+    static const uint64_t descriptor[] = {0, 40};
+    uint32_t desc = cf_store_literal((const char *)descriptor, sizeof(descriptor));
+    uint16_t block = sw_stack_buffer(p, 40);
+    store_word(block, 0, isa);
+    store_word(block, 8, zero); /* flags and reserved */
+    store_word(block, 16, sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *core));
+    store_word(block, 24, sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, desc));
+    store_word(block, 32, *context);
+    return block;
+}
+
+uint16_t sw_wait_completion(SwiftParser *p, uint16_t context, int line) {
+    uint16_t sem = load_word(context, 0);
+    uint16_t args[] = {sem, sw_const(-1)};
+    CType params[] = {ptr, {.base = TY_U64}};
+    sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
+    return load_word(context, 8);
+}
+
+void sw_emit_authorization_callback(SwiftParser *p) {
+    if (!p->authorization_core) return;
+    IPCore *saved = p->core;
+    IPCore *core = &g_cf.cores[p->authorization_core];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "__swift_authorization_completion");
+    core->is_static = core->is_defined = true;
+    core->ret_type = unit;
+    core->num_params = 3;
+    core->param_offset = cf_reserve_param_types(3);
+    for (int j = 0; j < 3; j++) {
+        g_cf.param_types[core->param_offset + j] = j == 1 ? (CType){.base = TY_U8} : ptr;
+        (void)sw_new_slot(core);
+    }
+    p->core = core;
+    core->start_node = g_cf.node_count;
+    uint16_t context = load_word(sw_read_slot(0), 32);
+    uint16_t sem = load_word(context, 0);
+    store_word(context, 8, sw_actor_norm(sw_read_slot(1), 1, true));
+    store_word(context, 16, sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, sw_read_slot(2), WIRE_NONE, WIRE_NONE, 0));
+    sw_extern_call(p, "dispatch_semaphore_signal", integer, &sem, 1, &ptr, 0);
+    sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+    p->core = saved;
+}
+
 /* A clock-only child of a first-result group can be fused into a timed
  * wait. Keep the active deadline local to the executing native thread so
  * actor dispatch and the caller never cancel each other's waits. */

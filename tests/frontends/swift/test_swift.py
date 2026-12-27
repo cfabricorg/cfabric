@@ -1420,6 +1420,10 @@ import UserNotifications
 @_extern(c) func testCenter() -> UNUserNotificationCenter
 let center = testCenter()
 print(center.supportsContentExtensions)
+let yes = try! await center.requestAuthorization(options: [.alert, .sound])
+let no = try! await center.requestAuthorization(options: [.badge])
+let failure = try? await center.requestAuthorization(options: [])
+print(yes, no, failure == nil)
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);
@@ -1427,17 +1431,37 @@ extern void objc_registerClassPair(void *);
 extern void *class_createInstance(void *, unsigned long);
 extern int class_addMethod(void *, void *, void *, const char *);
 extern void *sel_registerName(const char *);
+extern void *_Block_copy(void *);
+extern void _Block_release(void *);
+struct Completion { void *isa; long flags; void (*invoke)(void *, int, void *); };
+extern void *dispatch_get_global_queue(long, unsigned long);
+extern void dispatch_async_f(void *, void *, void (*)(void *));
+static void grant(void *opaque) {
+    struct Completion *block = opaque;
+    block->invoke(block, 1, (void *)0);
+    _Block_release(block);
+}
+static void request(void *self, void *cmd, long options, void *handler) {
+    struct Completion *block = _Block_copy(handler);
+    if (options == 6) {
+        dispatch_async_f(dispatch_get_global_queue(0, 0), block, grant);
+        return;
+    }
+    block->invoke(block, 0, options == 0 ? self : (void *)0);
+    _Block_release(block);
+}
 static int supported(void *self, void *cmd) { return 1; }
 void *testCenter(void) {
     void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestCenter", 0);
     class_addMethod(cls, sel_registerName("supportsContentExtensions"), (void *)supported, "B@:");
+    class_addMethod(cls, sel_registerName("requestAuthorizationWithOptions:completionHandler:"), (void *)request, "v@:Q@?");
     objc_registerClassPair(cls);
     return class_createInstance(cls, 0);
 }
 """)
         r = compiler("-o", exe, swift, bridge)
         assert r.returncode == 0, r.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == "true\n"
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\n"
 
 
 def check_native_singletons():

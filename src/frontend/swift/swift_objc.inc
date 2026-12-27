@@ -64,8 +64,39 @@ uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
     return ref;
 }
 
+static SwVal sw_request_authorization(SwiftParser *p, uint16_t center, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "options");
+    sw_expect_sym(p, ":");
+    sw_expect_sym(p, "[");
+    unsigned options = 0;
+    while (!sw_accept_sym(p, "]")) {
+        sw_expect_sym(p, ".");
+        if (!strcmp(p->lex.t.text, "badge")) options |= 1;
+        else if (!strcmp(p->lex.t.text, "sound")) options |= 2;
+        else if (!strcmp(p->lex.t.text, "alert")) options |= 4;
+        else sw_die(line, "unsupported authorization option '%s'", p->lex.t.text);
+        sw_next(&p->lex);
+        if (!sw_accept_sym(p, ",")) {
+            sw_expect_sym(p, "]");
+            break;
+        }
+    }
+    sw_expect_sym(p, ")");
+    uint16_t context;
+    uint16_t block = sw_completion_block(p, &p->authorization_core, &context, line);
+    uint16_t args[] = {sw_const(options), block};
+    sw_objc_send(p, NULL, "requestAuthorizationWithOptions:completionHandler:", center, args, 2);
+    uint16_t granted = sw_wait_completion(p, context, line);
+    uint16_t ok = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), context, WIRE_NONE, WIRE_NONE, 16);
+    int effect = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS | SW_ASYNC, SW_TYPE_BOOL);
+    return sw_effect_result(p, (SwVal){.type = effect, .n = 2, .w = {ok, granted}}, p->try_mode, line);
+}
+
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
     uint16_t flag;
+    if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "requestAuthorization"))
+        return sw_request_authorization(p, v.w[0], line);
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "supportsContentExtensions")) {
         flag = sw_objc_send(p, NULL, "supportsContentExtensions", v.w[0], NULL, 0);
     } else if (p->types[v.type].kind == SW_T_USER_DEFAULTS && !strcmp(field, "bool")) {
