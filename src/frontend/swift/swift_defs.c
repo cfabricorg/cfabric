@@ -3386,11 +3386,10 @@ static void sw_declare_extension(SwiftParser *p) {
         snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
         sw_next(&p->lex);
         int mi = sw_protocol_method_index(pr, mname);
-        if (mi < 0)
-            sw_die(mline, "protocol '%s' has no requirement '%s'", pr->name, mname);
-        SwFunc *req = &pr->methods[mi];
+        SwFunc *req = mi >= 0 ? &pr->methods[mi] : NULL;
 
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+            if (!req) sw_die(mline, "generic protocol extension methods require a requirement");
             if (!req->is_generic)
                 sw_die(mline, "default method '%s.%s' does not match the requirement",
                        pr->name, mname);
@@ -3405,16 +3404,22 @@ static void sw_declare_extension(SwiftParser *p) {
             (void)sw_accept_sym(p, ";");
             continue;
         }
-        if (req->is_generic)
-            sw_die(mline, "default method '%s.%s' does not match the requirement",
-                   pr->name, mname);
         char params[16][48];
         int ptypes[16];
         unsigned nparams = 0;
         int ret_type = 0;
-        int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
+        int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req || !req->is_mutating);
         mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
-        if (mi >= 0) req = &pr->methods[mi];
+        if (mi < 0) {
+            if (pr->nmethods == SW_MAX_PROTO_METHODS)
+                sw_die(mline, "too many methods in protocol '%s'", pr->name);
+            req = &pr->methods[pr->nmethods++];
+            sw_store_callable(req, mname, 0, params, ptypes, nparams, ret_type, flat);
+            req->extension_only = 1;
+            req->main_actor = isolated;
+        } else req = &pr->methods[mi];
+        if (req->is_generic)
+            sw_die(mline, "default method '%s.%s' does not match the requirement", pr->name, mname);
         if (isolated && !pr->main_actor && !req->main_actor)
             sw_die(mline, "isolated default cannot satisfy a nonisolated protocol method");
         if (req->has_default) sw_die(mline, "duplicate default implementation of '%s.%s'", pr->name, mname);
@@ -4982,7 +4987,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
     int flat = 0;
-    for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
+    for (unsigned i = 0; i < nparams; i++) flat += sw_value_arg_count(sw_type_nvals(p, ptypes[i]));
     if (flat + 2 > MAX_CALL_ARGS)
         sw_die(line, "too many flattened parameters in default method '%s.%s'",
                pr->name, f->name);
@@ -5019,7 +5024,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
         snprintf(v->name, sizeof(v->name), "%s", params[i]);
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
-        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        slot = sw_bind_value_slots(p, v, slot);
         sw_copy_value_param(p, v, ptypes[i], line);
     }
     sw_function_block(p, f->has_result);

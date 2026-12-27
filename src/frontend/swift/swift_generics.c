@@ -1662,6 +1662,7 @@ void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
             int inferred = -1;
             for (int ri = 0; ri < pr->nmethods; ri++) {
                 SwFunc *req = &pr->methods[ri];
+                if (req->extension_only) continue;
                 if (req->is_generic) continue;
                 int mi = sw_methods_find(methods, nmethods, req->name, req->nparams);
                 if (mi < 0) continue;
@@ -1818,6 +1819,7 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
         }
         for (int ri = 0; ri < pr->nmethods; ri++) {
             SwFunc *req = &pr->methods[ri];
+            if (req->extension_only) continue;
             int mi = sw_methods_find(methods, nmethods, req->name, req->nparams);
             if (mi < 0) {
                 if (req->has_default) continue;

@@ -780,6 +780,18 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
             sw_die(line, "too many flattened protocol arguments");
         narg += sw_value_args(p, &a, argflat + narg, line);
     }
+    /* An extension-only method is statically selected even when a
+     * conformer declares an identically named method of its own. */
+    if (req->extension_only) {
+        if (narg + 2 > MAX_CALL_ARGS) sw_die(line, "too many protocol extension arguments");
+        memmove(argflat + 2, argflat, narg * sizeof(argflat[0]));
+        argflat[0] = receiver.w[0];
+        argflat[1] = receiver.w[1];
+        SwVal result = sw_call_flat(p, req->core, argflat, narg + 2, req->ret_type, NULL, 0, line);
+        result = sw_effect_result(p, result, p->try_mode, line);
+        if (result.type >= 0) sw_detach_return(p, result.type, &result, line);
+        return result;
+    }
     int nret = sw_type_nvals(p, req->ret_type);
     if (nret > SW_MAX_WIRES) sw_die(line, "protocol return exceeds the wire limit");
     unsigned result_slots[SW_MAX_WIRES];

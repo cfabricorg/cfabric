@@ -146,7 +146,7 @@ typedef struct {
     int ret_type;
     int flat_arity;
     int is_mutating;
-    int has_default;
+    int has_default, extension_only;
     /* S13b: generic protocol requirement/default without its own core until
      * instantiated, plus the generic default template index when present. */
     int default_gen_index;

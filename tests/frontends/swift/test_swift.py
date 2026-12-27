@@ -3806,6 +3806,29 @@ print(values.compactMap { names[$0] }.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_protocol_helper():
+    source = r"""protocol Provider { func complete(_ x: Int, extra: Int) async throws -> Int }
+extension Provider {
+    func complete(_ x: Int) async throws -> Int { try await complete(x, extra: 4) }
+    func name() -> String { "default" }
+}
+struct Local: Provider {
+    func complete(_ x: Int, extra: Int) async throws -> Int { x + extra }
+    func name() -> String { "local" }
+}
+let item = Local()
+let provider: any Provider = item
+print(try await provider.complete(5))
+print(provider.name(), item.name())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "9\ndefault local\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6918,6 +6941,7 @@ def run_fast_tier(s2_cases):
     check_protocol_static()
     check_guard_continue()
     check_array_map()
+    check_protocol_helper()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -7194,12 +7218,6 @@ def run_fast_tier(s2_cases):
          "for loop requires a range or array value"),
         ("print(0..<3)",
          "print of a range is not in the S6c subset"),
-        ("protocol P { func f() -> Int }\n"
-         "extension P { func g() -> Int { return 1 } }\nprint(1)",
-         "has no requirement 'g'"),
-        ("protocol P { func f() -> Int }\n"
-         "extension P { func f(_ x: Int) -> Int { return x } }\nprint(1)",
-         "does not match the requirement"),
         ("protocol P { func f() -> Int }\n"
          "extension P { mutating func f() -> Int { return 1 } }\nprint(1)",
          "mutating protocol extension methods are not in the S4d subset"),
