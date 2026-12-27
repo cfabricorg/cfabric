@@ -364,6 +364,14 @@ SwVal sw_resume(SwiftParser *p, SwVal handle, int line) {
 }
 
 void sw_cancel(SwiftParser *p, int line) {
+    sw_propagate(p, sw_const(0), line);
+}
+
+void sw_propagate(SwiftParser *p, uint16_t status, int line) {
+    if (p->handler && p->task_failure == &p->handler->label) {
+        sw_catch_jump(p, status, line);
+        return;
+    }
     if (p->in_locked_body || p->in_continuation)
         sw_die(line, "cannot throw out of a nonthrowing closure");
     if (p->task_failure) {
@@ -383,6 +391,7 @@ void sw_cancel(SwiftParser *p, int line) {
         sw_die(line, "unhandled cancellation in a nonthrowing function");
     SwVal failed = {.type = p->cur_ret_type, .n = sw_type_nvals(p, p->cur_ret_type)};
     for (int i = 0; i < failed.n; i++) failed.w[i] = sw_const(0);
+    failed.w[0] = status;
     sw_emit_return(p, 1, failed, line);
 }
 
@@ -394,11 +403,15 @@ SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line) {
     if ((type.ref & SW_ASYNC) && !p->awaiting) sw_die(line, "async call requires await");
     if (type.ref & SW_THROWS) {
         if (!mode) sw_die(line, "throwing call requires try");
+        /* One is success. Zero is cancellation or an untyped failure.
+         * A localized error carries its description record in the tag. */
+        uint16_t status = value.w[0];
+        value.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, status, sw_const(1), WIRE_NONE, 0);
         if (mode == 2) require_wire(value.w[0], line);
         if (mode == 3) {
             uint32_t success = cf_new_label(line);
             sw_node(OP_BRNZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, success);
-            sw_cancel(p, line);
+            sw_propagate(p, status, line);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, success);
         }
         if (mode == 1 && !sw_is_optional(p, type.inner)) {

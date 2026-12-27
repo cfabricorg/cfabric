@@ -8666,6 +8666,40 @@ print(Names.parse("ending"))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_caught_error():
+    source = r"""import Foundation
+enum Problem: LocalizedError {
+    case bad(String)
+    var errorDescription: String? {
+        switch self {
+        case .bad(let reason): return reason
+        }
+    }
+}
+func check(_ n: Int) throws -> Int {
+    if n < 0 { throw Problem.bad("negative") }
+    return n
+}
+func relay(_ n: Int) throws -> Int { try check(n) }
+func report(_ n: Int) -> String {
+    let a: Int
+    do { a = try relay(n) }
+    catch { return error.localizedDescription }
+    return String(a)
+}
+print(report(5))
+print(report(-1))
+print((try? check(-1)) == nil)
+print(Problem.bad("test").errorDescription ?? "none")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\nnegative\ntrue\ntest\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12051,6 +12085,7 @@ def run_fast_tier(s2_cases):
     check_actor_async_function()
     check_actor_parameter()
     check_string_switch()
+    check_caught_error()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

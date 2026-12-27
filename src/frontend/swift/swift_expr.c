@@ -4905,6 +4905,19 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_date_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CAUGHT_ERROR && !strcmp(field, "localizedDescription")) {
+            uint16_t record = v.w[0];
+            SwVal text = sw_string_value(p, "The operation could not be completed.", 37, line);
+            unsigned slots[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
+            for (int j = 0; j < 2; j++) sw_write_slot(slots[j], text.w[j]);
+            uint32_t done = cf_new_label(line);
+            sw_node(OP_BRZ, 0, 0, record, WIRE_NONE, WIRE_NONE, done);
+            for (int j = 0; j < 2; j++)
+                sw_write_slot(slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), record, WIRE_NONE, WIRE_NONE, j * 8));
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {sw_read_slot(slots[0]), sw_read_slot(slots[1])}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR && !strcmp(field, "code")) {
             v = (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0), .n = 1,
                         .w = {sw_objc_send(p, NULL, "code", v.w[0], NULL, 0)}};

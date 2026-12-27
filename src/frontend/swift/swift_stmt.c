@@ -1765,6 +1765,57 @@ static void sw_transform_return(SwiftParser *p, SwTransformScope *transform, SwV
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, transform->done);
 }
 
+void sw_catch_jump(SwiftParser *p, uint16_t status, int line) {
+    SwCatch *handler = p->handler;
+    sw_write_slot(handler->status, status);
+    for (unsigned i = 0; i < handler->first; i++) {
+        int state = p->vars[i].deferred;
+        if (!handler->reached) handler->deferred[i] = state;
+        else if (handler->deferred[i] != state) handler->deferred[i] = SW_LOCAL_MAYBE;
+    }
+    handler->reached = 1;
+    if (p->has_deinit)
+        for (SwCleanup *s = p->cleanup; s && s != handler->cleanup; s = s->outer)
+            sw_release_temps(p, s, line);
+    sw_release_locals(p, handler->first, line);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, handler->label);
+}
+
+static void sw_do_catch(SwiftParser *p, int line) {
+    SwCatch handler = {.label = cf_new_label(line), .first = p->var_count,
+                       .status = sw_new_slot(p->core), .cleanup = p->cleanup};
+    SwCatch *outer = p->handler;
+    int *failure = p->task_failure;
+    p->handler = &handler;
+    p->task_failure = &handler.label;
+    int exits = sw_function_block(p, 0);
+    p->handler = outer;
+    p->task_failure = failure;
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "catch")) {
+        if (handler.reached) sw_die(line, "expected catch after throwing do block");
+        return;
+    }
+    sw_next(&p->lex);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, handler.label);
+    unsigned char success[SW_MAX_VARS];
+    for (unsigned i = 0; i < handler.first; i++) {
+        success[i] = p->vars[i].deferred;
+        if (handler.reached) p->vars[i].deferred = handler.deferred[i];
+    }
+    int type = sw_type_intern(p, SW_T_CAUGHT_ERROR, 0, 0);
+    SwVal error = {.type = type, .n = 1, .w = {sw_read_slot(handler.status)}};
+    sw_add_local(p, "error", type, error, line);
+    int catch_exits = sw_function_block(p, 0);
+    p->var_count = handler.first;
+    for (unsigned i = 0; i < handler.first; i++) {
+        if (!handler.reached || catch_exits) p->vars[i].deferred = success[i];
+        else if (!exits && success[i] != p->vars[i].deferred) p->vars[i].deferred = SW_LOCAL_MAYBE;
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+}
+
 static void sw_statement_body(SwiftParser *p, int implicit_return);
 
 static void sw_statement(SwiftParser *p, int implicit_return) {
@@ -1795,12 +1846,42 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         p->lex.line = save.line;
         p->lex.t = save.t;
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "do")) {
+        sw_next(&p->lex);
+        sw_do_catch(p, tok.line);
+        return;
+    }
     if (tok.kind == SW_ID && !strcmp(tok.text, "throw")) {
         if (p->gen_active_generic >= 0 && p->generics[p->gen_active_generic].rethrows_param)
             sw_die(tok.line, "a rethrows function cannot throw independently");
         sw_next(&p->lex);
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "CancellationError"))
-            sw_die(tok.line, "only CancellationError can be thrown");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "CancellationError")) {
+            SwVal error = sw_expr(p, 1);
+            if (error.type >= 0 && p->types[error.type].kind == SW_T_CAUGHT_ERROR) {
+                sw_propagate(p, error.w[0], tok.line);
+                return;
+            }
+            SwProtocol *pr = sw_protocol_find(p, "Error");
+            if (!pr || error.type < 0 || !sw_type_conforms(p, error.type, (int)(pr - p->protocols)))
+                sw_die(tok.line, "thrown value must conform to Error");
+            uint16_t status = sw_const(0);
+            if (sw_is_enum(p, error.type)) {
+                SwEnum *en = &p->enums[p->types[error.type].ref];
+                SwFunc *getter = sw_find_getter(en->methods, en->nmethods, "errorDescription");
+                if (getter && sw_is_optional(p, getter->ret_type) &&
+                    p->types[getter->ret_type].inner == SW_TYPE_STRING) {
+                    SwVal desc = sw_value_call_method(p, error.type, en->name, getter, error, tok.line);
+                    SwVal text = {.type = SW_TYPE_STRING, .n = 2, .w = {desc.w[1], desc.w[2]}};
+                    text = sw_copy_aggregate_field(p, text, text.type, tok.line);
+                    uint16_t record = sw_field_arena_alloc_words(p, sw_const(2), tok.line);
+                    for (int j = 0; j < 2; j++)
+                        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), record, WIRE_NONE, text.w[j], j * 8);
+                    status = sw_node(OP_MUX, FLAG_PURE, 0, record, status, desc.w[0], 0);
+                }
+            }
+            sw_propagate(p, status, tok.line);
+            return;
+        }
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
