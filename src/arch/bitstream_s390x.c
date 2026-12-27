@@ -278,8 +278,6 @@ static void load_wire(const IPCore *core, unsigned rd, uint16_t wire) {
         if (n->reg != rd) m_lgr(rd, n->reg);
         return;
     }
-    if (n->flags & FLAG_FLOAT)
-        cf_die(0, "s390x: floating-point values are not implemented yet");
     load_slot(rd, expr_slot(core, wire));
 }
 
@@ -300,8 +298,6 @@ static void load_local(const IPCore *core, unsigned rd, uint16_t slot_index) {
         if (f->phys != rd) m_lgr(rd, f->phys);
         return;
     }
-    if (f->is_fp)
-        cf_die(0, "s390x: floating-point locals are not implemented yet");
     load_slot(rd, f->spill_idx);
 }
 
@@ -342,6 +338,10 @@ static uint8_t cc_mask(uint8_t cc) {
     case CC_LS: return 12;
     case CC_HI: return 2;
     case CC_HS: return 10;
+    case CC_NGT: return 13;
+    case CC_NGE: return 5;
+    case CC_NLT: return 11;
+    case CC_NLE: return 3;
     }
     return 8;
 }
@@ -358,6 +358,94 @@ static void emit_compare(unsigned ra, unsigned rb, uint8_t cc) {
 /* ------------------------------------------------------------------------- */
 /* Arguments and calls                                                       */
 /* ------------------------------------------------------------------------- */
+/* Binary floating point instructions use RRE or RRF-e encoding. Short
+ * values occupy the high half of an FPR and the low half of a wire. */
+static void bfp(unsigned op, unsigned mode, unsigned dst, unsigned src) {
+    uint8_t bytes[] = {0xb3, op, mode << 4, (dst << 4) | src};
+    put(bytes, sizeof(bytes));
+}
+
+static void to_fp(unsigned f, unsigned r, bool single) {
+    if (single) m_sllg(r, r, 32);
+    bfp(0xc1, 0, f, r); /* LDGR */
+}
+
+static void from_fp(unsigned r, unsigned f, bool single) {
+    bfp(0xcd, 0, r, f); /* LGDR */
+    if (single) m_srlg(r, r, 32);
+}
+
+static void branch_here(uint32_t off) {
+    patch32(off, (s_off - (off - 2u)) >> 1);
+}
+
+static void emit_float(const IPCore *core, uint32_t i) {
+    const Node *n = &g_cf.nodes[i];
+    bool single = (n->flags & FLAG_F32) != 0;
+    unsigned fmt = single ? 0 : 0x10;
+    load_wire(core, S0, n->in0);
+    if (n->op == OP_ITOF || n->op == OP_UTOF) {
+        bfp((n->op == OP_ITOF ? 0xa4 : 0xa0) + !single, 0, 0, S0);
+    } else {
+        to_fp(0, S0, n->op == OP_F32_TO_F64 || (single && n->op != OP_F64_TO_F32));
+        if (n->in1 != WIRE_NONE) {
+            load_wire(core, S1, n->in1);
+            to_fp(2, S1, single);
+        }
+        switch (n->op) {
+        case OP_FADD: bfp(fmt + 0x0a, 0, 0, 2); break;
+        case OP_FSUB: bfp(fmt + 0x0b, 0, 0, 2); break;
+        case OP_FMUL: bfp(single ? 0x17 : 0x1c, 0, 0, 2); break;
+        case OP_FDIV: bfp(fmt + 0x0d, 0, 0, 2); break;
+        case OP_FNEG: bfp(fmt + 3, 0, 0, 0); break;
+        case OP_FABS: bfp(fmt, 0, 0, 0); break;
+        case OP_FSQRT: bfp(single ? 0x14 : 0x15, 0, 0, 0); break;
+        case OP_FFLOOR: bfp(single ? 0x57 : 0x5f, 7, 0, 0); break;
+        case OP_F32_TO_F64: bfp(0x04, 0, 0, 0); single = false; break;
+        case OP_F64_TO_F32: bfp(0x44, 0, 0, 0); single = true; break;
+        case OP_FTOI: case OP_FTOU:
+            bfp((n->op == OP_FTOI ? 0xa8 : 0xac) + !single, 5, S0, 0);
+            store_wire(core, i, S0);
+            return;
+        case OP_DSP_FMADD: case OP_DSP_FMSUB:
+            load_wire(core, S2, n->in2);
+            to_fp(4, S2, single);
+            /* The IR subtracts the product from the accumulator. */
+            if (n->op == OP_DSP_FMSUB) bfp(fmt + 3, 0, 0, 0);
+            bfp(fmt + 0x0e, 4, 0, 2);
+            from_fp(S0, 4, single);
+            store_wire(core, i, S0);
+            return;
+        case OP_FMIN: case OP_FMAX: {
+            bfp(fmt + 9, 0, 0, 2);
+            uint32_t keep = m_brcl(n->op == OP_FMIN ? 4 : 2);
+            m_lgr(S0, S1);
+            branch_here(keep);
+            if (single) m_srlg(S0, S0, 32);
+            store_wire(core, i, S0);
+            return;
+        }
+        case OP_FCMP: case OP_BR_FCMP: {
+            bfp(fmt + 9, 0, 0, 2);
+            uint8_t mask = cc_mask(n->aux);
+            if (n->op == OP_BR_FCMP) {
+                add_fixup(CF_S390X_FIX_BRANCH, m_brcl(mask), n->imm);
+            } else {
+                m_lghi(S0, 1);
+                uint32_t yes = m_brcl(mask);
+                m_lghi(S0, 0);
+                branch_here(yes);
+                store_wire(core, i, S0);
+            }
+            return;
+        }
+        default: cf_die(0, "s390x: unknown floating-point operation");
+        }
+    }
+    from_fp(S0, 0, single);
+    store_wire(core, i, S0);
+}
+
 static void flush_args(const IPCore *core, bool os_linkage) {
     uint32_t argc = s_argc;
     s_argc = 0;
@@ -381,17 +469,28 @@ static void flush_args(const IPCore *core, bool os_linkage) {
         m_lay(1, S390X_FP, (int32_t)s_listbase);
     }
 
-    /* All wires live in frame slots. Fill the stack first while r2 is
-     * still available as scratch, then load the five argument registers. */
-    for (uint32_t k = 5u; k < argc; k++) {
-        load_wire(core, S0, s_args[k].wire);
-        m_stg(S0, S390X_SP, (int32_t)(CF_S390X_SAVE_AREA + 8u * (k - 5u)));
+    /* The two register classes have independent argument cursors. */
+    unsigned gp = 0, fp = 0, stack = 0;
+    uint16_t regs[5];
+    for (unsigned k = 0; k < argc; k++) {
+        uint16_t w = s_args[k].wire;
+        unsigned flags = g_cf.nodes[w].flags;
+        if ((flags & FLAG_FLOAT) && fp < 4) {
+            load_wire(core, S0, w);
+            to_fp(2 * fp++, S0, flags & FLAG_F32);
+        } else if (!(flags & FLAG_FLOAT) && gp < 5) {
+            regs[gp++] = w;
+        } else {
+            load_wire(core, S0, w);
+            m_stg(S0, S390X_SP, CF_S390X_SAVE_AREA + 8 * stack++);
+        }
     }
-    for (uint32_t k = 0; k < 5u && k < argc; k++)
-        load_wire(core, 2u + k, s_args[k].wire);
+    for (unsigned k = 0; k < gp; k++) load_wire(core, 2 + k, regs[k]);
 }
 
 static void store_call_result(const IPCore *core, uint32_t node_index) {
+    unsigned flags = g_cf.nodes[node_index].flags;
+    if (flags & FLAG_FLOAT) from_fp(S0, 0, flags & FLAG_F32);
     store_wire(core, (uint16_t)node_index, S0);
 }
 
@@ -404,7 +503,7 @@ static void emit_syscall(unsigned nr) {
 /* Function frame                                                            */
 /* ------------------------------------------------------------------------- */
 static void emit_prologue(const IPCore *core, uint32_t slots, uint32_t max_args) {
-    uint32_t max_stack = max_args > 5u ? max_args - 5u : 0u;
+    uint32_t max_stack = max_args > 4u ? max_args - 4u : 0u;
     s_outgoing = (CF_S390X_SAVE_AREA + 8u * max_stack + 15u) & ~15u;
     s_slot_base = s_outgoing + 16u;
     if (zos_mode()) {
@@ -416,7 +515,7 @@ static void emit_prologue(const IPCore *core, uint32_t slots, uint32_t max_args)
     }
     s_local_base = (s_slot_base + slots * 8u + 15u) & ~15u;
     uint64_t frame = (s_local_base + (uint64_t)core->local_mem_bytes + 15u) & ~UINT64_C(15);
-    uint32_t incoming = core->num_params > 5u ? core->num_params - 5u : 0u;
+    uint32_t incoming = core->num_params > 4u ? core->num_params - 4u : 0u;
     if (frame + CF_S390X_SAVE_AREA + 8u * incoming > 524287u)
         cf_die(0, "s390x: stack frame and arguments exceed the 20-bit displacement range");
     s_frame = (uint32_t)frame;
@@ -439,11 +538,15 @@ static void emit_prologue(const IPCore *core, uint32_t slots, uint32_t max_args)
 
     /* Move the incoming parameters into their local slots.  Parameter slots
      * occupy slots 0..num_params-1; param_offset indexes g_cf.param_types. */
+    unsigned gp = 0, fp = 0, stack = 0;
     for (uint32_t p = 0; p < core->num_params; p++) {
         const FlopSlot *f = &core->slots[p];
-        if (f->is_fp)
-            cf_die(0, "s390x: floating-point parameters are not implemented yet");
-        m_lg(S0, S390X_FP, (int32_t)(s_home + 8u * p));
+        if (f->is_fp && fp < 4)
+            from_fp(S0, 2 * fp++, f->is_f32);
+        else if (!f->is_fp && gp < 5)
+            m_lg(S0, S390X_FP, s_home + 8 * gp++);
+        else
+            m_lg(S0, S390X_FP, s_frame + CF_S390X_SAVE_AREA + 8 * stack++);
         store_local(core, (uint16_t)p, S0);
     }
 }
@@ -522,13 +625,11 @@ static void emit_arith(const IPCore *core, const Node *n) {
         break;
     case OP_DSP_MADD:
     case OP_DSP_MSUB:
-    case OP_DSP_FMADD:
-    case OP_DSP_FMSUB:
         load_wire(core, S0, n->in0);
         load_wire(core, S1, n->in1);
         load_wire(core, S2, n->in2);
         m_msgr(S0, S1);
-        if (n->op == OP_DSP_MADD || n->op == OP_DSP_FMADD) m_agr(S2, S0);
+        if (n->op == OP_DSP_MADD) m_agr(S2, S0);
         else m_sgr(S2, S0);
         m_lgr(S0, S2);
         break;
@@ -646,9 +747,8 @@ static void emit_mem(const IPCore *core, const Node *n, uint32_t node_index) {
         case MEM_I16:
         case MEM_U16: m_sth(S2, S0, off); break;
         case MEM_I32:
-        case MEM_U32: m_sty(S2, S0, off); break;
-        case MEM_I64: m_stg(S2, S0, off); break;
-        case MEM_F32: cf_die(0, "s390x: 32-bit floating-point memory is not implemented yet");
+        case MEM_F32: case MEM_U32: m_sty(S2, S0, off); break;
+        case MEM_F64: case MEM_I64: m_stg(S2, S0, off); break;
         default: cf_die(0, "s390x: unsupported store width");
         }
         return;
@@ -660,11 +760,8 @@ static void emit_mem(const IPCore *core, const Node *n, uint32_t node_index) {
     case MEM_I16: m_lgh(S2, S0, off); break;
     case MEM_U16: m_llgh(S2, S0, off); break;
     case MEM_I32: m_lgf(S2, S0, off); break;
-    case MEM_U32: m_llgf(S2, S0, off); break;
-    case MEM_I64: m_lg(S2, S0, off); break;
-    case MEM_F32:
-    case MEM_F64:
-        cf_die(0, "s390x: floating-point memory is not implemented yet");
+    case MEM_F32: case MEM_U32: m_llgf(S2, S0, off); break;
+    case MEM_F64: case MEM_I64: m_lg(S2, S0, off); break;
     default:
         cf_die(0, "s390x: unsupported load width");
     }
@@ -923,7 +1020,7 @@ static void emit_core(uint32_t core_index) {
             }
             break;
         case OP_BR_FCMP:
-            cf_die(0, "s390x: floating-point compares are not implemented yet");
+            emit_float(core, i);
             break;
         case OP_ARG:
             if (s_argc >= MAX_CALL_ARGS) cf_die(0, "s390x: too many call arguments");
@@ -979,6 +1076,7 @@ static void emit_core(uint32_t core_index) {
         case OP_RET:
             if (n->in0 != WIRE_NONE) load_wire(core, S0, n->in0);
             else m_lghi(S0, 0);
+            if (ty_is_float(core->ret_type)) to_fp(0, S0, ty_is_f32(core->ret_type));
             emit_epilogue();
             break;
         case OP_JMP_IND:
@@ -1056,7 +1154,8 @@ static void emit_core(uint32_t core_index) {
         case OP_FMIN: case OP_FMAX: case OP_FCMP: case OP_ITOF:
         case OP_UTOF: case OP_FTOI: case OP_FTOU: case OP_F32_TO_F64:
         case OP_F64_TO_F32:
-            cf_die(0, "s390x: floating-point opcode %u is not implemented yet", n->op);
+        case OP_DSP_FMADD: case OP_DSP_FMSUB:
+            emit_float(core, i);
             break;
         case OP_VLOAD: case OP_VSTORE: case OP_VSPLAT: case OP_VADD:
         case OP_VSUB: case OP_VMUL: case OP_VFMA: case OP_VBIT:
