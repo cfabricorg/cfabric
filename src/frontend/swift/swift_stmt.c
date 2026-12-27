@@ -1842,25 +1842,7 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang, uint32_
                 if (*missing == UINT32_MAX) *missing = cf_new_label(line);
                 sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, *missing);
             }
-            int inner = p->types[v.type].inner;
-            int n = sw_type_nvals(p, inner);
-            if (v.n != 1 + n)
-                sw_die(line, "optional value has the wrong shape");
-            SwVal out;
-            memset(&out, 0, sizeof(out));
-            out.type = inner;
-            out.n = n;
-            for (int i = 0; i < n; i++) out.w[i] = v.w[1 + i];
-            if (v.lv_var) {
-                out.lv_var = v.lv_var;
-                out.lv_off = v.lv_off + 1;
-            }
-            if (v.lv_mem) {
-                out.lv_mem = 1;
-                out.lv_base = v.lv_base;
-                out.lv_byte_off = v.lv_byte_off + 8;
-            }
-            v = out;
+            v = sw_optional_payload(p, v, line);
             *saw_bang = 1;
             continue;
         }

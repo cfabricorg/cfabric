@@ -5634,6 +5634,25 @@ static int sw_trailing_predicate(SwiftParser *p) {
     return 0;
 }
 
+/* Both ! and ? project the same storage after checking the tag. A
+ * mutating method must write back to the payload, never over the tag. */
+SwVal sw_optional_payload(SwiftParser *p, SwVal v, int line) {
+    int type = p->types[v.type].inner;
+    SwVal out = {.type = type, .n = sw_type_nvals(p, type)};
+    if (out.n + 1 != v.n) sw_die(line, "optional value has the wrong shape");
+    for (int i = 0; i < out.n; i++) out.w[i] = v.w[i + 1];
+    if (v.lv_var) {
+        out.lv_var = v.lv_var;
+        out.lv_off = v.lv_off + 1;
+    }
+    if (v.lv_mem) {
+        out.lv_mem = 1;
+        out.lv_base = v.lv_base;
+        out.lv_byte_off = v.lv_byte_off + 8;
+    }
+    return out;
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     int chain_line = 0;
     uint32_t missing = 0;
@@ -5852,25 +5871,7 @@ SwVal sw_postfix(SwiftParser *p) {
             sw_next(&p->lex);
             if (!sw_is_optional(p, v.type))
                 sw_die(line, "postfix '!' requires an optional value");
-            int inner = p->types[v.type].inner;
-            int n = sw_type_nvals(p, inner);
-            if (v.n != 1 + n)
-                sw_die(line, "optional value has the wrong shape");
-            SwVal out;
-            memset(&out, 0, sizeof(out));
-            out.type = inner;
-            out.n = n;
-            for (int i = 0; i < n; i++) out.w[i] = v.w[1 + i];
-            if (v.lv_var) {
-                out.lv_var = v.lv_var;
-                out.lv_off = v.lv_off + 1;
-            }
-            if (v.lv_mem) {
-                out.lv_mem = 1;
-                out.lv_base = v.lv_base;
-                out.lv_byte_off = v.lv_byte_off + 8;
-            }
-            v = out;
+            v = sw_optional_payload(p, v, line);
             continue;
         }
         /* All ?. operations in one postfix expression share the nil edge.
@@ -5884,11 +5885,7 @@ SwVal sw_postfix(SwiftParser *p) {
                     missing = cf_new_label(chain_line);
                 }
                 sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, missing);
-                int type = p->types[v.type].inner;
-                SwVal payload = {.type = type, .n = sw_type_nvals(p, type)};
-                if (payload.n + 1 != v.n) sw_die(chain_line, "invalid optional chain payload");
-                for (int i = 0; i < payload.n; i++) payload.w[i] = v.w[i + 1];
-                v = payload;
+                v = sw_optional_payload(p, v, chain_line);
                 p->lex = look;
                 if (!strcmp(look.t.text, "[")) continue;
             }

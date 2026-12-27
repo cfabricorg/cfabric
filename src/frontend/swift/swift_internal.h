@@ -1155,6 +1155,7 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line);
 SwVal sw_make_uuid(SwiftParser *p, int line);
 SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line);
 SwVal sw_primary(SwiftParser *p);
+SwVal sw_optional_payload(SwiftParser *p, SwVal v, int line);
 SwVal sw_postfix(SwiftParser *p);
 enum { SW_ASYNC = 1, SW_THROWS = 2 };
 typedef struct SwCatch {
