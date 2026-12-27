@@ -27,6 +27,7 @@ static const char cf_prelude_utility[] =
     "template <typename T> T &move(T &x) { return x; }\n"
     "template <typename T> T &&forward(T &x) { return (T &&)x; }\n"
     "template <typename T, typename U> T exchange(T &obj, U &&nv) { T old = obj; obj = (T)nv; return old; }\n"
+    "template <typename T> T &&move_if_noexcept(T &x) { return (T &&)x; }\n"
     "template <typename A, typename B> struct pair {\n"
     "  A first; B second;\n"
     "  pair() {}\n"
@@ -354,6 +355,14 @@ static const char cf_prelude_stdexcept[] =
     "}\n"
     "#endif\n";
 
+static const char cf_prelude_locale[] =
+    "#ifndef __CF_PRELUDE_LOCALE\n"
+    "#define __CF_PRELUDE_LOCALE 1\n"
+    "namespace std {\n"
+    "struct messages_base { typedef int catalog; };\n"
+    "}\n"
+    "#endif\n";
+
 static const CfPrelude cf_preludes[] = {
     {"cstdlib", "__CF_PRELUDE_CSTDLIB", cf_prelude_cstdlib},
     {"cstdio", "__CF_PRELUDE_CSTDIO", cf_prelude_cstdio},
@@ -370,6 +379,7 @@ static const CfPrelude cf_preludes[] = {
     {"mutex", "__CF_PRELUDE_MUTEX", cf_prelude_mutex},
     {"cerrno", "__CF_PRELUDE_CERRNO", cf_prelude_cerrno},
     {"stdexcept", "__CF_PRELUDE_STDEXCEPT", cf_prelude_stdexcept},
+    {"locale", "__CF_PRELUDE_LOCALE", cf_prelude_locale},
     {"errno.h", "__CF_PRELUDE_CERRNO", cf_prelude_cerrno},
     {NULL, NULL, NULL}
 };

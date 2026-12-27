@@ -979,7 +979,27 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             }
             if (!pv && pg) {
                 /* concrete maker global created after this function's
-                 * global vars were pushed: register its var on demand */
+                 * global vars were pushed: register its var on demand,
+                 * allocating its storage first if TU allocation missed it */
+                if (!pg->allocated) {
+                    char mangled[256];
+                    cpp_mangle_global(pg, mangled, sizeof(mangled));
+                    uint32_t found_off = 0;
+                    bool found = false;
+                    for (int gi = 0; gi < TU->nglobal; gi++) {
+                        CppGlobal *g = &TU->globals[gi];
+                        if (g->allocated && !strcmp(g->mangled, mangled)) {
+                            found_off = g->off;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found)
+                        found_off = alloc_global_storage(mangled, &pg->type, pg->init, 0, false);
+                    pg->off = found_off;
+                    pg->allocated = true;
+                    snprintf(pg->mangled, sizeof(pg->mangled), "%s", mangled);
+                }
                 CppVar *v = var_push(full2, pg->type);
                 v->is_global = true;
                 v->goff = pg->off;
@@ -6437,6 +6457,7 @@ static void type_key_rec(const CppType *t, char *out, size_t cap, int depth) {
         strncat(out, "?", cap - strlen(out) - 1);
         return;
     }
+    if (t->is_nullptr_t) { strncat(out, "Dn", cap - strlen(out) - 1); return; }
     if (t->is_const) strncat(out, "K", cap - strlen(out) - 1);
     if (t->is_volatile) strncat(out, "V", cap - strlen(out) - 1);
     if (t->template_param >= 0) {
@@ -8372,8 +8393,8 @@ static CppValue lower_call(CppExpr *e) {
                 }
             }
         } else if (std_ok && (!strcmp(ql, "make_tuple") ||
-                              !strcmp(ql, "forward_as_tuple"))) {
-            bool fwd = !strcmp(ql, "forward_as_tuple");
+                              !strcmp(ql, "forward_as_tuple") || !strcmp(ql, "tie"))) {
+            bool fwd = !strcmp(ql, "forward_as_tuple") || !strcmp(ql, "tie");
             CppType elems[16];
             int ne = e->nargs < 16 ? e->nargs : 16;
             for (int i = 0; i < ne; i++) {
@@ -8613,6 +8634,24 @@ static CppValue lower_call(CppExpr *e) {
             if ((!strcmp(mname, "rend") || !strcmp(mname, "crend")) && e->nargs == 0) {
                 uint16_t rp = add_off(addr, -(int32_t)cpp_type_size(elem));
                 return make_reviter_value(rp, elem, e->line);
+            }
+            if (!strcmp(mname, "swap") && e->nargs == 1) {
+                CppValue ov = lower_expr(e->args[0]);
+                uint16_t oaddr = ov.lvalue ? ov.addr : ov.wire;
+                if (ov.type.struct_id != sid)
+                    cpp_die(e->line, "array::swap argument type mismatch");
+                int64_t nn = TU->structs[sid].fields[0].type.dims[0];
+                uint32_t esz = cpp_type_size(elem);
+                uint32_t toff2 = stack_alloc(esz ? esz : 8, cpp_type_align(elem));
+                uint16_t taddr2 = stack_addr(toff2);
+                for (int64_t ii = 0; ii < nn; ii++) {
+                    uint16_t a1 = add_off(addr, (int32_t)(ii * (int64_t)esz));
+                    uint16_t a2 = add_off(oaddr, (int32_t)(ii * (int64_t)esz));
+                    store_at(taddr2, elem, 0, load_at(a1, elem, 0));
+                    store_at(a1, elem, 0, load_at(a2, elem, 0));
+                    store_at(a2, elem, 0, load_at(taddr2, elem, 0));
+                }
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
             }
             cpp_die(e->line, "array member '%s' is not supported yet", mname);
         }

@@ -45,6 +45,7 @@ typedef struct CppType {
     bool is_decltype_auto; /* decltype(auto): deduced from init/return */
     int fn_sig;           /* function-pointer signature index + 1, 0 = none */
     bool ptr_to_array;    /* int (*)[N]: pointer whose element is an array */
+    bool is_nullptr_t;    /* std::nullptr_t / decltype(nullptr) */
 } CppType;
 
 typedef struct {

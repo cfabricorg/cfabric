@@ -770,6 +770,7 @@ static CppExpr *parse_primary(void) {
             e->ival = 0;
             e->type = cpp_type_scalar(TY_VOID);
             e->type.ptr = 1;
+            e->type.is_nullptr_t = true;
             advance();
             return e;
         }
@@ -1607,6 +1608,7 @@ static void register_struct_ir(CppStruct *s) {
 
 static void elem_key(const CppType *t, char *out, size_t cap) {
     out[0] = '\0';
+    if (t->is_nullptr_t) { strncat(out, "Dn", cap - 1); return; }
     if (t->ptr > 0) {
         CppType inner = *t;
         inner.ptr--;
@@ -2441,7 +2443,7 @@ static bool trait_compute(const char *n, const CppType *a) {
     if (!strcmp(n, "is_void"))
         return a->base == TY_VOID && a->ptr == 0 && !a->is_ref && a->struct_id < 0;
     if (!strcmp(n, "is_pointer"))
-        return a->ptr > 0 && !a->is_member_ptr;
+        return a->ptr > 0 && !a->is_member_ptr && !a->is_nullptr_t;
     if (!strcmp(n, "is_array"))
         return a->ndims > 0 || (a->struct_id >= 0 && P->structs[a->struct_id].is_array);
     if (!strcmp(n, "is_lvalue_reference"))
@@ -2453,7 +2455,7 @@ static bool trait_compute(const char *n, const CppType *a) {
     if (!strcmp(n, "is_const")) return a->is_const != 0;
     if (!strcmp(n, "is_volatile")) return a->is_volatile != 0;
     if (!strcmp(n, "is_null_pointer"))
-        return a->ptr > 0 && a->base == TY_VOID && a->struct_id < 0;
+        return a->is_nullptr_t;
     if (!strcmp(n, "is_member_pointer"))
         return a->is_member_ptr != 0;
     if (!strcmp(n, "is_polymorphic"))
@@ -3772,6 +3774,32 @@ static void parse_aggregate_members(int sidx) {
             continue;
         }
 
+        if (cur()->kind == TOP_COLON) {
+            /* unnamed bitfield: `int : 0;` alignment or padding */
+            advance();
+            CppExpr *wexp = parse_assign_expr();
+            int64_t wd = 0;
+            eval_const(wexp, &wd);
+            expect(TOP_SEMI, "';' after unnamed bitfield");
+            s = &P->structs[sidx];
+            if (wd == 0) {
+                if (!s->is_union) s->size = align_up(s->size, cpp_type_align(&type));
+            } else if (s->nfields < CPP_MAX_FIELDS) {
+                CppField *pf = &s->fields[s->nfields++];
+                memset(pf, 0, sizeof(*pf));
+                pf->type = type;
+                pf->access = cur_access;
+                pf->size = cpp_type_size(&type);
+                uint32_t al = cpp_type_align(&type);
+                if (!s->is_union) {
+                    s->size = align_up(s->size, al);
+                    pf->offset = s->size;
+                    s->size += pf->size;
+                }
+                if (al > s->align) s->align = al;
+            }
+            continue;
+        }
         if (cur()->kind != TOP_IDENT) {
             if (cur()->kind == TOP_LPAREN)
                 cpp_die(cur()->line, "member function declarators are not supported yet");
@@ -4760,6 +4788,24 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if ((!strcmp(sub, "reverse_iterator") || !strcmp(sub, "const_reverse_iterator")) &&
                 cur()->kind == TOP_LT && !have_type) {
                 t = parse_reviter_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "messages_base") && cur()->kind == TOP_COLONCOLON &&
+                tok_at(1)->kind == TOP_IDENT && !strcmp(tok_at(1)->text, "catalog") && !have_type) {
+                advance();
+                advance();
+                t = cpp_type_scalar(TY_I32);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "nullptr_t") && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.ptr = 1;
+                t.is_nullptr_t = true;
+                t.template_param = -1;
                 seen = true;
                 have_type = true;
                 continue;
