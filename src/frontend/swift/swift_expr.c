@@ -5737,15 +5737,28 @@ SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op,
 
 
 static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line) {
-    uint16_t test = sw_bool_wire(p, condition, "ternary condition", line);
+    int block = condition.type == SW_TYPE_INVALID;
+    unsigned saved = p->var_count;
     uint32_t otherwise = cf_new_label(line), end = cf_new_label(line);
     unsigned slots[SW_MAX_WIRES];
     unsigned present = sw_new_slot(p->core);
-    sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, otherwise);
+    if (block) {
+        sw_condition_clauses(p, otherwise);
+        sw_expect_sym(p, "{");
+    } else {
+        uint16_t test = sw_bool_wire(p, condition, "ternary condition", line);
+        sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, otherwise);
+    }
     SwVal yes = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
     if (expected >= 0 && (yes.type == SW_TYPE_EMPTY_ARRAY || yes.type == SW_TYPE_EMPTY_DICT))
         yes = sw_convert(p, yes, expected, line);
-    sw_expect_sym(p, ":");
+    int nested = 0;
+    if (block) {
+        sw_expect_sym(p, "}");
+        sw_expect_word(p, "else");
+        nested = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if");
+        if (!nested) sw_expect_sym(p, "{");
+    } else sw_expect_sym(p, ":");
     int missing = yes.type == SW_TYPE_NIL;
     if (!missing && yes.type < 0) sw_die(line, "expected a value in ternary expression");
     uint32_t none = missing ? cf_new_label(line) : end;
@@ -5754,9 +5767,18 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line)
         slots[i] = sw_new_slot(p->core);
         sw_write_slot(slots[i], yes.w[i]);
     }
+    if (block) {
+        if (!missing && sw_managed_type(p, yes.type)) {
+            sw_retain_value(p, yes, line);
+            sw_owned_result(p, yes, line);
+        }
+        sw_release_locals(p, saved, line);
+        p->var_count = saved;
+    }
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, otherwise);
     SwVal no = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
+    if (block && !nested) sw_expect_sym(p, "}");
     int type = missing ? no.type : yes.type;
     if (type < 0) sw_die(line, "cannot infer ternary result type");
     int optional = missing || no.type == SW_TYPE_NIL;
@@ -5828,6 +5850,12 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
 static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
+    if (minprec == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
+        sw_next(&p->lex);
+        SwVal value = sw_ternary(p, (SwVal){.type = SW_TYPE_INVALID}, expected, nest_line);
+        sw_nest_leave(p);
+        return value;
+    }
     SwVal left = sw_unary(p);
     int shifted = 0;
     for (;;) {
