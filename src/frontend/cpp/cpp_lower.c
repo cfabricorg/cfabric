@@ -1599,8 +1599,27 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
                 CppField *f = &s->fields[i];
                 if (i < init->nargs)
                     store_init(add_off(addr, (int32_t)f->offset), &f->type, init->args[i], line);
-                else if (f->def_init)
+                else if (f->def_init && !(s->is_union && init->nargs > 0)) {
+                    /* NSDMI may reference sibling members (not for a
+                     * union member overridden by an explicit initializer) */
+                    int saved_nv9 = nvars;
+                    int saved_ts9 = cur_this_struct;
+                    bool saved_nsdi9 = nsdi_mode;
+                    cur_this_struct = type->struct_id;
+                    nsdi_mode = true;
+                    CppType pt9 = cpp_type_scalar(TY_VOID);
+                    pt9.struct_id = type->struct_id;
+                    pt9.ptr = 1;
+                    pt9.template_param = -1;
+                    uint32_t slot9 = stack_alloc(8, 8);
+                    store_at(stack_addr(slot9), &pt9, 0, addr);
+                    CppVar *tv9 = var_push("this", pt9);
+                    tv9->off = slot9;
                     apply_default_init(add_off(addr, (int32_t)f->offset), &f->type, f->def_init, line);
+                    nvars = saved_nv9;
+                    cur_this_struct = saved_ts9;
+                    nsdi_mode = saved_nsdi9;
+                }
             }
             return;
         }
@@ -12632,6 +12651,12 @@ static CppValue lower_expr(CppExpr *e) {
             cpp_die(e->line, "no matching constructor for functional cast");
         }
         if (e->a && e->a->kind == CE_INITLIST) {
+            if (e->a->nargs == 0 && e->type.struct_id < 0 && e->type.ndims == 0) {
+                /* value-initialization: int{} / double{} / T*{} is zero */
+                CppType t = e->type;
+                uint16_t zw = type_is_float(&t) ? const_f64(0.0) : const_int(0);
+                return make_value(convert_wire(zw, &t, &t, e->line), t);
+            }
             if (e->a->nargs == 1 && e->type.struct_id < 0 && e->type.ndims == 0) {
                 CppValue v = lower_expr(e->a->args[0]);
                 CppType t = e->type;

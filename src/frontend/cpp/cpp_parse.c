@@ -7528,10 +7528,14 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
         if (existing) {
             if (has_body && existing->defined)
                 cpp_die(cur()->line, "redefinition of '%s'", shortname);
-            /* merge default arguments (skipping the this slot) */
-            for (int i = 0; i < d->nparams; i++)
+            /* merge parameter names/defaults (skipping the this slot) */
+            for (int i = 0; i < d->nparams; i++) {
+                if (!existing->params[i + this_off].name[0] && d->params[i].name[0])
+                    snprintf(existing->params[i + this_off].name,
+                             sizeof(existing->params[i + this_off].name), "%s", d->params[i].name);
                 if (d->params[i].deflt && !existing->params[i + this_off].deflt)
                     existing->params[i + this_off].deflt = d->params[i].deflt;
+            }
             if (has_body) {
                 existing->body = body;
                 existing->defined = true;
