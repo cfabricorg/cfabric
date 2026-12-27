@@ -1,6 +1,11 @@
 #include "swift_internal.h"
 
-
+/* The recovery probe needs to distinguish errors at revisited source
+ * locations. Reporting a phase never changes the compilation path. */
+static void sw_trace_phase(const char *phase) {
+    if (getenv("CFABRIC_SWIFT_TRACE_PHASES"))
+        fprintf(stderr, "swift-phase: %s\n", phase);
+}
 
 void swift_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
@@ -45,6 +50,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     cf_micro_diag_set_source("swift", path, source);
     /* cap_cores is initialized to -1 below; cap_emitted starts zeroed. */
     SwSkip skips[256];
+    sw_trace_phase("declarations");
     sw_conditions(&p.lex, skips, 256);
     sw_next(&p.lex);
 
@@ -112,11 +118,13 @@ void swift_compile_pipeline(const char *source, const char *path) {
         p.module_alias_types[i] = sw_parse_type(&p);
     }
     p.lex = end;
+    sw_trace_phase("extensions");
     sw_collect_extensions(&p);
     /* Native Foundation references can also originate inside method bodies.
      * Enable their cleanup scopes before the first body is emitted. */
     p.json_date_strategy = p.imports_foundation && strstr(source, "dateEncodingStrategy");
     if (p.imports_foundation && (strstr(source, "Locale") || strstr(source, "DateFormatter") || strstr(source, "Calendar") || strstr(source, "NSRegularExpression") || strstr(source, "URLSession") || strstr(source, "Process") || strstr(source, "Pipe") || strstr(source, "Dispatch"))) p.has_deinit = 1;
+    sw_trace_phase("fields");
     sw_resolve_reference_fields(&p);
     for (int i = 0; i < p.protocol_count; i++) {
         SwProtocol *pr = &p.protocols[i];
@@ -124,12 +132,14 @@ void swift_compile_pipeline(const char *source, const char *path) {
             sw_die(pr->unresolved_line, "unknown protocol '%s'", pr->name);
     }
     p.collecting_declarations = 0;
+    sw_trace_phase("signatures");
     sw_resolve_protocols(&p);
     for (int i = 0; i < p.protocol_count; i++) {
         SwProtocol *pr = &p.protocols[i];
         if (pr->existential_line && pr->nassocs)
             sw_die(pr->existential_line, "protocol '%s' has associated types and cannot be used as an existential type", pr->name);
     }
+    sw_trace_phase("conformances");
     sw_validate_all_conformers(&p);
     sw_declare_array_extensions(&p);
     /* Constant predicates share one implementation per result. */
@@ -144,6 +154,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_node(OP_RET, 0, 0, sw_const(truth), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
     }
+    sw_trace_phase("actors");
     sw_actor_discover_instances(&p);
     int defer_dispatch = 0;
     for (int i = 0; i < p.generic_count; i++)
@@ -160,6 +171,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         }
     }
 
+    sw_trace_phase("bodies");
     /* Pass 2a: emit every function body first, so each function core owns a
      * contiguous node range and forward top-level calls are valid. */
     p.lex.pos = 0;
@@ -219,6 +231,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_emit_actor_members(&p, &p.actors[i]);
     p.type_scope = 0;
 
+    sw_trace_phase("top-level");
     /* Pass 2b: emit top-level statements into the main core, skipping all
      * definitions. */
     p.lex.pos = 0;
@@ -289,6 +302,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_actor_dispatch_end(&p);
     }
 
+    sw_trace_phase("specializations");
     /* S8a/S8b/S8c: emit requested generic instances and generic-type instance
      * methods. Emitting a body can request more instances/types, so iterate
      * until no new work remains. */
@@ -311,6 +325,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     sw_emit_json_encoders(&p);
     sw_emit_cap_bodies(&p);
 
+    sw_trace_phase("codegen");
     int64_t parsed = cf_now_ns();
     cf_codegen(start, parsed, cf_now_ns());
 }
