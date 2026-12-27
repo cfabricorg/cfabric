@@ -11909,6 +11909,31 @@ print(left(), right(), left())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_nested_dictionary_write():
+    source = r"""final class Store {
+    static let shared = Store()
+    var pins: [String: [String: Int]] = [:]
+    static func pin(_ name: String, delta: Int) {
+        let count = (shared.pins["dir"]?[name] ?? 0) + delta
+        shared.pins["dir", default: [:]][name] = count > 0 ? count : nil
+    }
+}
+Store.pin("a", delta: 2)
+let before = Store.shared.pins
+Store.pin("a", delta: -1)
+Store.pin("b", delta: 1)
+print(before["dir"]?["a"] ?? 0, Store.shared.pins["dir"]?["a"] ?? 0)
+Store.pin("a", delta: -1)
+print(Store.shared.pins["dir"]?["a"] == nil, Store.shared.pins["dir"]?["b"] ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 1\ntrue 1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15458,6 +15483,7 @@ def run_fast_tier(s2_cases):
     check_class_callback()
     check_power_calls()
     check_return_callback()
+    check_nested_dictionary_write()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

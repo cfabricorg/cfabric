@@ -1775,7 +1775,9 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang, uint32_
     SwVal v;
     if (!plain) {
         v = sw_primary(p);
-        if (!sw_lv_valid(v)) sw_die(name.line, "cannot assign to '%s'", name.text);
+        /* A static let reference can still provide mutable instance fields. */
+        if (!sw_lv_valid(v) && !(sw_is_class(p, v.type) && !strcmp(p->lex.t.text, ".")))
+            sw_die(name.line, "cannot assign to '%s'", name.text);
         if (v.lv_var && p->in_value_method && !p->in_mutating_method)
             sw_die(name.line, "mutating self in struct/enum methods requires 'mutating'");
         *saw_field = 1;

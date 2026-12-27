@@ -2343,7 +2343,7 @@ SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
     return reverse ? items : sw_array_first_last(p, items, 0, 0, line);
 }
 
-typedef enum { SW_TABLE_READ, SW_TABLE_ASSIGN, SW_TABLE_APPEND, SW_TABLE_COMPOUND } SwTableAccess;
+typedef enum { SW_TABLE_READ, SW_TABLE_ASSIGN, SW_TABLE_APPEND, SW_TABLE_COMPOUND, SW_TABLE_NESTED } SwTableAccess;
 
 static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
                              uint16_t *position, SwTableAccess access, int line) {
@@ -2394,7 +2394,25 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     if (!insert)
         for (int j = 0; j < saved; j++) old.w[j+1] = sw_read_slot(payload[j]);
     SwVal modified;
-    if (access == SW_TABLE_COMPOUND) {
+    if (access == SW_TABLE_NESTED) {
+        /* Evaluate the default only on a miss. Mutate a private pair of
+         * slots, then reuse the outer lookup for the final writeback. */
+        SwVal previous = sw_coalesce(p, old, 0, line);
+        sw_expect_sym(p, "]");
+        sw_expect_sym(p, "[");
+        SwVal subkey = sw_typed_expr(p, p->types[type.inner].ref);
+        sw_expect_sym(p, "]");
+        sw_expect_sym(p, "=");
+        int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, p->types[type.inner].inner);
+        SwVal input = sw_typed_expr(p, optional);
+        SwVar local = {.type = type.inner, .n = 2, .is_var = 1};
+        for (int j = 0; j < 2; j++) local.slots[j] = sw_new_slot(p->core);
+        sw_write_var(p, &local, previous);
+        sw_dict_access(p, sw_read_var(p, &local), subkey, &input, line);
+        modified = sw_read_var(p, &local);
+        modified.lv_var = NULL;
+        update = &modified;
+    } else if (access == SW_TABLE_COMPOUND) {
         SwVal previous = sw_coalesce(p, old, 0, line);
         sw_expect_sym(p, "]");
         int subtract = sw_accept_sym(p, "-=");
@@ -2478,7 +2496,8 @@ SwVal sw_dict_default_modify(SwiftParser *p, SwVal dict, SwVal key, int line) {
     sw_expect_word(p, "default");
     sw_expect_sym(p, ":");
     if (!sw_is_array(p, type) && p->types[type].kind != SW_T_VALUE_ARRAY) {
-        sw_table_access(p, dict, key, NULL, NULL, SW_TABLE_COMPOUND, line);
+        SwTableAccess mode = p->types[type].kind == SW_T_DICT ? SW_TABLE_NESTED : SW_TABLE_COMPOUND;
+        sw_table_access(p, dict, key, NULL, NULL, mode, line);
         return sw_void_value();
     }
     sw_expect_sym(p, "[");
