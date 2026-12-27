@@ -9168,6 +9168,25 @@ print(h.names[0])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_lazy_fallback():
+    source = r"""func fallback() -> Int {
+    print(99)
+    return 17
+}
+let x: Int? = 4
+let y: Int? = nil
+print(x ?? fallback())
+print(y ?? x ?? fallback())
+print(y ?? fallback())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\n4\n99\n17\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12581,6 +12600,7 @@ def run_fast_tier(s2_cases):
     check_compact_returns()
     check_group_counts()
     check_init_subscript()
+    check_lazy_fallback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

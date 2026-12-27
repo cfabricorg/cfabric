@@ -5946,40 +5946,6 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         r.w[1] = hi;
         return r;
     }
-    if (!strcmp(op, "??")) {
-        if (left.type < 0 || !sw_is_optional(p, left.type))
-            sw_die(line, "left side of nil-coalescing must be an optional");
-        int inner = p->types[left.type].inner;
-        if (sw_is_optional(p, right.type)) {
-            if (p->types[right.type].inner != inner)
-                sw_die(line, "nil-coalescing optionals have different payload types");
-            int n = sw_type_nvals(p, inner);
-            if (left.n != 1 + n || right.n != 1 + n)
-                sw_die(line, "nil-coalescing operands have the wrong shape");
-            SwVal r;
-            memset(&r, 0, sizeof(r));
-            r.type = left.type;
-            r.n = 1 + n;
-            r.w[0] = sw_node(OP_OR, FLAG_PURE, 0, left.w[0], right.w[0],
-                             WIRE_NONE, 0);
-            for (int i = 0; i < n; i++)
-                r.w[1 + i] = sw_node(OP_MUX, FLAG_PURE, 0, left.w[1 + i],
-                                     right.w[1 + i], left.w[0], 0);
-            return r;
-        }
-        right = sw_convert(p, right, inner, line);
-        int n = sw_type_nvals(p, inner);
-        if (left.n != 1 + n || right.n != n)
-            sw_die(line, "nil-coalescing operands have the wrong shape");
-        SwVal r;
-        memset(&r, 0, sizeof(r));
-        r.type = inner;
-        r.n = n;
-        for (int i = 0; i < n; i++)
-            r.w[i] = sw_node(OP_MUX, FLAG_PURE, 0, left.w[1 + i], right.w[i],
-                             left.w[0], 0);
-        return r;
-    }
     if (!strcmp(op, "===") || !strcmp(op, "!==")) {
         if (left.type != right.type || left.type < 0 ||
             (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE &&
@@ -6356,6 +6322,45 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
     return sw_expr_expected(p, minprec, SW_TYPE_INVALID);
 }
 
+/* The fallback is an autoclosure. Keep its calls, allocations and
+ * ownership registrations entirely on the absent-value path. */
+static SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line) {
+    if (!sw_is_optional(p, left.type))
+        sw_die(line, "left side of nil-coalescing must be an optional");
+    int inner = p->types[left.type].inner;
+    unsigned slots[SW_MAX_WIRES];
+    for (int j = 0; j < left.n; j++) {
+        slots[j] = sw_new_slot(p->core);
+        sw_write_slot(slots[j], left.w[j]);
+    }
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, left.w[0], WIRE_NONE, WIRE_NONE, done);
+    SwVal right;
+    int dot = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
+    if (dot && inner == SW_TYPE_INT) {
+        sw_next(&p->lex);
+        if (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max"))
+            sw_die(line, "expected Int.min or Int.max");
+        right = (SwVal){.type = SW_TYPE_INT, .n = 1,
+                        .w = {sw_const(!strcmp(p->lex.t.text, "max") ? INT64_MAX : INT64_MIN)}};
+        sw_next(&p->lex);
+    } else if (dot && p->types[inner].kind == SW_T_DATE) right = sw_date_init(p, line);
+    else if (dot && (sw_is_enum(p, inner) || sw_is_struct(p, inner))) right = sw_typed_expr(p, inner);
+    else right = sw_expr(p, prec);
+    int optional = right.type == left.type || right.type == SW_TYPE_NIL;
+    if (sw_is_optional(p, right.type) && !optional && right.type != inner)
+        sw_die(line, "nil-coalescing optionals have different payload types");
+    int type = optional ? left.type : inner;
+    right = sw_convert(p, right, type, line);
+    int first = !optional;
+    if (left.n != right.n + first) sw_die(line, "nil-coalescing operands have the wrong shape");
+    for (int j = 0; j < right.n; j++) sw_write_slot(slots[first + j], right.w[j]);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    SwVal result = {.type = type, .n = right.n};
+    for (int j = 0; j < result.n; j++) result.w[j] = sw_read_slot(slots[first + j]);
+    return result;
+}
+
 static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
@@ -6429,24 +6434,13 @@ static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
         int enum_case = sw_is_enum(p, comparison_type) &&
                         (!strcmp(op.text, "==") || !strcmp(op.text, "!=")) &&
                         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
-        int fallback = sw_is_optional(p, left.type) && !strcmp(op.text, "??") &&
-                       p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
-        if (fallback && (p->types[comparison_type].kind == SW_T_DATE || comparison_type == SW_TYPE_INT)) {
-            SwVal bound;
-            if (comparison_type == SW_TYPE_INT) {
-                sw_next(&p->lex);
-                if (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max"))
-                    sw_die(op.line, "expected Int.min or Int.max");
-                bound = (SwVal){.type = SW_TYPE_INT, .n = 1,
-                                .w = {sw_const(!strcmp(p->lex.t.text, "max") ? INT64_MAX : INT64_MIN)}};
-                sw_next(&p->lex);
-            } else bound = sw_date_init(p, op.line);
-            left = sw_binary(p, left, op.text, bound, op.line);
+        if (!strcmp(op.text, "??")) {
+            left = sw_coalesce(p, left, prec, op.line);
             continue;
         }
         SwVal right = enum_case ? sw_typed_expr(p, comparison_type) :
                       error_code ? sw_url_error_code(p, op.line) : duration ? sw_duration(p, op.line) :
-                      sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
+                      sw_expr(p, prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
     if (minprec == 1 && sw_accept_sym(p, "?"))
