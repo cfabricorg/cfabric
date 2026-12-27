@@ -1541,6 +1541,13 @@ int cpp_find_class_template(const char *qname) {
         prefix[plen] = '\0';
         want_ns = cpp_ns_resolve(P, prefix, P->parse_cur_ns);
     }
+    {
+        char lastbuf[128];
+        snprintf(lastbuf, sizeof(lastbuf), "%s", last);
+        char *lt = strchr(lastbuf, '<');
+        if (lt) *lt = '\0';
+        last = lastbuf;
+    }
     for (int i = 0; i < P->ntemplate; i++) {
         CppTemplate *t = &P->templates[i];
         if (!t->is_class || strcmp(t->name, last)) continue;
@@ -2832,7 +2839,12 @@ static void parse_aggregate_members(CppStruct *s) {
                     mt.nparams++;
                     if (accept(TOP_ASSIGN)) {
                         if (mt.param_is_value[pi]) {
+                            int saved_floor2 = tpl_arg_paren_floor;
+                            tpl_arg_paren_floor = expr_paren_depth;
+                            tpl_arg_depth++;
                             mt.param_value_exprs[pi] = parse_assign_expr();
+                            tpl_arg_depth--;
+                            tpl_arg_paren_floor = saved_floor2;
                         } else {
                             bool okd = false;
                             mt.param_defaults[pi] = parse_type_name(&okd);
@@ -3005,7 +3017,8 @@ static void parse_aggregate_members(CppStruct *s) {
                 if (plen2 >= sizeof(prefix)) plen2 = sizeof(prefix) - 1;
                 memcpy(prefix, qname, plen2);
                 prefix[plen2] = '\0';
-                int tns = plen2 ? cpp_ns_resolve(P, prefix, P->parse_cur_ns) : P->parse_cur_ns;
+                int tns = (qname[0] == ':' && qname[1] == ':') ? 0
+                          : plen2 ? cpp_ns_resolve(P, prefix, P->parse_cur_ns) : P->parse_cur_ns;
                 if (tns >= 0) {
                     CppTypedef *td2 = typedef_find_in_ns(tns, last, 0);
                     if (td2) {
@@ -4854,7 +4867,8 @@ static bool is_decl_start(void) {
             if (tt->kind == TOP_COLONCOLON) { off++; tt = tok_at(off); }
             else break;
         }
-        if (struct_find_qname(qq) >= 0 || typedef_find_qname(qq)) return true;
+        if (struct_find_qname(qq) >= 0 || typedef_find_qname(qq) ||
+            cpp_find_class_template(qq) >= 0) return true;
     }
     return false;
 }
@@ -5912,7 +5926,12 @@ static void parse_tu_items(bool in_block) {
                     tmpl.nparams++;
                     if (accept(TOP_ASSIGN)) {
                         if (tmpl.param_is_value[pi]) {
+                            int saved_floor = tpl_arg_paren_floor;
+                            tpl_arg_paren_floor = expr_paren_depth;
+                            tpl_arg_depth++;
                             tmpl.param_value_exprs[pi] = parse_assign_expr();
+                            tpl_arg_depth--;
+                            tpl_arg_paren_floor = saved_floor;
                         } else {
                             bool okd = false;
                             tmpl.param_defaults[pi] = parse_type_name(&okd);
@@ -6369,7 +6388,7 @@ static void parse_tu_items(bool in_block) {
                     tmpl.ns_id = gns;
                     goto spec_done;
                 }
-                if (strchr(d.name, '<'))
+                if (strchr(d.name, '<') && strncmp(d.name, "operator", 8))
                     cpp_die(line, "explicit template specializations are not supported yet");
                 char qns[128], shortname[128];
                 split_qualified(d.name, qns, sizeof(qns), shortname, sizeof(shortname));
@@ -6539,9 +6558,36 @@ static void parse_tu_items(bool in_block) {
                 expect(TOP_SEMI, "';' after using alias");
                 continue;
             }
-            while (cur()->kind != TOP_SEMI && cur()->kind != TOP_EOF) advance();
-            expect(TOP_SEMI, "';' after using declaration");
-            continue;
+            {
+                char qname[256] = "";
+                if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
+                while (cur()->kind == TOP_IDENT) {
+                    if (qname[0] && strcmp(qname, "::")) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
+                    strncat(qname, cur()->text, sizeof(qname) - strlen(qname) - 1);
+                    advance();
+                    if (!accept(TOP_COLONCOLON)) break;
+                }
+                expect(TOP_SEMI, "';' after using declaration");
+                const char *qq = qname;
+                if (qq[0] == ':' && qq[1] == ':') qq += 2;
+                const char *last = qq;
+                for (const char *q = qq; *q; q++)
+                    if (q[0] == ':' && q[1] == ':') last = q + 2;
+                CppTypedef *td = typedef_find_qname(qq);
+                if (td) {
+                    typedef_add(last, td->type);
+                } else {
+                    int sid = struct_find_qname(qq);
+                    if (sid >= 0) {
+                        CppType tt = cpp_type_scalar(TY_VOID);
+                        tt.struct_id = sid;
+                        typedef_add(last, tt);
+                    } else {
+                        using_record(P->parse_cur_ns, qname, false);
+                    }
+                }
+                continue;
+            }
         }
         if (is_ident("static_assert") || is_ident("_Static_assert")) {
             advance();
