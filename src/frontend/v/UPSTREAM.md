@@ -1,20 +1,22 @@
 # Reference V compatibility notes
 
-**14 of 44 upstream findings remain open as of 2026-12-26.** The latest
-checks on [V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad)
-found three more ARM64 issues involving maps in interfaces, closures
-passed through `voidptr` and saved return values in `defer`. The eleven
-earlier findings also reproduced on this revision.
+**All 44 findings from the December 26 review have upstream fixes.**
+On December 27, 2026, we checked the 14 previously open findings on
+[V `48c29ff913`](https://github.com/vlang/v/commit/48c29ff91337ab70897af1bceca1d59652fcda20).
+All 12 standalone examples produced the expected output with Clang and
+native ARM64 on macOS. Both autofree tests passed with `VJOBS=1` and `VJOBS=4`.
+
+The failure descriptions for those findings refer to
+[V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad)
+unless another revision is named.
+
 Unless specified, the checks use macOS ARM64 with
 `v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`.
 
-The previous 30 fixes
-are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
+The previous 30 fixes are in
+[V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
 The 31 example programs for those findings produced matching output with
-Clang and native ARM64 on macOS. The failure descriptions refer to the
-older revisions named in each section.
-
-CFabric matches the 31 examples for the merged fixes on macOS ARM64.
+Clang, native ARM64 and CFabric on macOS ARM64.
 
 ## Language suite on V `b4ad92c93d`
 
@@ -28,7 +30,7 @@ A CFabric failure alone does not establish an upstream issue.
 
 ## ARM64 fails to recognize a map in an empty interface
 
-**Proposed fix in [vlang/v#36272](https://github.com/vlang/v/pull/36272)**
+**Fixed in [vlang/v#36272](https://github.com/vlang/v/pull/36272)**
 
 Native ARM64 prints `-1` because the type check fails. Clang and CFabric
 print `2`. Passing `Value(values)` explicitly gives the same discrepancy.
@@ -52,7 +54,7 @@ fn main() {
 
 ## ARM64 crashes when a capturing closure passes through voidptr
 
-**Proposed fix in [vlang/v#36274](https://github.com/vlang/v/pull/36274)**
+**Fixed in [vlang/v#36274](https://github.com/vlang/v/pull/36274)**
 
 On two runs, `v -gc none -b arm64 run main.v` exited with status 139
 without printing a result. Clang and CFabric print `42`. Calling `cb(2)`
@@ -78,7 +80,7 @@ fn main() {
 
 ## ARM64 rejects saved return values in defer
 
-**Proposed fix in [vlang/v#36273](https://github.com/vlang/v/pull/36273)**
+**Fixed in [vlang/v#36273](https://github.com/vlang/v/pull/36273)**
 
 The native backend reports that `$res()` is unsupported at the first
 indexed read. Clang and CFabric print `41`, `42` and `83` on separate
@@ -104,7 +106,7 @@ fn main() {
 
 ## ARM64 reads the first embedded struct when a call needs the second
 
-**Proposed fix in [vlang/v#36263](https://github.com/vlang/v/pull/36263)**
+**Fixed in [vlang/v#36263](https://github.com/vlang/v/pull/36263)**
 
 On V `b4ad92c93d`, native ARM64 prints `11` twice, taking the value from
 `Padding`. Clang and CFabric print `42` twice. Explicitly selecting the
@@ -135,7 +137,7 @@ It passes with `-cc clang` and under CFabric.
 
 ## A second record alias loses static methods
 
-**Proposed fix in [vlang/v#36264](https://github.com/vlang/v/pull/36264)**
+**Fixed in [vlang/v#36264](https://github.com/vlang/v/pull/36264)**
 
 The upstream [static method test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/fns/static_method_as_map_arg_test.v)
 checks one alias. On V `b4ad92c93d`, changing `Second.from` below to
@@ -166,7 +168,7 @@ with `println(Second.from(7).n)` makes both V backends report that
 
 ## ARM64 drops positional values in generic initializers
 
-**Proposed fix in [vlang/v#36265](https://github.com/vlang/v/pull/36265)**
+**Fixed in [vlang/v#36265](https://github.com/vlang/v/pull/36265)**
 
 On V `b4ad92c93d`, Clang and CFabric print `3`, `3.0` and `[3, 5]`.
 Native ARM64 prints `0`, `0.0` and `[0, 0]`. The nonzero initializers
@@ -196,7 +198,10 @@ passes when both arrays are empty.
 
 ## Autofree counts change with the number of compiler jobs
 
-**Proposed fix in [vlang/v#35873](https://github.com/vlang/v/pull/35873)**
+**Fixed in [vlang/v#36413](https://github.com/vlang/v/pull/36413)**
+
+The merged fix adapts [vlang/v#35873](https://github.com/vlang/v/pull/35873),
+which closed without merging.
 
 The upstream [pop loop test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/autofree_pop_in_loop_test.v)
 compiles the same program twice. Between `BEGIN pop` and `END pop`,
@@ -206,7 +211,7 @@ runs. The outer test fails at line 98 when it checks the counts.
 
 ## Autofree counts disagree for a returned array alias
 
-**Proposed fix in [vlang/v#36268](https://github.com/vlang/v/pull/36268)**
+**Fixed in [vlang/v#36268](https://github.com/vlang/v/pull/36268)**
 
 The [returned columns test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/autofree_returned_columns_fresh_test.v)
 fails at line 174. In the `alias` region, `alias_columns()` reserves
@@ -216,8 +221,8 @@ frees with either one or four compiler jobs. The imbalance also reproduces
 with just the column types, `names`, `alias()` and `alias_columns()`
 and a main function that calls `assert alias() == 2` between the markers.
 
-Both autofree tests fail under CFabric and directly under V. Run these
-commands from the V checkout to reproduce without CFabric.
+Both autofree tests failed under CFabric and directly under V `b4ad92c93d`.
+Run them from the V checkout to check the reference compiler directly.
 
 ```sh
 ./v -gc none -cc clang vlib/v/tests/autofree_pop_in_loop_test.v
@@ -230,7 +235,7 @@ only. They do not establish which allocations survive program exit.
 
 ## Clang sign-extends high octal rune escapes
 
-**Proposed fix in [vlang/v#36267](https://github.com/vlang/v/pull/36267)**
+**Fixed in [vlang/v#36267](https://github.com/vlang/v/pull/36267)**
 
 CFabric and native ARM64 print `128`, `255`, `255`. V with Clang prints
 `-128`, `-1`, `255`. The generated C emits the octal literals as
@@ -248,7 +253,7 @@ fn main() {
 
 ## Returning a converted interface pointer loses its fields
 
-**Proposed fix in [vlang/v#35835](https://github.com/vlang/v/pull/35835)**
+**Fixed in [vlang/v#35835](https://github.com/vlang/v/pull/35835)**
 
 CFabric prints `one` and `second`. On macOS ARM64, both
 `v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`
@@ -281,7 +286,7 @@ fn main() {
 
 ## Printing a narrowed sum alias pointer mistakes zero for nil
 
-**Proposed fix in [vlang/v#35836](https://github.com/vlang/v/pull/35836)**
+**Fixed in [vlang/v#35836](https://github.com/vlang/v/pull/35836)**
 
 On macOS ARM64, both `v -gc none -cc clang run main.v` and
 `v -gc none -b arm64 run main.v` print `&nil`. The pointer refers to a
@@ -308,7 +313,7 @@ exit with signal 11**. CFabric prints `256`. With zero, interpolation
 
 ## A computed u128 range bound loses its high word
 
-**Proposed fix in [vlang/v#35837](https://github.com/vlang/v/pull/35837)**
+**Fixed in [vlang/v#35837](https://github.com/vlang/v/pull/35837)**
 
 The three values in this half-open range straddle 2^64. CFabric prints
 `3`. On macOS ARM64, `v -gc none -cc clang run main.v` prints `0`.
@@ -333,7 +338,7 @@ Binding `end := start + 3` before the loop and iterating over
 
 ## ARM64 loses the sum type tag when printing a mutable loop binding
 
-**Proposed fix in [vlang/v#35838](https://github.com/vlang/v/pull/35838)**
+**Fixed in [vlang/v#35838](https://github.com/vlang/v/pull/35838)**
 
 The [mutable iteration case](https://github.com/vlang/v/blob/aa13c8111c/vlib/v/tests/aliases/alias_smartcast_str_test.v)
 expects `AliasValue(Value(5))`. With `-gc none`, Clang prints that value and
@@ -356,7 +361,7 @@ fn main() {
 
 ## Compound assignment to a mutable sum parameter updates the wrong value
 
-**Proposed fix in [vlang/v#36266](https://github.com/vlang/v/pull/36266)**
+**Fixed in [vlang/v#36266](https://github.com/vlang/v/pull/36266)**
 
 On macOS ARM64, CFabric prints `true`. With V `aa13c8111c`,
 `v -gc none -cc clang run main.v` generates `*value += (CounterValue){...}`.
