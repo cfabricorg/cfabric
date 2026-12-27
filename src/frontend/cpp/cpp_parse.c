@@ -1217,10 +1217,9 @@ static CppExpr *parse_unary_expr(void) {
     if (is_ident("noexcept")) {
         advance();
         expect(TOP_LPAREN, "'(' after noexcept");
-        (void)parse_expr(true);
+        CppExpr *e = new_expr(CE_NOEXCEPT, line);
+        e->a = parse_expr(true);
         expect(TOP_RPAREN, "')' after noexcept operand");
-        CppExpr *e = new_expr(CE_INT, line);
-        e->ival = 1;
         e->type = cpp_type_scalar(TY_BOOL);
         return e;
     }
@@ -2956,7 +2955,7 @@ static void parse_aggregate_members(CppStruct *s) {
                 bool fvar = false;
                 parse_params(fparams, &fnp, &fvar);
                 accept_ident("const");
-                accept_ident("noexcept");
+                bool fnoex = accept_ident("noexcept");
                 if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
                 CppStmt *fbody = NULL;
                 bool fdefined = false;
@@ -2965,6 +2964,7 @@ static void parse_aggregate_members(CppStruct *s) {
                 else if (cur()->kind == TOP_LBRACE) { fbody = parse_stmt(); fdefined = true; }
                 else cpp_die(cur()->line, "expected friend function body or ';'");
                 CppFunction *fn = fn_register();
+                fn->is_noexcept = fnoex;
                 snprintf(fn->name, sizeof(fn->name), "%s", fname);
                 cpp_ns_path(P, P->parse_cur_ns, fn->ns, sizeof(fn->ns), false);
                 fn->ns_id = P->parse_cur_ns;
@@ -3252,7 +3252,7 @@ static void parse_aggregate_members(CppStruct *s) {
             int np = 0;
             bool var = false;
             parse_params(params, &np, &var);
-            accept_ident("noexcept");
+            bool dnoex = accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
             CppStmt *body = NULL;
             bool is_defined = false;
@@ -3260,9 +3260,12 @@ static void parse_aggregate_members(CppStruct *s) {
             else if (cur()->kind == TOP_SEMI) advance();
             else if (cur()->kind == TOP_LBRACE) { body = parse_stmt(); is_defined = true; }
             else cpp_die(cur()->line, "expected destructor body or ';'");
-            register_member_function(s, cpp_type_scalar(TY_VOID), dname, false,
+            {
+                CppFunction *dfn = register_member_function(s, cpp_type_scalar(TY_VOID), dname, false,
                                      params, np, var, body, is_defined, false, NULL, 0,
                                      cur_access, flags.is_virtual, false, cur()->line);
+                dfn->is_noexcept = dnoex;
+            }
             continue;
         }
 
@@ -3394,7 +3397,7 @@ static void parse_aggregate_members(CppStruct *s) {
             /* trailing qualifiers */
             accept_ident("const");
             accept_ident("volatile");
-            accept_ident("noexcept");
+            bool mnoex = accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
             accept_ident("override");
             accept_ident("final");
@@ -3416,6 +3419,7 @@ static void parse_aggregate_members(CppStruct *s) {
                                          NULL, false, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
                     if (is_conv_member) rfn->is_conversion = true;
+                    rfn->is_noexcept = mnoex;
                 }
                 continue;
             }
@@ -3426,6 +3430,7 @@ static void parse_aggregate_members(CppStruct *s) {
                                          NULL, false, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
                     if (is_conv_member) rfn->is_conversion = true;
+                    rfn->is_noexcept = mnoex;
                 }
                 continue;
             }
@@ -3436,6 +3441,7 @@ static void parse_aggregate_members(CppStruct *s) {
                                          body, true, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
                     if (is_conv_member) rfn->is_conversion = true;
+                    rfn->is_noexcept = mnoex;
                 }
                 continue;
             }
@@ -4864,6 +4870,7 @@ typedef struct {
     int fn_ret_ptr;    /* stars before the parenthesised declarator (return ptrs) */
     int fn_ret_ref;    /* ref kind before the parens, for the return type */
     bool is_conv;
+    bool is_noexcept;
     CppType conv_type;
 } Declarator;
 
@@ -5086,7 +5093,7 @@ suffixes:
     if (d->is_function) {
         accept_ident("const");
         accept_ident("volatile");
-        accept_ident("noexcept");
+        if (accept_ident("noexcept")) d->is_noexcept = true;
         if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN); /* noexcept(...) */
         accept_ident("override");
         accept_ident("final");
@@ -5214,10 +5221,35 @@ static CppExpr *parse_static_assert_tail(int line, char *msg, size_t msgcap) {
     return cond;
 }
 
+static bool expr_has_noexcept(CppExpr *e) {
+    if (!e) return false;
+    if (e->kind == CE_NOEXCEPT) return true;
+    if (expr_has_noexcept(e->a) || expr_has_noexcept(e->b) || expr_has_noexcept(e->c))
+        return true;
+    for (int i = 0; i < e->nargs && e->args; i++)
+        if (expr_has_noexcept(e->args[i])) return true;
+    return false;
+}
+
 static void check_static_assert_now(CppExpr *cond, const char *msg, int line) {
     int64_t v;
-    if (cond && cpp_const_eval_expr(cond, &v) && !v)
+    if (cond && expr_has_noexcept(cond)) {
+        /* undecidable at parse time; recorded below for lowering */
+    } else if (cond && cpp_const_eval_expr(cond, &v) && !v)
         cpp_die(line, "static_assert failed: %s", msg && msg[0] ? msg : "(no message)");
+    if (cond && tpl_active_count == 0 && expr_has_noexcept(cond)) {
+        /* cannot decide at parse time (needs types): defer to lowering */
+        if (P->ndef_assert >= P->def_assert_cap) {
+            P->def_assert_cap = P->def_assert_cap ? P->def_assert_cap * 2 : 8;
+            P->deferred_asserts = realloc(P->deferred_asserts,
+                                          (size_t)P->def_assert_cap * sizeof(CppExpr *));
+        }
+        if (msg && cond->kind != CE_IDENT && cond->kind != CE_SCOPE_IDENT &&
+            cond->kind != CE_CALL && cond->kind != CE_MEMBER)
+            snprintf(cond->name, sizeof(cond->name), "%s", msg);
+        cond->line = line;
+        P->deferred_asserts[P->ndef_assert++] = cond;
+    }
 }
 
 static CppStmt *new_stmt(int kind, int line) {
@@ -6021,6 +6053,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     }
     fn->variadic = d->variadic;
     fn->is_conversion = d->is_conv;
+    fn->is_noexcept = d->is_noexcept;
     for (int i = 0; i < d->nparams; i++) fn->params[i + this_off] = d->params[i];
     fn->body = body;
     fn->defined = has_body || (pure_or_defaulted && is_ctor);

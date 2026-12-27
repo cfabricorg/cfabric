@@ -1037,6 +1037,7 @@ static CppVar *var_lookup_scoped(const char *name) {
 }
 
 static bool const_eval_local(CppExpr *e, int64_t *out);
+static bool expr_noexcept(CppExpr *e);
 static int64_t const_lookup_scoped(const char *name, bool *found) {
     *found = false;
     {
@@ -1100,6 +1101,18 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
             *out = v->const_value;
             return true;
         }
+        if (v && v->is_global) {
+            /* template-static/trait var: evaluate its backing global's
+             * initializer (e.g. deferred CE_TRAITVAL) instead of falling
+             * through to a same-named prototype global below */
+            for (int i = 0; i < TU->nglobal; i++) {
+                CppGlobal *g = &TU->globals[i];
+                if (g->allocated && g->off == v->goff && g->init &&
+                    cpp_const_eval_expr(g->init, out))
+                    return true;
+            }
+            return false;
+        }
         /* global const with a constant initializer */
         for (int i = 0; i < TU->nglobal; i++) {
             CppGlobal *g = &TU->globals[i];
@@ -1115,6 +1128,10 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
     }
     if (e->kind == CE_INT || e->kind == CE_CHAR) {
         *out = e->ival;
+        return true;
+    }
+    if (e->kind == CE_NOEXCEPT) {
+        *out = expr_noexcept(e->a) ? 1 : 0;
         return true;
     }
     if (e->kind == CE_TRAITVAL) {
@@ -9365,6 +9382,139 @@ static CppValue lower_complex_binop(CppExpr *e, CppValue vl, CppValue vr) {
     return make_value(addr, rt2);
 }
 
+
+static CppFunction *find_fn_by_qname(const char *qname) {
+    const char *last = qname;
+    for (const char *q = qname; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    CppFunction *plain = NULL;
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *f = &TU->fns[i];
+        if (f->is_tpl_prototype) continue;
+        if (strcmp(f->name, last)) continue;
+        if (strstr(qname, "::")) {
+            char full[384];
+            if (f->ns[0]) snprintf(full, sizeof(full), "%s::%s", f->ns, f->name);
+            else snprintf(full, sizeof(full), "%s", f->name);
+            if (!strcmp(full, qname)) return f;
+        }
+        if (!plain) plain = f;
+    }
+    return plain;
+}
+
+static bool args_noexcept(CppExpr *e) {
+    for (int i = 0; i < e->nargs && e->args; i++)
+        if (!expr_noexcept(e->args[i])) return false;
+    return true;
+}
+
+/* noexcept(expr) evaluation: structural, with type probes only when
+ * variable scopes are live (nvars > 0); otherwise unknown types are
+ * treated optimistically. */
+static bool expr_noexcept(CppExpr *e) {
+    if (!e) return true;
+    bool may_probe = nvars > 0;
+    switch (e->kind) {
+    case CE_INT: case CE_FLOAT: case CE_CHAR: case CE_STR:
+    case CE_IDENT: case CE_SCOPE_IDENT: case CE_THIS:
+    case CE_SIZEOF: case CE_TYPEID:
+        return true;
+    case CE_NOEXCEPT:
+        return true; /* evaluating noexcept itself cannot throw */
+    case CE_THROW:
+        return false;
+    case CE_NEW:
+        return false;
+    case CE_CALL: {
+        CppExpr *callee = e->a;
+        if (!args_noexcept(e)) return false;
+        if (!callee) return true;
+        if (callee->kind == CE_LAMBDA) return true;
+        if (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) {
+            const char *last = callee->name;
+            for (const char *q = callee->name; *q; q++)
+                if (q[0] == ':' && q[1] == ':') last = q + 2;
+            if (!strcmp(last, "move") || !strcmp(last, "forward")) return true;
+            if (!strcmp(last, "get") && strstr(callee->name, "std::")) return true;
+            CppFunction *f = find_fn_by_qname(callee->name);
+            if (f) return f->is_noexcept;
+            return true; /* extern/builtin C function */
+        }
+        if (callee->kind == CE_MEMBER) {
+            if (!may_probe) return true;
+            CppValue ov = probe_expr_type(callee->a);
+            const char *mn = callee->name;
+            if (mn[0] == '-') mn += 2;
+            else if (mn[0] == '.') mn += 1;
+            if (ov.type.struct_id >= 0 && ov.type.ptr == 0) {
+                CppStruct *s = &TU->structs[ov.type.struct_id];
+                if (s->is_string || s->is_stringstream) {
+                    return !strcmp(mn, "size") || !strcmp(mn, "length") ||
+                           !strcmp(mn, "empty") || !strcmp(mn, "c_str") ||
+                           !strcmp(mn, "data") || !strcmp(mn, "capacity") ||
+                           !strcmp(mn, "max_size") || !strcmp(mn, "begin") ||
+                           !strcmp(mn, "end") || !strcmp(mn, "cbegin") ||
+                           !strcmp(mn, "cend");
+                }
+                if (s->is_vector || s->is_list || s->is_set || s->is_map ||
+                    s->is_forward_list || s->is_array || s->is_initializer_list) {
+                    return !strcmp(mn, "size") || !strcmp(mn, "empty") ||
+                           !strcmp(mn, "data") || !strcmp(mn, "begin") ||
+                           !strcmp(mn, "end") || !strcmp(mn, "cbegin") ||
+                           !strcmp(mn, "cend") || !strcmp(mn, "front") ||
+                           !strcmp(mn, "back") || !strcmp(mn, "max_size");
+                }
+                if (s->is_complex || s->is_pair || s->is_tuple || s->is_bitset) {
+                    return !strcmp(mn, "real") || !strcmp(mn, "imag") ||
+                           !strcmp(mn, "conj") || !strcmp(mn, "norm") ||
+                           !strcmp(mn, "count") || !strcmp(mn, "size") ||
+                           !strcmp(mn, "empty") || !strcmp(mn, "test") ||
+                           !strcmp(mn, "all") || !strcmp(mn, "any") ||
+                           !strcmp(mn, "none") || !strcmp(mn, "flip");
+                }
+                int uowner = -1;
+                CppFunction *mf = find_method_full(ov.type.struct_id, mn, NULL, 0, 0, &uowner);
+                if (mf) return mf->is_noexcept;
+                return true;
+            }
+            return true;
+        }
+        return false; /* indirect/function-pointer call */
+    }
+    case CE_BIN: {
+        if (!expr_noexcept(e->a) || !expr_noexcept(e->b)) return false;
+        if (may_probe && (e->op == TOP_PLUS || e->op == TOP_EQ || e->op == TOP_NE ||
+                          e->op == TOP_LT || e->op == TOP_GT || e->op == TOP_LE ||
+                          e->op == TOP_GE)) {
+            CppValue pl = probe_expr_type(e->a);
+            CppValue pr = probe_expr_type(e->b);
+            if (type_is_string(&pl.type) || type_is_string(&pr.type)) return false;
+        }
+        return true;
+    }
+    case CE_ASSIGN:
+        return expr_noexcept(e->a) && expr_noexcept(e->b);
+    case CE_UN:
+        return expr_noexcept(e->a);
+    case CE_CAST:
+        return expr_noexcept(e->a);
+    case CE_TERN:
+        return expr_noexcept(e->a) && expr_noexcept(e->b) && expr_noexcept(e->c);
+    case CE_DELETE:
+        return expr_noexcept(e->a);
+    case CE_MEMBER:
+    case CE_INDEX:
+    case CE_POST:
+        return expr_noexcept(e->a);
+    default:
+        if (!expr_noexcept(e->a)) return false;
+        if (!expr_noexcept(e->b)) return false;
+        if (!expr_noexcept(e->c)) return false;
+        return args_noexcept(e);
+    }
+}
+
 static CppValue lower_expr(CppExpr *e) {
     if (!e) return make_value(const_int(0), cpp_type_scalar(TY_I64));
     switch (e->kind) {
@@ -10441,6 +10591,8 @@ static CppValue lower_expr(CppExpr *e) {
             return make_value(convert_wire(zw, &zt, &zt, e->line), zt);
         }
     }
+    case CE_NOEXCEPT:
+        return make_value(const_int(expr_noexcept(e->a) ? 1 : 0), cpp_type_scalar(TY_BOOL));
     case CE_SIZEOF: {
         uint32_t sz;
         if (!e->a) {
@@ -10742,7 +10894,7 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
         rt.is_decltype_auto = false;
         rt.ptr += t.ptr;
         if (t.is_ref) { rt.is_ref = 1; rt.ref_kind = t.ref_kind; }
-        else if (v.lvalue) { rt.is_ref = 1; rt.ref_kind = 1; }
+        else if (v.lvalue && !rt.is_ref) { rt.is_ref = 1; rt.ref_kind = 1; }
         rt.is_const = t.is_const;
         rt.is_volatile = t.is_volatile;
         return rt;
@@ -10758,7 +10910,7 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
         rt.is_auto = false;
         rt.ptr += t.ptr;
         if (t.is_ref) { rt.is_ref = 1; rt.ref_kind = t.ref_kind; }
-        else if (v.lvalue) { rt.is_ref = 1; rt.ref_kind = 1; }
+        else if (v.lvalue && !rt.is_ref) { rt.is_ref = 1; rt.ref_kind = 1; }
         return rt;
     }
     return t;
@@ -12676,6 +12828,22 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
               TU->structs[tu->fns[i].this_struct].is_tpl_prototype))
             lower_function(&tu->fns[i]);
     emit_init_globals_core();
+    /* deferred static_asserts containing noexcept(): decide now that
+     * globals/types are available */
+    for (int i = 0; i < TU->ndef_assert; i++) {
+        CppExpr *cond = TU->deferred_asserts[i];
+        int saved_nv9 = nvars;
+        int saved_ns9 = cur_fn_ns;
+        cur_fn_ns = 0;
+        push_global_vars();
+        int64_t v9;
+        bool ok9 = cpp_const_eval_expr(cond, &v9);
+        nvars = saved_nv9;
+        cur_fn_ns = saved_ns9;
+        if (ok9 && !v9)
+            cpp_die(cond->line, "static_assert failed: %s",
+                    cond->name[0] ? cond->name : "(no message)");
+    }
 }
 
 void cpp_compile_pipeline(const char *source, const char *path) {

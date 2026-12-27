@@ -154,7 +154,7 @@ enum CppExprKind {
     CE_ASSIGN, CE_CALL, CE_INDEX, CE_MEMBER, CE_CAST, CE_TERN, CE_SIZEOF,
     CE_NEW, CE_DELETE, CE_SCOPE_IDENT, CE_INITLIST, CE_THIS, CE_MEMBERPTR,
     CE_THROW, CE_STMTEXPR, CE_TYPEID, CE_LAMBDA, CE_TRAITVAL,
-    CE_REALPART, CE_IMAGPART
+    CE_REALPART, CE_IMAGPART, CE_NOEXCEPT
 };
 
 typedef struct {
@@ -265,6 +265,7 @@ typedef struct CppFunction {
     bool is_virtual;
     bool is_static_member;
     bool is_conversion;   /* operator T() */
+    bool is_noexcept;     /* declared noexcept */
     bool is_lambda_op;    /* synthesized lambda operator() */
     CppLambdaCapture *lam_caps;
     int nlam_caps;
@@ -347,6 +348,8 @@ typedef struct {
 } CppPendingConst;
 
 typedef struct CppTU {
+    CppExpr **deferred_asserts; /* static_asserts containing noexcept() */
+    int ndef_assert, def_assert_cap;
     CppFunction *fns;
     int nfn, fn_cap;
     CppFnSig *fn_sigs;
