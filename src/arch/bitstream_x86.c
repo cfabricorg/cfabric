@@ -510,6 +510,7 @@ static bool x86_handles_fp(uint8_t op) {
     switch (op) {
     case OP_CONST: case OP_FFLOP_RD: case OP_FFLOP_WR: case OP_RET:
     case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
+    case OP_FMIN: case OP_FMAX:
     case OP_FNEG: case OP_FABS: case OP_FSQRT: case OP_FCMP:
     case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
     case OP_F32_TO_F64: case OP_F64_TO_F32:
@@ -808,6 +809,24 @@ static void emit_core_code(IPCore *core) {
         }
 
 
+        case OP_FMIN: case OP_FMAX: {
+            bool f32 = node_f32(n);
+            /* FCOM, FNSTSW, SAHF: select the second operand on unordered
+             * and equal comparisons, matching the original conditional. */
+            fp_load(fp_disp(&g_cf.nodes[n->in1]), f32);
+            fp_load(fp_disp(&g_cf.nodes[n->in0]), f32);
+            eb(0xd8); eb(0xd1);
+            eb(0xdf); eb(0xe0); eb(0x9e);
+            eb(0x7a); eb(2); /* jp second */
+            eb(op == OP_FMIN ? 0x72 : 0x77); eb(4);
+            eb(0xdd); eb(0xd8); /* fstp st(0) */
+            eb(0xeb); eb(2);
+            eb(0xdd); eb(0xd9); /* fstp st(1) */
+            int32_t dst = dst_fp_disp(n);
+            if (dst != INT32_MIN) fp_store(dst, f32);
+            else { eb(0xdd); eb(0xd8); }
+            break;
+        }
         case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: {
             bool f32 = node_f32(n);
             uint8_t sub = op == OP_FADD ? 0 : op == OP_FMUL ? 1 : op == OP_FSUB ? 4 : 6;
