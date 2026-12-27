@@ -1239,7 +1239,7 @@ CppTok cpp_next_token(void) {
                 /* could be hex float; treat hex int unless '.'/'p' follows */
                 const char *q = p + 2;
                 bool hexfloat = false;
-                while (isxdigit((unsigned char)*q)) q++;
+                while (isxdigit((unsigned char)*q) || *q == '\'') q++;
                 if (*q == '.' || *q == 'p' || *q == 'P') hexfloat = true;
                 if (!hexfloat) {
                     f->p = p + 2;
