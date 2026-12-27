@@ -3610,6 +3610,26 @@ print(tools.count, tools[0].run(), tools[1].run(), tools[2].run())
     assert r.returncode == 0 and r.stdout == "3 2 6 9\n", (r.stdout, r.stderr)
 
 
+def check_float():
+    source = r"""func embeddings() async throws -> [[Float]] {
+    let v: [[Float]] = [[1.5, 2], [3.25, -0.5]]
+    return v
+}
+let matrix = try await embeddings()
+let x: Float = 16777216
+print(x + 1 == x, Double(x) + 1 > Double(x))
+let first = matrix[0]
+let second = matrix[1]
+print(Double(first[0] * second[0]) == 4.875, second[1] < 0, Float(2) == first[1])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\ntrue true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6713,6 +6733,7 @@ def run_fast_tier(s2_cases):
     check_generic_nil()
     check_generic_array_result()
     check_protocol_array()
+    check_float()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

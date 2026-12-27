@@ -114,6 +114,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_NSSTRING, 0, 0);
     if (p->imports_foundation && (!strcmp(name, "NSLock") || !strcmp(name, "NSRecursiveLock")))
         return sw_type_intern(p, SW_T_LOCK, !strcmp(name, "NSRecursiveLock"), 0);
+    if (!strcmp(name, "Float")) return SW_TYPE_FLOAT;
     if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
     if (!strcmp(name, "UInt8")) return sw_type_intern(p, SW_T_UINT8, 0, 0);
     if (!strcmp(name, "UInt32") || (p->imports_power &&
@@ -631,6 +632,8 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         if (init) return sw_call_flat(p, init->core, v.w, v.n, want, NULL, 0, line);
     }
     if (wt->kind == SW_T_SET && v.array_literal) return sw_make_set(p, want, v, line);
+    if (want == SW_TYPE_FLOAT && (v.integer_literal || v.float_literal))
+        return sw_float_convert(p, v, want, line);
     if (want == SW_TYPE_DOUBLE && v.type == SW_TYPE_INT && v.integer_literal) {
         uint16_t fp = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
         return (SwVal){.type = want, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
@@ -901,7 +904,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_BOOL: case SW_T_STRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_UINT64:
-        case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
+        case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_ANY: case SW_T_VALUE_ARRAY: case SW_T_DICT: case SW_T_PROTOCOL:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
         default: break;
         }
@@ -1296,6 +1299,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     if (ty->kind == SW_T_INT) snprintf(out, cap, "Int");
     else if (ty->kind == SW_T_ANY) snprintf(out, cap, "Any");
     else if (ty->kind == SW_T_NSNULL) snprintf(out, cap, "NSNull");
+    else if (ty->kind == SW_T_FLOAT) snprintf(out, cap, "Float");
     else if (ty->kind == SW_T_DOUBLE) snprintf(out, cap, "Double");
     else if (ty->kind == SW_T_UINT8) snprintf(out, cap, "UInt8");
     else if (ty->kind == SW_T_UINT32) snprintf(out, cap, "UInt32");

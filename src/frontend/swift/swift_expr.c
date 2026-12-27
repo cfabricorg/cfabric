@@ -1978,6 +1978,32 @@ uint16_t sw_double_bits(SwiftParser *p, uint16_t wire, int to_float) {
                    addr, WIRE_NONE, WIRE_NONE, 0);
 }
 
+/* Use the existing Double transport for an exactly widened binary32.
+ * Round each Float operation at its original precision before widening. */
+static uint16_t sw_single(uint16_t fp) {
+    return sw_node(OP_F64_TO_F32, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0, fp, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static SwVal sw_fp_result(SwiftParser *p, int type, uint16_t fp) {
+    if (type == SW_TYPE_FLOAT)
+        fp = sw_node(OP_F32_TO_F64, FLAG_PURE | FLAG_FLOAT, 0, fp, WIRE_NONE, WIRE_NONE, 0);
+    return (SwVal){.type = type, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
+}
+
+SwVal sw_float_convert(SwiftParser *p, SwVal value, int type, int line) {
+    if (value.type == SW_TYPE_FLOAT || value.type == SW_TYPE_DOUBLE) {
+        if (type == SW_TYPE_DOUBLE || value.type == SW_TYPE_FLOAT)
+            return (SwVal){.type = type, .n = 1, .w = {value.w[0]}};
+        return sw_fp_result(p, type, sw_single(sw_double_bits(p, value.w[0], 1)));
+    }
+    int uns = value.type >= 0 && p->types[value.type].kind == SW_T_UINT64;
+    if (!uns && value.type != SW_TYPE_INT) sw_die(line, "%s requires a numeric value",
+                                                  type == SW_TYPE_FLOAT ? "Float" : "Double");
+    int flags = FLAG_PURE | FLAG_FLOAT | (type == SW_TYPE_FLOAT ? FLAG_F32 : 0);
+    uint16_t fp = sw_node(uns ? OP_UTOF : OP_ITOF, flags, 0, value.w[0], WIRE_NONE, WIRE_NONE, 0);
+    return sw_fp_result(p, type, fp);
+}
+
 static SwVal sw_make_uuid(SwiftParser *p, int line) {
     CType ptr = {.base = TY_VOID, .ptr_depth = 1};
     uint16_t addr = sw_stack_buffer(p, 16);
@@ -2255,7 +2281,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
         return sw_array_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
-        p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY &&
+        (p->types[type].inner == SW_TYPE_FLOAT || p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
@@ -2426,7 +2452,7 @@ SwVal sw_primary(SwiftParser *p) {
     }
     if (tok.kind == SW_DOUBLE) {
         sw_next(&p->lex);
-        return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_const(tok.value)}};
+        return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .float_literal = 1, .w = {sw_const(tok.value)}};
     }
     if (tok.kind == SW_INT || tok.kind == SW_UINT) {
         sw_next(&p->lex);
@@ -2736,15 +2762,11 @@ SwVal sw_primary(SwiftParser *p) {
             lock.w[0] = sw_make_lock(p, lock.type, line);
             return lock;
         }
-        if (!strcmp(tok.text, "Double") && !sw_find_var(p, "Double") && sw_accept_sym(p, "(")) {
+        if ((!strcmp(tok.text, "Double") || !strcmp(tok.text, "Float")) &&
+            !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
             SwVal arg = sw_expr(p, 1);
             sw_expect_sym(p, ")");
-            if (arg.type == SW_TYPE_DOUBLE) return arg;
-            int uns = arg.type >= 0 && p->types[arg.type].kind == SW_T_UINT64;
-            if (!uns && arg.type != SW_TYPE_INT) sw_die(line, "Double requires a numeric value");
-            uint16_t fp = sw_node(uns ? OP_UTOF : OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0,
-                                  arg.w[0], WIRE_NONE, WIRE_NONE, 0);
-            return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
+            return sw_float_convert(p, arg, !strcmp(tok.text, "Float") ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
         }
         if (!strcmp(tok.text, "OpaquePointer") && !(g_cf.cli_flags & CLI_VERILOG) &&
             !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
@@ -4103,7 +4125,7 @@ SwVal sw_unary(SwiftParser *p) {
         int line = p->lex.t.line;
         sw_next(&p->lex);
         SwVal value = sw_unary(p);
-        if (value.type == SW_TYPE_DOUBLE) {
+        if (value.type == SW_TYPE_DOUBLE || value.type == SW_TYPE_FLOAT) {
             value.w[0] = sw_node(OP_XOR, FLAG_PURE, 0, value.w[0], sw_const(INT64_MIN), WIRE_NONE, 0);
             sw_nest_leave(p);
             return value;
@@ -4395,10 +4417,11 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (!left_time || !right_time || (!is_order && !is_eq))
             sw_die(line, "unsupported ContinuousClock.Instant operation");
     }
-    int fp = left.type == SW_TYPE_DOUBLE || right.type == SW_TYPE_DOUBLE;
+    int single = left.type == SW_TYPE_FLOAT || right.type == SW_TYPE_FLOAT;
+    int fp = single || left.type == SW_TYPE_DOUBLE || right.type == SW_TYPE_DOUBLE;
     if (fp) {
-        left = sw_convert(p, left, SW_TYPE_DOUBLE, line);
-        right = sw_convert(p, right, SW_TYPE_DOUBLE, line);
+        left = sw_convert(p, left, single ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
+        right = sw_convert(p, right, single ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
     }
     int unsigned_type = -1;
     if (left.type >= 0 && (p->types[left.type].kind == SW_T_UINT64 || p->types[left.type].kind == SW_T_UINT8 ||
@@ -4416,8 +4439,13 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (is_arith) {
             if (*op == '%') sw_die(line, "Double does not support remainder with %%");
             int code = *op == '+' ? OP_FADD : *op == '-' ? OP_FSUB : *op == '*' ? OP_FMUL : OP_FDIV;
-            uint16_t result = sw_node(code, FLAG_PURE | FLAG_FLOAT, 0, lw, rw, WIRE_NONE, 0);
-            return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, result, 0)}};
+            if (single) {
+                lw = sw_single(lw);
+                rw = sw_single(rw);
+            }
+            int flags = FLAG_PURE | FLAG_FLOAT | (single ? FLAG_F32 : 0);
+            uint16_t result = sw_node(code, flags, 0, lw, rw, WIRE_NONE, 0);
+            return sw_fp_result(p, left.type, result);
         }
     } else if (is_arith) {
         lw = sw_int_wire(p, left, op, line);

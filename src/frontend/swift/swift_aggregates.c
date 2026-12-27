@@ -1404,7 +1404,7 @@ static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
         uint16_t operands[] = {a.w[0], b.w[0]};
         return sw_call_flat(p, cd->equality_core, operands, 2, SW_TYPE_BOOL, NULL, 0, line).w[0];
     }
-    if (type == SW_TYPE_DOUBLE || p->types[type].kind == SW_T_DATE) {
+    if (type == SW_TYPE_DOUBLE || type == SW_TYPE_FLOAT || p->types[type].kind == SW_T_DATE) {
         uint16_t lhs = sw_double_bits(p, a.w[0], 1);
         uint16_t rhs = sw_double_bits(p, b.w[0], 1);
         return sw_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, lhs, rhs, WIRE_NONE, 0);
