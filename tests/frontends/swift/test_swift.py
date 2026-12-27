@@ -7510,6 +7510,21 @@ print(try JSONEncoder().encode(tree).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_comparison_context():
+    source = r"""enum Role { case system, user }
+enum Other { case system }
+let roles = [Role.user, Role.system]
+print(roles.filter { $0 != .system }.count)
+print(roles[1] == .system)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10827,6 +10842,7 @@ def run_fast_tier(s2_cases):
     check_json_object()
     check_json_sets()
     check_recursive_json_struct()
+    check_enum_comparison_context()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

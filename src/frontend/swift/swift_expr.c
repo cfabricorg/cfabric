@@ -5590,7 +5590,13 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
         int error_code = left.type >= 0 && p->types[left.type].kind == SW_T_URL_ERROR_CODE &&
                          (!strcmp(op.text, "==") || !strcmp(op.text, "!=")) &&
                          p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
-        SwVal right = error_code ? sw_url_error_code(p, op.line) : duration ? sw_duration(p, op.line) :
+        int comparison_type = left.type;
+        if (sw_is_optional(p, comparison_type)) comparison_type = p->types[comparison_type].inner;
+        int enum_case = sw_is_enum(p, comparison_type) &&
+                        (!strcmp(op.text, "==") || !strcmp(op.text, "!=")) &&
+                        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
+        SwVal right = enum_case ? sw_typed_expr(p, comparison_type) :
+                      error_code ? sw_url_error_code(p, op.line) : duration ? sw_duration(p, op.line) :
                       sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
