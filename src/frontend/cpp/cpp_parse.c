@@ -604,6 +604,43 @@ static bool find_variable_template(const char *qname) {
     return false;
 }
 
+/* Trailing member-template arguments after a qualified variable
+ * template name (Class<...>::member_var<...>): append them after
+ * the class arguments already stored on the expression. */
+static void append_member_tpl_args(CppExpr *te, int line) {
+    (void)line;
+    if (cur()->kind != TOP_LT || !find_variable_template(te->name)) return;
+    CppType targs4[16];
+    int64_t tvals4[16] = {0};
+    uint8_t isval4[16];
+    CppExpr *texprs4[16];
+    int nt4 = 0;
+    if (!parse_tpl_arg_list(targs4, tvals4, isval4, texprs4, &nt4)) return;
+    int oldn = te->ntpl;
+    int newn = oldn + nt4;
+    CppType *na = cpp_alloc(sizeof(CppType) * (size_t)(newn > 0 ? newn : 1));
+    int64_t *nv = cpp_alloc(sizeof(int64_t) * (size_t)(newn > 0 ? newn : 1));
+    uint8_t *ni = cpp_alloc(sizeof(uint8_t) * (size_t)(newn > 0 ? newn : 1));
+    CppExpr **ne = cpp_alloc(sizeof(CppExpr *) * (size_t)(newn > 0 ? newn : 1));
+    for (int ai = 0; ai < oldn; ai++) {
+        na[ai] = te->tpl_args ? te->tpl_args[ai] : cpp_type_scalar(TY_VOID);
+        nv[ai] = te->tpl_vals ? te->tpl_vals[ai] : 0;
+        ni[ai] = te->tpl_is_value ? te->tpl_is_value[ai] : 0;
+        ne[ai] = te->tpl_exprs ? te->tpl_exprs[ai] : NULL;
+    }
+    for (int ai = 0; ai < nt4; ai++) {
+        na[oldn + ai] = targs4[ai];
+        nv[oldn + ai] = tvals4[ai];
+        ni[oldn + ai] = isval4[ai];
+        ne[oldn + ai] = texprs4[ai];
+    }
+    te->tpl_args = na;
+    te->tpl_vals = nv;
+    te->tpl_is_value = ni;
+    te->tpl_exprs = ne;
+    te->ntpl = newn;
+}
+
 static CppExpr *parse_lambda(void);
 
 /* skip a [[...]] attribute specifier (cursor at first '[') */
@@ -926,6 +963,7 @@ static CppExpr *parse_primary(void) {
                         strncat(te->name, cur()->text, sizeof(te->name) - strlen(te->name) - 1);
                         advance();
                     }
+                    append_member_tpl_args(te, line);
                     return te;
                 }
                 if (cur()->kind == TOP_LPAREN) {
@@ -1106,6 +1144,7 @@ static CppExpr *parse_primary(void) {
                             strncat(te->name, cur()->text, sizeof(te->name) - strlen(te->name) - 1);
                             advance();
                         }
+                        append_member_tpl_args(te, line);
                         return te;
                     }
                     tok_seek(save_t3);
@@ -6573,6 +6612,8 @@ static void parse_declarator(Declarator *d, bool allow_function) {
                 append_operator_name(d->name, sizeof(d->name));
             }
         }
+        if (cur()->kind == TOP_LT && strcmp(d->name, "operator"))
+            skip_template_args();
         while (cur()->kind == TOP_COLONCOLON) {
             advance();
             if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected name after '::'");
@@ -6595,6 +6636,10 @@ static void parse_declarator(Declarator *d, bool allow_function) {
                 /* append_operator_name appended after "operator" text
                  * already present; symbolic ops need no break */
             }
+            /* template-id segment in a qualified declarator name
+             * (X<T>::member): the arguments belong to the enclosing
+             * class template, whose parameters are already active */
+            if (cur()->kind == TOP_LT && !seg_is_operator) skip_template_args();
         }
     }
 suffixes:
@@ -6702,8 +6747,31 @@ static bool is_decl_start(void) {
             tok_at(off)->kind == TOP_ARROW)
             return false;
     }
+    if (tok_at(1)->kind == TOP_LT && cpp_find_class_template(t->text) >= 0) {
+        /* `X<...>::member<...>.foo()` is a qualified access expression,
+         * while `X<...>::Nested v;` is a declaration: scan the chain */
+        int off = 1;
+        for (;;) {
+            if (tok_at(off)->kind == TOP_LT) {
+                int depth = 0;
+                while (tok_at(off)->kind != TOP_EOF) {
+                    int tk = tok_at(off)->kind;
+                    off++;
+                    if (tk == TOP_LT) depth++;
+                    else if (tk == TOP_GT) { if (--depth <= 0) break; }
+                    else if (tk == TOP_RSHIFT) { depth -= 2; if (depth <= 0) break; }
+                }
+            }
+            if (tok_at(off)->kind == TOP_COLONCOLON &&
+                tok_at(off + 1)->kind == TOP_IDENT) { off += 2; continue; }
+            break;
+        }
+        int tk = tok_at(off)->kind;
+        if (tk == TOP_IDENT || tk == TOP_STAR || tk == TOP_AMP ||
+            tk == TOP_LAND || tk == TOP_LPAREN) return true;
+        return false;
+    }
     if (struct_find_scoped(t->text) >= 0) return true;
-    if (tok_at(1)->kind == TOP_LT && cpp_find_class_template(t->text) >= 0) return true;
     if (!strcmp(t->text, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
         tok_at(2)->kind == TOP_IDENT &&
         (typedef_find_scoped(tok_at(2)->text) || is_stl_name(tok_at(2)->text) ||
@@ -7927,6 +7995,9 @@ static void parse_tu_items(bool in_block) {
             memcpy(saved_tpl_names, tpl_active_names, sizeof(saved_tpl_names));
             memcpy(saved_tpl_is_value, tpl_active_is_value, sizeof(saved_tpl_is_value));
             tpl_active_count = 0;
+            int chained_class_params = 0;
+            bool chained_prefix = false;
+            for (;;) {
             if (!accept_gt()) {
                 for (;;) {
                     if (tmpl.nparams >= CPP_MAX_TPL_PARAMS)
@@ -7978,6 +8049,15 @@ static void parse_tu_items(bool in_block) {
                     cpp_die(line, "expected ',' or '>' in template parameter list");
                 }
             }
+            if (chained_class_params == 0) chained_class_params = tmpl.nparams;
+            /* chained prefixes for out-of-line member definitions:
+             * template <class T> template <class U> ... X<T>::member */
+            if (!(is_ident("template") && tok_at(1)->kind == TOP_LT)) break;
+            chained_prefix = true;
+            advance();
+            expect(TOP_LT, "'<' after 'template'");
+            }
+            if (chained_prefix) tmpl.member_param_base = chained_class_params;
             bool handled_spec = false;
             if (is_ident("class") || is_ident("struct") || is_ident("union")) {
                 /* partial/explicit specialization of an existing class template */

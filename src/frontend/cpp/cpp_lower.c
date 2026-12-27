@@ -945,6 +945,24 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             !strcmp(lseg0, "is_const") || !strcmp(lseg0, "is_volatile")) tidx = -1; /* builtin maker handles
             decltype arguments the prelude partial specialization cannot */
     }
+    if (tidx >= 0) {
+        /* member variable template of a class template: delegate to
+         * variable instantiation (binds class + member arguments) */
+        const char *mname9 = last + 2;
+        int proto9 = TU->templates[tidx].proto_struct;
+        for (int ti9 = 0; ti9 < TU->ntemplate; ti9++) {
+            CppTemplate *vt9 = &TU->templates[ti9];
+            if (vt9->is_variable && vt9->var_owner == proto9 &&
+                !strcmp(vt9->name, mname9)) {
+                int vgi9 = instantiate_variable_template_expr(e);
+                if (vgi9 < 0) return NULL;
+                CppVar *v9 = var_push(e->name, TU->globals[vgi9].type);
+                v9->is_global = true;
+                v9->goff = TU->globals[vgi9].off;
+                return v9;
+            }
+        }
+    }
     if (tidx < 0) {
         /* builtin computed traits (is_integral<T>::value etc.) */
         const char *lastseg = prefix;
@@ -8273,12 +8291,55 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         } else {
             if (!ns_in_chain(cur_fn_ns, tmpl->ns_id)) continue;
         }
-        /* bind arguments */
+        /* bind arguments (class-template owners: the first
+         * member_param_base arguments belong to the enclosing class) */
+        int vbase = tmpl->var_owner >= 0 ? tmpl->member_param_base : 0;
+        CppTemplate synth;
+        const CppTemplate *bind_tmpl = tmpl;
+        if (vbase > 0) {
+            const char *plast9 = NULL;
+            for (const char *qq = nm; *qq; qq++)
+                if (qq[0] == ':' && qq[1] == ':') plast9 = qq;
+            char prefix9[384];
+            int idx29 = -1;
+            if (plast9) {
+                size_t ppl = (size_t)(plast9 - nm);
+                if (ppl < sizeof(prefix9)) {
+                    memcpy(prefix9, nm, ppl);
+                    prefix9[ppl] = '\0';
+                    idx29 = cpp_find_class_template(prefix9);
+                }
+            }
+            if (idx29 >= 0) {
+                const CppTemplate *ct9 = &TU->templates[idx29];
+                memset(&synth, 0, sizeof(synth));
+                synth.nparams = vbase + tmpl->nparams;
+                for (int pi9 = 0; pi9 < vbase && pi9 < ct9->nparams && pi9 < CPP_MAX_TPL_PARAMS; pi9++) {
+                    synth.param_is_value[pi9] = ct9->param_is_value[pi9];
+                    synth.param_is_tpl[pi9] = ct9->param_is_tpl[pi9];
+                    synth.param_defaults[pi9] = ct9->param_defaults[pi9];
+                    synth.has_param_default[pi9] = ct9->has_param_default[pi9];
+                    synth.param_value_exprs[pi9] = ct9->param_value_exprs[pi9];
+                    snprintf(synth.param_names[pi9], sizeof(synth.param_names[0]), "%s", ct9->param_names[pi9]);
+                }
+                for (int pi9 = 0; pi9 < tmpl->nparams; pi9++) {
+                    int gi9 = vbase + pi9;
+                    if (gi9 >= CPP_MAX_TPL_PARAMS) break;
+                    synth.param_is_value[gi9] = tmpl->param_is_value[pi9];
+                    synth.param_is_tpl[gi9] = tmpl->param_is_tpl[pi9];
+                    synth.param_defaults[gi9] = tmpl->param_defaults[pi9];
+                    synth.has_param_default[gi9] = tmpl->has_param_default[pi9];
+                    synth.param_value_exprs[gi9] = tmpl->param_value_exprs[pi9];
+                    snprintf(synth.param_names[gi9], sizeof(synth.param_names[0]), "%s", tmpl->param_names[pi9]);
+                }
+                bind_tmpl = &synth;
+            } else vbase = 0;
+        }
         Subst sb;
         memset(&sb, 0, sizeof(sb));
-        sb.tmpl = tmpl;
-        for (int i = 0; i < e->ntpl && i < tmpl->nparams; i++) {
-            if (tmpl->param_is_value[i]) {
+        sb.tmpl = bind_tmpl;
+        for (int i = 0; i < e->ntpl && i < bind_tmpl->nparams; i++) {
+            if (bind_tmpl->param_is_value[i]) {
                 int64_t vv = 0;
                 if (e->tpl_is_value && e->tpl_is_value[i]) {
                     if (!e->tpl_exprs || !e->tpl_exprs[i] ||
@@ -8294,9 +8355,9 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                 sb.has_type[i] = true;
             }
         }
-        subst_fill_defaults(tmpl, &sb, e->ntpl);
-        for (int i = 0; i < tmpl->nparams; i++)
-            if (!tmpl->param_is_value[i] && !sb.has_type[i])
+        subst_fill_defaults(bind_tmpl, &sb, e->ntpl);
+        for (int i = 0; i < bind_tmpl->nparams; i++)
+            if (!bind_tmpl->param_is_value[i] && !sb.has_type[i])
                 cpp_die(e->line, "cpp: missing template argument for '%s'", tmpl->name);
         /* dedup (prefer a global carrying an initializer: an explicit
          * specialization definition over a bare declaration) */
@@ -8309,8 +8370,8 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             bool same = true;
             for (int i = 0; i < tmpl->nparams; i++) {
                 if (tmpl->param_is_value[i]) {
-                    if (g->var_vals[i] != sb.vals[i]) same = false;
-                } else if (!type_same_key(&g->var_args[i], &sb.types[i])) {
+                    if (g->var_vals[i] != sb.vals[vbase + i]) same = false;
+                } else if (!type_same_key(&g->var_args[i], &sb.types[vbase + i])) {
                     same = false;
                 }
             }
@@ -8334,15 +8395,15 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         ng->var_owner = tmpl->var_owner;
         ng->var_nargs = tmpl->nparams;
         for (int i = 0; i < tmpl->nparams && i < 8; i++) {
-            ng->var_args[i] = sb.types[i];
-            ng->var_vals[i] = sb.vals[i];
+            ng->var_args[i] = sb.types[vbase + i];
+            ng->var_vals[i] = sb.vals[vbase + i];
         }
         {
             char key[512];
             snprintf(key, sizeof(key), "%s", "__cf_vartpl");
-            for (int i = 0; i < tmpl->nparams; i++) {
+            for (int i = 0; i < bind_tmpl->nparams; i++) {
                 char one[256];
-                if (tmpl->param_is_value[i]) snprintf(one, sizeof(one), "%lld", (long long)sb.vals[i]);
+                if (bind_tmpl->param_is_value[i]) snprintf(one, sizeof(one), "%lld", (long long)sb.vals[i]);
                 else type_key_rec(&sb.types[i], one, sizeof(one), 0);
                 strncat(key, "_", sizeof(key) - strlen(key) - 1);
                 strncat(key, one, sizeof(key) - strlen(key) - 1);
@@ -8640,6 +8701,9 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
         for (int gi = 0; gi < ng0; gi++) {
             CppGlobal proto_g = TU->globals[gi];
             if (proto_g.struct_id != use_proto) continue;
+            /* variable-template prototypes are instantiated with their
+             * member arguments separately, not cloned per class args */
+            if (proto_g.var_tmpl >= 0 && proto_g.var_nargs < 0) continue;
             if (TU->nglobal == TU->global_cap) {
                 TU->global_cap = TU->global_cap ? TU->global_cap * 2 : 32;
                 TU->globals = realloc(TU->globals, (size_t)TU->global_cap * sizeof(CppGlobal));
