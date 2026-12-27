@@ -240,7 +240,7 @@ endif
         test-n64 n64-ipl3 n64-mandelbrot n64-mandelbrot-run \
         test-genesis genesis-mandelbrot genesis-mandelbrot-run \
         test-sh2-qemu test-saturn saturn-mandelbrot saturn-mandelbrot-run \
-        test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
+        test-loongarch64 test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
         test-avr test-6809 test-6809-enc test-6809-emu 6809-mandelbrot \
@@ -664,6 +664,12 @@ test-arm32-object: $(TARGET)
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 test-arm32: test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object
+
+test-loongarch64: $(TARGET)
+	@mkdir -p build/loongarch64
+	$(CC) -Isrc/arch tests/backends/loongarch64/enc.c -o build/loongarch64/enc
+	@build/loongarch64/enc
+	@python3 tests/backends/loongarch64/test_loongarch64.py
 
 # s390x: encoder diff against llvm-mc, ELF64 object structure, and image runs
 # under the in-tree interpreter (no qemu-s390x user mode on macOS).
