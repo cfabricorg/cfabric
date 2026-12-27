@@ -10,8 +10,26 @@ static int sw_encoding_protocol(const char *name) {
     return !strcmp(name, "Codable") || !strcmp(name, "Encodable");
 }
 
+const char *sw_delegate_protocol(const char *name) {
+    if (!strcmp(name, "URLSessionDelegate")) return "NSURLSessionDelegate";
+    if (!strcmp(name, "URLSessionTaskDelegate")) return "NSURLSessionTaskDelegate";
+    if (!strcmp(name, "URLSessionDataDelegate")) return "NSURLSessionDataDelegate";
+    return NULL;
+}
+
 SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) {
     SwProtocol *pr = sw_protocol_find(p, name);
+    if (!pr && p->imports_foundation && cf_target_darwin() && sw_delegate_protocol(name)) {
+        pr = sw_new_protocol(p, name, line);
+        pr->decl_line = line;
+        pr->class_only = 1;
+        const char *base = !strcmp(name, "URLSessionDataDelegate") ? "URLSessionTaskDelegate" :
+                           !strcmp(name, "URLSessionTaskDelegate") ? "URLSessionDelegate" : "Sendable";
+        SwProtocol *parent = sw_protocol_requirement(p, base, line);
+        if (!parent) parent = sw_new_protocol(p, base, line);
+        pr->parents[pr->nparents++] = (int)(parent - p->protocols);
+        return pr;
+    }
     int localized = p->imports_foundation && !strcmp(name, "LocalizedError");
     int error = !strcmp(name, "Error");
     if (pr || (!error && !localized && strcmp(name, "Identifiable"))) return pr;
@@ -2291,6 +2309,8 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
 static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_struct, SwClass *cd) {
     for (int i = 0; i < *count; i++) {
         SwProtocol *pr = &p->protocols[ids[i]];
+        if (p->imports_foundation && sw_delegate_protocol(pr->name) && (!cd || !cd->nsobject))
+            sw_die(pr->decl_line, "%s requires an NSObject subclass in this subset", pr->name);
         if (pr->class_only && !cd) sw_die(pr->decl_line, "protocol '%s' requires a class", pr->name);
         if (pr->main_actor) {
             if (!cd) sw_die(pr->decl_line, "@MainActor conformance requires a class in this subset");

@@ -195,6 +195,13 @@ uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {
                        sw_const(0)};
     cls = sw_call_import(p, cf_objc_extern("objc_allocateClassPair", '@', "@*Q"), args, 3);
     sw_require_objc(cls, line);
+    for (int i = 0; i < cd->nproto; i++) {
+        const char *proto = sw_delegate_protocol(p->protocols[cd->protos[i]].name);
+        if (!proto) continue;
+        uint16_t params[] = {cls, sw_objc_lookup(p, "objc_getProtocol", proto)};
+        sw_require_objc(params[1], line);
+        sw_call_import(p, cf_objc_extern("class_addProtocol", 'B', "@@"), params, 2);
+    }
     sw_call_import(p, cf_objc_extern("objc_registerClassPair", 'v', "@"), &cls, 1);
     uint16_t size = sw_call_import(p, cf_objc_extern("class_getInstanceSize", 'Q', "@"), &cls, 1);
     sw_require_objc(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, size, sw_const(8), WIRE_NONE, 0), line);

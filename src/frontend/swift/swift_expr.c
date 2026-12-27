@@ -4055,6 +4055,25 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
+            if (mi < 0 && cd->nsobject && !strcmp(field, "conforms")) {
+                sw_expect_sym(p, "(");
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "to"))
+                    sw_die(line, "conforms requires to:");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                const char *proto = sw_delegate_protocol(p->lex.t.text);
+                if (!proto) sw_die(line, "expected a URLSession delegate protocol");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ".");
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "self"))
+                    sw_die(line, "expected protocol.self");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ")");
+                uint16_t ref = sw_objc_lookup(p, "objc_getProtocol", proto);
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1,
+                            .w = {sw_objc_send(p, NULL, "conformsToProtocol:", v.w[0], &ref, 1)}};
+                continue;
+            }
             if (mi < 0 && cd->nsobject && !strcmp(field, "hash")) {
                 v = (SwVal){.type = SW_TYPE_INT, .n = 1,
                             .w = {sw_objc_send(p, NULL, "hash", v.w[0], NULL, 0)}};

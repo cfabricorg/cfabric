@@ -141,7 +141,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         if (!strcmp(p->classes[i].name, name)) return p->classes[i].type_id;
     for (int i = 0; i < p->protocol_count; i++)
         if (!strcmp(p->protocols[i].name, name)) return p->protocols[i].type_id;
-    if (p->imports_foundation && !strcmp(name, "LocalizedError"))
+    if (p->imports_foundation && (!strcmp(name, "LocalizedError") ||
+        (cf_target_darwin() && sw_delegate_protocol(name))))
         return sw_protocol_requirement(p, name, p->lex.line)->type_id;
     if (!strcmp(name, "Error")) return sw_protocol_requirement(p, name, p->lex.line)->type_id;
     for (int i = 0; i < p->actor_count; i++)

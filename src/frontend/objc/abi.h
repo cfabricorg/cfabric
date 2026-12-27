@@ -61,6 +61,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"tryLock", NULL, 'B', "", false},
         {"new", "NSObject", '@', "", false},
         {"class", "NSObject", '@', "", false},
+        {"conformsToProtocol:", NULL, 'B', "@", false},
         {"isEqual:", NULL, 'B', "@", false},
         {"hash", NULL, 'Q', "", false},
         {"init", NULL, '@', "", false},
