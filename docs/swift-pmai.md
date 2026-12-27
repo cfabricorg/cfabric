@@ -37,7 +37,7 @@ used a changing local checkout of pmai, at `4f23c1cd`.
 ```sh
 make cfabric
 python3 tests/frontends/swift/check_maicore.py ../pmai --repl --scan
-./cfabric -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
+./cfabric -I ../pmai/MaiCore/Sources -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
 ```
 
 The [probe](../tests/frontends/swift/check_maicore.py) feeds each target's
@@ -48,11 +48,11 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `ProviderHTTPTransport.swift:79` stores a Foundation `Process?`. |
+| MaiCore | 147 | `ChatFileStore.swift:13` declares a static method in a protocol extension. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
-Across all 15 local Swift targets, 0 compiled as complete units. Ten stopped
+Across all 15 local Swift targets, 0 compiled as complete units. Eleven stopped
 at an unsupported module import. The 395 Swift files alone occupy 4.91 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
@@ -73,10 +73,27 @@ getters even when the extension precedes the actor. Compiling just
 `AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
-The first declaration diagnostic moved from `LFMToolCallParser.swift:49`
-to `ProviderHTTPTransport.swift:79`, file 112 in sorted order. This
-position measures declaration scanning only. Resolving types and compiling
-method bodies can still fail in earlier files.
+CFabric collects top-level declarations across all 147 files. While resolving
+extensions it reaches `ChatRecord.precedes(_:_:)` in `ChatFileStore.swift`.
+This static protocol extension method takes two values of the conforming
+`Self` type. The next method, `newest(of:)`, uses `[Self]` and `[UUID: Self]`.
+Both need specialization for the concrete record type. Earlier files still
+have deferred signatures and bodies. This pass produces no MaiCore object.
+
+The include path exposes SwiftPM C target headers such as
+`CMaiWinHTTP/include`. The importer reads simple anonymous enum integer
+constants. C functions and callback types still need bindings. The native
+macOS process and pipe tests exercise argument boundaries, launch errors,
+stream redirection and UTF-8 output. The URL tests cover file URLs and
+selected URLProtocol overrides. They do not execute URLSession requests.
+
+The configuration record occupies 209 words. A 210-word regression test
+checks copies, mutation, generic method arguments and protocol dispatch.
+Separate tests exercise nested Float arrays, concrete Result cases,
+file-scoped String getters and computed struct extension properties.
+Static UUID extension functions can be declared and called. The full
+`UUID.stable` body with a local function and unsafe byte access remains
+untested.
 
 The comparison suite runs the original `LiteralParser` initializer,
 whitespace loop, mutating end check and token consumer on copied slices
@@ -128,7 +145,8 @@ CFabric records the overloaded `run` signatures in `AgentRuntime.swift`
 and defers model layout. Native examples cover message arrays, struct
 results, optional process IDs, Boolean flags and labeled overloads.
 Actor static constants and functions can coexist with a shared actor.
-The dispatcher supports 96 methods per actor. A 72-method example
+Actors accept 128 nested types and static members combined. The dispatcher
+supports 192 methods per actor. A 192-method example
 confirmed dispatch to the first and last methods.
 
 The declaration pass accepts the generic `AgentTodoList.updateFile`

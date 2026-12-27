@@ -229,9 +229,21 @@ parent. Shared ancestors contribute their requirements once. Cycles,
 conflicting requirements and missing definitions are diagnosed.
 Inheriting associated types or generic requirements is unsupported.
 
+## Native Swift values and extensions
+
+`Float` arithmetic rounds at binary32 precision. The frontend widens the
+result exactly for transport in a 64-bit slot. Explicit `Float` and `Double`
+conversions and contextually typed nested arrays such as `[[Float]]` are
+supported. Concrete `Result<Success, Failure>` types use enum payloads for
+`.success` and `.failure`. The failure type must conform to `Error`.
+
+Struct extensions can define computed getters. String extensions support
+getters including `fileprivate` properties scoped to a single input file.
+String and Foundation UUID extensions can declare static functions.
+
 ## Value structs and JSON on macOS
 
-Concrete structs can contain up to 64 stored fields within the 96-word
+Concrete structs can contain up to 64 stored fields within the 256-word
 flattened value limit and up to 32 instance methods including getters. An explicit initializer accepts named parameters and
 a sequence of `self.field = expression` assignments. Parameter names, order
 and types can differ from the stored fields. Defaults include integer, string
@@ -266,10 +278,11 @@ separate external and local names. Calls must select a unique signature
 after accounting for omitted defaults. Type-only overloads and arbitrary
 statements in initializers are unsupported.
 
-Concrete instance methods on structs can overload by argument labels
+Concrete instance methods on structs and enums can overload by argument labels
 and parameter types. Direct calls support exact matches, promotion to
-optional parameters and trailing `nil` defaults. Generic overloads and
-overload selection through protocol requirements are unsupported.
+optional parameters and trailing `nil` defaults. Protocol requirements and
+default implementations can overload by argument count. Selection between
+same-arity protocol requirements by label or type is unsupported.
 
 A `Comparable` struct can implement `static func <` to supply all four
 ordering comparisons. `ExpressibleByIntegerLiteral` uses an
@@ -287,7 +300,8 @@ in the stored layout or memberwise initializer.
 Concrete struct stored properties can use `private(set)` or
 `public private(set)`. The declaring struct can write them, and callers
 can read their values. A `public internal(set)` property is writable
-throughout the compilation unit.
+throughout the compilation unit. A `fileprivate(set)` property in a struct or
+class restricts writes to the declaring source file.
 
 A stored `var` can have a `didSet` observer. Direct assignments and compound
 updates pass the pre-write field value as `oldValue` or the explicit observer
@@ -507,6 +521,12 @@ slashes are removed except at the root. Relative literal paths are rejected.
 Computed relative paths and appends exceeding the string limit trap.
 Network URLs and `standardizedFileURL` remain unsupported.
 
+On native macOS, `Process` uses NSTask. Arguments are passed individually.
+A `Pipe` can connect process streams to `FileHandle` endpoints. Reading
+`availableData` copies the bytes into Swift storage. Dispatch serial queues
+and timer sources support creation, timer resume and cancellation. Timer
+scheduling and event delivery are unsupported.
+
 On native macOS, `FileHandle(forWritingTo:)` opens an existing file without
 truncating it. Use `try handle.seekToEnd()` before appending. The standard
 handles are available through `standardInput`, `standardOutput` and
@@ -686,7 +706,7 @@ S2 additions:
   `try?` and `try!`. The dispatcher replies with a success flag so an
   initializer that throws never returns a usable actor handle.
   Generic actor methods infer concrete types at the call site. Each
-  distinct specialization and each declaration uses one of 96 method
+  distinct specialization and each declaration uses one of 192 method
   slots per actor. Generic handlers accept scalar values, immutable
   structs and optionals of supported types. On native macOS they can
   also receive strings, UUIDs and file URLs. String arguments are copied
@@ -931,7 +951,7 @@ S2 additions:
   added by S10a/S10b below.
 - generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
   unconstrained type parameters, monomorphized per call-site type vector.
-  Parameter and return types may include `T`, `T?` and `T.Type`. Passing
+  Parameter and return types may include `T`, `[T]`, `T?` and `T.Type`. Passing
   `UInt8.self` to a metatype parameter binds `T` to `UInt8`. Supported
   constraints include `StringProtocol` and `FixedWidthInteger`. Generic
   tuple patterns, `inout T` and explicit `f<Int>(...)` arguments remain
@@ -1092,8 +1112,12 @@ S2 additions:
   space-separated. Nested struct values use CFabric's canonical `Point(...)`
   spelling without Swift's module-qualified reflection prefix.
 
-Flattened values including optional tags are limited to 96 words. Concrete
-structs allow 64 fields and enums allow 64 cases.
+Flattened values including optional tags are limited to 256 words. Concrete
+structs allow 64 fields and enums allow 64 cases. Native struct and enum
+methods pass individual receivers or arguments wider than 127 words by
+address and copy them into private callee slots. This also applies to
+calls through value witnesses. The combined argument count after this
+conversion still has to fit the call ABI.
 
 ## RTL lowering
 
