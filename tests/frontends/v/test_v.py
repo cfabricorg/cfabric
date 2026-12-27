@@ -1292,6 +1292,31 @@ pub fn selected() string { return 'c-choice' }
         )
 
 
+def test_nested_sum_and_fixed_row():
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        main.write_text("""module main
+type Leaf = int | string
+type Tree = Leaf | bool
+fn size(t Tree) int {
+    return match t {
+        int { t }
+        string { t.len }
+        bool { 0 }
+    }
+}
+fn main() {
+    assert size(7) == 7
+    assert size('abc') == 3
+    assert size(true) == 0
+    rows := [[1, 2]!, [3, 4]!]!
+    second := unsafe { &rows[0] + 1 }
+    assert unsafe { (*second)[0] } == 3
+}
+""")
+        run(CFABRIC, main)
+
+
 def test_generic_receiver_and_comptime_iteration():
     with tempfile.TemporaryDirectory() as tmp:
         main = Path(tmp) / "main.v"
@@ -7955,6 +7980,7 @@ def main():
     test_arch_source_overrides()
     test_reachable_imports()
     test_platform_conditions()
+    test_nested_sum_and_fixed_row()
     test_generic_receiver_and_comptime_iteration()
     test_constant_strings_and_method_attributes()
     test_source_location_literals()

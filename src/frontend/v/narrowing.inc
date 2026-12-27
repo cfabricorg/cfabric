@@ -172,7 +172,11 @@ static VValue narrow_variant_until(VParser *p, VValue value, int at, VType targe
         VValue payload = load_field(p, value, &record_of(value.type)->fields[index]);
         payload.writable |= value.writable;
         if (integer_width(type)) payload.numeric_spelling = record_of(value.type)->fields[index].name;
-        return sum_type(payload.type) ? narrow_variant_until(p, payload, at, target, spelling) : payload;
+        /* A second guard may select a concrete type inside an interface
+         * payload. A new test still needs the interface itself. */
+        if (sum_type(payload.type) || (!target && interface_type(payload.type)))
+            return narrow_variant_until(p, payload, at, target, spelling);
+        return payload;
     }
     guard_or_panic(p, matches.wire, "interface value changed after a type check");
     /* A boxed struct's interface payload is a reference to the concrete value. */

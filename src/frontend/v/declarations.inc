@@ -636,8 +636,10 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
         return;
     }
     generic->receiver = expect(p, V_NAME, "a method receiver type").text;
-    if (cf_str_eq(generic->receiver, CF_STR_LIT("C")) && take(p, '.'))
-        generic->receiver = expect(p, V_NAME, "a C receiver type").text;
+    if (cf_str_eq(generic->receiver, CF_STR_LIT("C")) && take(p, '.')) {
+        VToken name = expect(p, V_NAME, "a C receiver type");
+        generic->receiver.len = (size_t)(name.text.ptr + name.text.len - generic->receiver.ptr);
+    }
     if (take(p, '[')) {
         int record = find_generic_record(generic->module, generic->receiver);
         const VTypeParams *params = record < 0 ? NULL : &generic_records.data[record].type_params;
@@ -2113,10 +2115,20 @@ static void register_global(VParser *p, bool cinit, bool c_extern) {
                 skip_initializer_suffix(p, name.line);
             } else if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
                 register_global_collection_initializer(p, &global);
+            } else if (kind(p) == '&' && peek(p) == '(') {
+                global.expression = p->lex;
+                v_advance(&p->lex);
+                skip_initializer_suffix(p, name.line);
             } else if (kind(p) == V_UNSAFE) {
                 global.expression = p->lex;
                 v_advance(&p->lex);
                 skip_block(&p->lex);
+                if (!p->lex.newline_before && (kind(p) == '+' || kind(p) == '-')) {
+                    v_advance(&p->lex);
+                    p->scanning_static = true;
+                    parse_static_value(p, name.text);
+                    p->scanning_static = false;
+                }
             } else if (!typed && kind(p) == '?') {
                 if (p->declaring_records) skip_alias_target(p);
                 else global.type = parse_type(p);

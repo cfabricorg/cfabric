@@ -99,6 +99,7 @@ typedef struct {
 typedef struct {
     VType type;
     uint16_t wire, string_binding, shared_address;
+    uint16_t row_slot; /* Address of an array header pointer in a nested array, plus one. */
     uint16_t shared_source; /* Original shared payload behind an interface conversion, plus one. */
     uint16_t closure_function; /* Capturing literal function index plus one. */
     uint16_t interface_box; /* Source header for str() on an extracted record, plus one. */
@@ -2239,9 +2240,26 @@ static VValue sum_value(VParser *p, VType type, VValue payload, int variant) {
     return value;
 }
 
+/* Search only if no direct variant matches. Two nested sums can contain
+ * the same type, in which case the caller must select one explicitly. */
+static int nested_sum_variant(const VRecord *sum, VType type, CfStr spelling, int at) {
+    int selected = -1;
+    for (uint32_t i = 0; i < sum->field_count; i++) {
+        VType nested = sum->fields[i].type;
+        if (!sum_type(nested) || sum_variant_index(record_of(nested), type, spelling) < 0) continue;
+        if (selected >= 0) cf_die(at, "V: ambiguous nested variant of '%s'", sum->name);
+        selected = (int)i;
+    }
+    return selected;
+}
+
 static VValue pack_sum(VParser *p, VType type, VValue payload, int at) {
     const VRecord *sum = record_of(type);
     int variant = sum_variant_index(sum, payload.type, payload.numeric_spelling);
+    if (variant < 0) {
+        variant = nested_sum_variant(sum, payload.type, payload.numeric_spelling, at);
+        if (variant >= 0) payload = pack_sum(p, sum->fields[variant].type, payload, at);
+    }
     /* Prefer a pointer variant over implicit dereferencing. */
     VType target = single_pointer_target(payload.type);
     if (variant < 0 && target && (record_type(target) || array_type(target) || scalar_pointer_target(payload.type))) {
@@ -3342,6 +3360,14 @@ static VValue offset_scalar_pointer(VParser *p, VValue pointer, VValue offset, u
         cf_die(at, "V: %s arithmetic requires addition or subtraction", name);
     if (!integer_width(underlying(offset.type)))
         cf_die(at, "V: %s offset must be an integer", name);
+    if (pointer.row_slot) {
+        VType row = single_pointer_target(pointer.type);
+        uint16_t bytes = op(p, OP_MUL, offset.wire, constant(p, VT_USIZE, element_stride(row)).wire);
+        VValue slot = {.type = VT_POINTER, .wire = op(p, arithmetic, pointer.row_slot - 1, bytes)};
+        pointer.wire = load_field(p, slot, &(VField){.type = VT_POINTER}).wire;
+        pointer.row_slot = slot.wire + 1;
+        return pointer;
+    }
     uint32_t stride = element_stride(indexed_pointer_target(pointer.type));
     if (pointer.type == VT_POINTER) stride = 1; /* voidptr arithmetic is bytewise */
     if (stride != 1) offset.wire = op(p, OP_MUL, offset.wire, constant(p, VT_USIZE, stride).wire);
@@ -5312,7 +5338,7 @@ static const VRecord *select_field(const VRecord *record, VToken name, VField *f
     const VRecord *owner = NULL;
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *embedded = &record->fields[i];
-        if (!embedded->embedded) continue;
+        if (!embedded->embedded || !record_type(embedded->type)) continue;
         VField promoted;
         const VRecord *origin = select_field(record_of(embedded->type), name, &promoted);
         if (!origin) continue;
@@ -5705,7 +5731,7 @@ static void complete_record_literal(VParser *p, const VRecord *record, VValue re
         }
         if (initialized) continue;
         check_omitted_field(record, field, references && !translated_file(p), at);
-        if (field->embedded) {
+        if (field->embedded && record_type(field->type)) {
             VValue nested = record_at(p, result, field->type, field->offset);
             if (!field->default_expression) {
                 complete_record_literal(p, record_of(field->type), nested, first, address, references, at);
@@ -6220,6 +6246,8 @@ static VType host_c_record_type(VToken name) {
 
 static bool c_symbol(CfStr name);
 
+static void register_field_default(VParser *p, VField *field);
+
 static CfStr c_field_name(CfStr name) {
     return name.len && name.ptr[0] == '@' ? cf_str(name.ptr + 1, name.len - 1) : name;
 }
@@ -6252,6 +6280,7 @@ static VType declared_c_record_type(VParser *p, VToken name) {
     expect(p, '{', "'{' before C record fields");
     VRecord *record = add_record(name.line);
     record->module = V_C_NAMESPACE;
+    record->file = declaration.file;
     record->is_union = declaration.is_union;
     record->public = true;
     snprintf(record->name, sizeof(record->name), "C.%.*s", CF_STR_FMT(name.text));
@@ -6270,9 +6299,11 @@ static VType declared_c_record_type(VParser *p, VToken name) {
         bool inline_array = array_type(type) && array_of(type).length;
         if (array_type(type) && !inline_array)
             cf_die(field.line, "V: C record array fields need a fixed length");
-        add_field(record, (VField){.name = field.text, .type = type, .public = true, .mutable = mutable,
-                                   .inline_array = inline_array, .packed_int = type == VT_INT,
-                                   .volatile_cell = volatile_field}, field.line);
+        VField member = {.name = field.text, .type = type, .public = true, .mutable = mutable,
+                         .inline_array = inline_array, .packed_int = type == VT_INT,
+                         .volatile_cell = volatile_field};
+        if (take(p, '=')) register_field_default(p, &member);
+        add_field(record, member, field.line);
     }
     p->lex = saved;
     p->file = saved_file;
@@ -6631,7 +6662,9 @@ static int register_vlib_function(VParser *p, VType receiver, VToken name);
 
 static int find_method(VParser *p, VValue receiver, VToken name, bool required) {
     int module = method_module(receiver.type);
-    if (module == V_C_NAMESPACE || (pointer_type(receiver.type) && !single_pointer_target(receiver.type)))
+    if (module == V_C_NAMESPACE && record_type(receiver.type))
+        module = p->program->files[record_of(receiver.type)->file].module;
+    else if (pointer_type(receiver.type) && !single_pointer_target(receiver.type))
         module = current_module(p);
     int id = module < 0 ? -1 : find_function(p, (uint16_t)module, name.text, receiver.type);
     if (id < 0 && module >= 0) id = specialize_function(p, (uint16_t)module, name, receiver.type, false);
@@ -6671,7 +6704,7 @@ static VEmbeddedMethod embedded_method(VParser *p, VType type, VToken name, bool
         VType parent = field ? field->type : record->parents.data[i];
         int direct = generic ? find_generic_function(method_module(parent), name.text, parent, (CfStr){0})
                              : find_method(p, (VValue){.type = parent}, name, false);
-        if (direct < 0 && field && interface_type(parent)) continue;
+        if (direct < 0 && field && (!record_type(parent) || interface_type(parent))) continue;
         VEmbeddedMethod method = direct >= 0 ? (VEmbeddedMethod){.function = direct, .receiver = parent} :
                                 embedded_method(p, parent, name, generic);
         if (method.function < 0) continue;
@@ -9710,7 +9743,10 @@ static VValue array_element_reference(VParser *p, VValue array, int at) {
             array = address;
             continue;
         }
-        if (array_type(element)) address = mutable_argument(p, address);
+        if (array_type(element)) {
+            address = mutable_argument(p, address);
+            if (array_of(element).length) address.row_slot = element_address(p, array, index).wire + 1;
+        }
         address.type = typed_pointer_tag(element, 1, at);
         if (underlying(element) == VT_BYTE)
             address.buffer_capacity = int_op(p, OP_SUB, array_capacity(p, array), index).wire + 1;
@@ -9990,6 +10026,12 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_a
 
 static VValue mutable_field_address(VParser *p, VType type, int at) {
     VAddressPath path = address_path(p, true, true, at);
+    if (path.base.writable && path.field.mutable && single_pointer_target(path.field.type) == type) {
+        VValue address = load_field(p, path.base, &path.field);
+        guard_or_panic(p, address.wire, "cannot pass a nil mutable field");
+        address.type = VT_POINTER;
+        return address;
+    }
     if (!path.base.writable || !path.field.mutable || path.field.type != type)
         cf_die(at, "V: mut argument must be a mutable field of type %s", type_name(type));
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
@@ -11029,6 +11071,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
              * explicit arguments until we find its declaring receiver. */
             for (VType receiver = value.type; ; receiver = alias_of(receiver)->aliased) {
                 int module = method_module(receiver);
+                if (module == V_C_NAMESPACE && record_type(receiver))
+                    module = p->program->files[record_of(receiver)->file].module;
                 if (module >= 0) method = specialize_function(p, (uint16_t)module, member, receiver, true);
                 if (method >= 0 || !alias_type(receiver)) break;
             }
@@ -12586,7 +12630,7 @@ static VValue expression(VParser *p, int min_prec) {
             lhs = pointer_distance(p, lhs, rhs, tok.line);
         } else if (tok.kind == '+' && integer_width(lhs.type) && (indexed_pointer_target(rhs.type) || rhs.type == VT_POINTER)) {
             lhs = offset_scalar_pointer(p, rhs, lhs, OP_ADD, tok.line);
-        } else if ((tok.kind == '+' || tok.kind == '-') && (indexed_pointer_target(lhs.type) || lhs.type == VT_POINTER)) {
+        } else if ((tok.kind == '+' || tok.kind == '-') && (lhs.row_slot || indexed_pointer_target(lhs.type) || lhs.type == VT_POINTER)) {
             lhs = offset_scalar_pointer(p, lhs, rhs, arith_op(tok.kind), tok.line);
         } else if (prec == 3) {
             if (underlying(lhs.type) == underlying(rhs.type) &&
@@ -15515,12 +15559,13 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
     VValue tag = error ? error_tag(p, subject)
                        : sum ? load_field(p, subject, &sum_tag_field) : interface_match_tag(p, subject);
     uint32_t end = label(p);
-    uint64_t covered = 0;
+    uint64_t covered = 0, inner_covered[V_MAX_SUM_VARIANTS] = {0};
     bool terminates = true;
     expect(p, '{', "'{' in match");
     while (kind(p) && kind(p) != '}' && kind(p) != V_ELSE) {
         uint32_t next = label(p), bodies[V_MAX_SUM_VARIANTS];
-        int variants[V_MAX_SUM_VARIANTS];
+        int variants[V_MAX_SUM_VARIANTS], inner[V_MAX_SUM_VARIANTS];
+        VType views[V_MAX_SUM_VARIANTS] = {0};
         bool specialize = sum && local.kind;
         int source = specialize ? find_local(p, local.text) : -1;
         bodies[0] = label(p);
@@ -15531,11 +15576,31 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
             int at = line(p);
             CfStr spelling = variant_spelling(p, token(p));
             type = parse_type(p);
+            if (count == V_MAX_SUM_VARIANTS) cf_die(at, "V: too many patterns in match arm");
+            inner[count] = -1;
             if (sum) {
-                variant = sum_type_index(subject.type, type, spelling, at);
+                variant = sum_variant_index(sum, type, spelling);
+                if (variant < 0) {
+                    variant = nested_sum_variant(sum, type, spelling, at);
+                    if (variant < 0) {
+                        /* Only inspect the boxed value after a guard has
+                         * established the outer interface variant. */
+                        const VNarrowing *fact = find_narrowing(p->narrowing, subject.wire, true);
+                        if (!fact || !interface_type(fact->target) || !interface_type(type))
+                            cf_die(at, "V: '%s' is not a variant of '%s'", type_name(type), sum->name);
+                        variant = sum_type_index(subject.type, fact->target, fact->spelling, at);
+                        views[count] = type;
+                    } else inner[count] = sum_type_index(sum->fields[variant].type, type, spelling, at);
+                }
                 uint64_t bit = UINT64_C(1) << variant;
                 if (covered & bit) cf_die(at, "V: duplicate match case for '%s'", type_name(type));
-                covered |= bit;
+                if (inner[count] >= 0) {
+                    uint64_t mask = UINT64_C(1) << inner[count];
+                    if (inner_covered[variant] & mask) cf_die(at, "V: duplicate nested match case");
+                    inner_covered[variant] |= mask;
+                    const VRecord *nested = record_of(sum->fields[variant].type);
+                    if (inner_covered[variant] == (UINT64_C(1) << nested->field_count) - 1) covered |= bit;
+                } else if (!views[count]) covered |= bit;
             } else {
                 variant = interface_tag(type);
                 if (!error) variant = interface_identity(variant, at);
@@ -15543,6 +15608,26 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
             }
             VValue matches = !sum && interface_type(type) ? dynamic_interface_check(p, subject, type, NULL, at)
                                                           : compare(p, CC_EQ, tag, constant(p, VT_INT, variant));
+            if (views[count]) {
+                uint32_t miss = label(p);
+                branch(p, OP_BRZ, matches.wire, miss);
+                VValue boxed = load_field(p, subject, &sum->fields[variant]);
+                matches = dynamic_interface_check(p, boxed, type, NULL, at);
+                if (specialize) {
+                    variants[count] = variant;
+                    if (count) bodies[count] = label(p);
+                }
+                branch(p, OP_BRNZ, matches.wire, bodies[specialize ? count : 0]);
+                mark(p, miss);
+                count++;
+                continue;
+            }
+            if (inner[count] >= 0) {
+                VValue payload = load_field(p, subject, &sum->fields[variant]);
+                VValue inner_tag = load_field(p, payload, &sum_tag_field);
+                VValue active = compare(p, CC_EQ, inner_tag, constant(p, VT_INT, inner[count]));
+                matches.wire = op(p, OP_AND, matches.wire, active.wire);
+            }
             if (specialize) {
                 variants[count] = variant;
                 if (count) bodies[count] = label(p);
@@ -15559,10 +15644,17 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
             if (specialize) variant = variants[i];
             int locals = p->local;
             uint32_t previous = p->narrowing;
-            if (specialize && mutable) {
-                bind_mutable_variant(p, local, subject, &sum->fields[variant], local.line);
+            VValue base = subject;
+            const VField *field = specialize ? &sum->fields[variant] : NULL;
+            if (field && inner[i] >= 0) {
+                base = load_field(p, subject, field);
+                field = &record_of(base.type)->fields[inner[i]];
+            }
+            if (specialize && mutable && !views[i]) {
+                bind_mutable_variant(p, local, base, field, local.line);
             } else if (specialize) {
-                VValue value = load_field(p, subject, &sum->fields[variant]);
+                VValue value = load_field(p, base, field);
+                if (views[i]) value = dynamic_interface_cast(p, value, views[i], local.line);
                 uint16_t slot = typed_slot(p, value.type);
                 p->locals[slot] = (VLocal){.name = local.text, .previous = locals, .type = value.type};
                 p->local = slot;
@@ -19208,13 +19300,15 @@ static void layout_fields(VParser *p, VRecord *record) {
         VRecord *nested = record_type(type) ? record_of(type) : NULL;
         if (embedded) {
             if (named_fields) cf_die(field.line, "V: embedded types must precede named fields");
-            if (!nested || nested->is_sum || nested->is_interface || nested->is_map)
+            bool stored_alias = alias_type(type) && (callback_type(type) || record_type(single_pointer_target(type)));
+            if (!stored_alias && (!nested || nested->is_sum || nested->is_interface || nested->is_map)) {
                 cf_die(field.line, "V: an embedded type must be a struct");
-            field.text = nested->generic && !alias_type(type)
+            }
+            field.text = nested && nested->generic && !alias_type(type)
                 ? generic_records.data[nested->generic - 1].name : cf_str_cstr(type_name(type));
         }
         named_fields |= !embedded;
-        VField member = {.type = type, .shared = shared, .public = field_public || (embedded && nested->public), .mutable = field_mutable || embedded,
+        VField member = {.type = type, .shared = shared, .public = field_public || (embedded && nested && nested->public), .mutable = field_mutable || embedded,
                          .embedded = embedded && !record->is_union, .name = field.text, .volatile_cell = volatile_field};
         if (take(p, '=')) {
             if (record->is_union && !record->union_default) {
