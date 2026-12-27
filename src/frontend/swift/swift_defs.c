@@ -3149,7 +3149,8 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
             } else if (raw != SW_TYPE_STRING && raw != SW_TYPE_INT)
                 sw_die(line, "RawRepresentable requires a stored rawValue: String or Int");
             for (SwInitializer *init = sd->initializers; init; init = init->next)
-                if (!init->throwing && !init->failable && init->nparams == 1 && !strcmp(init->labels[0], "rawValue") &&
+                if (!init->throwing && (!sd->option_set || !init->failable) && init->nparams == 1 &&
+                    !strcmp(init->labels[0], "rawValue") &&
                     init->types[0] == raw) sd->raw_init = init;
             if (!sd->raw_init) sw_die(line, "%s requires init(rawValue:) matching the stored property", name);
         }
