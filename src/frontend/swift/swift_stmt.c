@@ -1640,6 +1640,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                 for (int i = 0; i < path_n; i++) {
                     if (sw_is_class(p, cur_type)) {
                         SwClass *cd = &p->classes[p->types[cur_type].ref];
+                        sw_check_class_isolation(p, cd, path_line);
                         int fi = sw_class_field_index(cd, path[i]);
                         if (fi < 0)
                             sw_die(path_line, "class '%s' has no field '%s'",

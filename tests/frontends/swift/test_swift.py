@@ -1324,6 +1324,27 @@ print(available(.denied), available(.authorized), available(.provisional))
     r = compiler("--lang=swift", "-e", source.replace(".notDetermined", ".ephemeral"))
     assert r.returncode != 0 and "no case" in r.stderr, r.stderr
 
+def check_main_actor_class():
+    source = """@MainActor
+public final class Alerts {
+    nonisolated private static let prefix = "pmai.reminder."
+    var count = 0
+    nonisolated public static func owns(_ identifier: String) -> Bool {
+        identifier.hasPrefix(prefix)
+    }
+    func record() { self.count = count + 1 }
+}
+func owns(_ id: String) -> Bool { Alerts.owns(id) }
+let alerts = Alerts()
+alerts.record()
+print(alerts.count, owns("pmai.reminder.1"), owns("test"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 true false\n", (r.stdout, r.stderr)
+    for bad in ("func read(_ a: Alerts) -> Int { a.count }", "func write(_ a: Alerts) { a.count = 2 }", "func make() { let a = Alerts() }"):
+        r = compiler("--lang=swift", "-e", source + bad)
+        assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4293,6 +4314,7 @@ def run_fast_tier(s2_cases):
     check_struct_subscript()
     check_nested_turns()
     check_authorization_status()
+    check_main_actor_class()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

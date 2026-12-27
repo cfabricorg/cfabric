@@ -2914,6 +2914,18 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     return inferred;
 }
 
+static void sw_class_access(SwiftParser *p, SwClass *cd) {
+    sw_access_modifier(p);
+    if (!cd->main_actor) return;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
+        sw_next(&p->lex);
+        sw_access_modifier(p);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static"))
+            sw_die(p->lex.line, "only nonisolated static members are supported on @MainActor classes");
+    } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static"))
+        sw_die(p->lex.line, "isolated static members on @MainActor classes are unsupported");
+}
+
 void sw_class_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* class */
@@ -2935,6 +2947,8 @@ void sw_class_def(SwiftParser *p) {
     int idx = p->class_count;
     SwClass *cd = &p->classes[idx];
     memset(cd, 0, sizeof(*cd));
+    cd->main_actor = p->main_actor_class;
+    p->main_actor_class = 0;
     snprintf(cd->name, sizeof(cd->name), "%s", cname);
     cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
     p->class_count++;
@@ -2943,7 +2957,7 @@ void sw_class_def(SwiftParser *p) {
     if (outer) p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_access_modifier(p);
+        sw_class_access(p, cd);
         if (sw_static_member(p, cd->type_id, cd->name, 1)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated class '%s'", cd->name);
@@ -3501,11 +3515,16 @@ static void sw_import_notifications(SwiftParser *p) {
 
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
+    int isolated = 0;
     int main_line = 0;
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_ID && !strcmp(look.t.text, "main")) {
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "MainActor")) {
+            isolated = 1;
+            p->lex = look;
+            sw_next(&p->lex);
+        } else if (look.t.kind == SW_ID && !strcmp(look.t.text, "main")) {
             main_line = look.t.line;
             p->lex = look;
             sw_next(&p->lex);
@@ -3516,6 +3535,13 @@ int sw_native_decl(SwiftParser *p, int declare) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) p->lex = look;
+    }
+    if (isolated) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class") ||
+            sw_current_def_is_generic_type(p) || (g_cf.cli_flags & CLI_VERILOG))
+            sw_die(p->lex.line, "@MainActor requires a native non-generic class");
+        if (declare) p->main_actor_class = 1;
+        return 0;
     }
     if (!main_line && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
         sw_parse_typealias(p, declare ? &p->module_alias_count : NULL,
@@ -3937,6 +3963,8 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         g_cf.param_types[core->param_offset + (unsigned)i] = (CType){.base = TY_I64};
     for (int i = 0; i < flat + 1; i++) (void)sw_new_slot(core);
 
+    int saved_main_actor = p->in_main_actor;
+    p->in_main_actor = cd->main_actor;
     IPCore *saved_core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
@@ -3986,6 +4014,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     }
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
+    p->in_main_actor = saved_main_actor;
     p->core = saved_core;
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
@@ -4015,7 +4044,7 @@ void sw_class_functions(SwiftParser *p) {
     if (outer) p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_access_modifier(p);
+        sw_class_access(p, cd);
         if (sw_static_member(p, cd->type_id, cd->name, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);

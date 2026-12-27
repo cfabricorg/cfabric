@@ -363,6 +363,7 @@ struct SwVar {
 
 typedef struct {
     char name[48];
+    int main_actor;
     int type_id;
     int nfields;
     int total_nvals;
@@ -554,6 +555,7 @@ typedef struct {
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
     int imports_foundation;
+    int main_actor_class, in_main_actor;
     int imports_security;
     int imports_notifications;
     int in_top_level;
@@ -813,6 +815,7 @@ void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line);
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m, uint16_t self_wire, int line);
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name, SwFunc *m, SwVal self, int line);
+void sw_check_class_isolation(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi, uint16_t ptr, int line);
 void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag, SwFunc *impl, int ret_type, uint16_t ptr, int boxed_words, const uint16_t *argflat, unsigned narg, unsigned *result_slots, int nret, uint32_t end, int line);
 void sw_proto_case_mut_value(SwiftParser *p, uint16_t tag_wire, int tag, SwFunc *impl, int ret_type, uint16_t ptr, int self_n, const uint16_t *argflat, unsigned narg, unsigned *result_slots, int nret, unsigned updated_ptr_slot, uint32_t end, int line);

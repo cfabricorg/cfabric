@@ -77,7 +77,15 @@ void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line) 
     sw_labeled_args(p, args, out_n, line, NULL);
 }
 
+/* Top-level code runs on the main thread. Do not silently dispatch a
+ * synchronous class access from an unrelated function or actor handler. */
+void sw_check_class_isolation(SwiftParser *p, SwClass *cd, int line) {
+    if (cd->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "access to @MainActor class '%s' requires main actor isolation", cd->name);
+}
+
 static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
+    sw_check_class_isolation(p, cd, line);
     SwFunc *init = cd->has_init ? &cd->init : NULL;
     if (init && init->is_generic)
         init = sw_generic_instantiate(p, &p->generics[init->gen_index],
@@ -277,6 +285,7 @@ SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
 
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                   uint16_t self_wire, int line) {
+    sw_check_class_isolation(p, cd, line);
     SwVal args[64];
     unsigned nargs = 0;
     if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
@@ -490,6 +499,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
 
 SwVal sw_class_load_field(SwiftParser *p, SwClass *cd, int fi,
                                  uint16_t ptr, int line) {
+    sw_check_class_isolation(p, cd, line);
     int ft = cd->fields[fi].type;
     int fn = sw_type_nvals(p, ft);
     if (fn > SW_MAX_WIRES) sw_die(line, "class field exceeds the wire limit");
