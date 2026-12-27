@@ -2736,6 +2736,24 @@ print(maybe(10, true)!, fallback(nil, 7))
     assert r.returncode == 0 and r.stdout == "hello 5\n10 7\n", (r.stdout, r.stderr)
 
 
+def check_integer_double_defaults():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Configuration {
+    static let timeout: TimeInterval = 180
+    var offset: Double = -10
+}
+class TaskDefaults { var seconds: Double = 60 }
+func test(_ n: Double = -2, _ delay: TimeInterval = 0.5) -> Bool {
+    return n == -2.0 && delay == 0.5
+}
+print(Configuration.timeout == 180.0, Configuration().offset == -10.0, TaskDefaults().seconds == 60.0, test())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5793,6 +5811,7 @@ def run_fast_tier(s2_cases):
     check_stdlib_constraints()
     check_metatype()
     check_generic_optional()
+    check_integer_double_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -372,6 +372,14 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
 /* Static constants have no instance offsets or initializer parameters. */
 /* Fold a literal sign before checking the contextual type. The magnitude
  * of Int.min is lexed as unsigned and must never be negated as int64_t. */
+/* Defaults are stored as literal bits, bypassing expression conversion. */
+static void sw_contextual_number(SwToken *token, int type) {
+    if (type != SW_TYPE_DOUBLE || (token->kind != SW_INT && token->kind != SW_UINT)) return;
+    double number = token->kind == SW_UINT ? (double)(uint64_t)token->value : (double)token->value;
+    memcpy(&token->value, &number, sizeof(number));
+    token->kind = SW_DOUBLE;
+}
+
 static void sw_negative_literal(SwiftParser *p, int type) {
     SwToken *t = &p->lex.t;
     if (t->kind == SW_DOUBLE) {
@@ -440,6 +448,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
     }
     int minus = sw_accept_sym(p, "-");
+    sw_contextual_number(&p->lex.t, annotation);
     if (minus) sw_negative_literal(p, annotation);
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
@@ -1098,7 +1107,9 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!annotated) sw_die(p->lex.t.line, "expected a field type or initializer");
         return type;
     }
-    if (sw_accept_sym(p, "-")) sw_negative_literal(p, type);
+    int negative = sw_accept_sym(p, "-");
+    sw_contextual_number(&p->lex.t, type);
+    if (negative) sw_negative_literal(p, type);
     SwToken token = p->lex.t;
     int inferred = -1;
     if (token.kind == SW_DOUBLE) {
@@ -1739,10 +1750,12 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 /* Replay from just after '=' to retain raw delimiter and escape handling. */
                 defaults->default_int[nparams] = default_pos;
                 sw_next(&p->lex);
-            } else if (defaults && !is_inout && param.kind == SW_T_INT &&
-                       (p->lex.t.kind == SW_INT || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "-")))) {
-                if (sw_accept_sym(p, "-")) sw_negative_literal(p, SW_TYPE_INT);
-                if (p->lex.t.kind != SW_INT) sw_die(line, "expected integer default");
+            } else if (defaults && !is_inout && (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE)) {
+                int negative = sw_accept_sym(p, "-");
+                sw_contextual_number(&p->lex.t, ptypes[nparams]);
+                if (negative) sw_negative_literal(p, ptypes[nparams]);
+                if (p->lex.t.kind != (param.kind == SW_T_INT ? SW_INT : SW_DOUBLE))
+                    sw_die(line, "expected numeric default");
                 defaults->default_int[nparams] = p->lex.t.value;
                 sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_BOOL && p->lex.t.kind == SW_ID &&
@@ -3189,7 +3202,9 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     }
     int inferred;
     int64_t value = 0;
-    if (sw_accept_sym(p, "-")) sw_negative_literal(p, type);
+    int negative = sw_accept_sym(p, "-");
+    sw_contextual_number(&p->lex.t, type);
+    if (negative) sw_negative_literal(p, type);
     if (cd && p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "UUID")) {
         /* Reserve a per-instance expression body. Infer the type here and
          * let the regular expression parser validate the calls in pass 2. */
