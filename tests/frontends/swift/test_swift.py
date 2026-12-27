@@ -3059,6 +3059,21 @@ print(LocalProtocol.canonicalRequest(for: request).url?.path ?? "")
     r = compiler("--lang=swift", "-e", invalid)
     assert r.returncode != 0 and "with" in r.stderr, r.stderr
 
+def check_optional_field():
+    source = r"""final class Holder {
+    var count: Int?
+    var name: String?
+}
+let item = Holder()
+print(item.count ?? 42, item.name ?? "missing")
+item.count = 8
+print(item.count ?? 42)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42 missing\n8\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "final class Holder { let count: Int? }")
+    assert r.returncode != 0 and "explicit init" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6132,6 +6147,7 @@ def run_fast_tier(s2_cases):
     check_request_test()
     check_chain_test()
     check_url_protocol()
+    check_optional_field()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

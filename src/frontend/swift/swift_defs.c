@@ -3567,6 +3567,7 @@ void sw_class_def(SwiftParser *p) {
             snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
+            if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= 1u << fi;
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             cd->deferred_fields[fi].t.line = fline;
             (void)sw_accept_sym(p, ";");
