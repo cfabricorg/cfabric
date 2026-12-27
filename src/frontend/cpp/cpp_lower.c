@@ -352,7 +352,18 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
                 return node(OP_F64_TO_F32, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0, w, WIRE_NONE, 0);
             return w;
         }
-        uint8_t op = type_is_unsigned(from) && !from_ptr ? OP_UTOF : OP_ITOF;
+        /* narrow integers may carry garbage high bits in the wire;
+         * widen (mask/extend) to 64 bits before converting */
+        CppType wide9;
+        const CppType *from2 = from;
+        if (!from_ptr && from->base != TY_I64 && from->base != TY_U64 &&
+            from->base != TY_BOOL && from->base != TY_VOID) {
+            wide9 = cpp_type_scalar(type_is_unsigned(from) ? TY_U64 : TY_I64);
+            wide9.template_param = -1;
+            w = convert_wire(w, from, &wide9, line);
+            from2 = &wide9;
+        }
+        uint8_t op = type_is_unsigned(from2) && !from_ptr ? OP_UTOF : OP_ITOF;
         uint8_t fl = FLAG_PURE | FLAG_FLOAT | (to->base == TY_F32 ? FLAG_F32 : 0);
         return node(op, fl, 0, w, WIRE_NONE, 0);
     }
@@ -1046,7 +1057,7 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
                 if (!strcmp(full3, full2)) { pg = g; break; }
             }
             if (pg && pg->init && pg->init->kind == CE_TRAITVAL) {
-                char mangled[256];
+                char mangled[1024];
                 cpp_mangle_global(pg, mangled, sizeof(mangled));
                 for (int gi = 0; gi < TU->nglobal; gi++) {
                     CppGlobal *g = &TU->globals[gi];
@@ -1082,7 +1093,7 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
                  * global vars were pushed: register its var on demand,
                  * allocating its storage first if TU allocation missed it */
                 if (!pg->allocated) {
-                    char mangled[256];
+                    char mangled[1024];
                     cpp_mangle_global(pg, mangled, sizeof(mangled));
                     uint32_t found_off = 0;
                     bool found = false;
@@ -8058,15 +8069,39 @@ static bool member_type_of(CppType base, const char *mname, CppType *out) {
     /* nested typedef registered as Struct::member */
     {
         char qn[384];
-        snprintf(qn, sizeof(qn), "%s::%s", s->name, mname);
+        char sname9[256];
+        snprintf(sname9, sizeof(sname9), "%s", s->name);
+        {
+            char *lt9 = strchr(sname9, '<');
+            if (lt9) *lt9 = '\0';
+        }
+        snprintf(qn, sizeof(qn), "%s::%s", sname9, mname);
         for (int i = 0; i < TU->ntypedef; i++) {
             if (!strcmp(TU->typedefs[i].name, qn)) {
                 CppType tt = TU->typedefs[i].type;
+                CppExpr *dte9 = tt.dt_expr;
                 if (tt.template_param >= 0 && tt.template_param < s->ntpl_args) {
                     CppType sub = s->tpl_args[tt.template_param];
                     sub.ptr += tt.ptr;
                     if (tt.is_ref) { sub.is_ref = 1; sub.ref_kind = tt.ref_kind; }
                     tt = sub;
+                }
+                if (dte9 && dte9->kind == CE_MEMBER) {
+                    const char *chain9[8];
+                    int nch9 = 0;
+                    CppExpr *ce9 = dte9;
+                    while (ce9 && ce9->kind == CE_MEMBER && nch9 < 8) {
+                        chain9[nch9++] = ce9->name;
+                        ce9 = ce9->a;
+                    }
+                    for (int ci9 = nch9 - 1; ci9 >= 0; ci9--) {
+                        const char *mn9 = chain9[ci9];
+                        if (mn9[0] == '-') mn9 += 2;
+                        else if (mn9[0] == '.') mn9 += 1;
+                        CppType nxt9;
+                        if (!member_type_of(tt, mn9, &nxt9)) return false;
+                        tt = nxt9;
+                    }
                 }
                 *out = tt;
                 return true;
@@ -9193,7 +9228,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
                 if (path[0]) snprintf(ng->ns, sizeof(ng->ns), "%s::%s", path, TU->structs[new_id].name);
                 else snprintf(ng->ns, sizeof(ng->ns), "%s", TU->structs[new_id].name);
             }
-            char mangled[256];
+            char mangled[1024];
             cpp_mangle_global(ng, mangled, sizeof(mangled));
             snprintf(ng->mangled, sizeof(ng->mangled), "%s", mangled);
             bool exported2 = !ng->is_static &&
@@ -10929,11 +10964,13 @@ static CppValue lower_call(CppExpr *e) {
     {
         bool functor_candidate =
             callee->kind == CE_INDEX || callee->kind == CE_CAST ||
-            callee->kind == CE_LAMBDA ||
+            callee->kind == CE_LAMBDA || callee->kind == CE_MEMBER ||
             callee->kind == CE_CALL || callee->kind == CE_TERN ||
             (callee->kind == CE_UN && callee->op == TOP_STAR) ||
             ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
-             var_lookup_scoped(callee->name) != NULL);
+             (var_lookup_scoped(callee->name) != NULL ||
+              (cur_this_struct >= 0 && !strstr(callee->name, "::") &&
+               lookup_field(cur_this_struct, callee->name, NULL, NULL, 0))));
         if (functor_candidate) {
             int saved_noemit = noemit;
             noemit++;
@@ -11378,7 +11415,10 @@ static CppValue lower_call(CppExpr *e) {
     for (int pass = 0; pass < 2 && !any_strict; pass++) {
         for (int i = 0; i < TU->nfn; i++) {
             CppFunction *fn = &TU->fns[i];
-            if ((fn->is_method && !fn->is_static_member) || strcmp(fn->name, plain)) continue;
+            if ((fn->is_method && !fn->is_static_member) || fn->is_tpl_prototype ||
+                (!qualified_call && fn->is_static_member &&
+                 fn->this_struct != cur_this_struct) ||
+                strcmp(fn->name, plain)) continue;
             if (qualified_call) {
                 char fname[512];
                 if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
@@ -11419,7 +11459,10 @@ static CppValue lower_call(CppExpr *e) {
     int best_score = 1 << 28;
     for (int i = 0; i < TU->nfn; i++) {
         CppFunction *fn = &TU->fns[i];
-        if ((fn->is_method && !fn->is_static_member) || strcmp(fn->name, plain)) continue;
+        if ((fn->is_method && !fn->is_static_member) || fn->is_tpl_prototype ||
+            (!qualified_call && fn->is_static_member &&
+             fn->this_struct != cur_this_struct) ||
+            strcmp(fn->name, plain)) continue;
         if (qualified_call) {
             char fname[512];
             if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
@@ -12538,6 +12581,10 @@ static CppValue lower_expr(CppExpr *e) {
             if (lookup_field(cur_this_struct, e->name, NULL, NULL, 0) ||
                 lambda_this_field(e->name, NULL, NULL)) {
                 CppValue lv = lower_lvalue(e);
+                if (lv.type.struct_id >= 0 && lv.type.ptr == 0 && lv.type.ndims == 0)
+                    return make_value(lv.addr, lv.type);
+                if (lv.type.ndims > 0 && !lv.type.ptr_to_array)
+                    return make_value(lv.addr, decay_type(&lv.type));
                 return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
             }
         }
@@ -14231,7 +14278,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         return;
     }
     if (cd->is_static) {
-        char mangled[256];
+        char mangled[1024];
         snprintf(mangled, sizeof(mangled), "__cf_cpp_slocal_%d_%s", static_counter++, cd->name);
         if (type.ndims > 0 && type.dims[0] < 0) {
             if (cd->init && cd->init->kind == CE_INITLIST) type.dims[0] = cd->init->nargs;
@@ -15464,6 +15511,9 @@ static void register_function_core(CppFunction *fn) {
         if (param_by_value_struct(&fn->params[pi].type))
             c->no_inline = true; /* copy-in MEM_BLOCK from a param flop
                                     miscompiles under the IR inliner */
+    if (fn->tpl_template >= 0)
+        c->label_addresses = true; /* SROA/PnR arg-wire miscompiles through
+                                      template-instantiation call chains */
     if (fn->linkage == 1) c->is_static = true;
     for (int ns = fn->ns_id; ns > 0; ns = TU->namespaces[ns].parent)
         if (TU->namespaces[ns].is_anonymous) c->is_static = true;
@@ -15796,6 +15846,24 @@ static void lower_function(CppFunction *fn) {
                 if (!strcmp(strct->fields[fi].name, ci->field)) field = &strct->fields[fi];
             if (field) {
                 uint16_t dest = add_off(taddr, (int32_t)field->offset);
+                bool zero_init9 = (!ci->expr && ci->nargs == 0) ||
+                    (ci->expr && ci->expr->kind == CE_INITLIST && ci->expr->nargs == 0);
+                if (zero_init9 && !field->type.is_ref) {
+                    /* `member()` / `member{}`: value-initialization */
+                    if (field->type.struct_id >= 0 && field->type.ptr == 0 &&
+                        field->type.ndims == 0) {
+                        CppFunction *dctor = find_default_ctor(field->type.struct_id);
+                        if (dctor) {
+                            (void)call_method_fn(dctor, dest, NULL, 0, 0);
+                        } else {
+                            emit_default_construct_members(field->type.struct_id, dest, 0, 0);
+                        }
+                    } else {
+                        uint32_t zsz = cpp_type_size(&field->type);
+                        if (zsz) zero_fill(dest, zsz, 0);
+                    }
+                    continue;
+                }
                 if (field->type.is_ref && (ci->expr || ci->nargs == 1)) {
                     CppExpr *ie9 = ci->expr ? ci->expr : ci->args[0];
                     CppValue lv9 = lower_lvalue(ie9);
@@ -16372,7 +16440,7 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
                 *type = rt;
             }
         }
-        char mangled[256];
+        char mangled[1024];
         cpp_mangle_global(g, mangled, sizeof(mangled));
         snprintf(g->mangled, sizeof(g->mangled), "%s", mangled);
         g->size = cpp_type_size(type);

@@ -5424,6 +5424,19 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (matched_param) continue;
         }
+        /* nested type of the enclosing struct referenced by its bare
+         * name (preferred over same-named nested types elsewhere) */
+        if (parsing_struct_id >= 0 && cur()->kind == TOP_IDENT) {
+            int child9 = find_child_struct(parsing_struct_id, w);
+            if (child9 >= 0) {
+                advance();
+                t.struct_id = child9;
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+        }
         if (!strcmp(w, "typename")) { advance(); seen = true; continue; }
         if (is_type_start_word(w) && strcmp(w, "typename")) {
             /* handled below for aggregates/enums; scalars here */
@@ -8161,7 +8174,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     if (is_ctor) ret = cpp_type_scalar(TY_VOID);
     /* find or create (methods carry an implicit this parameter in the
      * signature so in-class and out-of-line declarations mangle alike) */
-    char mangled[256];
+    char mangled[1024];
     int this_off = is_out_method ? 1 : 0;
     {
         CppFunction probe;

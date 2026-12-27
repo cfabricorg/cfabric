@@ -45,7 +45,7 @@
 #define MAX_USER_SYMS     256       /* Up to 256 cf_add_symbol() host bindings */
 #define MAX_STRUCTS       8192      /* Up to 8192 struct/union definitions (kernel TUs need ~2k+) */
 #define MAX_TYPEDEFS      4096       /* Up to 4096 typedef aliases */
-#define CF_IDENT_SIZE     256        /* Identifier bytes, including the terminator */
+#define CF_IDENT_SIZE     1024       /* Identifier bytes, including the terminator */
 #define MAX_CALL_ARGS     127       /* C99 minimum for arguments and parameters */
 #define CF_PARAM_WORDS    ((MAX_CALL_ARGS + 63) / 64)
 

@@ -303,7 +303,7 @@ typedef struct CppFunction {
     bool defaulted;       /* = default (trivial body) */
     CppCtorInit ctor_inits[32];
     int nctor_inits;
-    char mangled[256];
+    char mangled[1024];
 } CppFunction;
 
 typedef struct CppGlobal {
@@ -327,7 +327,7 @@ typedef struct CppGlobal {
     int64_t var_vals[8];
     uint32_t off;
     uint32_t size;
-    char mangled[256];
+    char mangled[1024];
 } CppGlobal;
 
 typedef struct CppTypedef {
