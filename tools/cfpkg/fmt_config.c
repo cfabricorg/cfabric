@@ -20,7 +20,18 @@ static char *parent(char *path) {
 }
 
 static char *discover(const char *start, char **root) {
+#ifdef _WIN32
+    char *dir = (char *)malloc(CFPKG_PATH_MAX);
+    if (dir) {
+        extern unsigned long GetFullPathNameA(const char *, unsigned long, char *, char **);
+        if (GetFullPathNameA(start, CFPKG_PATH_MAX, dir, NULL) == 0) {
+            free(dir);
+            dir = NULL;
+        }
+    }
+#else
     char *dir = realpath(start, NULL);
+#endif
     if (!dir) die("cannot resolve '%s'", start);
     if (!cfpkg_is_directory(dir)) parent(dir);
     do {

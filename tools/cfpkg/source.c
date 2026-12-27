@@ -15,7 +15,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#include <process.h>
+#define getcwd(buf, size) _getcwd(buf, (int)(size))
+#define getpid _getpid
+#define access(path, mode) _access(path, mode)
+#define unlink _unlink
+#define read(fd, buf, n) _read((fd), (buf), (unsigned int)(n))
+#else
 #include <unistd.h>
+#endif
 
 static void src_error(char *error, size_t error_size, const char *fmt, ...) {
     if (!error || !error_size) return;

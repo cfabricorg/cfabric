@@ -12,7 +12,34 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <stdio.h>
+#define unlink _unlink
+#define fchmod(fd, mode) 0
+extern int _fileno(FILE *);
+
+static int win_mkstemp(char *tmpl) {
+    static unsigned int counter = 0;
+    char *x = strstr(tmpl, "XXXXXX");
+    if (!x) return -1;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        snprintf(x, 7, "%06u",
+                 (unsigned int)((unsigned int)_getpid() * 2654435761u +
+                                (unsigned int)rand() * 40503u + (++counter) * 99991u) %
+                     1000000u);
+        int fd = _open(tmpl, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0600);
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+#define mkstemp win_mkstemp
+#define fileno _fileno
+#else
 #include <unistd.h>
+#endif
 
 static const struct { const char *name, *ext; } extra_extensions[] = {
     {"c", ".h"}, {"c", ".inc"}, {"microcpp", ".hpp"}, {"microcpp", ".cc"},
@@ -69,8 +96,20 @@ static void collect(Options *o, char *path, int explicit) {
     if (lstat(path, &st)) die("%s: %s", path, strerror(errno));
     if (S_ISDIR(st.st_mode)) {
         if (explicit) {
+#ifdef _WIN32
+            {
+                extern unsigned long GetFullPathNameA(const char *, unsigned long, char *,
+                                                      char **);
+                char *resolved = (char *)malloc(4096);
+                if (!resolved ||
+                    GetFullPathNameA(path, 4096, resolved, NULL) == 0)
+                    die("cannot resolve directory");
+                path = resolved;
+            }
+#else
             path = realpath(path, NULL);
             if (!path) die("cannot resolve directory");
+#endif
         } else {
             /* A nested checkout may have its own style. A worktree or a
              * submodule can have a .git file instead of a directory. */
@@ -114,6 +153,33 @@ static void replace_file(char *path, const char *data, size_t size) {
 }
 
 static char *read_stdin(size_t *size) {
+#ifdef _WIN32
+    /* No open_memstream in the UCRT: buffer through a tmpfile. */
+    FILE *out = tmpfile();
+    if (!out) die("cannot allocate input buffer");
+    char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), stdin)))
+        if (fwrite(buf, 1, n, out) != n) die("cannot buffer stdin");
+    if (ferror(stdin)) die("cannot read stdin");
+    rewind(out);
+    size_t cap = 8192, used = 0;
+    char *data = (char *)malloc(cap);
+    if (!data) die("cannot allocate input buffer");
+    while ((n = fread(data + used, 1, cap - used - 1, out)) > 0) {
+        used += n;
+        if (used + 1 >= cap) {
+            cap *= 2;
+            char *grown = (char *)realloc(data, cap);
+            if (!grown) die("cannot allocate input buffer");
+            data = grown;
+        }
+    }
+    data[used] = '\0';
+    *size = used;
+    fclose(out);
+    return data;
+#else
     char *data;
     FILE *out = open_memstream(&data, size);
     if (!out) die("cannot allocate input buffer");
@@ -123,6 +189,7 @@ static char *read_stdin(size_t *size) {
         if (fwrite(buf, 1, n, out) != n) die("cannot buffer stdin");
     if (ferror(stdin) || fclose(out)) die("cannot read stdin");
     return data;
+#endif
 }
 
 static void filter(FILE *out, char **args, const char *src, size_t length) {
@@ -160,6 +227,43 @@ static void format_file(Options *o, char *path, FmtLanguage *lang) {
     if (stream) src = read_stdin(&length);
     else if (cfpkg_read_file(path, &src, &length, error, sizeof(error))) die("%s", error);
     if (memchr(src, 0, length)) die("%s: binary input", path);
+#ifdef _WIN32
+    /* No open_memstream in the UCRT: format into a tmpfile, read back. */
+    FILE *out = tmpfile();
+    if (!out) die("cannot allocate output buffer");
+    if (lang->command) {
+        filter(out, lang->command, src, length);
+    } else if (!strcmp(lang->name, "c")) {
+        CStyle style = o->config.c;
+        if (o->indent >= 0) style.indent = o->indent;
+        const char *ext = strrchr(path, '.');
+        if (!ext || strcmp(ext, ".h")) style.preserve_header_expressions = 0;
+        format_c(out, src, &style);
+    } else {
+        format_language(out, src, lang->name, lang->layout, o->indent);
+    }
+    if (ferror(out)) die("cannot format %s", path);
+    rewind(out);
+    {
+        size_t cap = 8192;
+        result = (char *)malloc(cap);
+        if (!result) die("cannot allocate output buffer");
+        size = 0;
+        for (;;) {
+            if (size + 4096 + 1 > cap) {
+                cap *= 2;
+                char *grown = (char *)realloc(result, cap);
+                if (!grown) die("cannot allocate output buffer");
+                result = grown;
+            }
+            size_t got = fread(result + size, 1, cap - size - 1, out);
+            if (got == 0) break;
+            size += got;
+        }
+        result[size] = '\0';
+    }
+    if (fclose(out)) die("cannot format %s", path);
+#else
     FILE *out = open_memstream(&result, &size);
     if (!out) die("cannot allocate output buffer");
     if (lang->command) {
@@ -174,6 +278,7 @@ static void format_file(Options *o, char *path, FmtLanguage *lang) {
         format_language(out, src, lang->name, lang->layout, o->indent);
     }
     if (ferror(out) || fclose(out)) die("cannot format %s", path);
+#endif
     if (o->print || (stream && !o->check)) {
         if (fwrite(result, 1, size, stdout) != size) die("cannot write stdout");
     } else if (size != length || memcmp(src, result, length)) {

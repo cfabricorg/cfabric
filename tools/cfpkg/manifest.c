@@ -1,6 +1,7 @@
 #include "manifest.h"
 #include "provider.h"
 #include "toml.h"
+#include "util.h"
 
 #include <stdarg.h>
 #include <stdio.h>

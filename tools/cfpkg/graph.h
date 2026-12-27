@@ -20,6 +20,7 @@ struct Action {
     size_t count;
     int visiting, selected, done, changed;
     pid_t pid;
+    int exit_status; /* Windows sequential launch result (see graph.c) */
     char *depfile, *stamp;
     int archive;
     int shared; /* outputs after the real library are relative aliases */

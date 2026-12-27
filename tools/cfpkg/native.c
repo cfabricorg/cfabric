@@ -15,8 +15,66 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#define unlink _unlink
+#define rmdir _rmdir
+#define chdir _chdir
+extern int _putenv_s(const char *, const char *);
+#define setenv(name, value, overwrite) _putenv_s(name, value)
+#define unsetenv(name) _putenv_s(name, "")
+
+static char *win_mkdtemp(char *tmpl) {
+    static unsigned int counter = 0;
+    char *x = strstr(tmpl, "XXXXXX");
+    if (!x) return NULL;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        snprintf(x, 7, "%06u",
+                 (unsigned int)((unsigned int)_getpid() * 2654435761u +
+                                (unsigned int)rand() * 40503u + (++counter) * 99991u) %
+                     1000000u);
+        if (_mkdir(tmpl) == 0) return tmpl;
+    }
+    return NULL;
+}
+#define mkdtemp win_mkdtemp
+#define fchmod(fd, mode) 0
+
+static int win_mkstemp(char *tmpl) {
+    static unsigned int counter = 0;
+    char *x = strstr(tmpl, "XXXXXX");
+    if (!x) return -1;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        snprintf(x, 7, "%06u",
+                 (unsigned int)((unsigned int)_getpid() * 2654435761u +
+                                (unsigned int)rand() * 40503u + (++counter) * 99991u) %
+                     1000000u);
+        int fd = _open(tmpl, 0x201 | 0x8000, 0600); /* O_WRONLY|O_CREAT|O_EXCL|O_BINARY */
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+#define mkstemp win_mkstemp
+extern long readlink(const char *, char *, unsigned long);
+
+extern void GetSystemInfo(void *);
+static long win_sysconf(int name) {
+    char buf[64];
+    unsigned long n;
+    (void)name;
+    memset(buf, 0, sizeof(buf));
+    GetSystemInfo(buf);
+    n = *(unsigned long *)(buf + 32); /* dwNumberOfProcessors offset */
+    return n ? (long)n : 1;
+}
+#define _SC_NPROCESSORS_ONLN 1
+#define sysconf win_sysconf
+#else
 #include <sys/utsname.h>
 #include <unistd.h>
+#endif
 
 typedef CfPkgTomlValue Table;
 #define get cfpkg_toml_table_get
@@ -400,14 +458,24 @@ static void configure_vars(void) {
 }
 
 static void configure(void) {
+#ifdef _WIN32
+    const char *host_sysname = "Windows";
+    const char *host_machine = getenv("PROCESSOR_ARCHITECTURE");
+    if (!host_machine || !*host_machine) host_machine = "x86_64";
+#else
     struct utsname host;
     if (uname(&host)) die("cannot identify host");
+    const char *host_sysname = host.sysname;
+    const char *host_machine = host.machine;
+#endif
     configure_vars();
     toolchain = get(get(root, "toolchain"), target);
     if (!same(target, "host") && !toolchain) die("unknown toolchain '%s'", target);
-    char *os = value(toolchain, "os", same(host.sysname, "Darwin") ? "macos" : "linux");
-    char *arch = value(toolchain, "arch", host.machine);
-    suffix = same(os, "macos") ? "dylib" : "so";
+    char *os = value(toolchain, "os",
+                     same(host_sysname, "Darwin") ? "macos"
+                     : same(host_sysname, "Windows") ? "windows" : "linux");
+    char *arch = value(toolchain, "arch", (char *)host_machine);
+    suffix = same(os, "macos") ? "dylib" : same(os, "windows") ? "dll" : "so";
     platform = get(get(root, "platform"), os);
     architecture = get(get(root, "arch"), arch);
     cc = env("CC", value(toolchain, "cc", "cc"));
@@ -436,7 +504,11 @@ static void probes(void) {
             fprintf(stderr, "Probe %s\n", macro);
             continue;
         }
+#ifdef _WIN32
+        char tmp[] = "cfpkg-probe-XXXXXX";
+#else
         char tmp[] = "/tmp/cfpkg-probe-XXXXXX";
+#endif
         if (!mkdtemp(tmp)) die("cannot create probe directory");
         char *src = fmt("%s/test.c", tmp), *exe = fmt("%s/test", tmp);
         FILE *f = fopen(src, "w");

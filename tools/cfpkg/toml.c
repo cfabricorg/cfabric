@@ -1,4 +1,5 @@
 #include "toml.h"
+#include "util.h"
 
 #include <inttypes.h>
 #include <stdarg.h>

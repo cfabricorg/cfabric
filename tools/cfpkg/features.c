@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define strtok_r strtok_s
+extern char *strtok_s(char *, const char *, char **);
+#endif
 
 static void feature_args(Words *names, char *arg) {
     char *save, *name = strtok_r(fmt("%s", arg), ", \t", &save);

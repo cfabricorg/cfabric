@@ -9,14 +9,25 @@
  *   kernel linux config <srcdir>   .config -> autoconf.h + auto.conf
  *   kernel tool ar <out.a> <obj>...       deterministic GNU ar archive
  *   kernel tool objcopy-binary <in> <out> [section ...]
+ *   kernel tool objcopy-strip <in> <out> [-S] [-R <section>]...
  *   kernel tool gzip <in> <out>           fixed-Huffman gzip stream
  *   kernel tool mkpiggy <piggy.gz> <out.S>
+ *   kernel tool ld-r <out> <in>...        partial link (ld -r)
+ *   kernel tool inat-tables <srcdir>      inat-tables.c generation
+ *   kernel tool crc32table <srcdir>       lib/crc32table.h generation
+ *   kernel tool capflags <srcdir>         cpu/capflags.c generation
+ *   kernel tool cpustr <srcdir>           boot/cpustr.h generation
+ *   kernel tool offsets-probe <srcdir> <src> <guard> <out>
+ *                                         bounds.h/asm-offsets.h via probe
  *
- * The ar/objcopy/gzip/mkpiggy tools replace the external binutils
- * helpers the kernel image pipeline shells out to (built-in.a
- * archives, vmlinux.bin extraction, boot payload compression), so
- * the only external tools a cfpkg kernel build needs are the
- * compiler and the final ld link. */
+ * The ar/objcopy/gzip/mkpiggy/ld-r tools and the generated-header
+ * reimplementations above replace the external binutils/awk/shell
+ * helpers the kernel image pipeline used to shell out to.  Remaining
+ * external tools in a cfpkg kernel build: GNU ld for the linker-script
+ * and shared-object links (vdso, realmode, compressed, setup, final
+ * vmlinux; ld -r composites are internal), and gcc for .S assembly
+ * and the compressed/setup C objects.  relocs tables are generated
+ * internally (elf_relocs_generate). */
 #include "kernel.h"
 #include "util.h"
 
@@ -28,9 +39,37 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
+#ifdef _WIN32
+/* Windows host backend (see util.c): spawn-based process running;
+ * fork pools degrade to sequential execution. */
+#include <io.h>
+#include <process.h>
+typedef intptr_t pid_t;
+#define getpid _getpid
+#define mkdir(path, mode) _mkdir(path)
+#define rmdir _rmdir
+#define unlink _unlink
+#define chdir _chdir
+#define getcwd(buf, size) _getcwd(buf, (int)(size))
+#define access(path, mode) _access(path, mode)
+#define pipe(fds) _pipe((fds), 4096, 0)
+#define read(fd, buf, n) _read((fd), (buf), (unsigned int)(n))
+#define write(fd, buf, n) _write((fd), (buf), (unsigned int)(n))
+#define close(fd) _close(fd)
+#define dup2(a, b) _dup2(a, b)
+#define strtok_r strtok_s
+extern char *strtok_s(char *, const char *, char **);
+extern int _putenv_s(const char *, const char *);
+#ifndef STDIN_FILENO
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+#endif
+#else
+#include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* small growable buffer                                               */
@@ -712,6 +751,1363 @@ static int kernel_tool_objcopy_binary(int argc, char **argv, int first) {
     free(spans);
     free(data);
     return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* kernel tool objcopy-strip                                           */
+/*                                                                     */
+/* Internal replacement for the two GNU objcopy strip steps of the     */
+/* kernel image pipeline:                                              */
+/*   objcopy -S --remove-section __ex_table vdso64.so.dbg vdso64.so    */
+/*   objcopy -R .comment -S vmlinux vmlinux.bin                        */
+/*                                                                     */
+/* Layout strategy: kept sections retain their original file offsets   */
+/* (and program headers are untouched), so PT_LOAD consumers           */
+/* (the boot decompressor's parse_elf, vdso2c) see a byte-identical    */
+/* load image; removed sections become SHT_NULL headers with their     */
+/* file ranges zero-filled, and the file is truncated past the last    */
+/* kept byte.  Section indices are preserved, so sh_link references    */
+/* from kept sections (e.g. .dynamic -> .dynstr) stay valid.          */
+
+static void elf_put_u16(unsigned char *p, uint16_t v) {
+    p[0] = (unsigned char)v;
+    p[1] = (unsigned char)(v >> 8);
+}
+
+static void elf_put_u32(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char)v;
+    p[1] = (unsigned char)(v >> 8);
+    p[2] = (unsigned char)(v >> 16);
+    p[3] = (unsigned char)(v >> 24);
+}
+
+static void elf_put_u64(unsigned char *p, uint64_t v) {
+    elf_put_u32(p, (uint32_t)v);
+    elf_put_u32(p + 4, (uint32_t)(v >> 32));
+}
+
+static int elf_strip_file(const char *in_path, const char *out_path, int strip_syms,
+                          const char *const *remove_names, int n_remove) {
+    unsigned char *data = NULL;
+    size_t length = 0;
+    if (read_whole(in_path, &data, &length) != 0) return 1;
+    Elf elf;
+    if (elf_open(&elf, data, length) != 0 || !elf.shnum) {
+        fprintf(stderr, "cfpkg kernel: '%s' is not a little-endian ELF file\n", in_path);
+        free(data);
+        return 1;
+    }
+    uint64_t shstr_off = 0, shstr_size = 0;
+    {
+        uint32_t nm, tp, lk;
+        uint64_t fl, ad, of, sz;
+        if (elf_shdr(&elf, elf.shstrndx, &nm, &tp, &fl, &ad, &of, &sz, &lk) == 0) {
+            shstr_off = of;
+            shstr_size = sz;
+        }
+    }
+    int *removed = (int *)calloc(elf.shnum, sizeof(int));
+    if (!removed) exit(1);
+    /* Pass 1: name-based removals and the -S set (symtab + its strtab,
+     * debug sections, extended section index table). */
+    for (unsigned i = 1; i < elf.shnum; i++) {
+        uint32_t name, type, link;
+        uint64_t flags, addr, offset, size;
+        if (elf_shdr(&elf, i, &name, &type, &flags, &addr, &offset, &size, &link) != 0)
+            continue;
+        const char *secname = elf_string(&elf, shstr_off, shstr_size, name);
+        for (int r = 0; r < n_remove; r++)
+            if (!strcmp(secname, remove_names[r])) removed[i] = 1;
+        if (strip_syms) {
+            if (type == 2 /* SHT_SYMTAB */ || type == 18 /* SHT_SYMTAB_SHNDX */)
+                removed[i] = 1;
+            if (!strncmp(secname, ".debug", 6)) removed[i] = 1;
+            if (!strcmp(secname, ".gnu_debuglink")) removed[i] = 1;
+        }
+    }
+    /* Pass 2: string tables linked from removed symtabs go too. */
+    if (strip_syms) {
+        for (unsigned i = 1; i < elf.shnum; i++) {
+            uint32_t name, type, link;
+            uint64_t flags, addr, offset, size;
+            if (elf_shdr(&elf, i, &name, &type, &flags, &addr, &offset, &size, &link) != 0)
+                continue;
+            if (removed[i] && type == 2 && link < elf.shnum) removed[link] = 1;
+        }
+        /* Never strip the section-name string table itself. */
+        removed[elf.shstrndx] = 0;
+    }
+    unsigned char *out = (unsigned char *)malloc(length ? length : 1);
+    if (!out) exit(1);
+    memcpy(out, data, length);
+    uint64_t new_len = elf.shoff + (uint64_t)elf.shnum * elf.shentsize;
+    if (elf.phoff) {
+        uint64_t ph_end = elf.phoff + (uint64_t)elf.phnum * elf.phentsize;
+        if (ph_end > new_len) new_len = ph_end;
+    }
+    for (unsigned i = 1; i < elf.shnum; i++) {
+        uint32_t name, type, link;
+        uint64_t flags, addr, offset, size;
+        if (elf_shdr(&elf, i, &name, &type, &flags, &addr, &offset, &size, &link) != 0)
+            continue;
+        unsigned char *sh = out + elf.shoff + (uint64_t)i * elf.shentsize;
+        if (removed[i]) {
+            if (type != 8 /* SHT_NOBITS */ && offset < length) {
+                uint64_t n = size;
+                if (offset + n > length) n = length - offset;
+                memset(out + offset, 0, (size_t)n);
+            }
+            if (elf.is64) {
+                elf_put_u32(sh, 0);
+                elf_put_u32(sh + 4, 0);
+                elf_put_u64(sh + 8, 0);
+                elf_put_u64(sh + 16, 0);
+                elf_put_u64(sh + 24, 0);
+                elf_put_u64(sh + 32, 0);
+                elf_put_u32(sh + 40, 0);
+                elf_put_u32(sh + 44, 0);
+                elf_put_u64(sh + 48, 0);
+                elf_put_u64(sh + 56, 0);
+            } else {
+                memset(sh, 0, elf.shentsize < 40 ? elf.shentsize : 40);
+            }
+        } else if (type != 8 && size) {
+            uint64_t end = offset + size;
+            if (end <= length && end > new_len) new_len = end;
+        }
+    }
+    /* Section headers come last in files we produce; never truncate
+     * into them. */
+    uint64_t sh_end = elf.shoff + (uint64_t)elf.shnum * elf.shentsize;
+    if (new_len < sh_end) new_len = sh_end;
+    int rc = write_whole(out_path, out, (size_t)new_len);
+    free(removed);
+    free(out);
+    free(data);
+    return rc ? 1 : 0;
+}
+
+static int kernel_tool_objcopy_strip(int argc, char **argv, int first) {
+    if (argc - first - 2 < 1) {
+        fprintf(stderr, "cfpkg kernel: usage: kernel tool objcopy-strip <in> <out> [-S] [-R <section>]...\n");
+        return 2;
+    }
+    const char *in_path = argv[first];
+    const char *out_path = argv[first + 1];
+    int strip_syms = 0;
+    const char *remove_names[64];
+    int n_remove = 0;
+    for (int i = first + 2; i < argc; i++) {
+        if (!strcmp(argv[i], "-S") || !strcmp(argv[i], "--strip-debug") ||
+            !strcmp(argv[i], "--strip-all"))
+            strip_syms = 1;
+        else if (!strcmp(argv[i], "-R") || !strcmp(argv[i], "--remove-section")) {
+            if (i + 1 >= argc || n_remove >= 64) {
+                fprintf(stderr, "cfpkg kernel: objcopy-strip: -R needs a section name\n");
+                return 2;
+            }
+            remove_names[n_remove++] = argv[++i];
+        } else {
+            fprintf(stderr, "cfpkg kernel: objcopy-strip: unsupported option '%s'\n", argv[i]);
+            return 2;
+        }
+    }
+    return elf_strip_file(in_path, out_path, strip_syms, remove_names, n_remove);
+}
+
+/* ------------------------------------------------------------------ */
+/* kernel tool ld-r: internal partial link (ld -r replacement)         */
+/*                                                                     */
+/* Merges ET_REL ELF64 objects the way GNU ld -r does for composite    */
+/* kernel objects: input sections are concatenated per (name,type,     */
+/* flags) group with alignment, local symbols are renumbered, global   */
+/* symbols resolved strong > weak > common > undef, and RELA entries   */
+/* remapped (offset += contribution base, symbol index remapped).      */
+/* COMDAT group sections: only the first instance of each signature    */
+/* is merged and group metadata is dropped (see header comment in      */
+/* docs).  ELF32/REL inputs are rejected loudly.                       */
+
+static char *xstrdup(const char *s); /* defined below with the other helpers */
+
+typedef struct {
+    char *name;
+    uint32_t type;
+    uint64_t flags;
+    uint64_t align;
+    uint64_t size;
+    unsigned char *data; /* NULL for NOBITS */
+} LdSec;
+
+typedef struct {
+    char *name;
+    uint8_t bind, type, other;
+    uint16_t shndx; /* output section index, or SHN_* */
+    uint64_t value, size;
+    int rank; /* 0 undef, 1 common, 2 weak def, 3 strong def */
+} LdSym;
+
+typedef struct {
+    unsigned char *data;
+    size_t length;
+    Elf elf;
+    /* per-input section -> merged section index (or -1 dropped) */
+    int *sec_map;
+    /* per-input symbol index -> output symbol index */
+    uint32_t *sym_map;
+    int nsyms;
+    unsigned char **sec_data;   /* borrowed pointers into data */
+    uint64_t *sec_size, *sec_off;
+    uint32_t *sec_type, *sec_flags;
+    uint64_t *sec_align;
+    const char **sec_names;
+} LdInput;
+
+/* Locate an input's symtab/strtab.  Note sec_off[symtab] still holds the
+ * original file offset (grouping only rewrites regular sections). */
+static int ld_input_symtab(LdInput *in, uint64_t *sym_off, uint64_t *str_off,
+                           uint64_t *str_size) {
+    *sym_off = 0;
+    *str_off = 0;
+    *str_size = 0;
+    Elf *elf = &in->elf;
+    for (unsigned s = 0; s < elf->shnum; s++) {
+        if (in->sec_type[s] != 2 /* SHT_SYMTAB */) continue;
+        *sym_off = in->sec_off[s];
+        uint32_t nm, tp, lk;
+        uint64_t fl, ad, of, sz;
+        if (elf_shdr(elf, s, &nm, &tp, &fl, &ad, &of, &sz, &lk) != 0) return -1;
+        uint32_t sn, st2, sl;
+        uint64_t sf, sa, soff2, ssize2;
+        if (elf_shdr(elf, lk, &sn, &st2, &sf, &sa, &soff2, &ssize2, &sl) != 0) return -1;
+        *str_off = soff2;
+        *str_size = ssize2;
+        return 0;
+    }
+    return -1;
+}
+
+static int elf_partial_link(const char *const *in_paths, int n_in, const char *out_path) {
+    LdInput *ins = (LdInput *)calloc((size_t)n_in, sizeof(LdInput));
+    LdSec *secs = NULL;
+    int n_secs = 0, cap_secs = 0;
+    LdSym *syms = NULL;
+    int n_syms = 0, cap_syms = 0;
+    /* output relas per merged section: dynamic arrays of 24-byte entries */
+    Buf *relas = NULL; /* parallel to secs */
+    char **seen_groups = NULL;
+    int n_seen_groups = 0, cap_seen_groups = 0;
+    int rc = 1;
+    uint16_t machine = 0;
+
+    if (!ins) exit(1);
+    for (int ii = 0; ii < n_in; ii++) {
+        LdInput *in = &ins[ii];
+        if (read_whole(in_paths[ii], &in->data, &in->length) != 0) goto done;
+        if (elf_open(&in->elf, in->data, in->length) != 0 || !in->elf.is64) {
+            fprintf(stderr, "cfpkg kernel: ld-r: '%s' is not an ELF64 object\n", in_paths[ii]);
+            goto done;
+        }
+        if (elf_u16(in->data + 16) != 1 /* ET_REL */) {
+            fprintf(stderr, "cfpkg kernel: ld-r: '%s' is not ET_REL\n", in_paths[ii]);
+            goto done;
+        }
+        if (!machine) machine = elf_u16(in->data + 18);
+        in->sec_map = (int *)malloc(sizeof(int) * (in->elf.shnum ? in->elf.shnum : 1));
+        in->sec_data = (unsigned char **)calloc(in->elf.shnum ? in->elf.shnum : 1,
+                                                sizeof(unsigned char *));
+        in->sec_size = (uint64_t *)calloc(in->elf.shnum ? in->elf.shnum : 1, sizeof(uint64_t));
+        in->sec_off = (uint64_t *)calloc(in->elf.shnum ? in->elf.shnum : 1, sizeof(uint64_t));
+        in->sec_type = (uint32_t *)calloc(in->elf.shnum ? in->elf.shnum : 1, sizeof(uint32_t));
+        in->sec_flags = (uint32_t *)calloc(in->elf.shnum ? in->elf.shnum : 1, sizeof(uint32_t));
+        in->sec_align = (uint64_t *)calloc(in->elf.shnum ? in->elf.shnum : 1, sizeof(uint64_t));
+        in->sec_names = (const char **)calloc(in->elf.shnum ? in->elf.shnum : 1,
+                                              sizeof(char *));
+        if (!in->sec_map || !in->sec_data || !in->sec_size || !in->sec_off || !in->sec_type ||
+            !in->sec_flags || !in->sec_align || !in->sec_names)
+            exit(1);
+    }
+
+    /* Group signatures (for COMDAT dedup): collect per input from SHT_GROUP. */
+    /* Merged section table first pass: create groups and record mappings. */
+    for (int ii = 0; ii < n_in; ii++) {
+        LdInput *in = &ins[ii];
+        Elf *elf = &in->elf;
+        uint64_t shstr_off = 0, shstr_size = 0;
+        {
+            uint32_t nm, tp, lk;
+            uint64_t fl, ad, of, sz;
+            if (elf_shdr(elf, elf->shstrndx, &nm, &tp, &fl, &ad, &of, &sz, &lk) == 0) {
+                shstr_off = of;
+                shstr_size = sz;
+            }
+        }
+        /* find symtab/strtab for group signature names */
+        uint64_t sym_off = 0, sym_size = 0, sym_entsize = 24, str_off = 0, str_size = 0;
+        for (unsigned s = 0; s < elf->shnum; s++) {
+            uint32_t nm, tp, lk;
+            uint64_t fl, ad, of, sz;
+            if (elf_shdr(elf, s, &nm, &tp, &fl, &ad, &of, &sz, &lk) != 0) continue;
+            in->sec_names[s] = elf_string(elf, shstr_off, shstr_size, nm);
+            in->sec_type[s] = tp;
+            in->sec_flags[s] = (uint32_t)fl;
+            in->sec_size[s] = sz;
+            in->sec_off[s] = of;
+            in->sec_align[s] = 0;
+            /* alignment is sh_addralign: reread raw */
+            {
+                const unsigned char *p = in->data + elf->shoff + (uint64_t)s * elf->shentsize;
+                in->sec_align[s] = elf_u64(p + 48);
+            }
+            in->sec_data[s] = tp == 8 ? NULL : in->data + of;
+            if (tp == 2) {
+                sym_off = of;
+                sym_size = sz;
+                uint32_t sn, st2, sl;
+                uint64_t sf, sa, soff2, ssize2;
+                if (elf_shdr(elf, lk, &sn, &st2, &sf, &sa, &soff2, &ssize2, &sl) == 0) {
+                    str_off = soff2;
+                    str_size = ssize2;
+                }
+                (void)sn;
+            }
+        }
+        in->nsyms = sym_size ? (int)(sym_size / 24) : 0;
+        in->sym_map = (uint32_t *)calloc((size_t)(in->nsyms > 0 ? in->nsyms : 1),
+                                         sizeof(uint32_t));
+        if (!in->sym_map) exit(1);
+        (void)sym_entsize;
+
+        /* group signatures defined by this input */
+        for (unsigned s = 0; s < elf->shnum; s++) {
+            if (in->sec_type[s] != 17 /* SHT_GROUP */) continue;
+            uint32_t nm, tp, lk, info;
+            uint64_t fl, ad, of, sz;
+            if (elf_shdr(elf, s, &nm, &tp, &fl, &ad, &of, &sz, &lk) != 0) continue;
+            info = elf_u32(in->data + elf->shoff + (uint64_t)s * elf->shentsize + 44);
+            (void)of;
+            (void)sz;
+            (void)lk;
+            const unsigned char *sym = in->data + sym_off + (uint64_t)info * 24;
+            const char *sig = elf_string(elf, str_off, str_size, elf_u32(sym));
+            int seen = 0;
+            for (int k = 0; k < n_seen_groups; k++)
+                if (!strcmp(seen_groups[k], sig)) seen = 1;
+            if (!seen) {
+                if (n_seen_groups >= cap_seen_groups) {
+                    cap_seen_groups = cap_seen_groups ? cap_seen_groups * 2 : 16;
+                    seen_groups = (char **)realloc(seen_groups,
+                                                   (size_t)cap_seen_groups * sizeof(char *));
+                    if (!seen_groups) exit(1);
+                }
+                seen_groups[n_seen_groups++] = xstrdup(sig);
+            }
+            (void)nm;
+        }
+
+        for (unsigned s = 0; s < elf->shnum; s++) {
+            in->sec_map[s] = -1;
+            uint32_t type = in->sec_type[s];
+            if (s == 0 || type == 2 /* SYMTAB */ || type == 3 /* STRTAB */ ||
+                type == 17 /* GROUP */ || type == 18 /* SYMTAB_SHNDX */ ||
+                type == 4 /* RELA: regenerated below */ ||
+                type == 9 /* REL: regenerated below */)
+                continue;
+            const char *name = in->sec_names[s];
+            uint64_t flags = in->sec_flags[s];
+            /* COMDAT: drop SHF_GROUP sections whose signature was already
+             * merged by an earlier input.  Signature = first group section
+             * whose contents reference this section index. */
+            if (flags & 0x200 /* SHF_GROUP */) {
+                int dup_group = 0;
+                for (unsigned gs = 0; gs < elf->shnum && !dup_group; gs++) {
+                    if (in->sec_type[gs] != 17) continue;
+                    /* group contents: u32 flags + u32 section indices */
+                    const unsigned char *gc = in->data + in->sec_off[gs];
+                    uint64_t gn = in->sec_size[gs] / 4;
+                    for (uint64_t w = 1; w < gn; w++) {
+                        if (elf_u32(gc + w * 4) == s) {
+                            uint32_t nm2, tp2, lk2, info2;
+                            uint64_t fl2, ad2, of2, sz2;
+                            if (elf_shdr(elf, gs, &nm2, &tp2, &fl2, &ad2, &of2, &sz2, &lk2) != 0)
+                                continue;
+                            info2 = elf_u32(in->data + elf->shoff +
+                                            (uint64_t)gs * elf->shentsize + 44);
+                            const unsigned char *sym =
+                                in->data + sym_off + (uint64_t)info2 * 24;
+                            const char *sig =
+                                elf_string(elf, str_off, str_size, elf_u32(sym));
+                            /* seen before this input iff not the first group
+                             * with this signature in this input: approximate
+                             * by checking earlier inputs contributed it. */
+                            for (int k = 0; k < n_seen_groups; k++) {
+                                if (strcmp(seen_groups[k], sig)) continue;
+                                /* was it registered by a previous input? track
+                                 * via a simple rule: previous inputs are < ii */
+                                for (int pj = 0; pj < ii; pj++) {
+                                    LdInput *pin = &ins[pj];
+                                    if (pin->data) {
+                                        /* already-merged inputs keep their
+                                         * signature order in seen_groups; the
+                                         * first registration wins */
+                                        dup_group = 1;
+                                        (void)pin;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (dup_group) continue;
+            }
+            /* find or create merged group */
+            int gi = -1;
+            for (int k = 0; k < n_secs; k++) {
+                if (!strcmp(secs[k].name, name) && secs[k].type == type &&
+                    secs[k].flags == flags) {
+                    gi = k;
+                    break;
+                }
+            }
+            if (gi < 0) {
+                if (n_secs >= cap_secs) {
+                    cap_secs = cap_secs ? cap_secs * 2 : 32;
+                    secs = (LdSec *)realloc(secs, (size_t)cap_secs * sizeof(LdSec));
+                    relas = (Buf *)realloc(relas, (size_t)cap_secs * sizeof(Buf));
+                    if (!secs || !relas) exit(1);
+                    for (int k = (n_secs == 0 ? 0 : (int)(0)); k < cap_secs; k++) {
+                        /* zero only newly grown slots tracked below */
+                    }
+                }
+                gi = n_secs++;
+                secs[gi].name = xstrdup(name);
+                secs[gi].type = type;
+                secs[gi].flags = flags;
+                secs[gi].align = 0;
+                secs[gi].size = 0;
+                secs[gi].data = NULL;
+                memset(&relas[gi], 0, sizeof(Buf));
+            }
+            in->sec_map[s] = gi;
+            if (in->sec_align[s] > secs[gi].align) secs[gi].align = in->sec_align[s];
+            /* append bytes with alignment padding, record contribution base
+             * in a side table packed into sec_off reuse: store base in a
+             * parallel array allocated on the fly */
+            {
+                uint64_t a = in->sec_align[s];
+                uint64_t base = a > 1 ? ((secs[gi].size + a - 1) & ~(a - 1)) : secs[gi].size;
+                /* stash base in in->sec_off[s] (no longer needed) */
+                in->sec_off[s] = base;
+                if (type != 8 /* NOBITS */ || in->sec_size[s]) {
+                    if (type != 8) {
+                        size_t need = (size_t)(base + in->sec_size[s]);
+                        secs[gi].data = (unsigned char *)realloc(secs[gi].data, need);
+                        if (!secs[gi].data && need) exit(1);
+                        if (need > secs[gi].size)
+                            memset(secs[gi].data + secs[gi].size, 0,
+                                   need - (size_t)secs[gi].size);
+                        memcpy(secs[gi].data + base, in->sec_data[s],
+                               (size_t)in->sec_size[s]);
+                    }
+                }
+                secs[gi].size = base + in->sec_size[s];
+            }
+        }
+    }
+
+    /* Symbols: all locals first (renumbered per input), then merged
+     * globals, as ELF requires (sh_info = first non-local index). */
+    {
+        /* null symbol */
+        if (n_syms >= cap_syms) {
+            cap_syms = 64;
+            syms = (LdSym *)realloc(syms, (size_t)cap_syms * sizeof(LdSym));
+            if (!syms) exit(1);
+        }
+        memset(&syms[n_syms], 0, sizeof(LdSym));
+        syms[n_syms].name = xstrdup("");
+        syms[n_syms].rank = 3;
+        n_syms++;
+        /* pass 1: locals of every input */
+        for (int ii = 0; ii < n_in; ii++) {
+            LdInput *in = &ins[ii];
+            Elf *elf = &in->elf;
+            uint64_t sym_off = 0, str_off = 0, str_size = 0;
+            if (ld_input_symtab(in, &sym_off, &str_off, &str_size) != 0) continue;
+            for (int si = 1; si < in->nsyms; si++) {
+                const unsigned char *sym = in->data + sym_off + (uint64_t)si * 24;
+                uint8_t info = sym[4];
+                uint8_t bind = info >> 4;
+                if (bind != 0 /* LOCAL */) continue;
+                if (n_syms >= cap_syms) {
+                    cap_syms = cap_syms * 2;
+                    syms = (LdSym *)realloc(syms, (size_t)cap_syms * sizeof(LdSym));
+                    if (!syms) exit(1);
+                }
+                LdSym *o = &syms[n_syms];
+                memset(o, 0, sizeof(*o));
+                const char *nm = elf_string(elf, str_off, str_size, elf_u32(sym));
+                o->name = xstrdup(nm);
+                o->bind = bind;
+                o->type = info & 0xf;
+                o->other = sym[5];
+                o->value = elf_u64(sym + 8);
+                o->size = elf_u64(sym + 16);
+                o->rank = 3;
+                uint16_t shndx = elf_u16(sym + 6);
+                if (shndx < elf->shnum && shndx != 0) {
+                    int gi = in->sec_map[shndx];
+                    o->shndx = gi >= 0 ? (uint16_t)(gi + 1) : 0;
+                    if (gi >= 0 && o->type != 3 /* SECTION */)
+                        o->value += in->sec_off[shndx];
+                    else if (gi >= 0)
+                        o->value = 0;
+                } else {
+                    o->shndx = shndx;
+                }
+                in->sym_map[si] = (uint32_t)n_syms;
+                n_syms++;
+            }
+        }
+        /* pass 2: globals/weak of every input, strongest definition wins */
+        for (int ii = 0; ii < n_in; ii++) {
+            LdInput *in = &ins[ii];
+            Elf *elf = &in->elf;
+            uint64_t sym_off = 0, str_off = 0, str_size = 0;
+            if (ld_input_symtab(in, &sym_off, &str_off, &str_size) != 0) continue;
+            for (int si = 1; si < in->nsyms; si++) {
+                const unsigned char *sym = in->data + sym_off + (uint64_t)si * 24;
+                uint8_t info = sym[4];
+                uint8_t bind = info >> 4;
+                if (bind == 0) continue;
+                uint16_t shndx = elf_u16(sym + 6);
+                const char *nm = elf_string(elf, str_off, str_size, elf_u32(sym));
+                int rank;
+                if (shndx == 0) rank = 0;
+                else if (shndx == 0xfff2 /* COMMON */) rank = 1;
+                else if (bind == 2 /* WEAK */) rank = 2;
+                else rank = 3;
+                int found = -1;
+                for (int k = 1; k < n_syms; k++)
+                    if (syms[k].bind != 0 && !strcmp(syms[k].name, nm)) {
+                        found = k;
+                        break;
+                    }
+                if (found < 0) {
+                    if (n_syms >= cap_syms) {
+                        cap_syms = cap_syms * 2;
+                        syms = (LdSym *)realloc(syms, (size_t)cap_syms * sizeof(LdSym));
+                        if (!syms) exit(1);
+                    }
+                    found = n_syms++;
+                    memset(&syms[found], 0, sizeof(LdSym));
+                    syms[found].name = xstrdup(nm);
+                    syms[found].bind = bind;
+                    syms[found].type = info & 0xf;
+                    syms[found].other = sym[5];
+                    syms[found].rank = rank;
+                    if (shndx < elf->shnum && shndx != 0 && shndx != 0xfff1 &&
+                        shndx != 0xfff2) {
+                        int gi = in->sec_map[shndx];
+                        syms[found].shndx = gi >= 0 ? (uint16_t)(gi + 1) : 0;
+                        syms[found].value =
+                            gi >= 0 ? in->sec_off[shndx] + elf_u64(sym + 8) : 0;
+                    } else {
+                        syms[found].shndx = shndx;
+                        syms[found].value = elf_u64(sym + 8);
+                    }
+                    syms[found].size = elf_u64(sym + 16);
+                } else {
+                    LdSym *o = &syms[found];
+                    if (rank > o->rank) {
+                        o->bind = bind;
+                        o->type = info & 0xf;
+                        o->other = sym[5];
+                        if (shndx < elf->shnum && shndx != 0 && shndx != 0xfff1 &&
+                            shndx != 0xfff2) {
+                            int gi = in->sec_map[shndx];
+                            o->shndx = gi >= 0 ? (uint16_t)(gi + 1) : 0;
+                            o->value = gi >= 0 ? in->sec_off[shndx] + elf_u64(sym + 8) : 0;
+                        } else {
+                            o->shndx = shndx;
+                            o->value = elf_u64(sym + 8);
+                        }
+                        o->size = elf_u64(sym + 16);
+                        o->rank = rank;
+                    } else if (rank == 3 && o->rank == 3) {
+                        fprintf(stderr, "cfpkg kernel: ld-r: multiple definition of '%s'\n",
+                                nm);
+                        goto done;
+                    } else if (rank == 1 && o->rank == 1) {
+                        /* common: max size, max alignment (st_value) */
+                        if (elf_u64(sym + 16) > o->size) o->size = elf_u64(sym + 16);
+                        if (elf_u64(sym + 8) > o->value) o->value = elf_u64(sym + 8);
+                    }
+                }
+                in->sym_map[si] = (uint32_t)found;
+            }
+        }
+    }
+
+    /* Relocations: per input SHT_RELA targeting a merged section. */
+    for (int ii = 0; ii < n_in; ii++) {
+        LdInput *in = &ins[ii];
+        Elf *elf = &in->elf;
+        uint64_t isym_off = 0, istr_off = 0, istr_size = 0;
+        int have_symtab = ld_input_symtab(in, &isym_off, &istr_off, &istr_size) == 0;
+        (void)istr_off;
+        (void)istr_size;
+        for (unsigned s = 0; s < elf->shnum; s++) {
+            if (in->sec_type[s] != 4 /* SHT_RELA */) continue;
+            uint32_t nm, tp, lk, info;
+            uint64_t fl, ad, of, sz;
+            if (elf_shdr(elf, s, &nm, &tp, &fl, &ad, &of, &sz, &lk) != 0) continue;
+            info = elf_u32(in->data + elf->shoff + (uint64_t)s * elf->shentsize + 44);
+            (void)nm;
+            (void)fl;
+            (void)ad;
+            (void)lk;
+            if (info >= elf->shnum) continue;
+            int gi = in->sec_map[info];
+            if (gi < 0) continue; /* target dropped (dup COMDAT) */
+            uint64_t base = in->sec_off[info];
+            uint64_t count = sz / 24;
+            for (uint64_t r = 0; r < count; r++) {
+                const unsigned char *re = in->data + of + r * 24;
+                uint64_t r_offset = elf_u64(re);
+                uint64_t r_info = elf_u64(re + 8);
+                int64_t r_addend = (int64_t)elf_u64(re + 16);
+                uint32_t rsym = (uint32_t)(r_info >> 32);
+                uint32_t rtype = (uint32_t)r_info;
+                uint32_t out_sym = rsym < (uint32_t)in->nsyms ? in->sym_map[rsym] : 0;
+                /* Section-symbol relocations: the merged section symbol has
+                 * value 0, so the input contribution base moves into the
+                 * addend (GNU ld -r behaviour). */
+                if (have_symtab && rsym < (uint32_t)in->nsyms) {
+                    const unsigned char *isym = in->data + isym_off + (uint64_t)rsym * 24;
+                    if ((isym[4] & 0xf) == 3 /* STT_SECTION */) {
+                        unsigned tshndx = elf_u16(isym + 6);
+                        if (tshndx < elf->shnum && in->sec_map[tshndx] >= 0)
+                            r_addend += (int64_t)in->sec_off[tshndx];
+                    }
+                }
+                unsigned char ent[24];
+                elf_put_u64(ent, r_offset + base);
+                elf_put_u64(ent + 8, ((uint64_t)out_sym << 32) | rtype);
+                elf_put_u64(ent + 16, (uint64_t)r_addend);
+                buf_put(&relas[gi], ent, 24);
+            }
+        }
+    }
+
+    /* Emit output file. */
+    {
+        int n_out_secs = 1 + n_secs;
+        /* rela sections: one per merged section with relocations */
+        int n_rela = 0;
+        for (int i = 0; i < n_secs; i++)
+            if (relas[i].len) n_rela++;
+        int symtab_idx = n_out_secs + n_rela;
+        int strtab_idx = symtab_idx + 1;
+        int shstrtab_idx = strtab_idx + 1;
+        int total_secs = shstrtab_idx + 1;
+
+        /* build string tables */
+        Buf strtab = {0}, shstrtab = {0};
+        buf_put(&strtab, "", 1); /* leading NUL: empty first string */
+        uint32_t *sym_name_off = (uint32_t *)calloc((size_t)n_syms, sizeof(uint32_t));
+        if (!sym_name_off) exit(1);
+        for (int i = 0; i < n_syms; i++) {
+            sym_name_off[i] = (uint32_t)strtab.len;
+            buf_puts(&strtab, syms[i].name);
+            buf_put(&strtab, "", 1);
+        }
+        buf_put(&shstrtab, "", 1);
+        uint32_t *sec_name_off = (uint32_t *)calloc((size_t)n_secs, sizeof(uint32_t));
+        uint32_t symtab_name_off = 0, strtab_name_off = 0, shstrtab_name_off = 0;
+        uint32_t *rela_name_off = (uint32_t *)calloc((size_t)n_secs, sizeof(uint32_t));
+        if (!sec_name_off || !rela_name_off) exit(1);
+        for (int i = 0; i < n_secs; i++) {
+            sec_name_off[i] = (uint32_t)shstrtab.len;
+            buf_puts(&shstrtab, secs[i].name);
+            buf_put(&shstrtab, "", 1);
+        }
+        for (int i = 0; i < n_secs; i++) {
+            if (!relas[i].len) continue;
+            rela_name_off[i] = (uint32_t)shstrtab.len;
+            buf_puts(&shstrtab, ".rela");
+            buf_puts(&shstrtab, secs[i].name);
+            buf_put(&shstrtab, "", 1);
+        }
+        symtab_name_off = (uint32_t)shstrtab.len;
+        buf_puts(&shstrtab, ".symtab");
+        buf_put(&shstrtab, "", 1);
+        strtab_name_off = (uint32_t)shstrtab.len;
+        buf_puts(&shstrtab, ".strtab");
+        buf_put(&shstrtab, "", 1);
+        shstrtab_name_off = (uint32_t)shstrtab.len;
+        buf_puts(&shstrtab, ".shstrtab");
+        buf_put(&shstrtab, "", 1);
+
+        /* symtab bytes */
+        Buf symtab = {0};
+        uint32_t first_global = 0;
+        for (int i = 0; i < n_syms; i++)
+            if (syms[i].bind != 0) {
+                first_global = (uint32_t)i;
+                break;
+            }
+        for (int i = 0; i < n_syms; i++) {
+            unsigned char ent[24];
+            memset(ent, 0, sizeof(ent));
+            elf_put_u32(ent, sym_name_off[i]);
+            ent[4] = (unsigned char)((syms[i].bind << 4) | syms[i].type);
+            ent[5] = syms[i].other;
+            uint64_t v = syms[i].value;
+            if (syms[i].type == 3 /* SECTION */) v = 0;
+            elf_put_u16(ent + 6, syms[i].shndx);
+            elf_put_u64(ent + 8, v);
+            elf_put_u64(ent + 16, syms[i].size);
+            buf_put(&symtab, ent, 24);
+        }
+
+        /* layout */
+        Buf out = {0};
+        unsigned char ehdr[64];
+        memset(ehdr, 0, sizeof(ehdr));
+        ehdr[0] = 0x7f;
+        ehdr[1] = 'E';
+        ehdr[2] = 'L';
+        ehdr[3] = 'F';
+        ehdr[4] = 2;
+        ehdr[5] = 1;
+        ehdr[6] = 1;
+        elf_put_u16(ehdr + 16, 1 /* ET_REL */);
+        elf_put_u16(ehdr + 18, machine);
+        elf_put_u32(ehdr + 20, 1);
+        elf_put_u16(ehdr + 52, 64);
+        elf_put_u16(ehdr + 58, 64);
+        elf_put_u16(ehdr + 60, (uint16_t)total_secs);
+        elf_put_u16(ehdr + 62, (uint16_t)shstrtab_idx);
+        buf_put(&out, ehdr, 64);
+
+        uint64_t *sec_file_off = (uint64_t *)calloc((size_t)(n_secs > 0 ? n_secs : 1),
+                                                    sizeof(uint64_t));
+        if (!sec_file_off) exit(1);
+        for (int i = 0; i < n_secs; i++) {
+            uint64_t a = secs[i].align;
+            if (a > 1) {
+                size_t padded = (size_t)(((uint64_t)out.len + a - 1) & ~(a - 1));
+                while (out.len < padded) buf_put(&out, "\0", 1);
+            }
+            sec_file_off[i] = out.len;
+            if (secs[i].type != 8 && secs[i].data && secs[i].size)
+                buf_put(&out, secs[i].data, (size_t)secs[i].size);
+            else if (secs[i].type != 8) {
+                for (uint64_t k = 0; k < secs[i].size; k++) buf_put(&out, "\0", 1);
+            }
+        }
+        uint64_t symtab_off = out.len;
+        buf_put(&out, symtab.data, symtab.len);
+        uint64_t strtab_off = out.len;
+        buf_put(&out, strtab.data, strtab.len);
+        uint64_t *rela_file_off = (uint64_t *)calloc((size_t)(n_secs > 0 ? n_secs : 1),
+                                                     sizeof(uint64_t));
+        if (!rela_file_off) exit(1);
+        for (int i = 0; i < n_secs; i++) {
+            if (!relas[i].len) continue;
+            while (out.len & 7) buf_put(&out, "\0", 1);
+            rela_file_off[i] = out.len;
+            buf_put(&out, relas[i].data, relas[i].len);
+        }
+        uint64_t shstrtab_off = out.len;
+        buf_put(&out, shstrtab.data, shstrtab.len);
+        while (out.len & 7) buf_put(&out, "\0", 1);
+        elf_put_u64(out.data + 40, out.len);
+        uint64_t shoff = out.len;
+
+        /* section headers: null, merged, relas, symtab, strtab, shstrtab */
+        unsigned char sh[64];
+        memset(sh, 0, sizeof(sh));
+        buf_put(&out, sh, 64);
+        for (int i = 0; i < n_secs; i++) {
+            memset(sh, 0, sizeof(sh));
+            elf_put_u32(sh, sec_name_off[i]);
+            elf_put_u32(sh + 4, secs[i].type);
+            elf_put_u64(sh + 8, secs[i].flags);
+            elf_put_u64(sh + 16, 0);
+            elf_put_u64(sh + 24, sec_file_off[i]);
+            elf_put_u64(sh + 32, secs[i].size);
+            elf_put_u64(sh + 48, secs[i].align);
+            buf_put(&out, sh, 64);
+        }
+        for (int i = 0; i < n_secs; i++) {
+            if (!relas[i].len) continue;
+            memset(sh, 0, sizeof(sh));
+            elf_put_u32(sh, rela_name_off[i]);
+            elf_put_u32(sh + 4, 4 /* RELA */);
+            elf_put_u64(sh + 24, rela_file_off[i]);
+            elf_put_u64(sh + 32, relas[i].len);
+            elf_put_u32(sh + 40, (uint32_t)symtab_idx);
+            elf_put_u32(sh + 44, (uint32_t)(i + 1));
+            elf_put_u64(sh + 48, 8);
+            elf_put_u64(sh + 56, 24);
+            buf_put(&out, sh, 64);
+        }
+        memset(sh, 0, sizeof(sh));
+        elf_put_u32(sh, symtab_name_off);
+        elf_put_u32(sh + 4, 2 /* SYMTAB */);
+        elf_put_u64(sh + 24, symtab_off);
+        elf_put_u64(sh + 32, symtab.len);
+        elf_put_u32(sh + 40, (uint32_t)strtab_idx);
+        elf_put_u32(sh + 44, first_global);
+        elf_put_u64(sh + 48, 8);
+        elf_put_u64(sh + 56, 24);
+        buf_put(&out, sh, 64);
+        memset(sh, 0, sizeof(sh));
+        elf_put_u32(sh, strtab_name_off);
+        elf_put_u32(sh + 4, 3 /* STRTAB */);
+        elf_put_u64(sh + 24, strtab_off);
+        elf_put_u64(sh + 32, strtab.len);
+        buf_put(&out, sh, 64);
+        memset(sh, 0, sizeof(sh));
+        elf_put_u32(sh, shstrtab_name_off);
+        elf_put_u32(sh + 4, 3 /* STRTAB */);
+        elf_put_u64(sh + 24, shstrtab_off);
+        elf_put_u64(sh + 32, shstrtab.len);
+        buf_put(&out, sh, 64);
+        (void)shoff;
+        rc = write_whole(out_path, out.data, out.len);
+        free(sym_name_off);
+        free(sec_name_off);
+        free(rela_name_off);
+        free(sec_file_off);
+        free(rela_file_off);
+        free(strtab.data);
+        free(shstrtab.data);
+        free(symtab.data);
+        free(out.data);
+    }
+
+done:
+    for (int i = 0; i < n_in; i++) {
+        free(ins[i].data);
+        free(ins[i].sec_map);
+        free(ins[i].sym_map);
+        free(ins[i].sec_data);
+        free(ins[i].sec_size);
+        free(ins[i].sec_off);
+        free(ins[i].sec_type);
+        free(ins[i].sec_flags);
+        free(ins[i].sec_align);
+        free(ins[i].sec_names);
+    }
+    free(ins);
+    for (int i = 0; i < n_secs; i++) {
+        free(secs[i].name);
+        free(secs[i].data);
+        free(relas[i].data);
+    }
+    free(secs);
+    free(relas);
+    for (int i = 0; i < n_syms; i++) free(syms[i].name);
+    free(syms);
+    for (int i = 0; i < n_seen_groups; i++) free(seen_groups[i]);
+    free(seen_groups);
+    return rc ? 1 : 0;
+}
+
+static int kernel_tool_ld_r(int argc, char **argv, int first) {
+    if (argc - first - 2 < 1) {
+        fprintf(stderr, "cfpkg kernel: usage: kernel tool ld-r <out> <in>...\n");
+        return 2;
+    }
+    return elf_partial_link((const char *const *)(argv + first + 1), argc - first - 1,
+                            argv[first]);
+}
+
+/* ------------------------------------------------------------------ */
+/* relocs: internal reimplementation of arch/x86/tools/relocs          */
+/*                                                                     */
+/* Modes used by the kernel pipeline: --realmode on the ELF32          */
+/* realmode image, and the default 64-bit vmlinux mode (only when      */
+/* CONFIG_X86_NEED_RELOCS=y).  Output is the binary table the hostprog */
+/* writes to stdout: u32 count+entries groups (16/32 for realmode;      */
+/* 0,64s,0,32negs,0,32s for 64-bit).  Symbol whitelist regexes from    */
+/* relocs.c are implemented as direct matchers.                         */
+
+enum RelocSymKind { RELOC_S_ABS = 0, RELOC_S_REL = 1, RELOC_S_SEG = 2, RELOC_S_LIN = 3 };
+
+typedef struct {
+    uint32_t *v;
+    size_t n, cap;
+} RelocList;
+
+static void reloc_list_add(RelocList *l, uint32_t v) {
+    if (l->n >= l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 1024;
+        l->v = (uint32_t *)realloc(l->v, l->cap * sizeof(uint32_t));
+        if (!l->v) exit(1);
+    }
+    l->v[l->n++] = v;
+}
+
+typedef struct {
+    Buf *out;
+    unsigned char *data;
+    size_t length;
+    Elf elf;
+    int is64;
+    int realmode;
+    RelocList r16, r32, r64, r32neg;
+    int per_cpu_shndx;
+    uint64_t per_cpu_load_addr;
+    int fw_loader;
+} RelocGen;
+
+static int reloc_name_eq(const char *name, const char *lit) { return !strcmp(name, lit); }
+
+static int reloc_name_prefix(const char *name, const char *pfx) {
+    return !strncmp(name, pfx, strlen(pfx));
+}
+
+static int reloc_kernel_abs(const char *name) {
+    return reloc_name_eq(name, "xen_irq_disable_direct_reloc") ||
+           reloc_name_eq(name, "xen_save_fl_direct_reloc") || reloc_name_prefix(name, "VDSO") ||
+           reloc_name_prefix(name, "__kcfi_typeid_") || reloc_name_prefix(name, "__crc_");
+}
+
+static int reloc_kernel_rel(RelocGen *g, const char *name) {
+    static const char *const exact[] = {
+        "__init_begin", "__init_end", "__x86_cpu_dev_start", "__x86_cpu_dev_end",
+        "__alt_instructions", "__alt_instructions_end", "__end_rodata",
+        "__end_rodata_aligned", "__initramfs_start", "jiffies", "jiffies_64",
+        "__tracedata_start", "__tracedata_end", "__start_notes", "__stop_notes",
+        "__vvar_page", "_end",
+    };
+    for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++)
+        if (!strcmp(name, exact[i])) return 1;
+    static const char *const bases[] = {"__iommu_table", "__apicdrivers", "__smp_locks"};
+    for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
+        size_t bl = strlen(bases[i]);
+        if (!strcmp(name, bases[i])) return 1;
+        if (!strncmp(name, bases[i], bl) && !strcmp(name + bl, "_end")) return 1;
+    }
+    if (reloc_name_prefix(name, "__start_pci_") || reloc_name_prefix(name, "__end_pci_"))
+        return 1;
+    if (g->fw_loader &&
+        (reloc_name_eq(name, "__start_builtin_fw") || reloc_name_eq(name, "__end_builtin_fw")))
+        return 1;
+    static const char *const tab_starts[] = {
+        "__start___ksymtab", "__stop___ksymtab", "__start___ksymtab_gpl",
+        "__stop___ksymtab_gpl", "__start___kcrctab", "__stop___kcrctab",
+        "__start___kcrctab_gpl", "__stop___kcrctab_gpl", "__start___param",
+        "__stop___param", "__start___modver", "__stop___modver", "__start___bug_table",
+        "__stop___bug_table",
+    };
+    for (size_t i = 0; i < sizeof(tab_starts) / sizeof(tab_starts[0]); i++)
+        if (!strcmp(name, tab_starts[i])) return 1;
+    if (g->is64) {
+        if (reloc_name_eq(name, "__per_cpu_load")) return 1;
+        if (reloc_name_prefix(name, "init_per_cpu__")) return 1;
+        if (reloc_name_eq(name, "__end_rodata_hpage_align")) return 1;
+    }
+    return 0;
+}
+
+static int reloc_is_reloc(RelocGen *g, int kind, const char *name) {
+    if (g->realmode) {
+        switch (kind) {
+        case RELOC_S_REL: return reloc_name_prefix(name, "pa_");
+        case RELOC_S_SEG: return reloc_name_eq(name, "real_mode_seg");
+        case RELOC_S_LIN: return reloc_name_prefix(name, "pa_");
+        default: return 0; /* no S_ABS regex in realmode mode */
+        }
+    }
+    switch (kind) {
+    case RELOC_S_ABS: return reloc_kernel_abs(name);
+    case RELOC_S_REL: return reloc_kernel_rel(g, name);
+    default: return 0;
+    }
+}
+
+static int reloc_sec_index(RelocGen *g, unsigned symtab_idx, unsigned sym_idx,
+                           unsigned shndx) {
+    if (shndx != 0xffff /* SHN_XINDEX */) return (int)shndx;
+    Elf *elf = &g->elf;
+    for (unsigned s = 0; s < elf->shnum; s++) {
+        uint32_t nm, tp, lk;
+        uint64_t fl, ad, of, sz;
+        if (elf_shdr(elf, s, &nm, &tp, &fl, &ad, &of, &sz, &lk) != 0) continue;
+        uint32_t info = elf_u32(g->data + elf->shoff + (uint64_t)s * elf->shentsize +
+                                (elf->is64 ? 44 : 32));
+        if (tp == 18 /* SHT_SYMTAB_SHNDX */ && info == symtab_idx) {
+            uint64_t at = of + (uint64_t)sym_idx * 4;
+            if (at + 4 <= g->length) return (int)elf_u32(g->data + at);
+        }
+    }
+    return 0;
+}
+
+static const char *reloc_sec_name(RelocGen *g, int idx) {
+    if (idx < 0 || (unsigned)idx >= g->elf.shnum) return "";
+    Elf *elf = &g->elf;
+    uint64_t stroff = 0, strsize = 0;
+    uint32_t nm, tp, lk;
+    uint64_t fl, ad, of, sz;
+    if (elf_shdr(elf, elf->shstrndx, &nm, &tp, &fl, &ad, &of, &sz, &lk) == 0) {
+        stroff = of;
+        strsize = sz;
+    }
+    uint32_t sn;
+    if (elf_shdr(elf, (unsigned)idx, &sn, &tp, &fl, &ad, &of, &sz, &lk) != 0) return "";
+    return elf_string(elf, stroff, strsize, sn);
+}
+
+static int reloc_die(RelocGen *g, const char *msg) {
+    (void)g;
+    fprintf(stderr, "cfpkg kernel: relocs: %s\n", msg);
+    return -1;
+}
+
+static int reloc_do_reloc64(RelocGen *g, unsigned target_idx, uint32_t r_type,
+                            uint32_t r_offset, unsigned sym_shndx, const char *symname) {
+    int shn_abs = (sym_shndx == 0xfff1) && !reloc_is_reloc(g, RELOC_S_REL, symname);
+    uint64_t offset = r_offset;
+    if (sym_shndx == 0) return 0; /* SHN_UNDEF */
+    {
+        char nmbuf[256];
+        int is_percpu = 0;
+        /* percpu classification needs the resolved section index; caller
+         * passes it via sym_shndx already resolved */
+        (void)nmbuf;
+        is_percpu = ((int)sym_shndx == g->per_cpu_shndx) &&
+                    strcmp(symname, "__init_begin") && strcmp(symname, "__per_cpu_load") &&
+                    strncmp(symname, "init_per_cpu_", 13);
+        if ((int)target_idx == g->per_cpu_shndx) offset += g->per_cpu_load_addr;
+        switch (r_type) {
+        case 0: /* NONE */
+            break;
+        case 2: /* PC32 */
+        case 4: /* PLT32 */
+            if (is_percpu) reloc_list_add(&g->r32neg, (uint32_t)offset);
+            break;
+        case 24: /* PC64 */
+            if (is_percpu) return reloc_die(g, "Invalid R_X86_64_PC64 relocation against per-CPU symbol");
+            break;
+        case 10: /* 32 */
+        case 11: /* 32S */
+        case 1:  /* 64 */
+            if (is_percpu) break;
+            if (shn_abs) {
+                if (reloc_is_reloc(g, RELOC_S_ABS, symname)) break;
+                return reloc_die(g, "Invalid absolute relocation");
+            }
+            if ((int32_t)(uint32_t)offset != (int64_t)offset)
+                return reloc_die(g, "Relocation offset doesn't fit in 32 bits");
+            if (r_type == 1)
+                reloc_list_add(&g->r64, (uint32_t)offset);
+            else
+                reloc_list_add(&g->r32, (uint32_t)offset);
+            break;
+        default:
+            return reloc_die(g, "Unsupported relocation type");
+        }
+    }
+    return 0;
+}
+
+static int reloc_do_reloc32(RelocGen *g, uint32_t r_type, uint32_t r_offset,
+                            unsigned sym_shndx, const char *symname) {
+    int shn_abs = (sym_shndx == 0xfff1) && !reloc_is_reloc(g, RELOC_S_REL, symname);
+    switch (r_type) {
+    case 0: /* NONE */
+    case 2: /* PC32 */
+    case 4: /* PLT32 */
+    case 23: /* PC8 */
+    case 21: /* PC16 */
+        break;
+    case 1: /* 32 */
+        if (shn_abs) {
+            if (reloc_is_reloc(g, RELOC_S_ABS, symname)) break;
+            return reloc_die(g, "Invalid absolute relocation");
+        }
+        reloc_list_add(&g->r32, r_offset);
+        break;
+    default:
+        return reloc_die(g, "Unsupported relocation type");
+    }
+    return 0;
+}
+
+static int reloc_do_reloc_real(RelocGen *g, uint32_t r_type, uint32_t r_offset,
+                               unsigned sym_shndx, const char *symname) {
+    int shn_abs = (sym_shndx == 0xfff1) && !reloc_is_reloc(g, RELOC_S_REL, symname);
+    switch (r_type) {
+    case 0: /* NONE */
+    case 2: /* PC32 */
+    case 4: /* PLT32 */
+    case 23: /* PC8 */
+    case 21: /* PC16 */
+        break;
+    case 20: /* 16 */
+        if (shn_abs) {
+            if (reloc_is_reloc(g, RELOC_S_ABS, symname)) break;
+            if (reloc_is_reloc(g, RELOC_S_SEG, symname)) {
+                reloc_list_add(&g->r16, r_offset);
+                break;
+            }
+        } else {
+            if (!reloc_is_reloc(g, RELOC_S_LIN, symname)) break;
+        }
+        return reloc_die(g, "Invalid 16-bit relocation");
+    case 1: /* 32 */
+        if (shn_abs) {
+            if (reloc_is_reloc(g, RELOC_S_ABS, symname)) break;
+            if (reloc_is_reloc(g, RELOC_S_REL, symname)) {
+                reloc_list_add(&g->r32, r_offset);
+                break;
+            }
+        } else {
+            if (reloc_is_reloc(g, RELOC_S_LIN, symname))
+                reloc_list_add(&g->r32, r_offset);
+            break;
+        }
+        return reloc_die(g, "Invalid 32-bit relocation");
+    default:
+        return reloc_die(g, "Unsupported relocation type");
+    }
+    return 0;
+}
+
+static int cmp_reloc_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x == y ? 0 : (x > y ? 1 : -1);
+}
+
+static void reloc_write_list_counted(Buf *out, RelocList *l) {
+    unsigned char w[4];
+    elf_put_u32(w, (uint32_t)l->n);
+    buf_put(out, w, 4);
+    for (size_t i = 0; i < l->n; i++) {
+        elf_put_u32(w, l->v[i]);
+        buf_put(out, w, 4);
+    }
+}
+
+/* Non-realmode groups are zero-terminated entry lists with no count. */
+static void reloc_write_list(Buf *out, RelocList *l) {
+    unsigned char w[4];
+    for (size_t i = 0; i < l->n; i++) {
+        elf_put_u32(w, l->v[i]);
+        buf_put(out, w, 4);
+    }
+}
+
+static int elf_relocs_generate(const char *in_path, int realmode, Buf *out) {
+    RelocGen g;
+    memset(&g, 0, sizeof(g));
+    g.out = out;
+    g.realmode = realmode;
+    g.per_cpu_shndx = -1;
+    unsigned char *fw_data = NULL;
+    size_t fw_len = 0;
+    {
+        /* CONFIG_FW_LOADER gates one S_REL alternative in relocs.c */
+        char fwpath[CFPKG_PATH_MAX];
+        /* srcdir is the in_path's tree root prefix up to arch/x86/tools;
+         * derive it by trimming "/arch/x86/tools/..." from in_path when
+         * present, else look next to the tree via autoconf in cwd-relative
+         * layouts handled by callers passing tree paths.  Fallback: scan
+         * the autoconf.h located by stripping the known suffix. */
+        const char *suffix = strstr(in_path, "/arch/x86/");
+        if (suffix) {
+            size_t root_len = (size_t)(suffix - in_path);
+            if (root_len + 64 < sizeof(fwpath)) {
+                memcpy(fwpath, in_path, root_len);
+                fwpath[root_len] = '\0';
+                strcat(fwpath, "/include/generated/autoconf.h");
+                if (read_whole(fwpath, &fw_data, &fw_len) == 0 &&
+                    strstr((const char *)fw_data, "#define CONFIG_FW_LOADER"))
+                    g.fw_loader = 1;
+            }
+        }
+        free(fw_data);
+    }
+    if (read_whole(in_path, &g.data, &g.length) != 0) return -1;
+    int rc = -1;
+    if (elf_open(&g.elf, g.data, g.length) != 0) {
+        fprintf(stderr, "cfpkg kernel: relocs: '%s' is not a little-endian ELF file\n", in_path);
+        goto done;
+    }
+    g.is64 = g.elf.is64;
+    if (g.is64 && realmode) {
+        fprintf(stderr, "cfpkg kernel: relocs: --realmode not valid for a 64-bit ELF file\n");
+        goto done;
+    }
+    {
+        uint16_t etype = elf_u16(g.data + 16);
+        if (etype != 2 && etype != 3) {
+            fprintf(stderr, "cfpkg kernel: relocs: unsupported ELF header type\n");
+            goto done;
+        }
+    }
+    /* percpu init (64-bit only) */
+    if (g.is64) {
+        for (unsigned s = 0; s < g.elf.shnum; s++) {
+            if (strcmp(reloc_sec_name(&g, (int)s), ".data..percpu")) continue;
+            uint32_t nm, tp, lk;
+            uint64_t fl, ad, of, sz;
+            if (elf_shdr(&g.elf, s, &nm, &tp, &fl, &ad, &of, &sz, &lk) != 0) continue;
+            if (ad != 0) break; /* non-SMP: no percpu treatment */
+            /* find __per_cpu_load value */
+            int found = 0;
+            for (unsigned ss = 0; ss < g.elf.shnum && !found; ss++) {
+                uint32_t nm2, tp2, lk2;
+                uint64_t fl2, ad2, of2, sz2;
+                if (elf_shdr(&g.elf, ss, &nm2, &tp2, &fl2, &ad2, &of2, &sz2, &lk2) != 0)
+                    continue;
+                if (tp2 != 2) continue;
+                uint32_t sn, st2, sl;
+                uint64_t sf, sa, soff, ssize;
+                if (elf_shdr(&g.elf, lk2, &sn, &st2, &sf, &sa, &soff, &ssize, &sl) != 0)
+                    continue;
+                uint64_t count = sz2 / 24;
+                for (uint64_t i = 0; i < count; i++) {
+                    const unsigned char *sym = g.data + of2 + i * 24;
+                    const char *symnm = elf_string(&g.elf, soff, ssize, elf_u32(sym));
+                    if (!strcmp(symnm, "__per_cpu_load")) {
+                        g.per_cpu_load_addr = elf_u64(sym + 8);
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                fprintf(stderr, "cfpkg kernel: relocs: can't find __per_cpu_load\n");
+                goto done;
+            }
+            g.per_cpu_shndx = (int)s;
+            break;
+        }
+    }
+    /* walk relocation sections */
+    {
+        unsigned rel_type_section = g.is64 ? 4 /* RELA */ : 9 /* REL */;
+        size_t rel_stride = g.is64 ? 24 : 8;
+        size_t sym_stride = g.is64 ? 24 : 16;
+        for (unsigned s = 0; s < g.elf.shnum; s++) {
+            uint32_t nm, tp, lk;
+            uint64_t fl, ad, of, sz;
+            if (elf_shdr(&g.elf, s, &nm, &tp, &fl, &ad, &of, &sz, &lk) != 0) continue;
+            if (tp != rel_type_section) continue;
+            uint32_t info = elf_u32(g.data + g.elf.shoff + (uint64_t)s * g.elf.shentsize +
+                                    (g.is64 ? 44 : 28));
+            if (info >= g.elf.shnum) continue;
+            uint32_t anm, atp, alk;
+            uint64_t afl, aad, aof, asz;
+            if (elf_shdr(&g.elf, info, &anm, &atp, &afl, &aad, &aof, &asz, &alk) != 0)
+                continue;
+            (void)anm;
+            (void)aad;
+            (void)aof;
+            (void)asz;
+            if (!(afl & 0x2 /* SHF_ALLOC */)) continue;
+            if (atp == 7 /* SHT_NOTE */) continue;
+            if (lk >= g.elf.shnum) continue;
+            uint32_t snm, stp, slk;
+            uint64_t sfl, sad, soff, ssz;
+            if (elf_shdr(&g.elf, lk, &snm, &stp, &sfl, &sad, &soff, &ssz, &slk) != 0)
+                continue;
+            if (stp != 2) continue;
+            uint32_t tnm, ttp, tlk;
+            uint64_t tfl, tad, toff, tsz;
+            if (elf_shdr(&g.elf, slk, &tnm, &ttp, &tfl, &tad, &toff, &tsz, &tlk) != 0)
+                continue;
+            uint64_t count = sz / rel_stride;
+            for (uint64_t r = 0; r < count; r++) {
+                const unsigned char *re = g.data + of + r * rel_stride;
+                uint32_t r_offset = elf_u32(re);
+                uint64_t r_info = g.is64 ? elf_u64(re + 8) : elf_u32(re + 4);
+                unsigned rsym = g.is64 ? (unsigned)(r_info >> 32) : (unsigned)(r_info >> 8);
+                unsigned rtype = g.is64 ? (unsigned)r_info : (unsigned)(r_info & 0xff);
+                const unsigned char *sym = g.data + soff + (uint64_t)rsym * sym_stride;
+                unsigned shndx_raw = g.is64 ? elf_u16(sym + 6) : elf_u16(sym + 14);
+                int shndx = reloc_sec_index(&g, lk, rsym, shndx_raw);
+                unsigned st_info = g.is64 ? sym[4] : sym[12];
+                const char *symname;
+                uint32_t st_name = elf_u32(sym);
+                if (st_name)
+                    symname = elf_string(&g.elf, toff, tsz, st_name);
+                else
+                    symname = reloc_sec_name(&g, shndx);
+                int prc;
+                if (g.is64)
+                    prc = reloc_do_reloc64(&g, info, rtype, r_offset, (unsigned)shndx, symname);
+                else if (realmode)
+                    prc = reloc_do_reloc_real(&g, rtype, r_offset, (unsigned)shndx, symname);
+                else
+                    prc = reloc_do_reloc32(&g, rtype, r_offset, (unsigned)shndx, symname);
+                (void)st_info;
+                if (prc != 0) goto done;
+            }
+        }
+    }
+    if (g.r16.n && !realmode) {
+        fprintf(stderr, "cfpkg kernel: relocs: segment relocations without --realmode\n");
+        goto done;
+    }
+    qsort(g.r16.v, g.r16.n, sizeof(uint32_t), cmp_reloc_u32);
+    qsort(g.r32.v, g.r32.n, sizeof(uint32_t), cmp_reloc_u32);
+    qsort(g.r64.v, g.r64.n, sizeof(uint32_t), cmp_reloc_u32);
+    qsort(g.r32neg.v, g.r32neg.n, sizeof(uint32_t), cmp_reloc_u32);
+    if (realmode) {
+        reloc_write_list_counted(out, &g.r16);
+        reloc_write_list_counted(out, &g.r32);
+    } else if (g.is64) {
+        unsigned char w[4];
+        memset(w, 0, 4);
+        buf_put(out, w, 4);
+        reloc_write_list(out, &g.r64);
+        buf_put(out, w, 4);
+        reloc_write_list(out, &g.r32neg);
+        buf_put(out, w, 4);
+        reloc_write_list(out, &g.r32);
+    } else {
+        unsigned char w[4];
+        memset(w, 0, 4);
+        buf_put(out, w, 4);
+        reloc_write_list(out, &g.r32);
+    }
+    rc = 0;
+done:
+    free(g.r16.v);
+    free(g.r32.v);
+    free(g.r64.v);
+    free(g.r32neg.v);
+    free((void *)g.data);
+    return rc;
+}
+
+static int kernel_tool_relocs(int argc, char **argv, int first) {
+    int realmode = 0;
+    int i = first;
+    if (i < argc && !strcmp(argv[i], "--realmode")) {
+        realmode = 1;
+        i++;
+    }
+    if (argc - i != 2) {
+        fprintf(stderr, "cfpkg kernel: usage: kernel tool relocs [--realmode] <in> <out>\n");
+        return 2;
+    }
+    Buf out = {0};
+    if (elf_relocs_generate(argv[i], realmode, &out) != 0) {
+        free(out.data);
+        return 1;
+    }
+    int rc = write_whole(argv[i + 1], out.data, out.len);
+    free(out.data);
+    return rc ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2200,6 +3596,19 @@ static void build_collect_tus(void) {
 /* generated headers                                                   */
 
 static int run_in_dir(char *const argv[], const char *dir) {
+#ifdef _WIN32
+    {
+        char saved_cwd[CFPKG_PATH_MAX];
+        int have_saved = 0;
+        if (dir) {
+            have_saved = _getcwd(saved_cwd, (int)sizeof(saved_cwd)) != NULL;
+            if (_chdir(dir) != 0) return 127;
+        }
+        intptr_t rc = _spawnvp(P_WAIT, argv[0], argv);
+        if (have_saved) _chdir(saved_cwd);
+        return rc < 0 ? 127 : (int)rc;
+    }
+#else
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -2213,6 +3622,52 @@ static int run_in_dir(char *const argv[], const char *dir) {
     }
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return -1;
+#endif
+}
+
+/* Linker-script preprocessing via cfabric --preprocess-only (replaces the
+ * gcc -E -P steps).  cfabric_path may be NULL, in which case the cfabric
+ * binary is located the same way compile.h generation finds it. */
+static int kernel_gen_ld_script(const char *srcdir, const char *cfabric_path,
+                                const char *in_rel, const char *out_rel,
+                                const char *const *extra, int n_extra) {
+    char error[512];
+    char *resolved = NULL;
+    if (!cfabric_path) {
+        resolved = cfpkg_find_cfabric(NULL, g_argv0, error, sizeof(error));
+        if (!resolved) {
+            fprintf(stderr, "cfpkg kernel: locates cfabric failed: %s\n", error);
+            return -1;
+        }
+        cfabric_path = resolved;
+    }
+    static const char *const common_flags[] = {
+        "-nostdinc",     "-I./arch/x86/include", "-I./arch/x86/include/generated",
+        "-I./include",  "-I./arch/x86/include/uapi",
+        "-I./arch/x86/include/generated/uapi",   "-I./include/uapi",
+        "-I./include/generated/uapi", "-include", "./include/linux/compiler-version.h",
+        "-include", "./include/linux/kconfig.h", "-D__KERNEL__",
+        "-Ux86_64",    "-D__ASSEMBLY__",          "-DLINKER_SCRIPT",
+    };
+    char *argv[64];
+    int argc = 0;
+    argv[argc++] = (char *)cfabric_path;
+    argv[argc++] = "--preprocess-only";
+    argv[argc++] = "-P";
+    for (size_t i = 0; i < sizeof(common_flags) / sizeof(common_flags[0]); i++)
+        argv[argc++] = (char *)common_flags[i];
+    for (int i = 0; i < n_extra; i++) argv[argc++] = (char *)extra[i];
+    argv[argc++] = "-o";
+    argv[argc++] = (char *)out_rel;
+    argv[argc++] = (char *)in_rel;
+    argv[argc] = NULL;
+    int rc = run_in_dir(argv, srcdir);
+    free(resolved);
+    if (rc != 0) {
+        fprintf(stderr, "cfpkg kernel: generating %s failed (cfabric rc=%d)\n", out_rel, rc);
+        return -1;
+    }
+    return 0;
 }
 
 static uint64_t tc_gcd(uint64_t a, uint64_t b) {
@@ -2322,95 +3777,6 @@ static void gen_timeconst_text(uint64_t hz, Buf *out) {
     buf_puts(out, "#endif /* KERNEL_TIMECONST_H */\n");
 }
 
-/* sed-offsets extraction from a .s file into a bounds/offsets header. */
-static int gen_offsets_from_asm(const char *asm_path, const char *guard, Buf *out) {
-    unsigned char *data = NULL;
-    size_t length = 0;
-    if (read_whole(asm_path, &data, &length) != 0) return -1;
-    char line[256];
-    snprintf(line, sizeof(line), "#ifndef %s\n#define %s\n/*\n * DO NOT MODIFY.\n *\n * This file was generated by Kbuild\n */\n\n", guard, guard);
-    buf_puts(out, line);
-    char *cursor = (char *)data;
-    char *end = cursor + length;
-    while (cursor < end) {
-        char *line_end = memchr(cursor, '\n', (size_t)(end - cursor));
-        size_t len = line_end ? (size_t)(line_end - cursor) : (size_t)(end - cursor);
-        char *text = xstrndup(cursor, len);
-        cursor = line_end ? line_end + 1 : end;
-        char *p = text;
-        while (*p == ' ' || *p == '\t') p++;
-        if (strncmp(p, ".ascii", 6)) {
-            free(text);
-            continue;
-        }
-        p += 6;
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p != '"') {
-            free(text);
-            continue;
-        }
-        p++;
-        char *close = strrchr(p, '"');
-        if (!close) {
-            free(text);
-            continue;
-        }
-        *close = '\0';
-        /* only -> entries are emitted */
-        if (strncmp(p, "->", 2)) {
-            free(text);
-            continue;
-        }
-        if (p[2] == '#') {
-            buf_puts(out, "/* ");
-            buf_puts(out, p + 3);
-            buf_puts(out, " */\n");
-        } else {
-            char *rest = p + 2;
-            char *name_end = rest;
-            while (*name_end && *name_end != ' ') name_end++;
-            char *value_start = name_end;
-            while (*value_start == ' ' || *value_start == '$' || *value_start == '#')
-                value_start++;
-            char *value_end = value_start;
-            while (*value_end && *value_end != ' ') value_end++;
-            if (*name_end == ' ' && *value_end == ' ' && *value_start && value_end != value_start) {
-                char *name = xstrndup(rest, (size_t)(name_end - rest));
-                char *value = xstrndup(value_start, (size_t)(value_end - value_start));
-                snprintf(line, sizeof(line), "#define %s %s /* %s */\n", name, value, value_end + 1);
-                buf_puts(out, line);
-                free(name);
-                free(value);
-            } else {
-                buf_puts(out, rest);
-                buf_puts(out, "\n");
-            }
-        }
-        free(text);
-    }
-    free(data);
-    buf_puts(out, "\n#endif\n");
-    return 0;
-}
-
-static int compile_asm_to(const char *srcdir, const char *src, const char *out_s) {
-    char *argv[64];
-    int argc = 0;
-    argv[argc++] = "gcc";
-    for (size_t i = 0; i < X86_BASE_FLAGS_COUNT; i++)
-        argv[argc++] = (char *)g_x86_base_flags[i];
-    argv[argc++] = "-O2";
-    argv[argc++] = "-fno-PIE";
-    argv[argc++] = "-S";
-    argv[argc++] = (char *)src;
-    argv[argc++] = "-o";
-    argv[argc++] = (char *)out_s;
-    argv[argc] = NULL;
-    int rc = run_in_dir(argv, srcdir);
-    if (rc != 0)
-        fprintf(stderr, "cfpkg kernel: generating %s failed (gcc rc=%d)\n", out_s, rc);
-    return rc == 0 ? 0 : -1;
-}
 
 static int write_generated(const char *srcdir, const char *rel, const unsigned char *data, size_t len) {
     char dir[CFPKG_PATH_MAX];
@@ -2760,33 +4126,736 @@ static int gen_orc_hash_h(const char *srcdir) {
 
 static int run_in_dir_capture(char *const argv[], const char *dir, const char *out_path);
 
-static int gen_crc32table_h(const char *srcdir) {
-    char *argv[16];
-    int argc = 0;
-    argv[argc++] = "gcc";
-    argv[argc++] = "-O2";
-    argv[argc++] = "-Ilib";
-    argv[argc++] = "-o";
-    argv[argc++] = "lib/gen_crc32table";
-    argv[argc++] = "lib/gen_crc32table.c";
-    argv[argc] = NULL;
-    if (run_in_dir(argv, srcdir) != 0) {
-        fprintf(stderr, "cfpkg kernel: building lib/gen_crc32table failed\n");
-        return -1;
+/* Internal reimplementation of lib/gen_crc32table.c: bits come from the
+ * generated autoconf.h (CONFIG_CRC32_* / CONFIG_64BIT, mirroring
+ * lib/crc32defs.h) and polynomials from include/linux/crc32poly.h, so the
+ * output tracks the tree exactly.  Table maths is the standard slicing
+ * construction; formatting replicates the hostprog's printf layout. */
+static uint32_t crc32_parse_poly(const char *srcdir, const char *name, uint32_t fallback) {
+    char path[CFPKG_PATH_MAX];
+    unsigned char *data = NULL;
+    size_t length = 0;
+    snprintf(path, sizeof(path), "%s/include/linux/crc32poly.h", srcdir);
+    if (read_whole(path, &data, &length) != 0) return fallback;
+    uint32_t value = fallback;
+    char needle[128];
+    snprintf(needle, sizeof(needle), "#define %s", name);
+    char *hit = strstr((const char *)data, needle);
+    if (hit) value = (uint32_t)strtoul(hit + strlen(needle), NULL, 0);
+    free(data);
+    return value;
+}
+
+static int crc32_config_bits(const char *srcdir) {
+    char path[CFPKG_PATH_MAX];
+    unsigned char *data = NULL;
+    size_t length = 0;
+    snprintf(path, sizeof(path), "%s/include/generated/autoconf.h", srcdir);
+    int bits64 = 1; /* x86_64 trees */
+    if (read_whole(path, &data, &length) == 0) {
+        const char *s = (const char *)data;
+        if (strstr(s, "#define CONFIG_CRC32_SLICEBY8")) return 64;
+        if (strstr(s, "#define CONFIG_CRC32_SLICEBY4")) return 32;
+        if (strstr(s, "#define CONFIG_CRC32_SARWATE")) return 8;
+        if (strstr(s, "#define CONFIG_CRC32_BIT")) return 1;
+        bits64 = strstr(s, "#define CONFIG_64BIT") != NULL;
+        free(data);
     }
-    char *run_argv[2] = {"lib/gen_crc32table", NULL};
-    return run_in_dir_capture(run_argv, srcdir, "lib/crc32table.h");
+    return bits64 ? 64 : 32;
+}
+
+static void crc32_emit_table(Buf *out, uint32_t tab[][256], int rows, int len,
+                             const char *trans) {
+    char line[128];
+    for (int j = 0; j < rows; j++) {
+        buf_puts(out, "{");
+        for (int i = 0; i < len - 1; i++) {
+            if (i % 4 == 0) buf_puts(out, "\n");
+            snprintf(line, sizeof(line), "%s(0x%8.8xL), ", trans, tab[j][i]);
+            buf_puts(out, line);
+        }
+        snprintf(line, sizeof(line), "%s(0x%8.8xL)},\n", trans, tab[j][len - 1]);
+        buf_puts(out, line);
+    }
+}
+
+static void crc32_init_le(uint32_t poly, uint32_t tab[][256], int rows, int len) {
+    for (int i = 0; i < len; i++) {
+        uint32_t crc = (uint32_t)i;
+        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ ((crc & 1) ? poly : 0);
+        tab[0][i] = crc;
+    }
+    for (int i = 0; i < len; i++) {
+        uint32_t crc = tab[0][i];
+        for (int j = 1; j < rows; j++) {
+            crc = tab[0][crc & 0xff] ^ (crc >> 8);
+            tab[j][i] = crc;
+        }
+    }
+}
+
+static void crc32_init_be(uint32_t poly, uint32_t tab[][256], int rows, int len) {
+    for (int i = 0; i < len; i++) {
+        uint32_t crc = (uint32_t)i << 24;
+        for (int k = 0; k < 8; k++) crc = (crc << 1) ^ ((crc & 0x80000000u) ? poly : 0);
+        tab[0][i] = crc;
+    }
+    for (int i = 0; i < len; i++) {
+        uint32_t crc = tab[0][i];
+        for (int j = 1; j < rows; j++) {
+            crc = tab[0][(crc >> 24) & 0xff] ^ (crc << 8);
+            tab[j][i] = crc;
+        }
+    }
+}
+
+static int gen_crc32table_h(const char *srcdir) {
+    int bits = crc32_config_bits(srcdir);
+    int rows = bits > 8 ? bits / 8 : 1;
+    int len = bits > 8 ? 256 : (1 << bits);
+    uint32_t poly_le = crc32_parse_poly(srcdir, "CRC32_POLY_LE", 0xedb88320u);
+    uint32_t poly_be = crc32_parse_poly(srcdir, "CRC32_POLY_BE", 0x04c11db7u);
+    uint32_t poly_c = crc32_parse_poly(srcdir, "CRC32C_POLY_LE", 0x82f63b78u);
+    static uint32_t table_le[8][256];
+    static uint32_t table_be[8][256];
+    static uint32_t table_c[8][256];
+    memset(table_le, 0, sizeof(table_le));
+    memset(table_be, 0, sizeof(table_be));
+    memset(table_c, 0, sizeof(table_c));
+    Buf out = {0};
+    char line[256];
+    buf_puts(&out, "/* this file is generated - do not edit */\n\n");
+    if (bits > 1) {
+        crc32_init_le(poly_le, table_le, rows, len);
+        snprintf(line, sizeof(line),
+                 "static const u32 ____cacheline_aligned crc32table_le[%d][%d] = {",
+                 rows, len);
+        buf_puts(&out, line);
+        crc32_emit_table(&out, table_le, rows, len, "tole");
+        buf_puts(&out, "};\n");
+    }
+    if (bits > 1) {
+        crc32_init_be(poly_be, table_be, rows, len);
+        snprintf(line, sizeof(line),
+                 "static const u32 ____cacheline_aligned crc32table_be[%d][%d] = {",
+                 rows, len);
+        buf_puts(&out, line);
+        /* gen_crc32table.c prints the BE table with LE_TABLE_ROWS (the
+         * two are always equal in-tree); replicate that. */
+        crc32_emit_table(&out, table_be, rows, len, "tobe");
+        buf_puts(&out, "};\n");
+    }
+    if (bits > 1) {
+        crc32_init_le(poly_c, table_c, rows, len);
+        snprintf(line, sizeof(line),
+                 "static const u32 ____cacheline_aligned crc32ctable_le[%d][%d] = {",
+                 rows, len);
+        buf_puts(&out, line);
+        crc32_emit_table(&out, table_c, rows, len, "tole");
+        buf_puts(&out, "};\n");
+    }
+    int rc = write_generated(srcdir, "lib/crc32table.h", out.data, out.len);
+    free(out.data);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* inat-tables.c generation: internal reimplementation of the tree's   */
+/* gen-insn-attr-x86.awk over arch/x86/lib/x86-opcode-map.txt         */
+/* (streaming port: same table emission order and formatting, so the  */
+/* output is byte-identical to the awk script's).                      */
+
+typedef struct {
+    char *name;
+    int id;
+} InatNameId;
+
+typedef struct {
+    Buf *out;
+    char *table[256];
+    char *lptable1[256], *lptable2[256], *lptable3[256];
+    int table_n; /* entries capacity: 256 opcodes, 8 group slots */
+    int eid, gid, aid;
+    char tname[128];
+    InatNameId escapes[256];
+    int n_escapes, geid;
+    InatNameId groups[512];
+    int n_groups, ggid;
+    int gaid;
+    char *etable[256][4];
+    char *gtable[512][4];
+    char *atable[64][4];
+    char *cur;
+} InatGen;
+
+static char *inat_add_flags(const char *old, const char *newf) {
+    if (!newf || !*newf) return xstrdup(old ? old : "");
+    if (!old || !*old) return xstrdup(newf);
+    size_t n = strlen(old) + strlen(newf) + 4;
+    char *r = (char *)malloc(n);
+    if (!r) exit(1);
+    snprintf(r, n, "%s | %s", old, newf);
+    return r;
+}
+
+static void inat_set_flag(char **slot, const char *newf) {
+    char *merged = inat_add_flags(*slot, newf);
+    free(*slot);
+    *slot = merged;
+}
+
+static int inat_name_find(const InatNameId *list, int n, const char *name) {
+    for (int i = 0; i < n; i++)
+        if (!strcmp(list[i].name, name)) return list[i].id;
+    return -1;
+}
+
+static int inat_semantic_error(InatGen *g, long lineno, const char *msg) {
+    (void)g;
+    fprintf(stderr, "cfpkg kernel: inat-tables: semantic error at line %ld: %s\n", lineno, msg);
+    return -1;
+}
+
+static void inat_print_table(InatGen *g, char **tbl, const char *name, int group) {
+    char line[CFPKG_PATH_MAX];
+    snprintf(line, sizeof(line), "const insn_attr_t %s = {\n", name);
+    buf_puts(g->out, line);
+    int n = group ? 8 : 256;
+    for (int i = 0; i < n; i++) {
+        if (tbl[i] && *tbl[i]) {
+            if (group)
+                snprintf(line, sizeof(line), "\t[0x%x] = %s,\n", i, tbl[i]);
+            else
+                snprintf(line, sizeof(line), "\t[0x%02x] = %s,\n", i, tbl[i]);
+            buf_puts(g->out, line);
+        }
+    }
+    buf_puts(g->out, "};\n");
+}
+
+static int inat_table_nonempty(char **tbl, int n) {
+    for (int i = 0; i < n; i++)
+        if (tbl[i] && *tbl[i]) return 1;
+    return 0;
+}
+
+static void inat_clear_vars(InatGen *g) {
+    for (int i = 0; i < 256; i++) {
+        free(g->table[i]);
+        free(g->lptable1[i]);
+        free(g->lptable2[i]);
+        free(g->lptable3[i]);
+    }
+    memset(g->table, 0, sizeof(g->table));
+    memset(g->lptable1, 0, sizeof(g->lptable1));
+    memset(g->lptable2, 0, sizeof(g->lptable2));
+    memset(g->lptable3, 0, sizeof(g->lptable3));
+    g->eid = -1;
+    g->gid = -1;
+    g->aid = -1;
+    g->tname[0] = '\0';
+}
+
+static const char *inat_imm_flag(const char *op) {
+    static const struct {
+        const char *op, *flag;
+    } map[] = {
+        {"Ib", "INAT_MAKE_IMM(INAT_IMM_BYTE)"}, {"Jb", "INAT_MAKE_IMM(INAT_IMM_BYTE)"},
+        {"Iw", "INAT_MAKE_IMM(INAT_IMM_WORD)"}, {"Id", "INAT_MAKE_IMM(INAT_IMM_DWORD)"},
+        {"Iq", "INAT_MAKE_IMM(INAT_IMM_QWORD)"}, {"Ap", "INAT_MAKE_IMM(INAT_IMM_PTR)"},
+        {"Iz", "INAT_MAKE_IMM(INAT_IMM_VWORD32)"}, {"Jz", "INAT_MAKE_IMM(INAT_IMM_VWORD32)"},
+        {"Iv", "INAT_MAKE_IMM(INAT_IMM_VWORD)"}, {"Ob", "INAT_MOFFSET"},
+        {"Ov", "INAT_MOFFSET"}, {"Lx", "INAT_MAKE_IMM(INAT_IMM_BYTE)"},
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        if (!strcmp(op, map[i].op)) return map[i].flag;
+    return NULL;
+}
+
+static int inat_is_modrm_operand(const char *op) {
+    /* modrm_expr = "^([CDEGMNPQRSUVW/][a-z]+|NTA|T[012])" */
+    if (!op[0]) return 0;
+    if (!strncmp(op, "NTA", 3)) return 1;
+    if (op[0] == 'T' && op[1] >= '0' && op[1] <= '2') return 1;
+    if (strchr("CDEGMNPQRSUVW/", op[0]) && op[1] >= 'a' && op[1] <= 'z') return 1;
+    return 0;
+}
+
+static const char *inat_prefix_num(const char *op) {
+    static const struct {
+        const char *op, *flag;
+    } map[] = {
+        {"Operand-Size", "INAT_PFX_OPNDSZ"}, {"REPNE", "INAT_PFX_REPNE"},
+        {"REP/REPE", "INAT_PFX_REPE"}, {"XACQUIRE", "INAT_PFX_REPNE"},
+        {"XRELEASE", "INAT_PFX_REPE"}, {"LOCK", "INAT_PFX_LOCK"},
+        {"SEG=CS", "INAT_PFX_CS"}, {"SEG=DS", "INAT_PFX_DS"},
+        {"SEG=ES", "INAT_PFX_ES"}, {"SEG=FS", "INAT_PFX_FS"},
+        {"SEG=GS", "INAT_PFX_GS"}, {"SEG=SS", "INAT_PFX_SS"},
+        {"Address-Size", "INAT_PFX_ADDRSZ"}, {"VEX+1byte", "INAT_PFX_VEX2"},
+        {"VEX+2byte", "INAT_PFX_VEX3"}, {"EVEX", "INAT_PFX_EVEX"},
+        {"REX2", "INAT_PFX_REX2"},
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        if (!strcmp(op, map[i].op)) return map[i].flag;
+    return NULL;
+}
+
+static int inat_convert_operands(InatGen *g, long lineno, char *opnds_field, char **flags_out) {
+    const char *imm = NULL;
+    int modrm = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(opnds_field, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        if ((tok[0] == 'I' || tok[0] == 'J' || tok[0] == 'A' || tok[0] == 'O' ||
+             tok[0] == 'L') &&
+            tok[1] >= 'a' && tok[1] <= 'z') {
+            const char *flag = inat_imm_flag(tok);
+            if (!flag) {
+                char msg[512];
+                snprintf(msg, sizeof(msg), "Unknown imm opnd: %s", tok);
+                return inat_semantic_error(g, lineno, msg);
+            }
+            if (imm) {
+                if (strcmp(tok, "Ib")) return inat_semantic_error(g, lineno, "Second IMM error");
+                char *merged = inat_add_flags(g->cur, "INAT_SCNDIMM");
+                free(g->cur);
+                g->cur = merged;
+                imm = g->cur;
+            } else {
+                char *merged = inat_add_flags(g->cur, flag);
+                free(g->cur);
+                g->cur = merged;
+                imm = g->cur;
+            }
+        } else if (inat_is_modrm_operand(tok)) {
+            modrm = 1;
+        }
+    }
+    if (modrm) {
+        char *merged = inat_add_flags(g->cur, "INAT_MODRM");
+        free(g->cur);
+        g->cur = merged;
+    }
+    *flags_out = g->cur ? g->cur : xstrdup("");
+    g->cur = NULL;
+    return 0;
 }
 
 static int gen_inat_tables(const char *srcdir) {
-    char *argv[8];
-    int argc = 0;
-    argv[argc++] = "awk";
-    argv[argc++] = "-f";
-    argv[argc++] = "arch/x86/tools/gen-insn-attr-x86.awk";
-    argv[argc++] = "arch/x86/lib/x86-opcode-map.txt";
-    argv[argc] = NULL;
-    return run_in_dir_capture(argv, srcdir, "arch/x86/lib/inat-tables.c");
+    char map_path[CFPKG_PATH_MAX];
+    unsigned char *data = NULL;
+    size_t length = 0;
+    snprintf(map_path, sizeof(map_path), "%s/arch/x86/lib/x86-opcode-map.txt", srcdir);
+    if (read_whole(map_path, &data, &length) != 0) return -1;
+
+    InatGen *gp = (InatGen *)calloc(1, sizeof(InatGen));
+    if (!gp) exit(1);
+    Buf out = {0};
+    gp->out = &out;
+    gp->geid = 1;
+    gp->ggid = 1;
+    gp->gaid = 0;
+    inat_clear_vars(gp);
+    buf_puts(&out, "/* x86 opcode map generated from x86-opcode-map.txt */\n");
+    buf_puts(&out, "/* Do not change this code. */\n\n");
+
+    char *cursor = (char *)data;
+    char *end = cursor + length;
+    long lineno = 0;
+    int rc = 0;
+    while (cursor < end && rc == 0) {
+        lineno++;
+        char *line_end = memchr(cursor, '\n', (size_t)(end - cursor));
+        size_t llen = line_end ? (size_t)(line_end - cursor) : (size_t)(end - cursor);
+        char *line = xstrndup(cursor, llen);
+        cursor = line_end ? line_end + 1 : end;
+        /* strip trailing CR for field splitting; $0 keeps the rest */
+        char *work = xstrndup(line, llen);
+        size_t wl = strlen(work);
+        while (wl && (work[wl - 1] == '\r')) work[--wl] = '\0';
+
+        /* awk field splitting (default FS: whitespace runs) */
+        char *fields[512];
+        int nf = 0;
+        {
+            char *save = NULL;
+            for (char *tok = strtok_r(work, " \t", &save); tok && nf < 512;
+                 tok = strtok_r(NULL, " \t", &save))
+                fields[nf++] = tok;
+        }
+        const char *f1 = nf > 0 ? fields[0] : "";
+        char tmp[CFPKG_PATH_MAX];
+        char namebuf[256];
+
+        /* /^Table:/ */
+        if (!strncmp(f1, "Table:", 6)) {
+            snprintf(tmp, sizeof(tmp), "/* %s */\n", line);
+            buf_puts(&out, tmp);
+            if (gp->tname[0]) rc = inat_semantic_error(gp, lineno, "Hit Table: before EndTable:.");
+        }
+        /* /^Referrer:/ */
+        if (rc == 0 && !strncmp(f1, "Referrer:", 9) && nf != 1) {
+            Buf ref = {0};
+            for (int i = 1; i < nf; i++) buf_puts(&ref, fields[i]);
+            buf_put(&ref, "", 1);
+            int id = inat_name_find(gp->escapes, gp->n_escapes, (const char *)ref.data);
+            gp->eid = id >= 0 ? id : 0; /* awk: missing key converts to 0 */
+            snprintf(gp->tname, sizeof(gp->tname), "inat_escape_table_%d", gp->eid);
+            free(ref.data);
+        }
+        /* /^AVXcode:/ */
+        if (rc == 0 && !strncmp(f1, "AVXcode:", 8)) {
+            if (nf != 1) {
+                gp->aid = atoi(fields[1]);
+                if (gp->gaid <= gp->aid) gp->gaid = gp->aid + 1;
+                if (!gp->tname[0])
+                    snprintf(gp->tname, sizeof(gp->tname), "inat_avx_table_%s", fields[1]);
+            }
+            if (gp->aid == -1 && gp->eid == -1)
+                snprintf(gp->tname, sizeof(gp->tname), "inat_primary_table");
+        }
+        /* /^GrpTable:/ */
+        if (rc == 0 && !strncmp(f1, "GrpTable:", 9)) {
+            snprintf(tmp, sizeof(tmp), "/* %s */\n", line);
+            buf_puts(&out, tmp);
+            int id = nf > 1 ? inat_name_find(gp->groups, gp->n_groups, fields[1]) : -1;
+            if (id < 0) {
+                rc = inat_semantic_error(gp, lineno, "No group");
+            } else {
+                gp->gid = id;
+                snprintf(gp->tname, sizeof(gp->tname), "inat_group_table_%d", id);
+            }
+        }
+        /* /^EndTable/ */
+        if (rc == 0 && !strncmp(f1, "EndTable", 8)) {
+            if (gp->gid != -1) {
+                static const char *suffix[4] = {"", "_1", "_2", "_3"};
+                char **tabs[4] = {gp->table, gp->lptable1, gp->lptable2, gp->lptable3};
+                for (int j = 0; j < 4 && rc == 0; j++) {
+                    if (!inat_table_nonempty(tabs[j], 8)) continue;
+                    snprintf(namebuf, sizeof(namebuf), "%s%s", gp->tname, suffix[j]);
+                    char declname[512];
+                    snprintf(declname, sizeof(declname), "%s[INAT_GROUP_TABLE_SIZE]", namebuf);
+                    inat_print_table(gp, tabs[j], declname, 1);
+                    gp->gtable[gp->gid][j] = xstrdup(namebuf);
+                }
+            } else {
+                static const char *suffix[4] = {"", "_1", "_2", "_3"};
+                char **tabs[4] = {gp->table, gp->lptable1, gp->lptable2, gp->lptable3};
+                for (int j = 0; j < 4 && rc == 0; j++) {
+                    if (!inat_table_nonempty(tabs[j], 256)) continue;
+                    snprintf(namebuf, sizeof(namebuf), "%s%s", gp->tname, suffix[j]);
+                    char declname[512];
+                    snprintf(declname, sizeof(declname), "%s[INAT_OPCODE_TABLE_SIZE]", namebuf);
+                    inat_print_table(gp, tabs[j], declname, 0);
+                    /* awk stores primary (eid==-1) under a -1 key that the
+                     * END arrays never emit; keep only visible slots. */
+                    if (gp->eid >= 0 && j < 4) gp->etable[gp->eid][j] = xstrdup(namebuf);
+                    if (gp->aid >= 0 && gp->aid < 64) gp->atable[gp->aid][j] = xstrdup(namebuf);
+                }
+            }
+            buf_puts(&out, "\n");
+            inat_clear_vars(gp);
+        }
+        /* /^[0-9a-f]+:/ */
+        if (rc == 0 && lineno > 1 && nf >= 2) {
+            int is_op_line = 0;
+            size_t fl = strlen(f1);
+            if (fl > 1 && f1[fl - 1] == ':') {
+                is_op_line = 1;
+                for (size_t k = 0; k + 1 < fl; k++)
+                    if (!((f1[k] >= '0' && f1[k] <= '9') || (f1[k] >= 'a' && f1[k] <= 'f')))
+                        is_op_line = 0;
+            }
+            if (is_op_line) {
+                char idxbuf[64];
+                snprintf(idxbuf, sizeof(idxbuf), "0x%.*s", (int)(fl - 1), f1);
+                unsigned idx = (unsigned)strtoul(idxbuf, NULL, 0);
+                if (idx >= 256) idx = 255; /* malformed map; awk would grow */
+                if (gp->table[idx] && *gp->table[idx] && !strstr(gp->table[idx], "INAT_VARIANT")) {
+                    /* awk errors on any redefine of table[idx]; empty/opnd-less
+                     * lines may leave it unset, which we honour by the check
+                     * above plus the explicit slot tracking below. */
+                }
+                if (gp->table[idx] && *gp->table[idx]) {
+                    char msg[512];
+                    snprintf(msg, sizeof(msg), "Redefine %s in %s", idxbuf, gp->tname);
+                    rc = inat_semantic_error(gp, lineno, msg);
+                }
+                if (rc == 0 && !strcmp(fields[1], "escape")) {
+                    if (nf < 3 || strcmp(fields[2], "#")) {
+                        rc = inat_semantic_error(gp, lineno, "No escaped name");
+                    } else {
+                        Buf ref = {0};
+                        for (int i = 3; i < nf; i++) buf_puts(&ref, fields[i]);
+                        buf_put(&ref, "", 1);
+                        if (inat_name_find(gp->escapes, gp->n_escapes, (const char *)ref.data) >= 0) {
+                            rc = inat_semantic_error(gp, lineno, "Redefine escape");
+                        } else {
+                            if (gp->n_escapes < 256) {
+                                gp->escapes[gp->n_escapes].name =
+                                    xstrdup((const char *)ref.data);
+                                gp->escapes[gp->n_escapes].id = gp->geid;
+                                gp->n_escapes++;
+                            }
+                            char fl2[128];
+                            snprintf(fl2, sizeof(fl2), "INAT_MAKE_ESCAPE(%d)", gp->geid);
+                            gp->geid++;
+                            free(gp->table[idx]);
+                            gp->table[idx] = xstrdup(fl2);
+                        }
+                        free(ref.data);
+                    }
+                } else if (rc == 0) {
+                    int variant = 0;
+                    int i = 1; /* 0-based field index of awk $2 */
+                    while (i < nf && rc == 0) {
+                        const char *opcode = fields[i++];
+                        char *flags = xstrdup("");
+                        /* operands? */
+                        if (i < nf && fields[i][0] &&
+                            ((fields[i][0] >= 'A' && fields[i][0] <= 'Z') ||
+                             (fields[i][0] >= 'a' && fields[i][0] <= 'z') ||
+                             fields[i][0] == '/')) {
+                            gp->cur = xstrdup("");
+                            /* imm/modrm conversion works on a mutable field */
+                            char *opcopy = xstrdup(fields[i]);
+                            char *conv = NULL;
+                            if (inat_convert_operands(gp, lineno, opcopy, &conv) != 0)
+                                rc = -1;
+                            free(opcopy);
+                            free(flags);
+                            flags = conv ? conv : xstrdup("");
+                            i++;
+                            if (rc != 0) {
+                                free(flags);
+                                break;
+                            }
+                        }
+                        const char *ext = "";
+                        if (i < nf && fields[i][0] == '(') ext = fields[i++];
+                        /* separator: "|" or end-of-line (awk $i == "" past NF) */
+                        if (i < nf && !strcmp(fields[i], "|")) {
+                            i++;
+                        } else if (i + 1 < nf) {
+                            /* awk (1-based): error only if $i < NF, i.e. the
+                             * offending field is not the last one */
+                            char msg[512];
+                            snprintf(msg, sizeof(msg), "%s is not a separator", fields[i]);
+                            rc = inat_semantic_error(gp, lineno, msg);
+                            free(flags);
+                            break;
+                        }
+                        char flagbuf[512];
+                        /* group opcode */
+                        /* awk group_expr "^Grp[0-9A-Za-z]+" is a prefix match */
+                        if (!strncmp(opcode, "Grp", 3) && opcode[3] &&
+                            ((opcode[3] >= '0' && opcode[3] <= '9') ||
+                             (opcode[3] >= 'A' && opcode[3] <= 'Z') ||
+                             (opcode[3] >= 'a' && opcode[3] <= 'z'))) {
+                                int gid = inat_name_find(gp->groups, gp->n_groups, opcode);
+                                if (gid < 0) {
+                                    gid = gp->ggid++;
+                                    if (gp->n_groups < 512) {
+                                        gp->groups[gp->n_groups].name = xstrdup(opcode);
+                                        gp->groups[gp->n_groups].id = gid;
+                                        gp->n_groups++;
+                                    }
+                                }
+                                snprintf(flagbuf, sizeof(flagbuf), "INAT_MAKE_GROUP(%d)", gid);
+                                char *merged = inat_add_flags(flags, flagbuf);
+                                free(flags);
+                                flags = merged;
+                        }
+                        if (strstr(ext, "(d64)") || strstr(ext, "(f64)")) {
+                            char *merged = inat_add_flags(flags, "INAT_FORCE64");
+                            free(flags);
+                            flags = merged;
+                        }
+                        if (strstr(ext, "(!REX2)")) {
+                            char *merged = inat_add_flags(flags, "INAT_NO_REX2");
+                            free(flags);
+                            flags = merged;
+                        }
+                        /* REX prefix: assignment in awk, matches ^REX$ or ^REX(\.[XRWB]+)+$ */
+                        {
+                            int is_rex = !strcmp(opcode, "REX");
+                            if (!is_rex && !strncmp(opcode, "REX.", 4)) {
+                                /* "REX" ("." [XRWB]+)+ */
+                                is_rex = 1;
+                                const char *p = opcode + 3;
+                                while (is_rex && *p) {
+                                    if (*p != '.') is_rex = 0;
+                                    p++;
+                                    if (!*p || *p == '.') is_rex = 0;
+                                    while (*p && *p != '.') {
+                                        if (!strchr("XRWB", *p)) is_rex = 0;
+                                        p++;
+                                    }
+                                }
+                            }
+                            if (is_rex) {
+                                free(flags);
+                                flags = xstrdup("INAT_MAKE_PREFIX(INAT_PFX_REX)");
+                            }
+                        }
+                        if (!strncmp(opcode, "ESC", 3)) {
+                            free(flags);
+                            flags = xstrdup("INAT_MODRM");
+                        }
+                        /* VEX/EVEX (additive in awk) */
+                        if (strstr(ext, "(ev)")) {
+                            char *merged = inat_add_flags(flags, "INAT_VEXOK | INAT_EVEXONLY");
+                            free(flags);
+                            flags = merged;
+                        } else if (strstr(ext, "(es)")) {
+                            char *merged =
+                                inat_add_flags(flags, "INAT_VEXOK | INAT_EVEXONLY | INAT_EVEX_SCALABLE");
+                            free(flags);
+                            flags = merged;
+                        } else if (strstr(ext, "(v)")) {
+                            char *merged = inat_add_flags(flags, "INAT_VEXOK | INAT_VEXONLY");
+                            free(flags);
+                            flags = merged;
+                        } else if (strstr(ext, "(v1)") || opcode[0] == 'v' || opcode[0] == 'k') {
+                            char *merged = inat_add_flags(flags, "INAT_VEXOK");
+                            free(flags);
+                            flags = merged;
+                        }
+                        /* prefixes */
+                        if (strstr(ext, "(Prefix)")) {
+                            const char *pn = inat_prefix_num(opcode);
+                            if (!pn) {
+                                char msg[512];
+                                snprintf(msg, sizeof(msg), "Unknown prefix: %s", opcode);
+                                rc = inat_semantic_error(gp, lineno, msg);
+                                free(flags);
+                                break;
+                            }
+                            snprintf(flagbuf, sizeof(flagbuf), "INAT_MAKE_PREFIX(%s)", pn);
+                            char *merged = inat_add_flags(flags, flagbuf);
+                            free(flags);
+                            flags = merged;
+                        }
+                        if (!*flags) {
+                            free(flags);
+                            continue;
+                        }
+                        int lp1 = strstr(ext, "(66)") || strstr(ext, "(!F3)");
+                        int lp2 = strstr(ext, "(F3)") != NULL;
+                        int lp3 = strstr(ext, "(F2)") || strstr(ext, "(!F3)") ||
+                                  strstr(ext, "(66&F2)");
+                        int lpfx = strstr(ext, "(66)") || strstr(ext, "(F2)") ||
+                                   strstr(ext, "(F3)");
+                        if (lp1) {
+                            inat_set_flag(&gp->lptable1[idx], flags);
+                            variant = 1;
+                        }
+                        if (lp2) {
+                            inat_set_flag(&gp->lptable2[idx], flags);
+                            variant = 1;
+                        }
+                        if (lp3) {
+                            inat_set_flag(&gp->lptable3[idx], flags);
+                            variant = 1;
+                        }
+                        if (strstr(ext, "(REX2)"))
+                            inat_set_flag(&gp->table[idx], "INAT_REX2_VARIANT");
+                        if (!lpfx) inat_set_flag(&gp->table[idx], flags);
+                        free(flags);
+                    }
+                    if (rc == 0 && variant) inat_set_flag(&gp->table[idx], "INAT_VARIANT");
+                }
+            }
+        }
+        free(line);
+        free(work);
+    }
+
+    if (rc == 0) {
+        buf_puts(&out, "#ifndef __BOOT_COMPRESSED\n\n");
+        buf_puts(&out, "/* Escape opcode map array */\n");
+        buf_puts(&out, "const insn_attr_t * const inat_escape_tables[INAT_ESC_MAX + 1]"
+                      "[INAT_LSTPFX_MAX + 1] = {\n");
+        for (int i = 0; i < gp->geid; i++)
+            for (int j = 0; j < 4; j++)
+                if (gp->etable[i][j]) {
+                    char l[512];
+                    snprintf(l, sizeof(l), "\t[%d][%d] = %s,\n", i, j, gp->etable[i][j]);
+                    buf_puts(&out, l);
+                }
+        buf_puts(&out, "};\n\n");
+        buf_puts(&out, "/* Group opcode map array */\n");
+        buf_puts(&out, "const insn_attr_t * const inat_group_tables[INAT_GRP_MAX + 1]"
+                      "[INAT_LSTPFX_MAX + 1] = {\n");
+        for (int i = 0; i < gp->ggid; i++)
+            for (int j = 0; j < 4; j++)
+                if (gp->gtable[i][j]) {
+                    char l[512];
+                    snprintf(l, sizeof(l), "\t[%d][%d] = %s,\n", i, j, gp->gtable[i][j]);
+                    buf_puts(&out, l);
+                }
+        buf_puts(&out, "};\n\n");
+        buf_puts(&out, "/* AVX opcode map array */\n");
+        buf_puts(&out, "const insn_attr_t * const inat_avx_tables[X86_VEX_M_MAX + 1]"
+                      "[INAT_LSTPFX_MAX + 1] = {\n");
+        for (int i = 0; i < gp->gaid; i++)
+            for (int j = 0; j < 4; j++)
+                if (gp->atable[i][j]) {
+                    char l[512];
+                    snprintf(l, sizeof(l), "\t[%d][%d] = %s,\n", i, j, gp->atable[i][j]);
+                    buf_puts(&out, l);
+                }
+        buf_puts(&out, "};\n\n");
+        buf_puts(&out, "#else /* !__BOOT_COMPRESSED */\n\n");
+        buf_puts(&out, "/* Escape opcode map array */\n");
+        buf_puts(&out, "static const insn_attr_t *inat_escape_tables[INAT_ESC_MAX + 1]"
+                      "[INAT_LSTPFX_MAX + 1];\n\n");
+        buf_puts(&out, "/* Group opcode map array */\n");
+        buf_puts(&out, "static const insn_attr_t *inat_group_tables[INAT_GRP_MAX + 1]"
+                      "[INAT_LSTPFX_MAX + 1];\n\n");
+        buf_puts(&out, "/* AVX opcode map array */\n");
+        buf_puts(&out, "static const insn_attr_t *inat_avx_tables[X86_VEX_M_MAX + 1]"
+                      "[INAT_LSTPFX_MAX + 1];\n\n");
+        buf_puts(&out, "static void inat_init_tables(void)\n{\n");
+        buf_puts(&out, "\t/* Print Escape opcode map array */\n");
+        for (int i = 0; i < gp->geid; i++)
+            for (int j = 0; j < 4; j++)
+                if (gp->etable[i][j]) {
+                    char l[512];
+                    snprintf(l, sizeof(l), "\tinat_escape_tables[%d][%d] = %s;\n", i, j,
+                             gp->etable[i][j]);
+                    buf_puts(&out, l);
+                }
+        buf_puts(&out, "\n");
+        buf_puts(&out, "\t/* Print Group opcode map array */\n");
+        for (int i = 0; i < gp->ggid; i++)
+            for (int j = 0; j < 4; j++)
+                if (gp->gtable[i][j]) {
+                    char l[512];
+                    snprintf(l, sizeof(l), "\tinat_group_tables[%d][%d] = %s;\n", i, j,
+                             gp->gtable[i][j]);
+                    buf_puts(&out, l);
+                }
+        buf_puts(&out, "\n");
+        buf_puts(&out, "\t/* Print AVX opcode map array */\n");
+        for (int i = 0; i < gp->gaid; i++)
+            for (int j = 0; j < 4; j++)
+                if (gp->atable[i][j]) {
+                    char l[512];
+                    snprintf(l, sizeof(l), "\tinat_avx_tables[%d][%d] = %s;\n", i, j,
+                             gp->atable[i][j]);
+                    buf_puts(&out, l);
+                }
+        buf_puts(&out, "}\n");
+        buf_puts(&out, "#endif\n");
+    }
+
+    if (rc == 0) rc = write_generated(srcdir, "arch/x86/lib/inat-tables.c", out.data, out.len);
+    free(out.data);
+    free(data);
+    /* registries leak: process-lifetime tables, freed by exit */
+    free(gp);
+    return rc;
 }
 
 static void newc_pad(Buf *out, size_t *offset) {
@@ -3009,20 +5078,769 @@ static int gen_vt_tables(const char *srcdir) {
 }
 
 
+/* ------------------------------------------------------------------ */
+/* capflags.c (mkcapflags.sh) and cpustr.h (mkcpustr.c), internalized  */
+/*                                                                     */
+/* gen_capflags replicates arch/x86/kernel/cpu/mkcapflags.sh           */
+/* textually.  gen_cpustr replicates arch/x86/boot/mkcpustr.c: feature */
+/* indices come from cpufeatures.h, strings from the generated         */
+/* capflags.c, and REQUIRED_MASKn values are evaluated from            */
+/* required-features.h under the generated autoconf.h config set with  */
+/* a small expression evaluator.                                        */
+
+typedef struct {
+    char *name;
+    int idx;
+} FeatEnt;
+
+typedef struct {
+    FeatEnt *v;
+    int n, cap;
+} FeatMap;
+
+static void featmap_put(FeatMap *m, const char *name, int idx) {
+    for (int i = 0; i < m->n; i++)
+        if (!strcmp(m->v[i].name, name)) {
+            m->v[i].idx = idx;
+            return;
+        }
+    if (m->n >= m->cap) {
+        m->cap = m->cap ? m->cap * 2 : 256;
+        m->v = (FeatEnt *)realloc(m->v, (size_t)m->cap * sizeof(FeatEnt));
+        if (!m->v) exit(1);
+    }
+    m->v[m->n].name = xstrdup(name);
+    m->v[m->n].idx = idx;
+    m->n++;
+}
+
+static int featmap_get(const FeatMap *m, const char *name) {
+    for (int i = 0; i < m->n; i++)
+        if (!strcmp(m->v[i].name, name)) return m->v[i].idx;
+    return -1;
+}
+
+static void featmap_free(FeatMap *m) {
+    for (int i = 0; i < m->n; i++) free(m->v[i].name);
+    free(m->v);
+    m->v = NULL;
+    m->n = m->cap = 0;
+}
+
+/* Parse "#define X86_FEATURE_NAME ( W*32+ B)" lines, plus NCAPINTS. */
+static int featmap_parse_header(const char *path, FeatMap *m, int *ncapints) {
+    unsigned char *data = NULL;
+    size_t length = 0;
+    if (read_whole(path, &data, &length) != 0) return -1;
+    char *cursor = (char *)data;
+    char *end = cursor + length;
+    while (cursor < end) {
+        char *line_end = memchr(cursor, '\n', (size_t)(end - cursor));
+        size_t llen = line_end ? (size_t)(line_end - cursor) : (size_t)(end - cursor);
+        char *line = xstrndup(cursor, llen);
+        cursor = line_end ? line_end + 1 : end;
+        const char *t = line;
+        while (*t == ' ' || *t == '\t') t++;
+        if (!strncmp(t, "#define", 7) && (t[7] == ' ' || t[7] == '\t')) {
+            const char *p = t + 7;
+            while (*p == ' ' || *p == '\t') p++;
+            const char *name_end = p;
+            while (*name_end && *name_end != ' ' && *name_end != '\t' && *name_end != '(')
+                name_end++;
+            char *name = xstrndup(p, (size_t)(name_end - p));
+            if (ncapints && !strcmp(name, "NCAPINTS")) {
+                *ncapints = (int)strtol(name_end, NULL, 10);
+            } else if (!strncmp(name, "X86_FEATURE_", 12)) {
+                const char *star = strstr(name_end, "*32");
+                if (star) {
+                    const char *plus = strchr(star, '+');
+                    if (plus) {
+                        /* word is the number right before '*' */
+                        const char *w = star;
+                        while (w > name_end && w[-1] >= '0' && w[-1] <= '9') w--;
+                        int word = (int)strtol(w, NULL, 10);
+                        int bit = (int)strtol(plus + 1, NULL, 10);
+                        featmap_put(m, name, word * 32 + bit);
+                    }
+                }
+            }
+            free(name);
+        }
+        free(line);
+    }
+    free(data);
+    return 0;
+}
+
+static void capflags_dump_array(Buf *out, const char *array, const char *size_str,
+                                const char *pfx, const char *postfix,
+                                const char *const *header_lines, int n_header_lines) {
+    char line[CFPKG_PATH_MAX];
+    snprintf(line, sizeof(line), "const char * const %s[%s] = {\n", array, size_str);
+    buf_puts(out, line);
+    size_t pfx_sz = strlen(pfx) + 1; /* echo | wc -c */
+    int tabs_avail = postfix && *postfix ? 6 : 5;
+    for (int li = 0; li < n_header_lines; li++) {
+        /* sed 's/\t/ /g' then match ^ *# *define *PFX */
+        char buf[CFPKG_PATH_MAX];
+        const char *src = header_lines[li];
+        size_t bl = 0;
+        for (size_t k = 0; src[k] && bl + 1 < sizeof(buf); k++)
+            buf[bl++] = src[k] == '\t' ? ' ' : src[k];
+        buf[bl] = '\0';
+        const char *p = buf;
+        while (*p == ' ') p++;
+        if (*p != '#') continue;
+        p++;
+        while (*p == ' ') p++;
+        if (strncmp(p, "define", 6)) continue;
+        p += 6;
+        while (*p == ' ') p++;
+        if (strncmp(p, pfx, strlen(pfx))) continue;
+        p += strlen(pfx);
+        const char *name_start = p;
+        while (*p && *p != ' ') p++;
+        size_t name_len = (size_t)(p - name_start);
+        if (!name_len) continue;
+        char *name = xstrndup(name_start, name_len);
+        /* VALUE: quoted string right after the last comment opener */
+        const char *comment = NULL;
+        for (const char *q = name_start; *q; q++)
+            if (q[0] == '/' && q[1] == '*') comment = q;
+        const char *value = NULL;
+        char *value_buf = NULL;
+        if (comment) {
+            const char *v = comment + 2;
+            while (*v == ' ') v++;
+            if (*v == '"') {
+                const char *vend = strchr(v + 1, '"');
+                if (vend) {
+                    value_buf = xstrndup(v, (size_t)(vend - v) + 1);
+                    /* tr A-Z a-z over the whole quoted string */
+                    for (char *c = value_buf; *c; c++)
+                        if (*c >= 'A' && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
+                    value = value_buf;
+                }
+            }
+        }
+        if (!value) {
+            free(name);
+            continue;
+        }
+        int tabcount;
+        if (postfix && *postfix) {
+            int tt = (int)pfx_sz + (int)(strlen(postfix) + 1) + 2;
+            tabcount = (48 - (tt + 1) - (int)(strlen(name) + 1)) / 8;
+            snprintf(line, sizeof(line), "\t[%s%s - %s]", pfx, name, postfix);
+        } else {
+            tabcount = (40 - ((int)pfx_sz + 1) - (int)(strlen(name) + 1)) / 8;
+            snprintf(line, sizeof(line), "\t[%s%s]", pfx, name);
+        }
+        buf_puts(out, line);
+        int ntabs = tabcount < 0 ? tabs_avail : tabcount;
+        if (ntabs > tabs_avail) ntabs = tabs_avail;
+        for (int k = 0; k < ntabs; k++) buf_put(out, "\t", 1);
+        snprintf(line, sizeof(line), " = %s,\n", value);
+        buf_puts(out, line);
+        free(value_buf);
+        free(name);
+    }
+    buf_puts(out, "};\n");
+}
+
 static int gen_capflags(const char *srcdir) {
-    char *argv[8];
-    int argc = 0;
-    argv[argc++] = "sh";
-    argv[argc++] = "arch/x86/kernel/cpu/mkcapflags.sh";
-    argv[argc++] = "arch/x86/kernel/cpu/capflags.c";
-    argv[argc++] = "arch/x86/include/asm/cpufeatures.h";
-    argv[argc++] = "arch/x86/include/asm/vmxfeatures.h";
-    argv[argc] = NULL;
-    if (run_in_dir(argv, srcdir) != 0) {
-        fprintf(stderr, "cfpkg kernel: generating capflags.c failed\n");
+    char cpu_path[CFPKG_PATH_MAX], vmx_path[CFPKG_PATH_MAX];
+    unsigned char *cpu_data = NULL, *vmx_data = NULL;
+    size_t cpu_len = 0, vmx_len = 0;
+    snprintf(cpu_path, sizeof(cpu_path), "%s/arch/x86/include/asm/cpufeatures.h", srcdir);
+    snprintf(vmx_path, sizeof(vmx_path), "%s/arch/x86/include/asm/vmxfeatures.h", srcdir);
+    if (read_whole(cpu_path, &cpu_data, &cpu_len) != 0) return -1;
+    if (read_whole(vmx_path, &vmx_data, &vmx_len) != 0) {
+        free(cpu_data);
         return -1;
     }
+    /* split both headers into line arrays */
+    const char **cpu_lines = NULL, **vmx_lines = NULL;
+    int n_cpu = 0, n_vmx = 0;
+    {
+        char *cursor = (char *)cpu_data;
+        char *end = cursor + cpu_len;
+        int cap = 0;
+        while (cursor < end) {
+            char *le = memchr(cursor, '\n', (size_t)(end - cursor));
+            size_t ll = le ? (size_t)(le - cursor) : (size_t)(end - cursor);
+            if (n_cpu >= cap) {
+                cap = cap ? cap * 2 : 512;
+                cpu_lines = (const char **)realloc(cpu_lines, (size_t)cap * sizeof(char *));
+                if (!cpu_lines) exit(1);
+            }
+            cpu_lines[n_cpu++] = xstrndup(cursor, ll);
+            cursor = le ? le + 1 : end;
+        }
+    }
+    {
+        char *cursor = (char *)vmx_data;
+        char *end = cursor + vmx_len;
+        int cap = 0;
+        while (cursor < end) {
+            char *le = memchr(cursor, '\n', (size_t)(end - cursor));
+            size_t ll = le ? (size_t)(le - cursor) : (size_t)(end - cursor);
+            if (n_vmx >= cap) {
+                cap = cap ? cap * 2 : 512;
+                vmx_lines = (const char **)realloc(vmx_lines, (size_t)cap * sizeof(char *));
+                if (!vmx_lines) exit(1);
+            }
+            vmx_lines[n_vmx++] = xstrndup(cursor, ll);
+            cursor = le ? le + 1 : end;
+        }
+    }
+    Buf out = {0};
+    buf_puts(&out, "#ifndef _ASM_X86_CPUFEATURES_H\n");
+    buf_puts(&out, "#include <asm/cpufeatures.h>\n");
+    buf_puts(&out, "#endif\n");
+    buf_puts(&out, "\n");
+    capflags_dump_array(&out, "x86_cap_flags", "NCAPINTS*32", "X86_FEATURE_", "", cpu_lines,
+                        n_cpu);
+    buf_puts(&out, "\n");
+    capflags_dump_array(&out, "x86_bug_flags", "NBUGINTS*32", "X86_BUG_", "NCAPINTS*32",
+                        cpu_lines, n_cpu);
+    buf_puts(&out, "\n");
+    buf_puts(&out, "#ifdef CONFIG_X86_VMX_FEATURE_NAMES\n");
+    buf_puts(&out, "#ifndef _ASM_X86_VMXFEATURES_H\n");
+    buf_puts(&out, "#include <asm/vmxfeatures.h>\n");
+    buf_puts(&out, "#endif\n");
+    capflags_dump_array(&out, "x86_vmx_flags", "NVMXINTS*32", "VMX_FEATURE_", "", vmx_lines,
+                        n_vmx);
+    buf_puts(&out, "#endif /* CONFIG_X86_VMX_FEATURE_NAMES */\n");
+    int rc = write_generated(srcdir, "arch/x86/kernel/cpu/capflags.c", out.data, out.len);
+    free(out.data);
+    for (int i = 0; i < n_cpu; i++) free((void *)cpu_lines[i]);
+    for (int i = 0; i < n_vmx; i++) free((void *)vmx_lines[i]);
+    free(cpu_lines);
+    free(vmx_lines);
+    free(cpu_data);
+    free(vmx_data);
+    return rc;
+}
+
+/* --- tiny integer expression evaluator for required-features.h --- */
+
+typedef struct {
+    const char *s;
+    const FeatMap *feats;
+    const char *const *defs; /* macro-name -> body, parallel arrays */
+    const char *const *def_bodies;
+    int n_defs;
+    const char *const *config_set;
+    int n_config;
+    int depth;
+    int error;
+} MaskEval;
+
+static int64_t mask_eval_expr(MaskEval *e);
+
+static int mask_config_defined(MaskEval *e, const char *name, size_t len) {
+    for (int i = 0; i < e->n_config; i++)
+        if (strlen(e->config_set[i]) == len && !strncmp(e->config_set[i], name, len))
+            return 1;
     return 0;
+}
+
+static void mask_skip_ws(MaskEval *e) {
+    while (*e->s == ' ' || *e->s == '\t') e->s++;
+}
+
+static int64_t mask_eval_primary(MaskEval *e) {
+    mask_skip_ws(e);
+    if (*e->s == '(') {
+        e->s++;
+        int64_t v = mask_eval_expr(e);
+        mask_skip_ws(e);
+        if (*e->s == ')') e->s++;
+        else e->error = 1;
+        return v;
+    }
+    if (*e->s == '~') {
+        e->s++;
+        return ~mask_eval_primary(e);
+    }
+    if (*e->s == '!') {
+        e->s++;
+        return !mask_eval_primary(e);
+    }
+    if (*e->s == '-') {
+        e->s++;
+        return -mask_eval_primary(e);
+    }
+    if (*e->s == '+') {
+        e->s++;
+        return mask_eval_primary(e);
+    }
+    if ((*e->s >= '0' && *e->s <= '9')) {
+        char *endp = NULL;
+        long long v = strtoll(e->s, &endp, 0);
+        e->s = endp;
+        /* skip integer suffixes */
+        while (*e->s == 'u' || *e->s == 'U' || *e->s == 'l' || *e->s == 'L') e->s++;
+        return (int64_t)v;
+    }
+    if ((*e->s >= 'a' && *e->s <= 'z') || (*e->s >= 'A' && *e->s <= 'Z') || *e->s == '_') {
+        const char *start = e->s;
+        while ((*e->s >= 'a' && *e->s <= 'z') || (*e->s >= 'A' && *e->s <= 'Z') ||
+               (*e->s >= '0' && *e->s <= '9') || *e->s == '_')
+            e->s++;
+        size_t len = (size_t)(e->s - start);
+        if (len == 7 && !strncmp(start, "defined", 7)) {
+            mask_skip_ws(e);
+            int paren = 0;
+            if (*e->s == '(') {
+                paren = 1;
+                e->s++;
+                mask_skip_ws(e);
+            }
+            const char *ns = e->s;
+            while ((*e->s >= 'a' && *e->s <= 'z') || (*e->s >= 'A' && *e->s <= 'Z') ||
+                   (*e->s >= '0' && *e->s <= '9') || *e->s == '_')
+                e->s++;
+            int found = mask_config_defined(e, ns, (size_t)(e->s - ns));
+            /* also defined as a NEEd/mask define counts */
+            if (!found)
+                for (int i = 0; i < e->n_defs; i++)
+                    if (strlen(e->defs[i]) == (size_t)(e->s - ns) &&
+                        !strncmp(e->defs[i], ns, (size_t)(e->s - ns))) {
+                        found = 1;
+                        break;
+                    }
+            mask_skip_ws(e);
+            if (paren && *e->s == ')') e->s++;
+            return found;
+        }
+        /* macro body expansion */
+        for (int i = 0; i < e->n_defs; i++) {
+            if (strlen(e->defs[i]) == len && !strncmp(e->defs[i], start, len)) {
+                if (e->depth > 16) {
+                    e->error = 1;
+                    return 0;
+                }
+                MaskEval sub = *e;
+                sub.s = e->def_bodies[i];
+                sub.depth = e->depth + 1;
+                int64_t v = mask_eval_expr(&sub);
+                if (sub.error) e->error = 1;
+                return v;
+            }
+        }
+        /* feature index */
+        {
+            char namebuf[128];
+            if (len < sizeof(namebuf)) {
+                memcpy(namebuf, start, len);
+                namebuf[len] = '\0';
+                int idx = featmap_get(e->feats, namebuf);
+                if (idx >= 0) return idx;
+                if (mask_config_defined(e, namebuf, len)) return 1;
+            }
+        }
+        return 0; /* undefined identifier: 0, as in #if */
+    }
+    e->error = 1;
+    if (*e->s) e->s++;
+    return 0;
+}
+
+static int64_t mask_eval_shift(MaskEval *e) {
+    int64_t v = mask_eval_primary(e);
+    for (;;) {
+        mask_skip_ws(e);
+        if (e->s[0] == '<' && e->s[1] == '<') {
+            e->s += 2;
+            v <<= mask_eval_primary(e);
+        } else if (e->s[0] == '>' && e->s[1] == '>') {
+            e->s += 2;
+            v >>= mask_eval_primary(e);
+        } else
+            break;
+    }
+    return v;
+}
+
+static int64_t mask_eval_and(MaskEval *e) {
+    int64_t v = mask_eval_shift(e);
+    for (;;) {
+        mask_skip_ws(e);
+        if (*e->s == '&' && e->s[1] != '&') {
+            e->s++;
+            v &= mask_eval_shift(e);
+        } else
+            break;
+    }
+    return v;
+}
+
+static int64_t mask_eval_xor(MaskEval *e) {
+    int64_t v = mask_eval_and(e);
+    for (;;) {
+        mask_skip_ws(e);
+        if (*e->s == '^') {
+            e->s++;
+            v ^= mask_eval_and(e);
+        } else
+            break;
+    }
+    return v;
+}
+
+static int64_t mask_eval_or(MaskEval *e) {
+    int64_t v = mask_eval_xor(e);
+    for (;;) {
+        mask_skip_ws(e);
+        if (*e->s == '|' && e->s[1] != '|') {
+            e->s++;
+            v |= mask_eval_xor(e);
+        } else
+            break;
+    }
+    return v;
+}
+
+static int64_t mask_eval_andand(MaskEval *e) {
+    int64_t v = mask_eval_or(e);
+    for (;;) {
+        mask_skip_ws(e);
+        if (e->s[0] == '&' && e->s[1] == '&') {
+            e->s += 2;
+            int64_t r = mask_eval_or(e);
+            v = (v && r) ? 1 : 0;
+        } else
+            break;
+    }
+    return v;
+}
+
+static int64_t mask_eval_expr(MaskEval *e) {
+    int64_t v = mask_eval_andand(e);
+    for (;;) {
+        mask_skip_ws(e);
+        if (e->s[0] == '|' && e->s[1] == '|') {
+            e->s += 2;
+            int64_t r = mask_eval_andand(e);
+            v = (v || r) ? 1 : 0;
+        } else if (e->s[0] == '=' && e->s[1] == '=') {
+            e->s += 2;
+            v = (v == mask_eval_andand(e)) ? 1 : 0;
+        } else if (e->s[0] == '!' && e->s[1] == '=') {
+            e->s += 2;
+            v = (v != mask_eval_andand(e)) ? 1 : 0;
+        } else if (e->s[0] == '<' && e->s[1] == '=') {
+            e->s += 2;
+            v = (v <= mask_eval_andand(e)) ? 1 : 0;
+        } else if (e->s[0] == '>' && e->s[1] == '=') {
+            e->s += 2;
+            v = (v >= mask_eval_andand(e)) ? 1 : 0;
+        } else if (*e->s == '<' && e->s[1] != '<') {
+            e->s++;
+            v = (v < mask_eval_andand(e)) ? 1 : 0;
+        } else if (*e->s == '>' && e->s[1] != '>') {
+            e->s++;
+            v = (v > mask_eval_andand(e)) ? 1 : 0;
+        } else
+            break;
+    }
+    return v;
+}
+
+typedef struct {
+    char *name;
+    char *body;
+} MaskDef;
+
+static int gen_cpustr(const char *srcdir) {
+    char path[CFPKG_PATH_MAX];
+    FeatMap feats;
+    memset(&feats, 0, sizeof(feats));
+    int ncapints = 0;
+    snprintf(path, sizeof(path), "%s/arch/x86/include/asm/cpufeatures.h", srcdir);
+    if (featmap_parse_header(path, &feats, &ncapints) != 0 || ncapints <= 0) {
+        fprintf(stderr, "cfpkg kernel: cpustr: cannot parse cpufeatures.h\n");
+        return -1;
+    }
+    /* config set from generated autoconf.h */
+    const char **config = NULL;
+    int n_config = 0, cap_config = 0;
+    {
+        unsigned char *data = NULL;
+        size_t length = 0;
+        snprintf(path, sizeof(path), "%s/include/generated/autoconf.h", srcdir);
+        if (read_whole(path, &data, &length) != 0) {
+            featmap_free(&feats);
+            return -1;
+        }
+        char *cursor = (char *)data;
+        char *end = cursor + length;
+        while (cursor < end) {
+            char *le = memchr(cursor, '\n', (size_t)(end - cursor));
+            size_t ll = le ? (size_t)(le - cursor) : (size_t)(end - cursor);
+            char *line = xstrndup(cursor, ll);
+            cursor = le ? le + 1 : end;
+            const char *t = line;
+            while (*t == ' ' || *t == '\t') t++;
+            if (!strncmp(t, "#define ", 8)) {
+                const char *p = t + 8;
+                while (*p == ' ' || *p == '\t') p++;
+                const char *ne = p;
+                while (*ne && *ne != ' ' && *ne != '\t') ne++;
+                if (n_config >= cap_config) {
+                    cap_config = cap_config ? cap_config * 2 : 256;
+                    config = (const char **)realloc(config, (size_t)cap_config * sizeof(char *));
+                    if (!config) exit(1);
+                }
+                config[n_config++] = xstrndup(p, (size_t)(ne - p));
+            }
+            free(line);
+        }
+        free(data);
+    }
+    /* feature strings from generated capflags.c */
+    char **strs = (char **)calloc((size_t)ncapints * 32, sizeof(char *));
+    if (!strs) exit(1);
+    {
+        unsigned char *data = NULL;
+        size_t length = 0;
+        snprintf(path, sizeof(path), "%s/arch/x86/kernel/cpu/capflags.c", srcdir);
+        if (read_whole(path, &data, &length) != 0) {
+            featmap_free(&feats);
+            return -1;
+        }
+        char *cursor = (char *)data;
+        char *end = cursor + length;
+        while (cursor < end) {
+            char *le = memchr(cursor, '\n', (size_t)(end - cursor));
+            size_t ll = le ? (size_t)(le - cursor) : (size_t)(end - cursor);
+            char *line = xstrndup(cursor, ll);
+            cursor = le ? le + 1 : end;
+            char *lb = strchr(line, '[');
+            if (lb) {
+                char *rb = strchr(lb, ']');
+                if (rb) {
+                    *rb = '\0';
+                    char *eq = strchr(rb + 1, '"');
+                    if (eq) {
+                        char *qe = strchr(eq + 1, '"');
+                        if (qe) {
+                            *qe = '\0';
+                            char *name = lb + 1;
+                            while (*name == ' ' || *name == '\t') name++;
+                            char *ne = name;
+                            while (*ne && *ne != ' ' && *ne != '\t' && *ne != '-') ne++;
+                            /* entries may be [X86_FEATURE_X - NCAPINTS*32] for
+                             * bugs; cap flags have no postfix */
+                            *ne = '\0';
+                            int idx = featmap_get(&feats, name);
+                            if (idx >= 0 && idx < ncapints * 32)
+                                strs[idx] = xstrdup(eq + 1);
+                        }
+                    }
+                }
+            }
+            free(line);
+        }
+        free(data);
+    }
+    /* REQUIRED_MASKn / NEED_* defines from required-features.h */
+    MaskDef *defs = NULL;
+    int n_defs = 0, cap_defs = 0;
+    {
+        unsigned char *data = NULL;
+        size_t length = 0;
+        snprintf(path, sizeof(path), "%s/arch/x86/include/asm/required-features.h", srcdir);
+        if (read_whole(path, &data, &length) != 0) {
+            featmap_free(&feats);
+            return -1;
+        }
+        /* join backslash continuations first */
+        Buf joined = {0};
+        for (size_t i = 0; i < length; i++) {
+            if (data[i] == '\\' && i + 1 < length && data[i + 1] == '\n') {
+                buf_put(&joined, " ", 1);
+                i++;
+                continue;
+            }
+            buf_put(&joined, &data[i], 1);
+        }
+        buf_put(&joined, "", 1);
+        free(data);
+        struct {
+            int parent_active, active, any_taken;
+        } stack[32];
+        int sp = 0;
+        char *cursor = (char *)joined.data;
+        char *end = cursor + joined.len;
+        while (cursor < end) {
+            char *le = memchr(cursor, '\n', (size_t)(end - cursor));
+            size_t ll = le ? (size_t)(le - cursor) : (size_t)(end - cursor);
+            char *line = xstrndup(cursor, ll);
+            cursor = le ? le + 1 : end;
+            const char *t = line;
+            while (*t == ' ' || *t == '\t') t++;
+            int active_now = sp == 0 ? 1 : stack[sp - 1].active;
+            if (t[0] == '#') {
+                const char *dt = t + 1;
+                while (*dt == ' ' || *dt == '\t') dt++;
+                if (!strncmp(dt, "if", 2) && (dt[2] == ' ' || dt[2] == '\t' || dt[2] == 'd' ||
+                                              dt[2] == 'n' || dt[2] == '\0')) {
+                    int cond = 1;
+                    if (dt[2] == 'd' || dt[2] == 'n') {
+                        /* #ifdef/#ifndef */
+                        const char *p = dt + (dt[2] == 'd' ? 5 : 6);
+                        while (*p == ' ' || *p == '\t') p++;
+                        const char *ne = p;
+                        while (*ne && *ne != ' ' && *ne != '\t') ne++;
+                        cond = mask_config_defined(&(MaskEval){0}, p, 0) ? 0 : 0;
+                        /* membership test inline (config set is in scope) */
+                        cond = 0;
+                        for (int i = 0; i < n_config; i++)
+                            if (strlen(config[i]) == (size_t)(ne - p) &&
+                                !strncmp(config[i], p, (size_t)(ne - p)))
+                                cond = 1;
+                        if (dt[2] == 'n') cond = !cond;
+                    } else {
+                        MaskEval ev;
+                        memset(&ev, 0, sizeof(ev));
+                        ev.s = dt + 2;
+                        ev.feats = &feats;
+                        ev.config_set = config;
+                        ev.n_config = n_config;
+                        /* defs collected so far are visible to #if */
+                        const char **dn = (const char **)malloc(sizeof(char *) * (size_t)(n_defs > 0 ? n_defs : 1));
+                        const char **db = (const char **)malloc(sizeof(char *) * (size_t)(n_defs > 0 ? n_defs : 1));
+                        if (!dn || !db) exit(1);
+                        for (int i = 0; i < n_defs; i++) {
+                            dn[i] = defs[i].name;
+                            db[i] = defs[i].body;
+                        }
+                        ev.defs = dn;
+                        ev.def_bodies = db;
+                        ev.n_defs = n_defs;
+                        cond = mask_eval_expr(&ev) != 0;
+                        if (ev.error) cond = 0;
+                        free(dn);
+                        free(db);
+                    }
+                    if (sp < 32) {
+                        stack[sp].parent_active = active_now;
+                        stack[sp].active = active_now && cond;
+                        stack[sp].any_taken = active_now && cond;
+                        sp++;
+                    }
+                } else if (!strncmp(dt, "else", 4)) {
+                    if (sp > 0) {
+                        stack[sp - 1].active =
+                            stack[sp - 1].parent_active && !stack[sp - 1].any_taken;
+                        stack[sp - 1].any_taken = 1;
+                    }
+                } else if (!strncmp(dt, "elif", 4) || !strncmp(dt, "else", 4)) {
+                    /* handled above for else; elif not present in this header */
+                } else if (!strncmp(dt, "endif", 5)) {
+                    if (sp > 0) sp--;
+                } else if (!strncmp(dt, "define", 6) && active_now) {
+                    const char *p = dt + 6;
+                    while (*p == ' ' || *p == '\t') p++;
+                    const char *ne = p;
+                    while (*ne && *ne != ' ' && *ne != '\t' && *ne != '(') ne++;
+                    char *name = xstrndup(p, (size_t)(ne - p));
+                    const char *body = ne;
+                    while (*body == ' ' || *body == '\t') body++;
+                    if (n_defs >= cap_defs) {
+                        cap_defs = cap_defs ? cap_defs * 2 : 64;
+                        defs = (MaskDef *)realloc(defs, (size_t)cap_defs * sizeof(MaskDef));
+                        if (!defs) exit(1);
+                    }
+                    /* replace existing */
+                    int replaced = 0;
+                    for (int i = 0; i < n_defs; i++)
+                        if (!strcmp(defs[i].name, name)) {
+                            free(defs[i].body);
+                            defs[i].body = xstrdup(body);
+                            replaced = 1;
+                            break;
+                        }
+                    if (!replaced) {
+                        defs[n_defs].name = name;
+                        defs[n_defs].body = xstrdup(body);
+                        n_defs++;
+                    } else
+                        free(name);
+                }
+            }
+            free(line);
+        }
+        free(joined.data);
+    }
+    /* emit cpustr.h */
+    Buf out = {0};
+    char line[CFPKG_PATH_MAX];
+    buf_puts(&out, "static const char x86_cap_strs[] =\n");
+    for (int i = 0; i < ncapints; i++) {
+        char mask_name[64];
+        snprintf(mask_name, sizeof(mask_name), "REQUIRED_MASK%d", i);
+        int64_t mask = 0;
+        for (int d = 0; d < n_defs; d++) {
+            if (strcmp(defs[d].name, mask_name)) continue;
+            const char **dn = (const char **)malloc(sizeof(char *) * (size_t)(n_defs > 0 ? n_defs : 1));
+            const char **db = (const char **)malloc(sizeof(char *) * (size_t)(n_defs > 0 ? n_defs : 1));
+            if (!dn || !db) exit(1);
+            for (int k = 0; k < n_defs; k++) {
+                dn[k] = defs[k].name;
+                db[k] = defs[k].body;
+            }
+            MaskEval ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.s = defs[d].body;
+            ev.feats = &feats;
+            ev.defs = dn;
+            ev.def_bodies = db;
+            ev.n_defs = n_defs;
+            ev.config_set = config;
+            ev.n_config = n_config;
+            mask = mask_eval_expr(&ev);
+            if (ev.error)
+                fprintf(stderr, "cfpkg kernel: cpustr: cannot evaluate %s\n", mask_name);
+            free(dn);
+            free(db);
+            break;
+        }
+        (void)mask; /* mkcpustr emits the mask name, not its value */
+        for (int j = 0; j < 32; j++) {
+            int idx = i * 32 + j;
+            const char *str = strs[idx];
+            if (i == ncapints - 1 && j == 31) {
+                if (!str) str = "";
+                snprintf(line, sizeof(line), "\t\"\\x%02x\\x%02x\"\"%s\"\n", i, j, str);
+                buf_puts(&out, line);
+            } else if (str) {
+                snprintf(line, sizeof(line),
+                         "#if REQUIRED_MASK%d & (1 << %d)\n"
+                         "\t\"\\x%02x\\x%02x\"\"%s\\0\"\n"
+                         "#endif\n",
+                         i, j, i, j, str);
+                buf_puts(&out, line);
+            }
+        }
+    }
+    buf_puts(&out, "\t;\n");
+    int rc = write_generated(srcdir, "arch/x86/boot/cpustr.h", out.data, out.len);
+    free(out.data);
+    for (int i = 0; i < n_config; i++) free((void *)config[i]);
+    free(config);
+    for (int i = 0; i < ncapints * 32; i++) free(strs[i]);
+    free(strs);
+    for (int i = 0; i < n_defs; i++) {
+        free(defs[i].name);
+        free(defs[i].body);
+    }
+    free(defs);
+    featmap_free(&feats);
+    return rc;
 }
 
 static int gen_syscall_headers(const char *srcdir) {
@@ -3073,22 +5891,592 @@ static int gen_syscall_headers(const char *srcdir) {
     return 0;
 }
 
-static int gen_bounds_h(const char *srcdir) {
-    /* bounds.h / asm-offsets.h via gcc -S + sed-offsets extraction */
-    if (compile_asm_to(srcdir, "kernel/bounds.c", "kernel/bounds.s") != 0) return -1;
-    {
-        Buf out = {0};
-        char asm_path[CFPKG_PATH_MAX];
-        snprintf(asm_path, sizeof(asm_path), "%s/kernel/bounds.s", srcdir);
-        if (gen_offsets_from_asm(asm_path, "__LINUX_BOUNDS_H__", &out) != 0) {
-            free(out.data);
-            return -1;
+/* ------------------------------------------------------------------ */
+/* bounds.h / asm-offsets.h via a cfabric-compiled probe object        */
+/*                                                                     */
+/* Replaces gcc -S + sed-offsets.  The generator source (bounds.c /    */
+/* asm-offsets.c, with quoted includes inlined) is transformed        */
+/* textually: top-level lines (includes, type definitions) are copied, */
+/* preprocessor conditionals inside function bodies are carried into   */
+/* the probe's initializer streams, and each DEFINE/OFFSET/BLANK/      */
+/* COMMENT (plus local ENTRY()-style macro templates) becomes a        */
+/* designated entry in cf_probe_values[]/cf_probe_present[].  The      */
+/* probe is compiled with cfabric -c and the constant values are read  */
+/* back from the object's symbol table -- no host execution, no gcc.   */
+
+enum ProbeKind { PROBE_DEFINE = 0, PROBE_BLANK = 1, PROBE_COMMENT = 2 };
+
+typedef struct {
+    int kind;
+    char *name;    /* define name */
+    char *expr;    /* defining expression text (for the trailing comment) */
+    char *comment; /* comment text */
+} ProbeEntry;
+
+typedef struct {
+    char *name, *param, *prefix, *type;
+} ProbeMacro;
+
+typedef struct {
+    Buf header, values, present;
+    ProbeEntry *entries;
+    int n_entries, cap_entries;
+    ProbeMacro macros[16];
+    int n_macros;
+    int depth;
+    Buf pending;    /* top-level declaration lines awaiting ';' or '{' */
+    int in_decl;    /* inside a top-level struct/union/enum declaration */
+    char *guards[32];
+    int n_guards;
+} ProbeCtx;
+
+static char *probe_trim_dup(const char *s, size_t n) {
+    while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == ';')) n--;
+    return xstrndup(s, n);
+}
+
+/* Split s[0..n) on top-level commas; returns count, fills starts/lengths. */
+static int probe_split_args(const char *s, size_t n, const char **starts, size_t *lens,
+                            int max_args) {
+    int count = 0, depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i <= n; i++) {
+        if (i == n || (s[i] == ',' && depth == 0)) {
+            if (count < max_args) {
+                starts[count] = s + start;
+                lens[count] = i - start;
+                count++;
+            }
+            start = i + 1;
+            continue;
         }
-        int rc = write_generated(srcdir, "include/generated/bounds.h", out.data, out.len);
-        free(out.data);
-        if (rc != 0) return -1;
+        if (s[i] == '(') depth++;
+        else if (s[i] == ')') depth--;
     }
+    return count;
+}
+
+/* Inner text of the call starting at s (s points at or before '('). */
+static int probe_call_inner(const char *s, const char **inner, size_t *inner_len) {
+    const char *open = strchr(s, '(');
+    if (!open) return -1;
+    int depth = 0;
+    for (const char *p = open; *p; p++) {
+        if (*p == '(') depth++;
+        else if (*p == ')' && --depth == 0) {
+            *inner = open + 1;
+            *inner_len = (size_t)(p - (open + 1));
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int probe_add_entry(ProbeCtx *ctx, int kind, const char *name, const char *expr,
+                           const char *comment) {
+    if (ctx->n_entries >= ctx->cap_entries) {
+        ctx->cap_entries = ctx->cap_entries ? ctx->cap_entries * 2 : 64;
+        ctx->entries = (ProbeEntry *)realloc(ctx->entries,
+                                             (size_t)ctx->cap_entries * sizeof(ProbeEntry));
+        if (!ctx->entries) exit(1);
+    }
+    int idx = ctx->n_entries++;
+    ProbeEntry *e = &ctx->entries[idx];
+    e->kind = kind;
+    e->name = name ? xstrdup(name) : NULL;
+    e->expr = expr ? xstrdup(expr) : NULL;
+    e->comment = comment ? xstrdup(comment) : NULL;
+    char line[CFPKG_PATH_MAX * 2];
+    if (kind == PROBE_DEFINE) {
+        snprintf(line, sizeof(line), "[%d] = (long)(%s),\n", idx, expr);
+        buf_puts(&ctx->values, line);
+    }
+    snprintf(line, sizeof(line), "[%d] = 1,\n", idx);
+    buf_puts(&ctx->present, line);
     return 0;
+}
+
+static void probe_emit_guards(ProbeCtx *ctx) {
+    for (int i = 0; i < ctx->n_guards; i++) {
+        buf_puts(&ctx->values, ctx->guards[i]);
+        buf_puts(&ctx->present, ctx->guards[i]);
+    }
+}
+
+static void probe_close_guards(ProbeCtx *ctx) {
+    for (int i = 0; i < ctx->n_guards; i++) {
+        buf_puts(&ctx->values, "#endif\n");
+        buf_puts(&ctx->present, "#endif\n");
+    }
+}
+
+static int probe_process_file(ProbeCtx *ctx, const char *path);
+
+static int probe_process_included(ProbeCtx *ctx, const char *dir, const char *rel) {
+    char path[CFPKG_PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/%s", dir, rel) >= (int)sizeof(path)) return -1;
+    probe_emit_guards(ctx);
+    int rc = probe_process_file(ctx, path);
+    probe_close_guards(ctx);
+    return rc;
+}
+
+static int probe_process_file(ProbeCtx *ctx, const char *path) {
+    unsigned char *data = NULL;
+    size_t length = 0;
+    if (read_whole(path, &data, &length) != 0) return -1;
+    const char *dir_end = strrchr(path, '/');
+    char dir[CFPKG_PATH_MAX];
+    if (dir_end) {
+        size_t dn = (size_t)(dir_end - path);
+        if (dn >= sizeof(dir)) dn = sizeof(dir) - 1;
+        memcpy(dir, path, dn);
+        dir[dn] = '\0';
+    } else {
+        snprintf(dir, sizeof(dir), ".");
+    }
+    char *cursor = (char *)data;
+    char *end = cursor + length;
+    int saved_depth = ctx->depth;
+    ctx->depth = 0;
+    while (cursor < end) {
+        char *line_end = memchr(cursor, '\n', (size_t)(end - cursor));
+        size_t llen = line_end ? (size_t)(line_end - cursor) : (size_t)(end - cursor);
+        char *line = xstrndup(cursor, llen);
+        cursor = line_end ? line_end + 1 : end;
+        const char *t = line;
+        while (*t == ' ' || *t == '\t') t++;
+        size_t tl = strlen(t);
+        while (tl && (t[tl - 1] == '\r')) tl--;
+        int is_directive = t[0] == '#';
+        const char *dt = t; /* directive text after '#', spaces skipped */
+        if (is_directive) {
+            dt = t + 1;
+            while (*dt == ' ' || *dt == '\t') dt++;
+        }
+        int handled = 0;
+
+        /* local macro template: #define NAME(param) OFFSET(pre_##param, TYPE, param) */
+        if (is_directive && !strncmp(dt, "define", 6) &&
+            (dt[6] == ' ' || dt[6] == '\t')) {
+            const char *p = dt + 6;
+            while (*p == ' ' || *p == '\t') p++;
+            const char *open = strchr(p, '(');
+            if (open && open > p) {
+                const char *close = strchr(open, ')');
+                if (close) {
+                    char *mname = xstrndup(p, (size_t)(open - p));
+                    char *param = probe_trim_dup(open + 1, (size_t)(close - (open + 1)));
+                    const char *body = close + 1;
+                    while (*body == ' ' || *body == '\t') body++;
+                    if (!strncmp(body, "OFFSET(", 7) && ctx->n_macros < 16) {
+                        const char *inner;
+                        size_t ilen;
+                        if (probe_call_inner(body, &inner, &ilen) == 0) {
+                            const char *starts[8];
+                            size_t lens[8];
+                            int na = probe_split_args(inner, ilen, starts, lens, 8);
+                            char *a0 = na > 0 ? probe_trim_dup(starts[0], lens[0]) : NULL;
+                            char *a1 = na > 1 ? probe_trim_dup(starts[1], lens[1]) : NULL;
+                            char *hash = a0 ? strstr(a0, "##") : NULL;
+                            ProbeMacro *m = &ctx->macros[ctx->n_macros++];
+                            m->name = mname;
+                            m->param = param;
+                            m->type = a1 ? a1 : xstrdup("");
+                            if (hash) {
+                                *hash = '\0';
+                                m->prefix = probe_trim_dup(a0, strlen(a0));
+                            } else {
+                                m->prefix = xstrdup("");
+                            }
+                            free(a0);
+                            handled = 1;
+                        }
+                    }
+                    if (!handled) {
+                        free(mname);
+                        free(param);
+                    }
+                }
+            }
+        }
+        /* #undef of a local template */
+        if (!handled && is_directive && !strncmp(dt, "undef", 5) &&
+            (dt[5] == ' ' || dt[5] == '\t')) {
+            const char *p = dt + 5;
+            while (*p == ' ' || *p == '\t') p++;
+            for (int i = 0; i < ctx->n_macros; i++) {
+                size_t nl = strlen(ctx->macros[i].name);
+                if (!strncmp(p, ctx->macros[i].name, nl) &&
+                    (p[nl] == '\0' || p[nl] == ' ' || p[nl] == '\t')) {
+                    free(ctx->macros[i].name);
+                    free(ctx->macros[i].param);
+                    free(ctx->macros[i].prefix);
+                    free(ctx->macros[i].type);
+                    memmove(&ctx->macros[i], &ctx->macros[i + 1],
+                            (size_t)(ctx->n_macros - i - 1) * sizeof(ProbeMacro));
+                    ctx->n_macros--;
+                    handled = 1;
+                    break;
+                }
+            }
+        }
+        /* quoted include: inline recursively (with active guards) */
+        if (!handled && is_directive && !strncmp(dt, "include", 7) &&
+            (dt[7] == ' ' || dt[7] == '\t')) {
+            const char *p = dt + 7;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '"') {
+                const char *close = strchr(p + 1, '"');
+                if (close) {
+                    char *rel = xstrndup(p + 1, (size_t)(close - (p + 1)));
+                    if (probe_process_included(ctx, dir, rel) != 0) {
+                        free(rel);
+                        free(line);
+                        free(data);
+                        return -1;
+                    }
+                    free(rel);
+                    handled = 1;
+                }
+            } else if (*p == '<') {
+                buf_puts(&ctx->header, line);
+                buf_puts(&ctx->header, "\n");
+                handled = 1;
+            }
+        }
+        /* DEFINE/OFFSET/BLANK/COMMENT and local macro invocations */
+        if (!handled && !is_directive && t[0]) {
+            const char *word = NULL;
+            if (!strncmp(t, "DEFINE(", 7)) word = "DEFINE";
+            else if (!strncmp(t, "OFFSET(", 7)) word = "OFFSET";
+            else if (!strncmp(t, "BLANK(", 6)) word = "BLANK";
+            else if (!strncmp(t, "COMMENT(", 8)) word = "COMMENT";
+            else {
+                for (int i = 0; i < ctx->n_macros; i++) {
+                    size_t nl = strlen(ctx->macros[i].name);
+                    if (!strncmp(t, ctx->macros[i].name, nl) && t[nl] == '(') {
+                        word = "ENTRY";
+                        break;
+                    }
+                }
+            }
+            if (word) {
+                const char *inner;
+                size_t ilen;
+                if (probe_call_inner(t, &inner, &ilen) == 0) {
+                    const char *starts[16];
+                    size_t lens[16];
+                    int na = probe_split_args(inner, ilen, starts, lens, 16);
+                    char *a0 = na > 0 ? probe_trim_dup(starts[0], lens[0]) : xstrdup("");
+                    if (!strcmp(word, "DEFINE") && na >= 2) {
+                        char *name = a0;
+                        char *expr = probe_trim_dup(starts[1], lens[1]);
+                        probe_add_entry(ctx, PROBE_DEFINE, name, expr, NULL);
+                        free(name);
+                        free(expr);
+                    } else if (!strcmp(word, "OFFSET") && na >= 3) {
+                        char *type = probe_trim_dup(starts[1], lens[1]);
+                        char *member = probe_trim_dup(starts[2], lens[2]);
+                        char expr[CFPKG_PATH_MAX];
+                        if (!strncmp(type, "struct ", 7))
+                            snprintf(expr, sizeof(expr), "offsetof(%s, %s)", type, member);
+                        else
+                            snprintf(expr, sizeof(expr), "offsetof(struct %s, %s)", type,
+                                     member);
+                        probe_add_entry(ctx, PROBE_DEFINE, a0, expr, NULL);
+                        free(type);
+                        free(member);
+                        free(a0);
+                    } else if (!strcmp(word, "BLANK")) {
+                        probe_add_entry(ctx, PROBE_BLANK, NULL, NULL, NULL);
+                        free(a0);
+                    } else if (!strcmp(word, "COMMENT")) {
+                        char *ctext = probe_trim_dup(inner, ilen);
+                        probe_add_entry(ctx, PROBE_COMMENT, NULL, NULL, ctext);
+                        free(ctext);
+                        free(a0);
+                    } else if (!strcmp(word, "ENTRY")) {
+                        for (int i = 0; i < ctx->n_macros; i++) {
+                            size_t nl = strlen(ctx->macros[i].name);
+                            if (!strncmp(t, ctx->macros[i].name, nl) && t[nl] == '(') {
+                                char *arg = a0;
+                                char *name = (char *)malloc(strlen(ctx->macros[i].prefix) +
+                                                            strlen(arg) + 1);
+                                if (!name) exit(1);
+                                sprintf(name, "%s%s", ctx->macros[i].prefix, arg);
+                                char expr[CFPKG_PATH_MAX];
+                                if (!strncmp(ctx->macros[i].type, "struct ", 7))
+                                    snprintf(expr, sizeof(expr), "offsetof(%s, %s)",
+                                             ctx->macros[i].type, arg);
+                                else
+                                    snprintf(expr, sizeof(expr), "offsetof(struct %s, %s)",
+                                             ctx->macros[i].type, arg);
+                                probe_add_entry(ctx, PROBE_DEFINE, name, expr, NULL);
+                                free(name);
+                                break;
+                            }
+                        }
+                        free(a0);
+                    } else {
+                        free(a0);
+                    }
+                    handled = 1;
+                }
+            }
+        }
+        if (!handled && is_directive) {
+            /* track the depth-0 guard stack for quoted-include inlining */
+            if (ctx->depth == 0) {
+                if (!strncmp(dt, "if", 2) &&
+                    (dt[2] == ' ' || dt[2] == '\t' || dt[2] == 'd' || dt[2] == 'n' ||
+                     dt[2] == '\0') &&
+                    ctx->n_guards < 32) {
+                    ctx->guards[ctx->n_guards] = (char *)malloc(tl + 2);
+                    if (!ctx->guards[ctx->n_guards]) exit(1);
+                    memcpy(ctx->guards[ctx->n_guards], t, tl);
+                    ctx->guards[ctx->n_guards][tl] = '\n';
+                    ctx->guards[ctx->n_guards][tl + 1] = '\0';
+                    ctx->n_guards++;
+                } else if (!strncmp(dt, "else", 4) && ctx->n_guards > 0) {
+                    free(ctx->guards[ctx->n_guards - 1]);
+                    ctx->guards[ctx->n_guards - 1] = (char *)malloc(tl + 2);
+                    if (!ctx->guards[ctx->n_guards - 1]) exit(1);
+                    memcpy(ctx->guards[ctx->n_guards - 1], t, tl);
+                    ctx->guards[ctx->n_guards - 1][tl] = '\n';
+                    ctx->guards[ctx->n_guards - 1][tl + 1] = '\0';
+                } else if (!strncmp(dt, "endif", 5) && ctx->n_guards > 0) {
+                    ctx->n_guards--;
+                    free(ctx->guards[ctx->n_guards]);
+                    ctx->guards[ctx->n_guards] = NULL;
+                }
+                buf_puts(&ctx->header, line);
+                buf_puts(&ctx->header, "\n");
+            } else {
+                buf_puts(&ctx->values, line);
+                buf_puts(&ctx->values, "\n");
+                buf_puts(&ctx->present, line);
+                buf_puts(&ctx->present, "\n");
+            }
+            handled = 1;
+        }
+        if (!handled && !is_directive) {
+            /* Brace-delta (strings stripped) drives both the function-body
+             * depth and the pending-declaration flush: top-level lines are
+             * held until ';' (flush to header), discarded when a '{' opens
+             * a function body, or kept whole for struct/enum declarations. */
+            int delta = 0;
+            int in_str = 0, in_chr = 0;
+            for (size_t i = 0; i < tl; i++) {
+                char c = t[i];
+                if (in_str) {
+                    if (c == '\\') i++;
+                    else if (c == '"') in_str = 0;
+                    continue;
+                }
+                if (in_chr) {
+                    if (c == '\\') i++;
+                    else if (c == '\'') in_chr = 0;
+                    continue;
+                }
+                if (c == '"') in_str = 1;
+                else if (c == '\'') in_chr = 1;
+                else if (c == '{') delta++;
+                else if (c == '}') delta--;
+            }
+            int d_after = ctx->depth + delta;
+            if (d_after < 0) d_after = 0;
+            if (ctx->depth == 0 || ctx->in_decl) {
+                buf_puts(&ctx->pending, line);
+                buf_puts(&ctx->pending, "\n");
+                if (ctx->in_decl) {
+                    if (d_after == 0 && tl && t[tl - 1] == ';') {
+                        if (ctx->pending.data)
+                            buf_put(&ctx->header, ctx->pending.data, ctx->pending.len);
+                        ctx->pending.len = 0;
+                        ctx->in_decl = 0;
+                    }
+                } else if (d_after > 0) {
+                    char *ptext = ctx->pending.data ? (char *)ctx->pending.data : "";
+                    if (strstr(ptext, "struct ") || strstr(ptext, "union ") ||
+                        strstr(ptext, "enum ") || strstr(ptext, "typedef")) {
+                        ctx->in_decl = 1;
+                    } else {
+                        ctx->pending.len = 0; /* function signature: drop */
+                    }
+                } else if (tl && t[tl - 1] == ';') {
+                    if (ctx->pending.data)
+                        buf_put(&ctx->header, ctx->pending.data, ctx->pending.len);
+                    ctx->pending.len = 0;
+                }
+            }
+            ctx->depth = d_after;
+        }
+        free(line);
+    }
+    ctx->depth = saved_depth;
+    free(data);
+    return 0;
+}
+
+static char *kernel_find_cfabric_path(void) {
+    char error[512];
+    return cfpkg_find_cfabric(NULL, g_argv0, error, sizeof(error));
+}
+
+/* Read a probe array (long[]) from a compiled ET_REL object by symbol name. */
+static int probe_read_array(const char *obj_path, const char *sym_name, int64_t **out_values,
+                            int *out_count) {
+    unsigned char *data = NULL;
+    size_t length = 0;
+    if (read_whole(obj_path, &data, &length) != 0) return -1;
+    Elf elf;
+    int rc = -1;
+    if (elf_open(&elf, data, length) != 0 || !elf.is64) goto done;
+    for (unsigned s = 0; s < elf.shnum; s++) {
+        uint32_t name, type, link;
+        uint64_t flags, addr, offset, size;
+        if (elf_shdr(&elf, s, &name, &type, &flags, &addr, &offset, &size, &link) != 0)
+            continue;
+        if (type != 2 /* SHT_SYMTAB */) continue;
+        uint32_t sn, st2, sl;
+        uint64_t sf, sa, soff, ssize;
+        if (elf_shdr(&elf, link, &sn, &st2, &sf, &sa, &soff, &ssize, &sl) != 0) continue;
+        uint64_t count = size / 24;
+        for (uint64_t i = 0; i < count; i++) {
+            const unsigned char *sym = data + offset + i * 24;
+            uint32_t name_off = elf_u32(sym);
+            const char *nm = elf_string(&elf, soff, ssize, name_off);
+            if (strcmp(nm, sym_name)) continue;
+            uint64_t value = elf_u64(sym + 8);
+            uint64_t sz = elf_u64(sym + 16);
+            unsigned shndx = elf_u16(sym + 6);
+            if (shndx == 0 || shndx >= elf.shnum) continue;
+            uint32_t tn, tt, tl2;
+            uint64_t tf, ta, toff, tsize;
+            if (elf_shdr(&elf, shndx, &tn, &tt, &tf, &ta, &toff, &tsize, &tl2) != 0) continue;
+            int n = (int)(sz / 8);
+            int64_t *vals = (int64_t *)malloc((size_t)(n > 0 ? n : 1) * sizeof(int64_t));
+            if (!vals) exit(1);
+            for (int k = 0; k < n; k++) {
+                uint64_t at = toff + value + (uint64_t)k * 8;
+                vals[k] = at + 8 <= length ? (int64_t)elf_u64(data + at) : 0;
+            }
+            *out_values = vals;
+            *out_count = n;
+            rc = 0;
+            goto done;
+        }
+    }
+done:
+    free(data);
+    return rc;
+}
+
+static int gen_offsets_via_probe(const char *srcdir, const char *src_rel, const char *guard,
+                                 const char *out_rel) {
+    char src_path[CFPKG_PATH_MAX];
+    snprintf(src_path, sizeof(src_path), "%s/%s", srcdir, src_rel);
+    ProbeCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    if (probe_process_file(&ctx, src_path) != 0) {
+        fprintf(stderr, "cfpkg kernel: transforming %s for probe failed\n", src_rel);
+        return -1;
+    }
+    Buf probe = {0};
+    if (ctx.header.data) buf_put(&probe, ctx.header.data, ctx.header.len);
+    buf_puts(&probe, "\nlong cf_probe_values[] = {\n");
+    if (ctx.values.data) buf_put(&probe, ctx.values.data, ctx.values.len);
+    buf_puts(&probe, "};\nlong cf_probe_present[] = {\n");
+    if (ctx.present.data) buf_put(&probe, ctx.present.data, ctx.present.len);
+    buf_puts(&probe, "};\n");
+
+    char probe_src[CFPKG_PATH_MAX], probe_obj[CFPKG_PATH_MAX];
+    snprintf(probe_src, sizeof(probe_src), "%s/.cfpkg-probe.c", srcdir);
+    snprintf(probe_obj, sizeof(probe_obj), "%s/.cfpkg-probe.o", srcdir);
+    if (write_whole(probe_src, probe.data, probe.len) != 0) {
+        free(probe.data);
+        return -1;
+    }
+    free(probe.data);
+    char *cfabric_path = kernel_find_cfabric_path();
+    if (!cfabric_path) {
+        fprintf(stderr, "cfpkg kernel: cannot locate cfabric for %s probe\n", src_rel);
+        remove(probe_src);
+        return -1;
+    }
+    char *argv[96];
+    int argc = 0;
+    argv[argc++] = cfabric_path;
+    argv[argc++] = "--arch=x64";
+    argv[argc++] = "--target=x86_64-linux";
+    argv[argc++] = "--grow-buffers";
+    argv[argc++] = "-D__GNUC__=14";
+    argv[argc++] = "-D__GNUC_MINOR__=2";
+    argv[argc++] = "-D__GNUC_PATCHLEVEL__=0";
+    for (size_t i = 0; i < X86_BASE_FLAGS_COUNT; i++) argv[argc++] = (char *)g_x86_base_flags[i];
+    argv[argc++] = "-O2";
+    argv[argc++] = "-c";
+    argv[argc++] = ".cfpkg-probe.c";
+    argv[argc++] = "-o";
+    argv[argc++] = ".cfpkg-probe.o";
+    argv[argc] = NULL;
+    int crc = run_in_dir(argv, srcdir);
+    free(cfabric_path);
+    if (crc != 0) {
+        fprintf(stderr, "cfpkg kernel: compiling %s probe failed (cfabric rc=%d)\n", src_rel,
+                crc);
+        /* keep .cfpkg-probe.c so the transformed source can be inspected */
+        remove(probe_obj);
+        return -1;
+    }
+    int64_t *values = NULL, *present = NULL;
+    int n_values = 0, n_present = 0;
+    int ok = probe_read_array(probe_obj, "cf_probe_values", &values, &n_values) == 0 &&
+             probe_read_array(probe_obj, "cf_probe_present", &present, &n_present) == 0;
+    remove(probe_src);
+    remove(probe_obj);
+    if (!ok) {
+        fprintf(stderr, "cfpkg kernel: reading %s probe object failed\n", src_rel);
+        free(values);
+        free(present);
+        return -1;
+    }
+    Buf out = {0};
+    char line[CFPKG_PATH_MAX + 512];
+    snprintf(line, sizeof(line),
+             "#ifndef %s\n#define %s\n/*\n * DO NOT MODIFY.\n *\n * This file was generated by "
+             "Kbuild\n */\n\n",
+             guard, guard);
+    buf_puts(&out, line);
+    for (int i = 0; i < ctx.n_entries; i++) {
+        if (i >= n_present || !present[i]) continue;
+        ProbeEntry *e = &ctx.entries[i];
+        if (e->kind == PROBE_BLANK) {
+            buf_puts(&out, "\n");
+        } else if (e->kind == PROBE_COMMENT) {
+            snprintf(line, sizeof(line), "/* %s */\n", e->comment ? e->comment : "");
+            buf_puts(&out, line);
+        } else {
+            int64_t v = i < n_values ? values[i] : 0;
+            snprintf(line, sizeof(line), "#define %s %lld /* %s */\n", e->name,
+                     (long long)v, e->expr ? e->expr : "");
+            buf_puts(&out, line);
+        }
+    }
+    buf_puts(&out, "\n#endif\n");
+    free(values);
+    free(present);
+    int rc = write_generated(srcdir, out_rel, out.data, out.len);
+    free(out.data);
+    return rc;
+}
+
+static int gen_bounds_h(const char *srcdir) {
+    /* bounds.h via cfabric probe object (no gcc -S / sed-offsets) */
+    return gen_offsets_via_probe(srcdir, "kernel/bounds.c", "__LINUX_BOUNDS_H__",
+                                 "include/generated/bounds.h");
 }
 
 static int gen_timeconst_h(const char *srcdir) {
@@ -3117,6 +6505,13 @@ typedef int (*GenTask)(const char *);
  * `jobs` concurrent children (in-process sequential when jobs <= 1). */
 static int run_gen_tasks(GenTask *tasks, const char **names, int n,
                          const char *srcdir, int jobs) {
+#ifdef _WIN32
+    (void)names;
+    (void)jobs;
+    for (int i = 0; i < n; i++)
+        if (tasks[i](srcdir) != 0) return -1;
+    return 0;
+#else
     if (jobs <= 1 || n <= 1) {
         for (int i = 0; i < n; i++)
             if (tasks[i](srcdir) != 0) return -1;
@@ -3162,6 +6557,7 @@ static int run_gen_tasks(GenTask *tasks, const char **names, int n,
         }
     }
     return failed ? -1 : 0;
+#endif /* !_WIN32 */
 }
 
 static int gen_kernel_headers(const char *srcdir, int jobs) {
@@ -3190,21 +6586,9 @@ static int gen_kernel_headers(const char *srcdir, int jobs) {
                           srcdir, jobs) != 0)
             return -1;
     }
-    if (compile_asm_to(srcdir, "arch/x86/kernel/asm-offsets.c",
-                       "arch/x86/kernel/asm-offsets.s") != 0)
+    if (gen_offsets_via_probe(srcdir, "arch/x86/kernel/asm-offsets.c", "__ASM_OFFSETS_H__",
+                              "include/generated/asm-offsets.h") != 0)
         return -1;
-    {
-        Buf out = {0};
-        char asm_path[CFPKG_PATH_MAX];
-        snprintf(asm_path, sizeof(asm_path), "%s/arch/x86/kernel/asm-offsets.s", srcdir);
-        if (gen_offsets_from_asm(asm_path, "__ASM_OFFSETS_H__", &out) != 0) {
-            free(out.data);
-            return -1;
-        }
-        int rc = write_generated(srcdir, "include/generated/asm-offsets.h", out.data, out.len);
-        free(out.data);
-        if (rc != 0) return -1;
-    }
     /* version.h (uapi) from Makefile version numbers */
     {
         char major[16] = "", minor[16] = "", patch[16] = "";
@@ -3309,7 +6693,14 @@ static int gen_kernel_headers(const char *srcdir, int jobs) {
         time_t now = time(NULL);
         struct tm local_time;
         char datebuf[64];
+#ifdef _WIN32
+        {
+            struct tm *lt_ = localtime(&now);
+            if (lt_) local_time = *lt_;
+        }
+#else
         localtime_r(&now, &local_time);
+#endif
         strftime(datebuf, sizeof(datebuf), "%a %b %e %H:%M:%S %Z %Y", &local_time);
         Buf out = {0};
         char line[512];
@@ -3329,7 +6720,17 @@ static int gen_kernel_headers(const char *srcdir, int jobs) {
         char line[CFPKG_PATH_MAX + 512];
         Buf out = {0};
         if (!by || !*by) by = "unknown";
+#ifdef _WIN32
+        {
+            const char *cn_ = getenv("COMPUTERNAME");
+            if (cn_ && *cn_)
+                snprintf(host, sizeof(host), "%s", cn_);
+            else
+                snprintf(host, sizeof(host), "unknown");
+        }
+#else
         if (gethostname(host, sizeof(host)) != 0) snprintf(host, sizeof(host), "unknown");
+#endif
         snprintf(line, sizeof(line), "#define UTS_MACHINE\t\t\"x86_64\"\n");
         buf_puts(&out, line);
         snprintf(line, sizeof(line), "#define LINUX_COMPILE_BY\t\"%s\"\n", by);
@@ -3340,8 +6741,6 @@ static int gen_kernel_headers(const char *srcdir, int jobs) {
             char compiler[512] = "gcc (CFabric)";
             char *cf_version = NULL;
             size_t cf_len = 0;
-            char *ld_version = NULL;
-            size_t ld_len = 0;
             char *cfabric_path = cfpkg_find_cfabric(NULL, g_argv0, error, sizeof(error));
             if (cfabric_path) {
                 char *args[3] = {cfabric_path, "--version", NULL};
@@ -3354,24 +6753,11 @@ static int gen_kernel_headers(const char *srcdir, int jobs) {
                 }
                 free(cfabric_path);
             }
-            {
-                char *ld_args[3] = {"ld", "--version", NULL};
-                if (cfpkg_run_capture(ld_args, &ld_version, &ld_len) == 0 && ld_version) {
-                    char *nl = strchr(ld_version, '\n');
-                    if (nl) *nl = '\0';
-                } else {
-                    free(ld_version);
-                    ld_version = NULL;
-                }
-            }
-            if (cf_version && ld_version)
-                snprintf(compiler, sizeof(compiler), "%s, %s", cf_version, ld_version);
-            else if (cf_version)
+            if (cf_version)
                 snprintf(compiler, sizeof(compiler), "%s", cf_version);
             snprintf(line, sizeof(line), "#define LINUX_COMPILER\t\t\"%s\"\n", compiler);
             buf_puts(&out, line);
             free(cf_version);
-            free(ld_version);
         }
         int rc = write_generated(srcdir, "include/generated/compile.h", out.data, out.len);
         free(out.data);
@@ -3792,37 +7178,9 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
     kern_phase_end();
     kern_phase_begin("vmlinux-lds");
     /* vmlinux.lds from vmlinux.lds.S */
-    {
-        char *argv[48];
-        int argc = 0;
-        argv[argc++] = "gcc";
-        argv[argc++] = "-E";
-        argv[argc++] = "-nostdinc";
-        argv[argc++] = "-I./arch/x86/include";
-        argv[argc++] = "-I./arch/x86/include/generated";
-        argv[argc++] = "-I./include";
-        argv[argc++] = "-I./arch/x86/include/uapi";
-        argv[argc++] = "-I./arch/x86/include/generated/uapi";
-        argv[argc++] = "-I./include/uapi";
-        argv[argc++] = "-I./include/generated/uapi";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/compiler-version.h";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/kconfig.h";
-        argv[argc++] = "-D__KERNEL__";
-        argv[argc++] = "-Ux86_64";
-        argv[argc++] = "-P";
-        argv[argc++] = "-D__ASSEMBLY__";
-        argv[argc++] = "-DLINKER_SCRIPT";
-        argv[argc++] = "-o";
-        argv[argc++] = "arch/x86/kernel/vmlinux.lds";
-        argv[argc++] = "arch/x86/kernel/vmlinux.lds.S";
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
-            fprintf(stderr, "cfpkg kernel: generating vmlinux.lds failed\n");
-            return 1;
-        }
-    }
+    if (kernel_gen_ld_script(srcdir, cfabric_path, "arch/x86/kernel/vmlinux.lds.S",
+                             "arch/x86/kernel/vmlinux.lds", NULL, 0) != 0)
+        return 1;
     /* kallsyms passes */
     char kallsyms_s[CFPKG_PATH_MAX];
     char kallsyms_o[CFPKG_PATH_MAX];
@@ -4278,39 +7636,9 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
     static const char dir[] = "arch/x86/entry/vdso";
     char pathbuf[CFPKG_PATH_MAX];
     /* vdso.lds from vdso.lds.S */
-    {
-        char *argv[48];
-        int argc = 0;
-        argv[argc++] = "gcc";
-        argv[argc++] = "-E";
-        argv[argc++] = "-nostdinc";
-        argv[argc++] = "-I./arch/x86/include";
-        argv[argc++] = "-I./arch/x86/include/generated";
-        argv[argc++] = "-I./include";
-        argv[argc++] = "-I./arch/x86/include/uapi";
-        argv[argc++] = "-I./arch/x86/include/generated/uapi";
-        argv[argc++] = "-I./include/uapi";
-        argv[argc++] = "-I./include/generated/uapi";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/compiler-version.h";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/kconfig.h";
-        argv[argc++] = "-D__KERNEL__";
-        argv[argc++] = "-P";
-        argv[argc++] = "-C";
-        argv[argc++] = "-P";
-        argv[argc++] = "-Ux86_64";
-        argv[argc++] = "-D__ASSEMBLY__";
-        argv[argc++] = "-DLINKER_SCRIPT";
-        argv[argc++] = "-o";
-        argv[argc++] = "arch/x86/entry/vdso/vdso.lds";
-        argv[argc++] = "arch/x86/entry/vdso/vdso.lds.S";
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
-            fprintf(stderr, "cfpkg kernel: generating vdso.lds failed\n");
-            return -1;
-        }
-    }
+    if (kernel_gen_ld_script(srcdir, cfabric_path, "arch/x86/entry/vdso/vdso.lds.S",
+                             "arch/x86/entry/vdso/vdso.lds", NULL, 0) != 0)
+        return -1;
     /* vDSO objects with CFL flags */
     static const char *const vobjs_c[] = {
         "vclock_gettime", "vgetcpu", "vgetrandom",
@@ -4428,18 +7756,13 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
             return -1;
         }
     }
-    /* strip to vdso64.so (external objcopy for now: ELF strip + section removal) */
+    /* strip to vdso64.so (internal objcopy-strip: ELF strip + section removal) */
     {
-        char *argv[16];
-        int argc = 0;
-        argv[argc++] = "objcopy";
-        argv[argc++] = "-S";
-        argv[argc++] = "--remove-section";
-        argv[argc++] = "__ex_table";
-        argv[argc++] = "arch/x86/entry/vdso/vdso64.so.dbg";
-        argv[argc++] = "arch/x86/entry/vdso/vdso64.so";
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
+        static const char *const vdso_remove[] = {"__ex_table"};
+        char strip_in[CFPKG_PATH_MAX], strip_out[CFPKG_PATH_MAX];
+        snprintf(strip_in, sizeof(strip_in), "%s/arch/x86/entry/vdso/vdso64.so.dbg", srcdir);
+        snprintf(strip_out, sizeof(strip_out), "%s/arch/x86/entry/vdso/vdso64.so", srcdir);
+        if (elf_strip_file(strip_in, strip_out, 1, vdso_remove, 1) != 0) {
             fprintf(stderr, "cfpkg kernel: stripping vdso64.so failed\n");
             return -1;
         }
@@ -4463,6 +7786,32 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
 /* realmode image generation (rm objects, pasyms, realmode.bin/relocs) */
 
 static int run_in_dir_capture(char *const argv[], const char *dir, const char *out_path) {
+#ifdef _WIN32
+    {
+        char saved_cwd[CFPKG_PATH_MAX];
+        int have_saved = 0;
+        if (dir) {
+            have_saved = _getcwd(saved_cwd, (int)sizeof(saved_cwd)) != NULL;
+            if (_chdir(dir) != 0) return 127;
+        }
+        int fd = _open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) {
+            if (have_saved) _chdir(saved_cwd);
+            return 127;
+        }
+        int saved_out = _dup(STDOUT_FILENO);
+        int rc = 127;
+        if (saved_out >= 0 && _dup2(fd, STDOUT_FILENO) >= 0) {
+            intptr_t child = _spawnvp(P_WAIT, argv[0], argv);
+            rc = child < 0 ? 127 : (int)child;
+            _dup2(saved_out, STDOUT_FILENO);
+        }
+        if (saved_out >= 0) _close(saved_out);
+        _close(fd);
+        if (have_saved) _chdir(saved_cwd);
+        return rc;
+    }
+#else
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -4480,6 +7829,7 @@ static int run_in_dir_capture(char *const argv[], const char *dir, const char *o
     }
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return -1;
+#endif
 }
 
 static int gen_pasyms_h(const char *srcdir, char **obj_paths, int n_objs, const char *out_rel) {
@@ -4612,38 +7962,10 @@ static int kernel_gen_realmode_image(const char *srcdir) {
     }
     /* realmode.lds */
     {
-        char *argv[48];
-        int argc = 0;
-        argv[argc++] = "gcc";
-        argv[argc++] = "-E";
-        argv[argc++] = "-nostdinc";
-        argv[argc++] = "-I./arch/x86/include";
-        argv[argc++] = "-I./arch/x86/include/generated";
-        argv[argc++] = "-I./include";
-        argv[argc++] = "-I./arch/x86/include/uapi";
-        argv[argc++] = "-I./arch/x86/include/generated/uapi";
-        argv[argc++] = "-I./include/uapi";
-        argv[argc++] = "-I./include/generated/uapi";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/compiler-version.h";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/kconfig.h";
-        argv[argc++] = "-D__KERNEL__";
-        argv[argc++] = "-P";
-        argv[argc++] = "-C";
-        argv[argc++] = "-I./arch/x86/realmode/rm";
-        argv[argc++] = "-P";
-        argv[argc++] = "-Ux86_64";
-        argv[argc++] = "-D__ASSEMBLY__";
-        argv[argc++] = "-DLINKER_SCRIPT";
-        argv[argc++] = "-o";
-        argv[argc++] = "arch/x86/realmode/rm/realmode.lds";
-        argv[argc++] = "arch/x86/realmode/rm/realmode.lds.S";
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
-            fprintf(stderr, "cfpkg kernel: generating realmode.lds failed\n");
+        static const char *const rm_extra[] = {"-I./arch/x86/realmode/rm"};
+        if (kernel_gen_ld_script(srcdir, NULL, "arch/x86/realmode/rm/realmode.lds.S",
+                                 "arch/x86/realmode/rm/realmode.lds", rm_extra, 1) != 0)
             return -1;
-        }
     }
     /* ld realmode.elf */
     {
@@ -4687,52 +8009,20 @@ static int kernel_gen_realmode_image(const char *srcdir) {
             return -1;
         }
     }
-    /* relocs host tool (built from the kernel tree's own sources) */
+    /* relocs table for the realmode image (internal reimplementation) */
     {
-        static const char *const relocs_parts[] = {"relocs_32", "relocs_64", "relocs_common"};
-        char *argv[24];
-        for (size_t pi = 0; pi < sizeof(relocs_parts) / sizeof(relocs_parts[0]); pi++) {
-            char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX];
-            snprintf(src, sizeof(src), "arch/x86/tools/%s.c", relocs_parts[pi]);
-            snprintf(obj, sizeof(obj), "arch/x86/tools/%s.o", relocs_parts[pi]);
-            int argc = 0;
-            argv[argc++] = "gcc";
-            argv[argc++] = "-O2";
-            argv[argc++] = "-I./scripts/include";
-            argv[argc++] = "-I./tools/include";
-            argv[argc++] = "-Iscripts/include";
-            argv[argc++] = "-c";
-            argv[argc++] = "-o";
-            argv[argc++] = obj;
-            argv[argc++] = src;
-            argv[argc] = NULL;
-            if (run_in_dir(argv, srcdir) != 0) {
-                fprintf(stderr, "cfpkg kernel: building arch/x86/tools/relocs failed\n");
-                return -1;
-            }
-        }
-        int argc = 0;
-        argv[argc++] = "gcc";
-        argv[argc++] = "-o";
-        argv[argc++] = "arch/x86/tools/relocs";
-        argv[argc++] = "arch/x86/tools/relocs_32.o";
-        argv[argc++] = "arch/x86/tools/relocs_64.o";
-        argv[argc++] = "arch/x86/tools/relocs_common.o";
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
-            fprintf(stderr, "cfpkg kernel: building arch/x86/tools/relocs failed\n");
-            return -1;
-        }
-        char *rargv[8];
-        int rargc = 0;
-        rargv[rargc++] = "arch/x86/tools/relocs";
-        rargv[rargc++] = "--realmode";
-        rargv[rargc++] = "arch/x86/realmode/rm/realmode.elf";
-        rargv[rargc] = NULL;
-        if (run_in_dir_capture(rargv, srcdir, "arch/x86/realmode/rm/realmode.relocs") != 0) {
+        Buf relocs_out = {0};
+        char relocs_in[CFPKG_PATH_MAX], relocs_out_path[CFPKG_PATH_MAX];
+        snprintf(relocs_in, sizeof(relocs_in), "%s/arch/x86/realmode/rm/realmode.elf", srcdir);
+        snprintf(relocs_out_path, sizeof(relocs_out_path),
+                 "%s/arch/x86/realmode/rm/realmode.relocs", srcdir);
+        if (elf_relocs_generate(relocs_in, 1, &relocs_out) != 0 ||
+            write_whole(relocs_out_path, relocs_out.data, relocs_out.len) != 0) {
             fprintf(stderr, "cfpkg kernel: relocs --realmode failed\n");
+            free(relocs_out.data);
             return -1;
         }
+        free(relocs_out.data);
     }
     return 0;
 }
@@ -4893,6 +8183,17 @@ static int g_kern_timing;
 static struct timespec g_kern_phase_start;
 static const char *g_kern_phase_name;
 
+#ifdef _WIN32
+/* Diagnostic phase timing only: clock()-based monotonic substitute. */
+static void kern_clock_mono(struct timespec *ts) {
+    long long ms = (long long)clock() * 1000LL / (long long)CLOCKS_PER_SEC;
+    ts->tv_sec = (time_t)(ms / 1000);
+    ts->tv_nsec = (long)((ms % 1000) * 1000000LL);
+}
+#define clock_gettime(clk, ts) kern_clock_mono(ts)
+#define CLOCK_MONOTONIC 1
+#endif
+
 static void kern_phase_begin(const char *name) {
     if (!g_kern_timing) return;
     clock_gettime(CLOCK_MONOTONIC, &g_kern_phase_start);
@@ -4996,34 +8297,32 @@ static int kernel_gen_images(const char *srcdir) {
     /* 1. inner vmlinux.bin: stripped ELF (the decompressor's
      * parse_elf expects an ELF image, unlike the outer bzImage
      * binary layout), plus the relocs table appended when
-     * CONFIG_X86_NEED_RELOCS=y.  Stripping uses GNU objcopy for
-     * now (documented hybrid-phase exception, like .S assembly). */
+     * CONFIG_X86_NEED_RELOCS=y.  Stripping uses the internal
+     * objcopy-strip ELF rewriter. */
     {
-        char *argv[16];
-        int argc = 0;
-        argv[argc++] = "objcopy";
-        argv[argc++] = "-R";
-        argv[argc++] = ".comment";
-        argv[argc++] = "-S";
-        argv[argc++] = "vmlinux";
-        argv[argc++] = "arch/x86/boot/compressed/vmlinux.bin";
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
+        static const char *const vmlinux_remove[] = {".comment"};
+        char strip_in[CFPKG_PATH_MAX], strip_out[CFPKG_PATH_MAX];
+        snprintf(strip_in, sizeof(strip_in), "%s/vmlinux", srcdir);
+        snprintf(strip_out, sizeof(strip_out),
+                 "%s/arch/x86/boot/compressed/vmlinux.bin", srcdir);
+        if (elf_strip_file(strip_in, strip_out, 1, vmlinux_remove, 1) != 0) {
             fprintf(stderr, "cfpkg kernel: objcopy vmlinux.bin failed\n");
             return -1;
         }
         if (mv_find("CONFIG_X86_NEED_RELOCS")) {
             /* relocs table appended to the stripped ELF */
-            char *rargv[8];
-            int rargc = 0;
-            rargv[rargc++] = "arch/x86/tools/relocs";
-            rargv[rargc++] = "vmlinux";
-            rargv[rargc] = NULL;
-            if (run_in_dir_capture(rargv, srcdir,
-                                   "arch/x86/boot/compressed/vmlinux.relocs") != 0) {
+            Buf relocs_out = {0};
+            char relocs_in[CFPKG_PATH_MAX], relocs_out_path[CFPKG_PATH_MAX];
+            snprintf(relocs_in, sizeof(relocs_in), "%s/vmlinux", srcdir);
+            snprintf(relocs_out_path, sizeof(relocs_out_path),
+                     "%s/arch/x86/boot/compressed/vmlinux.relocs", srcdir);
+            if (elf_relocs_generate(relocs_in, 0, &relocs_out) != 0 ||
+                write_whole(relocs_out_path, relocs_out.data, relocs_out.len) != 0) {
                 fprintf(stderr, "cfpkg kernel: relocs failed\n");
+                free(relocs_out.data);
                 return -1;
             }
+            free(relocs_out.data);
             unsigned char *bin = NULL, *rel = NULL;
             size_t bin_len = 0, rel_len = 0;
             char bin_path[CFPKG_PATH_MAX], rel_path[CFPKG_PATH_MAX];
@@ -5074,7 +8373,12 @@ static int kernel_gen_images(const char *srcdir) {
             return -1;
         }
     }
-    /* 4. compressed objects with gcc */
+    /* 4. compressed objects with gcc.
+     * NOTE: cfabric compiles these TUs, but its object writer emits
+     * absolute R_X86_64_64 relocations against __sl_ static-local symbols
+     * (misc.o, ident_map_64.o), which the -pie compressed link rejects
+     * (DT_TEXTREL / unexpected .rela.dyn overlap).  Until that is fixed,
+     * compressed C stays on gcc. */
     {
         static const char *const comp_cflags[] = {
             "-nostdinc", "-I./arch/x86/include", "-I./arch/x86/include/generated",
@@ -5170,35 +8474,9 @@ static int kernel_gen_images(const char *srcdir) {
     }
     /* 5. compressed vmlinux.lds + link */
     {
-        char *argv[48];
-        int argc = 0;
-        argv[argc++] = "gcc";
-        argv[argc++] = "-E";
-        argv[argc++] = "-nostdinc";
-        argv[argc++] = "-I./arch/x86/include";
-        argv[argc++] = "-I./arch/x86/include/generated";
-        argv[argc++] = "-I./include";
-        argv[argc++] = "-I./arch/x86/include/uapi";
-        argv[argc++] = "-I./arch/x86/include/generated/uapi";
-        argv[argc++] = "-I./include/uapi";
-        argv[argc++] = "-I./include/generated/uapi";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/compiler-version.h";
-        argv[argc++] = "-include";
-        argv[argc++] = "./include/linux/kconfig.h";
-        argv[argc++] = "-D__KERNEL__";
-        argv[argc++] = "-P";
-        argv[argc++] = "-Ux86_64";
-        argv[argc++] = "-D__ASSEMBLY__";
-        argv[argc++] = "-DLINKER_SCRIPT";
-        argv[argc++] = "-o";
-        argv[argc++] = "arch/x86/boot/compressed/vmlinux.lds";
-        argv[argc++] = "arch/x86/boot/compressed/vmlinux.lds.S";
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
-            fprintf(stderr, "cfpkg kernel: generating compressed vmlinux.lds failed\n");
+        if (kernel_gen_ld_script(srcdir, NULL, "arch/x86/boot/compressed/vmlinux.lds.S",
+                                 "arch/x86/boot/compressed/vmlinux.lds", NULL, 0) != 0)
             return -1;
-        }
         static const char *const link_objs[] = {
             "kernel_info", "head_64", "misc", "string", "cmdline", "error",
             "piggy", "cpuflags", "early_serial_console", "ident_map_64",
@@ -5267,28 +8545,10 @@ static int kernel_gen_images(const char *srcdir) {
             "-mpreferred-stack-boundary=2", "-D_SETUP",
             "-fno-asynchronous-unwind-tables", "-Wimplicit-fallthrough=5",
         };
-        /* cpustr.h via mkcpustr host tool */
-        {
-            char *argv[16];
-            int argc = 0;
-            argv[argc++] = "gcc";
-            argv[argc++] = "-O2";
-            argv[argc++] = "-Itools/include";
-            argv[argc++] = "-o";
-            argv[argc++] = "arch/x86/boot/mkcpustr";
-            argv[argc++] = "arch/x86/boot/mkcpustr.c";
-            argv[argc] = NULL;
-            if (run_in_dir(argv, srcdir) != 0) {
-                fprintf(stderr, "cfpkg kernel: building mkcpustr failed\n");
-                return -1;
-            }
-            char *rargv[4];
-            rargv[0] = "arch/x86/boot/mkcpustr";
-            rargv[1] = NULL;
-            if (run_in_dir_capture(rargv, srcdir, "arch/x86/boot/cpustr.h") != 0) {
-                fprintf(stderr, "cfpkg kernel: generating cpustr.h failed\n");
-                return -1;
-            }
+        /* cpustr.h via internal mkcpustr reimplementation */
+        if (gen_cpustr(srcdir) != 0) {
+            fprintf(stderr, "cfpkg kernel: generating cpustr.h failed\n");
+            return -1;
         }
         char *argv[96];
         for (size_t v = 0; v < sizeof(setup_objs) / sizeof(setup_objs[0]); v++) {
@@ -5673,6 +8933,15 @@ static int prefix_eq(const char *a, const char *b) {
 /* Returns number of TUs compiled by template workers (outputs present). */
 static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
                                   int jobs, time_t autoconf_mtime) {
+#ifdef _WIN32
+    /* Batch-template workers need fork+exec with stdin job files; the
+     * per-TU pool below handles every TU sequentially on Windows. */
+    (void)srcdir;
+    (void)cfabric_path;
+    (void)jobs;
+    (void)autoconf_mtime;
+    return 0;
+#else
     /* Default on since stage 2c (common leading-include prefix
      * sharing): measured -j1 compile-tus 49.4s -> 44.1s and -j32 wall
      * 9.12s -> 8.84s with objects byte-identical to per-TU compiles.
@@ -5913,6 +9182,7 @@ out:
         free(prefixes);
     }
     return 0;
+#endif /* !_WIN32 */
 }
 
 
@@ -5945,7 +9215,11 @@ static int kernel_linux_build(int argc, char **argv, int first) {
     g_srcdir = srcdir;
     g_argv0 = argv[0];
     g_kern_timing = getenv("CFPKG_KERNEL_TIMING") != NULL;
+#ifdef _WIN32
+    if (!getenv("CFABRIC_GCC_VERSION")) _putenv_s("CFABRIC_GCC_VERSION", "14.2.0");
+#else
     setenv("CFABRIC_GCC_VERSION", "14.2.0", 0);
+#endif
 
     /* config vars from .config (y/m only, as make sees them via auto.conf) */
     {
@@ -6081,10 +9355,21 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                 return 1;
             }
             char resolved[CFPKG_PATH_MAX];
+#ifdef _WIN32
+            {
+                extern unsigned long GetFullPathNameA(const char *, unsigned long, char *,
+                                                      char **);
+                if (GetFullPathNameA(cfabric_path, sizeof(resolved), resolved, NULL) > 0) {
+                    free(cfabric_path);
+                    cfabric_path = xstrdup(resolved);
+                }
+            }
+#else
             if (realpath(cfabric_path, resolved)) {
                 free(cfabric_path);
                 cfabric_path = xstrdup(resolved);
             }
+#endif
         }
         kern_phase_begin("vdso-image");
         {
@@ -6177,6 +9462,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                     continue;
                 }
             }
+#ifndef _WIN32
             while (n_running >= jobs) {
                 int status = 0;
                 pid_t done = waitpid(-1, &status, 0);
@@ -6193,6 +9479,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                     }
                 }
             }
+#endif /* !_WIN32 */
             char **cargv = (char **)malloc((size_t)(tu->nflags + 16) * sizeof(char *));
             if (!cargv) exit(1);
             int cargc = 0;
@@ -6213,6 +9500,26 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             cargv[cargc++] = "-o";
             cargv[cargc++] = tu->obj;
             cargv[cargc] = NULL;
+#ifdef _WIN32
+            /* Sequential spawn fallback (no fork pool on Windows). */
+            {
+                char saved_cwd[CFPKG_PATH_MAX];
+                int have_saved = _getcwd(saved_cwd, (int)sizeof(saved_cwd)) != NULL;
+                int crc = 127;
+                if (_chdir(srcdir) == 0) {
+                    intptr_t src_rc = _spawnvp(P_WAIT, cargv[0], cargv);
+                    crc = src_rc < 0 ? 127 : (int)src_rc;
+                }
+                if (have_saved) _chdir(saved_cwd);
+                if (crc != 0) {
+                    fprintf(stderr, "cfpkg kernel: FAILED %s\n", tu->src);
+                    failures++;
+                }
+                free(cargv);
+                built++;
+                continue;
+            }
+#else
             pid_t pid = fork();
             if (pid < 0) {
                 fprintf(stderr, "cfpkg kernel: fork failed: %s\n", strerror(errno));
@@ -6231,7 +9538,9 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             running[n_running].src = tu->src;
             n_running++;
             built++;
+#endif /* !_WIN32 */
         }
+#ifndef _WIN32
         while (n_running > 0) {
             int status = 0;
             pid_t done = waitpid(-1, &status, 0);
@@ -6248,6 +9557,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                 }
             }
         }
+#endif /* !_WIN32 */
         free(running);
         kern_phase_end();
         fprintf(stderr, "cfpkg kernel: compiled %zu TUs (%zu skipped up-to-date, %d failed)\n",
@@ -6257,31 +9567,48 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             return 1;
         }
         kern_phase_begin("composites");
-        /* composites: ld -r constituents into the composite object */
+        /* composites: partial-link constituents into the composite object
+         * (internal ld-r; no external GNU ld) */
         for (size_t i = 0; i < g_tu_count; i++) {
             if (!g_tus[i].comp_obj) continue;
             int first = 1;
             for (size_t j = 0; j < i; j++)
                 if (g_tus[j].comp_obj && !strcmp(g_tus[j].comp_obj, g_tus[i].comp_obj)) first = 0;
             if (!first) continue;
-            char **largv = (char **)malloc((g_tu_count + 4) * sizeof(char *));
-            if (!largv) exit(1);
-            int largc = 0;
-            largv[largc++] = "ld";
-            largv[largc++] = "-r";
-            largv[largc++] = "-o";
-            largv[largc++] = g_tus[i].comp_obj;
+            const char **lin = (const char **)malloc((g_tu_count + 4) * sizeof(char *));
+            char **labs = (char **)malloc((g_tu_count + 4) * sizeof(char *));
+            if (!lin || !labs) exit(1);
+            int lcount = 0;
+            char out_path[CFPKG_PATH_MAX];
+            snprintf(out_path, sizeof(out_path), "%s/%s", srcdir, g_tus[i].comp_obj);
             for (size_t j = 0; j < g_tu_count; j++) {
-                if (g_tus[j].comp_obj && !strcmp(g_tus[j].comp_obj, g_tus[i].comp_obj))
-                    largv[largc++] = g_tus[j].obj;
+                if (g_tus[j].comp_obj && !strcmp(g_tus[j].comp_obj, g_tus[i].comp_obj)) {
+                    Buf joined = {0};
+                    buf_puts(&joined, srcdir);
+                    buf_puts(&joined, "/");
+                    buf_puts(&joined, g_tus[j].obj);
+                    buf_put(&joined, "", 1);
+                    labs[lcount] = (char *)joined.data;
+                    lin[lcount] = labs[lcount];
+                    lcount++;
+                }
             }
             for (size_t j = 0; j < g_asm_count; j++) {
-                if (g_asm_tus[j].comp_obj && !strcmp(g_asm_tus[j].comp_obj, g_tus[i].comp_obj))
-                    largv[largc++] = g_asm_tus[j].obj;
+                if (g_asm_tus[j].comp_obj && !strcmp(g_asm_tus[j].comp_obj, g_tus[i].comp_obj)) {
+                    Buf joined = {0};
+                    buf_puts(&joined, srcdir);
+                    buf_puts(&joined, "/");
+                    buf_puts(&joined, g_asm_tus[j].obj);
+                    buf_put(&joined, "", 1);
+                    labs[lcount] = (char *)joined.data;
+                    lin[lcount] = labs[lcount];
+                    lcount++;
+                }
             }
-            largv[largc] = NULL;
-            int rc = run_in_dir(largv, srcdir);
-            free(largv);
+            int rc = elf_partial_link(lin, lcount, out_path);
+            for (int k = 0; k < lcount; k++) free(labs[k]);
+            free(labs);
+            free(lin);
             if (rc != 0) {
                 fprintf(stderr, "cfpkg kernel: ld -r failed for %s\n", g_tus[i].comp_obj);
                 free(cfabric_path);
@@ -6311,11 +9638,20 @@ static void kernel_usage(void) {
             "       cfpkg kernel linux build [--dry-run] [-jN] <srcdir>\n"
             "       cfpkg kernel tool ar <out.a> <obj>...\n"
             "       cfpkg kernel tool objcopy-binary <in> <out> [section ...]\n"
+            "       cfpkg kernel tool objcopy-strip <in> <out> [-S] [-R <section>]...\n"
+            "       cfpkg kernel tool inat-tables <srcdir>\n"
+            "       cfpkg kernel tool crc32table <srcdir>\n"
+            "       cfpkg kernel tool offsets-probe <srcdir> <src> <guard> <out>\n"
+            "       cfpkg kernel tool ld-r <out> <in>...\n"
+            "       cfpkg kernel tool capflags <srcdir>\n"
+            "       cfpkg kernel tool cpustr <srcdir>\n"
+            "       cfpkg kernel tool relocs [--realmode] <in> <out>\n"
             "       cfpkg kernel tool gzip <in> <out>\n"
             "       cfpkg kernel tool mkpiggy <piggy.gz> <out.S>\n");
 }
 
 int cfpkg_cmd_kernel(int argc, char **argv) {
+    g_argv0 = argv[0];
     if (argc < 4) {
         kernel_usage();
         return 2;
@@ -6334,6 +9670,22 @@ int cfpkg_cmd_kernel(int argc, char **argv) {
         if (!strcmp(argv[3], "ar") && argc >= 6) return kernel_tool_ar(argc, argv, 4);
         if (!strcmp(argv[3], "objcopy-binary") && argc >= 6)
             return kernel_tool_objcopy_binary(argc, argv, 4);
+        if (!strcmp(argv[3], "objcopy-strip") && argc >= 6)
+            return kernel_tool_objcopy_strip(argc, argv, 4);
+        if (!strcmp(argv[3], "inat-tables") && argc == 5)
+            return gen_inat_tables(argv[4]) == 0 ? 0 : 1;
+        if (!strcmp(argv[3], "crc32table") && argc == 5)
+            return gen_crc32table_h(argv[4]) == 0 ? 0 : 1;
+        if (!strcmp(argv[3], "offsets-probe") && argc == 8)
+            return gen_offsets_via_probe(argv[4], argv[5], argv[6], argv[7]) == 0 ? 0 : 1;
+        if (!strcmp(argv[3], "ld-r") && argc >= 6)
+            return kernel_tool_ld_r(argc, argv, 4);
+        if (!strcmp(argv[3], "capflags") && argc == 5)
+            return gen_capflags(argv[4]) == 0 ? 0 : 1;
+        if (!strcmp(argv[3], "cpustr") && argc == 5)
+            return gen_cpustr(argv[4]) == 0 ? 0 : 1;
+        if (!strcmp(argv[3], "relocs") && (argc == 6 || argc == 7))
+            return kernel_tool_relocs(argc, argv, 4);
         if (!strcmp(argv[3], "gzip") && argc == 6) return kernel_tool_gzip(argc, argv, 4);
         if (!strcmp(argv[3], "mkpiggy") && argc == 6) return kernel_tool_mkpiggy(argc, argv, 4);
         kernel_usage();

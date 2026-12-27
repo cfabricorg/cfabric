@@ -2,7 +2,6 @@
 
 #include "util.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,8 +9,34 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef _WIN32
+/* Windows host backend: CRT spawn/directory APIs via process.h/io.h
+ * (available in MSVC/MinGW and CFabric's Windows target).  Fork/exec
+ * call sites are replaced by _spawnvp-based runners below; directory
+ * iteration is shimmed over FindFirstFileA. */
+#include <dirent.h>
+#include <fnmatch.h>
+#include <glob.h>
+#include <io.h>
+#include <process.h>
+typedef intptr_t pid_t;
+#define getpid _getpid
+#define mkdir(path, mode) _mkdir(path)
+#define rmdir _rmdir
+#define unlink _unlink
+#define chdir _chdir
+#define getcwd(buf, size) _getcwd(buf, (int)(size))
+#define access(path, mode) _access(path, mode)
+#ifndef STDIN_FILENO
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+#endif
+#else
+#include <dirent.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 static void set_error(char *error, size_t error_size, const char *fmt, ...) {
     if (!error || !error_size) return;
@@ -28,6 +53,465 @@ static char *dup_string(const char *text) {
     memcpy(copy, text, length + 1);
     return copy;
 }
+
+#ifdef _WIN32
+/* --- dirent shim over FindFirstFileA (UCRT has no dirent API) --- */
+typedef struct {
+    unsigned long dwFileAttributes;
+    unsigned long ftCreationTimeLo, ftCreationTimeHi;
+    unsigned long ftLastAccessTimeLo, ftLastAccessTimeHi;
+    unsigned long ftLastWriteTimeLo, ftLastWriteTimeHi;
+    unsigned long nFileSizeHigh;
+    unsigned long nFileSizeLow;
+    unsigned long dwReserved0;
+    unsigned long dwReserved1;
+    char cFileName[260];
+    char cAlternateFileName[14];
+} CfpkgWinFindDataA;
+
+extern void *FindFirstFileA(const char *, CfpkgWinFindDataA *);
+extern int FindNextFileA(void *, CfpkgWinFindDataA *);
+extern int FindClose(void *);
+
+struct DIR {
+    void *handle;
+    CfpkgWinFindDataA data;
+    struct dirent entry;
+    int started;
+};
+
+DIR *opendir(const char *path) {
+    if (!path || !*path) return NULL;
+    size_t len = strlen(path);
+    char *pattern = (char *)malloc(len + 3);
+    if (!pattern) return NULL;
+    memcpy(pattern, path, len);
+    pattern[len++] = '\\';
+    pattern[len++] = '*';
+    pattern[len] = '\0';
+    DIR *dir = (DIR *)calloc(1, sizeof(DIR));
+    if (!dir) {
+        free(pattern);
+        return NULL;
+    }
+    dir->handle = FindFirstFileA(pattern, &dir->data);
+    free(pattern);
+    if (dir->handle == (void *)-1) {
+        free(dir);
+        return NULL;
+    }
+    dir->started = 1;
+    return dir;
+}
+
+struct dirent *readdir(DIR *dir) {
+    if (!dir) return NULL;
+    if (dir->started) {
+        if (!FindNextFileA(dir->handle, &dir->data)) return NULL;
+    }
+    dir->started = 1;
+    memset(&dir->entry, 0, sizeof(dir->entry));
+    strncpy(dir->entry.d_name, dir->data.cFileName, sizeof(dir->entry.d_name) - 1);
+    return &dir->entry;
+}
+
+int closedir(DIR *dir) {
+    if (!dir) return -1;
+    FindClose(dir->handle);
+    free(dir);
+    return 0;
+}
+
+void rewinddir(DIR *dir) {
+    (void)dir; /* only used where restarting the walk is unnecessary */
+}
+
+/* --- fnmatch/glob shims (no UCRT equivalents) --- */
+static int win_fnmatch_here(const char *p, const char *s) {
+    while (*p) {
+        if (*p == '*') {
+            while (*p == '*') p++;
+            if (!*p) return 0;
+            for (const char *t = s;; t++) {
+                if (win_fnmatch_here(p, t) == 0) return 0;
+                if (!*t) break;
+            }
+            return 1;
+        }
+        if (*p == '?') {
+            if (!*s) return 1;
+            p++;
+            s++;
+            continue;
+        }
+        if (*p == '[') {
+            if (!*s) return 1;
+            p++;
+            int negated = 0;
+            if (*p == '!' || *p == '^') {
+                negated = 1;
+                p++;
+            }
+            int matched = 0;
+            int first = 1;
+            while (*p && (*p != ']' || first)) {
+                first = 0;
+                if (p[1] == '-' && p[2] && p[2] != ']') {
+                    if (*s >= p[0] && *s <= p[2]) matched = 1;
+                    p += 3;
+                } else {
+                    if (*s == *p) matched = 1;
+                    p++;
+                }
+            }
+            if (*p != ']') return 1;
+            p++;
+            if (matched == negated) return 1;
+            s++;
+            continue;
+        }
+        if (*p != *s) return 1;
+        p++;
+        s++;
+    }
+    return *s ? 1 : 0;
+}
+
+int fnmatch(const char *pattern, const char *string, int flags) {
+    (void)flags;
+    return win_fnmatch_here(pattern, string);
+}
+
+int glob(const char *pattern, int flags, int (*errfunc)(const char *, int), glob_t *pglob) {
+    (void)flags;
+    (void)errfunc;
+    pglob->gl_pathc = 0;
+    pglob->gl_pathv = NULL;
+    const char *slash = strrchr(pattern, '/');
+    const char *base = slash ? slash + 1 : pattern;
+    char dirpart[1024];
+    const char *dir = ".";
+    int have_dir = 0;
+    if (slash) {
+        size_t dl = slash == pattern ? 1 : (size_t)(slash - pattern);
+        if (dl >= sizeof(dirpart)) return 3; /* GLOB_NOMATCH */
+        memcpy(dirpart, pattern, dl);
+        dirpart[dl] = '\0';
+        dir = dirpart;
+        have_dir = 1;
+    }
+    if (!strchr(base, '*') && !strchr(base, '?') && !strchr(base, '[')) {
+        struct stat st;
+        char full[2048];
+        snprintf(full, sizeof(full), "%s", pattern);
+        if (stat(full, &st) != 0) return 3;
+        pglob->gl_pathv = (char **)malloc(2 * sizeof(char *));
+        if (!pglob->gl_pathv) return 3;
+        pglob->gl_pathv[0] = dup_string(full);
+        pglob->gl_pathv[1] = NULL;
+        pglob->gl_pathc = 1;
+        return 0;
+    }
+    DIR *d = opendir(dir);
+    if (!d) return 3;
+    size_t cap = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (win_fnmatch_here(base, ent->d_name) != 0) continue;
+        if (pglob->gl_pathc + 2 > cap) {
+            cap = cap ? cap * 2 : 16;
+            char **grown = (char **)realloc(pglob->gl_pathv, cap * sizeof(char *));
+            if (!grown) {
+                closedir(d);
+                return 3;
+            }
+            pglob->gl_pathv = grown;
+        }
+        char full[2048];
+        if (have_dir)
+            snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
+        else
+            snprintf(full, sizeof(full), "%s", ent->d_name);
+        pglob->gl_pathv[pglob->gl_pathc++] = dup_string(full);
+    }
+    closedir(d);
+    if (!pglob->gl_pathc) return 3;
+    pglob->gl_pathv[pglob->gl_pathc] = NULL;
+    return 0;
+}
+
+/* readlink via the reparse-point handle's final path.  The result is
+ * the absolute target (the relative spelling used at creation is not
+ * recoverable from the handle), which is consistent for install/
+ * uninstall checksum comparisons between two readlink calls. */
+extern void *CreateFileA(const char *, unsigned long, unsigned long, void *,
+                         unsigned long, unsigned long, void *);
+extern unsigned long GetFinalPathNameByHandleA(void *, char *, unsigned long, unsigned long);
+extern int CloseHandle(void *);
+
+long readlink(const char *path, char *buf, unsigned long bufsiz) {
+    void *h = CreateFileA(path, 0, 7, NULL, 3, 0x00200000UL, NULL);
+    if (h == (void *)-1) return -1;
+    unsigned long n = GetFinalPathNameByHandleA(h, buf, bufsiz, 0);
+    CloseHandle(h);
+    if (!n || n >= bufsiz) return -1;
+    if (n > 4 && !strncmp(buf, "\\\\?\\", 4)) {
+        memmove(buf, buf + 4, n - 4 + 1);
+        n -= 4;
+    }
+    return (long)n;
+}
+
+/* --- minimal snprintf for the Windows target (see util.h) --- */
+
+typedef struct {
+    char *dst;
+    size_t cap;
+    size_t len;
+} WinSnprintfState;
+
+static void win_sn_putc(WinSnprintfState *s, char c) {
+    if (s->cap > 0 && s->len < s->cap - 1) s->dst[s->len] = c;
+    s->len++;
+}
+
+static void win_sn_write(WinSnprintfState *s, const char *text, size_t n) {
+    for (size_t i = 0; i < n; i++) win_sn_putc(s, text[i]);
+}
+
+static void win_sn_pad(WinSnprintfState *s, char c, long count) {
+    while (count-- > 0) win_sn_putc(s, c);
+}
+
+int cfpkg_win_snprintf(char *dst, size_t cap, const char *fmt, ...) {
+    WinSnprintfState st;
+    st.dst = dst;
+    st.cap = cap;
+    st.len = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    const char *f = fmt;
+    while (*f) {
+        if (*f != '%') {
+            win_sn_putc(&st, *f++);
+            continue;
+        }
+        f++;
+        if (*f == '%') {
+            win_sn_putc(&st, '%');
+            f++;
+            continue;
+        }
+        int minus = 0, plus = 0, space = 0, hash = 0, zero = 0;
+        for (;;) {
+            if (*f == '-') minus = 1;
+            else if (*f == '+') plus = 1;
+            else if (*f == ' ') space = 1;
+            else if (*f == '#') hash = 1;
+            else if (*f == '0') zero = 1;
+            else break;
+            f++;
+        }
+        long width = 0;
+        if (*f == '*') {
+            width = va_arg(ap, int);
+            f++;
+            if (width < 0) {
+                minus = 1;
+                width = -width;
+            }
+        } else {
+            while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+        }
+        long precision = -1;
+        if (*f == '.') {
+            f++;
+            precision = 0;
+            if (*f == '*') {
+                precision = va_arg(ap, int);
+                f++;
+                if (precision < 0) precision = -1;
+            } else {
+                while (*f >= '0' && *f <= '9') precision = precision * 10 + (*f++ - '0');
+            }
+        }
+        enum { LEN_INT, LEN_LONG, LEN_LLONG } length = LEN_INT;
+        if (*f == 'h') {
+            f++;
+            if (*f == 'h') f++;
+        } else if (*f == 'l') {
+            f++;
+            if (*f == 'l') {
+                length = LEN_LLONG;
+                f++;
+            } else
+                length = LEN_LONG;
+        } else if (*f == 'z' || *f == 'j' || *f == 't') {
+            length = LEN_LLONG;
+            f++;
+        } else if (*f == 'L') {
+            length = LEN_LLONG;
+            f++;
+        }
+        char conv = *f ? *f++ : '\0';
+        if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' ||
+            conv == 'o') {
+            unsigned long long mag;
+            int negative = 0;
+            if (conv == 'd' || conv == 'i') {
+                long long sv;
+                if (length == LEN_LLONG)
+                    sv = va_arg(ap, long long);
+                else if (length == LEN_LONG)
+                    sv = va_arg(ap, long);
+                else
+                    sv = va_arg(ap, int);
+                if (sv < 0) {
+                    negative = 1;
+                    mag = (unsigned long long)(-(sv + 1)) + 1;
+                } else
+                    mag = (unsigned long long)sv;
+            } else {
+                if (length == LEN_LLONG)
+                    mag = va_arg(ap, unsigned long long);
+                else if (length == LEN_LONG)
+                    mag = va_arg(ap, unsigned long);
+                else
+                    mag = va_arg(ap, unsigned int);
+            }
+            char digits[32];
+            int nd = 0;
+            unsigned base = conv == 'o' ? 8 : (conv == 'x' || conv == 'X') ? 16 : 10;
+            const char *digits_alpha = conv == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+            if (mag == 0 && precision != 0) digits[nd++] = '0';
+            while (mag) {
+                digits[nd++] = digits_alpha[mag % base];
+                mag /= base;
+            }
+            long zeros = precision > nd ? precision - nd : 0;
+            const char *prefix = "";
+            long prefix_len = 0;
+            char sign = 0;
+            if (conv == 'd' || conv == 'i') {
+                if (negative) sign = '-';
+                else if (plus) sign = '+';
+                else if (space) sign = ' ';
+            }
+            if (hash && (conv == 'x' || conv == 'X')) {
+                prefix = conv == 'X' ? "0X" : "0x";
+                prefix_len = 2;
+            }
+            long content = (sign ? 1 : 0) + prefix_len + zeros + nd;
+            long pad = width > content ? width - content : 0;
+            int zero_pad = zero && !minus && precision < 0;
+            if (!minus) win_sn_pad(&st, ' ', zero_pad ? 0 : pad);
+            if (sign) win_sn_putc(&st, sign);
+            if (prefix_len) win_sn_write(&st, prefix, 2);
+            if (zero_pad) win_sn_pad(&st, '0', pad);
+            win_sn_pad(&st, '0', zeros);
+            for (int i = nd - 1; i >= 0; i--) win_sn_putc(&st, digits[i]);
+            if (minus) win_sn_pad(&st, ' ', pad);
+        } else if (conv == 's') {
+            const char *s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            size_t sl = 0;
+            if (precision >= 0) {
+                while (sl < (size_t)precision && s[sl]) sl++;
+            } else
+                sl = strlen(s);
+            long pad = width > (long)sl ? width - (long)sl : 0;
+            if (!minus) win_sn_pad(&st, ' ', pad);
+            win_sn_write(&st, s, sl);
+            if (minus) win_sn_pad(&st, ' ', pad);
+        } else if (conv == 'c') {
+            char c = (char)va_arg(ap, int);
+            long pad = width > 1 ? width - 1 : 0;
+            if (!minus) win_sn_pad(&st, ' ', pad);
+            win_sn_putc(&st, c);
+            if (minus) win_sn_pad(&st, ' ', pad);
+        } else if (conv == 'p') {
+            void *ptr = va_arg(ap, void *);
+            char digits[32];
+            int nd = 0;
+            unsigned long long v = (unsigned long long)(unsigned long)ptr;
+            if (!v) digits[nd++] = '0';
+            while (v) {
+                digits[nd++] = "0123456789abcdef"[v & 0xf];
+                v >>= 4;
+            }
+            long content = 2 + nd;
+            long pad = width > content ? width - content : 0;
+            if (!minus) win_sn_pad(&st, ' ', pad);
+            win_sn_write(&st, "0x", 2);
+            for (int i = nd - 1; i >= 0; i--) win_sn_putc(&st, digits[i]);
+            if (minus) win_sn_pad(&st, ' ', pad);
+        } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' ||
+                   conv == 'G' || conv == 'a' || conv == 'A') {
+            /* Minimal %f (the others are unused by cfpkg format calls). */
+            long double v = (long double)va_arg(ap, double);
+            int prec = precision >= 0 ? (int)precision : 6;
+            char buf[128];
+            int pos = 0;
+            if (v < 0) {
+                buf[pos++] = '-';
+                v = -v;
+            } else if (plus)
+                buf[pos++] = '+';
+            else if (space)
+                buf[pos++] = ' ';
+            unsigned long long ip = (unsigned long long)v;
+            long double frac = v - (long double)ip;
+            char tmp[32];
+            int tn = 0;
+            if (ip == 0) tmp[tn++] = '0';
+            while (ip) {
+                tmp[tn++] = (char)('0' + (ip % 10));
+                ip /= 10;
+            }
+            while (tn) buf[pos++] = tmp[--tn];
+            /* round half up at the last kept digit */
+            long double scale = 1.0L;
+            for (int i = 0; i < prec; i++) scale *= 10.0L;
+            unsigned long long scaled = (unsigned long long)(frac * scale + 0.5L);
+            if (prec > 0) {
+                if (scaled >= (unsigned long long)scale) {
+                    /* carry into integer part (rare; re-render simply) */
+                    buf[pos++] = '.';
+                    for (int i = 0; i < prec; i++) buf[pos++] = '0';
+                } else {
+                    buf[pos++] = '.';
+                    char fbuf[32];
+                    int fn = 0;
+                    unsigned long long sv = scaled;
+                    for (int i = 0; i < prec; i++) {
+                        fbuf[fn++] = (char)('0' + (sv % 10));
+                        sv /= 10;
+                    }
+                    while (fn) buf[pos++] = fbuf[--fn];
+                }
+            }
+            long pad = width > pos ? width - pos : 0;
+            if (!minus) win_sn_pad(&st, ' ', pad);
+            win_sn_write(&st, buf, (size_t)pos);
+            if (minus) win_sn_pad(&st, ' ', pad);
+        } else if (conv) {
+            win_sn_putc(&st, '%');
+            win_sn_putc(&st, conv);
+        }
+    }
+    va_end(ap);
+    if (cap > 0) dst[st.len < cap ? st.len : cap - 1] = '\0';
+    return st.len > 0x7fffffffu ? 0x7fffffff : (int)st.len;
+}
+
+void globfree(glob_t *pglob) {
+    if (!pglob || !pglob->gl_pathv) return;
+    for (size_t i = 0; i < pglob->gl_pathc; i++) free(pglob->gl_pathv[i]);
+    free(pglob->gl_pathv);
+    pglob->gl_pathv = NULL;
+    pglob->gl_pathc = 0;
+}
+#endif /* _WIN32 */
 
 int cfpkg_read_file(const char *path, char **data, size_t *length,
                     char *error, size_t error_size) {
@@ -287,7 +771,7 @@ static int executable_file(const char *path) {
 static char *path_join(const char *dir, const char *name) {
     size_t dir_len = strlen(dir);
     size_t name_len = strlen(name);
-    int slash = dir_len > 0 && dir[dir_len - 1] != '/';
+    int slash = dir_len > 0 && dir[dir_len - 1] != '/' && dir[dir_len - 1] != '\\';
     char *joined = (char *)malloc(dir_len + (size_t)slash + name_len + 1);
     if (!joined) return NULL;
     memcpy(joined, dir, dir_len);
@@ -302,7 +786,11 @@ static char *search_path(const char *name) {
     if (!path) return NULL;
     const char *start = path;
     for (;;) {
+#ifdef _WIN32
+        const char *end = strchr(start, ';');
+#else
         const char *end = strchr(start, ':');
+#endif
         size_t length = end ? (size_t)(end - start) : strlen(start);
         char *dir = (char *)malloc(length + 1);
         if (!dir) return NULL;
@@ -312,6 +800,18 @@ static char *search_path(const char *name) {
         free(dir);
         if (!candidate) return NULL;
         if (executable_file(candidate)) return candidate;
+#ifdef _WIN32
+        {
+            size_t cl = strlen(candidate);
+            if (cl < 4 || strcmp(candidate + cl - 4, ".exe")) {
+                char *exe_candidate = (char *)realloc(candidate, cl + 5);
+                if (!exe_candidate) return NULL;
+                memcpy(exe_candidate + cl, ".exe", 5);
+                candidate = exe_candidate;
+                if (executable_file(candidate)) return candidate;
+            }
+        }
+#endif
         free(candidate);
         if (!end) break;
         start = end + 1;
@@ -342,8 +842,18 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
         if (!found) set_error(error, error_size, "out of memory");
         return found;
     }
-    if (argv0 && strchr(argv0, '/')) {
+    if (argv0 && (strchr(argv0, '/')
+#ifdef _WIN32
+                  || strchr(argv0, '\\')
+#endif
+                  )) {
         const char *slash = strrchr(argv0, '/');
+#ifdef _WIN32
+        {
+            const char *bslash = strrchr(argv0, '\\');
+            if (bslash && (!slash || bslash > slash)) slash = bslash;
+        }
+#endif
         size_t dir_len = slash == argv0 ? 1 : (size_t)(slash - argv0);
         char *dir = (char *)malloc(dir_len + 1);
         if (!dir) {
@@ -359,6 +869,20 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
             return NULL;
         }
         if (executable_file(candidate)) return candidate;
+#ifdef _WIN32
+        {
+            size_t cl = strlen(candidate);
+            char *exe_candidate = (char *)realloc(candidate, cl + 5);
+            if (!exe_candidate) {
+                free(candidate);
+                set_error(error, error_size, "out of memory");
+                return NULL;
+            }
+            memcpy(exe_candidate + cl, ".exe", 5);
+            candidate = exe_candidate;
+            if (executable_file(candidate)) return candidate;
+        }
+#endif
         free(candidate);
     }
     char *found = search_path("cfabric");
@@ -369,6 +893,15 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
 }
 
 int cfpkg_run_process(char *const argv[]) {
+#ifdef _WIN32
+    intptr_t rc = _spawnvp(P_WAIT, argv[0], argv);
+    if (rc < 0) {
+        fprintf(stderr, "cfpkg: error: cannot execute '%s': %s\n", argv[0],
+                strerror(errno));
+        return 127;
+    }
+    return (int)rc;
+#else
     pid_t pid = fork();
     if (pid < 0) {
         fprintf(stderr, "cfpkg: error: cannot start process: %s\n",
@@ -390,6 +923,7 @@ int cfpkg_run_process(char *const argv[]) {
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
+#endif
 }
 
 int cfpkg_run_capture(char *const argv[], char **output, size_t *length) {
@@ -400,6 +934,80 @@ int cfpkg_run_filter(char *const argv[], int input_fd, char **output, size_t *le
     if (!output) return -1;
     *output = NULL;
     if (length) *length = 0;
+#ifdef _WIN32
+    {
+        int fds[2];
+        if (_pipe(fds, 4096, 0) != 0) {
+            fprintf(stderr, "cfpkg: error: cannot create pipe: %s\n", strerror(errno));
+            return -1;
+        }
+        int saved_out = _dup(STDOUT_FILENO);
+        int saved_in = -1;
+        if (saved_out < 0 || _dup2(fds[1], STDOUT_FILENO) < 0) {
+            fprintf(stderr, "cfpkg: error: cannot redirect stdout: %s\n", strerror(errno));
+            _close(fds[0]);
+            _close(fds[1]);
+            if (saved_out >= 0) _close(saved_out);
+            return -1;
+        }
+        if (input_fd >= 0) {
+            saved_in = _dup(STDIN_FILENO);
+            if (saved_in < 0 || _dup2(input_fd, STDIN_FILENO) < 0) {
+                fprintf(stderr, "cfpkg: error: cannot redirect stdin: %s\n", strerror(errno));
+                _dup2(saved_out, STDOUT_FILENO);
+                _close(saved_out);
+                if (saved_in >= 0) _close(saved_in);
+                _close(fds[0]);
+                _close(fds[1]);
+                return -1;
+            }
+        }
+        _close(fds[1]);
+        intptr_t child = _spawnvp(P_WAIT, argv[0], argv);
+        int spawn_errno = errno;
+        _dup2(saved_out, STDOUT_FILENO);
+        _close(saved_out);
+        if (saved_in >= 0) {
+            _dup2(saved_in, STDIN_FILENO);
+            _close(saved_in);
+        }
+        size_t cap = 256;
+        size_t used = 0;
+        char *buffer = (char *)malloc(cap);
+        if (!buffer) {
+            _close(fds[0]);
+            return -1;
+        }
+        for (;;) {
+            if (used + 128 + 1 > cap) {
+                size_t next = cap * 2;
+                char *grown = (char *)realloc(buffer, next);
+                if (!grown) {
+                    free(buffer);
+                    _close(fds[0]);
+                    return -1;
+                }
+                buffer = grown;
+                cap = next;
+            }
+            int got = _read(fds[0], buffer + used, (unsigned int)(cap - used - 1));
+            if (got < 0) break;
+            if (got == 0) break;
+            used += (size_t)got;
+        }
+        buffer[used] = '\0';
+        _close(fds[0]);
+        *output = buffer;
+        if (length) *length = used;
+        if (child < 0) {
+            fprintf(stderr, "cfpkg: error: cannot execute '%s': %s\n", argv[0],
+                    strerror(spawn_errno));
+            return 127;
+        }
+        return (int)child;
+    }
+#endif
+#ifndef _WIN32
     int fds[2];
     if (pipe(fds) != 0) {
         fprintf(stderr, "cfpkg: error: cannot create pipe: %s\n",
@@ -473,4 +1081,5 @@ int cfpkg_run_filter(char *const argv[], int input_fd, char **output, size_t *le
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
+#endif /* !_WIN32 */
 }

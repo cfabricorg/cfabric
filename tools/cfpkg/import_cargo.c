@@ -13,7 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#define getcwd(buf, size) _getcwd(buf, (int)(size))
+#else
 #include <unistd.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Small text buffer and diagnostics                                   */

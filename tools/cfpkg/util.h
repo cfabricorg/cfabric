@@ -41,4 +41,12 @@ int cfpkg_run_process(char *const argv[]);
 int cfpkg_run_filter(char *const argv[], int input_fd, char **output, size_t *length);
 int cfpkg_run_capture(char *const argv[], char **output, size_t *length);
 
+#ifdef _WIN32
+/* The UCRT/msvcrt snprintf entry points fault in CFabric PE images
+ * (no CRT startup runs first).  cfpkg therefore formats through its
+ * own implementation on Windows (util.c). */
+int cfpkg_win_snprintf(char *dst, size_t cap, const char *fmt, ...);
+#define snprintf cfpkg_win_snprintf
+#endif
+
 #endif

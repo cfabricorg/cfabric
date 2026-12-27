@@ -22,9 +22,84 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#define chdir _chdir
+#define getpid _getpid
+#define getcwd(buf, size) _getcwd(buf, (int)(size))
+#define access(path, mode) _access(path, mode)
+#define unlink _unlink
+#define dup2 _dup2
+#ifndef STDIN_FILENO
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#endif
+#define read(fd, buf, n) _read((fd), (buf), (unsigned int)(n))
+#define write(fd, buf, n) _write((fd), (buf), (unsigned int)(n))
+#define close(fd) _close(fd)
+extern int _putenv_s(const char *, const char *);
+#define setenv(name, value, overwrite) _putenv_s(name, value)
+#define unsetenv(name) _putenv_s(name, "")
+typedef int pid_t;
+
+/* mkstemp/mkdtemp replacements: unique-name loops over _open(O_EXCL) /
+ * _mkdir with a PID+rand+counter suffix substituted for the XXXXXX. */
+static int win_unique_name(char *tmpl) {
+    static unsigned int counter = 0;
+    char *x = strstr(tmpl, "XXXXXX");
+    if (!x) return -1;
+    snprintf(x, 7, "%06u", (unsigned int)((unsigned int)getpid() * 2654435761u +
+                                          rand() * 40503u + (++counter) * 99991u) %
+                               1000000u);
+    return 0;
+}
+
+static int win_mkstemp(char *tmpl) {
+    for (int attempt = 0; attempt < 64; attempt++) {
+        if (win_unique_name(tmpl) != 0) return -1;
+        int fd = _open(tmpl, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0600);
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+
+static char *win_mkdtemp(char *tmpl) {
+    for (int attempt = 0; attempt < 64; attempt++) {
+        if (win_unique_name(tmpl) != 0) return NULL;
+        if (_mkdir(tmpl) == 0) return tmpl;
+    }
+    return NULL;
+}
+
+static int win_nanosleep(const struct timespec *req, struct timespec *rem) {
+    extern void Sleep(unsigned long);
+    (void)rem;
+    Sleep((unsigned long)(req->tv_sec * 1000 + req->tv_nsec / 1000000));
+    return 0;
+}
+#define nanosleep win_nanosleep
+
+static int win_dprintf(int fd, const char *fmt, ...) {
+    char buf[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0) return n;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
+    return _write(fd, buf, (unsigned int)n) == n ? n : -1;
+}
+#define dprintf win_dprintf
+
+#define mkstemp win_mkstemp
+#define mkdtemp win_mkdtemp
+#else
+#include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 static const char *const new_help =
     "Usage: cfpkg new [options] <path>\n"
@@ -2230,16 +2305,22 @@ static int sha_hash_file(CfPkgSha256 *ctx, const char *path, char *error,
 /* The watch loop shares the cache's input traversal, but hashes metadata
  * instead of reading every source file at every poll. */
 static void sha_hash_stat(CfPkgSha256 *ctx, const struct stat *st) {
+    char buf[192];
+#ifdef _WIN32
+    snprintf(buf, sizeof(buf), "%lld:%lld:%lld:%lld:%ld:%lld:%ld",
+             (long long)st->st_dev, (long long)st->st_ino, (long long)st->st_size,
+             (long long)st->st_mtime, 0L, (long long)st->st_ctime, 0L);
+#else
 #ifdef __APPLE__
     const struct timespec mt = st->st_mtimespec, ct = st->st_ctimespec;
 #else
     const struct timespec mt = st->st_mtim, ct = st->st_ctim;
 #endif
-    char buf[192];
     snprintf(buf, sizeof(buf), "%lld:%lld:%lld:%lld:%ld:%lld:%ld",
              (long long)st->st_dev, (long long)st->st_ino,
              (long long)st->st_size, (long long)mt.tv_sec, mt.tv_nsec,
              (long long)ct.tv_sec, ct.tv_nsec);
+#endif
     sha_update_text(ctx, buf);
 }
 
@@ -3024,13 +3105,19 @@ static int script_cfg_add(ScriptCfgList *list, const char *value,
     return 0;
 }
 
+#ifdef _WIN32
+extern char ***__p__environ(void);
+#define CFPKG_ENVIRON (*__p__environ())
+#else
 extern char **environ;
+#define CFPKG_ENVIRON environ
+#endif
 
 static void clear_cargo_feature_env(void) {
     for (;;) {
         char key[256];
         int found = 0;
-        for (char **entry = environ; entry && *entry; entry++) {
+        for (char **entry = CFPKG_ENVIRON; entry && *entry; entry++) {
             if (!strncmp(*entry, "CARGO_FEATURE_", 14)) {
                 const char *eq = strchr(*entry, '=');
                 size_t len = eq ? (size_t)(eq - *entry) : strlen(*entry);
@@ -3110,7 +3197,7 @@ static int save_build_script_env(SavedEnvList *saved) {
             return -1;
         }
     }
-    for (char **entry = environ; entry && *entry; entry++) {
+    for (char **entry = CFPKG_ENVIRON; entry && *entry; entry++) {
         if (!strncmp(*entry, "CARGO_FEATURE_", 14)) {
             const char *eq = strchr(*entry, '=');
             if (!eq) continue;
@@ -6748,6 +6835,15 @@ static int watch_script_inputs(const char *target_base, const DirList *packages,
  * construction can exit on invalid input, and the next edit must recover. */
 static int watch_once(int argc, char **argv) {
     fflush(NULL);
+#ifdef _WIN32
+    /* No fork isolation on Windows: run the build in-process (watch
+     * rebuilds may accumulate provider state, unlike the forked model). */
+    {
+        int status = cfpkg_native(argc, argv, "build");
+        if (status < 0) status = cfpkg_cmd_build(argc, argv, argv[0]);
+        return status < 0 ? 1 : status;
+    }
+#else
     pid_t pid = fork();
     if (pid < 0) {
         errorf("cannot start build: %s", strerror(errno));
@@ -6763,6 +6859,7 @@ static int watch_once(int argc, char **argv) {
         if (errno != EINTR) return 1;
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+#endif /* !_WIN32 */
 }
 
 int cfpkg_watch_build(int argc, char **argv) {
@@ -9283,6 +9380,21 @@ static int dist_collect(const char *root, const char *output, PkgEntryList *file
 }
 
 static int dist_gzip(const char *input, int fd) {
+#ifdef _WIN32
+    {
+        int saved = _dup(STDOUT_FILENO);
+        if (saved < 0) return -1;
+        if (_dup2(fd, STDOUT_FILENO) < 0) {
+            _close(saved);
+            return -1;
+        }
+        char *args[] = {"gzip", "-n", "-c", (char *)input, NULL};
+        intptr_t rc = _spawnvp(P_WAIT, "gzip", args);
+        _dup2(saved, STDOUT_FILENO);
+        _close(saved);
+        return rc == 0 ? 0 : -1;
+    }
+#else
     pid_t pid = fork();
     if (!pid) {
         if (dup2(fd, STDOUT_FILENO) < 0) _exit(1);
@@ -9295,6 +9407,7 @@ static int dist_gzip(const char *input, int fd) {
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR) return -1;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+#endif /* !_WIN32 */
 }
 
 static int dist_write(const char *root, PkgEntryList *files, const char *prefix,
@@ -9356,6 +9469,23 @@ static int dist_check(const char *argv0, const char *archive, const char *prefix
         goto done;
     }
     fflush(NULL);
+#ifdef _WIN32
+    {
+        char saved_cwd[CFPKG_PATH_MAX];
+        int have_saved = _getcwd(saved_cwd, (int)sizeof(saved_cwd)) != NULL;
+        char *build[] = {program, "build", jobs, NULL};
+        char *tests[] = {program, "test", jobs, NULL};
+        char *install[] = {program, "install", "--prefix", "/usr", "--destdir", stage, jobs, NULL};
+        char *uninstall[] = {program, "uninstall", "--prefix", "/usr", "--destdir", stage, NULL};
+        char *clean[] = {program, "clean", NULL};
+        if (chdir(source) == 0 && !cfpkg_run_process(build) &&
+            (!test || !cfpkg_run_process(tests)) &&
+            (!native || (!cfpkg_run_process(install) && !cfpkg_run_process(uninstall))) &&
+            !cfpkg_run_process(clean))
+            status = 0;
+        if (have_saved) _chdir(saved_cwd);
+    }
+#else
     pid_t pid = fork();
     if (!pid) {
         if (chdir(source)) _exit(1);
@@ -9376,6 +9506,7 @@ static int dist_check(const char *argv0, const char *archive, const char *prefix
         do waited = waitpid(pid, &result, 0); while (waited < 0 && errno == EINTR);
         if (waited == pid && WIFEXITED(result)) status = WEXITSTATUS(result);
     }
+#endif /* !_WIN32 */
 done:
     free(program);
     free(source);

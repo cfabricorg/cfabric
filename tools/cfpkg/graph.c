@@ -4,8 +4,24 @@
 #include "sha256.h"
 #include <errno.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#include <process.h>
+#define unlink _unlink
+#define getpid _getpid
+#define access(path, mode) _access(path, mode)
+
+extern long readlink(const char *, char *, unsigned long);
+
+static int win_symlink(const char *target, const char *path) {
+    extern unsigned char CreateSymbolicLinkA(const char *, const char *, unsigned long);
+    return CreateSymbolicLinkA(path, target, 0) ? 0 : -1;
+}
+#define symlink win_symlink
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include "util.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -173,6 +189,8 @@ static int file_key(CfPkgSha256 *hash, char *path) {
     cfpkg_sha256_update(hash, &s.st_ino, sizeof(s.st_ino));
 #ifdef __APPLE__
     cfpkg_sha256_update(hash, &s.st_mtimespec, sizeof(s.st_mtimespec));
+#elif defined(_WIN32)
+    cfpkg_sha256_update(hash, &s.st_mtime, sizeof(s.st_mtime));
 #else
     cfpkg_sha256_update(hash, &s.st_mtim, sizeof(s.st_mtim));
 #endif
@@ -188,7 +206,11 @@ static void tool_key(CfPkgSha256 *hash, char *tool) {
     }
     const char *path = getenv("PATH");
     while (path) {
+#ifdef _WIN32
+        const char *end = strchr(path, ';');
+#else
         const char *end = strchr(path, ':');
+#endif
         size_t length = end ? (size_t)(end - path) : strlen(path);
         char *file = length ? fmt("%.*s/%s", (int)length, path, tool) : fmt("./%s", tool);
         int found = !access(file, X_OK) && file_key(hash, file);
@@ -327,12 +349,30 @@ static void launch(Plan *p, Action *a) {
         struct stat st;
         if (!lstat(a->outputs.v[0], &st) && S_ISLNK(st.st_mode)) unlink(a->outputs.v[0]);
     }
+#ifdef _WIN32
+    /* Sequential spawn: no fork pool on Windows.  execute() collects
+     * the result from exit_status after launch(). */
+    {
+        intptr_t rc = _spawnvp(P_WAIT, a->args.v[0], a->args.v);
+        if (rc < 0) {
+            perror(a->args.v[0]);
+            rc = 127;
+        } else if (rc == 0) {
+            rc = finish(a);
+        }
+        a->exit_status = (int)rc;
+        a->pid = 0;
+        a->done = 1;
+        return;
+    }
+#else
     a->pid = fork();
     if (!a->pid) {
         execvp(a->args.v[0], a->args.v);
         perror(a->args.v[0]);
         _exit(127);
     }
+#endif
 }
 
 int execute(Plan *p) {
@@ -349,6 +389,9 @@ int execute(Plan *p) {
                 j++;
             if (j != a->count) continue;
             launch(p, a);
+#ifdef _WIN32
+            if (!rc && a->exit_status) rc = a->exit_status;
+#endif
             if (a->pid < 0) {
                 perror("fork");
                 rc = 1;
@@ -358,6 +401,7 @@ int execute(Plan *p) {
                 remaining--;
         }
         if (!running) continue;
+#ifndef _WIN32
         int status;
         pid_t pid;
         do
@@ -375,6 +419,7 @@ int execute(Plan *p) {
             if (!rc) rc = result;
             break;
         }
+#endif /* !_WIN32 */
     }
     return rc;
 }

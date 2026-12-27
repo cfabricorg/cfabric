@@ -179,10 +179,36 @@ int cfpkg_cmd_import_swiftpm(int argc, char **argv) {
     }
     char *text = NULL;
     size_t len = 0;
+#ifdef _WIN32
+    /* No open_memstream in the UCRT: convert into a tmpfile, read back. */
+    FILE *stream = tmpfile();
+    if (!stream) { perror("cfpkg"); return 1; }
+    int ok = convert(stream, dir, selected, partial);
+    if (ok) {
+        rewind(stream);
+        size_t cap = 4096;
+        text = (char *)malloc(cap);
+        if (!text) ok = 0;
+        while (ok) {
+            if (len + 1024 + 1 > cap) {
+                char *grown = (char *)realloc(text, cap * 2);
+                if (!grown) { ok = 0; break; }
+                text = grown;
+                cap *= 2;
+            }
+            size_t got = fread(text + len, 1, cap - len - 1, stream);
+            if (got == 0) break;
+            len += got;
+        }
+        if (text) text[len] = '\0';
+    }
+    if (fclose(stream) || !ok) { free(text); return 1; }
+#else
     FILE *stream = open_memstream(&text, &len);
     if (!stream) { perror("cfpkg"); return 1; }
     int ok = convert(stream, dir, selected, partial);
     if (fclose(stream) || !ok) { free(text); return 1; }
+#endif
     CfPkgManifest *manifest = NULL;
     CfPkgManifestError error;
     if (cfpkg_manifest_parse(text, len, &manifest, &error)) {
