@@ -5460,6 +5460,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = sw_string_contains(p, v, needle, line);
                 continue;
             }
+            if (p->imports_foundation && !strcmp(field, "capitalized")) {
+                v = sw_nsstring_member(p, v, field, line);
+                continue;
+            }
             if (p->imports_foundation && !strcmp(field, "trimmingCharacters")) {
                 sw_expect_sym(p, "(");
                 if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))

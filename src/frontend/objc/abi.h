@@ -131,6 +131,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"substringToIndex:", NULL, '@', "Q", false},
         {"lengthOfBytesUsingEncoding:", NULL, 'Q', "Q", false},
         {"stringByReplacingOccurrencesOfString:withString:", NULL, '@', "@@", false},
+        {"capitalizedString", NULL, '@', "", false},
         {"uppercaseString", NULL, '@', "", false},
         {"lowercaseString", NULL, '@', "", false},
         {"UTF8String", NULL, '*', "", false},

@@ -534,6 +534,7 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
     if (absolute) selector = field;
     else if (!strcmp(field, "expandingTildeInPath")) selector = "stringByExpandingTildeInPath";
     else if (!strcmp(field, "standardizingPath")) selector = "stringByStandardizingPath";
+    else if (!strcmp(field, "capitalized")) selector = "capitalizedString";
     else if (!strcmp(field, "uppercased")) selector = "uppercaseString";
     else if (!strcmp(field, "lowercased")) selector = "lowercaseString";
     else if (!strcmp(field, "appending")) {
