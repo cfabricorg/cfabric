@@ -2271,6 +2271,8 @@ static SwVal sw_character_set_contains(SwiftParser *p, int line) {
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {hit}};
 }
 
+static int sw_callable_field(SwiftParser *p, int type);
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -2817,6 +2819,9 @@ SwVal sw_primary(SwiftParser *p) {
             SwVar *self = sw_find_var(p, "self");
             if (!local && self && sw_is_struct(p, self->type)) {
                 SwStruct *sd = &p->structs[p->types[self->type].ref];
+                int fi = sw_struct_field_index(sd, tok.text);
+                if (fi >= 0 && sw_callable_field(p, sd->fields[fi].type))
+                    return sw_struct_field(p, sw_read_var(p, self), fi);
                 int mi = sw_struct_member_index(sd, tok.text, 0);
                 if (mi >= 0)
                     return sw_value_call_method(p, self->type, sd->name, &sd->methods[mi],
@@ -2898,14 +2903,14 @@ SwVal sw_primary(SwiftParser *p) {
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
             }
             SwFunc *fn = sw_func(p, tok.text);
-            if (fn && !fn->is_extern && fn->nparams <= 1 &&
-                (!fn->inout_mask || sw_is_struct(p, fn->ptypes[0]))) {
+            if (fn && !fn->is_extern &&
+                (!fn->inout_mask || (fn->nparams == 1 && sw_is_struct(p, fn->ptypes[0])))) {
                 SwType ret = p->types[fn->ret_type];
                 int effectful = ret.kind == SW_T_EFFECT_RESULT;
                 int result = !effectful && !fn->has_result ? sw_type_intern(p, SW_T_UNIT, 0, 0) : fn->ret_type;
                 if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
                     sw_die(line, "function references require native macOS");
-                int param = fn->nparams ? fn->ptypes[0] + 1 : 0;
+                int param = sw_callback_parameters(p, fn->ptypes, fn->nparams);
                 int type = sw_type_intern(p, fn->inout_mask ? SW_T_INOUT_CALLBACK : SW_T_CALLBACK, param, result);
                 uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                            WIRE_NONE, WIRE_NONE, fn->core);
@@ -2955,8 +2960,18 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
         arg.lv_var = v;
         arg.is_borrow = 1;
     } else if (param >= 0) {
-        arg = sw_convert(p, sw_expr(p, 1), param, line);
-        if (arg.n != sw_type_nvals(p, param)) sw_die(line, "wrong callback argument shape");
+        for (;;) {
+            SwType part = p->types[param];
+            int type_id = part.kind == SW_T_PARAM_LIST ? part.ref : param;
+            SwVal actual = sw_convert(p, sw_typed_expr(p, type_id), type_id, line);
+            if (actual.n != sw_type_nvals(p, type_id)) sw_die(line, "wrong callback argument shape");
+            if (arg.n + actual.n > SW_MAX_WIRES || arg.n + actual.n > MAX_CALL_ARGS)
+                sw_die(line, "too many flattened callback arguments");
+            for (int i = 0; i < actual.n; i++) arg.w[arg.n++] = actual.w[i];
+            if (part.kind != SW_T_PARAM_LIST) break;
+            sw_expect_sym(p, ",");
+            param = part.inner;
+        }
     }
     sw_expect_sym(p, ")");
     SwVal call = sw_call_callback(p, value.w[optional], arg, result, line);

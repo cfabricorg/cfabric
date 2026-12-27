@@ -142,6 +142,8 @@ int sw_type_lookup(SwiftParser *p, const char *name, int line) {
 int sw_type_nvals(SwiftParser *p, int type) {
     if (type < 0) return 1;
     SwType *t = &p->types[type];
+    if (t->kind == SW_T_PARAM_LIST)
+        return sw_type_nvals(p, t->ref) + sw_type_nvals(p, t->inner);
     if (t->kind == SW_T_REGEX) return 0; /* The literal is known at compile time. */
     if (t->kind == SW_T_PARAM || t->kind == SW_T_ASSOC ||
         t->kind == SW_T_ASSOC_PARAM)
@@ -912,6 +914,16 @@ int sw_active_type(SwiftParser *p, const char *name) {
     return -1;
 }
 
+/* Keep zero for no arguments and type+1 for one. Longer signatures
+ * intern the remaining parameters without conflating them with tuples. */
+int sw_callback_parameters(SwiftParser *p, const int *types, int n) {
+    if (!n) return 0;
+    int tail = types[n-1];
+    for (int i = n - 2; i >= 0; i--)
+        tail = sw_type_intern(p, SW_T_PARAM_LIST, types[i], tail);
+    return tail + 1;
+}
+
 int sw_parse_base_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
@@ -968,7 +980,6 @@ int sw_parse_base_type(SwiftParser *p) {
         if (throwing) sw_next(&p->lex);
         int effects = (async ? SW_ASYNC : 0) | (throwing ? SW_THROWS : 0);
         if (byref || attributed || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
-            if (n > 1) sw_die(line, "callbacks take at most one argument");
             sw_expect_sym(p, "->");
             int result;
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Void")) {
@@ -985,7 +996,7 @@ int sw_parse_base_type(SwiftParser *p) {
                 sw_die(line, "inout callback requires a concrete struct");
             if (isolated && byref) sw_die(line, "inout main actor callbacks are unsupported");
             t = sw_type_intern(p, byref ? SW_T_INOUT_CALLBACK : isolated ? SW_T_MAIN_CALLBACK : SW_T_CALLBACK,
-                               n ? parts[0] + 1 : 0, result);
+                               sw_callback_parameters(p, parts, n), result);
         } else {
             if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {
                 for (int i = 0; i < n; i++)

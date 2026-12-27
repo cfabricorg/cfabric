@@ -2785,6 +2785,27 @@ print(value.implicit.n, value.explicit.n)
     r = compiler("--lang=swift", "-e", source.replace("explicit: Payload", "explicit: Int"))
     assert r.returncode != 0 and "field initializer type mismatch" in r.stderr, r.stderr
 
+def check_multi_callback():
+    if sys.platform != "darwin":
+        return
+    source = r"""func count(_ a: String?, _ b: String?, _ keep: Bool) async throws -> Int? {
+    if !keep { return nil }
+    return (a ?? "").count + (b ?? "").count
+}
+struct Resolver {
+    let resolve: @Sendable (String?, String?, Bool) async throws -> Int?
+    func run() async throws -> Int? { return try await resolve("abc", nil, true) }
+}
+let r = Resolver(resolve: count)
+let result = try await r.run()
+print(result!)
+print(try await r.resolve(nil, "hi", false) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\ntrue\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace('resolve("abc", nil, true)', 'resolve("abc", true)'))
+    assert r.returncode != 0, r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5845,6 +5866,7 @@ def run_fast_tier(s2_cases):
     check_integer_double_defaults()
     check_enum_set()
     check_late_static_field()
+    check_multi_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
