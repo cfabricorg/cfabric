@@ -3358,8 +3358,9 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
             sw_die(m->body_line, "too many flattened parameters in method '%s'", m->name);
         if (i < 0 && m->has_result) sw_die(m->body_line, "init cannot declare a return type");
-        if (i < 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)
-            sw_die(m->body_line, "async or throwing initializers are unsupported");
+        if (i < 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT &&
+            (p->types[m->ret_type].ref & SW_ASYNC))
+            sw_die(m->body_line, "async class initializers are unsupported");
         m->body_pos = p->lex.pos;
         m->body_line = p->lex.line;
         m->body_tok = p->lex.t;
@@ -6042,6 +6043,12 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         if ((f->inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }
+    unsigned saved_mask = p->class_init_mask_slot;
+    p->class_init_mask_slot = 0;
+    if (f == &cd->init && cd->deinit.name[0] && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT) {
+        p->class_init_mask_slot = sw_new_slot(core);
+        sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
+    }
     if (f->is_getter) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);
@@ -6063,6 +6070,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     }
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
+    p->class_init_mask_slot = saved_mask;
     p->in_main_actor = saved_main_actor;
     p->core = saved_core;
     p->var_count = saved_vars;

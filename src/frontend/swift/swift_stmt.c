@@ -210,12 +210,33 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
     /* User code in deinit can still read or replace stored properties. */
     if (!sw_is_class(p, p->type_scope)) return;
     SwClass *cd = &p->classes[p->types[p->type_scope].ref];
-    if (!cd->deinit.name[0] || p->core != &g_cf.cores[cd->deinit.core]) return;
+    uint32_t done = 0;
+    if (p->class_init_mask_slot && p->core == &g_cf.cores[cd->init.core]) {
+        /* Failed construction runs user deinit only after every field
+         * was initialized. Partial objects still own their assigned fields. */
+        done = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, done);
+        uint32_t partial = cf_new_label(line);
+        uint16_t full = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                sw_read_slot(p->class_init_mask_slot),
+                                sw_const((1u << cd->nfields) - 1), WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, full, WIRE_NONE, WIRE_NONE, partial);
+        sw_ref_change(p, cd, sw_read_slot(0), 0, line);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, partial);
+    } else if (!cd->deinit.name[0] || p->core != &g_cf.cores[cd->deinit.core]) return;
     for (int i = 0; i < cd->nfields; i++) {
         if (!sw_managed_type(p, cd->fields[i].type)) continue;
         SwVal field = sw_class_load_field(p, cd, i, sw_read_slot(0), line);
         sw_refs(p, field.type, field.w, SW_RELEASE, line);
     }
+    if (done) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+}
+
+static void sw_initialized_field(SwiftParser *p, int index) {
+    unsigned slot = p->class_init_mask_slot;
+    if (!slot || index < 0) return;
+    sw_write_slot(slot, sw_node(OP_OR, FLAG_PURE, 0, sw_read_slot(slot), sw_const(1u << index), WIRE_NONE, 0));
 }
 
 /* Struct returns use a transient global return buffer: the callee stores the
@@ -1744,6 +1765,12 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             SwVal value = sw_expr(p, 1);
             (void)sw_accept_sym(p, ";");
             sw_lv_store_value(p, lv, value, line);
+            if (p->class_init_mask_slot && lv.lv_mem && (!rootv || rootv == &p->vars[0])) {
+                SwClass *cd = &p->classes[p->types[p->type_scope].ref];
+                for (int i = 0; i < cd->nfields; i++)
+                    if (cd->field_off[i] * 8 == lv.lv_byte_off && cd->fields[i].type == lv.type)
+                        sw_initialized_field(p, i);
+            }
             return;
         }
         if (p->lex.t.kind == SW_SYM &&
@@ -2056,6 +2083,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 SwVal target = {.type = cur_type, .n = vn, .lv_mem = 1,
                                 .lv_base = base, .lv_byte_off = byte_off};
                 sw_lv_store_wires(p, target, value, path_line);
+                if (p->class_init_mask_slot && v == &p->vars[0] && path_n == 1)
+                    sw_initialized_field(p, sw_class_field_index(&p->classes[p->types[v->type].ref], path[0]));
                 return;
             }
             int off = 0;

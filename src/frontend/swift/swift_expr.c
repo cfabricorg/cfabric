@@ -172,7 +172,16 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
                 flat[nf++] = a.w[j];
             }
         }
-        (void)sw_call_flat(p, init->core, flat, nf, 0, NULL, 0, line);
+        SwVal status = sw_call_flat(p, init->core, flat, nf, init->ret_type, NULL, 0, line);
+        if (p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
+            /* The initializer returns a success tag and Void. On failure
+             * the partially constructed object must never escape. */
+            int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, cd->type_id);
+            uint16_t instance = sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), status.w[0], 0);
+            SwVal tagged = {.type = type, .n = 2, .w = {status.w[0], instance}};
+            sw_owned_result(p, tagged, line);
+            return sw_effect_result(p, tagged, p->try_mode, line);
+        }
     }
     SwVal out;
     memset(&out, 0, sizeof(out));

@@ -6570,6 +6570,55 @@ print(saved[0], saved.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_throwing_class():
+    source = r"""final class Reader {
+    let n: Int
+    init(_ n: Int) throws {
+        if n < 0 { throw CancellationError() }
+        self.n = n
+    }
+}
+func make(_ n: Int) throws -> Reader { try Reader(n) }
+let missing = try? make(-1)
+let ok = try! make(9)
+print(missing == nil, ok.n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 9\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
+def check_throwing_cleanup():
+    source = r"""final class Child {
+    deinit { print("child") }
+}
+final class Owner {
+    let child: Child
+    let n: Int
+    init(_ n: Int) throws {
+        self.child = Child()
+        if n < 0 { throw CancellationError() }
+        self.n = n
+        if n == 0 { throw CancellationError() }
+    }
+    deinit { print("owner") }
+}
+let early = try? Owner(-1)
+print(early == nil)
+let late = try? Owner(0)
+print(late == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "child\ntrue\nowner\nchild\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9828,6 +9877,8 @@ def run_fast_tier(s2_cases):
     check_generic_actor_writeback()
     check_generic_dictionary()
     check_actor_postings()
+    check_throwing_class()
+    check_throwing_cleanup()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

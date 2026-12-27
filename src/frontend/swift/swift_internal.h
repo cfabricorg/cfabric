@@ -641,6 +641,7 @@ typedef struct {
     int in_actor_method, in_isolated_function;
     int actor_self_id;
     uint64_t pending_shared_fields;
+    unsigned class_init_mask_slot; /* zero outside a managed throwing initializer */
     int in_mutating_method;
     int mut_self_n;
     unsigned *actor_ret_slots;
