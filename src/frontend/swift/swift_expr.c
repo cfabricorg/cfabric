@@ -521,6 +521,9 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
         return r;
     }
+    if (m->is_getter && self.lv_var && !self.lv_var->is_var &&
+        !(p->in_mutating_method && !strcmp(self.lv_var->name, "self")))
+        sw_die(line, "mutating getter requires a mutable receiver");
     if (!self.lv_var)
         sw_die(line, "mutating method '%s.%s' requires a variable or field receiver",
                type_name, m->name);

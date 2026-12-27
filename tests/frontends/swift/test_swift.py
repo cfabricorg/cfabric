@@ -2540,6 +2540,24 @@ print(p.input.count, p.input.first!)
     r = compiler("--lang=swift", "-e", "struct T { var n: Int; init(n: Int) { n = n } }")
     assert r.returncode != 0 and "shadows field" in r.stderr, r.stderr
 
+def check_mutating_getter():
+    source = r"""struct Counter {
+    var n: Int
+    var next: Int {
+        mutating get {
+            n = n + 1
+            return n
+        }
+    }
+}
+var c = Counter(n: 4)
+print(c.next, c.next, c.n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 6 6\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("var c =", "let c ="))
+    assert r.returncode != 0 and "mutable receiver" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5585,6 +5603,7 @@ def run_fast_tier(s2_cases):
     check_byte_integer()
     check_data_bytes()
     check_implicit_struct_init()
+    check_mutating_getter()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

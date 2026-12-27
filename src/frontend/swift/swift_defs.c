@@ -1548,6 +1548,7 @@ void sw_struct_def(SwiftParser *p) {
                 if (ftype < 0) sd->method_signatures[sd->nmethods] = annotation;
                 SwFunc *getter = &sd->methods[sd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
+                getter->is_mutating = look.t.kind == SW_ID && !strcmp(look.t.text, "mutating");
                 getter->is_getter = 1;
                 sw_skip_block(p);
                 (void)sw_accept_sym(p, ";");
@@ -4680,9 +4681,10 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     if (f->is_getter) {
         SwLexer look = p->lex;
         sw_next(&look);
-        int explicit_get = look.t.kind == SW_ID && !strcmp(look.t.text, "get");
+        int explicit_get = f->is_mutating || (look.t.kind == SW_ID && !strcmp(look.t.text, "get"));
         if (explicit_get) {
             sw_expect_sym(p, "{");
+            if (f->is_mutating) sw_expect_word(p, "mutating");
             sw_expect_word(p, "get");
         }
         sw_function_block(p, 1);
