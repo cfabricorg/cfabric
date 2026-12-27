@@ -1888,14 +1888,7 @@ static uint16_t sw_compare(uint8_t cc, uint16_t a, uint16_t b) {
 
 /* Parse a signed decimal directly from Swift's counted character storage.
  * Accumulate negative values so Int.min never needs a positive magnitude. */
-static SwVal sw_decimal_int(SwiftParser *p, int line) {
-    sw_expect_sym(p, "(");
-    SwVal text = sw_expr(p, 1);
-    sw_expect_sym(p, ")");
-    if (text.type == SW_TYPE_INT) return text;
-    if (text.type >= 0 && p->types[text.type].kind == SW_T_UINT32)
-        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {text.w[0]}};
-    if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
+static SwVal sw_parse_decimal(SwiftParser *p, SwVal text, int json, int line) {
     unsigned index = sw_new_slot(p->core), value = sw_new_slot(p->core);
     unsigned valid = sw_new_slot(p->core), negative = sw_new_slot(p->core);
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
@@ -1908,10 +1901,19 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     uint16_t minus = sw_compare(CC_EQ, first, sw_const('-'));
     uint16_t plus = sw_compare(CC_EQ, first, sw_const('+'));
     uint16_t sign = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, minus, plus, WIRE_NONE, 0);
+    if (json) sw_node(OP_BRNZ, 0, 0, plus, WIRE_NONE, WIRE_NONE, done);
     sw_write_slot(negative, minus);
     sw_write_slot(index, sign);
     sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, sign, text.w[1]), WIRE_NONE, WIRE_NONE, done);
 
+    if (json) {
+        uint16_t addr = sw_array_elem_addr(p, text.w[0], sign, line);
+        uint16_t lead = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, sign, sw_const(1), WIRE_NONE, 0);
+        uint16_t invalid = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+            sw_compare(CC_EQ, lead, sw_const('0')), sw_compare(CC_GT, text.w[1], end), WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, invalid, WIRE_NONE, WIRE_NONE, done);
+    }
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t i = sw_read_slot(index);
     uint16_t addr = sw_array_elem_addr(p, text.w[0], i, line);
@@ -1940,6 +1942,45 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     result.w[0] = sw_read_slot(valid);
     result.w[1] = sw_read_slot(value);
     return result;
+}
+
+static SwVal sw_decimal_int(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    SwVal text = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (text.type == SW_TYPE_INT) return text;
+    if (text.type >= 0 && p->types[text.type].kind == SW_T_UINT32)
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {text.w[0]}};
+    if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
+    return sw_parse_decimal(p, text, 0, line);
+}
+
+static SwVal sw_json_scalar(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    int type = sw_parse_type(p);
+    if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
+        sw_die(line, "JSONDecoder supports Int and Bool scalars");
+    sw_expect_sym(p, ".");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "self")) sw_die(line, "expected .self");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ",");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "from")) sw_die(line, "expected from:");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    SwVal data = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (data.type < 0 || p->types[data.type].kind != SW_T_DATA) sw_die(line, "expected Data");
+    SwVal text = sw_trim_view(p, data, 1, 1, 1, line);
+    SwVal result = {.n = 2};
+    if (type == SW_TYPE_INT) result = sw_parse_decimal(p, text, 1, line);
+    else {
+        SwVal yes = sw_string_compare(p, text, sw_string_value(p, "true", 4, line), "==", line);
+        SwVal no = sw_string_compare(p, text, sw_string_value(p, "false", 5, line), "==", line);
+        result.w[0] = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, yes.w[0], no.w[0], WIRE_NONE, 0);
+        result.w[1] = yes.w[0];
+    }
+    result.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
+    return sw_effect_result(p, result, p->try_mode, line);
 }
 
 /* Darwin CLOCK_MONOTONIC includes time asleep, unlike CLOCK_UPTIME_RAW. */
@@ -2261,6 +2302,10 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return (SwVal){.type = sw_type_intern(p, SW_T_NSNULL, 0, 0),
                            .n = 1, .w = {sw_const(0)}};
+        }
+        if (p->imports_foundation && !strcmp(tok.text, "JSONDecoder") && sw_accept_sym(p, "(")) {
+            sw_expect_sym(p, ")");
+            return (SwVal){.type = sw_type_intern(p, SW_T_JSON_DECODER, 0, 0), .n = 1, .w = {sw_const(0)}};
         }
         if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
@@ -2844,6 +2889,11 @@ SwVal sw_postfix(SwiftParser *p) {
                             p->types[v.type].kind == SW_T_SET ||
                             p->types[v.type].kind == SW_T_VALUE_ARRAY) && !strcmp(field, "count")) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_DECODER) {
+            if (strcmp(field, "decode")) sw_die(line, "unsupported JSONDecoder member '%s'", field);
+            v = sw_json_scalar(p, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_ENCODER) {

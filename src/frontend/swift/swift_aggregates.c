@@ -1129,7 +1129,7 @@ SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle,
 /* Foundation CharacterSet restricted to the ASCII string representation.
  * Keep a half-open interval so empty and all-whitespace strings never load
  * before the start or after the end. */
-SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line) {
+SwVal sw_trim_view(SwiftParser *p, SwVal s, int spaces, int newlines, int json, int line) {
     unsigned lo = sw_new_slot(p->core), hi = sw_new_slot(p->core);
     sw_write_slot(lo, sw_const(0));
     sw_write_slot(hi, s.w[1]);
@@ -1146,6 +1146,13 @@ SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line
         uint16_t ge = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, ch, min, WIRE_NONE, 0);
         uint16_t le = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, ch, max, WIRE_NONE, 0);
         uint16_t trim = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ge, le, WIRE_NONE, 0);
+        if (json) {
+            /* JSON excludes vertical tab and form feed. */
+            uint16_t lf = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, ch, sw_const(10), WIRE_NONE, 0);
+            uint16_t cr = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, sw_const(13), WIRE_NONE, 0);
+            trim = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, trim, lf, WIRE_NONE, 0);
+            trim = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, trim, cr, WIRE_NONE, 0);
+        }
         if (spaces) {
             uint16_t space = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, sw_const(32), WIRE_NONE, 0);
             trim = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, trim, space, WIRE_NONE, 0);
@@ -1157,10 +1164,17 @@ SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     }
     uint16_t start = sw_read_slot(lo);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2,
+                   .w = {sw_array_elem_addr(p, s.w[0], start, line),
+                         sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(hi), start, WIRE_NONE, 0)}};
+}
+
+SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line) {
+    SwVal view = sw_trim_view(p, s, spaces, newlines, 0, line);
     SwVal out = {.type = SW_TYPE_STRING, .n = 2};
     out.w[0] = sw_glob_addr(sw_string_alloc_site(p, p->string_limit, "trimmed string", line));
-    out.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(hi), start, WIRE_NONE, 0);
-    sw_array_copy_dynamic(p, out.w[0], sw_array_elem_addr(p, s.w[0], start, line), out.w[1], line);
+    out.w[1] = view.w[1];
+    sw_array_copy_dynamic(p, out.w[0], view.w[0], out.w[1], line);
     return out;
 }
 

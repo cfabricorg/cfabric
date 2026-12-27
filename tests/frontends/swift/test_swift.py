@@ -1569,6 +1569,25 @@ FileHandle.standardOutput.write(data)
     assert r.returncode == 0 and r.stdout == "11", (r.stdout, r.stderr)
 
 
+def check_json_scalars():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func decoder() -> JSONDecoder { JSONDecoder() }
+struct Factory { let make: @Sendable () -> JSONDecoder }
+let d = Factory(make: decoder).make()
+func number(_ text: String) -> Int? { try? JSONDecoder().decode(Int.self, from: Data(text.utf8)) }
+print(try! d.decode(Bool.self, from: Data(" true\n".utf8)))
+print(number(" -42 ")!, number("-9223372036854775808")!, number("0")!)
+print(number("+1") == nil, number("01") == nil, number("9223372036854775808") == nil, number("") == nil)
+print(try! d.decode(Bool.self, from: Data("false".utf8)))
+let invalid = try? d.decode(Bool.self, from: Data("1".utf8))
+print(invalid == nil, number("-01") == nil, number("-") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n-42 -9223372036854775808 0\ntrue true true true\nfalse\ntrue true true\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4552,6 +4571,7 @@ def run_fast_tier(s2_cases):
     check_identifiable()
     check_refined_id()
     check_factory_results()
+    check_json_scalars()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
