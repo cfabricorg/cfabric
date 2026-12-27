@@ -3021,6 +3021,31 @@ def main():
                       % (nmout[:120], rel[:160], body[:160]))
                 fails += 1
 
+        # __aligned(4096) on a global must survive into the ELF section
+        # alignment (was truncated through uint8_t to 0, making the
+        # vDSO raw_data image land unaligned in vmlinux).
+        src = r"""
+            __attribute__((section(".data..ro_after_init"), aligned(4096)))
+            unsigned char big[4096] = {1};
+            unsigned char probe(void) { return big[0]; }
+        """
+        path = os.path.join(td, "align4096.c")
+        obj = os.path.join(td, "align4096.o")
+        open(path, "w").write(src)
+        got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+        checked += 1
+        if got.returncode != 0:
+            print("  [FAIL] align4096: rc=%d err=%r"
+                  % (got.returncode,
+                     (got.stderr or got.stdout).strip()[:160]))
+            fails += 1
+        else:
+            sec = run(["readelf", "-SW", obj], cwd=td).stdout
+            m = re.search(r"\.data\.\.ro_after_init .*?(\d+)\s*$", sec, re.M)
+            if not m or int(m.group(1)) != 4096:
+                print("  [FAIL] align4096: section alignment lost in %r" % sec[:300])
+                fails += 1
+
         # --- differential ---
         for name, src in sorted(differential_cases().items()):
             path = os.path.join(td, name + ".c")

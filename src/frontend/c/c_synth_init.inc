@@ -767,7 +767,7 @@ static void synth_local_decl(void) {
                      s_static_local_seq++, CF_STR_FMT(name));
             sym_index_add(SYM_GLOBAL, gi, cf_str_cstr(gv->name));
             uint32_t al = object_alignment(ty, attrs.alignment);
-            gv->alignment = (uint8_t)al;
+            gv->alignment = (uint16_t)al;
             g_cf.data_used = (g_cf.data_used + al - 1) & ~(al - 1);
             gv->data_off = g_cf.data_used;
             LocalVar *lv = push_local(name);

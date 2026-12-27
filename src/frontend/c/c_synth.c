@@ -3584,7 +3584,7 @@ static void declare_global_object(CType ty, CfStr name, DeclAttributes attrs,
     uint32_t al = object_alignment(ty, attrs.alignment);
     if (prior >= 0 && g_cf.globals[prior].alignment > al)
         al = g_cf.globals[prior].alignment;
-    gv->alignment = (uint8_t)al;
+    gv->alignment = (uint16_t)al;
     g_cf.data_used = (g_cf.data_used + al - 1) & ~(al - 1);
     gv->data_off = g_cf.data_used;
 
