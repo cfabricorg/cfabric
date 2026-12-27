@@ -2718,6 +2718,15 @@ static SwVal sw_hasher_member(SwiftParser *p, SwVal v, const char *name, int lin
     return sw_void_value();
 }
 
+static int sw_array_operation(const char *name, SwTransform *op) {
+    if (!strcmp(name, "filter")) *op = SW_FILTER;
+    else if (!strcmp(name, "firstIndex")) *op = SW_FIRST_INDEX;
+    else if (!strcmp(name, "map")) *op = SW_MAP;
+    else if (!strcmp(name, "compactMap")) *op = SW_COMPACT_MAP;
+    else return 0;
+    return 1;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3286,6 +3295,10 @@ SwVal sw_primary(SwiftParser *p) {
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
             SwVar *self = sw_find_var(p, "self");
+            SwTransform op;
+            if (!local && self && self->type >= 0 && p->types[self->type].kind == SW_T_VALUE_ARRAY &&
+                sw_array_operation(tok.text, &op))
+                return sw_array_transform(p, sw_read_var(p, self), op, line);
             if (!local && self) {
                 SwFunc *method = sw_builtin_method(p, self->type, tok.text, line);
                 if (method) {
@@ -3860,9 +3873,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_string_join(p, v, sep, line);
             continue;
         }
+        SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
-            (!strcmp(field, "compactMap") || !strcmp(field, "map"))) {
-            v = sw_array_map(p, v, !strcmp(field, "compactMap"), line);
+            sw_array_operation(field, &op)) {
+            v = sw_array_transform(p, v, op, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "contains")) {

@@ -1636,8 +1636,15 @@ static uint16_t sw_element_offset(uint16_t index, int stride) {
 
 /* Inline a single-expression transform. Allocate at the first produced
  * element, when both the result stride and the input count are available. */
-SwVal sw_array_map(SwiftParser *p, SwVal input, int compact, int line) {
-    sw_expect_sym(p, "{");
+SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) {
+    int parens = sw_accept_sym(p, "(");
+    if (parens && op == SW_FIRST_INDEX) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "where")) sw_die(line, "expected where:");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+    }
+    int path = parens && op == SW_FILTER && sw_accept_sym(p, "\\");
+    if (!path) sw_expect_sym(p, "{");
     char name[48] = "$0";
     if (p->lex.t.kind == SW_ID) {
         SwLexer look = p->lex;
@@ -1650,10 +1657,14 @@ SwVal sw_array_map(SwiftParser *p, SwVal input, int compact, int line) {
     }
     int elem = sw_is_array(p, input.type) ? SW_TYPE_INT : p->types[input.type].inner;
     if (sw_managed_type(p, elem)) sw_die(line, "managed map elements are unsupported");
-    unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core), base = sw_new_slot(p->core);
+    unsigned index = sw_new_slot(p->core), count = 0, base = 0;
     sw_write_slot(index, sw_const(0));
-    sw_write_slot(count, sw_const(0));
-    sw_write_slot(base, sw_const(0));
+    if (op != SW_FIRST_INDEX) {
+        count = sw_new_slot(p->core);
+        base = sw_new_slot(p->core);
+        sw_write_slot(count, sw_const(0));
+        sw_write_slot(base, sw_const(0));
+    }
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
     uint32_t next = cf_new_label(line), store = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
@@ -1667,11 +1678,39 @@ SwVal sw_array_map(SwiftParser *p, SwVal input, int compact, int line) {
     unsigned saved = p->var_count;
     SwCleanup scope;
     sw_cleanup_begin(p, &scope);
-    sw_add_local(p, name, elem, item, line);
-    SwVal value = sw_expr(p, 1);
-    p->var_count = saved;
-    sw_expect_sym(p, "}");
-    if (compact && sw_is_optional(p, value.type)) {
+    SwVal value;
+    if (path) {
+        sw_expect_sym(p, ".");
+        if (!sw_is_struct(p, elem)) sw_die(line, "filter key path requires a struct");
+        SwStruct *sd = &p->structs[p->types[elem].ref];
+        int fi = sw_struct_field_index(sd, p->lex.t.text);
+        if (fi < 0) sw_die(line, "unknown filter key path");
+        value = sw_struct_field(p, item, fi);
+        sw_next(&p->lex);
+    } else {
+        sw_add_local(p, name, elem, item, line);
+        value = sw_expr(p, 1);
+        p->var_count = saved;
+        sw_expect_sym(p, "}");
+    }
+    if (parens) sw_expect_sym(p, ")");
+    if (op == SW_FIRST_INDEX) {
+        uint16_t match = sw_bool_wire(p, value, "firstIndex predicate", line);
+        sw_cleanup_end(p, &scope, line);
+        sw_node(OP_BRNZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
+        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        uint16_t pos = sw_read_slot(index);
+        uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, pos, input.w[1], WIRE_NONE, 0);
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
+                       .w = {found, pos}};
+    }
+    if (op == SW_FILTER) {
+        uint16_t keep = sw_bool_wire(p, value, "filter predicate", line);
+        sw_node(OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, next);
+        value = item;
+    } else if (op == SW_COMPACT_MAP && sw_is_optional(p, value.type)) {
         sw_node(OP_BRZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, next);
         value.type = p->types[value.type].inner;
         value.n--;
