@@ -3061,6 +3061,12 @@ SwVal sw_primary(SwiftParser *p) {
                 }
             }
             SwVar *self = sw_find_var(p, "self");
+            if (self && self->type == SW_TYPE_STRING && !strcmp(tok.text, "isEmpty")) {
+                SwVal value = sw_read_var(p, self);
+                return (SwVal){.type = SW_TYPE_BOOL, .n = 1,
+                    .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                  value.w[1], sw_const(0), WIRE_NONE, 0)}};
+            }
             if (p->in_actor_method && self && sw_is_actor(p, self->type)) {
                 SwActor *ac = &p->actors[p->types[self->type].ref];
                 int fi = sw_actor_field_index(ac, tok.text);
@@ -3783,6 +3789,18 @@ SwVal sw_postfix(SwiftParser *p) {
             if (is_call)
                 sw_die(line, "String method '%s' is not in the S7e subset",
                        field);
+            if (v.type == SW_TYPE_STRING) {
+                int i = 0;
+                for (; i < p->string_getter_count; i++) {
+                    int file = p->string_getter_file[i];
+                    if ((!file || file == sw_source_file(line)) &&
+                        !strcmp(field, p->string_getters[i].name)) break;
+                }
+                if (i < p->string_getter_count) {
+                    v = sw_value_call_method(p, v.type, "String", &p->string_getters[i], v, line);
+                    continue;
+                }
+            }
             sw_die(line, "String has no member '%s'", field);
         }
         if (sw_is_array(p, v.type)) {

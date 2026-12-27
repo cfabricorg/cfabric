@@ -544,6 +544,9 @@ typedef struct {
     /* S8c: generic type templates, instances and active type-parameter map. */
     SwSave extensions[SW_MAX_FUNCS];
     int extension_count;
+    int string_getter_count;
+    SwFunc string_getters[SW_MAX_METHODS];
+    int string_getter_file[SW_MAX_METHODS];
     SwSave plain_extensions[SW_MAX_FUNCS];
     int plain_extension_count;
     SwGenericType gen_types[SW_MAX_GEN_TYPES];

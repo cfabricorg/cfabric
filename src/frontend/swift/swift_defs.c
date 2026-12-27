@@ -3160,6 +3160,49 @@ void sw_extension_def(SwiftParser *p) {
 
 static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extension);
 
+static void sw_string_extension(SwiftParser *p, int declare) {
+    sw_expect_sym(p, "{");
+    while (!sw_accept_sym(p, "}")) {
+        int file = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "fileprivate")
+                   ? sw_source_file(p->lex.t.line) : 0;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private"))
+            sw_die(p->lex.t.line, "private String extension members are unsupported");
+        sw_access_modifier(p);
+        sw_expect_word(p, "var");
+        SwToken name = p->lex.t;
+        if (name.kind != SW_ID || strlen(name.text) >= 48)
+            sw_die(name.line, "expected a String property name");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        int type = sw_parse_type(p);
+        int i = 0;
+        for (; i < p->string_getter_count; i++) {
+            int other = p->string_getter_file[i];
+            if ((!file || !other || file == other) &&
+                !strcmp(name.text, p->string_getters[i].name)) break;
+        }
+        if (declare) {
+            if (i < p->string_getter_count || !strcmp(name.text, "isEmpty") ||
+                !strcmp(name.text, "count") || !strcmp(name.text, "utf8"))
+                sw_die(name.line, "duplicate String property '%s'", name.text);
+            if (i == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
+                sw_die(name.line, "too many String properties");
+            p->string_getter_file[i] = file;
+            SwFunc *getter = &p->string_getters[p->string_getter_count++];
+            sw_store_callable(getter, name.text, g_cf.core_count++, NULL, NULL, 0, type, 0);
+            getter->is_getter = 1;
+            sw_skip_block(p);
+        } else {
+            if (i == p->string_getter_count) sw_die(name.line, "undeclared String property");
+            char owner[32];
+            snprintf(owner, sizeof(owner), "String_%d", file);
+            sw_emit_value_callable(p, owner, SW_TYPE_STRING, &p->string_getters[i],
+                                   NULL, NULL, 0, name.line, -1);
+        }
+        (void)sw_accept_sym(p, ";");
+    }
+}
+
 static void sw_declare_extension(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
@@ -3169,6 +3212,10 @@ static void sw_declare_extension(SwiftParser *p) {
     snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    if (!strcmp(pname, "String")) {
+        sw_string_extension(p, 1);
+        return;
+    }
     SwEnum *en = sw_enum_find(p, pname);
     if (en) {
         sw_enum_members(p, en, line, 1);
@@ -4859,6 +4906,12 @@ void sw_extension_functions(SwiftParser *p) {
     if (sw_constrained_extension(p, 0)) return;
     SwLexer look = p->lex;
     sw_next(&look);
+    if (look.t.kind == SW_ID && !strcmp(look.t.text, "String")) {
+        sw_next(&look);
+        p->lex = look;
+        sw_string_extension(p, 0);
+        return;
+    }
     if (look.t.kind == SW_ID && sw_enum_find(p, look.t.text)) {
         sw_enum_functions(p);
         return;

@@ -3634,6 +3634,24 @@ print(Double(first[0] * second[0]) == 4.875, second[1] < 0, Float(2) == first[1]
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_ext():
+    source = r"""extension String {
+    fileprivate var nonempty: String? { isEmpty ? nil : self }
+}
+print("".nonempty ?? "fallback", "value".nonempty ?? "fallback")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "fallback value\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        first, second = Path(tmp) / "First.swift", Path(tmp) / "main.swift"
+        first.write_text(source.split("print")[0] + 'func read() -> String { "first".nonempty ?? "" }')
+        second.write_text('print("".nonempty ?? "other")')
+        r = compiler(first, second)
+        assert r.returncode != 0 and "no member" in r.stderr, r.stderr
+        second.write_text('extension String { fileprivate var nonempty: String? { "second" } }\nprint(read(), "".nonempty ?? "")')
+        r = compiler(first, second)
+        assert r.returncode == 0 and r.stdout == "first second\n", (r.stdout, r.stderr)
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6739,6 +6757,7 @@ def run_fast_tier(s2_cases):
     check_generic_array_result()
     check_protocol_array()
     check_float()
+    check_string_ext()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
