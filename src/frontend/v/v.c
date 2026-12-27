@@ -8233,6 +8233,17 @@ static VValue foreign_argument(VParser *p, VType type, int at) {
 
 static VValue foreign_intrinsic(VParser *p, const VForeign *function, const VValue *args) {
     if (function->c_extern || function->variadic || function->noreturn) return (VValue){0};
+    if (function->header_file && !function->c_name.len && function->count == 2 &&
+        function->result == VT_USIZE && args[0].type == VT_POINTER && args[1].type == VT_USIZE &&
+        cf_str_eq(function->name, CF_STR_LIT("atomic_fetch_add_u64"))) {
+        const VFile *file = &p->program->files[function->header_file - 1];
+        const char *path = p->program->modules[file->module].directory;
+        size_t len = strlen(p->program->vlib);
+        if (len && !strncmp(path, p->program->vlib, len) &&
+            (!strcmp(path + len, "/sync/stdatomic") || !strcmp(path + len, "/sync")))
+            return (VValue){.type = VT_USIZE, .wire = emit(p, OP_ATOMIC_ADD, 0, MEM_I64,
+                args[0].wire, args[1].wire, WIRE_NONE, ATOMIC_SEQ_CST)};
+    }
     if (function->count == 2 && function->result == VT_USIZE &&
         underlying(args[0].type) == VT_USIZE && underlying(args[1].type) == VT_USIZE &&
         cf_str_eq(function->name, CF_STR_LIT("_wymix"))) {
