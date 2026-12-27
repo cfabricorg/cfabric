@@ -5378,13 +5378,13 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
             return sw_invoke_value_method(p, sd->name, match, sw_read_var(p, receiver), &item, 1, line);
         }
     }
-    SwFunc *f = sw_transform_function(p, line);
+    SwFunc *f = sw_transform_function(p, &item, 1, line);
     if (f->nparams != 1 || f->inout_mask || f->isolated_param || f->ptypes[0] != item.type)
         sw_die(line, "expected a function of one transform argument");
     return sw_call(p, f, &item, 1, line);
 }
 
-SwFunc *sw_transform_function(SwiftParser *p, int line) {
+SwFunc *sw_transform_function(SwiftParser *p, SwVal *items, unsigned count, int line) {
     SwToken name = p->lex.t;
     if (name.kind != SW_ID) sw_die(line, "expected a named function");
     sw_next(&p->lex);
@@ -5395,18 +5395,25 @@ SwFunc *sw_transform_function(SwiftParser *p, int line) {
         sw_static_name(qualified, sizeof(qualified), name.text, &p->lex.t);
         sw_next(&p->lex);
     } else {
-        SwFunc *method = sw_static_callable(p, &name, NULL);
+        SwGeneric *generic = NULL;
+        SwFunc *method = sw_static_callable(p, &name, &generic);
+        if (!method && generic) return sw_generic_instantiate(p, generic, items, count, line);
         if (!method && p->static_owner) method = sw_protocol_static(p, p->static_owner, &name);
         if (method) return method;
         snprintf(qualified, sizeof(qualified), "%s", name.text);
     }
     SwFunc *f = sw_func(p, qualified);
+    if (!f) {
+        SwGeneric *generic = sw_generic(p, qualified);
+        if (generic) return sw_generic_instantiate(p, generic, items, count, line);
+    }
     if (!f) sw_die(line, "unknown function '%s'", qualified);
     return f;
 }
 
 static SwFunc *sw_sort_comparator(SwiftParser *p, int elem, int line) {
-    SwFunc *f = sw_transform_function(p, line);
+    SwVal items[] = {{.type = elem}, {.type = elem}};
+    SwFunc *f = sw_transform_function(p, items, 2, line);
     sw_expect_sym(p, ")");
     if (f->nparams != 2 || f->ptypes[0] != elem || f->ptypes[1] != elem ||
         f->ret_type != SW_TYPE_BOOL || f->inout_mask || f->is_extern || f->isolated_param)
