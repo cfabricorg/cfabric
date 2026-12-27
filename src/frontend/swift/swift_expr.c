@@ -6352,6 +6352,17 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_array_first_last(p, v, last, predicate, line);
             continue;
         }
+        if (v.type == SW_TYPE_BOOL && !strcmp(field, "toggle")) {
+            int mutable_self = v.lv_var && p->in_mutating_method && !strcmp(v.lv_var->name, "self");
+            if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
+                sw_die(line, "toggle requires a mutable Bool");
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            SwVal flipped = {.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, v.w[0], sw_const(0))}};
+            sw_lv_store_value(p, v, flipped, line);
+            v = sw_void_value();
+            continue;
+        }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
             !strcmp(field, "sort")) {
             int mutable_self = v.lv_var && p->in_mutating_method && !strcmp(v.lv_var->name, "self");
