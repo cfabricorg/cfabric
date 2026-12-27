@@ -1934,7 +1934,7 @@ static SwVal sw_duration(SwiftParser *p, int line) {
     return out;
 }
 
-static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
+SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     if (item->task_local) return sw_task_value(p, item, 0, line);
     if (item->init_core) return sw_static_init_value(p, item, line);
     if (item->literal.kind == SW_STATIC_STRINGS)

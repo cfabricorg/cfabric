@@ -36,6 +36,7 @@ typedef struct {
     unsigned init_core;
     int deferred_array;
     char inferred_member[48];
+    char map_source[48];
     int task_local;
     uint32_t offset;
 } SwStaticLet;
@@ -991,6 +992,7 @@ void sw_access_modifier(SwiftParser *p);
 int sw_native_decl(SwiftParser *p, int declare);
 int sw_static_strings(SwiftParser *p, int owner, SwToken *items);
 SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name);
+SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line);
 void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line, SwInitializer *initializer);

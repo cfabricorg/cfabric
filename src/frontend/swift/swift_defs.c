@@ -204,6 +204,68 @@ int sw_static_strings(SwiftParser *p, int owner, SwToken *items) {
     return n;
 }
 
+/* A static map has no local captures. Emit its transform before the
+ * accessor so returns inside the closure cannot exit the cache initializer. */
+static unsigned sw_static_transform(SwiftParser *p, SwStaticLet *item, SwStaticLet *source) {
+    int line = item->literal.line;
+    if (p->types[source->type].kind != SW_T_VALUE_ARRAY || p->types[item->type].kind != SW_T_VALUE_ARRAY)
+        sw_die(line, "static map requires value arrays");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "map");
+    SwToken open = p->lex.t;
+    sw_expect_sym(p, "{");
+    char params[16][48] = {{0}};
+    if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(params[0]))
+        sw_die(line, "expected a named map parameter");
+    strcpy(params[0], p->lex.t.text);
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in")) sw_die(line, "expected 'in' after map parameter");
+    p->lex.t = open; /* Resume the function body just after 'in'. */
+    int types[16] = {p->types[source->type].inner};
+    int width = sw_type_nvals(p, types[0]);
+    int result = p->types[item->type].inner;
+    if (width > MAX_CALL_ARGS || width > SW_MAX_WIRES || sw_type_nvals(p, result) > SW_MAX_WIRES)
+        sw_die(line, "map element exceeds the wire limit");
+    if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many initializer cores");
+    unsigned body = g_cf.core_count++;
+    char name[48];
+    snprintf(name, sizeof(name), "__swift_map_%u", body);
+    sw_emit_free_function_body(p, name, name, body, params, types, 1, result, width, 0, 1, line, NULL);
+    return body;
+}
+
+static SwVal sw_static_map(SwiftParser *p, SwStaticLet *source, unsigned body, int type, int line) {
+    SwVal input = sw_static_value(p, source, line);
+    int in = sw_type_nvals(p, p->types[input.type].inner);
+    int elem = p->types[type].inner;
+    int out = sw_type_nvals(p, elem);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, input.w[1], sw_const(out), WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t idx = sw_read_slot(slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, idx, input.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t pos = sw_node(OP_MUL, FLAG_PURE, 0, idx, sw_const(in), WIRE_NONE, 0);
+    uint16_t src = sw_array_elem_addr(p, input.w[0], pos, line);
+    uint16_t args[MAX_CALL_ARGS];
+    for (int j = 0; j < in; j++)
+        args[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j * 8);
+    SwVal value = sw_call_flat(p, body, args, in, elem, NULL, 0, line);
+    value = sw_copy_aggregate_field(p, value, elem, line);
+    pos = sw_node(OP_MUL, FLAG_PURE, 0, idx, sw_const(out), WIRE_NONE, 0);
+    uint16_t dst = sw_array_elem_addr(p, base, pos, line);
+    for (int j = 0; j < out; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, value.w[j], j * 8);
+    sw_write_slot(slot, sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = type, .n = 2, .w = {base, input.w[1]}};
+}
+
 /* Each constructed constant has a private accessor. The frontend executes
  * calls inline, so one state word suffices: 0 fresh, -1 evaluating, 1 ready.
  * Return the cache address rather than borrowing the shared return buffer. */
@@ -220,7 +282,10 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     int owner = p->static_owner;
     p->static_owner = item->owner;
     unsigned body = 0;
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+    SwStaticLet *source = item->map_source[0] ? sw_static_let(p, item->owner, item->map_source) : NULL;
+    if (item->map_source[0] && !source) sw_die(line, "unknown static map source");
+    if (source) body = sw_static_transform(p, item, source);
+    else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
         /* Emit the closure first so all its returns reach the cache store. */
         if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many initializer cores");
         body = g_cf.core_count++;
@@ -247,7 +312,8 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
-    SwVal value = body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
+    SwVal value = source ? sw_static_map(p, source, body, item->type, line)
+                       : body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
                        : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET
                            ? sw_typed_expr(p, item->type) : sw_postfix(p);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
@@ -327,8 +393,25 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
+    char map_source[48] = {0};
+    if (!minus && literal.kind == SW_ID) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "map")) {
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, "{")) {
+                    if (strlen(literal.text) >= sizeof(map_source)) sw_die(member.line, "map source name too long");
+                    strcpy(map_source, literal.text);
+                    p->lex = look;
+                    sw_skip_block(p);
+                }
+            }
+        }
+    }
     char inferred_member[48] = {0};
-    if (literal.kind == SW_ID && !minus && !deferred.line) {
+    if (!map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
@@ -360,7 +443,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             }
         }
     }
-    if (inferred_member[0] && !array) {
+    if (map_source[0]) {
+        literal.kind = SW_STATIC_INIT;
+        literal.value = p->nstatic_lets;
+        type = annotation;
+        if (deferred.line) strcpy(literal.text, deferred.text);
+        else if (type < 0) strcpy(inferred_member, map_source);
+    } else if (inferred_member[0] && !array) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         type = annotation;
@@ -479,10 +568,11 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             if (g_cf.core_count >= MAX_CORES) sw_die(member.line, "too many initializer cores");
             item->deferred_array = deferred_array;
             strcpy(item->inferred_member, inferred_member);
+            strcpy(item->map_source, map_source);
             item->init_core = g_cf.core_count++;
         }
     }
-    sw_next(&p->lex);
+    if (!map_source[0]) sw_next(&p->lex);
     (void)sw_accept_sym(p, ";");
     return 1;
 }
@@ -2106,7 +2196,7 @@ static int sw_static_type(SwiftParser *p, SwStaticLet *item) {
     p->type_scope = item->owner;
     int type;
     if (item->inferred_member[0]) {
-        int owner = item->deferred_array ? item->owner : sw_type_lookup(p, item->literal.text, line);
+        int owner = item->deferred_array || item->map_source[0] ? item->owner : sw_type_lookup(p, item->literal.text, line);
         SwStaticLet *ref = sw_static_let(p, owner, item->inferred_member);
         if (!ref || ref->task_local) sw_die(line, "unknown static constant '%s'", item->inferred_member);
         type = sw_static_type(p, ref);

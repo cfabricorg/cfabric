@@ -1240,6 +1240,27 @@ print(n ?? 0)
     assert r.returncode == 0 and r.stdout == "5\n", (r.stdout, r.stderr)
 
 
+def check_static_array_map():
+    source = """enum Tools {
+    static let definitions: [Definition] = [Definition(name: "a", cost: 1), Definition(name: "b", cost: 3)]
+    static let scoped = definitions.map { definition in
+        var definition = definition
+        definition.cost = definition.cost + 2
+        return definition
+    }
+    static let names: [String] = scoped.map { item in item.name + "!" }
+}
+struct Definition: Sendable { var name: String; var cost: Int }
+print(Tools.scoped[1].cost, Tools.definitions[1].cost)
+print(Tools.names[0], Tools.names[1], Tools.scoped[0].cost)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 3\na! b! 3\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("definitions.map", "missing.map"))
+    assert r.returncode != 0 and "unknown static constant" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", source.replace("names: [String]", "names: [Bool]"))
+    assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4204,6 +4225,7 @@ def run_fast_tier(s2_cases):
     check_many_actor_methods()
     check_inout_callback()
     check_generic_edit()
+    check_static_array_map()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
