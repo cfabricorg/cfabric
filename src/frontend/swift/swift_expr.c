@@ -7105,6 +7105,19 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = out;
                 continue;
             }
+            if (p->imports_foundation && !strcmp(field, "data")) {
+                sw_expect_sym(p, "(");
+                sw_expect_word(p, "using");
+                sw_expect_sym(p, ":");
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "utf8");
+                sw_expect_sym(p, ")");
+                int data = sw_type_intern(p, SW_T_DATA, 0, 0);
+                v.type = sw_type_intern(p, SW_T_UTF8, 0, 0);
+                SwVal bytes = sw_materialize_field_payload(p, v, data, line);
+                v = sw_convert(p, bytes, sw_type_intern(p, SW_T_OPTIONAL, 0, data), line);
+                continue;
+            }
             if (!strcmp(field, "utf8")) {
                 int type = sw_type_intern(p, SW_T_UTF8, 0, 0);
                 if (sw_accept_sym(p, ".")) {
