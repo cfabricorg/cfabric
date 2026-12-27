@@ -6793,6 +6793,23 @@ print(Data("ab".utf8).base64EncodedString(), Data("abc".utf8).base64EncodedStrin
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_file_url():
+    source = r"""import Foundation
+struct Link: Codable { let endpoint: URL }
+let url = URL(fileURLWithPath: "/tmp/中 #?%", isDirectory: true)
+let data = try! JSONEncoder().encode(Link(endpoint: url))
+let text = try! JSONEncoder().encode(url.absoluteString)
+print(url.absoluteString, URL(fileURLWithPath: "/").absoluteString)
+print(data.count == text.count + 13)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "file:///tmp/%E4%B8%AD%20%23%3F%25/ file:///\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7102,7 +7119,7 @@ print(dir.appendingPathComponent("").path)
     for bad in ('URL(string: "https://example.com")', 'URL(fileURLWithPath: "relative")',
                 'URL(fileURLWithPath: 1)', 'URL(fileURLWithPath: "/", isDirectory: 1)',
                 'URL(fileURLWithPath: "/").appendingPathComponent(false)',
-                'URL(fileURLWithPath: "/").absoluteString'):
+                'URL(fileURLWithPath: "/").unknownMember'):
         r = compiler("--lang=swift", "-e", "import Foundation\nlet u = " + bad)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
@@ -10060,6 +10077,7 @@ def run_fast_tier(s2_cases):
     check_custom_decoder_keys()
     check_json_fixed_integers()
     check_json_data()
+    check_json_file_url()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

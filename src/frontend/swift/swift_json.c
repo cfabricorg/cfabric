@@ -191,6 +191,10 @@ SwVal sw_base64_string(SwiftParser *p, SwVal bytes, int line) {
 
 static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, uint16_t strategy, int line) {
     SwType t = p->types[v.type];
+    if (t.kind == SW_T_URL) {
+        json_string(p, data, sw_url_member(p, v, "absoluteString", line), line);
+        return;
+    }
     if (t.kind == SW_T_DATA) {
         json_string(p, data, sw_base64_string(p, v, line), line);
         return;

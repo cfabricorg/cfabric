@@ -77,12 +77,62 @@ SwVal sw_file_url(SwiftParser *p, int line) {
     return url;
 }
 
+/* Percent-encode UTF-8 bytes outside the file URL path character set. */
+static SwVal file_absolute_string(SwiftParser *p, SwVal url, int line) {
+    char allowed[256] = {0};
+    const char *safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,=:@/";
+    for (; *safe; safe++) allowed[(unsigned char)*safe] = 1;
+    uint32_t literal = cf_store_literal(allowed, sizeof(allowed));
+    uint16_t table = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, literal);
+    SwVal hex = sw_string_value(p, "0123456789ABCDEF", 16, line);
+    SwVal prefix = sw_string_value(p, "file://", 7, line);
+    uint16_t capacity = sw_node(OP_MUL, FLAG_PURE, 0, url.w[1], sw_const(3), WIRE_NONE, 0);
+    capacity = sw_node(OP_ADD, FLAG_PURE, 0, capacity, sw_const(8), WIRE_NONE, 0);
+    uint16_t out = sw_field_arena_alloc_words(p, capacity, line);
+    sw_array_copy_dynamic(p, out, prefix.w[0], prefix.w[1], line);
+    unsigned index = sw_new_slot(p->core), pos = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    sw_write_slot(pos, prefix.w[1]);
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, url.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t src = sw_array_elem_addr(p, url.w[0], i, line);
+    uint16_t byte = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t entry = sw_node(OP_ADD, FLAG_PURE, 0, table, byte, WIRE_NONE, 0);
+    uint16_t plain = sw_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U8, 0), entry, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t at = sw_read_slot(pos);
+    uint16_t dst = sw_array_elem_addr(p, out, at, line);
+    uint16_t first = sw_node(OP_MUX, FLAG_PURE, 0, byte, sw_const('%'), plain, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, first, 0);
+    for (int j = 0; j < 2; j++) {
+        uint16_t digit = sw_node(j ? OP_AND : OP_UDIV, FLAG_PURE, 0, byte, sw_const(j ? 15 : 16), WIRE_NONE, 0);
+        uint16_t addr = sw_array_elem_addr(p, hex.w[0], digit, line);
+        uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, ch, (j + 1) * 8);
+    }
+    uint16_t width = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(1), sw_const(3), plain, 0);
+    sw_write_slot(pos, sw_node(OP_ADD, FLAG_PURE, 0, at, width, WIRE_NONE, 0));
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t length = sw_read_slot(pos);
+    uint16_t tail = sw_array_elem_addr(p, out, length, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), tail, WIRE_NONE, sw_const('/'), 0);
+    uint16_t nonroot = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, url.w[1], sw_const(1), WIRE_NONE, 0);
+    uint16_t slash = sw_node(OP_AND, FLAG_PURE, 0, nonroot, url.w[2], WIRE_NONE, 0);
+    length = sw_node(OP_ADD, FLAG_PURE, 0, length, slash, WIRE_NONE, 0);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {out, length}};
+}
+
 SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     SwVal path = {.type = SW_TYPE_STRING, .n = 2, .w = {url.w[0], url.w[1]}};
     if (!strcmp(name, "scheme")) {
         SwVal scheme = sw_string_value(p, "file", 4, line);
         return sw_convert(p, scheme, sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), line);
     }
+    if (!strcmp(name, "absoluteString")) return file_absolute_string(p, url, line);
     if (!strcmp(name, "path")) return path;
     if (!strcmp(name, "hasDirectoryPath"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {url.w[2]}};

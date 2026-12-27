@@ -1134,7 +1134,8 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
     case SW_T_DOUBLE: return 1;
     case SW_T_INT32: case SW_T_INT64: case SW_T_UINT8: case SW_T_UINT32: return 1;
     case SW_T_FLOAT: return coding != SW_DERIVE_ENCODE;
-    case SW_T_URL: case SW_T_RANGE: return coding != SW_DERIVE_ENCODE;
+    case SW_T_RANGE: return coding != SW_DERIVE_ENCODE;
+    case SW_T_URL: return 1;
     case SW_T_DATA: return 1;
     case SW_T_CLASS: return !coding && p->classes[p->types[type].ref].equality_core;
     case SW_T_DICT:
