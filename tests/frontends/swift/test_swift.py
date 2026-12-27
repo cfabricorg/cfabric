@@ -3002,6 +3002,17 @@ try test()
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_request_test():
+    source = r"""import Foundation
+func copy(_ request: URLRequest) -> URLRequest { request }
+let request = copy(URLRequest(url: URL(fileURLWithPath: "/tmp/example.txt")))
+print(request.url!.scheme ?? "")
+print(request.url!.path)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "file\n/tmp/example.txt\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6072,6 +6083,7 @@ def run_fast_tier(s2_cases):
     check_value_self()
     check_process_test()
     check_pipe_test()
+    check_request_test()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

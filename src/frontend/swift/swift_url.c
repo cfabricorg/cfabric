@@ -79,6 +79,10 @@ SwVal sw_file_url(SwiftParser *p, int line) {
 
 SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     SwVal path = {.type = SW_TYPE_STRING, .n = 2, .w = {url.w[0], url.w[1]}};
+    if (!strcmp(name, "scheme")) {
+        SwVal scheme = sw_string_value(p, "file", 4, line);
+        return sw_convert(p, scheme, sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), line);
+    }
     if (!strcmp(name, "path")) return path;
     if (!strcmp(name, "hasDirectoryPath"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {url.w[2]}};

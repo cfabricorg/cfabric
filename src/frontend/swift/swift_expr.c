@@ -2599,6 +2599,16 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_foundation && !strcmp(tok.text, "URLResponse") && sw_accept_sym(p, "("))
             return sw_url_response(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "URLRequest") && sw_accept_sym(p, "(")) {
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "url")) sw_die(line, "expected URLRequest(url:)");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            SwVal url = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (url.type < 0 || p->types[url.type].kind != SW_T_URL) sw_die(line, "URLRequest requires a URL");
+            url.type = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0);
+            return url;
+        }
         if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
             return sw_file_url(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
@@ -3396,6 +3406,11 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_RESPONSE) {
             v = sw_response_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_REQUEST && !strcmp(field, "url")) {
+            v.type = sw_type_intern(p, SW_T_URL, 0, 0);
+            v = sw_convert(p, v, sw_type_intern(p, SW_T_OPTIONAL, 0, v.type), line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
