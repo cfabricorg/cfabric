@@ -2441,6 +2441,7 @@ void     cf_bitstream_emit_68k(void);
 void     cf_bitstream_emit_sh2(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
+void     cf_la_write_image(const char *path, bool linux_image);
 void     cf_bitstream_emit_loongarch64(void);
 void     cf_bitstream_emit_avr(void);
 void     cf_bitstream_emit_6809(void);

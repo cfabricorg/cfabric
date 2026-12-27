@@ -92,6 +92,7 @@ CORE_SRCS := src/policy.c src/runtime.c src/util.c src/link_api.c src/pkgconfig/
              src/arch/bitstream_or1k.c \
              src/arch/bm_or1k.c \
              src/arch/elf32_or1k.c \
+             src/arch/elf64_loongarch64.c \
              src/arch/bitstream_loongarch64.c \
              src/arch/bitstream_s390x.c \
              src/arch/s390x_enc.c \

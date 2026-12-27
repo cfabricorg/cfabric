@@ -112,6 +112,7 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_PPC32) return "PPC32";
     if (arch == ARCH_MIPS32) return "MIPS32";
     if (arch == ARCH_OR1K) return "OpenRISC";
+    if (arch == ARCH_LOONGARCH64) return "LoongArch64";
     if (arch == ARCH_S390X) return "s390x";
     if (arch == ARCH_XTENSA) return "Xtensa/ESP32";
     if (arch == ARCH_Z80)    return "Z80";
@@ -354,6 +355,7 @@ static void print_usage(void) {
         "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
         "  --arch=arm32            ARM 32-bit (ARMv7-A A32, AAPCS); requires --bare-metal\n"
+        "  --arch=loongarch64      LA64 LP64D (QEMU virt ELF64 or --target=loongarch64-linux)\n"
         "  --arch=rv32             RISC-V 32-bit (RV32IMAFD, ILP32); requires --bare-metal\n"
         "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
         "  --arch=mips32           MIPS32 (big-endian O32); requires --bare-metal\n"
@@ -1128,6 +1130,7 @@ static const char *target_arch_name(int arch) {
     case ARCH_PPC32: return "powerpc";
     case ARCH_MIPS32: return "mips";
     case ARCH_OR1K: return "or1k";
+    case ARCH_LOONGARCH64: return "loongarch64";
     case ARCH_S390X: return "s390x";
     case ARCH_WASM: return "wasm32";
     case ARCH_LLVM: return "llvm";
@@ -1166,6 +1169,9 @@ static bool parse_arch_token(const char *s, int *arch, int *cpu) {
         *arch = ARCH_X86;
         *cpu = (!strcmp(s, "i686")) ? CF_CPU_X86_I686 : CF_CPU_X86_I386;
         return true;
+    }
+    if (!strcmp(s, "loongarch64") || !strcmp(s, "la64")) {
+        *arch = ARCH_LOONGARCH64; return true;
     }
     if (!strcmp(s, "riscv64") || !strcmp(s, "rv64") || !strcmp(s, "riscv")) {
         *arch = ARCH_RV64; return true;
@@ -1246,7 +1252,7 @@ static void select_arch(int arch, int cpu) {
         g_cf.target_cpu = cpu == CF_CPU_DEFAULT ? CF_CPU_X86_I386 : cpu;
     if (arch == ARCH_OR1K || arch == ARCH_MIPS32 || arch == ARCH_PPC32 ||
         arch == ARCH_RV32 || arch == ARCH_ARM32 || arch == ARCH_S390X ||
-        arch == ARCH_SH2)
+        arch == ARCH_SH2 || arch == ARCH_LOONGARCH64)
         g_cf.cli_flags |= CLI_BARE_METAL;
 }
 
@@ -4617,6 +4623,12 @@ static int run_cli(int argc, char **argv) {
         if (!strcmp(a, "--os=zos")) {
             g_cf.target_os = CF_OS_ZOS; g_os_sel = OS_SEL_ZOS; continue;
         }
+        if (!strcmp(a, "--arch=loongarch64") || !strcmp(a, "--arch=la64") ||
+            !strcmp(a, "--target=loongarch64-bare")) {
+            select_arch(ARCH_LOONGARCH64, CF_CPU_DEFAULT);
+            if (g_os_sel == OS_SEL_HOST) g_cf.target_os = CF_OS_LINUX;
+            continue;
+        }
         if (!strncmp(a, "--arch=", 7) && is_s390x_arch(a + 7, strlen(a + 7))) {
             select_arch(ARCH_S390X, CF_CPU_DEFAULT);
             if (g_os_sel == OS_SEL_HOST) {
@@ -4932,6 +4944,11 @@ static int run_cli(int argc, char **argv) {
         cf_die(0, "MS-DOS 32-bit target requires IA-32 (use --target=i386-dos)");
     if (g_cf.target_os == CF_OS_ZOS && g_cf.target_arch != ARCH_S390X)
         cf_die(0, "z/OS requires s390x (use --target=s390x-zos)");
+    if (g_cf.target_arch == ARCH_LOONGARCH64) {
+        if (g_cf.target_os != CF_OS_LINUX || link_mode || native_inputs || shared ||
+            g_cf.par_threads || (g_cf.cli_flags & CLI_HOSTED))
+            cf_die(0, "LoongArch64 requires a single source and bare-metal or Linux ELF output");
+    }
     if (g_cf.target_arch == ARCH_S390X &&
         !((g_cf.target_os == CF_OS_LINUX && g_os_sel == OS_SEL_LINUX) ||
           (g_cf.target_os == CF_OS_ZOS && g_os_sel == OS_SEL_ZOS)))
@@ -6388,6 +6405,8 @@ static int emit_or_run(const char *input_arg, const char *out_path,
                                   g_cf.cores[g_cf.main_core_id].jit_offset,
                                   init_off, g_cf.init_core_id >= 0,
                                   (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+        } else if (g_cf.target_arch == ARCH_LOONGARCH64) {
+            cf_la_write_image(out_path, g_os_sel == OS_SEL_LINUX);
         } else if (g_cf.target_arch == ARCH_S390X) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=s390x requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
