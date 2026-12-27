@@ -1967,17 +1967,26 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         sw_expect_sym(p, "(");
         result = sw_explicit_init(p, sd->type_id, 1, line);
         (void)sw_accept_sym(p, ";");
-        sw_expect_sym(p, "}");
-        p->static_owner = saved_owner;
-        sw_emit_return(p, 1, result, line);
-        return;
+        if (sw_accept_sym(p, "}")) {
+            p->static_owner = saved_owner;
+            sw_emit_return(p, 1, result, line);
+            return;
+        }
+    } else {
+        for (int j = 0; j < result.n; j++) result.w[j] = sw_const(0);
     }
-    for (int j = 0; j < result.n; j++) result.w[j] = sw_const(0);
-    sw_add_local(p, "$initializing", sd->type_id, result, line);
+    /* After delegation all stored fields exist and instance methods can
+     * use self. Do not evaluate the designated initializer's defaults again. */
+    sw_add_local(p, delegation >= 0 ? "self" : "$initializing", sd->type_id, result, line);
     p->initializing_value = &p->vars[p->var_count - 1];
     p->initializing_value->is_var = 1;
     p->initialized_fields = p->possible_fields = 0;
     for (int i = 0; i < sd->nfields; i++) {
+        if (delegation >= 0) {
+            p->initialized_fields |= UINT64_C(1) << i;
+            p->possible_fields |= UINT64_C(1) << i;
+            continue;
+        }
         if (sd->defaults[i].kind == SW_EOF) {
             /* The zeroed storage already represents nil for a mutable
              * optional. A let still needs an explicit assignment. */
