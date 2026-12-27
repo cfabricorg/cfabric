@@ -672,7 +672,28 @@ All notable changes to CFabric are recorded here. The format follows
   in the kernel expanded to the 3-arg form with size 0
   (`console_setup` copied nothing, so the serial console never
   matched `console=ttyS0`).
-  Regression coverage in `tests/core/test_correctness_fixes.py` (255 checks).
+  Regression coverage in `tests/core/test_correctness_fixes.py` (256 checks).
+- **cfpkg kernel: Linux config Phase 1 and internal binary tools**
+  (`tools/cfpkg/kernel.c`): a new `cfpkg kernel` command group — the
+  umbrella for kernel targets, with Linux-specific pieces under
+  `kernel linux`. `kernel linux config <srcdir>` generates
+  `include/generated/autoconf.h` and `include/config/auto.conf` from
+  `<srcdir>/.config` following kbuild's `confdata.c` rules exactly
+  (tristate `m` → `_MODULE`, raw unquoted strings in `auto.conf`,
+  unset symbols omitted), verified set-identical to kbuild's output
+  on the allnoconfig tree. `kernel tool ar` (deterministic GNU ar with
+  symbol index and long-name table), `kernel tool objcopy-binary`
+  (PT_LOAD LMA layout and named sections, ELF32/ELF64),
+  `kernel tool gzip` (stored-block streams), and `kernel tool
+  mkpiggy` replace the external binutils helpers of the kernel image
+  pipeline; each is byte-identical to its GNU/kernel counterpart on
+  the tested inputs (archives, `vmlinux`, `setup.elf`, the 30MB
+  `vmlinux.bin`). Regression coverage in `tests/cfpkg/test_cfpkg.py`
+  (`test_kernel_tools`). An in-process `--c-batch` compile mode was
+  prototyped and dropped: no measurable speedup over sequential
+  per-TU processes on representative kernel TUs, and later TUs in
+  one process drifted from single-TU objects due to cross-TU
+  frontend state — see `docs/linux-kernel-boot.md`.
 
 - **C compatibility from Fujitsu compiler-test-suite**: fixed static-local
   induction-variable miscompilation, mixed-type SIMD copy vectorization, and

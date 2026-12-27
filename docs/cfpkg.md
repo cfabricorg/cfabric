@@ -18,14 +18,49 @@ cc -std=c99 -O2 tools/cfpkg/*.c src/lsp/json.c -o cfpkg
 `cfpkg` executable, or `PATH`.
 
 `cfpkg kernel` drives OS kernel builds (Linux today; Vinix/Darwin-style
-targets share the same umbrella). Phase 1 is the Kconfig compatibility
-layer — `cfpkg kernel linux config <srcdir>` turns `<srcdir>/.config`
-into `include/generated/autoconf.h` and `include/config/auto.conf`
-without invoking Kbuild — plus internal replacements for the binutils
-helpers the kernel image pipeline needs, so no external `ar`/`objcopy`/
-`gzip`/`mkpiggy` is required: `kernel tool ar` (deterministic GNU ar),
-`kernel tool objcopy-binary`, `kernel tool gzip` (stored blocks), and
-`kernel tool mkpiggy`. See `docs/linux-kernel-boot.md`.
+targets share the same umbrella, with target-specific pieces under
+`kernel <target>` and shared binary tools under `kernel tool`). See
+`docs/linux-kernel-boot.md` for the full bring-up story.
+
+Kernel config Phase 1 (Kconfig compatibility layer):
+
+```sh
+cfpkg kernel linux config <srcdir>
+# reads <srcdir>/.config, writes (creating dirs as needed):
+#   <srcdir>/include/generated/autoconf.h
+#   <srcdir>/include/config/auto.conf
+```
+
+Generation follows kbuild's `scripts/kconfig/confdata.c` rules:
+in `autoconf.h`, bool `y` becomes `#define CONFIG_X 1`, tristate `m`
+becomes `#define CONFIG_X_MODULE 1`, strings keep their quoted C
+form, hex gains a `0x` prefix if missing; in `auto.conf`, values are
+copied raw (strings unquoted/unescaped); unset symbols are omitted
+from both files. The heading carries `Linux/<arch> <version>` from
+the top-level Makefile. Output is set-identical to kbuild's own
+generated files for the tested allnoconfig tree (entry order follows
+`.config`; kbuild emits in symbol-table order).
+
+Internal binary tools (no external `ar`/`objcopy`/`gzip`/`mkpiggy`
+needed):
+
+```sh
+cfpkg kernel tool ar <out.a> <obj>...              # deterministic GNU ar, with symbol index
+cfpkg kernel tool objcopy-binary <in> <out> [section ...]
+cfpkg kernel tool gzip <in> <out>                  # stored-block gzip stream
+cfpkg kernel tool mkpiggy <piggy.gz> <out.S>       # boot payload assembly wrapper
+```
+
+The tools target the kernel image pipeline's exact steps:
+`built-in.a` archives, `vmlinux` → flat binary by PT_LOAD LMA
+(and named sections for the 32-bit `setup.elf`), payload
+compression, and the `piggy.S` wrapper. Each was verified
+byte-identical to its GNU/kernel counterpart on the tested inputs
+(`ar rcsD` archives including long member names, `vmlinux`,
+`setup.elf`, a 30 MB payload roundtrip through `gzip -d`).
+`gzip` emits stored blocks only: valid for the boot decompressor,
+but the payload is uncompressed in size — compression is a later
+optimization, not a correctness issue.
 
 Use `b` for `build`, `r` for `run`, `c` for `check`, and `t` for `test`.
 `cfpkg new --lang <language>` accepts all 39 compiler frontend IDs and their aliases.

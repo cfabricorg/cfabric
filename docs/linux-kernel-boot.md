@@ -23,6 +23,21 @@ timeout 20 qemu-system-x86_64 \
     -append "earlyprintk=serial,ttyS0 console=ttyS0 panic=-1" -no-reboot
 ```
 
+With the test initramfs (`/tmp/opencode/initrd.cpio`, a static `/init`
+that prints a marker, syncs, and requests poweroff), add
+`-initrd /tmp/opencode/initrd.cpio` and `rdinit=/init` to the cmdline.
+Expected tail of the serial log:
+
+```
+Run /init as init process
+CFABRIC BOOT OK: reaching initramfs /init
+reboot: Power off not available: System halted instead
+```
+
+(`allnoconfig` has no ACPI poweroff, so QEMU stays until the `timeout`
+watchdog kills it — rc=124 with the marker printed is success, the
+same behaviour as the GCC-built oracle kernel.)
+
 * `cf-kcc.sh` delegates `.S` files, `-m16`, `-E`, `-S`, `-fPIE`/`-fpie`
   to GCC; everything else goes to CFabric. One `CC=` per build: changing
   `CC=` between builds invalidates every `.cmd` file and silently
@@ -33,8 +48,12 @@ timeout 20 qemu-system-x86_64 \
   itself in a few seconds. With `panic=0` the kernel hangs forever in
   the panic loop, so QEMU sits until the timeout — only use `panic=0`
   when you want a halted guest for a QMP RAM dump.
-* A full clean build takes ~11 s wall at `-j32` (~120 s user). CFabric
-  dominates; external tools (as/ld/objcopy/gzip) are a few percent.
+* A full clean build takes ~11 s wall at `-j32` (~120 s user; measured
+  10.5 s wall / 119 s user for the clean rebuild that verified the
+  final milestone). CFabric dominates; external tools (as/ld) are a
+  few percent. Per-TU processes are already faster serially than GCC
+  (`-j1`: ~100 s vs ~149 s); see "Building without Kbuild" below for
+  why an in-process batch mode did not help.
 
 ## Bugs found and fixed
 
@@ -126,12 +145,61 @@ Bugs found in the follow-up session (boot now reaches the VFS panic):
   and scale expressions unsupported; moffs accumulator forms now match
   GAS's choice rule. Details in the commit message.
 
+Bugs fixed on the way from a working exec to a printing `/init`:
+
+* **Branching ternary coerced the false arm to the true arm's type**
+  instead of the common type. With a 32-bit true arm,
+  `DEFAULT_MAP_WINDOW` (inside `TASK_SIZE_LOW`) truncated to
+  `0xfffff000`, `randomize_stack_top` returned a bogus stack top, and
+  exec failed with `-EFAULT` in `setup_arg_pages`. Fixed in
+  `c_synth_expr.inc` to coerce to the common type `rt`.
+* **`__transparent_union__` was ignored**: `release_pages` dereferenced
+  its by-value union argument as if passed by reference, indexing the
+  page array from its first element's value. Transparent-union types
+  are now marked on the type and their parameters passed as scalars.
+* **`COUNT_ARGS()` returned 1 for an empty pack**: macro-argument
+  collection in `c_lexer.c` added a phantom empty argument for `()`
+  invocations of pure-pack variadic macros, so the pack never looked
+  empty and `,##X` never elided. Every 2-arg `strscpy()` in the kernel
+  therefore expanded to the 3-arg form with size 0: `console_setup`
+  copied nothing into its buffer, the serial console never matched
+  `console=ttyS0`, and `/dev/console` open failed with `-ENODEV`.
+  The phantom argument is now collected only when the macro has
+  fixed (non-pack) parameters, which also restores named-pack `,##X`
+  elision. This unblocked `console_on_rootfs()`.
+* **`/init` died in exec teardown — the real `trap_init` was never
+  called.** `init/main.c` defines the cross-architecture fallback
+  `void __init __weak trap_init(void) { }`, and `start_kernel` calls
+  it in the same TU. CF's empty-body call elimination (a call whose
+  callee body is `{}` is dropped as a no-op) folded that call away,
+  so `idt_setup_traps` never installed the default exception gates:
+  dumping the IDT at `Run /init` showed gates 0,2,4–13,15–31 still
+  pointing at `early_idt_handler_array` (only the explicitly installed
+  vectors 1/3/14 were correct). Once `__INIT` text is marked NX, any
+  `#UD`/`#GP`/`#DF` during exec fault handling dispatched into it and
+  died — which is why the symptoms varied run to run (`bad pmd` print
+  with a return-address or a perfectly valid PMD value, NX instruction
+  fetch at `early_idt_handler_array+0x36/0x75`, silent double fault,
+  `-E2BIG` from exec, bad RSS counters). A weak definition is only a
+  fallback: empty-body elimination and synth inlining now skip weak
+  callees, and the optimizer's pure-call effect/equivalence reasoning
+  skips preemptible callees (`cf_preemptible_function`, the predicate
+  the IR inliner and the x64 backend already used), leaving a
+  symbolic GOTPCREL call the linker binds to the strong definition
+  in `arch/x86/kernel/traps.c`. The kernel has many more such stubs
+  (`__weak poking_init`, `pgtable_cache_init`, `arch_task_cache_init`,
+  `release_thread`, …); the fix is generic. Note the related
+  discovery from bisecting this bug: CF's internal aggregate
+  convention choices are only self-consistent among CF objects (see
+  Open issues), which polluted GCC-object substitution experiments.
+
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
-(255 checks), including object-level checks for the `%c[func]` direct
+(256 checks), including object-level checks for the `%c[func]` direct
 call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
 `__aligned(256)` sizing, `__cleanup__` exit paths, `CONST - 0` folds,
 for-loop cleanup fallthrough, the branching-ternary common-type rule,
-transparent-union parameters, and the asm encodings above.
+transparent-union parameters, the asm encodings above, and the
+weak-hook call (`W` symbol, GOTPCREL reloc, call present).
 
 ## Debugging techniques that worked
 
@@ -149,44 +217,103 @@ transparent-union parameters, and the asm encodings above.
   `<dir>/.<obj>.cmd` with the shim replaced by `gcc`.
 * **Netlist dumps** (`--netlist`) to inspect IR wires, registers and
   slot assignments for a single TU.
+* **Read the first exception in `-d int`, in order**: the *last*
+  exception in the log is usually cascade noise. In the exec-teardown
+  bug the first fatal event was a `#PF` in `exc_page_fault` handling /
+  a fetch fault whose RIP was `early_idt_handler_array+N*9` — exact
+  multiples of the 9-byte early-handler stride, pointing straight at
+  a wrong IDT gate rather than at corrupted page tables.
+* **Dump machine state at a milestone breakpoint**: breaking at
+  `run_init_process` and reading memory through the stub (IDT gates,
+  user stack, registers) settled several hypotheses at once — e.g.
+  that `/dev/console` actually opened and the ELF entry/stack were
+  correct, so the loss was in exception dispatch, not exec or tty.
+  A hardware breakpoint at the `pmd_install` return site
+  (`pmd_install+0x381`, the exact value printed by a `bad pmd`
+  warning) checked the struct-return pointer on every hit.
+* **Object substitution (GCC object in place of a CF one)** can bisect
+  a miscompiled TU, but only within ABI-compatible clusters: CF
+  passes aggregates by reference internally, so a GCC caller of a
+  CF `pte_t`-by-value function (or vice versa) crashes for ABI
+  reasons unrelated to the bug under test — e.g. swapping
+  `mm/memory.o` alone died in `pte_mkwrite` dereferencing a PTE value
+  as a pointer, and swapping `arch/x86/mm/pgtable.o` alone died in
+  `set_pte_vaddr` (CF `set_fixmap` callers pass `pte_t` by reference).
+  Swap whole clusters (both callers and callees) or don't swap.
+
+## Building without Kbuild: cfpkg kernel
+
+`cfpkg kernel` (see `tools/cfpkg/kernel.c`) is the driver that builds
+kernels without Kbuild/make and without external binutils helpers.
+`kernel` is the umbrella for all kernel targets (Linux today;
+Vinix/Darwin-style targets plug in alongside); Linux-specific pieces
+live under `kernel linux`, shared binary tools under `kernel tool`.
+
+Implemented so far (Phase 1 + tools):
+
+* `cfpkg kernel linux config <srcdir>` — Kconfig compatibility
+  Phase 1. Reads `<srcdir>/.config` and writes
+  `include/generated/autoconf.h` + `include/config/auto.conf`
+  following `scripts/kconfig/confdata.c` rules exactly: `y` →
+  `#define CONFIG_X 1`, `m` → `#define CONFIG_X_MODULE 1` (autoconf.h
+  only), strings quoted/escaped in autoconf.h but raw and unquoted
+  in auto.conf, unset symbols omitted from both, heading carries
+  `Linux/<arch> <version>` from the Makefile and the arch-detecting
+  `CONFIG_X86_64`/`CONFIG_ARM64`/… symbol. Verified set-identical
+  to kbuild's own generated files for the allnoconfig tree
+  (symbol order follows `.config`; kbuild uses hash order, which is
+  immaterial to compilation).
+* `cfpkg kernel tool ar <out.a> <obj>...` — deterministic GNU ar
+  writer (symbol index `/`, long-name table `//` with GNU's
+  space-blanked special-member header and trailing-newline
+  terminator, mode fields `0`/`644`). Byte-identical to
+  `ar rcsD` on tested archives including long member names.
+* `cfpkg kernel tool objcopy-binary <in> <out> [section...]` —
+  ELF32/ELF64 little-endian `objcopy -O binary`: PT_LOAD segments
+  laid out by `p_paddr` with zero-filled gaps, or named sections
+  laid out by `sh_addr` (NOBITS spans zero-filled). Byte-identical
+  to GNU objcopy on `vmlinux` and on `setup.elf`.
+* `cfpkg kernel tool gzip <in> <out>` — gzip stream of stored
+  DEFLATE blocks (MTIME 0). The boot decompressor accepts any valid
+  gzip; stored blocks make the payload the size of `vmlinux.bin`
+  instead of ~1/3 of it, which is fine functionally (the decompressor
+  copies it verbatim) but is not a size optimization. Roundtrips
+  through `gzip -d` (empty input, random data, 30 MB image).
+* `cfpkg kernel tool mkpiggy <piggy.gz> <out.S>` — same assembly
+  output as `arch/x86/boot/compressed/mkpiggy.c` (lengths from the
+  gzip ISIZE trailer).
+
+What a `--c-batch` in-process multi-TU mode measured (prototyped,
+then dropped): compiling 5 representative kernel TUs took 1.7 s in
+one process vs 1.65 s as five sequential processes — the included-
+file text cache and negative-probe cache already persist per
+process, and the remaining per-TU cost is tokenization plus
+synthesis, which a shared process does not avoid. Worse, later TUs
+in the same process produced *different* objects than single-TU
+compilation (statically-defined bodies synth-inlined and pruned
+that a fresh process keeps, extra `__sl_*` static locals): the C
+frontend resets the obvious counters per TU (`cf_reset_ir`,
+`reset_synthesis`) but enough cross-TU state (object-IR batching,
+inline caches, symbol registries) survives to change codegen.
+Per-TU `cfabric` invocations therefore remain the driver model; a
+correct batch mode needs a full cross-TU state audit first (see
+Open issues).
+
+Still to do for a make-free `kernel linux build`: generated headers
+(`bounds.h`, `asm-offsets.h`, `timeconst.h` — note: currently an
+external `bc` dependency of Kbuild's — `utsrelease.h`, syscall
+headers), Makefile enumeration including composite objects
+(`foo-core.o` from `foo-core-y` constituents; a naive `obj-y` walk
+finds 219 leaf names vs 747 compiled TUs), per-directory Kbuild
+flags, `ld -r` composite linking (internal ar covers the archives;
+`ld -r` itself is still external), the final `vmlinux` link and
+kallsyms passes, and the compressed/setup image assembly
+(`piggy.S` via GNU as, `build` tool logic). The `.S` files and the
+`-fPIE` compressed objects remain delegated to GNU tools in the
+hybrid phase, as in the Kbuild flow above.
 
 ## Open issues
 
-* (Fixed) `/init` died during exec teardown before issuing any write:
-  the serial log ended with a `bad pmd` warning (or a silent triple
-  fault, depending on the run) and QEMU exited. Root cause, found by
-  dumping the IDT at `Run /init`: most exception gates still pointed at
-  `early_idt_handler_array` — `trap_init` had never run its
-  `idt_setup_traps` half. `init/main.c` defines
-  `void __init __weak trap_init(void) { }` as a fallback for other
-  architectures, and CF's empty-body call elimination (a call whose
-  callee body is `{}` is dropped as a no-op) folded the
-  `start_kernel -> trap_init()` call away in that TU, so the real
-  `trap_init` in `arch/x86/kernel/traps.c` never executed. Any
-  `#UD`/`#GP`/#DF during exec fault handling then dispatched into
-  `__INIT` text that had been marked NX (or recursed through the early
-  handler), producing the varying `bad pmd` / NX-fetch / double-fault
-  symptoms. Fix: weak definitions are only fallbacks — empty-body
-  elimination, synth inlining, and the optimizer's pure-call
-  effect/equivalence reasoning now all skip preemptible (weak in
-  hosted-object mode) callees, leaving a symbolic call the linker can
-  bind to the strong definition. (`console_on_rootfs()` itself already
-  succeeded after the `COUNT_ARGS` fix below made `console_setup`
-  copy `"ttyS"` into its buffer, so the 8250 console matched.)
-* (Fixed) `COUNT_ARGS()` with an empty pack returned 1: the preprocessor
-  collected a phantom empty argument for `()` invocations of pure-pack
-  macros, so the pack never looked empty, the `, ##X` comma was never
-  elided, and every 2-arg `strscpy()` in the kernel expanded to the
-  3-arg form with size 0 (`console_setup` copied nothing, the 8250
-  console never matched `console=ttyS0`, and `/dev/console` open failed
-  `-ENODEV` via `console_device()` returning NULL on an empty match).
-* Two further cf bugs fixed on the way to a working exec: the branching
-  ternary coerced the false arm to the true arm's type (truncating
-  `DEFAULT_MAP_WINDOW` in `TASK_SIZE_LOW` to 0xfffff000, which sent the
-  exec stack to a bogus address and failed with `-EFAULT`), and
-  `__transparent_union__` was ignored entirely (callee dereferenced the
-  by-value `release_pages_arg` as if passed by reference, corrupting
-  page-array indexing in `release_pages`).
 * Several initcalls return with interrupts disabled (the
   `do_one_initcall` WARNING) — the `irqs_disabled()` checks via
   pushf/popf inline asm are suspect, but boots proceed regardless.
@@ -197,6 +324,27 @@ transparent-union parameters, and the asm encodings above.
   on it, but it is the same flaw class as the fixed `%c` case.
 * Frames are still much larger than GCC's; stack-usage headroom on
   16 KiB thread stacks is thin in deep copy/alloc paths.
+* **Aggregate ABI**: CF's internal convention passes/returns
+  aggregates by reference (address of the caller's object / callee
+  frame copy), which is self-consistent among CF objects but not the
+  SysV x86-64 ABI (single-eightbyte structs such as `pte_t` travel in
+  a register). Mixed CF/GNU object linking breaks wherever a
+  struct-by-value signature crosses (`pte_mkwrite`, `set_pte_vaddr`,
+  `ptep_set_access_flags`, …), which also limits object-substitution
+  debugging. Embed/JIT boundaries already go through generated ABI
+  adapters (`src/embed/abi.c`); hosted-object output does not.
+  Implementing SysV eightbyte classification for the object backend
+  (integer-class aggregates up to 16 bytes first) is the general fix.
+* **Cross-TU frontend state**: a second C compile in one process
+  produces different code than a fresh process (see the `--c-batch`
+  experiment above). The state that survives `cf_reset_ir` /
+  `reset_synthesis` and changes synth-inline/prune decisions needs
+  identification before any in-process multi-TU mode is safe.
+* **`cfpkg kernel linux build` does not exist yet**: generated
+  headers, composite-object enumeration/linking, per-directory
+  flags, kallsyms, and the compressed-image assembly are listed
+  under "Building without Kbuild" above. Until then the Kbuild +
+  shim flow in "Build and boot" is the way this kernel is built.
 
 ## Licensing note
 
