@@ -275,3 +275,7 @@ done
 "$cf" --objc-compiler=cfabric tests/frontends/objc/types.m
 "$cf" --objc-compiler=cfabric -o "$dir/types" tests/frontends/objc/types.m
 "$dir/types"
+
+"$cf" --objc-compiler=cfabric tests/frontends/objc/completion.m
+"$cf" --objc-compiler=cfabric -o "$dir/completion" tests/frontends/objc/completion.m
+"$dir/completion"

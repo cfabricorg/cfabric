@@ -3,7 +3,7 @@
  * hidden block pointer followed by the declared parameters. */
 typedef struct {
     unsigned type, name;
-    bool object;
+    unsigned object;
 } ObjCapture;
 
 typedef struct {
@@ -31,10 +31,10 @@ static void oc_captures(ObjBlock *b, unsigned fn) {
         if (j && oc_kind(j-1) != TOK_LPAREN && oc_kind(j-1) != TOK_COMMA &&
             oc_kind(j-1) != TOK_LBRACE && oc_kind(j-1) != TOK_SEMI &&
             oc_kind(j-1) != TOK_KW_CONST) continue;
-        bool object = oc_is(j, "id");
+        unsigned object = oc_is(j, "id") ? 3 : oc_is(j, "__cf_bool_block") ? 7 : 0;
         unsigned name = j+1;
         if (oc_kind(j) == TOK_IDENT && oc_kind(j+1) == TOK_STAR) {
-            object = true;
+            object = 3;
             name++;
         } else if (oc_kind(j+1) == TOK_STAR && oc_scalar(j)) name++;
         else if (!object && !oc_scalar(j)) continue;
@@ -61,13 +61,14 @@ static void oc_block_helpers(ObjBlock *b) {
     }
     oc_emit("}; static void __cf_copy%u(struct __cf_b%u *to, struct __cf_b%u *from) {", key,key,key);
     for (unsigned k = 0; k < b->ncap; k++)
-        if (b->cap[k].object) oc_emit("_Block_object_assign(&to->v%u, from->v%u, 3);", k,k);
+        if (b->cap[k].object) oc_emit("_Block_object_assign(&to->v%u, from->v%u, %u);", k,k,b->cap[k].object);
     oc_emit("} static void __cf_drop%u(struct __cf_b%u *from) {", key,key);
     for (unsigned k = 0; k < b->ncap; k++)
-        if (b->cap[k].object) oc_emit("_Block_object_dispose(from->v%u, 3);", k);
+        if (b->cap[k].object) oc_emit("_Block_object_dispose(from->v%u, %u);", k,b->cap[k].object);
     oc_emit("} static struct __cf_descriptor __cf_desc%u = {0, sizeof(struct __cf_b%u),"
             "(void *)__cf_copy%u,(void *)__cf_drop%u}; static", key,key,key,key);
-    oc_copy(key, key+1);
+    if (*b->name) oc_copy(key, key+1);
+    else oc_emit("void");
     oc_emit("__cf_invoke%u(struct __cf_b%u *ctx", key,key);
     if (b->params < b->last && oc_kind(b->params) != TOK_KW_VOID) {
         oc_emit(",");
@@ -94,15 +95,16 @@ static void objc_expand_captures(void) {
             for (unsigned j = 0; j < n; j++) if (blocks[j].scope == fn) blocks[j].limit = i;
             fn = i+1;
         }
-        if (!depth || oc_kind(i+1) != TOK_LPAREN || oc_kind(i+2) != TOK_CARET ||
-            oc_kind(i+3) != TOK_IDENT || oc_kind(i+4) != TOK_RPAREN || oc_kind(i+5) != TOK_LPAREN) continue;
-        unsigned eq = oc_close(i+5,TOK_LPAREN,TOK_RPAREN)+1;
-        if (oc_kind(eq) != TOK_ASSIGN || oc_kind(eq+1) != TOK_CARET) continue;
+        bool literal = depth && i && oc_kind(i-1) == TOK_COLON && oc_kind(i) == TOK_CARET;
+        if (!literal && (!depth || oc_kind(i+1) != TOK_LPAREN || oc_kind(i+2) != TOK_CARET ||
+            oc_kind(i+3) != TOK_IDENT || oc_kind(i+4) != TOK_RPAREN || oc_kind(i+5) != TOK_LPAREN)) continue;
+        unsigned eq = literal ? i-1 : oc_close(i+5,TOK_LPAREN,TOK_RPAREN)+1;
+        if (!literal && (oc_kind(eq) != TOK_ASSIGN || oc_kind(eq+1) != TOK_CARET)) continue;
         oc_line = g_cf.tokens[i].line;
         if (n == 64) cf_die(oc_line,"too many Objective-C blocks");
         ObjBlock *b = &blocks[n];
         *b = (ObjBlock){.start=i, .scope=fn, .limit=oc_end};
-        oc_name(i+3,b->name,sizeof(b->name));
+        if (!literal) oc_name(i+3,b->name,sizeof(b->name));
         unsigned p = eq+2;
         if (oc_scalar(p) || oc_kind(p) == TOK_KW_VOID) p++;
         if (oc_kind(p) == TOK_LPAREN) {
@@ -132,8 +134,9 @@ static void objc_expand_captures(void) {
             ObjBlock *b = &blocks[j];
             unsigned key = b->start;
             if (i == key) {
-                oc_emit("struct __cf_b%u *%s = &(struct __cf_b%u){_NSConcreteStackBlock,33554432,0,"
-                        "(void *)__cf_invoke%u,&__cf_desc%u",key,b->name,key,key,key);
+                if (*b->name) oc_emit("struct __cf_b%u *%s =",key,b->name);
+                oc_emit("&(struct __cf_b%u){_NSConcreteStackBlock,33554432,0,"
+                        "(void *)__cf_invoke%u,&__cf_desc%u",key,key,key);
                 for (unsigned k = 0; k < b->ncap; k++) {
                     oc_emit(",");
                     oc_copy(b->cap[k].name,b->cap[k].name+1);

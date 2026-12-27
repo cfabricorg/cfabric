@@ -156,7 +156,11 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
             i = e+2;
             continue;
         }
-        m->encoding[n++] = oc_encoding(i + 1, e);
+        if (oc_is(i+1,"__cf_bool_block")) {
+            if (n+2 >= sizeof(m->encoding)) cf_die(oc_line, "signature too long");
+            m->encoding[n++] = '@';
+            m->encoding[n++] = '?';
+        } else m->encoding[n++] = oc_encoding(i + 1, e);
         oc_emit(",");
         oc_copy(i + 1, e);
         if (oc_kind(e + 1) != TOK_IDENT) cf_die(oc_line, "missing method parameter");

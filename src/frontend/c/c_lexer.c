@@ -3715,9 +3715,9 @@ static void concat_string_tokens(void) {
 }
 
 #include "frontend/objc/classes.inc"
-#include "frontend/objc/types.inc"
 #include "frontend/objc/enumeration.inc"
 #include "frontend/objc/captures.inc"
+#include "frontend/objc/types.inc"
 #include "frontend/objc/arc.inc"
 #include "frontend/objc/blocks.inc"
 
