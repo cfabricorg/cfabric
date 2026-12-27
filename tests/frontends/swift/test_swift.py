@@ -7046,6 +7046,49 @@ print(failed == nil, ok != nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_deadline_wait():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+final class Waiter: @unchecked Sendable {
+    var pending: CheckedContinuation<Void, any Error>?
+    var ready: Bool = false
+    var cancelled: Int = 0
+    func suspend() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                if self.ready { c.resume() } else { self.pending = c }
+            }
+        } onCancel: {
+            self.cancelled += 1
+            self.pending!.resume(throwing: CancellationError())
+        }
+    }
+    func race(_ deadline: ContinuousClock.Instant) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.suspend() }
+            group.addTask { try await ContinuousClock().sleep(until: deadline) }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+}
+let w = Waiter()
+try! await w.race(ContinuousClock.now.advanced(by: .milliseconds(20)))
+print(w.cancelled, Task.isCancelled)
+w.ready = true
+try! await w.race(ContinuousClock.now.advanced(by: .seconds(2)))
+try! Task.checkCancellation()
+print(w.cancelled)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 false\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10324,6 +10367,7 @@ def run_fast_tier(s2_cases):
     check_json_enum_payload()
     check_json_enum_witness()
     check_enum_failable()
+    check_deadline_wait()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

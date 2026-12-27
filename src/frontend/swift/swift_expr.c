@@ -3044,6 +3044,10 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
+        if (cf_target_darwin() && !strcmp(tok.text, "withThrowingTaskGroup") && !sw_func(p, tok.text))
+            return sw_deadline_group(p, line);
+        if (cf_target_darwin() && !strcmp(tok.text, "Task") && !sw_find_var(p, "Task") &&
+            !sw_func(p, "Task") && sw_accept_sym(p, ".")) return sw_current_task(p, line);
         if (!strcmp(tok.text, "Task") && cf_target_darwin() && !sw_find_var(p, "Task") &&
             !sw_func(p, "Task") && p->lex.t.kind == SW_SYM &&
             (!strcmp(p->lex.t.text, "{") || !strcmp(p->lex.t.text, "<")))
@@ -4869,7 +4873,8 @@ SwVal sw_unary(SwiftParser *p) {
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_ID) {
             if (!strcmp(p->lex.t.text, "withCheckedContinuation") ||
-                !strcmp(p->lex.t.text, "withCheckedThrowingContinuation")) {
+                !strcmp(p->lex.t.text, "withCheckedThrowingContinuation") ||
+                !strcmp(p->lex.t.text, "withTaskCancellationHandler")) {
                 int mode = p->try_mode;
                 p->try_mode = 0;
                 r = sw_with_continuation(p, mode, await_line);

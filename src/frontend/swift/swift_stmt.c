@@ -189,7 +189,7 @@ void sw_cleanup_end(SwiftParser *p, SwCleanup *scope, int line) {
     p->cleanup = scope->outer;
 }
 
-static void sw_release_locals(SwiftParser *p, unsigned first, int line) {
+void sw_release_locals(SwiftParser *p, unsigned first, int line) {
     if (!p->has_deinit) return;
     for (unsigned i = p->var_count; i-- > first;) {
         SwVar *v = &p->vars[i];

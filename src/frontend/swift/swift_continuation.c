@@ -168,6 +168,163 @@ static const CType ptr = {.base = TY_VOID, .ptr_depth = 1};
 static const CType unit = {.base = TY_VOID};
 static const CType integer = {.base = TY_I64};
 
+/* A clock-only child of a first-result group can be fused into a timed
+ * wait. Keep the active deadline local to the executing native thread so
+ * actor dispatch and the caller never cancel each other's waits. */
+static uint16_t task_key(SwiftParser *p, int line) {
+    if (!p->task_key_core) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many task support functions");
+        p->task_key_core = g_cf.core_count++;
+        p->task_key_offset = sw_global_alloc(p, "__swift_task_key", 16, 8, integer);
+    }
+    uint16_t once = sw_glob_addr(p->task_key_offset);
+    uint16_t key = sw_node(OP_ADD, FLAG_PURE, 0, once, sw_const(8), WIRE_NONE, 0);
+    uint16_t args[] = {once, key, sw_node(OP_CORE_ADDR, FLAG_PURE, 0,
+                                         WIRE_NONE, WIRE_NONE, WIRE_NONE, p->task_key_core)};
+    CType params[] = {ptr, ptr, ptr};
+    sw_extern_call(p, "dispatch_once_f", unit, args, 3, params, line);
+    return load_word(key, 0);
+}
+
+void sw_emit_task_key(SwiftParser *p) {
+    if (!p->task_key_core) return;
+    IPCore *saved = p->core;
+    IPCore *core = &g_cf.cores[p->task_key_core];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "__swift_init_task_key");
+    core->is_static = core->is_defined = true;
+    core->ret_type = unit;
+    core->num_params = 1;
+    core->param_offset = cf_reserve_param_types(1);
+    g_cf.param_types[core->param_offset] = ptr;
+    (void)sw_new_slot(core);
+    p->core = core;
+    core->start_node = g_cf.node_count;
+    uint16_t args[] = {sw_read_slot(0), sw_const(0)};
+    CType params[] = {ptr, ptr};
+    uint16_t status = sw_extern_call(p, "pthread_key_create", (CType){.base = TY_I32}, args, 2, params, 0);
+    require_wire(sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, status, WIRE_NONE, WIRE_NONE, 0), 0);
+    sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    p->core = saved;
+}
+
+static uint16_t current_deadline(SwiftParser *p, uint16_t key, int line) {
+    return sw_extern_call(p, "pthread_getspecific", ptr, &key, 1, &integer, line);
+}
+
+static uint16_t deadline_or_forever(uint16_t deadline) {
+    return sw_node(OP_MUX, FLAG_PURE, 0, deadline, sw_const(INT64_MAX), deadline, 0);
+}
+
+static void bind_deadline(SwiftParser *p, uint16_t key, uint16_t deadline, int line) {
+    uint16_t args[] = {key, deadline};
+    CType types[] = {integer, ptr};
+    uint16_t status = sw_extern_call(p, "pthread_setspecific", (CType){.base = TY_I32}, args, 2, types, line);
+    require_wire(sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, status, WIRE_NONE, WIRE_NONE, 0), line);
+}
+
+static uint16_t expired(SwiftParser *p, uint16_t deadline, int line) {
+    return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, sw_clock_now(p, line).w[0],
+                   deadline, WIRE_NONE, 0);
+}
+
+SwVal sw_current_task(SwiftParser *p, int line) {
+    uint16_t deadline = deadline_or_forever(current_deadline(p, task_key(p, line), line));
+    uint16_t cancelled = expired(p, deadline, line);
+    if (word(p, "isCancelled"))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {cancelled}};
+    expect(p, "checkCancellation");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, sw_type_intern(p, SW_T_UNIT, 0, 0));
+    uint16_t ok = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, cancelled, WIRE_NONE, WIRE_NONE, 0);
+    SwVal status = {.type = type, .n = 2, .w = {ok, sw_const(0)}};
+    return sw_effect_result(p, status, p->try_mode, line);
+}
+
+static void group_member(SwiftParser *p, const char *group, const char *method) {
+    expect(p, group);
+    sw_expect_sym(p, ".");
+    expect(p, method);
+}
+
+SwVal sw_deadline_group(SwiftParser *p, int line) {
+    if (!p->awaiting || !p->try_mode || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "throwing task group requires native try await");
+    sw_expect_sym(p, "(");
+    expect(p, "of");
+    sw_expect_sym(p, ":");
+    expect(p, "Void");
+    sw_expect_sym(p, ".");
+    expect(p, "self");
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, "{");
+    SwToken group = p->lex.t;
+    if (group.kind != SW_ID) sw_die(line, "expected task group binding");
+    sw_next(&p->lex);
+    expect(p, "in");
+    group_member(p, group.text, "addTask");
+    SwLexer operation = p->lex;
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+    group_member(p, group.text, "addTask");
+    sw_expect_sym(p, "{");
+    expect(p, "try");
+    expect(p, "await");
+    expect(p, "ContinuousClock");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, ".");
+    expect(p, "sleep");
+    sw_expect_sym(p, "(");
+    expect(p, "until");
+    sw_expect_sym(p, ":");
+    SwVal target = sw_expr(p, 1);
+    if (target.type < 0 || p->types[target.type].kind != SW_T_INSTANT)
+        sw_die(line, "expected ContinuousClock.Instant deadline");
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+    expect(p, "defer");
+    sw_expect_sym(p, "{");
+    group_member(p, group.text, "cancelAll");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+    expect(p, "_");
+    sw_expect_sym(p, "=");
+    expect(p, "try");
+    expect(p, "await");
+    group_member(p, group.text, "next");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    (void)sw_accept_sym(p, ";");
+    sw_expect_sym(p, "}");
+    SwLexer after = p->lex;
+    uint16_t key = task_key(p, line);
+    uint16_t saved = current_deadline(p, key, line);
+    uint16_t previous = deadline_or_forever(saved);
+    uint16_t earlier = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, target.w[0], previous, WIRE_NONE, 0);
+    uint16_t limit = sw_node(OP_MUX, FLAG_PURE, 0, target.w[0], previous, earlier, 0);
+    limit = sw_node(OP_MUX, FLAG_PURE, 0, limit, sw_const(1), limit, 0);
+    bind_deadline(p, key, limit, line);
+    p->lex = operation;
+    sw_expect_sym(p, "{");
+    SwVal child = inline_result(p, 1, line);
+    p->lex = after;
+    int throws = p->types[child.type].kind == SW_T_EFFECT_RESULT;
+    int result = throws ? p->types[child.type].inner : child.type;
+    if (p->types[result].kind != SW_T_UNIT) sw_die(line, "expected Void task group operation");
+    bind_deadline(p, key, saved, line);
+    uint16_t timer = expired(p, target.w[0], line);
+    uint16_t ok = throws ? sw_node(OP_OR, FLAG_PURE, 0, timer, child.w[0], WIRE_NONE, 0) : sw_const(1);
+    int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS | SW_ASYNC, result);
+    SwVal status = {.type = type, .n = 2, .w = {ok, sw_const(0)}};
+    return sw_effect_result(p, status, p->try_mode, line);
+}
+
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line) {
     SwType type = p->types[handle.type];
     int is_void = p->types[type.inner].kind == SW_T_UNIT;
@@ -258,6 +415,13 @@ SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line) {
 SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "checked continuations require native macOS");
+    int handler = word(p, "withTaskCancellationHandler");
+    if (handler) {
+        sw_expect_sym(p, "{");
+        (void)word(p, "return");
+        if (mode) expect(p, "try");
+        expect(p, "await");
+    }
     expect(p, mode ? "withCheckedThrowingContinuation" : "withCheckedContinuation");
     sw_expect_sym(p, "{");
     int parens = sw_accept_sym(p, "(");
@@ -291,13 +455,46 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
         if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated continuation closure");
         sw_stmt(p);
     }
+    sw_release_locals(p, saved, line);
     p->in_continuation--;
     p->break_floor = floor;
     p->var_count = saved;
 
     uint16_t args[] = {sem, sw_const(-1)};
     CType params[] = {ptr, {.base = TY_U64}};
-    sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    if (handler) {
+        sw_expect_sym(p, "}");
+        expect(p, "onCancel");
+        sw_expect_sym(p, ":");
+        sw_expect_sym(p, "{");
+        uint16_t deadline = current_deadline(p, task_key(p, line), line);
+        uint16_t now = sw_clock_now(p, line).w[0];
+        uint16_t delta = sw_node(OP_SUB, FLAG_PURE, 0, deadline, now, WIRE_NONE, 0);
+        uint16_t future = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, deadline, now, WIRE_NONE, 0);
+        uint16_t delay = sw_node(OP_MUX, FLAG_PURE, 0, delta, sw_const(0), future, 0);
+        uint16_t time_args[] = {sw_const(0), delay};
+        CType time_types[] = {{.base = TY_U64}, integer};
+        uint16_t until = sw_extern_call(p, "dispatch_time", time_types[0], time_args, 2, time_types, line);
+        uint16_t timed[] = {sem, sw_node(OP_MUX, FLAG_PURE, 0, until, sw_const(-1), deadline, 0)};
+        uint16_t timeout = sw_extern_call(p, "dispatch_semaphore_wait", integer, timed, 2, params, line);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, timeout, WIRE_NONE, WIRE_NONE, done);
+        p->break_floor = p->break_depth;
+        p->in_continuation++;
+        while (!sw_accept_sym(p, "}")) {
+            if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated cancellation handler");
+            sw_stmt(p);
+        }
+        sw_release_locals(p, saved, line);
+        p->in_continuation--;
+        p->break_floor = floor;
+        p->var_count = saved;
+        /* A timeout doesn't consume the semaphore. Join the registration
+         * even if a concurrent resume won the race with cancellation. */
+        sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    } else
+        sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
     sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
     uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, load_word(base, STATE),
                           sw_const(RETURNED), WIRE_NONE, 0);
