@@ -181,6 +181,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:", NULL, '@', "@@Q@", false},
         {"nextObject", NULL, '@', "", false},
         {"skipDescendants", NULL, 'v', "", false},
+        {"replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:", NULL, 'B', "@@@Q@@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

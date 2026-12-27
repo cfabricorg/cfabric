@@ -9,9 +9,9 @@ static uint16_t sw_objc_lookup(SwiftParser *p, const char *symbol, const char *n
 static uint16_t sw_objc_send(SwiftParser *p, const char *cls, const char *selector,
                              uint16_t receiver, const uint16_t *params, unsigned count) {
     const CfObjcMethod *method = cf_objc_method(selector, cls);
-    if (!method || strlen(method->arguments) != count || count > 4)
+    if (!method || strlen(method->arguments) != count || count > 6)
         sw_die(p->lex.t.line, "invalid Objective-C binding for '%s'", selector);
-    uint16_t args[6] = {receiver, sw_objc_lookup(p, "sel_registerName", selector)};
+    uint16_t args[8] = {receiver, sw_objc_lookup(p, "sel_registerName", selector)};
     for (unsigned i = 0; i < count; i++) args[2 + i] = params[i];
     return sw_call_import(p, cf_objc_dispatch(method), args, (uint8_t)(2 + count));
 }
@@ -960,7 +960,35 @@ static SwVal sw_directory_enumerator(SwiftParser *p, SwVal manager, int line) {
     return out;
 }
 
+static SwVal sw_url_snapshot(SwiftParser *p, uint16_t url, int line);
+
+static SwVal sw_replace_item(SwiftParser *p, SwVal manager, int line) {
+    sw_expect_sym(p, "(");
+    int type = sw_type_intern(p, SW_T_URL, 0, 0);
+    SwVal dest = sw_convert(p, sw_expr(p, 1), type, line);
+    sw_expect_sym(p, ",");
+    SwVal source = sw_file_argument(p, "withItemAt", line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t out = sw_stack_buffer(p, 8);
+    sw_node(OP_MEM_ST, 0, MEM_I64, out, WIRE_NONE, sw_const(0), 0);
+    uint16_t args[] = {sw_foundation_url(p, dest, line), sw_foundation_url(p, source, line),
+                       sw_const(0), sw_const(0), out, sw_file_error_out(p)};
+    const char *selector = "replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:";
+    uint16_t ok = sw_objc_send(p, NULL, selector, manager.w[0], args, 6);
+    uint16_t status = sw_file_status(p, ok, args[5], line);
+    uint16_t obj = sw_node(OP_MEM_LD, 0, MEM_I64, out, WIRE_NONE, WIRE_NONE, 0);
+    SwVal url = sw_url_snapshot(p, obj, line);
+    uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    SwVal result = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, optional),
+                    .n = 5, .w = {status, has, url.w[0], url.w[1], url.w[2]}};
+    return sw_effect_result(p, result, p->try_mode, line);
+}
+
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
+    if (!strcmp(field, "replaceItemAt")) return sw_replace_item(p, manager, line);
     if (!strcmp(field, "enumerator")) return sw_directory_enumerator(p, manager, line);
     if (!strcmp(field, "createFile")) return sw_create_file(p, manager, line);
     int link = !strcmp(field, "destinationOfSymbolicLink");
