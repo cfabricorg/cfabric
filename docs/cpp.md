@@ -29,25 +29,31 @@ construct rather than emitting wrong code.
 
 ## Status
 
-Implemented today (manual chapters 1–9 surface): types and operators,
-`cout`/`cin` chains (incl. `endl`), control flow, functions with
-overloading and default arguments, arrays and `char[]` strings, pointers,
-references, `enum`/`union`/`struct` data, `new`/`delete`, namespaces,
-macros, and C library calls (`printf`, `strlen`, `malloc`, …) by name.
+Implemented today (manual chapters 1–9 surface, plus the first
+post-manual slice): types and operators, `cout`/`cin` chains (incl.
+`endl`), control flow, functions with overloading and default arguments,
+arrays and `char[]` strings, pointers, references,
+`enum`/`union`/`struct` data, `new`/`delete`, namespaces, macros, and C
+library calls (`printf`, `strlen`, `malloc`, …) by name. Basic class
+support follows the same data model: member functions (in-class and
+out-of-line, `this`, unqualified member access), constructors with
+member-initializer lists invoked at declaration and `new`, and
+single-level inheritance by field flattening (no virtuals yet).
 `make test-cpp` runs the differential suite (`tests/frontends/cpp/`).
 
-Not yet (fail closed, by design): member functions and constructors,
-templates/classes, exceptions, struct by-value parameters/returns,
-function pointers, rvalue references, VLAs, non-constant global
-initializers, and STL types beyond iostream. `cerr` currently shares the
-`printf` path (the harness compares combined stdout+stderr).
+Not yet (fail closed, by design): templates, virtual dispatch,
+exceptions, operator overloading, struct by-value parameters/returns,
+function/member pointers, rvalue references, VLAs, non-constant global
+initializers, globals whose type has a constructor, and STL types
+beyond iostream. `cerr` currently shares the `printf` path (the harness
+compares combined stdout+stderr).
 
 Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
 sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
-25% of files): shard `0005` passes 9/52, `0004` 2/23; `0000`/`0001` are
-0% — their tests are dominated by member functions and `std::vector`,
-the next phases above. Shards `0009`–`0011` are entirely OpenMP-marked
-and skipped by the runner.
+25% of files): shard `0005` passes 9/52, `0004` 2/23, `0000` 6/192.
+`0001`/`0002` are still 0% — their remaining tests are dominated by
+`std::vector` and member pointers, the next phases above. Shards
+`0009`–`0011` are entirely OpenMP-marked and skipped by the runner.
 
 ## Measurement
 

@@ -509,8 +509,16 @@ static CppExpr *parse_unary_expr(void) {
         }
         if (cur()->kind == TOP_LPAREN) {
             advance();
-            if (cur()->kind != TOP_RPAREN) e->a = parse_expr(true);
+            e->args = cpp_alloc(sizeof(CppExpr *) * 64);
+            if (cur()->kind != TOP_RPAREN) {
+                for (;;) {
+                    if (e->nargs >= 64) cpp_die(line, "too many new arguments");
+                    e->args[e->nargs++] = parse_assign_expr();
+                    if (!accept(TOP_COMMA)) break;
+                }
+            }
             expect(TOP_RPAREN, "')' in new initializer");
+            if (e->nargs > 0) e->a = e->args[0];
         } else if (cur()->kind == TOP_LBRACE) {
             e->a = parse_primary();
         }
@@ -719,8 +727,48 @@ static uint32_t align_up(uint32_t v, uint32_t a) {
     return a <= 1 ? v : (v + a - 1) & ~(a - 1);
 }
 
-/* Parse members of an aggregate body (cursor after '{'). Returns false on
- * member functions (the caller then fails with a clear diagnostic). */
+/* Register a member function (or ctor) parsed inside an aggregate body.
+ * ptype is the (already parsed) return/base type, d the declarator pieces
+ * collected by the caller. The implicit `this` parameter is prepended. */
+static CppFunction *fn_register(void);
+static bool parse_params(CppParam *params, int *nparams, bool *variadic);
+
+static CppFunction *register_member_function(CppStruct *self, CppType ret_type,
+                                             const char *name, bool is_ctor,
+                                             CppParam *params, int nparams,
+                                             bool variadic, CppStmt *body,
+                                             bool defined, bool defaulted,
+                                             CppCtorInit *inits, int ninits, int line) {
+    if (self->nmethods >= 64)
+        cpp_die(line, "too many member functions in '%s'", self->name);
+    CppFunction *fn = fn_register();
+    snprintf(fn->name, sizeof(fn->name), "%s", name);
+    snprintf(fn->ns, sizeof(fn->ns), "%s", self->name);
+    fn->is_method = true;
+    fn->is_ctor = is_ctor;
+    fn->this_struct = (int)(self - P->structs);
+    fn->ret = ret_type;
+    if (is_ctor) fn->ret = cpp_type_scalar(TY_VOID);
+    /* prepend `this` */
+    fn->params[0].type = cpp_type_scalar(TY_VOID);
+    fn->params[0].type.struct_id = fn->this_struct;
+    fn->params[0].type.ptr = 1;
+    snprintf(fn->params[0].name, sizeof(fn->params[0].name), "this");
+    fn->nparams = nparams + 1;
+    for (int i = 0; i < nparams; i++) fn->params[i + 1] = params[i];
+    fn->variadic = variadic;
+    fn->body = body;
+    fn->defined = defined;
+    fn->defaulted = defaulted;
+    for (int i = 0; i < ninits && i < 32; i++) fn->ctor_inits[i] = inits[i];
+    fn->nctor_inits = ninits < 32 ? ninits : 32;
+    cpp_mangle_function(fn, fn->mangled, sizeof(fn->mangled));
+    self->method_ids[self->nmethods++] = (int)(fn - P->fns);
+    return fn;
+}
+
+/* Parse members of an aggregate body (cursor after '{'). Data members are
+ * laid out; member functions/ctors are registered on the struct. */
 static void parse_aggregate_members(CppStruct *s) {
     while (cur()->kind != TOP_RBRACE && cur()->kind != TOP_EOF) {
         /* access labels */
@@ -733,70 +781,238 @@ static void parse_aggregate_members(CppStruct *s) {
         if (accept(TOP_SEMI)) continue;
         if (is_ident("friend")) cpp_die(cur()->line, "'friend' declarations are not supported yet");
         if (is_ident("template")) cpp_die(cur()->line, "member templates are not supported yet");
+        if (is_ident("using")) {
+            while (cur()->kind != TOP_SEMI && cur()->kind != TOP_EOF) advance();
+            expect(TOP_SEMI, "';' after using declaration");
+            continue;
+        }
         SpecFlags flags;
         bool defined = false;
-        int save = tok_pos;
         CppType base = parse_decl_type(&flags, &defined);
-        if (base.base == 0xFFFE) { /* unsupported named type (e.g. std::string member) */
-            /* parse and discard the member declarators up to ';' */
-            tok_pos = save;
-            cpp_die(cur()->line, "member of unsupported type is not supported yet");
-        }
         if (cur()->kind == TOP_SEMI) { advance(); continue; }
-        /* declarator list */
-        for (;;) {
-            CppType type = base;
-            while (accept(TOP_STAR)) { type.ptr++; accept_ident("const"); }
-            if (accept(TOP_AMP)) type.is_ref = 1;
-            else if (accept(TOP_AMP)) type.is_ref = 1;
-            if (cur()->kind == TOP_LPAREN) {
-                /* ctor/dtor/member-function declarator */
-                cpp_die(cur()->line,
-                        "member functions and constructors are not supported yet (class support is a later phase)");
-            }
-            if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member name");
-            char mname[256];
-            snprintf(mname, sizeof(mname), "%s", cur()->text);
+        if (base.base == 0xFFFE)
+            cpp_die(cur()->line, "member of unsupported std type is not supported yet");
+
+        /* constructor/destructor with no declarator name: the specifier
+         * parse consumed the struct name itself, '(' follows */
+        bool ctor_no_type = false;
+        if (base.struct_id == (int)(s - P->structs) && cur()->kind == TOP_LPAREN)
+            ctor_no_type = true;
+        /* destructor: '~' Name '(' -- specifier parse would have consumed
+         * the struct name as a type only with elaborated syntax; plain
+         * `~S()` reaches us with no type consumed. Handle both shapes
+         * by peeking at the raw tokens. */
+        if (cur()->kind == TOP_TILDE) {
+            /* '~' already next: parse dtor declarator, register & ignore */
             advance();
-            /* bit-field width */
-            if (accept(TOP_COLON)) (void)parse_assign_expr();
-            /* array suffixes */
-            while (accept(TOP_LBRACK)) {
-                CppExpr *sz = NULL;
-                if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
-                expect(TOP_RBRACK, "']' in member array");
-                int64_t v = -1;
-                if (sz && !eval_const(sz, &v))
-                    cpp_die(cur()->line, "member array size is not a compile-time constant");
-                if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)v;
-                if (v < 0) type.dims[type.ndims - 1] = 1;
+            if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected destructor name");
+            char dname[256];
+            snprintf(dname, sizeof(dname), "~%s", cur()->text);
+            advance();
+            CppParam params[CPP_MAX_PARAMS];
+            int np = 0;
+            bool var = false;
+            parse_params(params, &np, &var);
+            CppStmt *body = NULL;
+            bool is_defined = false;
+            if (accept(TOP_ASSIGN)) { advance(); expect(TOP_SEMI, "';' after destructor"); }
+            else if (cur()->kind == TOP_SEMI) advance();
+            else if (cur()->kind == TOP_LBRACE) { body = parse_stmt(); is_defined = true; }
+            else cpp_die(cur()->line, "expected destructor body or ';'");
+            register_member_function(s, cpp_type_scalar(TY_VOID), dname, false,
+                                     params, np, var, body, is_defined, false, NULL, 0,
+                                     cur()->line);
+            continue;
+        }
+
+        /* declarator list (data members) or a single member function */
+        CppType type = base;
+        while (accept(TOP_STAR)) { type.ptr++; accept_ident("const"); }
+        if (accept(TOP_AMP)) type.is_ref = 1;
+        else if (cur()->kind == TOP_AMP) { advance(); type.is_ref = 1; }
+
+        if (ctor_no_type) {
+            CppParam params[CPP_MAX_PARAMS];
+            int np = 0;
+            bool var = false;
+            parse_params(params, &np, &var);
+            CppCtorInit inits[32];
+            int ninits = 0;
+            memset(inits, 0, sizeof(inits));
+            if (accept(TOP_COLON)) {
+                for (;;) {
+                    if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member/base name in ctor initializer");
+                    char fname[128];
+                    snprintf(fname, sizeof(fname), "%s", cur()->text);
+                    advance();
+                    if (ninits >= 32) cpp_die(cur()->line, "too many ctor initializers");
+                    CppCtorInit *ci = &inits[ninits++];
+                    snprintf(ci->field, sizeof(ci->field), "%s", fname);
+                    if (accept(TOP_LPAREN)) {
+                        ci->args = cpp_alloc(sizeof(CppExpr *) * 64);
+                        if (cur()->kind != TOP_RPAREN) {
+                            for (;;) {
+                                if (ci->nargs >= 64) cpp_die(cur()->line, "too many ctor initializer arguments");
+                                ci->args[ci->nargs++] = parse_assign_expr();
+                                if (!accept(TOP_COMMA)) break;
+                            }
+                        }
+                        expect(TOP_RPAREN, "')' in ctor initializer");
+                    } else if (cur()->kind == TOP_LBRACE) {
+                        CppExpr *il = parse_primary();
+                        ci->expr = il;
+                    } else cpp_die(cur()->line, "expected '(' or '{' in ctor initializer");
+                    if (!accept(TOP_COMMA)) break;
+                }
             }
+            CppStmt *body = NULL;
+            bool is_defined = false, defaulted = false;
+            if (accept(TOP_ASSIGN)) {
+                const char *w = cur()->text;
+                defaulted = is_ident("default");
+                (void)w;
+                advance();
+                expect(TOP_SEMI, "';' after constructor");
+                is_defined = defaulted;
+            } else if (cur()->kind == TOP_SEMI) advance();
+            else if (cur()->kind == TOP_LBRACE) { body = parse_stmt(); is_defined = true; }
+            else cpp_die(cur()->line, "expected constructor body or ';'");
+            register_member_function(s, cpp_type_scalar(TY_VOID), s->name, true,
+                                     params, np, var, body, is_defined, defaulted,
+                                     inits, ninits, cur()->line);
+            continue;
+        }
+
+        if (cur()->kind != TOP_IDENT) {
             if (cur()->kind == TOP_LPAREN)
-                cpp_die(cur()->line, "member functions are not supported yet (class support is a later phase)");
-            /* default member initializer */
-            if (accept(TOP_ASSIGN) || cur()->kind == TOP_LBRACE) {
-                if (cur()->kind == TOP_LBRACE) (void)parse_primary();
-                else (void)parse_assign_expr();
-                cpp_die(cur()->line, "default member initializers are not supported yet");
+                cpp_die(cur()->line, "member function declarators are not supported yet");
+            cpp_die(cur()->line, "expected member name");
+        }
+        char mname[256];
+        snprintf(mname, sizeof(mname), "%s", cur()->text);
+        advance();
+        /* operator overloads and conversions: diagnosed, not miscompiled */
+        if (!strcmp(mname, "operator"))
+            cpp_die(cur()->line, "operator overloading is not supported yet");
+        if (cur()->kind == TOP_LPAREN) {
+            /* member function definition/declaration */
+            CppParam params[CPP_MAX_PARAMS];
+            int np = 0;
+            bool var = false;
+            parse_params(params, &np, &var);
+            /* trailing qualifiers */
+            accept_ident("const");
+            accept_ident("volatile");
+            accept_ident("noexcept");
+            if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            accept_ident("override");
+            accept_ident("final");
+            if (accept(TOP_ASSIGN)) {
+                advance(); /* 0 / default / delete */
+                expect(TOP_SEMI, "';' after member function declaration");
+                register_member_function(s, type, mname, false, params, np, var,
+                                         NULL, false, false, NULL, 0, cur()->line);
+                continue;
             }
-            if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
-            CppField *field = &s->fields[s->nfields++];
-            memset(field, 0, sizeof(*field));
-            snprintf(field->name, sizeof(field->name), "%s", mname);
-            field->type = type;
-            field->size = cpp_type_size(&type);
-            uint32_t al = cpp_type_align(&type);
-            if (!s->is_union) {
-                s->size = align_up(s->size, al);
-                field->offset = s->size;
-                s->size += field->size;
-            } else {
-                field->offset = 0;
-                if (field->size > s->size) s->size = field->size;
+            if (cur()->kind == TOP_SEMI) {
+                advance();
+                register_member_function(s, type, mname, false, params, np, var,
+                                         NULL, false, false, NULL, 0, cur()->line);
+                continue;
             }
-            if (al > s->align) s->align = al;
-            if (accept(TOP_COMMA)) continue;
-            break;
+            if (cur()->kind == TOP_LBRACE) {
+                CppStmt *body = parse_stmt();
+                register_member_function(s, type, mname, false, params, np, var,
+                                         body, true, false, NULL, 0, cur()->line);
+                continue;
+            }
+            cpp_die(cur()->line, "expected member function body or ';'");
+        }
+        /* data member */
+        if (flags.is_static)
+            cpp_die(cur()->line, "static data members are not supported yet");
+        /* bit-field width */
+        if (accept(TOP_COLON)) (void)parse_assign_expr();
+        if (type.is_ref)
+            cpp_die(cur()->line, "reference data members are not supported yet");
+        /* array suffixes */
+        while (accept(TOP_LBRACK)) {
+            CppExpr *sz = NULL;
+            if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
+            expect(TOP_RBRACK, "']' in member array");
+            int64_t v = -1;
+            if (sz && !eval_const(sz, &v))
+                cpp_die(cur()->line, "member array size is not a compile-time constant");
+            if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)v;
+            if (v < 0) type.dims[type.ndims - 1] = 1;
+        }
+        if (cur()->kind == TOP_LPAREN)
+            cpp_die(cur()->line, "member functions are not supported yet (class support is a later phase)");
+        /* default member initializer */
+        if (accept(TOP_ASSIGN) || cur()->kind == TOP_LBRACE) {
+            if (cur()->kind == TOP_LBRACE) (void)parse_primary();
+            else (void)parse_assign_expr();
+            cpp_die(cur()->line, "default member initializers are not supported yet");
+        }
+        if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
+        CppField *field = &s->fields[s->nfields++];
+        memset(field, 0, sizeof(*field));
+        snprintf(field->name, sizeof(field->name), "%s", mname);
+        field->type = type;
+        field->size = cpp_type_size(&type);
+        uint32_t al = cpp_type_align(&type);
+        if (!s->is_union) {
+            s->size = align_up(s->size, al);
+            field->offset = s->size;
+            s->size += field->size;
+        } else {
+            field->offset = 0;
+            if (field->size > s->size) s->size = field->size;
+        }
+        if (al > s->align) s->align = al;
+        if (accept(TOP_COMMA)) {
+            /* more declarators of the same declaration: re-enter via loop
+             * by parsing remaining names as data members of same type */
+            for (;;) {
+                CppType t2 = type;
+                while (accept(TOP_STAR)) { t2.ptr++; accept_ident("const"); }
+                if (accept(TOP_AMP)) t2.is_ref = 1;
+                if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member name");
+                char n2[256];
+                snprintf(n2, sizeof(n2), "%s", cur()->text);
+                advance();
+                if (cur()->kind == TOP_LPAREN)
+                    cpp_die(cur()->line, "member functions are not supported yet (class support is a later phase)");
+                if (accept(TOP_COLON)) (void)parse_assign_expr();
+                while (accept(TOP_LBRACK)) {
+                    CppExpr *sz = NULL;
+                    if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
+                    expect(TOP_RBRACK, "']' in member array");
+                    int64_t v = -1;
+                    if (sz && !eval_const(sz, &v))
+                        cpp_die(cur()->line, "member array size is not a compile-time constant");
+                    if (t2.ndims < CPP_MAX_DIMS) t2.dims[t2.ndims++] = (int32_t)v;
+                    if (v < 0) t2.dims[t2.ndims - 1] = 1;
+                }
+                if (accept(TOP_ASSIGN)) (void)parse_assign_expr();
+                if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
+                CppField *f2 = &s->fields[s->nfields++];
+                memset(f2, 0, sizeof(*f2));
+                snprintf(f2->name, sizeof(f2->name), "%s", n2);
+                f2->type = t2;
+                f2->size = cpp_type_size(&t2);
+                uint32_t al2 = cpp_type_align(&t2);
+                if (!s->is_union) {
+                    s->size = align_up(s->size, al2);
+                    f2->offset = s->size;
+                    s->size += f2->size;
+                } else {
+                    f2->offset = 0;
+                    if (f2->size > s->size) s->size = f2->size;
+                }
+                if (al2 > s->align) s->align = al2;
+                if (!accept(TOP_COMMA)) break;
+            }
         }
         expect(TOP_SEMI, "';' after member declaration");
     }
@@ -1299,7 +1515,25 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         if (base.is_const) type.is_const = 1;
         type.ndims = d.type.ndims;
         memcpy(type.dims, d.type.dims, sizeof(type.dims));
-        CppExpr *init = parse_initializer(&type);
+        CppExpr *init = NULL;
+        CppExpr **ctor_args = NULL;
+        int nctor_args = 0;
+        bool has_ctor_args = false;
+        if (cur()->kind == TOP_LPAREN && !flags.is_typedef) {
+            has_ctor_args = true;
+            advance();
+            ctor_args = cpp_alloc(sizeof(CppExpr *) * 64);
+            if (cur()->kind != TOP_RPAREN) {
+                for (;;) {
+                    if (nctor_args >= 64) cpp_die(line, "too many constructor arguments");
+                    ctor_args[nctor_args++] = parse_assign_expr();
+                    if (!accept(TOP_COMMA)) break;
+                }
+            }
+            expect(TOP_RPAREN, "')' in direct initializer");
+        } else {
+            init = parse_initializer(&type);
+        }
         resolve_dims(&type, d.size_exprs, d.nsize, line);
         if (s->ndecls == cap) {
             cap = cap ? cap * 2 : 4;
@@ -1310,6 +1544,8 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         snprintf(cd->name, sizeof(cd->name), "%s", d.name);
         cd->type = type;
         cd->init = init;
+        cd->ctor_args = ctor_args;
+        cd->nctor_args = has_ctor_args ? nctor_args : -1;
         for (int si = 0; si < CPP_MAX_DIMS; si++) cd->size_exprs[si] = d.size_exprs[si];
         if (flags.is_typedef) {
             /* registered above; drop the storage slot and fall through to
@@ -1567,6 +1803,7 @@ static CppFunction *fn_register(void) {
     memset(fn, 0, sizeof(*fn));
     fn->core = -1;
     fn->extern_id = -1;
+    fn->this_struct = -1;
     fn->ret = cpp_type_scalar(TY_VOID);
     return fn;
 }
@@ -1610,22 +1847,57 @@ static void split_qualified(const char *full, char *ns_out, size_t ns_cap,
 
 static void parse_tu_items(bool in_block);
 
+static void parse_ctor_init_list(CppCtorInit *inits, int *ninits) {
+    *ninits = 0;
+    if (!accept(TOP_COLON)) return;
+    for (;;) {
+        if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member/base name in ctor initializer");
+        char fname[256];
+        snprintf(fname, sizeof(fname), "%s", cur()->text);
+        advance();
+        if (*ninits >= 32) cpp_die(cur()->line, "too many ctor initializers");
+        CppCtorInit *ci = &inits[(*ninits)++];
+        memset(ci, 0, sizeof(*ci));
+        snprintf(ci->field, sizeof(ci->field), "%s", fname);
+        if (accept(TOP_LPAREN)) {
+            ci->args = cpp_alloc(sizeof(CppExpr *) * 64);
+            if (cur()->kind != TOP_RPAREN) {
+                for (;;) {
+                    if (ci->nargs >= 64) cpp_die(cur()->line, "too many ctor initializer arguments");
+                    ci->args[ci->nargs++] = parse_assign_expr();
+                    if (!accept(TOP_COMMA)) break;
+                }
+            }
+            expect(TOP_RPAREN, "')' in ctor initializer");
+        } else if (cur()->kind == TOP_LBRACE) {
+            ci->expr = parse_primary();
+        } else cpp_die(cur()->line, "expected '(' or '{' in ctor initializer");
+        if (!accept(TOP_COMMA)) break;
+    }
+}
+
 static void register_function_from(Declarator *d, CppType base, SpecFlags *flags) {
     char qns[128], shortname[128];
     split_qualified(d->name, qns, sizeof(qns), shortname, sizeof(shortname));
-    if (qns[0] && cpp_struct_find(P, qns) >= 0)
-        cpp_die(cur()->line,
-                "member function '%s' is not supported yet (class support is a later phase)", d->name);
-    /* follower qualifiers consumed in declarator; ctor-initializer ':' dies */
+    int this_sid = qns[0] ? cpp_struct_find(P, qns) : -1;
+    bool is_out_method = this_sid >= 0;
+    bool is_ctor = is_out_method && !strcmp(shortname, qns);
+    /* follower qualifiers consumed in declarator */
     bool has_body = false;
     CppStmt *body = NULL;
     bool pure_or_defaulted = false;
-    if (cur()->kind == TOP_COLON)
-        cpp_die(cur()->line, "constructors are not supported yet");
+    CppCtorInit inits[32];
+    int ninits = 0;
+    memset(inits, 0, sizeof(inits));
+    if (cur()->kind == TOP_COLON) {
+        if (!is_ctor)
+            cpp_die(cur()->line, "constructor-initializer on a non-constructor");
+        parse_ctor_init_list(inits, &ninits);
+    }
     if (accept(TOP_ASSIGN)) {
         /* = 0 / = default / = delete */
+        pure_or_defaulted = is_ident("default");
         advance();
-        pure_or_defaulted = true;
         expect(TOP_SEMI, "';' after function declaration");
     } else if (cur()->kind == TOP_SEMI) {
         advance();
@@ -1639,29 +1911,47 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     ret.ptr += d->type.ptr;
     ret.is_ref = d->type.is_ref;
     ret.ndims = 0;
-    /* find or create */
+    if (is_ctor) ret = cpp_type_scalar(TY_VOID);
+    /* find or create (methods carry an implicit this parameter in the
+     * signature so in-class and out-of-line declarations mangle alike) */
     char mangled[256];
+    int this_off = is_out_method ? 1 : 0;
     {
         CppFunction probe;
         memset(&probe, 0, sizeof(probe));
+        probe.this_struct = -1;
         snprintf(probe.name, sizeof(probe.name), "%s", shortname);
         if (qns[0]) snprintf(probe.ns, sizeof(probe.ns), "%s", qns);
         else snprintf(probe.ns, sizeof(probe.ns), "%s", cur_ns);
-        probe.nparams = d->nparams;
+        probe.nparams = d->nparams + this_off;
         probe.variadic = d->variadic;
-        for (int i = 0; i < d->nparams; i++) probe.params[i] = d->params[i];
+        if (is_out_method) {
+            probe.params[0].type = cpp_type_scalar(TY_VOID);
+            probe.params[0].type.struct_id = this_sid;
+            probe.params[0].type.ptr = 1;
+            snprintf(probe.params[0].name, sizeof(probe.params[0].name), "this");
+        }
+        for (int i = 0; i < d->nparams; i++) probe.params[i + this_off] = d->params[i];
         if (cur_extern_c) probe.extern_id = -2;
         cpp_mangle_function(&probe, mangled, sizeof(mangled));
         CppFunction *existing = fn_find(probe.ns, probe.name, mangled);
         if (existing) {
             if (has_body && existing->defined)
                 cpp_die(cur()->line, "redefinition of '%s'", shortname);
-            /* merge default arguments */
+            /* merge default arguments (skipping the this slot) */
             for (int i = 0; i < d->nparams; i++)
-                if (d->params[i].deflt && !existing->params[i].deflt)
-                    existing->params[i].deflt = d->params[i].deflt;
+                if (d->params[i].deflt && !existing->params[i + this_off].deflt)
+                    existing->params[i + this_off].deflt = d->params[i].deflt;
             if (has_body) {
                 existing->body = body;
+                existing->defined = true;
+            }
+            if (ninits > 0) {
+                for (int i = 0; i < ninits; i++) existing->ctor_inits[i] = inits[i];
+                existing->nctor_inits = ninits;
+            }
+            if (pure_or_defaulted && is_ctor) {
+                existing->defaulted = true;
                 existing->defined = true;
             }
             return;
@@ -1672,14 +1962,33 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     if (qns[0]) snprintf(fn->ns, sizeof(fn->ns), "%s", qns);
     else snprintf(fn->ns, sizeof(fn->ns), "%s", cur_ns);
     fn->ret = ret;
-    fn->nparams = d->nparams;
+    fn->is_method = is_out_method;
+    fn->is_ctor = is_ctor;
+    fn->this_struct = this_sid;
+    fn->nparams = d->nparams + this_off;
+    if (is_out_method) {
+        fn->params[0].type = cpp_type_scalar(TY_VOID);
+        fn->params[0].type.struct_id = this_sid;
+        fn->params[0].type.ptr = 1;
+        snprintf(fn->params[0].name, sizeof(fn->params[0].name), "this");
+    }
     fn->variadic = d->variadic;
-    for (int i = 0; i < d->nparams; i++) fn->params[i] = d->params[i];
+    for (int i = 0; i < d->nparams; i++) fn->params[i + this_off] = d->params[i];
     fn->body = body;
-    fn->defined = has_body;
+    fn->defined = has_body || (pure_or_defaulted && is_ctor);
+    fn->defaulted = pure_or_defaulted && is_ctor;
+    for (int i = 0; i < ninits; i++) fn->ctor_inits[i] = inits[i];
+    fn->nctor_inits = ninits;
     if (cur_extern_c) fn->extern_id = -2;
     cpp_mangle_function(fn, fn->mangled, sizeof(fn->mangled));
-    (void)pure_or_defaulted;
+    if (is_out_method) {
+        CppStruct *s = &P->structs[this_sid];
+        bool present = false;
+        for (int i = 0; i < s->nmethods; i++)
+            if (!strcmp(P->fns[s->method_ids[i]].mangled, fn->mangled)) present = true;
+        if (!present && s->nmethods < 64)
+            s->method_ids[s->nmethods++] = (int)(fn - P->fns);
+    }
     (void)flags;
 }
 
@@ -1691,6 +2000,23 @@ static void parse_general_decl(void) {
     CppType base = parse_decl_type(&flags, &defined);
     if (tok_pos == save) cpp_die(cur()->line, "expected declaration");
     if (accept(TOP_SEMI)) return; /* standalone type definition */
+    /* out-of-line constructor with no return type: S::S(params) ... */
+    if (base.struct_id >= 0 && cur()->kind == TOP_COLONCOLON &&
+        tok_at(1)->kind == TOP_IDENT &&
+        !strcmp(tok_at(1)->text, P->structs[base.struct_id].name) &&
+        tok_at(2)->kind == TOP_LPAREN) {
+        Declarator d;
+        memset(&d, 0, sizeof(d));
+        snprintf(d.name, sizeof(d.name), "%s::%s", P->structs[base.struct_id].name,
+                 P->structs[base.struct_id].name);
+        d.type = cpp_type_scalar(TY_VOID);
+        d.is_function = true;
+        advance(); /* :: */
+        advance(); /* ctor name */
+        parse_params(d.params, &d.nparams, &d.variadic);
+        register_function_from(&d, base, &flags);
+        return;
+    }
     Declarator d;
     parse_declarator(&d, true);
     if (d.is_function) {
@@ -1705,7 +2031,25 @@ static void parse_general_decl(void) {
         type.ndims = d.type.ndims;
         memcpy(type.dims, d.type.dims, sizeof(type.dims));
         if (base.is_const) type.is_const = 1;
-        CppExpr *init = parse_initializer(&type);
+        CppExpr *init = NULL;
+        CppExpr **ctor_args = NULL;
+        int nctor_args = 0;
+        bool has_ctor_args = false;
+        if (cur()->kind == TOP_LPAREN) {
+            has_ctor_args = true;
+            advance();
+            ctor_args = cpp_alloc(sizeof(CppExpr *) * 64);
+            if (cur()->kind != TOP_RPAREN) {
+                for (;;) {
+                    if (nctor_args >= 64) cpp_die(cur()->line, "too many constructor arguments");
+                    ctor_args[nctor_args++] = parse_assign_expr();
+                    if (!accept(TOP_COMMA)) break;
+                }
+            }
+            expect(TOP_RPAREN, "')' in direct initializer");
+        } else {
+            init = parse_initializer(&type);
+        }
         resolve_dims(&type, d.size_exprs, d.nsize, cur()->line);
         if (type.ndims > 0 && type.dims[0] < 0) {
             if (init && init->kind == CE_INITLIST) type.dims[0] = init->nargs;
@@ -1720,6 +2064,8 @@ static void parse_general_decl(void) {
         else snprintf(g->ns, sizeof(g->ns), "%s", cur_ns);
         g->type = type;
         g->init = init;
+        g->ctor_args = ctor_args;
+        g->nctor_args = has_ctor_args ? nctor_args : -1;
         for (int si = 0; si < CPP_MAX_DIMS; si++) g->size_exprs[si] = d.size_exprs[si];
         g->is_static = flags.is_static;
         if (flags.is_typedef) {

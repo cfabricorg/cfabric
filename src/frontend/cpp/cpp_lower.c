@@ -31,6 +31,7 @@ static int nvars;
 static int scope_base[128];
 static int nscopes;
 static CppType cur_ret;
+static int cur_this_struct = -1;
 static bool cur_ret_is_ref;
 static bool cur_is_main;
 static int noemit;
@@ -914,6 +915,18 @@ static CppValue lower_lvalue(CppExpr *e) {
         bool found;
         cpp_const_lookup(TU, e->name, &found);
         if (found) cpp_die(e->line, "'%s' is a constant, not assignable", e->name);
+        if (cur_this_struct >= 0 && !strstr(e->name, "::")) {
+            CppStruct *s = &TU->structs[cur_this_struct];
+            for (int i = 0; i < s->nfields; i++) {
+                if (!strcmp(s->fields[i].name, e->name)) {
+                    CppVar *tv = var_lookup("this");
+                    if (!tv) break;
+                    uint16_t base = load_at(stack_addr(tv->off), &tv->type, 0);
+                    return make_lvalue(add_off(base, (int32_t)s->fields[i].offset),
+                                       s->fields[i].type);
+                }
+            }
+        }
         cpp_die(e->line, "undeclared identifier '%s'", e->name);
     }
     case CE_INDEX: {
@@ -975,6 +988,13 @@ static CppValue lower_lvalue(CppExpr *e) {
             if (!strcmp(strct->fields[i].name, mname)) field = &strct->fields[i];
         if (!field) cpp_die(e->line, "struct '%s' has no member '%s'", strct->name, mname);
         return make_lvalue(add_off(base_addr, (int32_t)field->offset), field->type);
+    }
+    case CE_THIS: {
+        CppVar *v = var_lookup("this");
+        if (!v || v->is_global) cpp_die(e->line, "'this' outside a member function");
+        CppType st = v->type;
+        st.ptr = 0;
+        return make_lvalue(load_at(stack_addr(v->off), &v->type, 0), st);
     }
     case CE_CAST:
         if (e->type.is_ref) {
@@ -1185,10 +1205,134 @@ static bool lower_io_chain(CppExpr *e) {
     return true;
 }
 
+static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs) {
+    if (sid < 0) return NULL;
+    CppStruct *s = &TU->structs[sid];
+    CppFunction *best = NULL;
+    int best_score = 1 << 28;
+    for (int i = 0; i < s->nmethods; i++) {
+        CppFunction *fn = &TU->fns[s->method_ids[i]];
+        if (strcmp(fn->name, mname)) continue;
+        int explicit_params = fn->nparams - 1; /* skip this */
+        int min_args = explicit_params;
+        while (min_args > 0 && fn->params[min_args /* +1 for this */].deflt) min_args--;
+        if (!fn->variadic && (nargs < min_args || nargs > explicit_params)) continue;
+        int score = 0;
+        for (int a = 0; a < nargs && a < explicit_params; a++)
+            score += arg_type_score(&fn->params[a + 1].type, &argt[a]);
+        if (score < best_score) {
+            best_score = score;
+            best = fn;
+        }
+    }
+    return best;
+}
+
+static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
+                               CppExpr **args, int nargs, int line) {
+    uint16_t wires[128];
+    CppType types[128];
+    int nw = 0;
+    wires[nw] = this_addr;
+    types[nw] = fn->params[0].type;
+    nw++;
+    for (int i = 1; i < fn->nparams; i++) {
+        CppParam *p = &fn->params[i];
+        int ai = i - 1;
+        if (ai < nargs) {
+            if (p->type.is_ref) {
+                CppValue lv = lower_lvalue(args[ai]);
+                wires[nw] = lv.addr;
+                types[nw] = p->type;
+                types[nw].is_ref = 0;
+                types[nw].ptr++;
+            } else if (p->type.struct_id >= 0 && p->type.ptr == 0 && p->type.ndims == 0) {
+                cpp_die(line, "passing structs by value is not supported yet");
+            } else if (p->type.ndims > 0) {
+                CppValue lv = lower_lvalue(args[ai]);
+                wires[nw] = lv.addr;
+                types[nw] = decay_type(&p->type);
+            } else {
+                CppValue v = lower_expr(args[ai]);
+                CppType pt = p->type;
+                uint16_t w = rvalue_of(v);
+                if (pt.ptr == 0 && pt.ndims == 0)
+                    w = convert_wire(w, &v.type, &pt, line);
+                wires[nw] = w;
+                types[nw] = pt;
+            }
+        } else if (p->deflt) {
+            CppValue v = lower_expr(p->deflt);
+            wires[nw] = convert_wire(rvalue_of(v), &v.type, &p->type, line);
+            types[nw] = p->type;
+        } else {
+            wires[nw] = const_int(0);
+            types[nw] = p->type;
+        }
+        nw++;
+    }
+    for (int i = fn->nparams - 1; i < nargs; i++) {
+        CppValue v = lower_expr(args[i]);
+        wires[nw] = rvalue_of(v);
+        types[nw] = v.type;
+        nw++;
+    }
+    CppType ret = fn->ret;
+    if (fn->is_ctor) ret = cpp_type_scalar(TY_VOID);
+    if (fn->defined && fn->core >= 0 && !fn->defaulted)
+        return emit_call(OP_CORE_CALL, fn->core, &ret, wires, types, nw, nw, false, line);
+    if (fn->defaulted)
+        return const_int(0);
+    int ext = extern_for_function(fn);
+    return emit_call(OP_EXTERN_CALL, ext, &ret, wires, types, nw, fn->nparams, fn->variadic, line);
+}
+
+static CppValue wrap_call_result(CppFunction *fn, uint16_t w, int line) {
+    CppType ret = fn->ret;
+    if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
+        cpp_die(line, "functions returning structs by value are not supported yet");
+    if (ret.is_ref) {
+        CppType lt = ret;
+        lt.is_ref = 0;
+        if (ret.ptr > 0) lt.ptr--;
+        return make_lvalue(w, lt);
+    }
+    return make_value(w, ret);
+}
+
 static CppValue lower_call(CppExpr *e) {
     CppExpr *callee = e->a;
-    if (callee->kind == CE_MEMBER)
-        cpp_die(e->line, "member-function calls are not supported yet (class support is a later phase)");
+    if (callee->kind == CE_MEMBER) {
+        bool arrow = callee->name[0] == '-';
+        const char *mname = callee->name + (arrow ? 2 : 1);
+        CppType argt2[128];
+        for (int i = 0; i < e->nargs; i++) {
+            noemit++;
+            CppValue v = lower_expr(e->args[i]);
+            noemit--;
+            argt2[i] = v.type;
+        }
+        uint16_t addr;
+        int sid;
+        if (arrow) {
+            CppValue pv = lower_expr(callee->a);
+            CppType et = elem_type(&pv.type);
+            sid = et.struct_id;
+            addr = rvalue_of(pv);
+        } else {
+            CppValue lv = lower_lvalue(callee->a);
+            sid = lv.type.struct_id;
+            addr = lv.addr;
+        }
+        if (sid < 0)
+            cpp_die(e->line, "member call on a non-struct value");
+        CppFunction *method = find_method(sid, mname, argt2, e->nargs);
+        if (!method)
+            cpp_die(e->line, "no member function '%s' in struct '%s'", mname,
+                    TU->structs[sid].name);
+        uint16_t w = call_method_fn(method, addr, e->args, e->nargs, e->line);
+        return wrap_call_result(method, w, e->line);
+    }
     if (callee->kind != CE_IDENT && callee->kind != CE_SCOPE_IDENT) {
         /* function pointers etc */
         CppValue cv = lower_expr(callee);
@@ -1239,6 +1383,17 @@ static CppValue lower_call(CppExpr *e) {
         if (score < best_score) {
             best_score = score;
             best = fn;
+        }
+    }
+    if (!best && cur_this_struct >= 0 && !strstr(full, "::")) {
+        CppFunction *method = find_method(cur_this_struct, plain, argt, e->nargs);
+        if (method) {
+            CppVar *tv = var_lookup("this");
+            if (tv) {
+                uint16_t taddr = load_at(stack_addr(tv->off), &tv->type, 0);
+                uint16_t w = call_method_fn(method, taddr, e->args, e->nargs, e->line);
+                return wrap_call_result(method, w, e->line);
+            }
         }
     }
     if (best) {
@@ -1394,7 +1549,16 @@ static CppValue lower_expr(CppExpr *e) {
         bool found;
         int64_t cv = cpp_const_lookup(TU, e->name, &found);
         if (found) return make_value(const_int(cv), cpp_type_scalar(TY_I32));
-        /* std:: names that degrade to C library functions in value position */
+        if (cur_this_struct >= 0 && !strstr(e->name, "::")) {
+            /* unqualified member field of the enclosing struct */
+            CppStruct *ms = &TU->structs[cur_this_struct];
+            for (int i = 0; i < ms->nfields; i++) {
+                if (!strcmp(ms->fields[i].name, e->name)) {
+                    CppValue lv = lower_lvalue(e);
+                    return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
+                }
+            }
+        }
         cpp_die(e->line, "undeclared identifier '%s'", e->name);
     }
     case CE_BIN: {
@@ -1655,7 +1819,34 @@ static CppValue lower_expr(CppExpr *e) {
         uint16_t aws[2] = {const_int(1), total};
         CppType ats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
         uint16_t addr = emit_extern_call("calloc", aws, ats, 2, e->line);
-        if (e->a) {
+        bool ctor_handled = false;
+        if (et.struct_id >= 0 && et.ptr == 0 && !e->b) {
+            CppStruct *strct = &TU->structs[et.struct_id];
+            CppExpr **use_args = e->args;
+            int use_n = e->nargs;
+            if (use_n == 0 && e->a && e->a->kind == CE_INITLIST) {
+                use_args = e->a->args;
+                use_n = e->a->nargs;
+            }
+            CppType argt4[128];
+            for (int i = 0; i < use_n; i++) {
+                noemit++;
+                CppValue av = lower_expr(use_args[i]);
+                noemit--;
+                argt4[i] = av.type;
+            }
+            CppFunction *ctor = find_method(et.struct_id, strct->name, argt4, use_n);
+            if (ctor && ctor->is_ctor) {
+                (void)call_method_fn(ctor, addr, use_args, use_n, e->line);
+                ctor_handled = true;
+            } else if (e->a && e->a->kind == CE_INITLIST &&
+                       !(e->nargs > 0 && e->args && e->args[0] == e->a)) {
+                /* aggregate-style braced initialization */
+                store_init(addr, &et, e->a, e->line);
+                ctor_handled = true;
+            }
+        }
+        if (e->a && !ctor_handled) {
             if (et.ndims > 0 || e->b) {
                 int64_t zv;
                 if (cpp_const_eval_expr(e->a, &zv) && zv == 0) {
@@ -1688,8 +1879,11 @@ static CppValue lower_expr(CppExpr *e) {
     }
     case CE_INITLIST:
         cpp_die(e->line, "initializer list in this context is not supported yet");
-    case CE_THIS:
-        cpp_die(e->line, "'this' is not supported yet (member functions are a later phase)");
+    case CE_THIS: {
+        CppVar *v = var_lookup("this");
+        if (!v || v->is_global) cpp_die(e->line, "'this' outside a member function");
+        return make_value(load_at(stack_addr(v->off), &v->type, 0), v->type);
+    }
     default:
         cpp_die(e->line, "unsupported expression");
     }
@@ -1764,18 +1958,56 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         }
         return;
     }
-    if (type.struct_id >= 0) {
+    if (type.struct_id >= 0 && type.ptr == 0) {
         uint32_t sz = cpp_type_size(&type);
         uint32_t off = stack_alloc(sz, cpp_type_align(&type));
         CppVar *v = var_push(cd->name, type);
         v->off = off;
-        if (cd->init) {
-            uint16_t addr = stack_addr(off);
-            CppExpr *init = cd->init;
-            if (init->kind == CE_CAST && init->a && init->a->kind == CE_INITLIST)
-                init = init->a;
+        uint16_t addr = stack_addr(off);
+        /* constructor selection */
+        CppStruct *strct = &TU->structs[type.struct_id];
+        CppFunction *any_ctor = NULL;
+        for (int i = 0; i < strct->nmethods; i++) {
+            CppFunction *mf = &TU->fns[strct->method_ids[i]];
+            if (mf->is_ctor && (mf->defined || mf->defaulted)) any_ctor = mf;
+        }
+        CppExpr **cargs = cd->ctor_args;
+        int ncargs = cd->nctor_args;
+        CppExpr *init = cd->init;
+        if (init && init->kind == CE_CAST && init->a && init->a->kind == CE_INITLIST)
+            init = init->a;
+        bool init_is_list = init && init->kind == CE_INITLIST;
+        if (ncargs >= 0 || (any_ctor && init_is_list)) {
+            CppExpr **use_args = cargs;
+            int use_n = ncargs;
+            if (use_n < 0) {
+                use_args = init->args;
+                use_n = init->nargs;
+            }
+            CppType argt3[128];
+            for (int i = 0; i < use_n; i++) {
+                noemit++;
+                CppValue av = lower_expr(use_args[i]);
+                noemit--;
+                argt3[i] = av.type;
+            }
+            CppFunction *ctor = find_method(type.struct_id, strct->name, argt3, use_n);
+            /* find_method matches by name; ctors are named after the struct */
+            if (!ctor || !ctor->is_ctor)
+                cpp_die(line, "no matching constructor for '%s'", strct->name);
+            zero_fill(addr, sz, line);
+            (void)call_method_fn(ctor, addr, use_args, use_n, line);
+        } else if (cd->init) {
+            if (any_ctor && init_is_list)
+                cpp_die(line, "aggregate initialization of '%s' which has a constructor", strct->name);
             zero_fill(addr, sz, line);
             store_init(addr, &type, init, line);
+        } else {
+            CppFunction *ctor = find_method(type.struct_id, strct->name, NULL, 0);
+            if (ctor && ctor->is_ctor && (ctor->defined || ctor->defaulted)) {
+                zero_fill(addr, sz, line);
+                (void)call_method_fn(ctor, addr, NULL, 0, line);
+            }
         }
         return;
     }
@@ -2047,6 +2279,7 @@ static void lower_function(CppFunction *fn) {
     core = c;
     bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
     cur_ret = is_main ? cpp_type_scalar(TY_I32) : fn->ret;
+    cur_this_struct = fn->this_struct;
     cur_ret_is_ref = fn->ret.is_ref && !is_main;
     cur_is_main = is_main;
     (void)cur_is_main;
@@ -2107,6 +2340,47 @@ static void lower_function(CppFunction *fn) {
             store_at(stack_addr(off), &vt, 0, w);
         }
     }
+    /* constructor member initializers run before the body */
+    if (fn->is_ctor && !fn->defaulted && fn->nctor_inits > 0) {
+        CppVar *tv = var_lookup("this");
+        uint16_t taddr = tv ? load_at(stack_addr(tv->off), &tv->type, 0) : WIRE_NONE;
+        CppStruct *strct = &TU->structs[fn->this_struct];
+        for (int i = 0; i < fn->nctor_inits; i++) {
+            CppCtorInit *ci = &fn->ctor_inits[i];
+            CppField *field = NULL;
+            for (int fi = 0; fi < strct->nfields; fi++)
+                if (!strcmp(strct->fields[fi].name, ci->field)) field = &strct->fields[fi];
+            if (field) {
+                uint16_t dest = add_off(taddr, (int32_t)field->offset);
+                if (ci->expr) {
+                    store_init(dest, &field->type, ci->expr, 0);
+                } else if (ci->nargs == 1) {
+                    store_init(dest, &field->type, ci->args[0], 0);
+                } else if (ci->nargs > 1 && field->type.struct_id >= 0) {
+                    CppFunction *ctor = find_method(field->type.struct_id,
+                        TU->structs[field->type.struct_id].name, NULL, ci->nargs);
+                    if (!ctor || !ctor->is_ctor)
+                        cpp_die(0, "no matching constructor for member '%s'", ci->field);
+                    (void)call_method_fn(ctor, dest, ci->args, ci->nargs, 0);
+                } else {
+                    store_init(dest, &field->type, NULL, 0);
+                }
+                continue;
+            }
+            /* base-class initializer: the base subobject starts at offset 0
+             * in our flattened layout */
+            int bid = cpp_struct_find(TU, ci->field);
+            if (bid >= 0) {
+                CppFunction *ctor = find_method(bid, ci->field, NULL, ci->nargs);
+                if (!ctor || !ctor->is_ctor)
+                    cpp_die(0, "no matching base constructor for '%s'", ci->field);
+                (void)call_method_fn(ctor, taddr, ci->args, ci->nargs, 0);
+                continue;
+            }
+            cpp_die(0, "constructor initializer '%s' is not a member of '%s'",
+                    ci->field, strct->name);
+        }
+    }
     lower_stmt(fn->body);
     /* fallthrough return */
     if (cur_ret_is_ref) {
@@ -2130,6 +2404,16 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
         CppType *type = &g->type;
         if (type->base == 0xFFFE)
             cpp_die(0, "cpp: global '%s' has an unsupported std type (mini-STL types arrive in a later phase)", g->name);
+        if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
+            CppStruct *strct = &TU->structs[type->struct_id];
+            for (int i = 0; i < strct->nmethods; i++) {
+                CppFunction *mf = &TU->fns[strct->method_ids[i]];
+                if (mf->is_ctor && mf->defined)
+                    cpp_die(0, "cpp: global '%s' has a constructor (globals with constructors are not supported yet)", g->name);
+            }
+        }
+        if (g->nctor_args >= 0)
+            cpp_die(0, "cpp: global '%s' uses constructor arguments (not supported yet)", g->name);
         if (type->ndims > 0 && type->dims[0] < 0) {
             if (g->init && g->init->kind == CE_INITLIST) type->dims[0] = g->init->nargs;
             else if (g->init && g->init->kind == CE_STR) type->dims[0] = (int32_t)g->init->slen + 1;

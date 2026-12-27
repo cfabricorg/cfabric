@@ -86,12 +86,40 @@ CASES = [
      '  std::cout << d << " " << b << " " << (int)d << std::endl;\n'
      '  return b ? 0 : 1; }\n',
      "", "3.5 1 3\n", 0),
+    ("methods",
+     '#include <iostream>\n'
+     'struct Counter {\n'
+     '  int v;\n'
+     '  Counter(int start) : v(start) {}\n'
+     '  int get() const { return v; }\n'
+     '  void add(int d) { v += d; this->v += 0; }\n'
+     '  int twice();\n'
+     '};\n'
+     'int Counter::twice() { return v * 2; }\n'
+     'struct Base { int a; };\n'
+     'struct Derived : Base { int c; };\n'
+     'int main() {\n'
+     '  Counter c(10);\n'
+     '  c.add(5);\n'
+     '  Derived d; d.a = 1; d.c = 2;\n'
+     '  std::cout << c.get() << " " << c.twice() << " " << d.a + d.c << std::endl;\n'
+     '  return c.get() == 15 && c.twice() == 30 ? 0 : 1; }\n',
+     "", "15 30 3\n", 0),
+    ("new-struct",
+     '#include <iostream>\n'
+     'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
+     'int main() {\n'
+     '  Node *n = new Node(9);\n'
+     '  std::cout << n->get() << std::endl;\n'
+     '  delete n;\n'
+     '  return 0; }\n',
+     "", "9\n", 0),
 ]
 
 FAIL_CASES = [
-    ("member-function",
-     'struct S { int f() { return 1; } };\nint main() { S s; return s.f(); }\n',
-     "member functions are not supported yet"),
+    ("operator-overload",
+     'struct S { int v; S operator+(S o) { return o; } };\nint main() { return 0; }\n',
+     "operator overloading is not supported yet"),
     ("template",
      'template <typename T> T id(T v) { return v; }\nint main() { return id(1); }\n',
      "templates are not supported yet"),

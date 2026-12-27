@@ -43,6 +43,8 @@ typedef struct CppStruct {
     char name[128];
     CppField fields[CPP_MAX_FIELDS];
     int nfields;
+    int method_ids[64];
+    int nmethods;
     uint32_t size;
     uint32_t align;
     int ir_id;            /* TY_STRUCT_BASE + ir_id */
@@ -91,6 +93,8 @@ struct CppDeclarator {
     char name[128];
     CppType type;
     CppExpr *init;        /* NULL, CE_INITLIST, or a scalar/string init */
+    CppExpr **ctor_args;  /* direct-initialisation argument list, if any */
+    int nctor_args;
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
     bool is_ref;          /* deduced from parsed declarator (&) */
@@ -117,9 +121,19 @@ typedef struct CppParam {
     CppExpr *deflt;
 } CppParam;
 
+typedef struct CppCtorInit {
+    char field[128];
+    CppExpr *expr;        /* NULL for a braced member initializer list */
+    CppExpr **args;
+    int nargs;
+} CppCtorInit;
+
 typedef struct CppFunction {
     char name[128];
     char ns[128];
+    bool is_method;
+    bool is_ctor;
+    int this_struct;      /* struct index for methods/ctors, else -1 */
     CppType ret;
     CppParam params[CPP_MAX_PARAMS];
     int nparams;
@@ -128,6 +142,9 @@ typedef struct CppFunction {
     int core;             /* IR core id, -1 until registered */
     int extern_id;        /* declared-but-undefined: extern symbol id or -1 */
     bool defined;
+    bool defaulted;       /* = default (trivial body) */
+    CppCtorInit ctor_inits[32];
+    int nctor_inits;
     char mangled[256];
 } CppFunction;
 
@@ -136,6 +153,8 @@ typedef struct CppGlobal {
     char ns[128];
     CppType type;
     CppExpr *init;
+    CppExpr **ctor_args;
+    int nctor_args;
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
     uint32_t off;
