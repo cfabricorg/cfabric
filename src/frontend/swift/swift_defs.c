@@ -1057,8 +1057,14 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!annotated || p->lex.t.kind != SW_ID)
             sw_die(token.line, "expected an enum case with an explicit type");
         token = p->lex.t;
-        token.kind = SW_ENUM_DEFAULT;
-        if (parameter) sw_resolve_enum_default(p, type, &token);
+        SwStaticLet *item = parameter ? sw_static_let(p, type, token.text) : NULL;
+        if (item && !item->task_local) {
+            if (item->type != type) sw_die(token.line, "static default has the wrong type");
+            token = item->literal;
+        } else {
+            token.kind = SW_ENUM_DEFAULT;
+            if (parameter) sw_resolve_enum_default(p, type, &token);
+        }
         inferred = type;
     } else if (token.kind == SW_SYM && !strcmp(token.text, "[")) {
         sw_next(&p->lex);

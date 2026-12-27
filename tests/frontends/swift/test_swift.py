@@ -1633,6 +1633,27 @@ print(s.item, s.level, n.item, n.level)
     r = compiler("--lang=swift", "-e", source.replace("self.level = offset + 2", ""))
     assert r.returncode != 0 and "uninitialized field 'level'" in r.stderr, r.stderr
 
+def check_context_static_default():
+    source = """struct Coding {
+    static let `default` = Coding(name: "json")
+    let name: String
+}
+struct Store<T> {
+    let item: T
+    let coding: Coding
+    init(item: T, coding: Coding = .default) {
+        self.item = item
+        self.coding = coding
+    }
+}
+let a = Store<Int>(item: 7)
+let b = Store<Int>(item: 8, coding: Coding(name: "custom"))
+print(a.coding.name, b.coding.name)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "json custom\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4620,6 +4641,7 @@ def run_fast_tier(s2_cases):
     check_implicit_generic()
     check_generic_static_getter()
     check_generic_init()
+    check_context_static_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
