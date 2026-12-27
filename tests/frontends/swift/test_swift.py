@@ -8064,6 +8064,19 @@ print(millis(1.2345), Int(-2.75), Int(Float(8.9)))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enumerated():
+    source = r"""let names = ["a","b","c"]
+for (i, name) in names.enumerated() where i > 0 { print(i, name) }
+for pair in [3,4].enumerated() { print(pair.offset, pair.element) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 b\n2 c\n0 3\n1 4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11412,6 +11425,7 @@ def run_fast_tier(s2_cases):
     check_optional_memberwise()
     check_lock_guard()
     check_truncate_int()
+    check_enumerated()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
