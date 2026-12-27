@@ -2725,6 +2725,10 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
             return sw_decimal_int(p, line);
+        for (int i = 0; i < p->c_constant_count; i++) {
+            if (strcmp(tok.text, p->c_constants[i].name) || sw_find_var(p, tok.text)) continue;
+            return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(p->c_constants[i].value)}};
+        }
         if (p->imports_power && !sw_find_var(p, tok.text) &&
             (!strcmp(tok.text, "kIOPMAssertionLevelOff") || !strcmp(tok.text, "kIOPMAssertionLevelOn") ||
              !strcmp(tok.text, "kIOReturnSuccess"))) {

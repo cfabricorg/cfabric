@@ -595,6 +595,9 @@ typedef struct {
     uint32_t actor_tid_off;
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
+    int c_constant_count, c_module_count;
+    struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
+    char c_modules[SW_MAX_C_MODULES][64];
     int imports_foundation;
     int dynamic_lookup;
     int main_actor_class, main_actor_protocol, in_main_actor, observable_class;

@@ -3426,6 +3426,31 @@ print(store.value.count)
     assert r.returncode == 0 and r.stdout == "12\n", (r.stdout, r.stderr)
 
 
+def check_c_enum_import():
+    with tempfile.TemporaryDirectory() as tmp:
+        include = Path(tmp) / "Events" / "include"
+        include.mkdir(parents=True)
+        header = include / "events.h"
+        header.write_text("""#ifndef EVENTS_H
+#define EVENTS_H
+// enum { IGNORED };
+enum { FIRST = 1, SECOND, END = 0x10, NEXT };
+#ifdef OTHER
+enum { OTHER_EVENT };
+#endif
+#endif
+""")
+        source = "import Events\nimport Events\nprint(FIRST, SECOND, NEXT)"
+        r = compiler("-I", tmp, "--lang=swift", "-e", source)
+        assert r.returncode == 0 and r.stdout == "1 2 17\n", (r.stdout, r.stderr)
+        for hidden in ["OTHER_EVENT", "IGNORED"]:
+            r = compiler("-I", tmp, "--lang=swift", "-e", source.replace("FIRST", hidden))
+            assert r.returncode != 0, r.stdout
+        header.write_text("enum { FIRST = 1 << 2 };")
+        r = compiler("-I", tmp, "--lang=swift", "-e", source)
+        assert r.returncode != 0 and "unsupported C enum expression" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6520,6 +6545,7 @@ def run_fast_tier(s2_cases):
     check_isolated_protocol()
     check_isolated_requirement()
     check_refined_generic()
+    check_c_enum_import()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

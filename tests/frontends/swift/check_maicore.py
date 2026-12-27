@@ -584,7 +584,7 @@ def target_files(sources, target):
 
 
 def first_error(files, tmp, sources):
-    run = subprocess.run([COMPILER, "-c", "-o", tmp / "unit.o", *files],
+    run = subprocess.run([COMPILER, "-I", sources, "-c", "-o", tmp / "unit.o", *files],
                          cwd=sources, capture_output=True, text=True, timeout=60)
     if run.returncode < 0:
         raise SystemExit(f"{files[0]}: compiler exited with signal {-run.returncode}")
