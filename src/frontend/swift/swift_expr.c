@@ -4343,6 +4343,16 @@ SwVal sw_primary(SwiftParser *p) {
 
 
 
+static void sw_callback_argument(SwiftParser *p, SwVal *arg, SwVal actual, int type_id, int native, int line) {
+    if (actual.n != sw_type_nvals(p, type_id)) sw_die(line, "wrong callback argument shape");
+    int indirect = native && sw_indirect_value(actual.n);
+    if (arg->n + (indirect ? 1 : actual.n) > MAX_CALL_ARGS)
+        sw_die(line, "too many flattened callback arguments");
+    int first = !native && sw_is_optional(p, type_id);
+    if (indirect) arg->n += sw_pack_value(p, &actual, arg->w + arg->n, 1, line);
+    else for (int i = first; i < actual.n; i++) arg->w[arg->n++] = actual.w[i];
+}
+
 static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int line) {
     if (optional) sw_expect_sym(p, "?");
     sw_expect_sym(p, "(");
@@ -4377,13 +4387,7 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
             SwType part = p->types[param];
             int type_id = part.kind == SW_T_PARAM_LIST ? part.ref : param;
             SwVal actual = sw_convert(p, sw_typed_expr(p, type_id), type_id, line);
-            if (actual.n != sw_type_nvals(p, type_id)) sw_die(line, "wrong callback argument shape");
-            int indirect = p->types[type].kind != SW_T_C_CALLBACK && sw_indirect_value(actual.n);
-            if (arg.n + (indirect ? 1 : actual.n) > MAX_CALL_ARGS)
-                sw_die(line, "too many flattened callback arguments");
-            int first = p->types[type].kind == SW_T_C_CALLBACK && sw_is_optional(p, type_id);
-            if (indirect) arg.n += sw_pack_value(p, &actual, arg.w + arg.n, 1, line);
-            else for (int i = first; i < actual.n; i++) arg.w[arg.n++] = actual.w[i];
+            sw_callback_argument(p, &arg, actual, type_id, p->types[type].kind != SW_T_C_CALLBACK, line);
             if (part.kind != SW_T_PARAM_LIST) break;
             sw_expect_sym(p, ",");
             param = part.inner;
@@ -4633,6 +4637,21 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
                 if (init->nparams == 1 && init->types[0] == item.type && !strcmp(init->labels[0], label.text))
                     return sw_call_initializer(p, type, 0, line, list, init, owner.text, &item, 1);
             sw_die(line, "no matching unary initializer for '%s'", owner.text);
+        }
+    }
+    SwVar *local = sw_find_var(p, owner.text);
+    if (local && local->type >= 0 && !strcmp(look.t.text, ")")) {
+        SwType callback = p->types[local->type];
+        if (callback.kind == SW_T_CALLBACK || callback.kind == SW_T_C_CALLBACK ||
+            callback.kind == SW_T_MAIN_CALLBACK) {
+            if (callback.kind == SW_T_MAIN_CALLBACK && !p->in_top_level && !p->in_main_actor)
+                sw_die(line, "calling a @MainActor callback requires main actor isolation");
+            if (callback.ref != item.type + 1) sw_die(line, "expected a function of one transform argument");
+            sw_next(&p->lex);
+            int native = callback.kind != SW_T_C_CALLBACK;
+            SwVal arg = {0};
+            sw_callback_argument(p, &arg, item, item.type, native, line);
+            return sw_call_callback(p, sw_read_var(p, local).w[0], arg, callback.inner, line, native);
         }
     }
     SwVar *receiver = sw_find_var(p, "self");

@@ -10938,6 +10938,26 @@ print([1].map(describe).joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_callback_transform():
+    source = r"""func double(_ value: Int) -> Int { value * 2 }
+func project(_ n: Int?, _ convert: (Int) -> Int) -> Int {
+    n.map(convert) ?? -1
+}
+func collect(_ values: [Int], _ convert: (Int) -> Int) -> [Int] {
+    values.map(convert)
+}
+print(project(nil, double))
+print(project(6, double))
+print(collect([5,6], double)[0])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-1\n12\n10\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14445,6 +14465,7 @@ def run_fast_tier(s2_cases):
     check_string_last()
     check_unicode_name()
     check_static_transform()
+    check_callback_transform()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
