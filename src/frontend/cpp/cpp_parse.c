@@ -107,6 +107,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic);
 static int register_fn_sig(CppParam *params, int nparams, bool variadic);
 static bool fn_ptr_type_for_name(const char *qname, CppType *out);
 static bool fn_ptr_type_for_expr(CppExpr *e, CppType *out);
+static void append_operator_name(char *buf, size_t cap);
 static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
@@ -1022,13 +1023,21 @@ static CppExpr *parse_primary(void) {
         if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
         CppExpr *e = new_expr(CE_SCOPE_IDENT, line);
         snprintf(e->name, sizeof(e->name), "::%s", cur()->text);
-        advance();
+        {
+            bool seg_op9 = !strcmp(cur()->text, "operator");
+            advance();
+            if (seg_op9) append_operator_name(e->name, sizeof(e->name));
+        }
         while (cur()->kind == TOP_COLONCOLON) {
             advance();
             if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
             strncat(e->name, "::", sizeof(e->name) - strlen(e->name) - 1);
             strncat(e->name, cur()->text, sizeof(e->name) - strlen(e->name) - 1);
-            advance();
+            {
+                bool seg_op9 = !strcmp(cur()->text, "operator");
+                advance();
+                if (seg_op9) append_operator_name(e->name, sizeof(e->name));
+            }
         }
         if (cur()->kind == TOP_LT) {
             CppType targs[16];
@@ -1263,6 +1272,8 @@ static CppExpr *parse_primary(void) {
         advance();
         char full[768];
         snprintf(full, sizeof(full), "%s", name);
+        if (!strcmp(name, "operator"))
+            append_operator_name(full, sizeof(full));
         bool qualified = false;
         bool has_templ_elem = false;
         CppType templ_elem = cpp_type_scalar(TY_VOID);
@@ -1273,6 +1284,9 @@ static CppExpr *parse_primary(void) {
             strncat(full, cur()->text, sizeof(full) - strlen(full) - 1);
             qualified = true;
             advance();
+            if (strstr(full, "::operator") &&
+                !strcmp(full + strlen(full) - 10, "::operator"))
+                append_operator_name(full, sizeof(full));
             if (cur()->kind == TOP_LT) {
                 /* qualified template-id: ns::Template<args>::member */
                 {
@@ -2587,7 +2601,8 @@ static bool fn_sigs_equal_parse(int a, int b) {
     if (a == b) return true;
     if (a <= 0 || b <= 0 || a > P->nfn_sig || b > P->nfn_sig) return false;
     CppFnSig *sa = &P->fn_sigs[a - 1], *sb = &P->fn_sigs[b - 1];
-    if (sa->nparams != sb->nparams || sa->variadic != sb->variadic) return false;
+    if (sa->nparams != sb->nparams || sa->variadic != sb->variadic ||
+        sa->is_noexcept != sb->is_noexcept) return false;
     char ka[512], kb[512];
     sig_elem_key(&sa->ret, ka, sizeof(ka));
     sig_elem_key(&sb->ret, kb, sizeof(kb));
@@ -9273,7 +9288,7 @@ suffixes:
         } else break;
     }
     /* trailing qualifiers on functions */
-    if (d->is_function && cur()->kind == TOP_ARROW) {
+    if ((d->is_function || d->fn_sig) && cur()->kind == TOP_ARROW) {
         advance();
         SpecFlags tfl;
         memset(&tfl, 0, sizeof(tfl));
@@ -9284,10 +9299,14 @@ suffixes:
         else if (accept(TOP_AMP)) { d->trail_ret.is_ref = 1; d->trail_ret.ref_kind = 1; }
         d->has_trail_ret = true;
     }
-    if (d->is_function) {
+    if (d->is_function || d->fn_sig) {
         accept_ident("const");
         accept_ident("volatile");
-        if (accept_ident("noexcept")) d->is_noexcept = true;
+        if (accept_ident("noexcept")) {
+            d->is_noexcept = true;
+            if (d->fn_sig > 0 && d->fn_sig <= P->nfn_sig)
+                P->fn_sigs[d->fn_sig - 1].is_noexcept = true;
+        }
         if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN); /* noexcept(...) */
         accept_ident("override");
         accept_ident("final");

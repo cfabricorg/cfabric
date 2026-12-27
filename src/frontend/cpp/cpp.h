@@ -54,6 +54,7 @@ typedef struct {
     CppType params[CPP_MAX_PARAMS];
     int nparams;
     bool variadic;
+    bool is_noexcept; /* noexcept function type (distinct type) */
 } CppFnSig;
 
 enum CppAccess { CPP_ACC_PUBLIC = 0, CPP_ACC_PRIVATE = 1, CPP_ACC_PROTECTED = 2 };

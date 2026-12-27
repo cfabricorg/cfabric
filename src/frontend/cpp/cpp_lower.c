@@ -5027,7 +5027,8 @@ static bool fn_sigs_equal_lower(int a, int b) {
     if (a == b) return true;
     if (a <= 0 || b <= 0 || a > TU->nfn_sig || b > TU->nfn_sig) return false;
     CppFnSig *sa = &TU->fn_sigs[a - 1], *sb = &TU->fn_sigs[b - 1];
-    if (sa->nparams != sb->nparams || sa->variadic != sb->variadic) return false;
+    if (sa->nparams != sb->nparams || sa->variadic != sb->variadic ||
+        sa->is_noexcept != sb->is_noexcept) return false;
     if (!type_same_key(&sa->ret, &sb->ret)) return false;
     for (int i = 0; i < sa->nparams; i++)
         if (!type_same_key(&sa->params[i], &sb->params[i])) return false;
@@ -10590,7 +10591,7 @@ static void type_key_rec(const CppType *t, char *out, size_t cap, int depth) {
     if (t->fn_sig > 0 && TU && t->fn_sig <= TU->nfn_sig) {
         CppFnSig *sig = &TU->fn_sigs[t->fn_sig - 1];
         if (t->ptr > 0) strncat(out, "P", cap - strlen(out) - 1);
-        strncat(out, "F", cap - strlen(out) - 1);
+        strncat(out, sig->is_noexcept ? "Do" : "F", cap - strlen(out) - 1);
         type_key_rec(&sig->ret, out, cap, depth + 1);
         if (sig->nparams == 0) strncat(out, "v", cap - strlen(out) - 1);
         for (int i = 0; i < sig->nparams && i < CPP_MAX_PARAMS; i++)
