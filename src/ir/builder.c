@@ -168,9 +168,10 @@ static uint16_t va_storage(IPCore *core, uint16_t storage, uint32_t size, int li
 
 /* Stack words an IA-32 argument occupies: cdecl pushes everything, floating
  * point included, and the emitter counts 64-bit integers and fp64 as two
- * words.  Structs travel as their address (one word). */
+ * words.  Struct arguments are copied by value. */
 static unsigned x86_arg_words(CType type) {
-    if (ty_is_struct(type)) return 1;
+    if (ty_is_quad(type)) return 3;
+    if (ty_is_struct(type)) return (cf_type_size(type) + 3u) / 4u;
     if (ty_is_float(type)) return ty_is_f32(type) ? 1u : 2u;
     if (ty_is_wide_int(type)) return 2;
     return 1;

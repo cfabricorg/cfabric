@@ -186,7 +186,7 @@ static void emit_mem_store(LVal lv, uint16_t val_wire) {
          * copy must not be forwarded half-by-half. */
         uint8_t aux = ty_is_wide_int(lv.type) ? MEM_AUX_VOLATILE : volatile_mem_aux(lv.type);
         emit_object_copy(lval_address(lv), val_wire,
-                         ty_is_quad(lv.type) || ty_is_128int(lv.type) ? 16u : cf_wide_bytes(), aux, 0);
+                         cf_type_size(lv.type), aux, 0);
         return;
     }
     if (lv.kind == LV_BITFIELD) {
@@ -1374,7 +1374,7 @@ static ExprVal quad_increment(LVal lv, bool subtract, bool updated) {
     ExprVal old = lval_to_rval(lv);
     if (!updated) {
         uint16_t copy = quad_result_slot(old.type);
-        emit_struct_copy(copy, old.wire, 16);
+        emit_struct_copy(copy, old.wire, cf_type_size(old.type));
         old.wire = copy;
     }
     ExprVal one = {emit_const_int(1), make_type(TY_I32)};

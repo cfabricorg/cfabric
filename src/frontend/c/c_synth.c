@@ -744,13 +744,8 @@ static uint16_t complex_zero(CType elem) {
     return ty_is_f32(elem) ? emit_const_f32(0.0f) : emit_const_f64(0);
 }
 
-/* Copy a 16-byte quad object without depending on the initializer helpers. */
 static void complex_quad_copy(uint16_t dst, uint16_t src) {
-    for (int32_t off = 0; off < 16; off += 8) {
-        uint16_t word = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 0),
-                                  src, WIRE_NONE, WIRE_NONE, off);
-        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), dst, WIRE_NONE, word, off);
-    }
+    cf_ir_copy_bytes(dst, src, cf_type_size(make_type(TY_F128)), cf_ptr_size(), 65, 0, 0);
 }
 
 static int32_t complex_part_offset(CType type, bool imaginary) {
@@ -2549,7 +2544,7 @@ static void parse_glob_scalar_init(uint32_t off, CType ty) {
                 int64_t bits[2] = {0, 0};
                 cf_pack_extended(bits, parts[k]);
                 record_glob_init(off + (uint32_t)k * esz, MEM_I64, bits[0]);
-                record_glob_init(off + (uint32_t)k * esz + 8, MEM_I64, bits[1]);
+                record_glob_init(off + (uint32_t)k * esz + 8, esz == 12 ? MEM_U32 : MEM_I64, bits[1]);
             } else {
                 double d = (double)parts[k];
                 int64_t bits = 0;
@@ -2565,7 +2560,7 @@ static void parse_glob_scalar_init(uint32_t off, CType ty) {
         int64_t bits[2] = {0, 0};
         cf_pack_extended(bits, value);
         record_glob_init(off, MEM_I64, bits[0]);
-        record_glob_init(off + 8, MEM_I64, bits[1]);
+        record_glob_init(off + 8, cf_type_size(ty) == 12 ? MEM_U32 : MEM_I64, bits[1]);
         return;
     }
     int64_t val = parse_const_val_for_type(ty);
