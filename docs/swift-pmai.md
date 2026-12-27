@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentRuntime.swift:61` declares `var delegationTemplate: String?`. |
+| MaiCore | 147 | `AgentRuntime.swift:96` declares `nonisolated let supervisor: AgentSupervisor`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -56,12 +56,19 @@ Sendable classes and optional enum replies. Each actor instance has its
 own shared reference. Queued arguments are copied at send time, so a
 mutable capture can differ from Swift's scheduled child task.
 
-The declaration pass now reaches the first optional string in
-`AgentRuntime`. It records the child actor constructor, nested types,
-empty dictionaries, optional array and tuple caches, and the
-`InternetAccessPolicy()` default. Resolution of forward references and
-checking the actual `IndexedSources` initializer still depend on completing
-the declaration pass.
+The declaration pass now reaches the supervisor in `AgentRuntime`.
+`AgentSupervisor.swift` declares this actor later. The initializer takes
+a supervisor argument with an `AgentSupervisor()` default and assigns it
+to a nonisolated field. Supporting that pattern requires sharing the
+supplied handle as well as resolving its type.
+
+Before this point CFabric records the child actor constructor, nested
+types, dictionaries, optional caches, `InternetAccessPolicy()`, optional
+strings, enum defaults and optional store references. Reduced tests cover
+string snapshots across updates, a later enum with a `.balanced` default
+and later actor, class and struct types. The enum test omits the unsupported
+`CaseIterable` conformance. The real forward references and initializer
+bodies still await a complete declaration pass.
 
 Reduced native tests cover a registry with a later protocol declaration,
 nested classes and structs, and independent struct defaults. For a field
