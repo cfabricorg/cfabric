@@ -854,6 +854,12 @@ static CppVar *var_lookup_template_static(const char *name) {
 static bool global_dyn_init(CppGlobal *g) {
     if (!g->init) return false;
     if (g->init->kind == CE_LAMBDA) return true;
+    /* reference globals bind to the referent's address at init-core time;
+     * struct globals copy-initialized from an expression are likewise
+     * constructed dynamically (constant records cannot express either) */
+    if (g->type.is_ref) return true;
+    if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0 &&
+        g->init->kind != CE_INITLIST) return true;
     if (g->init->kind != CE_CALL && g->init->kind != CE_CAST) return false;
     int64_t v;
     return !cpp_const_eval_expr(g->init, &v);
@@ -948,6 +954,14 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
                 CppVar *v = var_push(full2, ng->type);
                 v->is_global = true;
                 v->goff = ng->off;
+                return v;
+            }
+            if (!pv && pg) {
+                /* concrete maker global created after this function's
+                 * global vars were pushed: register its var on demand */
+                CppVar *v = var_push(full2, pg->type);
+                v->is_global = true;
+                v->goff = pg->off;
                 return v;
             }
             return pv;
@@ -10593,7 +10607,35 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             if (cd->init && cd->init->kind == CE_INITLIST) type.dims[0] = cd->init->nargs;
             else if (cd->init && cd->init->kind == CE_STR) type.dims[0] = (int32_t)cd->init->slen + 1;
         }
-        uint32_t off = alloc_global_storage(mangled, &type, cd->init, line, false);
+        /* dynamic-needed statics (references, struct copy-init) become
+         * synthetic TU globals so the init core constructs them once */
+        bool need_dyn_slocal =
+            (type.is_ref && cd->init) ||
+            (type.struct_id >= 0 && type.ptr == 0 && type.ndims == 0 &&
+             cd->init && cd->init->kind != CE_INITLIST);
+        uint32_t off;
+        if (need_dyn_slocal) {
+            off = alloc_global_storage(mangled, &type, NULL, line, false);
+            if (TU->nglobal >= TU->global_cap) {
+                TU->global_cap = TU->global_cap ? TU->global_cap * 2 : 32;
+                TU->globals = realloc(TU->globals, (size_t)TU->global_cap * sizeof(CppGlobal));
+            }
+            CppGlobal *sg = &TU->globals[TU->nglobal++];
+            memset(sg, 0, sizeof(*sg));
+            snprintf(sg->name, sizeof(sg->name), "%s", mangled);
+            sg->type = type;
+            sg->init = cd->init;
+            sg->dyn_init = true;
+            sg->allocated = true;
+            sg->struct_id = -1;
+            sg->var_tmpl = -1;
+            sg->var_owner = -1;
+            sg->nctor_args = -1;
+            sg->off = off;
+            sg->size = cpp_type_size(&type);
+        } else {
+            off = alloc_global_storage(mangled, &type, cd->init, line, false);
+        }
         CppVar *v = var_push(cd->name, type);
         v->is_global = true;
         v->goff = off;
@@ -12150,10 +12192,21 @@ static void emit_init_globals_core(void) {
             vw = node(OP_ADD, FLAG_PURE, 0, vw, const_int(init->val), 0);
         node3(OP_MEM_ST, fl, MEM_AUX(init->mem_kind, 0), ga, WIRE_NONE, vw, 0);
     }
-    if (need_lambda) {
+    if (need_lambda || need_ctors) {
+        /* single pass in declaration order: a dyn copy-init may read a
+         * global whose default constructor runs earlier in the TU */
         for (int i = 0; i < TU->nglobal; i++) {
             CppGlobal *g = &TU->globals[i];
-            if (!g->dyn_init || !g->init) continue;
+            if (!g->dyn_init && g->init) continue;
+            if (!g->dyn_init) {
+                if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0 &&
+                    !g->init && g->nctor_args < 0) {
+                    CppFunction *ctor = find_default_ctor(g->type.struct_id);
+                    if (ctor) call_method_fn_sid(ctor, glob_addr(g->off), NULL, 0, 0, -1);
+                }
+                continue;
+            }
+            if (!g->init) continue;
             if (g->init->kind == CE_LAMBDA) {
                 lambda_construct_into(g->init, glob_addr(g->off));
             } else if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0) {
@@ -12161,6 +12214,11 @@ static void emit_init_globals_core(void) {
                 uint16_t src2 = iv.lvalue ? iv.addr : iv.wire;
                 node(OP_MEM_BLOCK, 0, 0, glob_addr(g->off), src2,
                      (int32_t)cpp_type_size(&g->type));
+            } else if (g->type.is_ref) {
+                /* reference global: store the referent's address */
+                CppValue lv = lower_lvalue(g->init);
+                uint16_t ra = lv.lvalue ? lv.addr : lv.wire;
+                store_at(glob_addr(g->off), &g->type, 0, ra);
             } else {
                 CppValue iv = lower_expr(g->init);
                 store_at(glob_addr(g->off), &g->type, 0,
@@ -12168,21 +12226,75 @@ static void emit_init_globals_core(void) {
             }
         }
     }
-    if (need_ctors) {
-        for (int i = 0; i < TU->nglobal; i++) {
-            CppGlobal *g = &TU->globals[i];
-            if (g->type.struct_id < 0 || g->type.ptr != 0 || g->type.ndims != 0 ||
-                g->init || g->nctor_args >= 0)
-                continue;
-            CppFunction *ctor = find_default_ctor(g->type.struct_id);
-            if (!ctor) continue;
-            call_method_fn_sid(ctor, glob_addr(g->off), NULL, 0, 0, -1);
-        }
-    }
+    /* default-constructor globals are handled in the merged pass above */
     node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
     ic->end_node = g_cf.node_count;
     core = saved_core;
     g_cf.init_core_id = icid;
+}
+
+
+/* Find an earlier TU global by (possibly qualified) name. */
+static int find_earlier_global(const char *rname, int before) {
+    const char *rn = rname;
+    if (rn[0] == ':' && rn[1] == ':') rn += 2;
+    for (int gi2 = 0; gi2 < before; gi2++) {
+        CppGlobal *rg = &TU->globals[gi2];
+        if (!strstr(rn, "::")) {
+            if (!strcmp(rg->name, rn)) return gi2;
+        } else {
+            char full4[384];
+            if (rg->ns[0]) snprintf(full4, sizeof(full4), "%s::%s", rg->ns, rg->name);
+            else snprintf(full4, sizeof(full4), "%s", rg->name);
+            if (!strcmp(full4, rn)) return gi2;
+        }
+    }
+    return -1;
+}
+
+/* Resolve a reference-global initializer to (ultimate plain global, offset)
+ * following ref-to-ref chains, for INIT_GLOBAL relocation emission. */
+static bool ref_reloc_target(CppExpr *ie, int before, int *pos_out, uint32_t *off_out) {
+    uint32_t accum = 0;
+    int guard = 0;
+    while (guard++ < 8) {
+        const char *rname = NULL;
+        const char *fname = NULL;
+        if (ie->kind == CE_MEMBER && ie->a &&
+            (ie->a->kind == CE_IDENT || ie->a->kind == CE_SCOPE_IDENT)) {
+            rname = ie->a->name;
+            fname = ie->name;
+            if (fname[0] == '-') fname += 2;
+            else if (fname[0] == '.') fname += 1;
+        } else if (ie->kind == CE_IDENT || ie->kind == CE_SCOPE_IDENT) {
+            rname = ie->name;
+        } else {
+            return false;
+        }
+        int pos = find_earlier_global(rname, before);
+        if (pos < 0) return false;
+        CppGlobal *rg = &TU->globals[pos];
+        CppType rt = rg->type;
+        bool was_ref = rt.is_ref != 0;
+        rt.is_ref = 0;
+        uint32_t moff = 0;
+        if (fname) {
+            uint32_t foff = 0;
+            if (rt.struct_id < 0 || !lookup_field(rt.struct_id, fname, NULL, &foff, 0))
+                return false;
+            moff = foff;
+        }
+        accum += moff;
+        if (!was_ref) {
+            *pos_out = pos;
+            *off_out = accum;
+            return true;
+        }
+        if (!rg->init) return false;
+        ie = rg->init;
+        before = pos;
+    }
+    return false;
 }
 
 void cpp_lower_tu(CppTU *tu, const char *path) {
@@ -12238,11 +12350,61 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
                 type->struct_id = lsid;
                 type->base = TY_VOID;
                 type->is_auto = 0;
-            } else if (!g->init || !cpp_const_eval_expr(g->init, &(int64_t){0})) {
-                cpp_die(0, "global 'auto' deduction requires a constant initializer");
+            } else if (!g->init) {
+                cpp_die(0, "global 'auto' deduction requires an initializer");
             } else {
-                type->base = TY_I64;
-                type->is_auto = 0;
+                /* Deduce from the initializer expression: push global vars
+                 * so the probe can see other globals, probe its type, then
+                 * apply decltype(auto)/auto rules. A plain id-expression
+                 * init keeps the entity's declared type (incl. references). */
+                int saved_ns2 = cur_fn_ns;
+                cur_fn_ns = g->ns_id;
+                int saved_nv2 = nvars;
+                push_global_vars();
+                CppType rt;
+                bool is_dtauto = type->is_decltype_auto != 0;
+                if (type->dt_expr) {
+                    rt = resolve_decltype_type(*type, g->init, 0);
+                } else if (is_dtauto) {
+                    CppValue pv = probe_expr_type(g->init);
+                    rt = pv.type;
+                    rt.is_auto = 0;
+                    rt.is_decltype_auto = false;
+                    rt.dt_expr = NULL;
+                    if (pv.lvalue) { rt.is_ref = 1; rt.ref_kind = 1; }
+                } else {
+                    CppValue pv = probe_expr_type(g->init);
+                    rt = lambda_strip_ref_type(pv.type);
+                    rt = narrow_literal_type(rt, g->init);
+                }
+                CppExpr *id_hint = type->dt_expr ? type->dt_expr : g->init;
+                if ((id_hint->kind == CE_IDENT || id_hint->kind == CE_SCOPE_IDENT)) {
+                    CppVar *dv = var_lookup_scoped(id_hint->name);
+                    if (dv) {
+                        if (is_dtauto || type->dt_expr) {
+                            rt = dv->type;
+                            rt.dt_expr = NULL;
+                            rt.is_decltype_auto = false;
+                            rt.is_auto = 0;
+                        } else {
+                            rt = lambda_strip_ref_type(dv->type);
+                            rt.is_const = 0;
+                            rt = narrow_literal_type(rt, g->init);
+                        }
+                    }
+                }
+                nvars = saved_nv2;
+                cur_fn_ns = saved_ns2;
+                if ((rt.base == TY_VOID && rt.struct_id < 0 && rt.ptr == 0 && !rt.is_ref) ||
+                    rt.is_auto) {
+                    int64_t cvv;
+                    if (cpp_const_eval_expr(g->init, &cvv)) {
+                        rt = cpp_type_scalar(TY_I64);
+                    } else {
+                        cpp_die(0, "global 'auto' deduction requires a constant initializer");
+                    }
+                }
+                *type = rt;
             }
         }
         char mangled[256];
@@ -12257,15 +12419,34 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
              * like integral_constant::value = V) is never allocated */
             g->off = 0;
         } else if (!g->allocated) {
-            if (g->init && (g->init->kind == CE_LAMBDA || g->init->kind == CE_CALL ||
-                            g->init->kind == CE_CAST)) {
-                int64_t dvv;
-                if (g->init->kind == CE_LAMBDA || !cpp_const_eval_expr(g->init, &dvv))
-                    g->dyn_init = true;
+            g->dyn_init = global_dyn_init(g);
+            /* Reference globals bound to a plain earlier global (or a
+             * member of one) use an INIT_GLOBAL relocation instead of a
+             * dynamic init, so they also work in hosted-object output. */
+            bool ref_reloc = false;
+            uint32_t ref_sym = 0, ref_val = 0;
+            if (g->dyn_init && type->is_ref && g->init) {
+                int rpos = -1;
+                uint32_t moff = 0;
+                if (ref_reloc_target(g->init, i, &rpos, &moff)) {
+                    CppGlobal *rg = &TU->globals[rpos];
+                    for (uint32_t gi3 = 0; gi3 < g_cf.global_count; gi3++) {
+                        if (g_cf.globals[gi3].data_off == rg->off) {
+                            ref_sym = gi3;
+                            ref_val = moff;
+                            ref_reloc = true;
+                            break;
+                        }
+                    }
+                }
             }
+            if (ref_reloc) g->dyn_init = false;
             g->off = alloc_global_storage(mangled, type,
                                           g->dyn_init ? NULL : g->init,
                                           0, exported);
+            if (ref_reloc)
+                cf_record_global_initializer((GlobalInit){
+                    g->off, MEM_I64, INIT_GLOBAL, ref_sym, ref_val, 0});
         }
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             int voff = vptr_field_offset(type->struct_id);

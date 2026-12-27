@@ -290,6 +290,7 @@ typedef struct CppGlobal {
     int nctor_args;
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
+    bool is_thread_local; /* thread_local specifier (storage currently ordinary) */
     bool allocated;       /* storage already reserved (cloned statics) */
     bool dyn_init;        /* non-constant init constructed in init core */
     int ns_id;

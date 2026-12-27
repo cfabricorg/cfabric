@@ -78,6 +78,7 @@ static const CppTok *tok_at(int offset) {
 static const CppTok *cur(void) { return tok_at(0); }
 static void advance(void) { if (cur()->kind != TOP_EOF) tok_pos++; }
 static bool accept_gt(void);
+
 static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                                CppExpr **texprs, int *ntpl_out);
 static int tpl_active_count;
@@ -1417,6 +1418,7 @@ static CppExpr *parse_expr(bool allow_comma) {
 /* ---- types ---- */
 typedef struct {
     bool is_static;
+    bool is_thread_local;
     bool is_typedef;
     bool is_const;
     bool is_auto;
@@ -1456,7 +1458,8 @@ static bool is_type_start_word(const char *s) {
         "signed", "unsigned", "wchar_t", "char8_t", "char16_t", "char32_t",
         "const", "constexpr", "static", "typedef", "extern", "inline",
         "virtual", "friend", "mutable", "volatile", "register", "auto", "explicit",
-        "struct", "union", "enum", "class", "typename", NULL
+        "struct", "union", "enum", "class", "typename", "thread_local",
+        "_Thread_local", "__thread", NULL
     };
     for (int i = 0; words[i]; i++)
         if (!strcmp(s, words[i])) return true;
@@ -3513,6 +3516,82 @@ static void parse_aggregate_members(CppStruct *s) {
 
 /* Parse `<arg, ...>` (cursor at '<') into type/value argument arrays.
  * Consumes through the closing '>' (one RSHIFT may be split). */
+/* Resolve a decltype type whose expression is a plain TU-global name (or
+ * literal) at parse time, so class-template instantiation (e.g. prelude
+ * partial-spec traits like is_pointer<T*>) sees the concrete type.
+ * Locals and complex expressions stay deferred to lowering. */
+static bool try_resolve_dt_simple(CppType *t) {
+    int guard = 0;
+    while (t->dt_expr && guard++ < 8) {
+        CppExpr *e = t->dt_expr;
+        int save_ptr = t->ptr;
+        int save_ref = t->is_ref;
+        int save_refk = t->ref_kind;
+        bool save_const = t->is_const != 0;
+        if (e->kind == CE_INT || e->kind == CE_FLOAT || e->kind == CE_CHAR) {
+            CppType rt = e->type;
+            rt.ptr += save_ptr;
+            if (save_ref) { rt.is_ref = 1; rt.ref_kind = (uint8_t)save_refk; }
+            if (save_const) rt.is_const = 1;
+            rt.dt_expr = NULL;
+            *t = rt;
+            return true;
+        }
+        if (e->kind != CE_IDENT && e->kind != CE_SCOPE_IDENT) return false;
+        CppGlobal *gfound = NULL;
+        if (strstr(e->name, "::")) {
+            for (int i = 0; i < P->nglobal && !gfound; i++) {
+                CppGlobal *g = &P->globals[i];
+                char full[384];
+                if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
+                else snprintf(full, sizeof(full), "%s", g->name);
+                if (!strcmp(full, e->name) || !strcmp(full, e->name + 2)) gfound = g;
+            }
+        } else {
+            for (int ns = P->parse_cur_ns; ns >= 0 && !gfound;
+                 ns = ns > 0 ? P->namespaces[ns].parent : -1) {
+                for (int i = 0; i < P->nglobal && !gfound; i++) {
+                    CppGlobal *g = &P->globals[i];
+                    if (g->ns_id == ns && !strcmp(g->name, e->name)) gfound = g;
+                }
+            }
+            if (!gfound) {
+                for (int i = 0; i < P->nglobal; i++)
+                    if (!strcmp(P->globals[i].name, e->name)) { gfound = &P->globals[i]; break; }
+            }
+        }
+        if (!gfound) return false;
+        if (gfound->type.dt_expr) {
+            CppType nt = gfound->type;
+            nt.ptr += save_ptr;
+            if (save_ref) { nt.is_ref = 1; nt.ref_kind = (uint8_t)save_refk; }
+            if (save_const) nt.is_const = 1;
+            *t = nt;
+            continue;
+        }
+        if (gfound->type.is_auto || gfound->type.is_decltype_auto) {
+            if (!gfound->init) return false;
+            CppType nt = cpp_type_scalar(TY_VOID);
+            nt.dt_expr = gfound->init;
+            nt.ptr += save_ptr;
+            if (save_ref) { nt.is_ref = 1; nt.ref_kind = (uint8_t)save_refk; }
+            if (save_const) nt.is_const = 1;
+            *t = nt;
+            continue;
+        }
+        {
+            CppType rt = gfound->type;
+            rt.ptr += save_ptr;
+            if (save_ref) { rt.is_ref = 1; rt.ref_kind = (uint8_t)save_refk; }
+            if (save_const) rt.is_const = 1;
+            rt.dt_expr = NULL;
+            *t = rt;
+            return true;
+        }
+    }
+    return t->dt_expr == NULL;
+}
+
 static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                                CppExpr **texprs, int *ntpl_out) {
     advance(); /* '<' */
@@ -3551,6 +3630,7 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                               cur()->kind == TOP_GT || cur()->kind == TOP_RSHIFT);
         tpl_arg_depth--;
         if (type_ok) {
+            if (tt.dt_expr) try_resolve_dt_simple(&tt);
             targs[n] = tt;
             isval[n] = 0;
             tvals[n] = 0;
@@ -3825,6 +3905,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             continue;
         }
         if (!strcmp(w, "static")) { flags->is_static = true; advance(); seen = true; continue; }
+        if (!strcmp(w, "thread_local") || !strcmp(w, "_Thread_local") ||
+            !strcmp(w, "__thread")) {
+            flags->is_thread_local = true;
+            advance();
+            seen = true;
+            continue;
+        }
         if (!strcmp(w, "explicit")) { advance(); seen = true; continue; }
         if (!strcmp(w, "typedef")) { flags->is_typedef = true; advance(); seen = true; continue; }
         if (!strcmp(w, "virtual")) {
@@ -6003,6 +6090,7 @@ static void parse_general_decl(void) {
         g->nctor_args = has_ctor_args ? nctor_args : -1;
         for (int si = 0; si < CPP_MAX_DIMS; si++) g->size_exprs[si] = d.size_exprs[si];
         g->is_static = flags.is_static;
+        g->is_thread_local = flags.is_thread_local;
         if (flags.is_typedef) {
             typedef_add(shortname, type);
             P->nglobal--; /* typedefs are not storage */

@@ -735,12 +735,85 @@ static bool lex_try_expand(LexFrame *f, const char *name) {
         for (int i = 0; i < nargs; i++) free(args[i]);
         cpp_die(f->line, "unterminated macro invocation '%s'", name);
     }
-    /* build expansion, substituting parameters (word-wise) */
+    /* build expansion, substituting parameters (word-wise), honoring
+     * ## token pasting and # stringification */
     size_t cap = strlen(m->repl) + 1024, len = 0;
     char *out = malloc(cap);
     const char *r = m->repl;
+    bool paste_next = false; /* previous replacement token was ## */
+    bool in_str = false, in_chr = false, esc = false;
     while (*r) {
-        if (isalpha((unsigned char)*r) || *r == '_') {
+        if (!in_str && !in_chr && r[0] == '#' && r[1] == '#') {
+            while (len > 0 && (out[len - 1] == ' ' || out[len - 1] == '\t' ||
+                               out[len - 1] == '\n'))
+                len--;
+            r += 2;
+            while (*r == ' ' || *r == '\t' || *r == '\n') r++;
+            paste_next = true;
+            continue;
+        }
+        if (!in_str && !in_chr && r[0] == '#') {
+            /* stringification: # param -> "trimmed arg" */
+            const char *q = r + 1;
+            while (*q == ' ' || *q == '\t') q++;
+            char pname[128];
+            size_t pn = 0;
+            const char *qs = q;
+            while (isalnum((unsigned char)*q) || *q == '_') {
+                if (pn + 1 < sizeof(pname)) pname[pn++] = *q;
+                q++;
+            }
+            pname[pn] = '\0';
+            const char *arg = NULL;
+            for (int i = 0; i < m->nparams && pn > 0; i++)
+                if (!strcmp(pname, m->params[i]) && i < nargs) arg = args[i];
+            if (arg) {
+                const char *a0 = arg, *a1 = arg + strlen(arg);
+                while (a0 < a1 && (*a0 == ' ' || *a0 == '\t' || *a0 == '\n')) a0++;
+                while (a1 > a0 && (a1[-1] == ' ' || a1[-1] == '\t' || a1[-1] == '\n')) a1--;
+                while (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+                out[len++] = '"';
+                bool wsp = false;
+                for (const char *a = a0; a < a1; a++) {
+                    if (*a == ' ' || *a == '\t' || *a == '\n') { wsp = true; continue; }
+                    if (wsp) {
+                        while (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+                        out[len++] = ' ';
+                        wsp = false;
+                    }
+                    if (*a == '"' || *a == '\\') {
+                        while (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+                        out[len++] = '\\';
+                    }
+                    while (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+                    out[len++] = *a;
+                }
+                while (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+                out[len++] = '"';
+                r = q;
+                (void)qs;
+                paste_next = false;
+                continue;
+            }
+        }
+        char c = *r;
+        if (esc) {
+            esc = false;
+            if (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+            out[len++] = c;
+            r++;
+            continue;
+        }
+        if (c == '\\' && (in_str || in_chr)) {
+            esc = true;
+            if (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
+            out[len++] = c;
+            r++;
+            continue;
+        }
+        if (c == '"' && !in_chr) in_str = !in_str;
+        else if (c == '\'' && !in_str) in_chr = !in_chr;
+        if (!in_str && !in_chr && (isalpha((unsigned char)c) || c == '_')) {
             char pname[128];
             size_t pn = 0;
             const char *start = r;
@@ -762,16 +835,38 @@ static bool lex_try_expand(LexFrame *f, const char *name) {
                     memcpy(out + len, extra, el);
                     len += el;
                 }
+                paste_next = false;
                 continue;
             }
+            /* trimmed bounds when this chunk touches a ## on either side */
+            const char *qa = r;
+            while (*qa == ' ' || *qa == '\t' || *qa == '\n') qa++;
+            bool ahead_paste = (qa[0] == '#' && qa[1] == '#');
             const char *chunk = replacement ? replacement : start;
             size_t clen = replacement ? strlen(replacement) : (size_t)(r - start);
+            const char *c0 = chunk, *c1 = chunk + clen;
+            if (replacement && (paste_next || ahead_paste)) {
+                while (c0 < c1 && (*c0 == ' ' || *c0 == '\t' || *c0 == '\n')) c0++;
+                while (c1 > c0 && (c1[-1] == ' ' || c1[-1] == '\t' || c1[-1] == '\n')) c1--;
+                clen = (size_t)(c1 - c0);
+                chunk = c0;
+            }
             while (len + clen + 1 > cap) { cap *= 2; out = realloc(out, cap); }
             memcpy(out + len, chunk, clen);
             len += clen;
+            paste_next = false;
         } else {
+            if (paste_next && (c == ' ' || c == '\t' || c == '\n')) { r++; continue; }
             if (len + 2 > cap) { cap *= 2; out = realloc(out, cap); }
-            out[len++] = *r++;
+            out[len++] = c;
+            r++;
+            if (c == ' ' || c == '\t' || c == '\n') {
+                /* whitespace right after ## was already skipped; a space
+                 * inside the right operand ends the paste adjacency */
+                if (!paste_next) { /* plain separator: keep */ }
+            } else {
+                paste_next = false;
+            }
         }
     }
     out[len] = '\0';
