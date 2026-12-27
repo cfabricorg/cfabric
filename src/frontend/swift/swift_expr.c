@@ -3215,11 +3215,12 @@ SwVal sw_primary(SwiftParser *p) {
             return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
                            .w = {present, bits.w[0]}};
         }
-        if (!strcmp(tok.text, "Int64") && !sw_find_var(p, tok.text)) {
+        if ((!strcmp(tok.text, "Int64") || (!strcmp(tok.text, "Int") &&
+            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) && !sw_find_var(p, tok.text)) {
             int target = sw_named_type(p, tok.text);
             if (sw_accept_sym(p, ".")) {
                 if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
-                    sw_die(line, "expected Int64.min or Int64.max");
+                    sw_die(line, "expected %s.min or %s.max", tok.text, tok.text);
                 int64_t limit = !strcmp(p->lex.t.text, "max") ? INT64_MAX : INT64_MIN;
                 sw_next(&p->lex);
                 return (SwVal){.type = target, .n = 1, .w = {sw_const(limit)}};

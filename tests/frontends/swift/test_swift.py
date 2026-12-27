@@ -6136,6 +6136,21 @@ print(used.count, previous.count, previous.contains("b"))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_int_bound_defaults():
+    source = r"""func clip(_ text: String, maxLength: Int = .max, low: Int = Int.min) -> Bool {
+    text.count <= maxLength && low == Int.min
+}
+print(clip("hello"), clip("hello", maxLength: 3))
+print(Int.max)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false\n9223372036854775807\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9375,6 +9390,7 @@ def run_fast_tier(s2_cases):
     check_http_status()
     check_http_headers()
     check_set_writeback()
+    check_int_bound_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

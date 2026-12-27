@@ -2493,6 +2493,15 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 defaults->default_int[nparams] = amount * factor;
                 sw_next(&p->lex);
                 sw_expect_sym(p, ")");
+            } else if (defaults && !is_inout && param.kind == SW_T_INT &&
+                       ((p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) ||
+                        (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Int")))) {
+                if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+                sw_expect_sym(p, ".");
+                if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
+                    sw_die(line, "expected Int.min or Int.max");
+                defaults->default_int[nparams] = !strcmp(p->lex.t.text, "max") ? INT64_MAX : INT64_MIN;
+                sw_next(&p->lex);
             } else if (defaults && !is_inout && (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE)) {
                 int negative = sw_accept_sym(p, "-");
                 sw_contextual_number(&p->lex.t, ptypes[nparams]);
