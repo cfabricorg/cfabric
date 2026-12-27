@@ -3221,6 +3221,14 @@ void sw_actor_def(SwiftParser *p) {
         int shared = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated");
         if (shared) {
             sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
+                SwLexer look = p->lex;
+                sw_next(&look);
+                if (look.t.kind != SW_ID || strcmp(look.t.text, "func"))
+                    sw_die(look.line, "expected nonisolated static func");
+                sw_declare_actor_static(p, ac);
+                continue;
+            }
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let"))
                 sw_die(p->lex.t.line, "nonisolated actor fields require let");
         }

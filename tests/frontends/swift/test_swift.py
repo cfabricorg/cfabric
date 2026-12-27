@@ -1261,6 +1261,19 @@ print(Tools.names[0], Tools.names[1], Tools.scoped[0].cost)
     r = compiler("--lang=swift", "-e", source.replace("names: [String]", "names: [Bool]"))
     assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
+def check_nonisolated_static():
+    source = """actor UsageStore {
+    nonisolated static func persist(counts: [String: Int], recent: [String]) throws -> Int {
+        return (counts["read"] ?? 0) + recent.count
+    }
+}
+let count = try? UsageStore.persist(counts: ["read": 2], recent: ["a", "b"])
+print(count ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4226,6 +4239,7 @@ def run_fast_tier(s2_cases):
     check_inout_callback()
     check_generic_edit()
     check_static_array_map()
+    check_nonisolated_static()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
