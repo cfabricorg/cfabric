@@ -3169,6 +3169,20 @@ print(Scope.execute == nil, Entry(value: 5).value)
     assert r.returncode == 0 and r.stdout == "true 5\n", (r.stdout, r.stderr)
 
 
+def check_case_names():
+    source = r"""enum Priority: String, CaseIterable {
+    case automatic
+    case high = "HIGH"
+    case low
+    static let names = allCases.map(\.rawValue)
+}
+print(Priority.names.joined(separator: ","))
+print(Priority.allCases.map(\.rawValue)[1], Priority.allCases.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "automatic,HIGH,low\nHIGH 3\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6248,6 +6262,7 @@ def run_fast_tier(s2_cases):
     check_class_children()
     check_class_actor()
     check_scoped_alias()
+    check_case_names()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

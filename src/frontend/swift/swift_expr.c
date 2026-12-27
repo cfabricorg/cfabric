@@ -1620,17 +1620,42 @@ static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
     return result;
 }
 
+/* Project synthesized cases in declaration order without building an
+ * intermediate tag array or dispatching a key path for each element. */
+int sw_raw_case_map(SwiftParser *p, SwEnum *en) {
+    if (!en->case_iterable || !en->string_raw || sw_static_let(p, en->type_id, "allCases")) return 0;
+    SwLexer saved = p->lex;
+    if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "map")) {
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, "(") && sw_accept_sym(p, "\\") && sw_accept_sym(p, ".") &&
+            p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "rawValue")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ")");
+            return 1;
+        }
+    }
+    p->lex = saved;
+    return 0;
+}
+
 static SwVal sw_enum_all_cases(SwiftParser *p, SwEnum *en, int line) {
-    int type = sw_array_type(p, en->type_id, line);
+    int raw = sw_raw_case_map(p, en);
+    int type = sw_array_type(p, raw ? SW_TYPE_STRING : en->type_id, line);
     uint16_t count = sw_const(en->ncases);
     /* Appending a value array copies it, so repeated reads can reuse storage. */
     char name[64];
     snprintf(name, sizeof(name), "__cf_swift_cases_%d", p->array_site_count++);
-    uint32_t off = sw_global_alloc(p, name, (uint32_t)en->ncases * 8u, 8, (CType){.base = TY_I64});
+    unsigned stride = raw ? 16 : 8;
+    uint32_t off = sw_global_alloc(p, name, (uint32_t)en->ncases * stride, 8, (CType){.base = TY_I64});
     uint16_t base = sw_glob_addr(off);
-    for (int i = 0; i < en->ncases; i++)
-        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE,
-                sw_const(en->cases[i].value), i * 8);
+    for (int i = 0; i < en->ncases; i++) {
+        SwEnumCase *ec = &en->cases[i];
+        if (raw) {
+            SwVal text = sw_string_value(p, ec->raw, ec->raw_len, line);
+            for (int j = 0; j < 2; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, text.w[j], i * stride + j * 8);
+        } else sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, sw_const(ec->value), i * stride);
+    }
     return (SwVal){.type = type, .n = 2, .w = {base, count}};
 }
 

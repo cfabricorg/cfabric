@@ -459,8 +459,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
+    int raw_map = 0;
+    if (!minus && literal.kind == SW_ID && !strcmp(literal.text, "allCases") && sw_is_enum(p, owner)) {
+        SwLexer start = p->lex;
+        sw_next(&p->lex);
+        raw_map = sw_raw_case_map(p, &p->enums[p->types[owner].ref]);
+        if (!raw_map) p->lex = start;
+    }
     char map_source[48] = {0};
-    if (!minus && literal.kind == SW_ID) {
+    if (!raw_map && !minus && literal.kind == SW_ID) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
@@ -477,7 +484,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
     }
     char inferred_member[48] = {0};
-    if (!map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
+    if (!raw_map && !map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
         SwLexer look = p->lex;
         sw_next(&look);
         /* A bare sibling reference uses the same deferred type lookup as
@@ -519,7 +526,11 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             }
         }
     }
-    if (map_source[0]) {
+    if (raw_map) {
+        literal.kind = SW_STATIC_INIT;
+        literal.value = p->nstatic_lets;
+        type = sw_array_type(p, SW_TYPE_STRING, literal.line);
+    } else if (map_source[0]) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         type = annotation;
@@ -646,7 +657,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             item->init_core = g_cf.core_count++;
         }
     }
-    if (!map_source[0]) sw_next(&p->lex);
+    if (!raw_map && !map_source[0]) sw_next(&p->lex);
     (void)sw_accept_sym(p, ";");
     return 1;
 }

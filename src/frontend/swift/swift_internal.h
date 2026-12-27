@@ -888,6 +888,7 @@ SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, int mi, SwVal receiver, 
 uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_cond(SwiftParser *p, SwVal v, int line);
 int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line);
+int sw_raw_case_map(SwiftParser *p, SwEnum *en);
 SwVal sw_enum_raw_string(SwiftParser *p, SwVal value, int line);
 SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line);
 uint16_t sw_range_bound(SwiftParser *p, SwVal range, int index, const char *what, int line);
