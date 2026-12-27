@@ -17,9 +17,9 @@ static void require_valid(uint16_t valid, int line) {
 
 /* Swift String and Data carry one byte per word. POSIX expects contiguous
  * bytes. Only file names are NUL terminated, and must not contain NULs. */
-uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
+static uint16_t pack_bytes(SwiftParser *p, SwVal value, int terminated, int path, int line) {
     uint16_t buf;
-    if (path) {
+    if (terminated) {
         require_valid(compare(CC_LE, value.w[1], sw_const(p->string_limit)), line);
         buf = sw_stack_buffer(p, p->string_limit + 1);
     } else {
@@ -44,11 +44,33 @@ uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    if (path) {
+    if (terminated) {
         uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, buf, value.w[1], WIRE_NONE, 0);
         sw_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), end, WIRE_NONE, sw_const(0), 0);
     }
     return buf;
+}
+
+uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
+    return pack_bytes(p, value, path, path, line);
+}
+
+SwVal sw_parse_double(SwiftParser *p, SwVal text, int line) {
+    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "Double(String) requires native code");
+    uint16_t bytes = pack_bytes(p, text, 1, 0, line);
+    uint16_t end = sw_stack_buffer(p, 8);
+    CType params[] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_I8, .ptr_depth = 2}};
+    uint16_t args[] = {bytes, end};
+    uint16_t fp = sw_extern_call(p, "strtod", (CType){.base = TY_F64}, args, 2, params, line);
+    uint16_t stop = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), end, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t limit = sw_node(OP_ADD, FLAG_PURE, 0, bytes, text.w[1], WIRE_NONE, 0);
+    /* strtod skips leading whitespace. Swift requires the full input,
+     * including any embedded NUL, to be part of the numeric literal. */
+    uint16_t first = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), bytes, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t valid = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, compare(CC_GT, first, sw_const(32)),
+                             compare(CC_EQ, stop, limit), WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_DOUBLE), .n = 2,
+                   .w = {valid, sw_double_bits(p, fp, 0)}};
 }
 
 static SwVal file_result(SwiftParser *p, int type, uint16_t success, uint16_t value, int line) {

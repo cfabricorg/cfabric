@@ -3656,6 +3656,7 @@ SwVal sw_primary(SwiftParser *p) {
             !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
             SwVal arg = sw_expr(p, 1);
             sw_expect_sym(p, ")");
+            if (!strcmp(tok.text, "Double") && sw_is_string(p, arg.type)) return sw_parse_double(p, arg, line);
             return sw_float_convert(p, arg, !strcmp(tok.text, "Float") ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
         }
         if ((!strcmp(tok.text, "OpaquePointer") || !strcmp(tok.text, "UnsafeRawPointer") ||

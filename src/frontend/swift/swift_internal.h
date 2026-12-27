@@ -1103,6 +1103,7 @@ static inline int sw_value_arg_count(int words) {
 unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int indirect, int line);
 unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int line);
 uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes);
+SwVal sw_parse_double(SwiftParser *p, SwVal text, int line);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);
 uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line);
