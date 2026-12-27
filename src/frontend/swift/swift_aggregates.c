@@ -1819,7 +1819,15 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     if (!path) sw_expect_sym(p, "{");
     char name[48] = "$0";
     sw_transform_parameter(p, name);
-    int elem = sw_is_array(p, input.type) ? SW_TYPE_INT : p->types[input.type].inner;
+    SwType source = p->types[input.type];
+    int dict = source.kind == SW_T_DICT;
+    int elem = sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
+    if (dict) {
+        int types[] = {source.ref, source.inner};
+        char labels[][48] = {"key", "value"};
+        elem = sw_tuple_type(p, types, labels, 2, line);
+        if (sw_managed_type(p, elem)) sw_die(line, "managed dictionary transforms are unsupported");
+    }
     unsigned index = sw_new_slot(p->core), count = 0, base = 0;
     sw_write_slot(index, sw_const(0));
     if (op != SW_FIRST_INDEX && op != SW_REDUCE) {
@@ -1895,7 +1903,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         value.n--;
         memmove(value.w, value.w + 1, value.n * sizeof(value.w[0]));
     }
-    int type = sw_array_type(p, value.type, line);
+    int type = dict && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
     if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
     value = sw_copy_aggregate_field(p, value, value.type, line);
     uint16_t n = sw_read_slot(count);
@@ -2099,6 +2107,8 @@ SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
 }
 
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
+    if (!strcmp(name, "filter")) return sw_array_transform(p, dict, SW_FILTER, line);
+    if (!strcmp(name, "map")) return sw_array_transform(p, dict, SW_MAP, line);
     if (!strcmp(name, "values") || !strcmp(name, "keys")) {
         SwType t = p->types[dict.type];
         int type = sw_type_intern(p, !strcmp(name, "keys") ? SW_T_KEYS : SW_T_VALUES, t.ref, t.inner);
