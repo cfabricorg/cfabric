@@ -65,7 +65,9 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         sw_unpack_bytes(p, out.w[0], bytes, out.w[1], line);
         return out;
     }
-    if (t.kind == SW_T_INT || t.kind == SW_T_BOOL) {
+    if (t.kind == SW_T_INT || t.kind == SW_T_BOOL || t.kind == SW_T_DATE ||
+        t.kind == SW_T_DOUBLE || t.kind == SW_T_FLOAT || t.kind == SW_T_INT32 ||
+        t.kind == SW_T_INT64 || t.kind == SW_T_UINT8 || t.kind == SW_T_UINT32) {
         json_require(json_is_kind(p, obj, "NSNumber"), fail);
         uint16_t encoding = sw_objc_send(p, NULL, "objCType", obj, NULL, 0);
         uint16_t code = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), encoding, WIRE_NONE, WIRE_NONE, 0);
@@ -75,11 +77,30 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
             out.w[0] = sw_objc_send(p, NULL, "boolValue", obj, NULL, 0);
         } else {
             sw_node(OP_BRNZ, 0, 0, boolean, WIRE_NONE, WIRE_NONE, fail);
+            if (t.kind == SW_T_DATE || t.kind == SW_T_DOUBLE || t.kind == SW_T_FLOAT) {
+                /* The default Date strategy uses seconds since 2001-01-01. */
+                uint16_t fp = sw_objc_send(p, NULL, "doubleValue", obj, NULL, 0);
+                out.w[0] = sw_double_bits(p, fp, 0);
+                if (t.kind == SW_T_FLOAT) {
+                    out.type = SW_TYPE_DOUBLE;
+                    out = sw_float_convert(p, out, type, line);
+                }
+                uint16_t mask = sw_const(0x7ff0000000000000LL);
+                uint16_t exp = sw_node(OP_AND, FLAG_PURE, 0, out.w[0], mask, WIRE_NONE, 0);
+                json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, exp, mask, WIRE_NONE, 0), fail);
+                return out;
+            }
             uint16_t str = sw_objc_send(p, NULL, "stringValue", obj, NULL, 0);
             SwVal text = json_read_object(p, str, SW_TYPE_STRING, fail, line);
             SwVal number = sw_parse_decimal(p, text, 1, line);
             json_require(number.w[0], fail);
             out.w[0] = number.w[1];
+            if (t.kind == SW_T_UINT8 || t.kind == SW_T_UINT32 || t.kind == SW_T_INT32) {
+                int64_t lo = t.kind == SW_T_INT32 ? INT32_MIN : 0;
+                int64_t hi = t.kind == SW_T_INT32 ? INT32_MAX : t.kind == SW_T_UINT8 ? UINT8_MAX : UINT32_MAX;
+                json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, out.w[0], sw_const(lo), WIRE_NONE, 0), fail);
+                json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, out.w[0], sw_const(hi), WIRE_NONE, 0), fail);
+            }
         }
         return out;
     }

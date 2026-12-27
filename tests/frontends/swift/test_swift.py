@@ -7286,6 +7286,27 @@ print(copy == original, bad == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_decoded_numbers():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Row: Decodable {
+    let at: Date
+    let x: Float
+    let pid: Int32
+}
+let row = try! JSONDecoder().decode(Row.self, from: Data("{\"at\":1.25,\"x\":2.5,\"pid\":-7}".utf8))
+let bad = try? JSONDecoder().decode(UInt8.self, from: Data("256".utf8))
+print(row.at.timeIntervalSinceReferenceDate == 1.25, row.x == 2.5, row.pid == -7, bad == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10573,6 +10594,7 @@ def run_fast_tier(s2_cases):
     check_initializer_reads()
     check_json_nested_custom()
     check_json_enum_decode()
+    check_json_decoded_numbers()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
