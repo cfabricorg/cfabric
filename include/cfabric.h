@@ -178,6 +178,23 @@ int cf_gpu_launch(const char *source, uint64_t *args, unsigned nargs,
                   unsigned char *globals, size_t globals_bytes,
                   unsigned blocks, unsigned threads);
 
+/* CUDA driver interop. Zero-initialize before loading. Keep the same CUDA
+ * context current through unload. The caller owns all buffers and the
+ * stream and must finish outstanding launches before unloading. */
+typedef struct {
+    void *module;
+    void *function;
+    void *context;
+} CfCudaKernel;
+int cf_cuda_load(CfCudaKernel *kernel, const char *ptx);
+/* Asynchronous, no allocation or copies. device_args points to 256 uint64_t
+ * device slots. Use raw IEEE bits for FP arguments, device addresses for
+ * pointers. device_globals can be zero for kernels without globals. */
+int cf_cuda_launch_device(const CfCudaKernel *kernel, uint64_t device_args,
+                          uint64_t device_globals, unsigned blocks,
+                          unsigned threads, void *stream);
+int cf_cuda_unload(CfCudaKernel *kernel);
+
 /* Explicit AMD HIP launcher: compiles the --gpu=hip C source in-process with
  * hiprtc and launches it. The vendor libraries are loaded lazily with dlopen;
  * returns -1 with cf_last_error() on failure. CF_HIP_ARCH can override the

@@ -4,6 +4,10 @@
 #include <stdio.h>
 
 int main(void) {
+    CfCudaKernel kernel = {0};
+    if (cf_cuda_load(&kernel, NULL) != -1 ||
+        cf_cuda_launch_device(&kernel, 1, 0, 1, 32, NULL) != -1 ||
+        cf_cuda_unload(&kernel) != 0) return 1;
     uint64_t args[256] = {0};
     unsigned char globals[64] = {0};
     int rc = cf_gpu_launch("// empty kernel\n", args, 256, globals, sizeof(globals), 1, 1);

@@ -24,6 +24,7 @@
 
 typedef int  (*cuInit_fn)(unsigned);
 typedef int  (*cuDeviceGet_fn)(int *, int);
+typedef int  (*cuCtxGetCurrent_fn)(void **);
 typedef int  (*cuCtxCreate_fn)(void **, unsigned, int);
 typedef int  (*cuModuleLoadData_fn)(void **, const void *);
 typedef int  (*cuModuleUnload_fn)(void *);
@@ -40,6 +41,7 @@ typedef struct {
     void *lib;
     cuInit_fn init;
     cuDeviceGet_fn device_get;
+    cuCtxGetCurrent_fn current;
     cuCtxCreate_fn ctx_create;
     cuModuleLoadData_fn module_load;
     cuModuleUnload_fn module_unload;
@@ -129,6 +131,7 @@ static int gpu_cuda_init(void) {
     }
     CULOAD(init, cuInit_fn, cuInit);
     CULOAD(device_get, cuDeviceGet_fn, cuDeviceGet);
+    CULOAD(current, cuCtxGetCurrent_fn, cuCtxGetCurrent);
     CULOAD(ctx_create, cuCtxCreate_fn, cuCtxCreate_v2);
     CULOAD(module_load, cuModuleLoadData_fn, cuModuleLoadData);
     CULOAD(module_unload, cuModuleUnload_fn, cuModuleUnload);
@@ -140,8 +143,8 @@ static int gpu_cuda_init(void) {
     CULOAD(launch, cuLaunchKernel_fn, cuLaunchKernel);
     CULOAD(sync, cuCtxSynchronize_fn, cuCtxSynchronize);
     int dev = 0;
-    if (cu.init(0) != 0 || cu.device_get(&dev, 0) != 0 ||
-        cu.ctx_create(&cu.ctx, 0, dev) != 0) {
+    if (cu.init(0) != 0 || cu.current(&cu.ctx) != 0 ||
+        (!cu.ctx && (cu.device_get(&dev, 0) != 0 || cu.ctx_create(&cu.ctx, 0, dev) != 0))) {
         snprintf(g_cf.last_err, sizeof(g_cf.last_err), "GPU: no usable CUDA device");
         goto fail;
     }
@@ -613,40 +616,83 @@ void cf_hip_persistent_stop(void) {
     memset(&s_hip_pers, 0, sizeof(s_hip_pers));
 }
 
+static int cuda_error(const char *step, int rc) {
+    snprintf(g_cf.last_err, sizeof(g_cf.last_err), "GPU/CUDA: %s (%d)", step, rc);
+    return -1;
+}
+
+static int cuda_check_context(const CfCudaKernel *kernel) {
+    void *current = NULL;
+    if (!kernel || !kernel->module || !kernel->function || !s_cu.current)
+        return cuda_error("kernel is not loaded", -1);
+    int rc = s_cu.current(&current);
+    if (rc || !current || current != kernel->context)
+        return cuda_error("kernel needs its original CUDA context", rc);
+    return 0;
+}
+
+int cf_cuda_load(CfCudaKernel *kernel, const char *ptx) {
+    if (!kernel || kernel->module || !ptx || !*ptx)
+        return cuda_error("expected PTX and an empty kernel handle", -1);
+    if (gpu_cuda_init() != 0) return -1;
+    CfCudaKernel k = {0};
+    int rc = s_cu.current(&k.context);
+    if (rc || !k.context) return cuda_error("no current CUDA context", rc);
+    rc = s_cu.module_load(&k.module, ptx);
+    if (rc) return cuda_error("cannot load PTX module", rc);
+    char name[32];
+    kernel_name_from_source(ptx, name, sizeof(name));
+    rc = s_cu.module_fn(&k.function, k.module, name);
+    if (rc) {
+        s_cu.module_unload(k.module);
+        return cuda_error("cannot find PTX entry", rc);
+    }
+    *kernel = k;
+    return 0;
+}
+
+int cf_cuda_launch_device(const CfCudaKernel *kernel, uint64_t device_args,
+                          uint64_t device_globals, unsigned blocks,
+                          unsigned threads, void *stream) {
+    if (!device_args || !blocks || !threads || threads > 1024)
+        return cuda_error("invalid argument buffer or launch dimensions", -1);
+    if (cuda_check_context(kernel)) return -1;
+    void *params[] = {&device_args, &device_globals};
+    int rc = s_cu.launch(kernel->function, blocks, 1, 1, threads, 1, 1,
+                         0, stream, params, NULL);
+    return rc ? cuda_error("cannot launch PTX kernel", rc) : 0;
+}
+
+int cf_cuda_unload(CfCudaKernel *kernel) {
+    if (!kernel) return cuda_error("null kernel handle", -1);
+    if (!kernel->module) return 0;
+    if (cuda_check_context(kernel)) return -1;
+    int rc = s_cu.module_unload(kernel->module);
+    if (rc) return cuda_error("cannot unload PTX module", rc);
+    memset(kernel, 0, sizeof(*kernel));
+    return 0;
+}
+
 static int gpu_cuda_launch(const char *source, uint64_t *args, unsigned nargs,
                            unsigned char *globals, size_t globals_bytes,
                            unsigned blocks, unsigned threads) {
-    if (gpu_cuda_init() != 0) return -1;
-    void *module = NULL, *function = NULL;
-    int rc = s_cu.module_load(&module, source);
-    if (rc != 0) {
-        snprintf(g_cf.last_err, sizeof(g_cf.last_err), "GPU/CUDA: cannot load PTX module (%d)", rc);
-        return -1;
-    }
-
-    char kname[32];
-    snprintf(kname, sizeof(kname), "cf_k_%u", cf_gpu_entry_core());
+    if (nargs > 256u || !blocks || !threads || threads > 1024)
+        return cuda_error("invalid argument count or launch dimensions", -1);
+    CfCudaKernel kernel = {0};
+    if (cf_cuda_load(&kernel, source)) return -1;
     uint64_t d_args = 0, d_globals = 0;
     size_t arg_bytes = (size_t)(nargs ? nargs : 256u) * 8u;
-    const char *step = "find PTX kernel";
-    rc = s_cu.module_fn(&function, module, kname);
-    if (rc != 0) {
-        kernel_name_from_source(source, kname, sizeof(kname));
-        rc = s_cu.module_fn(&function, module, kname);
-    }
-    if (rc != 0) goto cleanup;
-    step = "allocate device buffers";
-    rc = s_cu.mem_alloc(&d_args, arg_bytes);
+    const char *step = "allocate device buffers";
+    /* Even a short argument list needs storage for the return at slot 255. */
+    int rc = s_cu.mem_alloc(&d_args, 256u * 8u);
     if (rc == 0 && globals_bytes) rc = s_cu.mem_alloc(&d_globals, globals_bytes);
     if (rc != 0) goto cleanup;
     step = "copy inputs to device";
     rc = s_cu.h2d(d_args, args, arg_bytes);
     if (rc == 0 && globals && d_globals) rc = s_cu.h2d(d_globals, globals, globals_bytes);
     if (rc != 0) goto cleanup;
-    step = "launch kernel";
-    void *params[] = {&d_args, &d_globals};
-    rc = s_cu.launch(function, blocks, 1, 1, threads, 1, 1, 0, NULL, params, NULL);
-    if (rc != 0) goto cleanup;
+    rc = cf_cuda_launch_device(&kernel, d_args, d_globals, blocks, threads, NULL);
+    if (rc) goto cleanup;
     step = "synchronize kernel";
     rc = s_cu.sync();
     if (rc != 0) goto cleanup;
@@ -657,12 +703,9 @@ static int gpu_cuda_launch(const char *source, uint64_t *args, unsigned nargs,
 cleanup:
     if (d_globals) s_cu.mem_free(d_globals);
     if (d_args) s_cu.mem_free(d_args);
-    s_cu.module_unload(module);
-    if (rc != 0) {
-        snprintf(g_cf.last_err, sizeof(g_cf.last_err), "GPU/CUDA: cannot %s '%s' (%d)", step, kname, rc);
-        return -1;
-    }
-    return 0;
+    if (cf_cuda_unload(&kernel)) return -1;
+    if (rc == -1) return -1; /* launch already reported its error */
+    return rc ? cuda_error(step, rc) : 0;
 }
 
 /* Returns 0 on success, -1 with g_cf.last_err set on failure. */
