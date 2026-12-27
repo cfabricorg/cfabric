@@ -362,7 +362,7 @@ struct SwVar {
     int is_var;
     int is_pending;
     int pending_id;
-    int owns_refs;
+    int owns_refs, actor_field;
     int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
 };

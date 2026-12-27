@@ -2333,6 +2333,29 @@ print(n, c.add("abc"))
     r = compiler("--lang=swift", "-e", "func f(_ a: inout Int, _ b: inout Int) {} var n = 0; f(&n, &n)")
     assert r.returncode != 0 and "overlapping inout" in r.stderr, r.stderr
 
+def check_actor_string_fields():
+    source = r"""actor Stream {
+    private var text = ">"
+    var pending: String
+    init(_ initial: String) { self.pending = initial }
+    func add(_ value: String) -> String {
+        text += value
+        self.pending = text
+        return pending
+    }
+    func clear() -> String { text = ""; return text }
+}
+let a = Stream("a")
+let b = Stream("b")
+let first = await a.add("hi")
+let next = await a.add("!")
+print(first, next, await b.add("ok"))
+print(await a.clear().count, first)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == ">hi >hi! >ok\n0 >hi\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5367,6 +5390,7 @@ def run_fast_tier(s2_cases):
     check_uuid_field()
     check_class_overload()
     check_class_inout()
+    check_actor_string_fields()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -5694,8 +5718,6 @@ def run_fast_tier(s2_cases):
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
         ("actor A { func f() -> String { return \"x\" } }; let a = A(); async let r = a.f()",
          "async let requires a nonthrowing Int actor result"),
-        ("actor A { var s: String; init() { self.s = \"a\" } }; print(1)",
-         "string fields are not in the S7a subset"),
         ("let t = (\"a\", 1); print(1)",
          "strings in tuples are not in the S7a subset"),
         ("print(\"\\(true)\")",

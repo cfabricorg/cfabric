@@ -3174,8 +3174,9 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         inferred = SW_TYPE_DOUBLE;
         value = p->lex.t.value;
         sw_next(&p->lex);
-    } else if (!ac && p->lex.t.kind == SW_STR && !p->lex.t.interp) {
+    } else if (p->lex.t.kind == SW_STR && !p->lex.t.interp) {
         inferred = SW_TYPE_STRING;
+        if (ac) ac->deferred_fields[fi].t = p->lex.t;
         if (cd) cd->deferred_fields[fi].t = p->lex.t;
         sw_next(&p->lex);
     } else if (p->lex.t.kind == SW_INT || p->lex.t.kind == SW_UINT) {
@@ -3710,8 +3711,8 @@ static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extensio
             if (extension) sw_die(fline, "stored properties are not allowed in actor extensions");
             if (sw_is_array(p, ftype))
                 sw_die(fline, "array fields are not in the S6a subset");
-            if (sw_is_string(p, ftype))
-                sw_die(fline, "string fields are not in the S7a subset");
+            if (sw_is_string(p, ftype) && (g_cf.cli_flags & CLI_VERILOG))
+                sw_die(fline, "actor string fields require a native target");
             sw_check_actor_optional(p, ftype, fline);
             if (!is_let && sw_is_optional(p, ftype)) ac->has_default[ac->nfields] = 1;
             int fi = ac->nfields++;

@@ -1293,6 +1293,7 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
             for (int i = 0; i < ac->nfields; i++) {
                 if (ac->nonisolated[i]) continue;
                 SwVar *field = &inst->state[i];
+                field->actor_field = 1;
                 field->type = ac->fields[i].type;
                 field->is_var = !ac->fields[i].is_let;
                 field->n = sw_type_nvals(p, field->type);
@@ -1434,6 +1435,11 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
     if (!method_id) {
         for (int i = 0; i < ac->nfields; i++) {
             if (!ac->has_default[i] || ac->nonisolated[i]) continue;
+            if (ac->deferred_fields[i].t.kind == SW_STR) {
+                SwVal value = sw_literal_value(p, &ac->deferred_fields[i].t, line);
+                sw_write_var(p, &inst->state[i], value);
+                continue;
+            }
             if (ac->deferred_fields[i].t.kind == SW_ID) {
                 SwSave site = ac->deferred_fields[i];
                 SwLexer saved = p->lex;

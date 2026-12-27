@@ -1359,7 +1359,9 @@ void sw_lv_store_value(SwiftParser *p, SwVal lv, SwVal value, int line) {
     value = sw_convert(p, value, lv.type, line);
     if (value.n != lv.n)
         sw_die(line, "assigned value has the wrong shape");
-    if (sw_lv_direct_local(p, lv) && sw_is_string(p, lv.type)) {
+    /* Actor state can point at a literal or an outstanding reply. Replace
+     * the pair with a fresh snapshot instead of mutating its storage. */
+    if (sw_lv_direct_local(p, lv) && !lv.lv_var->actor_field && sw_is_string(p, lv.type)) {
         sw_string_store(p, lv.lv_var, value, line);
         return;
     }
