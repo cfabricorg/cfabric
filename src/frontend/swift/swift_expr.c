@@ -42,8 +42,7 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 int aline = p->lex.t.line;
                 sw_next(&p->lex);
                 if (p->lex.t.kind != SW_ID)
-                    sw_die(aline, "'&' requires an array variable name in the "
-                           "S6d subset");
+                    sw_die(aline, "'&' requires a variable name");
                 SwToken vname = p->lex.t;
                 sw_next(&p->lex);
                 SwVar *bv = sw_find_var(p, vname.text);
@@ -51,15 +50,11 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     sw_die(aline, "unknown variable '%s'", vname.text);
                 if (bv->is_pending)
                     sw_die(aline, "cannot pass async let value '%s' inout", vname.text);
-                if (bv->type != SW_TYPE_INT && !sw_is_array(p, bv->type) && p->types[bv->type].kind != SW_T_DICT &&
-                    p->types[bv->type].kind != SW_T_HASHER &&
-                    p->types[bv->type].kind != SW_T_VALUE_ARRAY && (!sw_is_struct(p, bv->type) ||
-                    (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))))
-                    sw_die(aline, "'&' requires an array variable in the S6d subset");
+                if (!sw_inout_type(p, bv->type))
+                    sw_die(aline, "unsupported inout variable type");
                 if (p->lex.t.kind == SW_SYM &&
                     (!strcmp(p->lex.t.text, "[") || !strcmp(p->lex.t.text, ".")))
-                    sw_die(aline, "only whole 'inout [Int]' variables are "
-                           "supported in the S6d subset");
+                    sw_die(aline, "only whole variables can be passed inout");
                 args[n] = sw_read_var(p, bv);
                 args[n].is_borrow = 1;
                 n++;

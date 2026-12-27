@@ -5996,6 +5996,25 @@ for part in parts { print(String(text[part])) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_index_writeback():
+    source = r"""func step(_ text: String, from index: inout String.Index) {
+    index = text.index(after: index)
+}
+let text = "猫ab"
+var cursor = text.startIndex
+step(text, from: &cursor)
+print(text[cursor])
+step(text, from: &cursor)
+print(text[cursor])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "a\nb\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9228,6 +9247,7 @@ def run_fast_tier(s2_cases):
     check_session_defaults()
     check_member_default()
     check_span_array()
+    check_index_writeback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -9486,7 +9506,7 @@ def run_fast_tier(s2_cases):
         ("var a: [Bool] = [true, 2]; print(1)", "array elements have different types"),
         ("struct S { var a: [Int] }; var s = S(a: [1]); "
          "func f(_ a: inout [Int]) {}; f(&s.a); print(1)",
-         "'&' requires an array variable"),
+         "only whole variables can be passed inout"),
         ("struct S { var a: [Int] }; var s = S(a: [1]); s.a[0] += 1; print(1)",
          "array element compound assignment is not in the S6a subset"),
         ("var a = [1, 2, 3]; print(a.count())",
@@ -9609,12 +9629,12 @@ def run_fast_tier(s2_cases):
         ("var a = [1]; a.append(true)", "type mismatch"),
         ("var a = [1]; a.removeLast(1, 2)", "expects no arguments"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(&a[0])",
-         "only whole 'inout [Int]' variables"),
+         "only whole variables can be passed inout"),
         ("func f(_ a: inout [Int], _ b: inout [Int]) { }; "
          "var a = [1, 2]; f(&a, &a)",
          "overlapping inout access to 'a'"),
         ("func f(_ a: inout [Int]) { }; f(&[1, 2])",
-         "'&' requires an array variable name"),
+         "'&' requires a variable name"),
         ("func f<T>(_ x: T) -> T { return x }\nprint(f<Int>(1))",
          "explicit generic arguments are not in the S8a subset"),
         ("protocol P<T> { func f() -> Int }\nprint(1)",

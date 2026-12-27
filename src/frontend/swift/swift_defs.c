@@ -2290,7 +2290,7 @@ void sw_emit_pending_noops(SwiftParser *p) {
 
 int sw_inout_type(SwiftParser *p, int type) {
     SwTKind kind = p->types[type].kind;
-    return type == SW_TYPE_INT || sw_is_array(p, type) || kind == SW_T_VALUE_ARRAY ||
+    return type == SW_TYPE_INT || kind == SW_T_STRING_INDEX || sw_is_array(p, type) || kind == SW_T_VALUE_ARRAY ||
            kind == SW_T_DICT || kind == SW_T_HASHER || sw_is_struct(p, type);
 }
 
@@ -2358,7 +2358,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_die(line, "inout generic type parameters are not in the S8a subset");
             if (!sw_inout_type(p, ptypes[nparams]) &&
                 !(p->generic_type_decl >= 0 && sw_is_param(p, ptypes[nparams])))
-                sw_die(line, "inout requires Int, an array, a dictionary or a concrete struct");
+                sw_die(line, "inout requires Int, String.Index, an array, a dictionary or a concrete struct");
             inout_mask |= 1u << nparams;
         }
         int default_pos = p->lex.pos;
