@@ -1198,13 +1198,13 @@ print(Runtime.remaining(1), Runtime.maximum, await Runtime.shared.label())
 
 
 def check_many_actor_methods():
-    methods = "".join(f"func m{i}() -> Int {{ {i} }}\n" for i in range(72))
+    methods = "".join(f"func m{i}() -> Int {{ {i} }}\n" for i in range(192))
     source = "actor Supervisor { " + methods + """}
 let supervisor = Supervisor()
-print(await supervisor.m0(), await supervisor.m71())
+print(await supervisor.m0(), await supervisor.m191())
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "0 71\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "0 191\n", (r.stdout, r.stderr)
 
 
 def check_inout_callback():
