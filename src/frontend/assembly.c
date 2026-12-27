@@ -3026,12 +3026,28 @@ static int asm_write_elf_object(const char *path, int arch) {
         if (!extern_sym[e]) continue;
         /* A defined label with the same name wins over the UND extern
          * (absolute relocs against named defined symbols): point this
-         * extern id at the defined symbol and emit no UND duplicate. */
+         * extern id at the defined symbol and emit no UND duplicate.
+         * .set aliases (SYM_FUNC_ALIAS) resolve through their equate
+         * text to the target label the same way. */
+        const char *nm = g_cf.externs[e].name;
+        for (int i = 0; i < s_asm_nequates; i++) {
+            AsmEquate *eq = &s_asm_equates[i];
+            if (!eq->is_num && !strcmp(eq->name, nm)) { nm = eq->text; break; }
+        }
         uint32_t defidx = 0;
         for (int i = 1; i < nosym; i++)
             if (osyms[i].shndx != 0 && osyms[i].name &&
-                !strcmp(osyms[i].name, g_cf.externs[e].name)) { defidx = (uint32_t)i; break; }
-        if (defidx) { extern_sym[e] = defidx; continue; }
+                !strcmp(osyms[i].name, nm)) { defidx = (uint32_t)i; break; }
+        if (defidx && nm == g_cf.externs[e].name) { extern_sym[e] = defidx; continue; }
+        if (defidx) {
+            /* .set alias: emit a defined symbol under the alias name at
+             * the target's value/section so other objects resolve. */
+            extern_sym[e] = nosym;
+            osyms[nosym] = osyms[defidx];
+            osyms[nosym].name = g_cf.externs[e].name;
+            nosym++;
+            continue;
+        }
         extern_sym[e] = nosym;
         osyms[nosym++] = (OSym){.name = g_cf.externs[e].name, .bind = 1};
     }
