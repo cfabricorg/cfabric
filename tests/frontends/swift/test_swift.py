@@ -4698,6 +4698,28 @@ print(a.options.stream, b.options.stream, c.request.options.stream)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_member_default():
+    source = r"""struct Limits {
+    static let turns = 7
+    static let tools = 4
+    let model: Int
+    let calls: Int
+    init(model: Int = turns, calls: Int = Limits.tools) {
+        self.model = model
+        self.calls = calls
+    }
+}
+let turns = 99
+print(Limits().model, Limits(model: 3).model, Limits().calls, turns)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7 3 4 99\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7845,6 +7867,7 @@ def run_fast_tier(s2_cases):
     check_enum_collection()
     check_uuid_default()
     check_context_init()
+    check_member_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

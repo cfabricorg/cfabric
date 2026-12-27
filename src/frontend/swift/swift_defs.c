@@ -1391,6 +1391,9 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     if (negative) sw_negative_literal(p, type);
     SwToken token = p->lex.t;
     SwStaticLet *binding = token.kind == SW_ID ? sw_qualified_default(p, sd) : NULL;
+    int qualified = binding != NULL;
+    if (!binding && parameter && token.kind == SW_ID)
+        binding = sw_static_let(p, p->type_scope, token.text);
     int inferred = -1;
     if (token.kind == SW_DOUBLE) {
         inferred = SW_TYPE_DOUBLE;
@@ -1468,8 +1471,10 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (declare) *dest = token;
         return type;
     } else if (binding) {
-        sw_next(&p->lex);
-        sw_expect_sym(p, ".");
+        if (qualified) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+        }
         if (binding->task_local) sw_die(token.line, "expected a static constant");
         token = binding->literal;
         inferred = binding->type;
