@@ -10986,6 +10986,24 @@ print(take(10))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_substring_cursor():
+    source = r"""var text = "é[ok]"
+var cursor = Substring(text)
+text = "changed"
+print(cursor.first == "é")
+cursor = cursor.dropFirst()
+print(cursor[cursor.index(after: cursor.startIndex)] == "o")
+print(cursor.last == "]")
+print(Substring().isEmpty)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14495,6 +14513,7 @@ def run_fast_tier(s2_cases):
     check_static_transform()
     check_callback_transform()
     check_lazy_reverse_prefix()
+    check_substring_cursor()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

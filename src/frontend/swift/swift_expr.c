@@ -3645,6 +3645,18 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(line, "Array conversion requires dictionary values");
             return values;
         }
+        if (!strcmp(tok.text, "Substring") && !sw_find_var(p, "Substring") && sw_accept_sym(p, "(")) {
+            SwVal text;
+            if (sw_accept_sym(p, ")")) text = sw_string_value(p, "", 0, line);
+            else {
+                text = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+            }
+            if (!sw_is_string(p, text.type) && (text.type < 0 || p->types[text.type].kind != SW_T_SUBSTRING))
+                sw_die(line, "Substring requires a String or Substring");
+            int type = sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
+            return sw_materialize_field_payload(p, text, type, line);
+        }
         /* S7d: String(Int) decimal conversion. */
         if (!strcmp(tok.text, "String") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "String")) {
@@ -6021,6 +6033,8 @@ SwVal sw_postfix(SwiftParser *p) {
             (!strcmp(field, "trimmingCharacters") || !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
              !strcmp(field, "count") || !strcmp(field, "utf8") || !strcmp(field, "uppercased") ||
              !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
+             !strcmp(field, "first") || !strcmp(field, "last") || !strcmp(field, "index") ||
+             !strcmp(field, "startIndex") || !strcmp(field, "endIndex") || !strcmp(field, "distance") ||
              !strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
             if (p->imports_foundation && !strcmp(field, "write")) {
