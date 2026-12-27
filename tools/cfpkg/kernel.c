@@ -3024,9 +3024,7 @@ static int gen_capflags(const char *srcdir) {
     return 0;
 }
 
-static int gen_kernel_headers(const char *srcdir) {
-    char error[512];
-    (void)error;
+static int gen_syscall_headers(const char *srcdir) {
     /* syscall headers */
     {
         const char *tbl32 = "arch/x86/entry/syscalls/syscall_32.tbl";
@@ -3071,32 +3069,10 @@ static int gen_kernel_headers(const char *srcdir) {
             return -1;
         }
     }
-    /* asm-generic wrappers */
-    if (gen_asm_wrappers(srcdir, "arch/x86/include/asm/Kbuild", "arch/x86/include/asm",
-                         "arch/x86/include/generated/asm", "include/asm-generic/Kbuild") != 0)
-        return -1;
-    if (gen_asm_wrappers(srcdir, "arch/x86/include/uapi/asm/Kbuild", "arch/x86/include/uapi/asm",
-                         "arch/x86/include/generated/uapi/asm", "include/uapi/asm-generic/Kbuild") != 0)
-        return -1;
-    if (gen_orc_hash_h(srcdir) != 0) {
-        fprintf(stderr, "cfpkg kernel: generating orc_hash.h failed\n");
-        return -1;
-    }
-    if (gen_crc32table_h(srcdir) != 0) {
-        fprintf(stderr, "cfpkg kernel: generating crc32table.h failed\n");
-        return -1;
-    }
-    if (gen_inat_tables(srcdir) != 0) {
-        fprintf(stderr, "cfpkg kernel: generating inat-tables.c failed\n");
-        return -1;
-    }
-    if (gen_initramfs_inc(srcdir) != 0) return -1;
-    if (gen_shipped_copies(srcdir) != 0) {
-        fprintf(stderr, "cfpkg kernel: copying *_shipped files failed\n");
-        return -1;
-    }
-    if (gen_vt_tables(srcdir) != 0) return -1;
-    if (gen_capflags(srcdir) != 0) return -1;
+    return 0;
+}
+
+static int gen_bounds_h(const char *srcdir) {
     /* bounds.h / asm-offsets.h via gcc -S + sed-offsets extraction */
     if (compile_asm_to(srcdir, "kernel/bounds.c", "kernel/bounds.s") != 0) return -1;
     {
@@ -3111,6 +3087,10 @@ static int gen_kernel_headers(const char *srcdir) {
         free(out.data);
         if (rc != 0) return -1;
     }
+    return 0;
+}
+
+static int gen_timeconst_h(const char *srcdir) {
     /* timeconst.h */
     {
         Buf out = {0};
@@ -3118,6 +3098,96 @@ static int gen_kernel_headers(const char *srcdir) {
         int rc = write_generated(srcdir, "include/generated/timeconst.h", out.data, out.len);
         free(out.data);
         if (rc != 0) return -1;
+    }
+    return 0;
+}
+
+static int gen_asm_wrappers_a(const char *srcdir) {
+    return gen_asm_wrappers(srcdir, "arch/x86/include/asm/Kbuild", "arch/x86/include/asm",
+                            "arch/x86/include/generated/asm", "include/asm-generic/Kbuild");
+}
+static int gen_asm_wrappers_b(const char *srcdir) {
+    return gen_asm_wrappers(srcdir, "arch/x86/include/uapi/asm/Kbuild", "arch/x86/include/uapi/asm",
+                            "arch/x86/include/generated/uapi/asm", "include/uapi/asm-generic/Kbuild");
+}
+
+typedef int (*GenTask)(const char *);
+/* Run independent header-generation tasks with a fork pool of at most
+ * `jobs` concurrent children (in-process sequential when jobs <= 1). */
+static int run_gen_tasks(GenTask *tasks, const char **names, int n,
+                         const char *srcdir, int jobs) {
+    if (jobs <= 1 || n <= 1) {
+        for (int i = 0; i < n; i++)
+            if (tasks[i](srcdir) != 0) return -1;
+        return 0;
+    }
+    pid_t pids[16];
+    int launched = 0, running = 0, failed = 0;
+    for (int i = 0; i < n; i++) pids[i] = -1;
+    while (launched < n || running > 0) {
+        while (launched < n && running < jobs) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                int rc = tasks[launched](srcdir);
+                fflush(NULL);
+                _exit(rc ? 1 : 0);
+            }
+            if (pid < 0) {
+                fprintf(stderr, "cfpkg kernel: fork failed in headers phase\n");
+                failed = 1;
+                launched++;
+                continue;
+            }
+            pids[launched] = pid;
+            launched++;
+            running++;
+        }
+        if (running > 0) {
+            int status = 0;
+            pid_t done;
+            while ((done = waitpid(-1, &status, 0)) < 0 && errno == EINTR) {}
+            if (done > 0) {
+                running--;
+                for (int i = 0; i < n; i++)
+                    if (pids[i] == done) {
+                        pids[i] = -1;
+                        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                            fprintf(stderr, "cfpkg kernel: header generation failed: %s\n", names[i]);
+                            failed = 1;
+                        }
+                        break;
+                    }
+            }
+        }
+    }
+    return failed ? -1 : 0;
+}
+
+static int gen_kernel_headers(const char *srcdir, int jobs) {
+    char error[512];
+    (void)error;
+    /* Independent generation tasks (different output files), run with a
+     * fork pool.  Ordering barriers: bounds.h needs the wrappers and
+     * syscall headers; asm-offsets.h needs timeconst.h. */
+    {
+        GenTask stage1[] = {
+            gen_syscall_headers, gen_asm_wrappers_a, gen_asm_wrappers_b,
+            gen_orc_hash_h, gen_crc32table_h, gen_inat_tables,
+            gen_initramfs_inc, gen_shipped_copies, gen_vt_tables, gen_capflags
+        };
+        const char *stage1_names[] = {
+            "syscall headers", "asm wrappers", "uapi asm wrappers",
+            "orc_hash.h", "crc32table.h", "inat-tables.c",
+            "initramfs_inc_data", "*_shipped copies", "vt tables", "capflags.c"
+        };
+        if (run_gen_tasks(stage1, stage1_names, (int)(sizeof(stage1) / sizeof(*stage1)),
+                          srcdir, jobs) != 0)
+            return -1;
+        GenTask stage2[] = {gen_bounds_h, gen_timeconst_h};
+        const char *stage2_names[] = {"bounds.h", "timeconst.h"};
+        if (run_gen_tasks(stage2, stage2_names, (int)(sizeof(stage2) / sizeof(*stage2)),
+                          srcdir, jobs) != 0)
+            return -1;
     }
     if (compile_asm_to(srcdir, "arch/x86/kernel/asm-offsets.c",
                        "arch/x86/kernel/asm-offsets.s") != 0)
@@ -5481,7 +5551,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
         kern_phase_end();
         if (config_rc != 0) return 1;
         kern_phase_begin("headers");
-        int headers_rc = gen_kernel_headers(srcdir);
+        int headers_rc = gen_kernel_headers(srcdir, jobs);
         kern_phase_end();
         if (headers_rc != 0) return 1;
         {

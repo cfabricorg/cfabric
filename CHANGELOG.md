@@ -736,6 +736,15 @@ All notable changes to CFabric are recorded here. The format follows
   and a canonical-segment variant (blanking already-seen nested
   includes on replay) could not be made sound in reasonable
   effort. The cache was removed; `CF_LEX_TRACE` remains.
+- **cfpkg headers phase: fork-pool parallel generation**:
+  independent header tasks (syscalls, asm wrappers, orc_hash,
+  crc32table, inat, initramfs, shipped copies, vt tables,
+  capflags) run concurrently bounded by `-j`, then bounds.h
+  and timeconst.h in parallel, respecting the ordering
+  barriers (wrappers/syscalls before bounds; timeconst before
+  asm-offsets). Headers phase 2.07 s -> 1.85 s at `-j32`;
+  `-j1` unchanged (sequential in-process). cfpkg tests 82/82,
+  full build boots to the VFS panic.
 - **cfpkg kernel tool gzip: real DEFLATE**: fixed-Huffman
   LZ77 compressor (hash chains) replaces stored blocks, with
   stored fallback for incompressible input. `vmlinux.bin`
