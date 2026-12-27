@@ -12858,8 +12858,11 @@ static uint32_t typeinfo_global_for(const CppType *t, int *gv_out) {
     CppType st = *t;
     st.is_ref = 0;
     st.ref_kind = 0;
-    st.is_const = 0;
-    st.is_volatile = 0;
+    /* top-level cv is ignored; pointee/element cv is part of the type */
+    if (st.ptr == 0 && st.ndims == 0) {
+        st.is_const = 0;
+        st.is_volatile = 0;
+    }
     st.is_decayed = 0;
     char key[512];
     key[0] = '\0';
@@ -18107,8 +18110,6 @@ static CppValue lower_expr(CppExpr *e) {
             CppType et9 = resolve_decltype_type(e->type, NULL, e->line);
             et9.is_ref = 0;
             et9.ref_kind = 0;
-            et9.is_const = 0;
-            et9.is_volatile = 0;
             uint32_t off = typeinfo_global_for(&et9, NULL);
             return make_lvalue(glob_addr(off), ti_type);
         }
@@ -18132,8 +18133,6 @@ static CppValue lower_expr(CppExpr *e) {
         CppType st = ot;
         st.is_ref = 0;
         st.ref_kind = 0;
-        st.is_const = 0;
-        st.is_volatile = 0;
         if (is_glvalue && st.struct_id >= 0 && st.ptr == 0 && st.ndims == 0) {
             int voff = vptr_field_offset(st.struct_id);
             if (voff >= 0) {
