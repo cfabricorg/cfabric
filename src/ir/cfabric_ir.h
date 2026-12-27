@@ -26,7 +26,13 @@
 #define STATIC_LABELS     65536
 #define MAX_LABELS        (2 * STATIC_LABELS) /* Label IDs are shared across object batches */
 #define MAX_FIXUPS        16384     /* Forward branch/call patch entries */
-#define MAX_LOCALS        16384     /* Up to 16384 scalar variables per function */
+#ifdef CF_EMBED
+/* Keep per-slot optimizer and register allocator frames within the
+ * embedded API's 256 KiB stack budget. */
+#define MAX_LOCALS        4096
+#else
+#define MAX_LOCALS        16384
+#endif
 #define PNR_WORDS         ((MAX_LOCALS + 63) / 64)  /* 64-bit words per Flip-Flop
                                      * liveness/def bitset.  These used to be a
                                      * hard-coded [2] (128 slots) while
@@ -198,13 +204,9 @@
  * end, so these must agree with the emitter's address fixups. */
 #define CF_SH2_ELF_STUB_LEN     32u
 #define CF_SH2_SATURN_STUB_LEN  32u
-#define DATA_ARENA_SIZE   67108864  /* 64 MB lazy-paged global/static data arena
-                                     * (address space only: untouched pages are
-                                     * never faulted in, and it is zero-filled by
-                                     * mmap).  A Doom link uses ~460 KB; 16 MB was
-                                     * too small for a program that is itself a
-                                     * compiler -- CFabric's own 16 TUs need 19.2 MB,
-                                     * most of it g_cf. */
+/* Lazy-paged global/static data. The Swift frontend's static tables
+ * alone can exceed 128 MiB when compiling the compiler itself. */
+#define DATA_ARENA_SIZE   268435456
 
 #define WIRE_NONE         0xFFFFu
 #define REG_NONE          0xFFu
