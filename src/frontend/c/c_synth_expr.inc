@@ -1808,6 +1808,22 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_as
             CType elem_ty = cf_deref_type(base_ev.type);
             ExprVal idx_ev = synth_expr();
             expect_tok(TOK_RBRACK, "']'");
+            if (g_cf.objc_mode && base_ev.type.base == TY_VOID && base_ev.type.ptr_depth == 1) {
+                bool keyed = idx_ev.type.ptr_depth != 0;
+                bool write = peek_kind() == TOK_ASSIGN;
+                const char *sel = write ? (keyed ? "setObject:forKeyedSubscript:" : "setObject:atIndexedSubscript:") :
+                                          (keyed ? "objectForKeyedSubscript:" : "objectAtIndexedSubscript:");
+                ExprVal args[4] = {base_ev, objc_lookup("sel_registerName", sel), idx_ev, idx_ev};
+                if (write) {
+                    cf_token_pos++;
+                    args[2] = synth_assign();
+                    if (!args[2].type.ptr_depth) cf_die(cur_line(), "expected Objective-C object");
+                }
+                lv.kind = LV_NONE;
+                ev = objc_call(cf_objc_dispatch(objc_method(sel, NULL)), args);
+                if (write) { ev = args[2]; break; }
+                continue;
+            }
             uint16_t idx_w = (idx_ev.type.ptr_depth == 0 && !idx_ev.type.is_array &&
                               !ty_is_wide_int(idx_ev.type) &&
                               (idx_ev.type.base == TY_I32 || idx_ev.type.base == TY_I64))
