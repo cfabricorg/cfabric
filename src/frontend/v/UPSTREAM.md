@@ -83,6 +83,29 @@ explicitly expects that output. This checkout predates the fix in
 
 ## Language suite on V `2893a7cc8c`
 
+### December 28, 2026
+
+CFabric passed **2,474 of 2,598 executed files (95.23%)** on macOS ARM64.
+The full run at `7713d32a4` recorded 124 failures, no timeouts and 114
+skips. All 2,392 previous passes held and 82 additional files passed.
+The skip list was unchanged. Including skips, 2,474 of 2,712 discovered
+files passed (91.22%).
+
+```sh
+python3 tests/frontends/v/run_upstream.py --compiler ./cfabric --vroot ../v \
+    --jobs 8 --timeout 120 --report build/v-repair5.jsonl --report-only
+```
+
+The largest remaining groups include 14 files in `comptime/`, 10 in
+`interfaces/`, nine top-level `orm_*` files and eight in `generics/`.
+Two tests exited with status 139 under CFabric,
+`concurrency/sync_channel_push_string_literal_test.v` and
+`pointers/aligned_allocation_and_pointer_casts_test.c.v`.
+These need investigation in CFabric. The three tests linked in the
+reference checks above also remain in the failure count.
+
+### December 27, 2026
+
 On December 27, 2026, we ran the native language tests from
 [V `2893a7cc8c`](https://github.com/vlang/v/commit/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3)
 on macOS ARM64 with CFabric. The checkout differs from the older suite
