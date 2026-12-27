@@ -4468,32 +4468,38 @@ static SwVal sw_decode_utf8_view(SwiftParser *p, int line) {
     sw_expect_sym(p, ".");
     sw_expect_word(p, "self");
     sw_expect_sym(p, ")");
-    unsigned length = sw_new_slot(p->core);
-    sw_write_slot(length, bytes.w[1]);
-    uint32_t done = cf_new_label(line), loop = cf_new_label(line);
-    sw_node(OP_BRZ, 0, 0, bytes.w[1], WIRE_NONE, WIRE_NONE, done);
-    unsigned start = sw_new_slot(p->core);
-    sw_write_slot(start, bytes.w[1]);
+    /* The source is valid UTF-8 except at slice boundaries. Each leading
+     * continuation byte needs a replacement. A truncated final scalar
+     * forms one maximal invalid subsequence. */
+    unsigned offset = sw_new_slot(p->core), written = sw_new_slot(p->core);
+    sw_write_slot(offset, sw_const(0));
+    sw_write_slot(written, sw_const(0));
+    uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, bytes.w[1], sw_const(8), WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, capacity, line);
+    uint32_t loop = cf_new_label(line), invalid = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-    uint16_t pos = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(start), sw_const(1), WIRE_NONE, 0);
-    sw_write_slot(start, pos);
+    uint16_t pos = sw_read_slot(offset);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, bytes.w[1]), WIRE_NONE, WIRE_NONE, done);
     uint16_t lead = sw_index_byte(p, bytes, pos, line);
-    sw_node(OP_BRZ, 0, 0, sw_scalar_boundary(lead), WIRE_NONE, WIRE_NONE, loop);
-    uint16_t full = sw_compare(CC_EQ, sw_utf8_next(pos, lead), bytes.w[1]);
-    sw_node(OP_BRNZ, 0, 0, full, WIRE_NONE, WIRE_NONE, done);
-    sw_write_slot(length, sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(3), WIRE_NONE, 0));
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    uint16_t size = sw_read_slot(length);
-    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, size, sw_const(1), size, 0), line);
-    sw_array_copy_dynamic(p, base, bytes.w[0], bytes.w[1], line);
-    uint32_t ready = cf_new_label(line);
-    sw_node(OP_BRZ, 0, 0, bytes.w[1], WIRE_NONE, WIRE_NONE, ready);
-    sw_node(OP_BRNZ, 0, 0, full, WIRE_NONE, WIRE_NONE, ready);
-    uint16_t tail = sw_array_elem_addr(p, base, pos, line);
+    uint16_t dest = sw_array_elem_addr(p, base, sw_read_slot(written), line);
+    uint16_t boundary = sw_scalar_boundary(lead);
+    uint16_t end = sw_utf8_next(pos, lead);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(offset, sw_node(OP_MUX, FLAG_PURE, 0, end, next, boundary, 0));
+    sw_node(OP_BRZ, 0, 0, boundary, WIRE_NONE, WIRE_NONE, invalid);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_HI, end, bytes.w[1]), WIRE_NONE, WIRE_NONE, invalid);
+    uint16_t width = sw_node(OP_SUB, FLAG_PURE, 0, end, pos, WIRE_NONE, 0);
+    sw_array_copy_dynamic(p, dest, sw_array_elem_addr(p, bytes.w[0], pos, line), width, line);
+    sw_write_slot(written, sw_node(OP_ADD, FLAG_PURE, 0, sw_read_slot(written), width, WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, invalid);
     const int replacement[] = {0xef, 0xbf, 0xbd};
     for (int j = 0; j < 3; j++)
-        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), tail, WIRE_NONE, sw_const(replacement[j]), j*8);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, sw_const(replacement[j]), j*8);
+    sw_write_slot(written, sw_node(OP_ADD, FLAG_PURE, 0, sw_read_slot(written), sw_const(3), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t size = sw_read_slot(written);
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {base, size}};
 }
 
@@ -5941,11 +5947,17 @@ SwVal sw_postfix(SwiftParser *p) {
             if (!strcmp(field, "utf8")) {
                 int type = sw_type_intern(p, SW_T_UTF8, 0, 0);
                 if (sw_accept_sym(p, ".")) {
-                    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "prefix")) {
+                    if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "prefix") || !strcmp(p->lex.t.text, "suffix"))) {
+                        int suffix = !strcmp(p->lex.t.text, "suffix");
                         sw_next(&p->lex);
                         uint16_t count = sw_slice_count(p, 0, line);
                         uint16_t less = sw_compare(CC_LO, count, v.w[1]);
-                        v.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, count, v.w[1], less, 0);
+                        uint16_t n = sw_node(OP_MUX, FLAG_PURE, 0, count, v.w[1], less, 0);
+                        if (suffix) {
+                            uint16_t start = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], n, WIRE_NONE, 0);
+                            v.w[0] = sw_array_elem_addr(p, v.w[0], start, line);
+                        }
+                        v.w[1] = n;
                         v = sw_materialize_field_payload(p, v, type, line);
                     } else {
                         sw_expect_word(p, "count");
