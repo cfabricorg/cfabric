@@ -11249,6 +11249,15 @@ static void lower_function(CppFunction *fn) {
     /* resolve decltype parameter/return types (globals in scope now) */
     for (int i = 0; i < fn->nparams; i++)
         fn->params[i].type = resolve_decltype_type(fn->params[i].type, NULL, 0);
+    int saved_nvars_dt = nvars;
+    if (fn->ret.dt_expr || fn->ret.is_decltype_auto) {
+        /* dummy param vars so return-type probes can see parameters */
+        for (int i = 0; i < fn->nparams; i++) {
+            if (!fn->params[i].name[0]) continue;
+            CppVar *dv = var_push(fn->params[i].name, fn->params[i].type);
+            dv->off = stack_alloc(8, 8);
+        }
+    }
     if ((fn->ret.dt_expr || fn->ret.is_decltype_auto) && !is_main) {
         CppType resolved;
         if (fn->ret.is_decltype_auto && !fn->ret.dt_expr) {
@@ -11292,6 +11301,7 @@ static void lower_function(CppFunction *fn) {
             c->ret_type = abi_type(&rt);
         }
     }
+    nvars = saved_nvars_dt;
     /* parameter flops first: slot index == core parameter index
      * (hidden return slot, when present, is core parameter 0) */
     if (cur_has_out) {

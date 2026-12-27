@@ -568,24 +568,28 @@ static bool find_variable_template(const char *qname) {
 
 static CppExpr *parse_lambda(void);
 
+/* skip a [[...]] attribute specifier (cursor at first '[') */
+static void skip_attribute_spec(void) {
+    advance();
+    advance();
+    int depth = 1;
+    while (cur()->kind != TOP_EOF && depth > 0) {
+        if (cur()->kind == TOP_LBRACK) depth++;
+        else if (cur()->kind == TOP_RBRACK && tok_at(1)->kind == TOP_RBRACK) {
+            advance();
+            advance();
+            depth--;
+            continue;
+        }
+        advance();
+    }
+}
+
 static CppExpr *parse_primary(void) {
     const CppTok *t = cur();
     int line = t->line;
     if (t->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
-        /* attribute specifier [[...]]: skipped (C++11 attributes) */
-        advance();
-        advance();
-        int depth = 1;
-        while (cur()->kind != TOP_EOF && depth > 0) {
-            if (cur()->kind == TOP_LBRACK) depth++;
-            else if (cur()->kind == TOP_RBRACK && tok_at(1)->kind == TOP_RBRACK) {
-                advance();
-                advance();
-                depth--;
-                continue;
-            }
-            advance();
-        }
+        skip_attribute_spec();
         return parse_primary();
     }
     if (t->kind == TOP_LBRACK) {
@@ -3557,6 +3561,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 t.is_auto = 1;
                 advance();
                 seen = true;
+                have_type = true;
                 continue;
             }
             if (!strcmp(w, "struct") || !strcmp(w, "union") || !strcmp(w, "class")) {
@@ -5504,6 +5509,10 @@ static void parse_tu_items(bool in_block) {
     while (cur()->kind != TOP_EOF && (!in_block || cur()->kind != TOP_RBRACE)) {
         int line = cur()->line;
         if (accept(TOP_SEMI)) continue;
+        if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
+            skip_attribute_spec();
+            continue;
+        }
         if (is_ident("extern") && tok_at(1)->kind == TOP_IDENT &&
             !strcmp(tok_at(1)->text, "template")) {
             /* explicit instantiation declaration: instantiation happens
@@ -5667,10 +5676,88 @@ static void parse_tu_items(bool in_block) {
                 uint8_t sisval[8];
                 CppExpr *sexprs[8];
                 int nsargs = 0;
-                bool ok_spec = sq2[0] && cur()->kind == TOP_LT &&
-                    parse_tpl_arg_list(sargs, svals, sisval, sexprs, &nsargs) &&
-                    cur()->kind != TOP_LPAREN;
-                if (!ok_spec) {
+                bool base_ok = sq2[0] && cur()->kind == TOP_LT &&
+                    parse_tpl_arg_list(sargs, svals, sisval, sexprs, &nsargs);
+                if (base_ok && cur()->kind == TOP_LPAREN) {
+                    /* explicit specialization of a (member) function template */
+                    CppParam sparams[CPP_MAX_PARAMS];
+                    int snp = 0;
+                    bool svar = false;
+                    parse_params(sparams, &snp, &svar);
+                    accept_ident("const");
+                    accept_ident("volatile");
+                    accept_ident("noexcept");
+                    if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+                    CppStmt *sbody = NULL;
+                    bool sdef = false;
+                    if (accept(TOP_ASSIGN)) { advance(); expect(TOP_SEMI, "';' after specialization"); }
+                    else if (cur()->kind == TOP_SEMI) advance();
+                    else if (cur()->kind == TOP_LBRACE) { sbody = parse_stmt(); sdef = true; }
+                    else cpp_die(line, "expected specialization body or ';'");
+                    char sqns[128], sshort[128];
+                    split_qualified(sq2, sqns, sizeof(sqns), sshort, sizeof(sshort));
+                    int owner = sqns[0] ? struct_find_qname(sqns) : -1;
+                    int tidx2 = -1;
+                    for (int i = 0; i < P->ntemplate; i++)
+                        if (!P->templates[i].is_class && !P->templates[i].is_variable &&
+                            !strcmp(P->templates[i].name, sshort) &&
+                            (owner < 0 || P->templates[i].member_of == owner ||
+                             P->templates[i].proto_fn.this_struct == owner)) { tidx2 = i; break; }
+                    if (P->nfn == P->fn_cap) {
+                        P->fn_cap = P->fn_cap ? P->fn_cap * 2 : 32;
+                        P->fns = realloc(P->fns, (size_t)P->fn_cap * sizeof(CppFunction));
+                    }
+                    int fidx2 = P->nfn++;
+                    CppFunction *fn2 = &P->fns[fidx2];
+                    memset(fn2, 0, sizeof(*fn2));
+                    fn2->core = -1;
+                    fn2->extern_id = -1;
+                    fn2->tpl_template = tidx2;
+                    fn2->ntpl_args = tidx2 >= 0 ? P->templates[tidx2].nparams : nsargs;
+                    for (int i = 0; i < nsargs && i < 8; i++) {
+                        if (sisval[i]) {
+                            int64_t vv = 0;
+                            if (sexprs[i]) eval_const(sexprs[i], &vv);
+                            fn2->tpl_vals[i] = vv;
+                        } else {
+                            fn2->tpl_args[i] = sargs[i];
+                        }
+                    }
+                    snprintf(fn2->name, sizeof(fn2->name), "%s", sshort);
+                    fn2->is_method = owner >= 0;
+                    fn2->this_struct = owner;
+                    fn2->ns_id = owner >= 0 ? P->structs[owner].ns_id
+                                : cpp_ns_resolve(P, sqns, P->parse_cur_ns);
+                    if (fn2->ns_id < 0) fn2->ns_id = P->parse_cur_ns;
+                    {
+                        char path[256];
+                        cpp_ns_path(P, fn2->ns_id, path, sizeof(path), false);
+                        if (path[0]) snprintf(fn2->ns, sizeof(fn2->ns), "%s::%s", path, sshort);
+                        else snprintf(fn2->ns, sizeof(fn2->ns), "%s", sshort);
+                    }
+                    fn2->ret = sret;
+                    fn2->body = sbody;
+                    fn2->defined = sdef;
+                    fn2->variadic = svar;
+                    int poff = 0;
+                    if (owner >= 0) {
+                        fn2->params[0].type = cpp_type_scalar(TY_VOID);
+                        fn2->params[0].type.struct_id = owner;
+                        fn2->params[0].type.ptr = 1;
+                        snprintf(fn2->params[0].name, sizeof(fn2->params[0].name), "%s", "this");
+                        poff = 1;
+                    }
+                    fn2->nparams = poff + snp;
+                    for (int i = 0; i < snp; i++) fn2->params[poff + i] = sparams[i];
+                    cpp_mangle_function(fn2, fn2->mangled, sizeof(fn2->mangled));
+                    if (owner >= 0 && P->structs[owner].nmethods < 64) {
+                        P->structs[owner].method_ids[P->structs[owner].nmethods++] = fidx2;
+                        if (sshort[0] == '~') P->structs[owner].dtor_fn = fidx2;
+                    }
+                    handled_spec = true;
+                    goto spec_done;
+                }
+                if (!base_ok || cur()->kind == TOP_LPAREN) {
                     tok_pos = save_spec;
                     cpp_die(line, "explicit template specializations are not supported yet");
                 }
@@ -5930,8 +6017,7 @@ static void parse_tu_items(bool in_block) {
                     cpp_die(line, "explicit template specializations are not supported yet");
                 char qns[128], shortname[128];
                 split_qualified(d.name, qns, sizeof(qns), shortname, sizeof(shortname));
-                if (qns[0] && struct_find_qname(qns) >= 0)
-                    cpp_die(line, "member function templates are not supported yet");
+                int mem_sid = qns[0] ? struct_find_qname(qns) : -1;
                 CppStmt *body = NULL;
                 bool has_body = false;
                 if (accept(TOP_ASSIGN)) {
@@ -5968,6 +6054,35 @@ static void parse_tu_items(bool in_block) {
                 tmpl.is_class = false;
                 snprintf(tmpl.name, sizeof(tmpl.name), "%s", shortname);
                 tmpl.ns_id = pf->ns_id;
+                if (mem_sid >= 0) {
+                    /* out-of-line member function template definition */
+                    pf->is_method = true;
+                    pf->this_struct = mem_sid;
+                    pf->ns_id = P->structs[mem_sid].ns_id;
+                    /* insert implicit this at params[0] */
+                    for (int i = pf->nparams; i > 0; i--) pf->params[i] = pf->params[i - 1];
+                    pf->params[0].type = cpp_type_scalar(TY_VOID);
+                    pf->params[0].type.struct_id = mem_sid;
+                    pf->params[0].type.ptr = 1;
+                    snprintf(pf->params[0].name, sizeof(pf->params[0].name), "%s", "this");
+                    pf->nparams++;
+                    bool merged = false;
+                    for (int ti3 = 0; ti3 < P->ntemplate; ti3++) {
+                        CppTemplate *et = &P->templates[ti3];
+                        if (et->member_of == mem_sid && !et->is_class &&
+                            !strcmp(et->name, shortname)) {
+                            et->proto_fn = *pf;
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if (merged) {
+                        handled_spec = true;
+                    } else {
+                        tmpl.member_of = mem_sid;
+                        tmpl.member_param_base = 0;
+                    }
+                }
             }
         spec_done:
             tpl_active_count = saved_tpl_count;
