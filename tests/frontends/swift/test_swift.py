@@ -11712,6 +11712,19 @@ run(7)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_foundation_rounding():
+    source = r"""import Foundation
+let f: Float = -1.75
+print(ceil(2.1) == 3.0, floor(-2.1) == -3.0, ceil(f) == -1.0, floor(f) == -2.0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15252,6 +15265,7 @@ def run_fast_tier(s2_cases):
     check_repeat_while()
     check_optional_any_cast()
     check_deferred_optional_owner()
+    check_foundation_rounding()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

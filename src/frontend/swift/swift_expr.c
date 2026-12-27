@@ -3783,6 +3783,16 @@ SwVal sw_primary(SwiftParser *p) {
             sw_owned_result(p, result, line);
             return result;
         }
+        if (p->imports_foundation && (!strcmp(tok.text, "ceil") || !strcmp(tok.text, "floor")) &&
+            !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
+            SwVal arg = sw_typed_expr(p, SW_TYPE_DOUBLE);
+            sw_expect_sym(p, ")");
+            int type = arg.type == SW_TYPE_FLOAT ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE;
+            arg = sw_convert(p, arg, type, line);
+            uint16_t x = sw_double_bits(p, arg.w[0], 1);
+            uint16_t y = sw_call_import(p, cf_objc_extern(tok.text, 'd', "d"), &x, 1);
+            return (SwVal){.type = type, .n = 1, .w = {sw_double_bits(p, y, 0)}};
+        }
         if (p->imports_notifications && !strcmp(tok.text, "UNMutableNotificationContent") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_NOTIFICATION_CONTENT, line);
         if (p->imports_foundation && !strcmp(tok.text, "DateFormatter") && !sw_find_var(p, tok.text))
