@@ -11044,6 +11044,40 @@ print((try? run(.fileWriteUnknown)) == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_file_cocoa():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func read(_ url: URL) throws -> String {
+    try String(contentsOf: url, encoding: .utf8)
+}
+func load(_ url: URL) throws -> String {
+    do { return try read(url) }
+    catch let error as CocoaError where error.code == .fileReadNoSuchFile { return "missing" }
+}
+func remove(_ url: URL) throws -> Bool {
+    do { try FileManager.default.removeItem(at: url) }
+    catch CocoaError.fileNoSuchFile { return false }
+    return true
+}
+let url = URL(fileURLWithPath: "/tmp/" + UUID().uuidString)
+print(try! load(url))
+print(try! remove(url))
+func write(_ url: URL) throws {
+    try "todo".write(to: url, atomically: true, encoding: .utf8)
+}
+try! write(url)
+print(try! load(url))
+print(try! remove(url))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "missing\nfalse\ntodo\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14556,6 +14590,7 @@ def run_fast_tier(s2_cases):
     check_substring_cursor()
     check_catch_where()
     check_cocoa_error()
+    check_file_cocoa()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

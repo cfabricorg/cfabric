@@ -299,16 +299,54 @@ static SwVal sw_file_argument(SwiftParser *p, const char *label, int line) {
     return value;
 }
 
-static SwVal sw_file_bytes_result(SwiftParser *p, uint16_t obj, uint16_t pool, int text, int line) {
+/* Plain try can propagate the NSError to a catch across a call boundary.
+ * try? and try! only inspect success and need no NSError out parameter. */
+static uint16_t sw_file_error_out(SwiftParser *p) {
+    if (p->try_mode != 3) return sw_const(0);
+    uint16_t out = sw_stack_buffer(p, 8);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), out, WIRE_NONE, sw_const(0), 0);
+    return out;
+}
+
+static uint16_t sw_file_status(SwiftParser *p, uint16_t ok, uint16_t out, int line) {
+    if (p->try_mode != 3) return ok;
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, ok);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, ok, WIRE_NONE, WIRE_NONE, done);
+    uint16_t error = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), out, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t domain = sw_objc_send(p, NULL, "domain", error, NULL, 0);
+    uint16_t cocoa = sw_nsstring_object(p, sw_string_value(p, "NSCocoaErrorDomain", 18, line), line);
+    uint16_t match = sw_objc_send(p, NULL, "isEqualToString:", domain, &cocoa, 1);
+    sw_objc_reference(p, cocoa, 0);
+    sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
+    uint16_t code = sw_objc_send(p, NULL, "code", error, NULL, 0);
+    SwVal value = {.type = sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0), .n = 1, .w = {code}};
+    sw_write_slot(slot, sw_error_status(p, value, line));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_read_slot(slot);
+}
+
+static SwVal sw_file_unit(SwiftParser *p, uint16_t raw, uint16_t out, uint16_t pool, int line) {
+    uint16_t status = sw_file_status(p, sw_actor_norm(raw, 1, true), out, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
+    int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, unit);
+    SwVal value = {.type = result, .n = 2, .w = {status, sw_const(0)}};
+    return sw_effect_result(p, value, p->try_mode, line);
+}
+
+static SwVal sw_file_bytes_result(SwiftParser *p, uint16_t obj, uint16_t pool, uint16_t error, int text, int line) {
     uint16_t encoding = sw_const(4);
     uint16_t len = text ? sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", obj, &encoding, 1)
                         : sw_objc_send(p, NULL, "length", obj, NULL, 0);
     uint16_t bytes = sw_objc_send(p, NULL, text ? "UTF8String" : "bytes", obj, NULL, 0);
     uint16_t dst = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(1), len, 0), line);
     sw_unpack_bytes(p, dst, bytes, len, line);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    uint16_t valid = sw_file_status(p, ok, error, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     int type = text ? SW_TYPE_STRING : sw_type_intern(p, SW_T_DATA, 0, 0);
-    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
     SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 3, .w = {valid, dst, len}};
     return sw_effect_result(p, out, p->try_mode, line);
 }
@@ -341,17 +379,16 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", text && !data ? "NSString" : "NSData");
-    uint16_t args[] = {sw_foundation_file_url(p, file, line), text && !data ? sw_const(4) : options, sw_const(0)};
+    uint16_t args[] = {sw_foundation_file_url(p, file, line), text && !data ? sw_const(4) : options, sw_file_error_out(p)};
     if (data) {
         uint16_t bytes[] = {sw_packed_bytes(p, *data, 0, line), data->w[1]};
         uint16_t obj = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
         uint16_t raw = sw_objc_send(p, NULL, "writeToURL:options:error:", obj, args, 3);
-        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-        return sw_objc_throwing_unit(p, raw, line);
+        return sw_file_unit(p, raw, args[2], pool, line);
     }
     uint16_t obj = text ? sw_objc_send(p, "NSString", "stringWithContentsOfURL:encoding:error:", cls, args, 3)
                         : sw_objc_send(p, "NSData", "dataWithContentsOfURL:options:error:", cls, args, 3);
-    return sw_file_bytes_result(p, obj, pool, text, line);
+    return sw_file_bytes_result(p, obj, pool, args[2], text, line);
 }
 
 static SwVal sw_copy_foundation_entries(SwiftParser *p, uint16_t keys, uint16_t env, int urls, int line);
@@ -396,13 +433,16 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
                            sw_const(0), sw_const(options), sw_const(0)};
         const char *selector = urls ? "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:" :
             link ? "destinationOfSymbolicLinkAtPath:error:" : "contentsOfDirectoryAtPath:error:";
+        uint16_t error = sw_file_error_out(p);
+        args[urls ? 3 : 1] = error;
         uint16_t names = sw_objc_send(p, NULL, selector, manager.w[0], args, urls ? 4 : 2);
         if (!urls) sw_objc_reference(p, args[0], 0);
-        if (link) return sw_file_bytes_result(p, names, pool, 1, line);
+        if (link) return sw_file_bytes_result(p, names, pool, error, 1, line);
         SwVal list = sw_copy_foundation_entries(p, names, WIRE_NONE, urls, line);
+        uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, names, sw_const(0), WIRE_NONE, 0);
+        ok = sw_file_status(p, ok, error, line);
         sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
         int effect = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, list.type);
-        uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, names, sw_const(0), WIRE_NONE, 0);
         SwVal result = {.type = effect, .n = 3, .w = {ok, list.w[0], list.w[1]}};
         return sw_effect_result(p, result, p->try_mode, line);
     }
@@ -456,9 +496,10 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         const char *selector = transfer ? (move ? "moveItemAtURL:toURL:error:" : "copyItemAtURL:toURL:error:") :
             remove ? "removeItemAtURL:error:" :
             "createDirectoryAtURL:withIntermediateDirectories:attributes:error:";
-        uint16_t raw = sw_objc_send(p, NULL, selector, manager.w[0], args, transfer ? 3 : remove ? 2 : 4);
-        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-        return sw_objc_throwing_unit(p, raw, line);
+        int nargs = transfer ? 3 : remove ? 2 : 4;
+        args[nargs - 1] = sw_file_error_out(p);
+        uint16_t raw = sw_objc_send(p, NULL, selector, manager.w[0], args, nargs);
+        return sw_file_unit(p, raw, args[nargs - 1], pool, line);
     }
     int exists = !strcmp(field, "fileExists");
     SwVal path = {0};

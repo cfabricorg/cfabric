@@ -57,6 +57,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"setObject:forKey:", NULL, 'v', "@@", false},
         {"valueForHTTPHeaderField:", NULL, '@', "@", false},
         {"initWithDomain:code:userInfo:", NULL, '@', "@q@", false},
+        {"domain", NULL, '@', "", false},
+        {"isEqualToString:", NULL, 'B', "@", false},
         {"code", NULL, 'q', "", false},
         {"localizedDescription", NULL, '@', "", false},
         {"statusCode", NULL, 'q', "", false},
