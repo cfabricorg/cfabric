@@ -639,7 +639,7 @@ void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
 
 /* Input has been validated by the lexer. Step by scalar widths to count
  * scalars or find the last complete prefix after bounded writes. */
-static uint16_t sw_utf8_next(uint16_t i, uint16_t lead) {
+uint16_t sw_utf8_next(uint16_t i, uint16_t lead) {
     uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
     static const int thresholds[] = {0xc0, 0xe0, 0xf0};
     for (int j = 0; j < 3; j++) {

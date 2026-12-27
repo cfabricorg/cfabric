@@ -65,7 +65,7 @@ typedef struct {
 
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
-    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING, SW_T_CHARACTER, SW_T_REGEX,
+    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING_INDEX, SW_T_SUBSTRING, SW_T_STRING, SW_T_CHARACTER, SW_T_REGEX,
     SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT32, SW_T_UINT64, SW_T_UUID, SW_T_DATE, SW_T_URL, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES, SW_T_KEYS,
     SW_T_CONTINUATION, SW_T_TASK, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_JSON_ENCODER, SW_T_JSON_DECODER, SW_T_DATA, SW_T_NSSTRING, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK, SW_T_MAIN_CALLBACK, SW_T_INOUT_CALLBACK, SW_T_DOUBLE,
     SW_T_ANY, SW_T_NSNULL, SW_T_USER_DEFAULTS, SW_T_NOTIFICATION_CENTER
@@ -906,6 +906,7 @@ SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line);
 SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name, int line);
 uint32_t sw_string_alloc_site(SwiftParser *p, int capacity, const char *what, int line);
 SwVal sw_string_first(SwiftParser *p, SwVal value, int line);
+uint16_t sw_utf8_next(uint16_t i, uint16_t lead);
 uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line);
 SwVal sw_string_value(SwiftParser *p, const char *text, int len, int line);
 SwVal sw_string_join(SwiftParser *p, SwVal array, SwVal sep, int line);

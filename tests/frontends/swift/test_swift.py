@@ -2385,6 +2385,26 @@ run()
     assert r.returncode == 0 and r.stdout == "No OCR offline\nfalse\n5\n5\n", (r.stdout, r.stderr)
 
 
+def check_string_index():
+    source = r"""struct Hit {
+    let line: Range<String.Index>
+    let anchor: String.Index
+}
+var text = "aé🚀b"
+let second = text.index(after: text.startIndex)
+let last = text.index(before: text.endIndex)
+let hit = Hit(line: second..<last, anchor: text.index(before: last))
+let slice = text[hit.line]
+print(String(slice), String(text[hit.anchor]), hit.line.contains(second))
+print(hit.line.lowerBound < hit.line.upperBound, String(text[second...last]))
+text = "changed"
+print(String(slice))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "é🚀 🚀 true\ntrue é🚀b\né🚀\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", 'let s = "a"; let a = ["a"]; print(a[s.startIndex])')
+    assert r.returncode != 0 and "requires an Int" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5421,6 +5441,7 @@ def run_fast_tier(s2_cases):
     check_class_inout()
     check_actor_string_fields()
     check_record_field_calls()
+    check_string_index()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -5774,7 +5795,7 @@ def run_fast_tier(s2_cases):
          "String 'isEmpty' is a property, not a method"),
         ("let s = \"a\"; print(s.count())",
          "String count is a property, not a method"),
-        ("let s = \"a\"; print(s[0])", "subscript requires an array value"),
+        ("let s = \"a\"; print(s[0])", "String subscript requires String.Index"),
         ("let s = \"a\"; switch s { default: print(1) }",
          "switch on a String is not in the S7a subset"),
         ("var s = \"a\"; s -= \"b\"; print(1)",

@@ -1132,6 +1132,8 @@ uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line) {
 
 
 uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
+    if (v.type >= 0 && p->types[v.type].kind == SW_T_STRING_INDEX)
+        sw_die(line, "%s requires an Int, found String.Index", where);
     if (v.n != 1 || sw_is_struct(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK))
         sw_die(line, "%s requires a scalar value", where);
     if (sw_is_array(p, v.type))
@@ -1642,8 +1644,8 @@ SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
 
 uint16_t sw_range_bound(SwiftParser *p, SwVal range, int index,
                               const char *what, int line) {
-    if (range.n != 2)
-        sw_die(line, "malformed range value");
+    if (range.n != 2 || p->types[range.type].ref != SW_TYPE_INT)
+        sw_die(line, "integer range required for %s", what);
     SwVal bound;
     memset(&bound, 0, sizeof(bound));
     bound.type = SW_TYPE_INT;
@@ -2426,6 +2428,9 @@ SwVal sw_primary(SwiftParser *p) {
             sw_parse_call_args(p, args, &nargs, sline);
             if (nargs != 1)
                 sw_die(sline, "String(...) expects 1 argument, got %u", nargs);
+            if (args[0].type >= 0 && (p->types[args[0].type].kind == SW_T_SUBSTRING ||
+                                      p->types[args[0].type].kind == SW_T_CHARACTER))
+                return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {args[0].w[0], args[0].w[1]}};
             SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
             return sw_int_to_string(p, w, 0, sline);
@@ -2886,6 +2891,78 @@ static int sw_callable_field(SwiftParser *p, int type) {
     return kind == SW_T_CALLBACK || kind == SW_T_MAIN_CALLBACK || kind == SW_T_INOUT_CALLBACK;
 }
 
+/* String.Index is a byte offset at a scalar boundary. Validate before
+ * loading, including indices supplied by callers or another string. */
+static void sw_index_check(uint16_t valid, int line) {
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+}
+
+static uint16_t sw_index_byte(SwiftParser *p, SwVal s, uint16_t index, int line) {
+    uint16_t ptr = sw_array_elem_addr(p, s.w[0], index, line);
+    return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static uint16_t sw_scalar_boundary(uint16_t byte) {
+    uint16_t high = sw_node(OP_AND, FLAG_PURE, 0, byte, sw_const(192), WIRE_NONE, 0);
+    return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, high, sw_const(128), WIRE_NONE, 0);
+}
+
+static void sw_index_boundary(SwiftParser *p, SwVal s, uint16_t index, int line) {
+    sw_index_check(sw_compare(CC_LS, index, s.w[1]), line);
+    uint32_t end = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, index, s.w[1]), WIRE_NONE, WIRE_NONE, end);
+    sw_index_check(sw_scalar_boundary(sw_index_byte(p, s, index, line)), line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
+}
+
+static uint16_t sw_index_step(SwiftParser *p, SwVal s, uint16_t index, int back, int line) {
+    if (!back) {
+        sw_index_check(sw_compare(CC_LO, index, s.w[1]), line);
+        uint16_t byte = sw_index_byte(p, s, index, line);
+        sw_index_check(sw_scalar_boundary(byte), line);
+        uint16_t next = sw_utf8_next(index, byte);
+        sw_index_check(sw_compare(CC_LS, next, s.w[1]), line);
+        return next;
+    }
+    sw_index_boundary(p, s, index, line);
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, index);
+    uint32_t loop = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t pos = sw_read_slot(slot);
+    sw_index_check(pos, line);
+    pos = sw_node(OP_SUB, FLAG_PURE, 0, pos, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(slot, pos);
+    sw_node(OP_BRZ, 0, 0, sw_scalar_boundary(sw_index_byte(p, s, pos, line)), WIRE_NONE, WIRE_NONE, loop);
+    return sw_read_slot(slot);
+}
+
+static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
+    sw_expect_sym(p, "[");
+    SwVal key = sw_expr(p, 1);
+    sw_expect_sym(p, "]");
+    int range = sw_is_range(p, key.type);
+    int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+    if ((range ? p->types[key.type].ref : key.type) != index)
+        sw_die(line, "String subscript requires String.Index or a range of string indices");
+    uint16_t lo = key.w[0], hi;
+    if (range) {
+        sw_index_boundary(p, s, lo, line);
+        hi = key.w[1];
+        if (p->types[key.type].inner) hi = sw_index_step(p, s, hi, 0, line);
+        else sw_index_boundary(p, s, hi, line);
+        sw_index_check(sw_compare(CC_LS, lo, hi), line);
+    } else hi = sw_index_step(p, s, lo, 0, line);
+    int type = sw_type_intern(p, range ? SW_T_SUBSTRING : SW_T_CHARACTER, 0, 0);
+    SwVal view = {.type = type, .n = 2,
+                  .w = {sw_array_elem_addr(p, s.w[0], lo, line),
+                        sw_node(OP_SUB, FLAG_PURE, 0, hi, lo, WIRE_NONE, 0)}};
+    return sw_materialize_field_payload(p, view, type, line);
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     SwVal v = sw_primary(p);
     for (;;) {
@@ -2900,6 +2977,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             int line = p->lex.t.line;
+            if (sw_is_string(p, v.type)) {
+                v = sw_string_subscript(p, v, line);
+                continue;
+            }
             if (sw_is_struct(p, v.type)) {
                 SwStruct *sd = &p->structs[p->types[v.type].ref];
                 int mi = sw_struct_method_index(sd, "[]");
@@ -3139,12 +3220,14 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (sw_is_range(p, v.type) && (!strcmp(field, "lowerBound") || !strcmp(field, "upperBound"))) {
-            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[!strcmp(field, "upperBound")]}};
+            v = (SwVal){.type = p->types[v.type].ref, .n = 1, .w = {v.w[!strcmp(field, "upperBound")]}};
             continue;
         }
         if (sw_is_range(p, v.type) && !strcmp(field, "contains")) {
             sw_expect_sym(p, "(");
-            uint16_t x = sw_int_wire(p, sw_expr(p, 1), "range element", line);
+            SwVal key = sw_expr(p, 1);
+            if (key.type != p->types[v.type].ref) sw_die(line, "range element type mismatch");
+            uint16_t x = key.w[0];
             sw_expect_sym(p, ")");
             uint16_t lo = sw_compare(CC_GE, x, v.w[0]);
             uint16_t hi = sw_compare(p->types[v.type].inner ? CC_LE : CC_LT, x, v.w[1]);
@@ -3153,6 +3236,24 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (sw_is_string(p, v.type)) {
+            if (!strcmp(field, "startIndex") || !strcmp(field, "endIndex")) {
+                int type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+                v = (SwVal){.type = type, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
+                continue;
+            }
+            if (!strcmp(field, "index")) {
+                sw_expect_sym(p, "(");
+                int back = !strcmp(p->lex.t.text, "before");
+                if (!back && strcmp(p->lex.t.text, "after")) sw_die(line, "expected before: or after:");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                SwVal pos = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (pos.type < 0 || p->types[pos.type].kind != SW_T_STRING_INDEX)
+                    sw_die(line, "expected String.Index");
+                v = (SwVal){.type = pos.type, .n = 1, .w = {sw_index_step(p, v, pos.w[0], back, line)}};
+                continue;
+            }
             if (!strcmp(field, "first")) {
                 v = sw_string_first(p, v, line);
                 continue;
@@ -3666,6 +3767,17 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (!strcmp(op, "+"))
             return sw_string_concat(p, left, right, line);
         return sw_string_compare(p, left, right, op, line);
+    }
+    if (!has_opt_operand && ((left.type >= 0 && p->types[left.type].kind == SW_T_STRING_INDEX) ||
+                             (right.type >= 0 && p->types[right.type].kind == SW_T_STRING_INDEX))) {
+        if (left.type != right.type) sw_die(line, "String.Index requires matching operands");
+        if (!strcmp(op, "..<") || !strcmp(op, "...")) {
+            int type = sw_type_intern(p, SW_T_RANGE, left.type, !strcmp(op, "..."));
+            sw_index_check(sw_compare(CC_LS, left.w[0], right.w[0]), line);
+            return (SwVal){.type = type, .n = 2, .w = {left.w[0], right.w[0]}};
+        }
+        if (strcmp(op, "==") && strcmp(op, "!=") && strcmp(op, "<") && strcmp(op, ">") &&
+            strcmp(op, "<=") && strcmp(op, ">=")) sw_die(line, "unsupported String.Index operation");
     }
     if (!strcmp(op, "..<") || !strcmp(op, "...")) {
         uint16_t lo = sw_int_wire(p, left, "range start", line);

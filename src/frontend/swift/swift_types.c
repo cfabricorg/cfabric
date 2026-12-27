@@ -151,7 +151,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS) return 2;
     if (t->kind == SW_T_URL) return 3; /* path, byte count, directory flag */
-    if (t->kind == SW_T_STRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -1084,11 +1084,20 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, kind, 0, 0);
             resolved = 1;
         }
+        if (!resolved && !strcmp(name, "String") && sw_accept_sym(p, ".")) {
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Index"))
+                sw_die(line, "expected String.Index");
+            sw_next(&p->lex);
+            t = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+            resolved = 1;
+        }
         if (!resolved && (!strcmp(name, "Range") || !strcmp(name, "ClosedRange"))) {
             sw_expect_sym(p, "<");
-            if (sw_parse_type(p) != SW_TYPE_INT) sw_die(line, "only Int range bounds are supported");
+            int bound = sw_parse_type(p);
+            if (bound != SW_TYPE_INT && p->types[bound].kind != SW_T_STRING_INDEX)
+                sw_die(line, "range bounds must be Int or String.Index");
             sw_expect_sym(p, ">");
-            t = sw_type_intern(p, SW_T_RANGE, 0, !strcmp(name, "ClosedRange"));
+            t = sw_type_intern(p, SW_T_RANGE, bound, !strcmp(name, "ClosedRange"));
             resolved = 1;
         }
         if (!resolved && !strcmp(name, "Set")) {
@@ -1215,7 +1224,10 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
     else if (ty->kind == SW_T_DATE) snprintf(out, cap, "Date");
-    else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<Int>", ty->inner ? "Closed" : "");
+    else if (ty->kind == SW_T_STRING_INDEX) snprintf(out, cap, "String.Index");
+    else if (ty->kind == SW_T_SUBSTRING) snprintf(out, cap, "Substring");
+    else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<%s>", ty->inner ? "Closed" : "",
+                                             ty->ref == SW_TYPE_INT ? "Int" : "String.Index");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
     else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");
