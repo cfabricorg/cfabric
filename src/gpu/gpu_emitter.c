@@ -997,6 +997,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
     }
     case OP_EXTERN_CALL: {
         const ExternFn *ef = &g_cf.externs[n->imm];
+        if (s_ptx && emit_ptx_builtin(idx, n, ef->name)) return;
         if (s_ptx && is_printf_call(n)) {
             emit_ptx_printf_call(idx, n->aux);
             return;
@@ -1065,9 +1066,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
             } else gpu_printf("  cf_call_args[%u] = %s;\n", 8u + (unsigned)n->aux, aa);
             return;
         }
-        reg(d, sizeof(d), (uint16_t)idx);
-        if (s_ptx) gpu_printf("  ld.u64 %s, [%%cf_args + %u];\n", d, (unsigned)n->aux * 8u);
-        else       gpu_printf("  r%u = cf_args[%u];\n", idx, (unsigned)n->aux);
+        /* PTX intrinsics consume argument wires directly at the call. */
         return;
     }
     case OP_LABEL: {
@@ -1478,6 +1477,7 @@ static void emit_core(const IPCore *core) {
                        "for (uint cf_i = 0; cf_i < 256u; cf_i++) cf_locals[cf_i] = cf_args[cf_i]; }\n"
                        "    switch (pc) {\n", begin);
     } else if (s_ptx) {
+        if (s_ptx_shared) gpu_printf(".shared .align 16 .b8 cf_scratch[16384];\n");
         gpu_printf(".entry cf_k_%u (.param .u64 cf_args, .param .u64 cf_globals) {\n", cid);
         gpu_printf("  .reg .b64 %%cf_args, %%cf_globals");
         for (uint32_t i = 0; i < g_cf.node_count; i++)
@@ -1774,6 +1774,14 @@ void cf_gpu_emit_source(void) {
     s_hip = (g_cf.target_arch == ARCH_HIP);
     select_entry_core();
     if (s_ptx) {
+        s_ptx_shared = false;
+        const IPCore *entry = &g_cf.cores[s_entry_core];
+        for (uint32_t i = entry->start_node; i < entry->end_node; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->op != OP_EXTERN_CALL || (n->flags & FLAG_DEAD)) continue;
+            const char *name = g_cf.externs[n->imm].name;
+            if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;
+        }
         gpu_printf("// CFabric PTX - generated, do not edit\n");
         gpu_printf(".version 7.0\n.target sm_70\n.address_size 64\n\n");
         if (g_cf.str_used) {

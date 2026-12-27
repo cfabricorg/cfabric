@@ -6,6 +6,18 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "shared": ("""#include "cf_cuda.h"
+        void f(float *x) {
+            float *s = cf_cuda_shared();
+            unsigned i = cf_cuda_thread();
+            s[i] = cf_cuda_warp_sum(x[__cf_tid()]);
+            cf_cuda_barrier();
+            if (i == 0) x[cf_cuda_block()] = s[0];
+        }""", ["cvta.shared.u64", "bar.sync 0", "shfl.sync.bfly", "st.u32", "ld.u32"]),
+    "shuffle": ("""#include "cf_cuda.h"
+        float f(float *x) {
+            return cf_cuda_atomic_add(x, cf_cuda_shuffle_down(cf_cuda_rsqrt(x[0]), 1));
+        }""", ["atom.add.f32", "rsqrt.approx", "shfl.sync.down"]),
     "fused": ("""#include <math.h>
         float f(float x, float y, float z) { return sqrtf(x*y + z); }""",
         ["fma.rn.f32", "sqrt.rn.f32"]),
@@ -33,7 +45,7 @@ def test_ptx():
     with tempfile.TemporaryDirectory() as temp:
         for name, (source, expected) in cases.items():
             path = Path(temp) / (name + ".ptx")
-            subprocess.run([CF, "--gpu=cuda", "-e", source, "-o", path], check=True)
+            subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"), "-e", source, "-o", path], check=True)
             code = path.read_text()
             for instruction in expected:
                 assert instruction in code, (name, instruction, code)

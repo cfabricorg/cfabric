@@ -1,3 +1,5 @@
+static bool s_ptx_shared;
+
 /* PTX wires carry raw bits in .b64 registers. Typed narrow loads extend
  * directly, and narrow stores truncate the source register. */
 static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core) {
@@ -23,9 +25,9 @@ static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core) {
         strcpy(base, "%addr");
     }
     if (n->op == OP_MEM_LD)
-        gpu_printf("  ld.global.%s %%r%u, [%s%+d];\n", type, idx, base, n->imm);
+        gpu_printf("  ld%s.%s %%r%u, [%s%+d];\n", s_ptx_shared ? "" : ".global", type, idx, base, n->imm);
     else
-        gpu_printf("  st.global.%s [%s%+d], %%r%u;\n", type, base, n->imm, n->in2);
+        gpu_printf("  st%s.%s [%s%+d], %%r%u;\n", s_ptx_shared ? "" : ".global", type, base, n->imm, n->in2);
 }
 
 /* Keep IEEE bit patterns across argument slots, locals and memory. ptxas
@@ -154,5 +156,58 @@ static bool emit_ptx_node(uint32_t idx, const Node *n) {
         break;
     default: return false;
     }
+    return true;
+}
+
+
+
+/* The C frontend places all arguments immediately before the call, after
+ * evaluating nested expressions. Read them in source order, not ABI order. */
+static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
+    if (strncmp(name, "cf_cuda_", 8)) return false;
+    name += 8;
+    unsigned args[4] = {0};
+    unsigned count = n->aux;
+    if (count > 4 || count > idx) cf_die(0, "GPU/CUDA: invalid arguments to %s", name);
+    for (unsigned i = 0; i < count; i++) {
+        const Node *arg = &g_cf.nodes[idx - count + i];
+        if (arg->op != OP_ARG || arg->in0 == WIRE_NONE || (arg->flags & FLAG_DEAD))
+            cf_die(0, "GPU/CUDA: missing argument to %s", name);
+        args[i] = arg->in0;
+    }
+    if (!count) {
+        const char *special = !strcmp(name, "thread") ? "tid.x" :
+                              !strcmp(name, "block") ? "ctaid.x" :
+                              !strcmp(name, "block_size") ? "ntid.x" :
+                              !strcmp(name, "grid_size") ? "nctaid.x" :
+                              !strcmp(name, "lane") ? "laneid" : NULL;
+        if (special)
+            gpu_printf("  mov.u32 %%t0, %%%s;\n  cvt.u64.u32 %%r%u, %%t0;\n", special, idx);
+        else if (!strcmp(name, "barrier")) gpu_printf("  bar.sync 0;\n");
+        else if (!strcmp(name, "shared"))
+            gpu_printf("  mov.u64 %%addr, cf_scratch;\n  cvta.shared.u64 %%r%u, %%addr;\n", idx);
+        else return false;
+        return true;
+    }
+    if (count == 2 && !strcmp(name, "atomic_add")) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  atom.add.f32 %%t0, [%%r%u], %%t0;\n",
+                   args[1], args[0]);
+    } else if (count == 2 && (!strcmp(name, "shuffle_down") || !strcmp(name, "shuffle_xor"))) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  cvt.u32.u64 %%t1, %%r%u;\n"
+                   "  shfl.sync.%s.b32 %%t0, %%t0, %%t1, 31, 0xffffffff;\n",
+                   args[0], args[1], !strcmp(name, "shuffle_down") ? "down" : "bfly");
+    } else if (count == 1 && (!strcmp(name, "warp_sum") || !strcmp(name, "warp_max"))) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", args[0]);
+        for (unsigned mask = 16; mask; mask >>= 1)
+            gpu_printf("  shfl.sync.bfly.b32 %%t1, %%t0, %u, 31, 0xffffffff;\n"
+                       "  %s.f32 %%t0, %%t0, %%t1;\n", mask,
+                       !strcmp(name, "warp_sum") ? "add.rn" : "max");
+    } else if (count == 1) {
+        const char *op = !strcmp(name, "rsqrt") ? "rsqrt" :
+                         !strcmp(name, "exp2") ? "ex2" : !strcmp(name, "log2") ? "lg2" : NULL;
+        if (!op) return false;
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  %s.approx.f32 %%t0, %%t0;\n", args[0], op);
+    } else return false;
+    gpu_printf("  cvt.u64.u32 %%r%u, %%t0;\n", idx);
     return true;
 }
