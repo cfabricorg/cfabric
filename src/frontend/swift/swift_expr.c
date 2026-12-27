@@ -3777,6 +3777,8 @@ SwVal sw_primary(SwiftParser *p) {
         }
         return (SwVal){.type = a.type, .n = 2, .w = {start, size}};
     }
+    SwVal posix;
+    if (tok.kind == SW_ID && sw_posix_primary(p, tok.text, &posix, line)) return posix;
     if (p->stat_type && tok.kind == SW_ID && !strcmp(tok.text, "stat") && !sw_find_var(p, tok.text)) {
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
@@ -4102,6 +4104,15 @@ SwVal sw_primary(SwiftParser *p) {
             int sline = p->lex.t.line;
             SwLexer look = p->lex;
             sw_next(&look);
+            if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "cString")) {
+                p->lex = look;
+                sw_foundation_label(p, "cString");
+                SwVal value = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (value.type < 0 || p->types[value.type].kind != SW_T_FS_PATH)
+                    sw_die(line, "expected file system representation");
+                return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {value.w[0], value.w[1]}};
+            }
             if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "format")) {
                 p->lex = look;
                 return sw_numeric_format(p, sline);
@@ -6732,6 +6743,30 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_COMPONENTS) {
             v = sw_components_get(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL && !strcmp(field, "withUnsafeFileSystemRepresentation")) {
+            int wrapped = sw_accept_sym(p, "(");
+            sw_expect_sym(p, "{");
+            unsigned saved = p->var_count;
+            char name[48] = "$0";
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (p->lex.t.kind == SW_ID && !strcmp(look.t.text, "in")) {
+                cf_str_copy(name, sizeof(name), p->lex.t.text);
+                sw_next(&p->lex);
+                sw_next(&p->lex);
+            }
+            int path = sw_type_intern(p, SW_T_FS_PATH, 0, 0);
+            SwVal bytes = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, path), .n = 3,
+                           .w = {sw_compare(CC_LO, v.w[2], sw_const(2)), v.w[0], v.w[1]}};
+            sw_add_local(p, name, bytes.type, bytes, line);
+            v = sw_transform_body(p, p->expression_type, path, 0, line);
+            sw_expect_sym(p, "}");
+            if (wrapped) sw_expect_sym(p, ")");
+            sw_release_locals(p, saved, line);
+            p->var_count = saved;
+            if (v.type == path || v.type == bytes.type) sw_die(line, "file system pointer escapes closure");
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {

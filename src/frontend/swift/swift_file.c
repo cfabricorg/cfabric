@@ -1,6 +1,8 @@
 #include "swift_internal.h"
 #if defined(__APPLE__)
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <errno.h>
 #endif
 
 static const CType fd_type = {.base = TY_I32};
@@ -56,6 +58,84 @@ static uint16_t pack_bytes(SwiftParser *p, SwVal value, int terminated, int path
 
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
     return pack_bytes(p, value, path, path, line);
+}
+
+uint16_t sw_errno_address(SwiftParser *p, int line) {
+    return sw_extern_call(p, "__error", pointer_type, NULL, 0, NULL, line);
+}
+
+int sw_posix_primary(SwiftParser *p, const char *name, SwVal *out, int line) {
+#if defined(__APPLE__)
+    static const struct { const char *name; int value; } constants[] = {
+        {"O_CREAT", O_CREAT}, {"O_RDWR", O_RDWR}, {"O_RDONLY", O_RDONLY}, {"O_WRONLY", O_WRONLY},
+        {"O_CLOEXEC", O_CLOEXEC}, {"O_NOFOLLOW", O_NOFOLLOW}, {"O_EXCL", O_EXCL},
+        {"LOCK_EX", LOCK_EX}, {"LOCK_SH", LOCK_SH}, {"LOCK_NB", LOCK_NB}, {"LOCK_UN", LOCK_UN},
+        {"EINVAL", EINVAL}, {"ELOOP", ELOOP}, {"EINTR", EINTR}, {"EAGAIN", EAGAIN},
+        {"EWOULDBLOCK", EWOULDBLOCK}
+    };
+    if (!p->imports_foundation || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG)) return 0;
+    int create = !strcmp(name, "open"), close_fd = !strcmp(name, "close"), lock = !strcmp(name, "flock");
+    int error = !strcmp(name, "errno");
+    if (!create && !close_fd && !lock && !error && !strchr(name, '_') && name[0] != 'E') return 0;
+    if (sw_find_var(p, name) || sw_func(p, name)) return 0;
+    if (!create && !close_fd && !lock && !error) {
+        for (unsigned i = 0; i < sizeof(constants)/sizeof(constants[0]); i++) {
+            if (strcmp(name, constants[i].name)) continue;
+            sw_next(&p->lex);
+            *out = (SwVal){.type = sw_type_intern(p, SW_T_INT32, 0, 0), .n = 1, .w = {sw_const(constants[i].value)}};
+            return 1;
+        }
+        return 0;
+    }
+    int type = sw_type_intern(p, SW_T_INT32, 0, 0);
+    sw_next(&p->lex);
+    if (error) {
+        uint16_t addr = sw_errno_address(p, line);
+        *out = (SwVal){.type = type, .n = 1, .w = {sw_node(OP_MEM_LD, 0, MEM_I32, addr, WIRE_NONE, WIRE_NONE, 0)}};
+        return 1;
+    }
+    sw_expect_sym(p, "(");
+    SwVal first = sw_expr(p, 1);
+    uint16_t result;
+    if (create) {
+        if (first.type < 0 || p->types[first.type].kind != SW_T_FS_PATH)
+            sw_die(line, "open requires a file system representation");
+        sw_expect_sym(p, ",");
+        SwVal flags = sw_convert(p, sw_expr(p, 1), type, line);
+        sw_expect_sym(p, ",");
+        sw_expect_word(p, "mode_t");
+        sw_expect_sym(p, "(");
+        uint16_t mode = sw_int_wire(p, sw_expr(p, 1), "mode_t", line);
+        sw_expect_sym(p, ")");
+        require_valid(compare(CC_LS, mode, sw_const(UINT16_MAX)), line);
+        CType params[] = {pointer_type, fd_type};
+        int id = sw_extern_id(p, "open", fd_type, 2, params);
+        g_cf.externs[id].is_variadic = 1;
+        uint16_t args[] = {sw_packed_bytes(p, first, 1, line), flags.w[0], mode};
+        for (int i = 0; i < 3; i++) {
+            uint16_t node = sw_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, i == 1 ? 4 : 8);
+            g_cf.nodes[node].next = i == 2 ? 0 : UINT16_MAX;
+        }
+        result = sw_node(OP_EXTERN_CALL, 0, 3, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+        g_cf.nodes[result].next = 1;
+        p->core->has_calls = true;
+    } else {
+        first = sw_convert(p, first, type, line);
+        uint16_t args[] = {first.w[0], WIRE_NONE};
+        CType params[] = {fd_type, fd_type};
+        if (lock) {
+            sw_expect_sym(p, ",");
+            args[1] = sw_convert(p, sw_expr(p, 1), type, line).w[0];
+        }
+        result = sw_extern_call(p, name, fd_type, args, lock ? 2 : 1, params, line);
+    }
+    sw_expect_sym(p, ")");
+    *out = (SwVal){.type = type, .n = 1, .w = {sw_actor_norm(result, 32, false)}};
+    return 1;
+#else
+    (void)p; (void)name; (void)out; (void)line;
+    return 0;
+#endif
 }
 
 SwVal sw_lstat(SwiftParser *p, int line) {

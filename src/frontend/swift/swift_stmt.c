@@ -2196,6 +2196,19 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
     }
     if (p->in_defer && tok.kind == SW_ID && (!strcmp(tok.text, "return") || !strcmp(tok.text, "throw")))
         sw_die(tok.line, "cannot transfer control out of a defer block");
+    if (tok.kind == SW_ID && !strcmp(tok.text, "errno") && p->imports_foundation &&
+        cf_target_darwin() && !sw_find_var(p, tok.text)) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (!strcmp(look.t.text, "=")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            SwVal value = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_INT32, 0, 0), tok.line);
+            sw_node(OP_MEM_ST, 0, MEM_I32, sw_errno_address(p, tok.line), WIRE_NONE, value.w[0], 0);
+            (void)sw_accept_sym(p, ";");
+            return;
+        }
+    }
     if (p->initializing_value && tok.kind == SW_ID && sw_initializer_assignment(p)) return;
     if (CF_DEBUG) cf_debug_location(NULL, tok.line);
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
