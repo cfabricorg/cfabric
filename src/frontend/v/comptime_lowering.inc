@@ -161,10 +161,11 @@ static int comptime_field_flag(const VField *field, CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("is_map"))) return map_type(type);
     if (cf_str_eq(name, CF_STR_LIT("is_chan"))) return channel_type(type);
     if (cf_str_eq(name, CF_STR_LIT("is_enum"))) return enum_type(type);
-    if (cf_str_eq(name, CF_STR_LIT("is_struct"))) return comptime_struct_type(type);
+    if (cf_str_eq(name, CF_STR_LIT("is_struct")))
+        return comptime_struct_type(shared_pointer(type) ? single_pointer_target(type) : type);
     if (cf_str_eq(name, CF_STR_LIT("is_alias"))) return alias_type(type) && enum_identity(type) != type;
     if (cf_str_eq(name, CF_STR_LIT("is_option"))) return option_type(field->type);
-    if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return field->shared;
+    if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return field->shared || shared_pointer(type);
     if (cf_str_eq(name, CF_STR_LIT("is_atomic"))) return field->atomic_cell;
     return -1;
 }
@@ -267,7 +268,7 @@ static VValue binding_property(VParser *p, const VComptimeField *binding, VToken
     if (cf_str_eq(member.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(field->name, member.line));
     if (cf_str_eq(member.text, CF_STR_LIT("indirections")))
-        return constant(p, VT_BYTE, pointer_depth(field->type));
+        return constant(p, VT_BYTE, pointer_depth(field->type) + field->shared);
     int flag = comptime_field_flag(field, member.text);
     if (flag >= 0) return constant(p, VT_BOOL, flag);
     cf_die(member.line, "V: unsupported compile-time field property '%.*s'", CF_STR_FMT(member.text));
@@ -853,9 +854,20 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
             return comptime_scalar_condition(p, (VStaticValue){.type = VT_BOOL, .value.integer = binding->method->public});
         if (cf_str_eq(member.text, CF_STR_LIT("typ")) && (kind(p) == V_IS || kind(p) == V_NOT_IS))
             return comptime_method_matches(p, binding->method, member.line);
-        if (!cf_str_eq(member.text, CF_STR_LIT("return_type")))
-            cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
-        type = binding->method->result;
+        if (parameter_collection(member.text) && take(p, '[')) {
+            VStaticValue index = parse_static_value(p, member.text);
+            expect(p, ']', "']' after method parameter index");
+            expect(p, '.', "'.' after method parameter");
+            VToken prop = expect(p, V_NAME, "a method parameter property");
+            if (!cf_str_eq(prop.text, CF_STR_LIT("typ")) || !integer_width(index.type))
+                cf_die(prop.line, "V: expected method parameter type");
+            uint64_t n = index.value.integer;
+            type = n < binding->method->param_count - 1u ? binding->method->params[n + 1] : VT_VOID;
+        } else {
+            if (!cf_str_eq(member.text, CF_STR_LIT("return_type")))
+                cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
+            type = binding->method->result;
+        }
     } else if (field && take(p, '.')) {
         VToken member = expect(p, V_NAME, "a compile-time field property");
         int flag = comptime_field_flag(field, member.text);
@@ -912,7 +924,8 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
     VToken target = token(p);
     if (target.kind == '$' || target.kind == V_CT_STRUCT) {
         v_advance(&p->lex);
-        matches = comptime_type_group(type, target);
+        matches = cf_str_eq(target.text, CF_STR_LIT("$shared")) && field
+            ? comptime_field_flag(field, CF_STR_LIT("is_shared")) : comptime_type_group(type, target);
     } else {
         VType expected = parse_type(p);
         while (take(p, '.'))

@@ -4,7 +4,7 @@ typedef struct {
     VLayoutAttributes layout;
     VMemberAttributes metadata;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
-    bool markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
+    bool constructor, markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
     bool cinit, noalloc, nosuspend, flag, json_as_number, allow_multiple_enum_values, comptime;
     VDeprecation deprecated;
 } VAttributes;
@@ -102,6 +102,8 @@ static VAttributes declaration_attributes(VParser *p) {
                 attrs.manualfree = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("markused"))) {
                 attrs.markused = true;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("_constructor"))) {
+                attrs.constructor = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("noinit"))) {
                 attrs.noinit = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("c_extern"))) {
@@ -348,7 +350,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     if (function.receiver && name.kind == '[') name = index_method_name(p);
     else if (operator) name = read_infix(&p->lex);
     else if (function.receiver) name = expect_member_name(p, "a method name");
-    else name = expect(p, V_NAME, "a function or method name");
+    else name = expect_member_name(p, "a function or method name");
     function.owner = static_method_owner(p, function.receiver != VT_VOID, &name);
     int replaced = generic ? -1 : find_qualified_function(p, module, name.text, function.receiver, function.owner);
     if (name.text.len >= CF_IDENT_SIZE || (replaced < 0 && g_cf.core_count == MAX_CORES))
@@ -366,7 +368,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
             bool mutable = shared || take(p, V_MUT);
             do {
                 if (count == MAX_CALL_ARGS) cf_die(line(p), "V: too many parameters");
-                names[++count] = expect(p, V_NAME, "a parameter name").text;
+                names[++count] = expect_member_name(p, "a parameter name").text;
             } while (take(p, ','));
             bool reference = kind(p) == '&' || kind(p) == V_AND;
             VType type = parse_parameter_type(p, mutable && !shared, &function.variadic);
@@ -501,7 +503,8 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     function.param_count = count;
     function.inactive = attrs.inactive;
     function.noreturn = attrs.noreturn;
-    function.markused = attrs.markused;
+    function.markused = attrs.markused || attrs.constructor;
+    function.constructor = attrs.constructor;
     functions[id] = function;
     if (replaced < 0 && !generic) index_function(id);
     skip_declared_body(p);
@@ -627,7 +630,7 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
     if (shared_modifier(p)) v_advance(&p->lex);
     else take(p, V_MUT);
     expect(p, V_NAME, "a method receiver name");
-    take(p, '&');
+    bool reference = take(p, '&');
     if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
         generic->collection_receiver = parse_type(p);
         if (method_module(generic->collection_receiver) != generic->module)
@@ -639,6 +642,7 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
     if (cf_str_eq(generic->receiver, CF_STR_LIT("C")) && take(p, '.')) {
         VToken name = expect(p, V_NAME, "a C receiver type");
         generic->receiver.len = (size_t)(name.text.ptr + name.text.len - generic->receiver.ptr);
+        if (reference) generic->exact_receiver = pointer_tag(name, 1, true, VT_VOID);
     }
     if (take(p, '[')) {
         int record = find_generic_record(generic->module, generic->receiver);
@@ -706,7 +710,7 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
     if (has_receiver && name.kind == '[') name = index_method_name(p);
     else if (has_receiver && operator_method_name(name.kind)) name = read_infix(&p->lex);
     else if (has_receiver) name = expect_member_name(p, "a method name");
-    else name = expect(p, V_NAME, "a function or method name");
+    else name = expect_member_name(p, "a function or method name");
     generic.owner = static_method_owner(p, has_receiver, &name);
     generic.name = name.text;
     if (take(p, '[')) {
@@ -909,6 +913,10 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         }
     }
     if (!type) type = local_or_global_type(p, name);
+    if (!type && argument->token.kind != '.') {
+        const VComptimeField *binding = find_comptime_binding(p, name.text);
+        if (binding) type = record_tag(binding_record_type(p, binding, name.line));
+    }
     if (p->narrowing && sum_type(method_receiver_type(type))) {
         int local = find_local(p, name.text);
         VType narrowed = local < 0 ? VT_VOID : narrowed_local_type(p->narrowing, local);
@@ -1707,7 +1715,7 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                 }
                 /* A mut T argument written &expr / unsafe { &expr } binds
                  * T to the pointee, not the pointer type. */
-                if (mut_param && !reference && pointer_type(actual.type)) {
+                if (mut_param && !reference && (argument.token.kind == '&' || argument.token.kind == V_UNSAFE) && pointer_type(actual.type)) {
                     VType pointee = single_pointer_target(actual.type);
                     if (pointee) actual.type = pointee;
                 }
@@ -1804,6 +1812,10 @@ static int find_generic_function(uint16_t module, CfStr name, VType receiver, Cf
         const VNamedType *alias = alias_of(receiver);
         receiver_name = alias->generic ? generic_records.data[alias->generic - 1].name : cf_str_cstr(alias->name);
     }
+    else if (pointer_type(receiver)) {
+        const char *name = type_name(receiver);
+        if (!strncmp(name, "&C.", 3)) receiver_name = cf_str_cstr(name + 1);
+    }
     else if (array_type(receiver) || map_type(receiver)) collection = receiver;
     else if (record) receiver_name = record->generic
         ? generic_records.data[record->generic - 1].name : cf_str_cstr(record->name);
@@ -1813,6 +1825,7 @@ static int find_generic_function(uint16_t module, CfStr name, VType receiver, Cf
         if (candidate->module == module && cf_str_eq(candidate->name, name) &&
             candidate->collection_receiver == collection &&
             cf_str_eq(candidate->receiver, receiver_name) && cf_str_eq(candidate->owner, owner)) {
+            if (pointer_type(receiver) && !alias_type(receiver) && !candidate->exact_receiver) continue;
             if (candidate->exact_receiver) {
                 if (candidate->exact_receiver == receiver) return (int)index;
                 continue;
@@ -2100,6 +2113,8 @@ static void register_global(VParser *p, bool cinit, bool c_extern) {
         bool result = line(p) == name.line && take(p, '!');
         bool typed = result || (line(p) == name.line && type_starts(kind(p)));
         if (typed) {
+            global.shared = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("shared"));
+            if (global.shared) v_advance(&p->lex);
             if (p->declaring_records) skip_alias_target(p);
             else {
                 global.type = parse_type(p);
@@ -2142,6 +2157,13 @@ static void register_global(VParser *p, bool cinit, bool c_extern) {
                 v_advance(&p->lex);
                 if (result) global.expression = initializer;
                 else global.initial.type = VT_NONE;
+            } else if (kind(p) == '{') {
+                global.expression = initializer;
+                skip_block(&p->lex);
+            } else if (kind(p) == V_FN) {
+                global.expression = initializer;
+                skip_alias_target(p);
+                skip_block(&p->lex);
             } else if (global_call_initializer(p->lex)) {
                 VLexer start = p->lex;
                 VToken target = expect(p, V_NAME, "a global initializer");
@@ -2163,6 +2185,7 @@ static void register_global(VParser *p, bool cinit, bool c_extern) {
                     global.initial = parse_static_value(p, name.text);
                 } else {
                     global.expression = expr;
+                    if (!p->lex.newline_before) skip_initializer_suffix(p, name.line);
                 }
             }
         } else if (!typed) {
@@ -2228,6 +2251,12 @@ static void register_declarations(VParser *p, bool allow_script) {
         }
         VLexer attributes = p->lex;
         VAttributes attrs = declaration_attributes(p);
+        if (take(p, V_MODULE)) {
+            VToken module = expect(p, V_NAME, "a module name");
+            if (!cf_str_eq(module.text, p->program->modules[current_module(p)].name))
+                cf_die(module.line, "V: conflicting module name");
+            continue;
+        }
         /* `@[use_once]` may sit before a C directive, which carries the
          * declaration itself. Its metadata has no meaning for the netlist. */
         if (kind(p) == '#') {

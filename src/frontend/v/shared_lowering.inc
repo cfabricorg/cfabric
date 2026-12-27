@@ -47,6 +47,7 @@ static VValue shared_payload(VParser *p, VValue value, int at) {
 
 static void store_shared(VParser *p, VToken name, VValue value) {
     VType target = single_pointer_target(value.type);
+    if (shared_pointer(value.type)) value.shared_address = value.wire + 1;
     if (record_type(target) || array_type(target)) {
         guard_or_panic(p, value.wire, "nil shared reference");
         value.type = target;
@@ -113,10 +114,12 @@ static bool lock_block(VParser *p, VJoin *join) {
         } else {
             VToken name = expect(p, V_NAME, "a shared variable");
             id = find_local(p, name.text);
-            if (id >= 0 && kind(p) == '.') {
-                VValue object = local_value(p, id);
+            const VGlobal *global = id < 0 ? find_global(current_module(p), name.text) : NULL;
+            if ((id >= 0 || global) && kind(p) == '.') {
+                VValue object = global ? global_value(p, global) : local_value(p, id);
+                if (global) id = -2 - (int)(global - globals.data);
                 while (take(p, '.')) {
-                    VToken member = expect_member_name(p, "a shared field name");
+                    VToken member = field_selector(p, "a shared field name", NULL);
                     VType type = single_pointer_target(object.type);
                     if (!type) type = object.type;
                     VField field;
@@ -129,8 +132,20 @@ static bool lock_block(VParser *p, VJoin *join) {
                         break;
                     }
                     object = load_field(p, object, &field);
+                    if (array_type(object.type) && shared_pointer(array_of(object.type).element) && take(p, '[')) {
+                        VValue index = subscript_expression(p, member.line);
+                        expect(p, ']', "']' after shared index");
+                        guard_or_panic(p, subscript_in_bounds(p, index, array_length(p, object)), "shared index out of range");
+                        payload = load_element(p, object, index);
+                        offset = field.offset + 1;
+                        break;
+                    }
                 }
                 if (!payload.type) id = -1;
+            }
+            if (id == -1 && global && global->shared) {
+                    payload = load_field(p, global_address(p, global), &(VField){.type = VT_POINTER});
+                    id = -2 - (int)(global - globals.data);
             }
             if (!payload.type && (id < 0 || !p->locals[id].shared))
                 cf_die(name.line, "V: lock requires a shared variable");

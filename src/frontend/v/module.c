@@ -193,8 +193,7 @@ static const char *platform_suffix(CfStr stem) {
 
 static bool module_file(const char *name, bool builtin) {
     if (*name == '.' || !suffix(name, ".v") || strstr(name, "_test.") ||
-        suffix(name, ".js.v") || suffix(name, ".wasm.v") || suffix(name, ".native.v") ||
-        !strcmp(name, "alias.v")) return false;
+        suffix(name, ".js.v") || suffix(name, ".wasm.v") || suffix(name, ".native.v")) return false;
     CfStr stem = source_stem(name);
     int arch;
     size_t tail = arch_suffix(stem, &arch);
@@ -587,6 +586,11 @@ static uint16_t load_import(VProgram *program, const VFile *file, const char *na
     const char *importer = program->modules[file->module].directory;
     bool portable_bits = false;
     resolve_local_module(program, name, full);
+    /* Standalone tests may have their own packages next to the entry
+     * file, even when the enclosing project is the V library itself. */
+    if (!directory(full) && file->module && v_is_test_file(program->files[0].path) &&
+        !resolve_module_at(program->root, program->modules[0].directory, name, full))
+        full[0] = 0;
     if (!directory(full) &&
         (!strcmp(importer, program->root) || !resolve_module_at(program->root, importer, name, full))) {
         bool math = !strcmp(name, "math");
@@ -689,6 +693,11 @@ static void load_file(VProgram *program, uint16_t module_id, const char *path, c
     v_advance(&lex);
     /* Consume attributes only when they belong to the module. */
     VLexer header = lex;
+    /* Leading C includes precede the module in translated source. Leave
+     * them in the declaration stream for the bridge registration pass. */
+    while (header.token.kind == '#') {
+        do { v_advance(&header); } while (header.token.kind && !header.newline_before);
+    }
     bool translated = false;
     while (take(&header, '@') && take(&header, '[')) {
         do {
@@ -701,7 +710,7 @@ static void load_file(VProgram *program, uint16_t module_id, const char *path, c
         } while (take(&header, ';'));
         if (!take(&header, ']')) break;
         if (header.token.kind == V_MODULE) {
-            lex = header;
+            if (lex.token.kind != '#') lex = header;
             file->translated = translated;
             break;
         }

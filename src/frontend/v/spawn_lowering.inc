@@ -131,6 +131,20 @@ static uint16_t spawn_target(VParser *p, int at, VValue *receiver, VValue *callb
         *callback = parse_function_literal(p, at, VT_VOID);
         return 0;
     }
+    if (take(p, '(')) {
+        *receiver = expression(p, 1);
+        expect(p, ')', "')' after spawn receiver");
+        expect(p, '.', "'.' after spawn receiver");
+        VToken method = expect_member_name(p, "a method to spawn");
+        VType target = single_pointer_target(receiver->type);
+        if (record_type(target)) {
+            receiver->type = target;
+            receiver->stable_record = true;
+        }
+        int id = find_method(p, *receiver, method, true);
+        expect(p, '(', "'(' after spawn method");
+        return id;
+    }
     VToken name = expect(p, V_NAME, "a function to spawn");
     uint16_t module = current_module(p);
     const VFile *file = &p->program->files[p->file];
@@ -148,7 +162,7 @@ static uint16_t spawn_target(VParser *p, int at, VValue *receiver, VValue *callb
                 VType target = single_pointer_target(receiver->type);
                 if (record_type(target)) {
                     receiver->type = target;
-                    receiver->stable_record = true;
+                    receiver->stable_record = receiver->writable = true;
                 }
                 if (!record_type(receiver->type)) cf_die(at, "V: a spawned method requires a struct receiver");
                 if (peek(p) != '.') break;
@@ -162,6 +176,13 @@ static uint16_t spawn_target(VParser *p, int at, VValue *receiver, VValue *callb
             }
         } else {
             int imported = v_find_import(file, name.text, false);
+            const VConstant *constant = imported < 0 ? find_constant(module, name.text) : NULL;
+            if (constant) {
+                VToken method = expect_member_name(p, "a method to spawn");
+                *callback = method_value(p, constant_value(p, constant), method, -1, false);
+                if (!callback->type) cf_die(at, "V: unknown method to spawn");
+                return 0;
+            }
             if (imported < 0) cf_die(at, "V: spawn requires a named function");
             module = (uint16_t)imported;
         }
@@ -169,6 +190,19 @@ static uint16_t spawn_target(VParser *p, int at, VValue *receiver, VValue *callb
     } else if (find_function(p, module, name.text, VT_VOID) < 0) {
         int imported = v_find_import(file, name.text, true);
         if (imported >= 0) module = (uint16_t)imported;
+    }
+    if (interface_type(receiver->type)) {
+        const VRecord *iface = record_of(receiver->type);
+        int slot = field_index(iface, name.text);
+        if (slot < 0 || iface->fields[slot].interface_field) cf_die(at, "V: unknown interface method");
+        const VField *field = &iface->fields[slot];
+        if (field->unsafe_call && !p->unsafe) cf_die(at, "V: spawning an unsafe method requires unsafe");
+        if (field->mutable && !receiver->writable) cf_die(at, "V: method requires a mutable receiver");
+        VValue code = interface_method_code(p, *receiver, field);
+        VValue data = interface_receiver(p, *receiver, field);
+        *callback = bind_method(p, data, code, at);
+        *receiver = (VValue){0};
+        return 0;
     }
     int id = receiver->type ? find_method(p, *receiver, name, true) : find_function(p, module, name.text, VT_VOID);
     bool explicit_types = kind(p) == '[';

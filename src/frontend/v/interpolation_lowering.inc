@@ -535,7 +535,7 @@ static VValue callback_string(VParser *p, VType type, int at) {
 
 typedef struct {
     VValue parent, indent;
-    bool bare_nil, nested, recursive_items, boxed;
+    bool bare_nil, nested, recursive_items, boxed, c_field;
 } VDisplayStyle;
 
 static bool displayable_aggregate(VType type) {
@@ -548,10 +548,11 @@ static bool displayable_aggregate(VType type) {
         /* Do not interpret inactive pointer or string members as values. */
         for (uint32_t i = 0; i < record->field_count; i++) {
             VType field = underlying(record->fields[i].type);
-            if (!integer_width(field) && !floating(field) && field != VT_BOOL) return false;
+            if (array_type(field) && array_of(field).length) field = underlying(array_of(field).element);
+            if (!integer_width(field) && !floating(field) && field != VT_BOOL && field != VT_POINTER) return false;
         }
     }
-    return !record->opaque_c;
+    return !record->opaque_c || alias_type(type);
 }
 
 static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at);
@@ -730,7 +731,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         int module = method_module(receiver.type);
         int id = module < 0 ? -1 : find_function(p, module, name.text, receiver.type);
         if (id < 0) id = find_method(p, receiver, name, false);
-        if (id >= 0) {
+        if (id >= 0 && !functions[id].unsafe_call) {
             const VFunction *method = &functions[id];
             VType alias = alias_type(receiver.type) && sum_type(receiver.type) &&
                           method->receiver == underlying(receiver.type) ? receiver.type : VT_VOID;
@@ -1013,7 +1014,7 @@ static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle s
     if (underlying(value.type) == VT_C_STRING) {
         VValue empty = string_constant(p, "");
         VValue text = {.type = VT_STRING, .wire = word_select(p, value.wire, value.wire, empty.wire)};
-        return format_string(p, "C\"%s\"", (VValue[4]){[3] = text}, 4, at);
+        return format_string(p, style.c_field ? "&C\"%s\"" : "C\"%s\"", (VValue[4]){[3] = text}, 4, at);
     }
     VType target = single_pointer_target(value.type);
     if (string_reference(value.type) || (target && scalar_pointer_target(value.type) && !c_pointer(target))) {
@@ -1065,7 +1066,7 @@ static VValue struct_string(VParser *p, VValue value, VDisplayStyle style, int a
                      style.indent.type ? style.indent : constant(p, VT_INT, 0)};
     VValue text = call(p, OP_CORE_CALL, id, VT_STRING, args, 3, 3);
     if (!alias_type(value.type)) return text;
-    VValue wrapper[5] = {[3] = string_constant(p, type_name(value.type)), [4] = text};
+    VValue wrapper[5] = {[3] = display_type_name(p, value.type, at), [4] = text};
     return format_string(p, "%s(%s)", wrapper, 5, at);
 }
 
@@ -1187,6 +1188,7 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
         for (uint32_t i = 0; i < record->field_count; i++) {
             const VField *field = &record->fields[i];
             VDisplayStyle field_style = nested;
+            field_style.c_field = record->module == V_C_NAMESPACE;
             field_style.recursive_items = !recurse && array_type(field->type) &&
                                           underlying(array_of(field->type).element) == underlying(value.type);
             VValue item = load_field(p, value, field);
