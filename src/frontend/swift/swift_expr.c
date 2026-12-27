@@ -51,7 +51,8 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     sw_die(aline, "unknown variable '%s'", vname.text);
                 if (bv->is_pending)
                     sw_die(aline, "cannot pass async let value '%s' inout", vname.text);
-                if (bv->type != SW_TYPE_INT && !sw_is_array(p, bv->type) && (!sw_is_struct(p, bv->type) ||
+                if (bv->type != SW_TYPE_INT && !sw_is_array(p, bv->type) &&
+                    p->types[bv->type].kind != SW_T_VALUE_ARRAY && (!sw_is_struct(p, bv->type) ||
                     (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))))
                     sw_die(aline, "'&' requires an array variable in the S6d subset");
                 if (p->lex.t.kind == SW_SYM &&
