@@ -2402,7 +2402,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                     defaults->enum_literal_mask |= 1u << nparams;
                     defaults->default_int[nparams] = default_pos;
                     sw_next(&p->lex);
-                    sw_expect_sym(p, "(");
+                    if (!sw_accept_sym(p, "("))
+                        sw_die(line, "enum default '%s' requires a payload", ec->name);
                     sw_default_literal(p);
                     sw_expect_sym(p, ")");
                 } else {
