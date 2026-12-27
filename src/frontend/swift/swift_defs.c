@@ -1687,6 +1687,21 @@ static void sw_struct_callable_name(SwiftParser *p, char name[48]) {
     sw_next(&p->lex);
 }
 
+static void sw_declare_struct_getter(SwiftParser *p, SwStruct *sd, const char *fname,
+                                     int ftype, SwSave annotation, int property_line) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (sd->nmethods == SW_MAX_STRUCT_METHODS || g_cf.core_count >= MAX_CORES)
+        sw_die(property_line, "too many struct methods");
+    if (ftype < 0) sd->method_signatures[sd->nmethods] = annotation;
+    SwFunc *getter = &sd->methods[sd->nmethods++];
+    sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
+    getter->is_mutating = look.t.kind == SW_ID && !strcmp(look.t.text, "mutating");
+    getter->is_getter = 1;
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+}
+
 static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
     int is_mutating = 0;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
@@ -1867,15 +1882,7 @@ void sw_struct_def(SwiftParser *p) {
                     /* The next stored field reuses this layout slot. */
                     memset(&sd->deferred[sd->nfields], 0, sizeof(sd->deferred[0]));
                 }
-                if (sd->nmethods == SW_MAX_STRUCT_METHODS || g_cf.core_count >= MAX_CORES)
-                    sw_die(property_line, "too many struct methods");
-                if (ftype < 0) sd->method_signatures[sd->nmethods] = annotation;
-                SwFunc *getter = &sd->methods[sd->nmethods++];
-                sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
-                getter->is_mutating = look.t.kind == SW_ID && !strcmp(look.t.text, "mutating");
-                getter->is_getter = 1;
-                sw_skip_block(p);
-                (void)sw_accept_sym(p, ";");
+                sw_declare_struct_getter(p, sd, fname, ftype, annotation, property_line);
                 continue;
             }
         }
@@ -3239,6 +3246,21 @@ static void sw_declare_extension(SwiftParser *p) {
         while (!sw_accept_sym(p, "}")) {
             sw_access_modifier(p);
             if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) {
+                sw_next(&p->lex);
+                SwToken name = p->lex.t;
+                if (name.kind != SW_ID || strlen(name.text) >= 48)
+                    sw_die(name.line, "expected a struct property name");
+                if (sw_struct_field_index(sd, name.text) >= 0 || sw_struct_method_index(sd, name.text) >= 0)
+                    sw_die(name.line, "duplicate member '%s'", name.text);
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                int type = sw_parse_type(p);
+                if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "{"))
+                    sw_die(name.line, "stored properties are not allowed in struct extensions");
+                sw_declare_struct_getter(p, sd, name.text, type, (SwSave){0}, name.line);
+                continue;
+            }
             if (sw_declare_struct_method(p, sd)) continue;
             sw_die(p->lex.t.line, "expected a method in struct extension");
         }

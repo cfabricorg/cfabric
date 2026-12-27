@@ -3664,6 +3664,19 @@ print(UUID.choose(item, other: UUID()) == item)
     assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
 
 
+def check_struct_ext():
+    source = r"""extension Settings {
+    public var selected: String { name ?? "default" }
+    var active: Bool { get { selected != "default" } }
+}
+struct Settings { let name: String? }
+print(Settings(name: nil).selected, Settings(name: "swift").active)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "default true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("var active", "var name"))
+    assert r.returncode != 0 and "duplicate member" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6771,6 +6784,7 @@ def run_fast_tier(s2_cases):
     check_float()
     check_string_ext()
     check_uuid_ext()
+    check_struct_ext()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -7059,7 +7073,7 @@ def run_fast_tier(s2_cases):
         ("extension Q { func f() -> Int { return 1 } }\nprint(1)",
          "unknown protocol 'Q' in extension"),
         ("struct S {}; extension S { var stored: Int }; print(1)",
-         "expected a method in struct extension"),
+         "stored properties are not allowed in struct extensions"),
         ("struct S { func f(_ a: inout [Int]) { } }; print(1)",
          "'inout' parameters are only supported on free functions"),
         ("protocol P { func f(_ a: inout [Int]) }; print(1)",
