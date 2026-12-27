@@ -7069,6 +7069,22 @@ SwVal sw_postfix(SwiftParser *p) {
             } else sw_die(line, "unsupported text range member '%s'", field);
             continue;
         }
+        if (sw_is_range(p, v.type) && (!strcmp(field, "count") || !strcmp(field, "isEmpty"))) {
+            SwType range = p->types[v.type];
+            sw_index_check(sw_compare(CC_LE, v.w[0], v.w[1]), line);
+            if (!strcmp(field, "isEmpty")) {
+                uint16_t empty = range.inner ? sw_const(0) : sw_compare(CC_EQ, v.w[0], v.w[1]);
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
+            } else {
+                if (range.ref != SW_TYPE_INT && p->types[range.ref].kind != SW_T_UINT32)
+                    sw_die(line, "count requires an integer range");
+                uint16_t distance = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], v.w[0], WIRE_NONE, 0);
+                sw_index_check(sw_compare(CC_LS, distance, sw_const(INT64_MAX - range.inner)), line);
+                if (range.inner) distance = sw_node(OP_ADD, FLAG_PURE, 0, distance, sw_const(1), WIRE_NONE, 0);
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {distance}};
+            }
+            continue;
+        }
         if (sw_is_range(p, v.type) && (!strcmp(field, "lowerBound") || !strcmp(field, "upperBound"))) {
             v = (SwVal){.type = p->types[v.type].ref, .n = 1, .w = {v.w[!strcmp(field, "upperBound")]}};
             continue;
