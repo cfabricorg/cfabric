@@ -1053,6 +1053,8 @@ SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
 
 SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                      int line) {
+    if (f->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "call to '%s' requires main actor isolation", f->name);
     nargs = sw_fill_defaults(p, f, args, nargs, line);
     if ((int)nargs != f->nparams)
         sw_die(line, "'%s' expects %d arguments, got %u", f->name,

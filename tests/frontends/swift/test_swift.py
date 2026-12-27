@@ -1499,6 +1499,26 @@ end()
     r = compiler("--lang=swift", "-e", "func bad(_ cb: @MainActor () -> Void) { cb() }")
     assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
 
+def check_isolated_shared():
+    source = """@MainActor final class Manager {
+    static let shared = Manager()
+    static let initial = 2
+    nonisolated static let key = "manager"
+    var count = 0
+    static func update() { let ref = shared; ref.count = initial }
+    static var current: Int { shared.count }
+}
+func key() -> String { Manager.key }
+let manager = Manager.shared
+Manager.update()
+print(key(), manager.count, Manager.current)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "manager 2 2\n", (r.stdout, r.stderr)
+    for stmt in ("Manager.update()", "let s = Manager.shared", "let i = Manager.initial", "let c = Manager.current"):
+        r = compiler("--lang=swift", "-e", source + "func bad() { " + stmt + " }")
+        assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4478,6 +4498,7 @@ def run_fast_tier(s2_cases):
     check_power()
     check_class_alias()
     check_main_callback()
+    check_isolated_shared()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -2964,7 +2964,8 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     return inferred;
 }
 
-static int sw_class_access(SwiftParser *p, SwClass *cd) {
+static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
+    *isolated = cd->main_actor;
     int ignored = 0;
     if (cd->observable && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
         SwLexer look = p->lex;
@@ -2985,9 +2986,25 @@ static int sw_class_access(SwiftParser *p, SwClass *cd) {
         sw_access_modifier(p);
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static"))
             sw_die(p->lex.line, "only nonisolated static members are supported on @MainActor classes");
-    } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static"))
-        sw_die(p->lex.line, "isolated static members on @MainActor classes are unsupported");
+        *isolated = 0;
+    }
     return setter;
+}
+
+static int sw_class_static(SwiftParser *p, SwClass *cd, int declare, int isolated) {
+    int saved = p->in_main_actor;
+    int constants = p->nstatic_lets, generics = p->generic_count;
+    unsigned functions = p->func_count;
+    p->in_main_actor = isolated;
+    int found = sw_static_member(p, cd->type_id, cd->name, declare);
+    p->in_main_actor = saved;
+    if (found && declare && isolated) {
+        if (p->generic_count != generics)
+            sw_die(p->lex.line, "generic isolated static methods are unsupported");
+        if (p->nstatic_lets != constants) p->static_lets[constants].main_actor = 1;
+        if (p->func_count != functions) p->funcs[functions].main_actor = 1;
+    }
+    return found;
 }
 
 void sw_class_def(SwiftParser *p) {
@@ -3027,8 +3044,9 @@ void sw_class_def(SwiftParser *p) {
     p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        int setter = sw_class_access(p, cd);
-        if (sw_static_member(p, cd->type_id, cd->name, 1)) continue;
+        int isolated;
+        int setter = sw_class_access(p, cd, &isolated);
+        if (sw_class_static(p, cd, 1, isolated)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_def(p);
             continue;
@@ -4136,8 +4154,9 @@ void sw_class_functions(SwiftParser *p) {
     p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_class_access(p, cd);
-        if (sw_static_member(p, cd->type_id, cd->name, 0)) continue;
+        int isolated;
+        sw_class_access(p, cd, &isolated);
+        if (sw_class_static(p, cd, 0, isolated)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_functions(p);
             continue;

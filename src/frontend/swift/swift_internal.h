@@ -37,7 +37,7 @@ typedef struct {
     int deferred_array;
     char inferred_member[48];
     char map_source[48];
-    int task_local;
+    int task_local, main_actor;
     uint32_t offset;
 } SwStaticLet;
 
@@ -129,7 +129,7 @@ typedef struct {
     char name[SW_FUNCTION_NAME_SIZE];
     unsigned core;
     int is_extern;
-    int is_getter;
+    int is_getter, main_actor;
     unsigned default_mask;
     int64_t default_int[16];
     int nparams;

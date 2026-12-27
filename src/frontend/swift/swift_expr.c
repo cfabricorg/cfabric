@@ -176,6 +176,8 @@ static SwVal sw_string_array_constant(SwiftParser *p, int type, const SwToken *t
 }
 
 static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
+    if (item->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "access to '%s' requires main actor isolation", item->name);
     uint16_t base = sw_call_raw(p, item->init_core, NULL, 0, line);
     SwVal value = {.type = item->type, .n = sw_type_nvals(p, item->type)};
     for (int i = 0; i < value.n; i++)
@@ -1969,6 +1971,8 @@ static SwVal sw_duration(SwiftParser *p, int line) {
 }
 
 SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
+    if (item->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "access to '%s' requires main actor isolation", item->name);
     if (item->task_local) return sw_task_value(p, item, 0, line);
     if (item->init_core) return sw_static_init_value(p, item, line);
     if (item->literal.kind == SW_STATIC_STRINGS)
