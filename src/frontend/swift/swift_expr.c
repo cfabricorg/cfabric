@@ -484,7 +484,8 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     if (!m->is_mutating) {
         SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, borrowed, nborrow,
                                line);
-        sw_detach_return(p, m->ret_type, &r, line);
+        r = sw_effect_result(p, r, p->try_mode, line);
+        if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
         return r;
     }
     if (!self.lv_var)

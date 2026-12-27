@@ -228,6 +228,8 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
         flat += sw_type_nvals(p, f->ptypes[i]);
     }
     f->ret_type = sw_subst_type(p, gm->ret_type, args, nargs);
+    if (sw_type_nvals(p, f->ret_type) > SW_MAX_WIRES)
+        sw_die(line, "generic method result exceeds the wire limit");
     if (flat > MAX_CALL_ARGS)
         sw_die(line, "too many flattened parameters in generic type method");
     f->flat_arity = flat;
@@ -1167,6 +1169,8 @@ void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
         snprintf(gm->pnames[i], sizeof(gm->pnames[0]), "%s", params[i]);
         gm->ptypes[i] = ptypes[i];
     }
+    if (is_mutating && p->types[ret_type].kind == SW_T_EFFECT_RESULT)
+        sw_die(line, "effectful mutating generic methods are unsupported");
     gm->has_result = p->sig_has_result;
     gm->ret_type = ret_type;
     SwSave body = {p->lex.pos, p->lex.line, p->lex.t};

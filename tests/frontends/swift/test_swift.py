@@ -1654,6 +1654,23 @@ print(a.coding.name, b.coding.name)
     assert r.returncode == 0 and r.stdout == "json custom\n", (r.stdout, r.stderr)
 
 
+def check_throwing_store():
+    source = """struct Store<T> {
+    let item: T
+    func load(_ fail: Bool) throws -> T {
+        if fail { throw CancellationError() }
+        return item
+    }
+}
+let s = Store(item: "chat")
+let miss = try? s.load(true)
+print(try! s.load(false), miss == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "chat true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("try! s.load(false)", "s.load(false)"))
+    assert r.returncode != 0 and "requires try" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4642,6 +4659,7 @@ def run_fast_tier(s2_cases):
     check_generic_static_getter()
     check_generic_init()
     check_context_static_default()
+    check_throwing_store()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
