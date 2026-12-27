@@ -727,7 +727,32 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
     unsigned before = p->var_count;
     for (;;) {
         int line = p->lex.t.line;
-        if (p->lex.t.kind == SW_ID &&
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case")) {
+            sw_next(&p->lex);
+            SwLexer pattern = p->lex;
+            /* The scrutinee supplies the type for a leading-dot pattern. */
+            while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))) {
+                if (p->lex.t.kind == SW_EOF || !strcmp(p->lex.t.text, "{"))
+                    sw_die(line, "expected '=' in case condition");
+                sw_next(&p->lex);
+            }
+            sw_next(&p->lex);
+            SwVal input = sw_expr(p, 1);
+            if (input.type < 0) sw_die(line, "case condition requires a typed value");
+            SwLexer end = p->lex;
+            p->lex = pattern;
+            SwSPat pat = {0};
+            SwBindings bindings = {0};
+            int root = sw_switch_pattern(p, &pat, input.type, 0);
+            sw_expect_sym(p, "=");
+            p->lex = end;
+            uint16_t match = sw_match_pattern(p, &pat, root, input.type, input, &bindings);
+            sw_condition_check(p, match, fail_label, before, line);
+            for (int i = 0; i < bindings.count; i++) {
+                SwBinding *b = &bindings.items[i];
+                sw_add_local(p, b->name, b->type, b->val, line);
+            }
+        } else if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
             int mutable = !strcmp(p->lex.t.text, "var");
             sw_next(&p->lex);

@@ -1730,16 +1730,19 @@ static uint16_t sw_element_offset(uint16_t index, int stride) {
 
 /* Inline a single-expression transform. Allocate at the first produced
  * element, when both the result stride and the input count are available. */
-static void sw_transform_parameter(SwiftParser *p, char name[48]) {
+static int sw_transform_parameter(SwiftParser *p, char name[48]) {
     if (p->lex.t.kind == SW_ID) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_ID && !strcmp(look.t.text, "in")) {
+        if ((look.t.kind == SW_ID && !strcmp(look.t.text, "in")) || !strcmp(look.t.text, "->")) {
             snprintf(name, 48, "%s", p->lex.t.text);
             p->lex = look;
-            sw_next(&p->lex);
+            int type = sw_accept_sym(p, "->") ? sw_parse_type(p) : SW_TYPE_INVALID;
+            sw_expect_word(p, "in");
+            return type;
         }
     }
+    return SW_TYPE_INVALID;
 }
 
 /* The input collection or optional owns the element throughout the
@@ -1790,7 +1793,7 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     }
     sw_expect_sym(p, "{");
     char name[48] = "$0";
-    sw_transform_parameter(p, name);
+    int declared = sw_transform_parameter(p, name);
     int elem = p->types[input.type].inner;
     uint32_t none = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, input.w[0], WIRE_NONE, WIRE_NONE, none);
@@ -1800,7 +1803,8 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     SwVal item = {.type = elem, .n = input.n - 1};
     for (int j = 0; j < item.n; j++) item.w[j] = input.w[j+1];
     sw_transform_binding(p, name, item, line);
-    SwVal value = sw_expr(p, 1);
+    SwVal value = sw_typed_expr(p, declared);
+    if (declared >= 0) value = sw_convert(p, value, declared, line);
     p->var_count = saved;
     sw_expect_sym(p, "}");
     if (parens) sw_expect_sym(p, ")");
@@ -1847,7 +1851,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     if (!path) sw_expect_sym(p, "{");
     char name[48] = "$0";
-    sw_transform_parameter(p, name);
+    int declared = sw_transform_parameter(p, name);
     SwType source = p->types[input.type];
     int dict = source.kind == SW_T_DICT;
     int elem = sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
@@ -1878,6 +1882,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     unsigned saved = p->var_count;
     SwCleanup scope;
     sw_cleanup_begin(p, &scope);
+    uint32_t rejected = UINT32_MAX;
     SwVal value;
     if (path) {
         sw_expect_sym(p, ".");
@@ -1904,7 +1909,18 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
             sw_add_local(p, "$0", accumulator, acc, line);
             sw_transform_binding(p, "$1", item, line);
         } else sw_transform_binding(p, name, item, line);
+        if (op == SW_COMPACT_MAP && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "guard")) {
+            sw_next(&p->lex);
+            rejected = cf_new_label(line);
+            sw_condition_clauses(p, rejected);
+            sw_expect_word(p, "else");
+            sw_expect_sym(p, "{");
+            sw_expect_word(p, "return");
+            sw_expect_word(p, "nil");
+            sw_expect_sym(p, "}");
+        }
         value = sw_transform_body(p, line);
+        if (declared >= 0) value = sw_convert(p, value, declared, line);
         sw_expect_sym(p, "}");
     }
     if (parens) sw_expect_sym(p, ")");
@@ -1954,6 +1970,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
     sw_release_locals(p, saved, line);
     p->var_count = saved;
+    if (rejected != UINT32_MAX) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, rejected);
     sw_cleanup_end(p, &scope, line);
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
