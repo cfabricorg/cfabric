@@ -1683,6 +1683,25 @@ run(emit)
     assert r.returncode == 0 and r.stdout == "21\n", (r.stdout, r.stderr)
 
 
+def check_generic_defaults():
+    if sys.platform != "darwin":
+        return
+    source = """struct Store<T> {
+    let item: T
+    func save(_ force: Bool = false, callback: ((Int) -> Void)? = nil) throws -> Bool {
+        callback?(7)
+        return force
+    }
+}
+func observe(_ n: Int) { print(n) }
+let s = Store(item: "chat")
+print(try! s.save())
+print(try! s.save(true, callback: observe))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false\n7\ntrue\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4673,6 +4692,7 @@ def run_fast_tier(s2_cases):
     check_context_static_default()
     check_throwing_store()
     check_grouped_callback()
+    check_generic_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

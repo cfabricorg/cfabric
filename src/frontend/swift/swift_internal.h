@@ -197,6 +197,8 @@ typedef struct {
     int is_generic;
     int gen_index;
     int nouter;
+    unsigned default_mask;
+    int64_t default_int[16];
     int extension_param; /* one-based index, zero for an ordinary method */
     int extension_type, extension_protocol;
     int has_result;
@@ -988,6 +990,7 @@ void sw_skip_block(SwiftParser *p);
 void sw_skip_definition(SwiftParser *p);
 int sw_current_def_is_generic_type(SwiftParser *p);
 void sw_parse_generic_skip(SwiftParser *p);
+void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line);
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16], unsigned *out_nparams, int *out_ret, int line);
 void sw_store_callable(SwFunc *f, const char *name, unsigned core, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat);
 void sw_declare_generic_protocol_requirement( SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int method_index, int is_mutating, int line);

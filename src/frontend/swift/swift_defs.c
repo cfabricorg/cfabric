@@ -1731,10 +1731,21 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     return flat;
 }
 
+void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line) {
+    SwFunc defaults = {0};
+    unsigned nparams;
+    int value_type = p->generic_type_decl >= 0 && p->gen_types[p->generic_type_decl].kind == 1;
+    sw_signature(p, gm->pnames, gm->ptypes, &nparams, &gm->ret_type, line,
+                 value_type ? &defaults : NULL, NULL, value_type);
+    gm->nparams = (int)nparams;
+    gm->has_result = p->sig_has_result;
+    gm->default_mask = defaults.default_mask;
+    memcpy(gm->default_int, defaults.default_int, sizeof(gm->default_int));
+}
+
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
-    int effects = (p->generic_decl >= 0 && !p->generics[p->generic_decl].owner_kind) ||
-                  (p->generic_type_decl >= 0 && p->gen_types[p->generic_type_decl].kind == 1);
+    int effects = p->generic_decl >= 0 && !p->generics[p->generic_decl].owner_kind;
     return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL, effects);
 }
 

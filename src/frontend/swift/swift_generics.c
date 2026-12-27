@@ -235,6 +235,8 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
     f->flat_arity = flat;
     f->is_mutating = gm->is_mutating;
     f->has_result = gm->has_result;
+    f->default_mask = gm->default_mask;
+    memcpy(f->default_int, gm->default_int, sizeof(f->default_int));
     if (g_cf.core_count >= MAX_CORES)
         sw_die(line, "too many functions for generic type");
     f->core = g_cf.core_count++;
@@ -1151,11 +1153,7 @@ void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
         (void)sw_accept_sym(p, ";");
         return;
     }
-    char params[16][48];
-    int ptypes[16];
-    unsigned nparams = 0;
-    int ret_type = 0;
-    (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    sw_template_signature(p, gm, line);
     if (p->generic_type_decl >= 0) {
         SwGenericType *gt = &p->gen_types[p->generic_type_decl];
         sw_parse_where_clause(p, gt->ntypes, gt->ntypes, gt->nconstraints,
@@ -1164,15 +1162,8 @@ void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
     } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
         sw_die(p->lex.t.line, "generic constraints are not in the S8a subset");
     }
-    gm->nparams = (int)nparams;
-    for (unsigned i = 0; i < nparams; i++) {
-        snprintf(gm->pnames[i], sizeof(gm->pnames[0]), "%s", params[i]);
-        gm->ptypes[i] = ptypes[i];
-    }
-    if (is_mutating && p->types[ret_type].kind == SW_T_EFFECT_RESULT)
+    if (is_mutating && p->types[gm->ret_type].kind == SW_T_EFFECT_RESULT)
         sw_die(line, "effectful mutating generic methods are unsupported");
-    gm->has_result = p->sig_has_result;
-    gm->ret_type = ret_type;
     SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
     gm->body_pos = body.pos;
     gm->body_line = body.line;
