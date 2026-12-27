@@ -195,8 +195,8 @@ static const VFunction *spawn_signature(uint16_t id, VType callback, VFunction *
 }
 
 static VValue spawn_call(VParser *p, int at, bool detached) {
-    if ((g_cf.target_os != CF_OS_DARWIN && g_cf.target_os != CF_OS_LINUX) || g_cf.main_core_id < 0)
-        cf_die(at, "V: spawn requires a macOS or Linux V application or test entry point");
+    if ((g_cf.target_os != CF_OS_DARWIN && g_cf.target_os != CF_OS_LINUX) || !has_runtime())
+        cf_die(at, "V: spawn requires the V runtime on macOS or Linux");
     VValue receiver = {0}, callback = {0};
     uint16_t id = spawn_target(p, at, &receiver, &callback);
     if (callback.type) expect(p, '(', "'(' after spawn callback");

@@ -7525,7 +7525,10 @@ fn (b &Batch) first() int {
 const initial = initial_count()
 fn initial_count() int { return 7 }
 @[export: 'render_count']
-fn count() int { return initial }
+fn count() int {
+    worker := spawn initial_count()
+    return worker.wait() + initial
+}
 """)
         run(CFABRIC, "-c", "-o", directory / "frame.o", entry)
 
