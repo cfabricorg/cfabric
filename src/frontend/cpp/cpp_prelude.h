@@ -469,6 +469,8 @@ static const char cf_prelude_iterator[] =
     "#ifndef __CF_PRELUDE_ITERATOR\n"
     "#define __CF_PRELUDE_ITERATOR 1\n"
     "namespace std {\n"
+    "template <typename It> void advance(It &it, long long n) { while (n > 0) { ++it; --n; } while (n < 0) { --it; ++n; } }\n"
+    "template <typename It> long long distance(It first, It last) { long long n = 0; while (first != last) { ++first; ++n; } return n; }\n"
     "template <typename It> It next(It it, long long n = 1) { while (n > 0) { ++it; --n; } while (n < 0) { --it; ++n; } return it; }\n"
     "template <typename It> It prev(It it, long long n = 1) { while (n > 0) { --it; --n; } while (n < 0) { ++it; ++n; } return it; }\n"
     "}\n"
