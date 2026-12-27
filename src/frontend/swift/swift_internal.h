@@ -258,6 +258,8 @@ typedef struct {
     int type_id;
     int nfields;
     int is_tuple;
+    char dynamic_base[48];
+    int dynamic_root;
     int equatable, codable, decl_line;
     int hashable, option_set;
     SwInitializer *raw_init;
@@ -587,6 +589,7 @@ typedef struct {
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
     int imports_foundation;
+    int dynamic_lookup;
     int main_actor_class, in_main_actor, observable_class;
     int imports_security;
     int imports_notifications, imports_observation, imports_power;

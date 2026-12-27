@@ -1500,7 +1500,50 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
     return 0;
 }
 
+/* A read-only KeyPath subscript forwarding directly to a property can
+ * be resolved statically. Reject custom bodies instead of skipping them. */
+static void sw_dynamic_subscript(SwiftParser *p, SwStruct *sd) {
+    int line = p->lex.t.line;
+    sw_expect_word(p, "subscript");
+    sw_expect_sym(p, "<");
+    SwToken generic = p->lex.t;
+    sw_expect_word(p, generic.text);
+    sw_expect_sym(p, ">");
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "dynamicMember");
+    SwToken key = p->lex.t;
+    sw_expect_word(p, key.text);
+    sw_expect_sym(p, ":");
+    sw_expect_word(p, "KeyPath");
+    sw_expect_sym(p, "<");
+    int root = sw_parse_type(p);
+    if (!sw_is_struct(p, root)) sw_die(line, "dynamic member root must be a struct");
+    sw_expect_sym(p, ",");
+    sw_expect_word(p, generic.text);
+    sw_expect_sym(p, ">");
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, "->");
+    sw_expect_word(p, generic.text);
+    sw_expect_sym(p, "{");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(sd->dynamic_base))
+        sw_die(line, "expected forwarding property");
+    strcpy(sd->dynamic_base, p->lex.t.text);
+    sd->dynamic_root = root;
+    sw_next(&p->lex);
+    sw_expect_sym(p, "[");
+    sw_expect_word(p, "keyPath");
+    sw_expect_sym(p, ":");
+    sw_expect_word(p, key.text);
+    sw_expect_sym(p, "]");
+    (void)sw_accept_sym(p, ";");
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
 void sw_struct_def(SwiftParser *p) {
+    int dynamic = p->dynamic_lookup;
+    p->dynamic_lookup = 0;
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* struct */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
@@ -1537,6 +1580,11 @@ void sw_struct_def(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int setter = sw_member_access(p);
+        if (dynamic && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
+            if (sd->dynamic_base[0]) sw_die(line, "duplicate dynamic subscript");
+            sw_dynamic_subscript(p, sd);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_def(p);
             continue;
@@ -1610,6 +1658,7 @@ void sw_struct_def(SwiftParser *p) {
         sd->nfields++;
         (void)sw_accept_sym(p, ";");
     }
+    if (dynamic && !sd->dynamic_base[0]) sw_die(line, "missing dynamicMember subscript");
     /* Resolve offsets together once all referenced layouts are known. */
     sd->decl_line = line;
     sd->pending_layout = 1;
@@ -2495,6 +2544,14 @@ void sw_resolve_protocols(SwiftParser *p) {
         SwStruct *sd = &p->structs[i];
         if (sd->pending_layout) sw_layout_struct(p, sd);
         sw_resolve_struct_methods(p, sd);
+        if (sd->dynamic_base[0]) {
+            int fi = sw_struct_field_index(sd, sd->dynamic_base);
+            int mi = sw_struct_member_index(sd, sd->dynamic_base, 1);
+            int type = fi >= 0 ? sd->fields[fi].type :
+                       mi >= 0 && !sd->methods[mi].is_mutating ? sd->methods[mi].ret_type : -1;
+            if (type != sd->dynamic_root)
+                sw_die(sd->decl_line, "forwarding property does not match KeyPath root");
+        }
         for (SwInitializer *init = sd->initializers; init; init = init->next)
             sw_resolve_initializer(p, sd->type_id, init);
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1, NULL);
@@ -3975,12 +4032,13 @@ static void sw_import_notifications(SwiftParser *p) {
 
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
-    int isolated = 0, observable = 0, main_line = 0;
+    int isolated = 0, observable = 0, main_line = 0, dynamic = 0;
     while (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind != SW_ID) break;
         if (!strcmp(look.t.text, "MainActor") && !isolated) isolated = 1;
+        else if (!strcmp(look.t.text, "dynamicMemberLookup") && !dynamic) dynamic = 1;
         else if (!strcmp(look.t.text, "Observable") && !observable && p->imports_observation)
             observable = 1;
         else if (!strcmp(look.t.text, "main") && !isolated && !observable)
@@ -3995,6 +4053,11 @@ int sw_native_decl(SwiftParser *p, int declare) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) p->lex = look;
+    }
+    if (dynamic) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "struct") || sw_current_def_is_generic_type(p))
+            sw_die(p->lex.line, "@dynamicMemberLookup requires a non-generic struct");
+        if (declare) p->dynamic_lookup = 1;
     }
     if (isolated || observable) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class") ||
@@ -4816,6 +4879,10 @@ void sw_struct_functions(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         (void)sw_member_access(p);
+        if (sd->dynamic_base[0] && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "subscript")) {
+            sw_dynamic_subscript(p, sd);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_functions(p);
             continue;

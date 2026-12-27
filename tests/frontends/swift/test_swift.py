@@ -2823,6 +2823,34 @@ print(Date.distantPast < Date.distantFuture)
     assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_dynamic_member():
+    source = r"""struct Totals {
+    let count: Int
+    var doubled: Int { count * 2 }
+}
+@dynamicMemberLookup
+struct Report {
+    let sums: Totals
+    let count: Int
+    subscript<T>(dynamicMember key: KeyPath<Totals, T>) -> T {
+        sums[keyPath: key]
+    }
+}
+@dynamicMemberLookup
+struct Ledger {
+    var sums: Totals { Totals(count: 3) }
+    subscript<Value>(dynamicMember path: KeyPath<Totals, Value>) -> Value {
+        return sums[keyPath: path]
+    }
+}
+let r = Report(sums: Totals(count: 4), count: 10)
+print(r.count, r.doubled, Ledger().count, Ledger().doubled)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "10 8 3 6\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("let sums: Totals", "let sums: Int"))
+    assert r.returncode != 0 and "KeyPath root" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5885,6 +5913,7 @@ def run_fast_tier(s2_cases):
     check_late_static_field()
     check_multi_callback()
     check_distant_dates()
+    check_dynamic_member()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

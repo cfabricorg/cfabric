@@ -3799,6 +3799,24 @@ SwVal sw_postfix(SwiftParser *p) {
             sw_die(line, "struct field '%s.%s' is not callable", sd->name, field);
         if (mi >= 0)
             sw_die(line, "method '%s.%s' must be called", sd->name, field);
+        if (sd->dynamic_base[0] && !calling) {
+            int base = sw_struct_field_index(sd, sd->dynamic_base);
+            if (base >= 0) v = sw_struct_field(p, v, base);
+            else {
+                int getter = sw_struct_member_index(sd, sd->dynamic_base, 1);
+                v = sw_value_call_method(p, v.type, sd->name, &sd->methods[getter], v, line);
+            }
+            SwStruct *root = &p->structs[p->types[sd->dynamic_root].ref];
+            int member = sw_struct_field_index(root, field);
+            int getter = sw_struct_member_index(root, field, 1);
+            if (member >= 0) v = sw_struct_field(p, v, member);
+            else if (getter >= 0 && !root->methods[getter].is_mutating)
+                v = sw_value_call_method(p, v.type, root->name, &root->methods[getter], v, line);
+            else sw_die(line, "unknown dynamic member '%s'", field);
+            v.lv_var = NULL;
+            v.lv_mem = 0;
+            continue;
+        }
         sw_die(line, "struct '%s' has no member '%s'", sd->name, field);
     }
     return v;
