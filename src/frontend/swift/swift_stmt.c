@@ -1980,7 +1980,10 @@ static void sw_do_catch(SwiftParser *p, int line) {
     for (;;) {
         int bind = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let");
         int cocoa = p->imports_foundation && cf_target_darwin() && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "CocoaError");
-        int typed = cocoa || bind || (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "is"));
+        int pattern = p->lex.t.kind == SW_ID && !bind && !cocoa && strcmp(p->lex.t.text, "is") &&
+                      strcmp(p->lex.t.text, "where") ? sw_named_type(p, p->lex.t.text) : SW_TYPE_INVALID;
+        int enum_case = sw_is_enum(p, pattern);
+        int typed = enum_case || cocoa || bind || (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "is"));
         uint32_t next = cf_new_label(line);
         if (typed) {
             sw_next(&p->lex);
@@ -1996,16 +1999,24 @@ static void sw_do_catch(SwiftParser *p, int line) {
                 uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, status, sw_const(SW_CANCELLED), WIRE_NONE, 0);
                 sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
             } else {
-                int type = cocoa ? sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0) : sw_parse_type(p);
+                int type = enum_case ? pattern : cocoa ? sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0) : sw_parse_type(p);
                 uint16_t record = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, status, sw_const(SW_CANCELLED), WIRE_NONE, 0);
                 sw_node(OP_BRZ, 0, 0, record, WIRE_NONE, WIRE_NONE, next);
                 uint16_t tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 16);
                 uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(type), WIRE_NONE, 0);
                 sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
-                if (cocoa) {
-                    SwVal expected = sw_cocoa_error_code(p, line);
+                if (cocoa || enum_case) {
+                    uint16_t expected;
+                    if (enum_case) {
+                        SwEnum *en = &p->enums[p->types[type].ref];
+                        sw_expect_sym(p, ".");
+                        int index = sw_enum_case_index(p, en, p->lex.t.text, line);
+                        sw_next(&p->lex);
+                        if (sw_managed_type(p, type)) sw_die(line, "managed error patterns are unsupported");
+                        expected = sw_const(en->cases[index].value);
+                    } else expected = sw_cocoa_error_code(p, line).w[0];
                     uint16_t code = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 24);
-                    uint16_t same = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, code, expected.w[0], WIRE_NONE, 0);
+                    uint16_t same = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, code, expected, WIRE_NONE, 0);
                     sw_node(OP_BRZ, 0, 0, same, WIRE_NONE, WIRE_NONE, next);
                 }
                 if (bind) {
