@@ -241,7 +241,7 @@ endif
         test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
-        test-6809 test-6809-enc test-6809-emu 6809-mandelbrot \
+        test-avr test-6809 test-6809-enc test-6809-emu 6809-mandelbrot \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         test-dos32 test-dos32-dosbox test-console-images gb-dos dos32-mandelbrot dos32-mandelbrot-run \
@@ -727,6 +727,9 @@ pdp11-mandelbrot: $(TARGET)
 # Needs Pillow (`python3 -m pip install pillow`).
 pdp11-screenshot:
 	@python3 tools/pdp11_screenshot.py
+
+test-avr: $(TARGET)
+	@python3 tests/backends/avr/test_avr.py
 
 # Motorola 6809 / Vectrex: encoder golden vectors and the integer C subset
 # running on the in-tree Vectrex interpreter (BIOS vector calls stubbed).
