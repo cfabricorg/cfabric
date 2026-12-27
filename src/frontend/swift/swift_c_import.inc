@@ -1,5 +1,5 @@
 /* A SwiftPM C target exports public headers in Sources/Target/include.
- * Search only explicit -I roots. Recognize anonymous integer enums in
+ * Search only explicit -I roots. Recognize anonymous integer enums and void callback typedefs in
  * unconditional header text. Other C declarations do not create bindings. */
 #include "policy.h"
 #include <ctype.h>
@@ -9,6 +9,55 @@
 static const char *sw_c_space(const char *s) {
     while (isspace((unsigned char)*s)) s++;
     return s;
+}
+
+static int sw_c_take(const char **cursor, const char *token) {
+    const char *s = sw_c_space(*cursor);
+    size_t n = strlen(token);
+    if (strncmp(s, token, n) || (sw_is_id(token[n-1]) && sw_is_id(s[n]))) return 0;
+    *cursor = s + n;
+    return 1;
+}
+
+/* Limit callbacks to register arguments on Darwin arm64 and x86-64.
+ * Unsupported declarations must not leave a partial alias behind. */
+static void sw_c_callback(SwiftParser *p, const char *s, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
+        !sw_c_take(&s, "typedef") || !sw_c_take(&s, "void") ||
+        !sw_c_take(&s, "(") || !sw_c_take(&s, "*")) return;
+    const char *name = s = sw_c_space(s);
+    if (!sw_is_id_start(*s)) return;
+    while (sw_is_id(*s)) s++;
+    size_t len = s - name;
+    if (len >= sizeof(p->module_alias_names[0]) || !sw_c_take(&s, ")") || !sw_c_take(&s, "(")) return;
+    int args[6], count = 0;
+    do {
+        if (count == 6) return;
+        int type;
+        if (sw_c_take(&s, "int") || sw_c_take(&s, "int32_t"))
+            type = sw_type_intern(p, SW_T_INT32, 0, 0);
+        else if (sw_c_take(&s, "uint32_t")) type = sw_type_intern(p, SW_T_UINT32, 0, 0);
+        else {
+            int immutable = sw_c_take(&s, "const");
+            if (!sw_c_take(&s, "void") || !sw_c_take(&s, "*")) return;
+            int ptr = sw_type_intern(p, SW_T_RAW_POINTER, !immutable, 0);
+            type = sw_type_intern(p, SW_T_OPTIONAL, 0, ptr);
+        }
+        args[count++] = type;
+        s = sw_c_space(s);
+        if (sw_is_id_start(*s)) while (sw_is_id(*s)) s++;
+    } while (sw_c_take(&s, ","));
+    if (!sw_c_take(&s, ")") || !sw_c_take(&s, ";")) return;
+    int index = p->module_alias_count;
+    if (index == SW_MAX_MODULE_ALIASES) sw_die(line, "too many typealiases");
+    char *alias = p->module_alias_names[index];
+    memcpy(alias, name, len);
+    alias[len] = 0;
+    for (int i = 0; i < index; i++)
+        if (!strcmp(alias, p->module_alias_names[i])) sw_die(line, "duplicate typealias '%s'", alias);
+    int params = sw_callback_parameters(p, args, count);
+    int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
+    p->module_alias_types[p->module_alias_count++] = sw_type_intern(p, SW_T_C_CALLBACK, params, unit);
 }
 
 static void sw_c_header(SwiftParser *p, const char *path, int line) {
@@ -50,6 +99,8 @@ static void sw_c_header(SwiftParser *p, const char *path, int line) {
                 if (--depth == 0) guard = 0;
             } else if (depth == 1 && (!strncmp(directive, "else", 4) || !strncmp(directive, "elif", 4)))
                 guard = 0;
+        } else if (depth == guard && !strncmp(s, "typedef", 7)) {
+            sw_c_callback(p, s, line);
         } else if (depth == guard && !strncmp(s, "enum", 4) && *sw_c_space(s + 4) == '{') {
             s = sw_c_space(sw_c_space(s + 4) + 1);
             int64_t value = 0;
@@ -83,7 +134,7 @@ static void sw_c_header(SwiftParser *p, const char *path, int line) {
     }
 }
 
-static int sw_import_c_constants(SwiftParser *p, const char *module, int line) {
+static int sw_import_c_module(SwiftParser *p, const char *module, int line) {
     for (int i = 0; i < p->c_module_count; i++)
         if (!strcmp(p->c_modules[i], module)) return 1;
     if (strlen(module) >= sizeof(p->c_modules[0])) return 0;
@@ -106,9 +157,9 @@ static int sw_import_c_constants(SwiftParser *p, const char *module, int line) {
         closedir(folder);
         struct stat st;
         if (!*header || !cf_safe_read_allowed(header) || stat(header, &st) || !S_ISREG(st.st_mode)) continue;
-        int before = p->c_constant_count;
+        int before = p->c_constant_count, aliases = p->module_alias_count;
         sw_c_header(p, header, line);
-        if (before == p->c_constant_count) return 0;
+        if (before == p->c_constant_count && aliases == p->module_alias_count) return 0;
         if (p->c_module_count == SW_MAX_C_MODULES) sw_die(line, "too many C modules");
         strcpy(p->c_modules[p->c_module_count++], module);
         return 1;

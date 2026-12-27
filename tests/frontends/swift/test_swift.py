@@ -3436,6 +3436,43 @@ print(store.value.count)
     assert r.returncode == 0 and r.stdout == "12\n", (r.stdout, r.stderr)
 
 
+def check_c_callback_import():
+    if sys.platform != "darwin":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        include = Path(tmp) / "Events" / "include"
+        include.mkdir(parents=True)
+        header = include / "events.h"
+        header.write_text("""#include <stdint.h>
+typedef void (*Event)(void *context, int event,
+    const void *bytes, uint32_t count, uint32_t error);
+""")
+        source = """import Events
+struct Hooks {
+    static let event: Event = { context, event, bytes, count, error in
+        if let context { print("context") }
+        if let bytes { print("bytes") }
+        print(event, count, error)
+    }
+}
+Hooks.event(nil, -2, nil, 13, 27)
+Hooks.event(UnsafeMutableRawPointer(bitPattern: 1), -2147483648, UnsafeRawPointer(bitPattern: 2), 4294967295, 0)
+"""
+        expected = "-2 13 27\ncontext\nbytes\n-2147483648 4294967295 0\n"
+        args = ["-I", tmp, "--lang=swift", "-e", source]
+        r = compiler(*args)
+        assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+        exe = Path(tmp) / "callback"
+        r = compiler("-o", exe, *args)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+        r = compiler(*args[:-1], source.replace("UnsafeMutableRawPointer", "UnsafeRawPointer"))
+        assert r.returncode != 0, r.stdout
+        header.write_text("typedef void (*Event)(double);")
+        r = compiler(*args)
+        assert r.returncode != 0 and "unsupported Swift module" in r.stderr, r.stderr
+
+
 def check_c_enum_import():
     with tempfile.TemporaryDirectory() as tmp:
         include = Path(tmp) / "Events" / "include"
@@ -7469,6 +7506,7 @@ def run_fast_tier(s2_cases):
     check_isolated_protocol()
     check_isolated_requirement()
     check_refined_generic()
+    check_c_callback_import()
     check_c_enum_import()
     check_queue_test()
     check_opaque_test()

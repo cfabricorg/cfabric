@@ -2828,16 +2828,17 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return sw_float_convert(p, arg, !strcmp(tok.text, "Float") ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
         }
-        if (!strcmp(tok.text, "OpaquePointer") && !(g_cf.cli_flags & CLI_VERILOG) &&
+        if ((!strcmp(tok.text, "OpaquePointer") || !strcmp(tok.text, "UnsafeRawPointer") ||
+             !strcmp(tok.text, "UnsafeMutableRawPointer")) && !(g_cf.cli_flags & CLI_VERILOG) &&
             !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "bitPattern"))
-                sw_die(line, "expected OpaquePointer(bitPattern:)");
+                sw_die(line, "expected %s(bitPattern:)", tok.text);
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
             SwVal bits = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             if (bits.type != SW_TYPE_INT) sw_die(line, "pointer bit pattern requires Int");
-            int type = sw_type_intern(p, SW_T_OPAQUE_POINTER, 0, 0);
+            int type = sw_named_type(p, tok.text);
             uint16_t present = sw_compare(CC_NE, bits.w[0], sw_const(0));
             return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
                            .w = {present, bits.w[0]}};
@@ -3068,6 +3069,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
             if (local && local->type >= 0 && (p->types[local->type].kind == SW_T_CALLBACK ||
+                                             p->types[local->type].kind == SW_T_C_CALLBACK ||
                                              p->types[local->type].kind == SW_T_MAIN_CALLBACK ||
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
@@ -3247,7 +3249,8 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
             if (actual.n != sw_type_nvals(p, type_id)) sw_die(line, "wrong callback argument shape");
             if (arg.n + actual.n > SW_MAX_WIRES || arg.n + actual.n > MAX_CALL_ARGS)
                 sw_die(line, "too many flattened callback arguments");
-            for (int i = 0; i < actual.n; i++) arg.w[arg.n++] = actual.w[i];
+            int first = p->types[type].kind == SW_T_C_CALLBACK && sw_is_optional(p, type_id);
+            for (int i = first; i < actual.n; i++) arg.w[arg.n++] = actual.w[i];
             if (part.kind != SW_T_PARAM_LIST) break;
             sw_expect_sym(p, ",");
             param = part.inner;
@@ -3267,7 +3270,7 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
 
 static int sw_callable_field(SwiftParser *p, int type) {
     SwTKind kind = p->types[type].kind;
-    return kind == SW_T_CALLBACK || kind == SW_T_MAIN_CALLBACK || kind == SW_T_INOUT_CALLBACK;
+    return kind == SW_T_CALLBACK || kind == SW_T_C_CALLBACK || kind == SW_T_MAIN_CALLBACK || kind == SW_T_INOUT_CALLBACK;
 }
 
 /* String.Index is a byte offset at a scalar boundary. Validate before

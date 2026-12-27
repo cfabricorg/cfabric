@@ -325,12 +325,18 @@ static SwVal sw_static_map(SwiftParser *p, SwStaticLet *source, unsigned body, i
     return (SwVal){.type = type, .n = 2, .w = {base, input.w[1]}};
 }
 
+static void sw_emit_function_body(SwiftParser *p, const char *func_name,
+                                       const char *core_name, unsigned core_id,
+                                       char params[][48], int ptypes[],
+                                       unsigned nparams, int ret_type, int flat,
+                                       unsigned inout_mask, int has_result, int line, SwInitializer *initializer, int expression, int c_callback);
+
 /* A noncapturing static closure has stable identity. Its value is the
  * function address, and evaluating the property never runs the body. */
 static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
     SwType type = p->types[item->type];
     int line = item->literal.line;
-    if (type.kind != SW_T_CALLBACK && type.kind != SW_T_MAIN_CALLBACK)
+    if (type.kind != SW_T_CALLBACK && type.kind != SW_T_C_CALLBACK && type.kind != SW_T_MAIN_CALLBACK)
         sw_die(line, "static closure requires a function type");
     int types[16], count = 0, width = 0;
     char params[16][48] = {{0}};
@@ -363,8 +369,9 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
     p->in_main_actor = type.kind == SW_T_MAIN_CALLBACK || item->main_actor;
     int result = type.inner;
     if (p->types[result].kind == SW_T_EFFECT_RESULT) result = p->types[result].inner;
-    sw_emit_free_function_body(p, name, name, item->init_core, params, types, count, type.inner,
-                               width, 0, p->types[result].kind != SW_T_UNIT, line, NULL);
+    sw_emit_function_body(p, name, name, item->init_core, params, types, count, type.inner,
+                          type.kind == SW_T_C_CALLBACK ? count : width, 0,
+                          p->types[result].kind != SW_T_UNIT, line, NULL, 0, type.kind == SW_T_C_CALLBACK);
     p->static_owner = owner;
     p->in_main_actor = isolated;
 }
@@ -4891,7 +4898,7 @@ int sw_native_decl(SwiftParser *p, int declare) {
             p->imports_power = 1;
         } else if (cf_target_darwin() && !strcmp(module, "UserNotifications"))
             sw_import_notifications(p);
-        else if (!sw_import_c_constants(p, module, p->lex.t.line))
+        else if (!sw_import_c_module(p, module, p->lex.t.line))
             sw_die(p->lex.t.line, "unsupported Swift module '%s' for this target", module);
         sw_next(&p->lex);
         (void)sw_accept_sym(p, ";");
@@ -5028,7 +5035,7 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                                        const char *core_name, unsigned core_id,
                                        char params[][48], int ptypes[],
                                        unsigned nparams, int ret_type, int flat,
-                                       unsigned inout_mask, int has_result, int line, SwInitializer *initializer, int expression) {
+                                       unsigned inout_mask, int has_result, int line, SwInitializer *initializer, int expression, int c_callback) {
     if (sw_type_nvals(p, ret_type) > 1) sw_ensure_retbuf(p);
     IPCore *core = &g_cf.cores[core_id];
     cf_reset_core(core);
@@ -5069,6 +5076,25 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
         snprintf(v->name, sizeof(v->name), "%s", params[i]);
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
+        if (c_callback) {
+            /* The C ABI uses one register per nullable pointer. Expand its
+             * presence flag for Swift, and discard unspecified high bits. */
+            uint16_t raw = sw_read_slot(i);
+            if (sw_is_optional(p, v->type)) {
+                v->slots[0] = sw_new_slot(core);
+                v->slots[1] = i;
+                sw_write_slot(v->slots[0], sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                                  raw, sw_const(0), WIRE_NONE, 0));
+            } else {
+                v->slots[0] = i;
+                if (p->types[v->type].kind == SW_T_INT32) {
+                    raw = sw_node(OP_SHL, FLAG_PURE, 0, raw, sw_const(32), WIRE_NONE, 0);
+                    raw = sw_node(OP_ASR_IMM, FLAG_PURE, 32, raw, WIRE_NONE, WIRE_NONE, 0);
+                } else raw = sw_node(OP_AND, FLAG_PURE, 0, raw, sw_const(UINT32_MAX), WIRE_NONE, 0);
+                sw_write_slot(i, raw);
+            }
+            continue;
+        }
         slot = sw_bind_value_slots(p, v, slot);
         if (!initializer && ((inout_mask >> i) & 1u)) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
@@ -5114,7 +5140,7 @@ static void sw_emit_field_expression(SwiftParser *p, unsigned core, int type, in
     sw_expect_sym(p, "=");
     char name[64];
     snprintf(name, sizeof(name), "__swift_field_%u", core);
-    sw_emit_function_body(p, name, name, core, NULL, NULL, 0, type, 0, 0, 1, line, NULL, 1);
+    sw_emit_function_body(p, name, name, core, NULL, NULL, 0, type, 0, 0, 1, line, NULL, 1, 0);
 }
 
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
@@ -5123,7 +5149,7 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
                                        unsigned nparams, int ret_type, int flat,
                                        unsigned inout_mask, int has_result, int line, SwInitializer *initializer) {
     sw_emit_function_body(p, func_name, core_name, core_id, params, ptypes, nparams, ret_type,
-                          flat, inout_mask, has_result, line, initializer, 0);
+                          flat, inout_mask, has_result, line, initializer, 0, 0);
 }
 
 void sw_function(SwiftParser *p, const char *owner) {
