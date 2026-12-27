@@ -2604,8 +2604,26 @@ static SwVal sw_parse_decimal(SwiftParser *p, SwVal text, int json, int line) {
 
 static SwVal sw_decimal_int(SwiftParser *p, int line) {
     sw_expect_sym(p, "(");
+    SwLexer look = p->lex;
+    int exact = look.t.kind == SW_ID && !strcmp(look.t.text, "exactly");
+    if (exact) {
+        sw_next(&look);
+        exact = look.t.kind == SW_SYM && !strcmp(look.t.text, ":");
+    }
+    if (exact) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+    }
     SwVal text = sw_expr(p, 1);
     sw_expect_sym(p, ")");
+    int optional = exact ? sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT) : -1;
+    if (exact && text.type >= 0 && (text.type == SW_TYPE_INT || p->types[text.type].kind == SW_T_INT64 ||
+        p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT32 ||
+        p->types[text.type].kind == SW_T_UINT8 || p->types[text.type].kind == SW_T_UINT64)) {
+        uint16_t fits = p->types[text.type].kind == SW_T_UINT64 ?
+            sw_compare(CC_LO, text.w[0], sw_const(INT64_MIN)) : sw_const(1);
+        return (SwVal){.type = optional, .n = 2, .w = {fits, text.w[0]}};
+    }
     if (text.type == SW_TYPE_INT) return text;
     if (text.type >= 0 && (p->types[text.type].kind == SW_T_INT64 || p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT32 || p->types[text.type].kind == SW_T_UINT8))
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {text.w[0]}};
@@ -2617,6 +2635,15 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
         uint16_t below = sw_compare(CC_LO, magnitude, sw_const(INT64_C(0x43e0000000000000)));
         uint16_t minimum = sw_compare(CC_EQ, bits, sw_const((int64_t)UINT64_C(0xc3e0000000000000)));
         uint16_t valid = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, below, minimum, WIRE_NONE, 0);
+        if (exact) {
+            uint16_t safe = sw_node(OP_MUX, FLAG_PURE, 0, bits, sw_const(0), valid, 0);
+            uint16_t fp = sw_double_bits(p, safe, 1);
+            uint16_t integer = sw_node(OP_FTOI, FLAG_PURE, 0, fp, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t back = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, integer, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t same = sw_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, fp, back, WIRE_NONE, 0);
+            valid = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, valid, same, WIRE_NONE, 0);
+            return (SwVal){.type = optional, .n = 2, .w = {valid, integer}};
+        }
         uint32_t ok = cf_new_label(line);
         sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
         sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
@@ -2625,6 +2652,7 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
         uint16_t result = sw_node(OP_FTOI, FLAG_PURE, 0, fp, WIRE_NONE, WIRE_NONE, 0);
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {result}};
     }
+    if (exact) sw_die(line, "Int(exactly:) expects a numeric value");
     if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
     return sw_parse_decimal(p, text, 0, line);
 }
