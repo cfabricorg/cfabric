@@ -1274,6 +1274,20 @@ print(count ?? 0)
     assert r.returncode == 0 and r.stdout == "4\n", (r.stdout, r.stderr)
 
 
+def check_struct_subscript():
+    source = """struct Transcript {
+    var messages: [Message]
+    public subscript(index: Int) -> Message { messages[index] }
+}
+struct Message { var text: String }
+let t = Transcript(messages: [Message(text: "first"), Message(text: "second")])
+print(t[1].text, t[0].text)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "second first\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("let t =", "var t =") + "t[0] = t[1]")
+    assert r.returncode != 0 and "read-only subscript" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4240,6 +4254,7 @@ def run_fast_tier(s2_cases):
     check_generic_edit()
     check_static_array_map()
     check_nonisolated_static()
+    check_struct_subscript()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

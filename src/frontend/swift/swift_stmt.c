@@ -1456,7 +1456,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             SwVar *av = sw_find_var(p, array_name.text);
-            if (av && p->types[av->type].kind != SW_T_VALUE_ARRAY) {
+            if (av && !sw_is_struct(p, av->type) && p->types[av->type].kind != SW_T_VALUE_ARRAY) {
                 if (p->types[av->type].kind != SW_T_DICT && !sw_is_array(p, av->type))
                     sw_die(array_name.line, "subscript requires an array value");
                 int sline = p->lex.t.line;

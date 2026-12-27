@@ -1302,6 +1302,23 @@ static int sw_struct_access(SwiftParser *p) {
     return SW_SET_DEFAULT;
 }
 
+static int sw_struct_callable_token(const SwToken *t) {
+    return t->kind == SW_ID && (!strcmp(t->text, "func") || !strcmp(t->text, "subscript"));
+}
+
+/* Use a name that cannot collide with an ordinary Swift identifier. */
+static void sw_struct_callable_name(SwiftParser *p, char name[48]) {
+    int subscript = !strcmp(p->lex.t.text, "subscript");
+    sw_next(&p->lex);
+    if (subscript) {
+        strcpy(name, "[]");
+        return;
+    }
+    if (p->lex.t.kind != SW_ID) sw_die(p->lex.line, "expected a struct method name");
+    snprintf(name, 48, "%s", p->lex.t.text);
+    sw_next(&p->lex);
+}
+
 static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
     int is_mutating = 0;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
@@ -1310,16 +1327,14 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
         if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
             sw_die(p->lex.t.line, "expected 'func' after 'mutating' in struct '%s'", sd->name);
     }
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+    if (sw_struct_callable_token(&p->lex.t)) {
         int mline = p->lex.t.line;
-        sw_next(&p->lex);
-        if (p->lex.t.kind != SW_ID)
-            sw_die(mline, "expected a struct method name");
         char mname[48];
-        snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
-        sw_next(&p->lex);
+        sw_struct_callable_name(p, mname);
         if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, &sd->encoder_body, sd->encoder_name, 1)) return 1;
         int previous = sw_struct_method_index(sd, mname);
+        if (!strcmp(mname, "[]") && (previous >= 0 || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")))
+            sw_die(mline, "expected one non-generic subscript");
         if (previous >= 0 && (sd->methods[previous].is_generic ||
             (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
             sw_die(mline, "duplicate method '%s'", mname);
@@ -1999,6 +2014,10 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             m->inout_mask = p->sig_inout_mask;
             m->nparams = (int)nparams;
             m->has_result = p->sig_has_result;
+            if (!strcmp(m->name, "[]") && (nparams != 1 || !m->has_result || m->inout_mask ||
+                m->default_mask || (strcmp(sd->method_labels[i][0], "_") &&
+                                    strcmp(sd->method_labels[i][0], m->pnames[0]))))
+                sw_die(sig.line, "subscript requires one unlabeled index and a result");
             if (!nparams && sw_struct_member_index(sd, m->name, 1) >= 0)
                 sw_die(sig.line, "duplicate method '%s'", m->name);
             for (int j = 0; j < i; j++) {
@@ -4222,13 +4241,10 @@ void sw_struct_functions(SwiftParser *p) {
             (void)sw_struct_field_type(p, sd, field_index, 0, NULL);
             sw_did_set(p, sd, field_index++, 0);
             (void)sw_accept_sym(p, ";");
-        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+        } else if (sw_struct_callable_token(&p->lex.t)) {
             int mline = p->lex.t.line;
-            sw_next(&p->lex);
-            if (p->lex.t.kind != SW_ID) sw_die(mline, "expected a struct method name");
             char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
-            sw_next(&p->lex);
+            sw_struct_callable_name(p, mname);
             if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, &sd->encoder_body, sd->encoder_name, 0)) continue;
             int mi = sw_struct_method_index(sd, mname);
             if (mi >= 0 && !sd->methods[mi].is_generic) {

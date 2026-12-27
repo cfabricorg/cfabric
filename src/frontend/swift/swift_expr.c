@@ -417,7 +417,11 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         sw_die(line, "malformed %s self value", type_name);
     SwVal args[64];
     unsigned nargs = 0;
-    if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
+    if (!strcmp(m->name, "[]")) {
+        sw_expect_sym(p, "[");
+        args[nargs++] = sw_typed_expr(p, m->ptypes[0]);
+        sw_expect_sym(p, "]");
+    } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
         char labels[16][48];
         sw_labeled_args(p, args, &nargs, line, labels);
         m = sw_select_method(p, &p->structs[p->types[type_id].ref], NULL, m, args, nargs, labels, line);
@@ -2610,6 +2614,15 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             int line = p->lex.t.line;
+            if (sw_is_struct(p, v.type)) {
+                SwStruct *sd = &p->structs[p->types[v.type].ref];
+                int mi = sw_struct_method_index(sd, "[]");
+                if (mi < 0) sw_die(line, "struct '%s' has no subscript", sd->name);
+                v = sw_value_call_method(p, v.type, sd->name, &sd->methods[mi], v, line);
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
+                    sw_die(line, "cannot assign to a read-only subscript");
+                continue;
+            }
             if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
                 sw_next(&p->lex);
                 SwVal key = sw_expr(p, 1);
