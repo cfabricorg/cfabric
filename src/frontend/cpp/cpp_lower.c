@@ -17461,7 +17461,61 @@ static CppValue lower_expr(CppExpr *e) {
             (r.type.struct_id >= 0 && r.type.ptr == 0)) {
             if (noemit > 0)
                 return make_value(WIRE_NONE, cpp_type_scalar(TY_I64));
-            cpp_die(e->line, "arithmetic on structs is not supported yet (operator overloading is a later phase)");
+            /* conversion-operator fallback: bring both sides to a common
+             * scalar type (e.g. struct with operator int() compared) */
+            {
+                CppType cand9[6];
+                int ncand9 = 0;
+                cand9[ncand9++] = r.type;
+                cand9[ncand9++] = l.type;
+                cand9[ncand9++] = cpp_type_scalar(TY_I64);
+                cand9[ncand9++] = cpp_type_scalar(TY_I32);
+                cand9[ncand9++] = cpp_type_scalar(TY_F64);
+                cand9[ncand9++] = cpp_type_scalar(TY_BOOL);
+                bool conv_done9 = false;
+                for (int ci9 = 0; ci9 < ncand9 && !conv_done9; ci9++) {
+                    CppType ct9 = cand9[ci9];
+                    if (ct9.struct_id >= 0 && ct9.ptr == 0 && ct9.ndims == 0 &&
+                        !(l.type.struct_id == ct9.struct_id &&
+                          r.type.struct_id == ct9.struct_id))
+                        continue;
+                    CppFunction *fl9 = NULL, *fr9 = NULL;
+                    uint16_t lw9 = 0, rw9 = 0;
+                    bool okl9 = true, okr9 = true;
+                    if (l.type.struct_id >= 0 && l.type.ptr == 0 && l.type.struct_id != ct9.struct_id) {
+                        fl9 = find_conversion_fn(l.type.struct_id, &ct9, 0);
+                        if (!fl9) okl9 = false;
+                    } else if (l.type.struct_id >= 0 && ct9.struct_id < 0) {
+                        fl9 = find_conversion_fn(l.type.struct_id, &ct9, 0);
+                        if (!fl9) okl9 = false;
+                    }
+                    if (r.type.struct_id >= 0 && r.type.ptr == 0 && r.type.struct_id != ct9.struct_id) {
+                        fr9 = find_conversion_fn(r.type.struct_id, &ct9, 0);
+                        if (!fr9) okr9 = false;
+                    } else if (r.type.struct_id >= 0 && ct9.struct_id < 0) {
+                        fr9 = find_conversion_fn(r.type.struct_id, &ct9, 0);
+                        if (!fr9) okr9 = false;
+                    }
+                    if (!okl9 || !okr9) continue;
+                    if (fl9) {
+                        uint16_t la9 = l.lvalue ? l.addr : l.wire;
+                        lw9 = call_method_fn(fl9, la9, NULL, 0, e->line);
+                    } else {
+                        lw9 = rvalue_of(l);
+                    }
+                    if (fr9) {
+                        uint16_t ra9 = r.lvalue ? r.addr : r.wire;
+                        rw9 = call_method_fn(fr9, ra9, NULL, 0, e->line);
+                    } else {
+                        rw9 = rvalue_of(r);
+                    }
+                    l = make_value(lw9, ct9);
+                    r = make_value(rw9, ct9);
+                    conv_done9 = true;
+                }
+                if (!conv_done9)
+                    cpp_die(e->line, "arithmetic on structs is not supported yet (operator overloading is a later phase)");
+            }
         }
         CppType lt = l.lvalue ? decay_type(&l.type) : l.type;
         CppType rt = r.lvalue ? decay_type(&r.type) : r.type;
@@ -19068,7 +19122,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             cd->nctor_args = -1;
         }
         if (!cd->init) cpp_die(line, "'auto' variable requires an initializer");
-        if (cd->init->kind == CE_INITLIST) {
+        if (cd->init->kind == CE_INITLIST && !type.is_decltype_auto) {
             CppType et = cpp_type_scalar(TY_I64);
             if (cd->init->nargs > 0) {
                 noemit++;
