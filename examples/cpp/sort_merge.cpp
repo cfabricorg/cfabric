@@ -15,8 +15,6 @@ struct Record {
     int32_t orig_idx;
 };
 
-static Record g_rec[4096];
-static Record g_rtmp[4096];
 
 static void merge_i32(int32_t *a, int32_t *tmp, int lo, int mid, int hi) {
     int i = lo, j = mid, k = lo;
@@ -49,7 +47,7 @@ static void mergesort_i32_rec(int32_t *a, int32_t *tmp, int lo, int hi) {
     merge_i32(a, tmp, lo, mid, hi);
 }
 
-static void merge_records(Record a[], Record tmp[], int lo, int mid, int hi) {
+static void merge_records(Record *a, Record *tmp, int lo, int mid, int hi) {
     int i = lo, j = mid, k = lo;
     while (i < mid && j < hi) {
         /* <= preserves left-before-right order for equal keys (stability!) */
@@ -79,7 +77,7 @@ static void merge_records(Record a[], Record tmp[], int lo, int mid, int hi) {
     }
 }
 
-static void mergesort_records(Record a[], Record tmp[], int lo, int hi) {
+static void mergesort_records(Record *a, Record *tmp, int lo, int hi) {
     if (hi - lo <= 1) return;
     int mid = lo + ((hi - lo) >> 1);
     mergesort_records(a, tmp, lo, mid);
@@ -119,21 +117,23 @@ int main() {
 
     /* --- 2. Stability test: 4,096 records with only 32 distinct keys --- */
     int m = 4096;
+    std::vector<Record> rec(m);
+    std::vector<Record> rtmp(m);
     rng = 0xDEADBEEFu;
     for (int i = 0; i < m; i++) {
         rng ^= rng << 13;
         rng ^= rng >> 17;
         rng ^= rng << 5;
-        g_rec[i].key      = (int32_t)(rng & 31u);
-        g_rec[i].orig_idx = i;
+        rec[i].key      = (int32_t)(rng & 31u);
+        rec[i].orig_idx = i;
     }
 
-    mergesort_records(g_rec, g_rtmp, 0, m);
+    mergesort_records(rec.data(), rtmp.data(), 0, m);
 
     int stable = 1;
     for (int i = 1; i < m; i++) {
-        if (g_rec[i - 1].key > g_rec[i].key) stable = 0;
-        if (g_rec[i - 1].key == g_rec[i].key && g_rec[i - 1].orig_idx >= g_rec[i].orig_idx) {
+        if (rec[i - 1].key > rec[i].key) stable = 0;
+        if (rec[i - 1].key == rec[i].key && rec[i - 1].orig_idx >= rec[i].orig_idx) {
             stable = 0;
         }
     }

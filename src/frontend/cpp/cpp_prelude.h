@@ -17,6 +17,8 @@ static const char cf_prelude_cstdio[] =
     "#define __CF_PRELUDE_CSTDIO 1\n"
     "#define EOF (-1)\n"
     "#define NULL ((void*)0)\n"
+    "struct FILE;\n"
+    "namespace std { using ::FILE; }\n"
     "#endif\n";
 
 static const char cf_prelude_utility[] =

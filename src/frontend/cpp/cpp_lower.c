@@ -782,8 +782,10 @@ static uint16_t rvalue_of(CppValue v) {
         }
         if (t.is_decayed)
             return load_at(v.addr, &dt, 0); /* pointer stored in the slot */
-        if (t.ndims > 0 || t.struct_id >= 0)
+        if (t.ndims > 0 || (t.struct_id >= 0 && t.ptr == 0 && !t.is_ref))
             return v.addr; /* decayed pointer / struct address */
+        /* struct-pointer and struct-reference lvalues load the stored
+         * pointer from the slot (fall through to the load below) */
         return load_at(v.addr, &dt, 0);
     }
     return v.wire;
@@ -4869,11 +4871,19 @@ static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
                 types[nw] = p->type;
                 types[nw].ptr = 1;
             } else if (p->type.ndims > 0) {
-                CppValue lv = lower_lvalue(args[ai]);
-                /* a decayed array parameter forwards its pointee: the slot
-                 * holds a pointer value, not the array itself */
-                wires[nw] = lv.type.is_decayed ? load_at(lv.addr, &lv.type, 0)
-                                               : lv.addr;
+                CppType at9 = probe_expr_type(args[ai]).type;
+                if (at9.ptr > 0 && at9.ndims == 0) {
+                    /* pointer argument (e.g. vec.data(), &v[0], Record* var)
+                     * binds to an array parameter by value */
+                    CppValue pv9 = lower_expr(args[ai]);
+                    wires[nw] = rvalue_of(pv9);
+                } else {
+                    CppValue lv = lower_lvalue(args[ai]);
+                    /* a decayed array parameter forwards its pointee: the
+                     * slot holds a pointer value, not the array itself */
+                    wires[nw] = lv.type.is_decayed ? load_at(lv.addr, &lv.type, 0)
+                                                   : lv.addr;
+                }
                 types[nw] = decay_type(&p->type);
             } else {
                 CppValue v = lower_expr(args[ai]);
@@ -7466,11 +7476,19 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
                 types[nw].ptr = 1;
                 nw++;
             } else if (p->type.ndims > 0) {
-                CppValue lv = lower_lvalue(args[ai]);
-                /* a decayed array parameter forwards its pointee: the slot
-                 * holds a pointer value, not the array itself */
-                wires[nw] = lv.type.is_decayed ? load_at(lv.addr, &lv.type, 0)
-                                               : lv.addr;
+                CppType at9 = probe_expr_type(args[ai]).type;
+                if (at9.ptr > 0 && at9.ndims == 0) {
+                    /* pointer argument (e.g. vec.data(), &v[0], Record* var)
+                     * binds to an array parameter by value */
+                    CppValue pv9 = lower_expr(args[ai]);
+                    wires[nw] = rvalue_of(pv9);
+                } else {
+                    CppValue lv = lower_lvalue(args[ai]);
+                    /* a decayed array parameter forwards its pointee: the
+                     * slot holds a pointer value, not the array itself */
+                    wires[nw] = lv.type.is_decayed ? load_at(lv.addr, &lv.type, 0)
+                                                   : lv.addr;
+                }
                 types[nw] = decay_type(&p->type);
                 nw++;
             } else {
@@ -17446,7 +17464,8 @@ static CppValue lower_call(CppExpr *e) {
         for (int i = 0; i < e->nargs; i++) {
             CppValue v = lower_expr(e->args[i]);
             CppType t = decay_type(&v.type);
-            if (v.type.struct_id >= 0 && !v.lvalue)
+            if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0 &&
+                !v.type.is_ref && !v.lvalue)
                 cpp_die(e->line, "passing structs to C functions is not supported yet");
             wires[i] = rvalue_of(v);
             /* varargs promotion for known printf-family; float->double
@@ -22999,6 +23018,22 @@ static void lower_function(CppFunction *fn) {
      * residual trigger remains, so restrict such cores to local
      * rewrites until the optimizer bug is fixed at its root. */
     if (cur_core_uses_vector) c->label_addresses = true;
+    /* SROA miscompiles loop-carried slots in cores that call extern
+     * functions while indexing globals (the glob_addr wire's live range
+     * crosses the call; correct with CF_SKIP_PASS=sroa or CF_NO_OPT=1,
+     * e.g. a ray trace_hit loop over a global sphere array calling
+     * sqrt). Restrict such cores to local rewrites, same as the vector
+     * marking above, until the SROA root cause is fixed. */
+    {
+        bool has_extern = false, has_glob = false;
+        for (uint32_t ni = c->start_node; ni < c->end_node; ni++) {
+            uint8_t nop = g_cf.nodes[ni].op;
+            if (nop == OP_EXTERN_CALL) has_extern = true;
+            else if (nop == OP_GLOB_ADDR) has_glob = true;
+            if (has_extern && has_glob) break;
+        }
+        if (has_extern && has_glob) c->label_addresses = true;
+    }
     scope_pop();
 }
 

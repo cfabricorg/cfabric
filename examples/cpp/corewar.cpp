@@ -43,17 +43,17 @@ static int wrap(int x) {
     return r < 0 ? r + CORE_SIZE : r;
 }
 
-static void proc_push(Warrior &w, int pc) {
-    if (w.count >= MAX_PROCS) return;
-    w.procs[w.tail] = wrap(pc);
-    w.tail = (w.tail + 1) % MAX_PROCS;
-    w.count++;
+static void proc_push(Warrior *w, int pc) {
+    if (w->count >= MAX_PROCS) return;
+    w->procs[w->tail] = wrap(pc);
+    w->tail = (w->tail + 1) % MAX_PROCS;
+    w->count++;
 }
 
-static int proc_pop(Warrior &w) {
-    int pc = w.procs[w.head];
-    w.head = (w.head + 1) % MAX_PROCS;
-    w.count--;
+static int proc_pop(Warrior *w) {
+    int pc = w->procs[w->head];
+    w->head = (w->head + 1) % MAX_PROCS;
+    w->count--;
     return pc;
 }
 
@@ -96,7 +96,7 @@ static Op parse_op(const char *tok) {
 }
 
 static int load_warrior_file(const char *path, Cell out[], int max_len) {
-    auto f = std::fopen(path, "rb");
+    std::FILE *f = std::fopen(path, "rb");
     if (!f) { std::printf("corewar: cannot open '%s'\n", path); std::exit(1); }
     char line[256];
     int n = 0;
@@ -129,8 +129,8 @@ static int load_warrior_file(const char *path, Cell out[], int max_len) {
     return n;
 }
 
-static void step_warrior(Warrior &w) {
-    if (!w.alive || w.count == 0) { w.alive = 0; return; }
+static void step_warrior(Warrior *w) {
+    if (!w->alive || w->count == 0) { w->alive = 0; return; }
     int pc = proc_pop(w);
     Cell ir = g_core[pc];
     int addr_a = resolve_addr(pc, ir.ma, ir.a);
@@ -138,7 +138,7 @@ static void step_warrior(Warrior &w) {
 
     switch (ir.op) {
     case OP_DAT:
-        if (w.count == 0) w.alive = 0;
+        if (w->count == 0) w->alive = 0;
         return;
     case OP_MOV:
         if (ir.ma == MODE_IMM) {
@@ -226,12 +226,12 @@ int main(int argc, char **argv) {
         for (int j = 0; j < lens[w]; j++) {
             g_core[wrap(pos + j)] = progs[w][j];
         }
-        Warrior &wr = g_warriors[w];
-        std::memset((void *)&wr, 0, sizeof(wr));
-        std::snprintf(wr.name, sizeof(wr.name), "%s", wpath);
-        wr.alive = 1;
+        Warrior *wr = &g_warriors[w];
+        std::memset(wr, 0, sizeof(*wr));
+        std::snprintf(wr->name, sizeof(wr->name), "%s", wpath);
+        wr->alive = 1;
         proc_push(wr, pos);
-        std::printf("Deployed %-28s at %4d (%d cells)\n", wr.name, pos, lens[w]);
+        std::printf("Deployed %-28s at %4d (%d cells)\n", wr->name, pos, lens[w]);
     }
 
     int cyc = 0;
@@ -239,7 +239,7 @@ int main(int argc, char **argv) {
         int alive_cnt = 0;
         for (int w = 0; w < g_nwarriors; w++) {
             if (g_warriors[w].alive) {
-                step_warrior(g_warriors[w]);
+                step_warrior(&g_warriors[w]);
                 if (g_warriors[w].alive) alive_cnt++;
             }
         }
