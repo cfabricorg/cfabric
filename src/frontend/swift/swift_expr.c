@@ -1640,7 +1640,9 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
         if (n == SW_MAX_ARRAY)
             sw_die(line, "array literal exceeds the %d-element limit",
                    SW_MAX_ARRAY);
-        SwVal item = sw_expr(p, 1);
+        SwVal item = context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY &&
+                     p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY
+            ? sw_typed_expr(p, p->types[context].inner) : sw_expr(p, 1);
         if (!n && sw_accept_sym(p, ":")) {
             SwVal value = sw_expr(p, 1);
             int type = context >= 0 && p->types[context].kind == SW_T_DICT ?
@@ -1966,6 +1968,9 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
+        p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
     if (type >= 0 && sw_any_payload(p, type) && p->lex.t.kind == SW_SYM &&
@@ -2646,6 +2651,17 @@ SwVal sw_postfix(SwiftParser *p) {
                 uint16_t addr = sw_array_elem_addr(p, v.w[0], pos, line);
                 for (int j = 0; j < out.n; j++)
                     out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
+                if (p->types[elem].kind == SW_T_VALUE_ARRAY && p->lex.t.kind == SW_SYM &&
+                    !strcmp(p->lex.t.text, ".")) {
+                    SwLexer look = p->lex;
+                    sw_next(&look);
+                    if (look.t.kind == SW_ID && !strcmp(look.t.text, "append")) {
+                        p->lex = look;
+                        sw_next(&p->lex);
+                        v = sw_nested_array_append(p, v, out, pos, line);
+                        continue;
+                    }
+                }
                 v = out;
                 continue;
             }

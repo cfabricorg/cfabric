@@ -1288,6 +1288,23 @@ print(t[1].text, t[0].text)
     r = compiler("--lang=swift", "-e", source.replace("let t =", "var t =") + "t[0] = t[1]")
     assert r.returncode != 0 and "read-only subscript" in r.stderr, r.stderr
 
+def check_nested_turns():
+    source = """struct Message { var text: String }
+struct Conversation { var history: [[Message]] = [] }
+var turns: [[Message]] = [[], [Message(text: "first")]]
+let before = turns
+turns[turns.count - 1].append(Message(text: "next"))
+turns[0].append(Message(text: "start"))
+turns.append([Message(text: "last")])
+print(before.count, before[0].count, before[1].count)
+print(turns.count, turns[0][0].text, turns[1][1].text, turns[2][0].text)
+print(Conversation().history.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 0 1\n3 start next last\n0\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("var turns:", "let turns:"))
+    assert r.returncode != 0 and "mutable array" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4255,6 +4272,7 @@ def run_fast_tier(s2_cases):
     check_static_array_map()
     check_nonisolated_static()
     check_struct_subscript()
+    check_nested_turns()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

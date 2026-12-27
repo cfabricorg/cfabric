@@ -233,9 +233,7 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
 
 /* Typed arrays are immutable snapshots. Publish a new base/count pair
  * only after copying the original prefix and materializing the new item. */
-SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
-    if (!sw_lv_direct_local(p, v) || !v.lv_var->is_var)
-        sw_die(line, "append requires a mutable local or isolated array field");
+static SwVal sw_appending_value(SwiftParser *p, SwVal v, int line) {
     int elem = p->types[v.type].inner;
     sw_expect_sym(p, "(");
     SwVal item = sw_convert(p, sw_typed_expr(p, elem), elem, line);
@@ -253,6 +251,30 @@ SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, item.w[j], 8 * j);
     SwVal updated = {.type = v.type, .n = 2, .w = {base,
         sw_node(OP_ADD, FLAG_PURE, 0, v.w[1], sw_const(1), WIRE_NONE, 0)}};
+    return updated;
+}
+
+/* Both levels are immutable snapshots. Replace only the selected pair of
+ * words in a fresh outer array, sharing the other rows. */
+SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t pos, int line) {
+    if (!sw_lv_direct_local(p, outer) || !outer.lv_var->is_var)
+        sw_die(line, "nested append requires a mutable array");
+    SwVal updated = sw_appending_value(p, row, line);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, outer.w[1], sw_const(2), WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    sw_array_copy_dynamic(p, base, outer.w[0], words, line);
+    uint16_t addr = sw_array_elem_addr(p, base, pos, line);
+    for (int i = 0; i < 2; i++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, updated.w[i], i * 8);
+    SwVal result = {.type = outer.type, .n = 2, .w = {base, outer.w[1]}};
+    sw_lv_store_wires(p, outer, result, line);
+    return sw_void_value();
+}
+
+SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
+    if (!sw_lv_direct_local(p, v) || !v.lv_var->is_var)
+        sw_die(line, "append requires a mutable local or isolated array field");
+    SwVal updated = sw_appending_value(p, v, line);
     sw_lv_store_wires(p, v, updated, line);
     return sw_void_value();
 }
