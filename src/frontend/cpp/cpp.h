@@ -97,6 +97,12 @@ typedef struct CppStruct {
     bool is_packaged_task;      /* std::packaged_task<sig> maker */
     bool is_bind_builtin;       /* std::bind result maker */
     bool is_memfn_builtin;      /* std::mem_fn result maker */
+    bool is_refwrap;            /* std::reference_wrapper<T> maker */
+    bool is_insert_iter;        /* back/front/insert/istream/ostream iterator maker (aux_int = kind 1..5) */
+    bool is_ios;                /* std::ios / ios_base maker (stringstream layout + rdbuf) */
+    bool is_streambuf;          /* std::basic_streambuf maker */
+    bool is_sentry;             /* std::istream::sentry maker */
+    bool is_fstream;            /* std::fstream family maker */
     int aux_int;                /* bind placeholder mask / mem_fn member value */
     int builtin_fn_sig;         /* fn-sig index + 1 for the above */
     int tpl_template;      /* template index if this is a concrete instantiation */

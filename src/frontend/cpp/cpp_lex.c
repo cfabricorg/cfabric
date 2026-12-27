@@ -528,11 +528,47 @@ static void lex_directive(LexFrame *f) {
                 lex_frames[lex_nframes - 1].bol = true;
             }
         }
+        if ((!strcmp(hdr, "system_error") || !strcmp(hdr, "ios") ||
+             !strcmp(hdr, "sstream") ||
+             !strcmp(hdr, "fstream") || !strcmp(hdr, "ios") ||
+             !strcmp(hdr, "streambuf") || !strcmp(hdr, "istream") ||
+             !strcmp(hdr, "ostream")) && !macro_find("__CF_PRELUDE_CERRNO")) {
+            char *ncopy = strdup(cf_prelude_cerrno);
+            lex_push_frame(ncopy, ncopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
+        if (!strcmp(hdr, "system_error") && !macro_find("__CF_PRELUDE_STDEXCEPT")) {
+            char *ecopy = strdup(cf_prelude_stdexcept);
+            lex_push_frame(ecopy, ecopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
+        if (!strcmp(hdr, "mutex") && !macro_find("__CF_PRELUDE_SYSTEM_ERROR")) {
+            char *ycopy = strdup(cf_prelude_system_error);
+            lex_push_frame(ycopy, ycopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
         /* <future> provides std::function/bad_function_call via <functional>;
          * push it before the type_traits frame below (stack order) */
         if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {
             char *fcopy = strdup(cf_prelude_functional);
             lex_push_frame(fcopy, fcopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
+        if ((!strcmp(hdr, "ios") || !strcmp(hdr, "system_error")) &&
+            !macro_find("__CF_PRELUDE_CERRNO")) {
+            char *ncopy = strdup(cf_prelude_cerrno);
+            lex_push_frame(ncopy, ncopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
+        if ((!strcmp(hdr, "ios") || !strcmp(hdr, "system_error")) &&
+            !macro_find("__CF_PRELUDE_STDEXCEPT")) {
+            char *ecopy = strdup(cf_prelude_stdexcept);
+            lex_push_frame(ecopy, ecopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
+        if (!strcmp(hdr, "ios") && !macro_find("__CF_PRELUDE_SYSTEM_ERROR")) {
+            char *ycopy = strdup(cf_prelude_system_error);
+            lex_push_frame(ycopy, ycopy, "", f->line);
             lex_frames[lex_nframes - 1].bol = true;
         }
         /* <algorithm>/<vector>/<string> transitively provide std::swap
@@ -548,6 +584,10 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "functional") || !strcmp(hdr, "regex") ||
             !strcmp(hdr, "atomic") || !strcmp(hdr, "chrono") ||
             !strcmp(hdr, "condition_variable") || !strcmp(hdr, "future") ||
+            !strcmp(hdr, "sstream") || !strcmp(hdr, "fstream") ||
+            !strcmp(hdr, "ios") || !strcmp(hdr, "streambuf") ||
+            !strcmp(hdr, "istream") || !strcmp(hdr, "ostream") ||
+            !strcmp(hdr, "iostream") || !strcmp(hdr, "iomanip") ||
             !strcmp(hdr, "random")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);

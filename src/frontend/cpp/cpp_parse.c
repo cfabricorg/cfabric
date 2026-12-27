@@ -102,6 +102,9 @@ static int make_placeholder_struct(CppType arg);
 static int make_named_type_struct(const char *name, const char *tdname, CppType td);
 static CppType parse_tpl_component_type(int line);
 static bool try_parse_member_ptr_class(int *sid_out);
+static bool parse_params(CppParam *params, int *nparams, bool *variadic);
+static int register_fn_sig(CppParam *params, int nparams, bool variadic);
+static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
 /* true when the (last segment of) name is an active value template
@@ -1687,11 +1690,9 @@ static void skip_template_args(void) {
     /* cursor at '<' */
     int depth = 0;
     while (cur()->kind != TOP_EOF) {
-        if (cur()->kind == TOP_LT) depth++;
-        else if (cur()->kind == TOP_GT) depth--;
-        else if (cur()->kind == TOP_RSHIFT) depth -= 2;
-        advance();
-        if (depth <= 0) return;
+        if (cur()->kind == TOP_LT) { depth++; advance(); }
+        else if (accept_gt()) { if (--depth <= 0) return; }
+        else advance();
     }
     cpp_die(cur()->line, "unterminated template argument list");
 }
@@ -2444,6 +2445,196 @@ int cpp_make_function_struct_for(int fn_sig_id, bool packaged) {
     return make_function_struct_for(fn_sig_id, packaged);
 }
 
+static int make_refwrap_struct(CppType elem) {
+    char k1[256], name[320];
+    elem_key(&elem, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_refwrap_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_refwrap = true;
+    s->vec_elem = elem;
+    CppType pt = elem;
+    pt.is_ref = 0;
+    pt.ref_kind = 0;
+    pt.ndims = 0;
+    pt.ptr = elem.fn_sig > 0 ? 1 : pt.ptr + 1;
+    if (elem.fn_sig > 0) pt.ptr = 1;
+    s->nfields = 1;
+    CppField *f0 = &s->fields[0];
+    memset(f0, 0, sizeof(*f0));
+    snprintf(f0->name, sizeof(f0->name), "%s", "_M_ptr");
+    f0->type = pt;
+    f0->size = 8;
+    f0->offset = 0;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_refwrap_struct_for(CppType elem) {
+    return make_refwrap_struct(elem);
+}
+
+/* insert-iterator adaptors: kind 1 back, 2 front, 3 insert (container +
+ * iterator), 4 istream, 5 ostream. vec_elem: container type (1-3) or
+ * element type (4-5). */
+static int make_insert_iter_struct(int kind, CppType main_type, CppType iter_type) {
+    char k1[200], k2[200], name[512];
+    elem_key(&main_type, k1, sizeof(k1));
+    elem_key(&iter_type, k2, sizeof(k2));
+    snprintf(name, sizeof(name), "__cf_insertiter_%d_%s_%s", kind, k1, k2);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_insert_iter = true;
+    s->aux_int = kind;
+    s->vec_elem = main_type;
+    CppType vp = cpp_type_scalar(TY_VOID);
+    vp.ptr = 1;
+    vp.template_param = -1;
+    s->align = 8;
+    s->size = 0;
+    s->nfields = 0;
+    {
+        CppField *f = &s->fields[s->nfields++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_cont");
+        f->type = vp;
+        f->size = 8;
+        f->offset = 0;
+        s->size = 8;
+    }
+    if (kind == 3) {
+        CppField *f = &s->fields[s->nfields++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_it");
+        f->type = iter_type;
+        f->size = cpp_type_size(&iter_type);
+        if (f->size == 0) f->size = 8;
+        uint32_t al = cpp_type_align(&iter_type);
+        if (al == 0) al = 1;
+        s->size = (s->size + al - 1) & ~(al - 1);
+        f->offset = s->size;
+        s->size += f->size;
+        if (al > s->align) s->align = al;
+    } else if (kind == 4) {
+        CppField *f = &s->fields[s->nfields++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_value");
+        CppType vt = main_type;
+        vt.is_ref = 0;
+        vt.ref_kind = 0;
+        f->type = vt;
+        f->size = cpp_type_size(&vt);
+        if (f->size == 0) f->size = 8;
+        uint32_t al = cpp_type_align(&vt);
+        if (al == 0) al = 1;
+        s->size = (s->size + al - 1) & ~(al - 1);
+        f->offset = s->size;
+        s->size += f->size;
+        if (al > s->align) s->align = al;
+        CppField *f2 = &s->fields[s->nfields++];
+        memset(f2, 0, sizeof(*f2));
+        snprintf(f2->name, sizeof(f2->name), "%s", "_M_eof");
+        f2->type = cpp_type_scalar(TY_I64);
+        f2->size = 8;
+        s->size = (s->size + 7) & ~7u;
+        f2->offset = s->size;
+        s->size += 8;
+    } else if (kind == 5) {
+        CppField *f = &s->fields[s->nfields++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_delim");
+        f->type = vp;
+        f->size = 8;
+        s->size = (s->size + 7) & ~7u;
+        f->offset = s->size;
+        s->size += 8;
+    }
+    s->size = (s->size + s->align - 1) & ~(s->align - 1);
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_insert_iter_struct_for(int kind, CppType main_type, CppType iter_type) {
+    return make_insert_iter_struct(kind, main_type, iter_type);
+}
+
+static int insert_iter_kind_of(const char *w) {
+    if (!strcmp(w, "back_insert_iterator")) return 1;
+    if (!strcmp(w, "front_insert_iterator")) return 2;
+    if (!strcmp(w, "insert_iterator")) return 3;
+    if (!strcmp(w, "istream_iterator")) return 4;
+    if (!strcmp(w, "ostream_iterator")) return 5;
+    return 0;
+}
+
+static CppType parse_insert_iter_type(const char *w) {
+    int kind = insert_iter_kind_of(w);
+    int ln = cur()->line;
+    expect(TOP_LT, "'<' after iterator adaptor name");
+    CppType main_t = parse_tpl_component_type(ln);
+    CppType iter_t = cpp_type_scalar(TY_VOID);
+    iter_t.template_param = -1;
+    if (kind == 3) {
+        if (!accept(TOP_COMMA)) cpp_die(ln, "insert_iterator requires container and iterator types");
+        iter_t = parse_tpl_component_type(ln);
+    }
+    while (accept(TOP_COMMA)) (void)parse_tpl_component_type(ln);
+    if (!accept_gt()) cpp_die(ln, "expected '>' after iterator adaptor arguments");
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_insert_iter_struct(kind, main_t, iter_t);
+    t.template_param = -1;
+    return t;
+}
+
+static CppType parse_refwrap_type(void) {
+    int ln = cur()->line;
+    expect(TOP_LT, "'<' after reference_wrapper");
+    CppType elem = parse_tpl_component_type(ln);
+    if (cur()->kind == TOP_LPAREN && tok_at(1)->kind == TOP_STAR) {
+        advance();
+        advance();
+        if (cur()->kind == TOP_IDENT) advance();
+        expect(TOP_RPAREN, "')' in reference_wrapper function pointer type");
+        if (cur()->kind == TOP_LPAREN) {
+            CppParam ps9[CPP_MAX_PARAMS];
+            int np9 = 0;
+            bool var9 = false;
+            parse_params(ps9, &np9, &var9);
+            int fs9 = register_fn_sig(ps9, np9, var9);
+            apply_fn_sig_ret(fs9, elem, 0, 0);
+            elem.fn_sig = fs9;
+            elem.ptr = 1;
+            elem.base = TY_VOID;
+            elem.struct_id = -1;
+        }
+    } else if (cur()->kind == TOP_LPAREN) {
+        CppParam ps9[CPP_MAX_PARAMS];
+        int np9 = 0;
+        bool var9 = false;
+        parse_params(ps9, &np9, &var9);
+        int fs9 = register_fn_sig(ps9, np9, var9);
+        apply_fn_sig_ret(fs9, elem, 0, 0);
+        elem.fn_sig = fs9;
+        elem.base = TY_VOID;
+        elem.struct_id = -1;
+    }
+    if (!accept_gt()) cpp_die(ln, "expected '>' after reference_wrapper argument");
+    elem.is_ref = 0;
+    elem.ref_kind = 0;
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_refwrap_struct(elem);
+    t.template_param = -1;
+    return t;
+}
+
 
 
 static CppType parse_smart_ptr_type(const char *kind) {
@@ -3151,7 +3342,8 @@ static bool trait_name_is_builtin(const char *n) {
         "is_placeholder", "is_nothrow_default_constructible", "is_final",
         "is_assignable", "is_constructible", "is_copy_assignable",
         "is_move_assignable", "is_copy_constructible", "is_move_constructible",
-        "is_default_constructible", "is_bind_expression", "is_callable", NULL
+        "is_default_constructible", "is_bind_expression", "is_callable",
+        "is_error_code_enum", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -3567,6 +3759,36 @@ int cpp_make_trait_struct_same_for(CppType a1, CppType a2) {
 static CppType parse_trait_type(const char *tname) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after trait name");
+    if (!strcmp(tname, "is_error_code_enum")) {
+        /* the argument is an enum type name (errc/io_errc/future_errc);
+         * types collapse to int, so decide from the source name */
+        char lastseg[128] = "";
+        int off9 = 0;
+        while (tok_at(off9)->kind == TOP_IDENT) {
+            snprintf(lastseg, sizeof(lastseg), "%s", tok_at(off9)->text);
+            off9++;
+            if (tok_at(off9)->kind == TOP_COLONCOLON) off9++;
+            else break;
+        }
+        CppType arg9 = parse_tpl_component_type(line);
+        tpl_arg_depth++;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        tpl_arg_depth--;
+        bool val9 = !strcmp(lastseg, "errc") || !strcmp(lastseg, "io_errc") ||
+                    !strcmp(lastseg, "future_errc");
+        CppType t = cpp_type_scalar(TY_VOID);
+        t.struct_id = make_trait_struct(tname, arg9, val9);
+        t.template_param = -1;
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            CppType out9;
+            if (apply_seq_suffix(t, tok_at(1)->text, &out9)) {
+                advance();
+                advance();
+                return out9;
+            }
+        }
+        return t;
+    }
     tpl_arg_depth++;
     CppType arg = parse_tpl_component_type(line);
     while (cur()->kind == TOP_LBRACK) {
@@ -3838,12 +4060,179 @@ static int make_stringstream_struct(void) {
         f->size = 8;
         f->offset = 32;
     }
-    s->size = 40;
+    {
+        CppField *f = &s->fields[3];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_rdbuf");
+        CppType vp = cpp_type_scalar(TY_VOID);
+        vp.ptr = 1;
+        vp.template_param = -1;
+        f->type = vp;
+        f->size = 8;
+        f->offset = 40;
+    }
+    {
+        CppField *f = &s->fields[4];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__putpos");
+        f->type = cpp_type_scalar(TY_U64);
+        f->size = 8;
+        f->offset = 48;
+    }
+    s->nfields = 5;
+    s->size = 56;
     register_struct_ir(s);
     return id;
 }
 
 int cpp_make_stringstream_struct_for(void) { return make_stringstream_struct(); }
+
+/* std::ios / ios_base: stringstream layout + rdbuf slot at offset 40 */
+static int make_ios_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_ios");
+    if (existing >= 0) return existing;
+    int str_id = make_string_struct();
+    CppStruct *s = struct_new("__cf_ios", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_stringstream = true;
+    s->is_ios = true;
+    CppType buft = cpp_type_scalar(TY_VOID);
+    buft.struct_id = str_id;
+    buft.template_param = -1;
+    s->nfields = 5;
+    s->align = 8;
+    {
+        CppField *f = &s->fields[0];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__buf");
+        f->type = buft;
+        f->size = 24;
+        f->offset = 0;
+    }
+    {
+        CppField *f = &s->fields[1];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__pos");
+        f->type = cpp_type_scalar(TY_U64);
+        f->size = 8;
+        f->offset = 24;
+    }
+    {
+        CppField *f = &s->fields[2];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__state");
+        f->type = cpp_type_scalar(TY_U64);
+        f->size = 8;
+        f->offset = 32;
+    }
+    {
+        CppField *f = &s->fields[3];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_rdbuf");
+        CppType vp = cpp_type_scalar(TY_VOID);
+        vp.ptr = 1;
+        vp.template_param = -1;
+        f->type = vp;
+        f->size = 8;
+        f->offset = 40;
+    }
+    {
+        CppField *f = &s->fields[4];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__putpos");
+        f->type = cpp_type_scalar(TY_U64);
+        f->size = 8;
+        f->offset = 48;
+    }
+    s->size = 56;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_ios_struct_for(void) { return make_ios_struct(); }
+
+/* std::basic_streambuf<CharT> / std::streambuf: opaque buffer holder */
+static int make_streambuf_struct(CppType elem) {
+    char k1[200], name[320];
+    elem_key(&elem, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_streambuf_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_streambuf = true;
+    s->vec_elem = elem;
+    s->nfields = 1;
+    CppField *f = &s->fields[0];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", "_M_buf");
+    CppType vp = cpp_type_scalar(TY_VOID);
+    vp.ptr = 1;
+    vp.template_param = -1;
+    f->type = vp;
+    f->size = 8;
+    f->offset = 0;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_streambuf_struct_for(CppType elem) {
+    return make_streambuf_struct(elem);
+}
+
+static int make_sentry_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_sentry");
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new("__cf_sentry", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_sentry = true;
+    s->nfields = 1;
+    CppField *f = &s->fields[0];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", "_M_ok");
+    f->type = cpp_type_scalar(TY_I64);
+    f->size = 8;
+    f->offset = 0;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_sentry_struct_for(void) { return make_sentry_struct(); }
+
+/* std::fstream family: stringstream layout + FILE* at offset 56 */
+static int make_fstream_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_fstream");
+    if (existing >= 0) return existing;
+    int base = make_stringstream_struct();
+    /* clone the stringstream layout under the fstream flag */
+    CppStruct *s = struct_new("__cf_fstream", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    *s = P->structs[base];
+    s->is_fstream = true;
+    snprintf(s->name, sizeof(s->name), "%s", "__cf_fstream");
+    s->nfields = 6;
+    CppField *f = &s->fields[5];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", "_M_file");
+    CppType vp = cpp_type_scalar(TY_VOID);
+    vp.ptr = 1;
+    vp.template_param = -1;
+    f->type = vp;
+    f->size = 8;
+    f->offset = 56;
+    s->size = 64;
+    s->ir_id = (int)g_cf.struct_count++;
+    register_struct_ir(s);
+    return id;
+}
 
 /* std::quoted proxy: target address, delimiter, escape, target kind */
 static int make_quoted_struct(void) {
@@ -4146,7 +4535,12 @@ static bool is_stl_name(const char *w) {
         "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
         "ostream", "istream", "iostream", "stringstream", "wstringstream", "fstream",
         "istringstream", "ostringstream", "basic_istringstream", "basic_ostringstream", "basic_stringstream",
-        "ifstream", "ofstream", "function", "packaged_task", "optional", "variant",
+        "ifstream", "ofstream", "function", "packaged_task", "reference_wrapper",
+        "back_insert_iterator", "front_insert_iterator", "insert_iterator",
+        "istream_iterator", "ostream_iterator", "wostringstream", "wistringstream",
+        "wistream", "wostream", "wiostream",
+        "ios", "ios_base", "streambuf", "basic_streambuf", "fstream", "wifstream",
+        "wofstream", "wfstream", "optional", "variant",
         NULL
     };
     for (int i = 0; stl_names[i]; i++)
@@ -4820,9 +5214,15 @@ static void parse_aggregate_members(int sidx) {
             if (accept(TOP_COLON)) {
                 for (;;) {
                     if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member/base name in ctor initializer");
-                    char fname[128];
+                    char fname[256];
                     snprintf(fname, sizeof(fname), "%s", cur()->text);
                     advance();
+                    while (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+                        strncat(fname, "::", sizeof(fname) - strlen(fname) - 1);
+                        strncat(fname, tok_at(1)->text, sizeof(fname) - strlen(fname) - 1);
+                        advance();
+                        advance();
+                    }
                     if (ninits >= 32) cpp_die(cur()->line, "too many ctor initializers");
                     CppCtorInit *ci = &inits[ninits++];
                     snprintf(ci->field, sizeof(ci->field), "%s", fname);
@@ -5701,6 +6101,15 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         /* nested type: Outer::Inner[<args>] */
         if (t.struct_id >= 0 && t.ptr == 0 && !t.is_ref &&
             cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            if (P->structs[t.struct_id].is_stringstream &&
+                !strcmp(tok_at(1)->text, "sentry")) {
+                advance();
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_sentry_struct();
+                t.template_param = -1;
+                continue;
+            }
             int child9 = find_child_struct(t.struct_id, tok_at(1)->text);
             if (child9 < 0 &&
                 ((!P->structs[t.struct_id].is_tpl_prototype &&
@@ -6143,7 +6552,26 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             advance();
                         }
                         int bid = -1;
-                        if (cur()->kind == TOP_LT) {
+                        {
+                            const char *lseg9 = bname;
+                            for (const char *q9 = bname; *q9; q9++)
+                                if (q9[0] == ':' && q9[1] == ':') lseg9 = q9 + 2;
+                            if (!strcmp(lseg9, "basic_streambuf") &&
+                                cur()->kind == TOP_LT) {
+                                int ln9 = cur()->line;
+                                CppType el9 = cpp_type_scalar(TY_I8);
+                                advance();
+                                el9 = parse_tpl_component_type(ln9);
+                                if (!accept_gt())
+                                    cpp_die(ln9, "expected '>' after basic_streambuf arguments");
+                                bid = make_streambuf_struct(el9);
+                            } else if (!strcmp(lseg9, "streambuf")) {
+                                bid = make_streambuf_struct(cpp_type_scalar(TY_I8));
+                            } else if (!strcmp(lseg9, "ios") || !strcmp(lseg9, "ios_base")) {
+                                bid = make_ios_struct();
+                            }
+                        }
+                        if (cur()->kind == TOP_LT && bid < 0) {
                             int tidx = cpp_find_class_template(bname);
                             if (tidx < 0)
                                 cpp_die(cur()->line, "base class '%s' is not defined", bname);
@@ -6157,7 +6585,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             for (int ai = 0; ai < ntargs; ai++)
                                 if (isval[ai] && texprs[ai]) eval_const(texprs[ai], &tvals[ai]);
                             bid = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
-                        } else {
+                        } else if (bid < 0) {
                             bid = struct_find_qname(bname);
                         }
                         if (bid < 0) cpp_die(cur()->line, "base class '%s' is not defined", bname);
@@ -6302,6 +6730,66 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (trait_name_is_builtin(sub) && cur()->kind == TOP_LT && !have_type) {
                 t = parse_trait_type(sub);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "istream") || !strcmp(sub, "ostream") ||
+                 !strcmp(sub, "iostream") || !strcmp(sub, "wistream") ||
+                 !strcmp(sub, "wostream") || !strcmp(sub, "wiostream")) && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_stringstream_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "fstream") || !strcmp(sub, "ifstream") ||
+                 !strcmp(sub, "ofstream") || !strcmp(sub, "wfstream") ||
+                 !strcmp(sub, "wifstream") || !strcmp(sub, "wofstream")) && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_fstream_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "ios") || !strcmp(sub, "ios_base")) && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_ios_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "streambuf") && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_streambuf_struct(cpp_type_scalar(TY_I8));
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "basic_streambuf") && cur()->kind == TOP_LT && !have_type) {
+                int ln3 = cur()->line;
+                expect(TOP_LT, "'<' after basic_streambuf");
+                CppType el3 = parse_tpl_component_type(ln3);
+                if (!accept_gt()) cpp_die(ln3, "expected '>' after basic_streambuf argument");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_streambuf_struct(el3);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "reference_wrapper") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_refwrap_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (insert_iter_kind_of(sub) && cur()->kind == TOP_LT && !have_type) {
+                t = parse_insert_iter_type(sub);
                 seen = true;
                 have_type = true;
                 continue;
@@ -6566,6 +7054,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if ((!strcmp(sub, "stringstream") || !strcmp(sub, "wstringstream") ||
                  !strcmp(sub, "istringstream") || !strcmp(sub, "ostringstream") ||
+                 !strcmp(sub, "wistringstream") || !strcmp(sub, "wostringstream") ||
                  !strcmp(sub, "basic_stringstream") || !strcmp(sub, "basic_istringstream") ||
                  !strcmp(sub, "basic_ostringstream")) && !have_type) {
                 t = cpp_type_scalar(TY_VOID);
@@ -6915,6 +7404,76 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (is_stl && (!strcmp(w, "istream") || !strcmp(w, "ostream") ||
+                           !strcmp(w, "iostream") || !strcmp(w, "wistream") ||
+                           !strcmp(w, "wostream") || !strcmp(w, "wiostream")) && !have_type) {
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_stringstream_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "fstream") || !strcmp(w, "ifstream") ||
+                           !strcmp(w, "ofstream") || !strcmp(w, "wfstream") ||
+                           !strcmp(w, "wifstream") || !strcmp(w, "wofstream")) && !have_type) {
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_fstream_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "ios") || !strcmp(w, "ios_base")) && !have_type) {
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_ios_struct();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "streambuf") && !have_type) {
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_streambuf_struct(cpp_type_scalar(TY_I8));
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "basic_streambuf") &&
+                tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                int ln3 = cur()->line;
+                expect(TOP_LT, "'<' after basic_streambuf");
+                CppType el3 = parse_tpl_component_type(ln3);
+                if (!accept_gt()) cpp_die(ln3, "expected '>' after basic_streambuf argument");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_streambuf_struct(el3);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "reference_wrapper") &&
+                tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_refwrap_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && insert_iter_kind_of(w) &&
+                tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_insert_iter_type(w);
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (is_stl && (!strcmp(w, "function") || !strcmp(w, "packaged_task")) &&
                 tok_at(1)->kind == TOP_LT && !have_type) {
                 advance();
@@ -7060,6 +7619,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (is_stl && (!strcmp(w, "stringstream") || !strcmp(w, "wstringstream") ||
                            !strcmp(w, "istringstream") || !strcmp(w, "ostringstream") ||
+                           !strcmp(w, "wistringstream") || !strcmp(w, "wostringstream") ||
                            !strcmp(w, "basic_stringstream") || !strcmp(w, "basic_istringstream") ||
                            !strcmp(w, "basic_ostringstream")) && !have_type) {
                 advance();
@@ -7844,6 +8404,12 @@ static bool is_decl_start(void) {
             if (tk9 != TOP_IDENT && tk9 != TOP_STAR && tk9 != TOP_AMP &&
                 tk9 != TOP_LAND && tk9 != TOP_LPAREN)
                 return false; /* A::x = ..., A::x; -- expression */
+            if (tk9 == TOP_LPAREN) {
+                /* A::f(...) call vs Type (*name) declarator */
+                int tk10 = tok_at(off + 1)->kind;
+                if (tk10 != TOP_STAR && tk10 != TOP_AMP && tk10 != TOP_LAND)
+                    return false;
+            }
         }
     }
     if (tok_at(1)->kind == TOP_LT && cpp_find_class_template(t->text) >= 0) {
@@ -8844,6 +9410,12 @@ static void parse_ctor_init_list(CppCtorInit *inits, int *ninits) {
         char fname[256];
         snprintf(fname, sizeof(fname), "%s", cur()->text);
         advance();
+        while (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            strncat(fname, "::", sizeof(fname) - strlen(fname) - 1);
+            strncat(fname, tok_at(1)->text, sizeof(fname) - strlen(fname) - 1);
+            advance();
+            advance();
+        }
         if (*ninits >= 32) cpp_die(cur()->line, "too many ctor initializers");
         CppCtorInit *ci = &inits[(*ninits)++];
         memset(ci, 0, sizeof(*ci));
@@ -10253,6 +10825,30 @@ void cpp_parse_tu(const char *path, CppTU *tu) {
     const_add(P, "std::ios_base::beg", 0);
     const_add(P, "std::ios_base::cur", 1);
     const_add(P, "std::ios_base::end", 2);
+    const_add(P, "ios::goodbit", 0);
+    const_add(P, "ios::badbit", 1);
+    const_add(P, "ios::eofbit", 2);
+    const_add(P, "ios::failbit", 4);
+    const_add(P, "std::ios::goodbit", 0);
+    const_add(P, "std::ios::badbit", 1);
+    const_add(P, "std::ios::eofbit", 2);
+    const_add(P, "std::ios::failbit", 4);
+    const_add(P, "ios::in", 1);
+    const_add(P, "ios::out", 2);
+    const_add(P, "ios::ate", 4);
+    const_add(P, "ios::app", 8);
+    const_add(P, "ios::trunc", 16);
+    const_add(P, "ios::beg", 0);
+    const_add(P, "ios::cur", 1);
+    const_add(P, "ios::end", 2);
+    const_add(P, "std::ios::in", 1);
+    const_add(P, "std::ios::out", 2);
+    const_add(P, "std::ios::ate", 4);
+    const_add(P, "std::ios::app", 8);
+    const_add(P, "std::ios::trunc", 16);
+    const_add(P, "std::ios::beg", 0);
+    const_add(P, "std::ios::cur", 1);
+    const_add(P, "std::ios::end", 2);
     typedef_add("ssize_t", cpp_type_scalar(TY_I64));
     typedef_add("ptrdiff_t", cpp_type_scalar(TY_I64));
     typedef_add("int8_t", cpp_type_scalar(TY_I8));
