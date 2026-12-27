@@ -1023,6 +1023,8 @@ SwVal sw_noop_value(SwiftParser *p, int type, int line) {
 
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
+    if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
+    if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY) {
         int binding = (int)f->default_int[index];
         if (binding) return sw_static_value(p, &p->static_lets[binding - 1], line);

@@ -2091,6 +2091,10 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                     defaults->default_int[nparams] = (item - p->static_lets) + 1;
                     sw_next(&p->lex);
                 }
+            } else if (defaults && !is_inout && (param.kind == SW_T_DATE || param.kind == SW_T_UUID)) {
+                sw_expect_word(p, param.kind == SW_T_DATE ? "Date" : "UUID");
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
             } else if (defaults && !is_inout && param.kind == SW_T_STRING &&
                        p->lex.t.kind == SW_STR && !p->lex.t.interp) {
                 /* Replay from just after '=' to retain raw delimiter and escape handling. */

@@ -4439,6 +4439,29 @@ show(Numbered(id: 12, isPinned: false))
     r = compiler("--lang=swift", "-e", "protocol Row: Identifiable {}; struct Plain { let x: Int }; struct Wrong: Row { let id: Plain }")
     assert r.returncode != 0 and "Hashable ID" in r.stderr, r.stderr
 
+def check_date_defaults():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Record {
+    let created: Date
+    func forked(title: String? = nil, at date: Date = Date()) -> Bool { date > created }
+}
+func makeID(_ id: UUID = UUID()) -> UUID { id }
+let epoch = Date(timeIntervalSince1970: 0)
+let record = Record(created: epoch)
+print(record.forked(), record.forked(at: epoch))
+let id = makeID()
+print(id == makeID(id), id == makeID())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false\ntrue false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7577,6 +7600,7 @@ def run_fast_tier(s2_cases):
     check_protocol_ownership()
     check_session_delegate()
     check_inherited_id()
+    check_date_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -195,7 +195,6 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     return sw_make_class(p, cd, args, nargs, line);
 }
 
-static SwVal sw_make_uuid(SwiftParser *p, int line);
 
 static SwVal sw_string_array_constant(SwiftParser *p, int type, const SwToken *token, int line) {
     SwLexer saved = p->lex;
@@ -2044,7 +2043,7 @@ SwVal sw_float_convert(SwiftParser *p, SwVal value, int type, int line) {
     return sw_fp_result(p, type, fp);
 }
 
-static SwVal sw_make_uuid(SwiftParser *p, int line) {
+SwVal sw_make_uuid(SwiftParser *p, int line) {
     CType ptr = {.base = TY_VOID, .ptr_depth = 1};
     uint16_t addr = sw_stack_buffer(p, 16);
     sw_extern_call(p, "uuid_generate_random", (CType){.base = TY_VOID}, &addr, 1, &ptr, line);

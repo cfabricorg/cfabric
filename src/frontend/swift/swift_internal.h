@@ -1007,6 +1007,7 @@ SwVal sw_url_response(SwiftParser *p, int line);
 SwVal sw_response_member(SwiftParser *p, SwVal response, const char *name, int line);
 SwVal sw_file_url(SwiftParser *p, int line);
 SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line);
+SwVal sw_make_uuid(SwiftParser *p, int line);
 SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line);
 SwVal sw_primary(SwiftParser *p);
 SwVal sw_postfix(SwiftParser *p);
