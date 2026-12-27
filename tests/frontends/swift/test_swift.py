@@ -3201,6 +3201,30 @@ print(level.fields(family: "second", model: "third"))
     r = compiler("--lang=swift", "-e", source.replace("family: Int", "family: String"))
     assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
 
+def check_filesetter():
+    source = r"""public struct Settings {
+    public fileprivate(set) var enabled = true
+}
+public final class Count {
+    public fileprivate(set) var value = 0
+}
+var settings = Settings()
+let counter = Count()
+settings.enabled = false
+counter.value = 5
+print(settings.enabled, counter.value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false 5\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        first, second = Path(tmp) / "Fields.swift", Path(tmp) / "Use.swift"
+        decl, use = source.split("settings.enabled = false")
+        first.write_text(decl)
+        for statement in ["settings.enabled = false", "counter.value = 5"]:
+            second.write_text(statement)
+            r = compiler(first, second)
+            assert r.returncode != 0 and "private" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6282,6 +6306,7 @@ def run_fast_tier(s2_cases):
     check_scoped_alias()
     check_case_names()
     check_enum_methods()
+    check_filesetter()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

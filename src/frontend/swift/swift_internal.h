@@ -94,7 +94,7 @@ typedef struct {
     char name[48];
     int type;
     int is_let;
-    int private_set;
+    int private_set, setter_file;
 } SwField;
 
 
@@ -274,7 +274,6 @@ typedef struct {
     SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];
     SwInitializer *initializers, *string_literal_init;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
-    unsigned char private_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
     int emitting_json;
     SwSave encoder_body;
@@ -833,7 +832,9 @@ SwStruct *sw_struct_find(SwiftParser *p, const char *name);
 SwEnum *sw_enum_find(SwiftParser *p, const char *name);
 SwClass *sw_class_find(SwiftParser *p, const char *name);
 SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
-int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi);
+int sw_source_file(int line);
+int sw_struct_setter_visible(SwiftParser *p, SwStruct *sd, int fi, int line);
+int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi, int line);
 int sw_class_field_index(SwClass *cd, const char *name);
 int sw_class_method_index(SwClass *cd, const char *name);
 SwActor *sw_actor_find(SwiftParser *p, const char *name);

@@ -1345,7 +1345,7 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
             int fi = sw_struct_field_index(sd, field);
             if (fi < 0)
                 sw_die(line, "struct '%s' has no field '%s'", sd->name, field);
-            if (sd->private_set[fi] && p->type_scope != sd->type_id)
+            if (!sw_struct_setter_visible(p, sd, fi, line))
                 sw_die(line, "setter for '%s' is private", field);
             v = sw_struct_field(p, v, fi);
         } else if (sw_is_actor(p, v.type)) {
@@ -1357,7 +1357,7 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
             int fi = sw_class_field_index(cd, field);
             if (fi < 0)
                 sw_die(line, "class '%s' has no field '%s'", cd->name, field);
-            if (!sw_class_setter_visible(p, cd, fi))
+            if (!sw_class_setter_visible(p, cd, fi, line))
                 sw_die(line, "setter for '%s' is private", field);
             uint16_t obj = v.w[0];
             v = sw_class_load_field(p, cd, fi, obj, line);
@@ -1861,7 +1861,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "struct '%s' has no field '%s'",
                                    sd->name, path[i]);
-                        if (sd->private_set[fi] && p->type_scope != sd->type_id)
+                        if (!sw_struct_setter_visible(p, sd, fi, path_line))
                             sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
                         off += sd->field_off[fi];
                         cur_type = sd->fields[fi].type;
@@ -1890,7 +1890,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "class '%s' has no field '%s'",
                                    cd->name, path[i]);
-                        if (!sw_class_setter_visible(p, cd, fi) &&
+                        if (!sw_class_setter_visible(p, cd, fi, path_line) &&
                             (i + 1 == path_n || !sw_is_class(p, cd->fields[fi].type)))
                             sw_die(path_line, "setter for '%s' is private", path[i]);
                         byte_off += cd->field_off[fi] * 8;
@@ -1907,7 +1907,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "struct '%s' has no field '%s'",
                                    sd->name, path[i]);
-                        if (sd->private_set[fi] && p->type_scope != sd->type_id)
+                        if (!sw_struct_setter_visible(p, sd, fi, path_line))
                             sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
                         byte_off += sd->field_off[fi] * 8;
                         cur_type = sd->fields[fi].type;
@@ -1940,7 +1940,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 int fi = sw_struct_field_index(sd, path[i]);
                 if (fi < 0)
                     sw_die(path_line, "struct '%s' has no field '%s'", sd->name, path[i]);
-                if (sd->private_set[fi] && p->type_scope != sd->type_id)
+                if (!sw_struct_setter_visible(p, sd, fi, path_line))
                     sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
                 off += sd->field_off[fi];
                 cur_type = sd->fields[fi].type;

@@ -1499,12 +1499,14 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
 }
 
 /* Internal setters are writable throughout the current compilation unit. */
-enum { SW_SET_DEFAULT, SW_SET_PRIVATE, SW_SET_INTERNAL };
+enum { SW_SET_DEFAULT, SW_SET_PRIVATE, SW_SET_FILE, SW_SET_INTERNAL };
 static int sw_member_access(SwiftParser *p) {
     for (int i = 0; i < 2; i++) {
         if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "private") ||
+                                       !strcmp(p->lex.t.text, "fileprivate") ||
                                        !strcmp(p->lex.t.text, "internal"))) {
-            int access = !strcmp(p->lex.t.text, "private") ? SW_SET_PRIVATE : SW_SET_INTERNAL;
+            int access = !strcmp(p->lex.t.text, "private") ? SW_SET_PRIVATE :
+                         !strcmp(p->lex.t.text, "fileprivate") ? SW_SET_FILE : SW_SET_INTERNAL;
             SwLexer look = p->lex;
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) {
@@ -1734,7 +1736,8 @@ void sw_struct_def(SwiftParser *p) {
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
-        sd->private_set[sd->nfields] = setter == SW_SET_PRIVATE;
+        sd->fields[sd->nfields].private_set = setter == SW_SET_PRIVATE;
+        if (setter == SW_SET_FILE) sd->fields[sd->nfields].setter_file = sw_source_file(property_line);
         sw_did_set(p, sd, sd->nfields, 1);
         sd->nfields++;
         (void)sw_accept_sym(p, ";");
@@ -3641,6 +3644,7 @@ void sw_class_def(SwiftParser *p) {
             cd->fields[fi].is_let = is_let;
             if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= 1u << fi;
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
+            if (setter == SW_SET_FILE) cd->fields[fi].setter_file = sw_source_file(fline);
             cd->deferred_fields[fi].t.line = fline;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {

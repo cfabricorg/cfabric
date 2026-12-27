@@ -79,7 +79,14 @@ void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line) 
 
 /* Top-level code runs on the main thread. Do not silently dispatch a
  * synchronous class access from an unrelated function or actor handler. */
-int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi) {
+int sw_struct_setter_visible(SwiftParser *p, SwStruct *sd, int fi, int line) {
+    SwField *field = &sd->fields[fi];
+    if (field->setter_file) return field->setter_file == sw_source_file(line);
+    return !field->private_set || p->type_scope == sd->type_id;
+}
+
+int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi, int line) {
+    if (cd->fields[fi].setter_file) return cd->fields[fi].setter_file == sw_source_file(line);
     if (!cd->fields[fi].private_set) return 1;
     SwVar *self = sw_find_var(p, "self");
     return self && self->type == cd->type_id;
@@ -3784,7 +3791,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 if (v.n != 1) sw_die(line, "malformed class value");
                 uint16_t obj = v.w[0];
                 v = sw_class_load_field(p, cd, fi, obj, line);
-                v.lv_mem = !cd->fields[fi].is_let && sw_class_setter_visible(p, cd, fi);
+                v.lv_mem = !cd->fields[fi].is_let && sw_class_setter_visible(p, cd, fi, line);
                 v.lv_base = obj;
                 v.lv_byte_off = cd->field_off[fi] * 8;
                 continue;

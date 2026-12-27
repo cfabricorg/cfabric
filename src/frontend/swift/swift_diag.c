@@ -35,6 +35,13 @@ void swift_compile_files(const char *const *paths, int count) {
     file_count = 0;
 }
 
+/* One-based so zero can mean unrestricted setter access. */
+int sw_source_file(int line) {
+    for (int i = file_count - 1; i > 0; i--)
+        if (line >= files[i].first) return i + 1;
+    return 1;
+}
+
 static int sw_source_line(int line) {
     for (int i = file_count - 1; i >= 0; i--) {
         if (line < files[i].first) continue;

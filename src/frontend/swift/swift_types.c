@@ -1384,7 +1384,7 @@ SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi) {
         out.observer_field = fi;
     }
     for (int j = 0; j < out.n; j++) out.w[j] = v.w[offset + j];
-    if (sd->private_set[fi] && p->type_scope != sd->type_id) return out;
+    if (!sw_struct_setter_visible(p, sd, fi, p->lex.t.line)) return out;
     if (v.lv_var) {
         out.lv_var = v.lv_var;
         out.lv_off = v.lv_off + offset;
