@@ -12249,7 +12249,11 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
         boxed = interface_value(p, target, VT_POINTER, value, false);
     } else boxed = coerce(p, target, value, at, false);
     VValue size = constant(p, VT_USIZE, record_of(target)->size);
-    VValue storage = allocate_application(p, size, 8, "interface reference", at);
+    /* Wrappers over existing pointers are caller-owned and may be passed
+     * to C.free. Keep boxed values with their application-owned payload. */
+    VValue storage = pointer_type(value.type) || underlying(value.type) == VT_POINTER
+        ? allocate_bytes(p, size, "cannot allocate V interface reference")
+        : allocate_application(p, size, 8, "interface reference", at);
     copy_record(p, record_at(p, storage, target, 0), boxed);
     storage.type = reference;
     return storage;
