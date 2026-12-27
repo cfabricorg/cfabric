@@ -18,6 +18,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"isAbsolutePath", NULL, 'B', "", false},
         {"stringByExpandingTildeInPath", NULL, '@', "", false},
         {"stringByStandardizingPath", NULL, '@', "", false},
+        {"URLByResolvingSymlinksInPath", NULL, '@', "", false},
         {"URLByStandardizingPath", NULL, '@', "", false},
         {"path", NULL, '@', "", false},
         {"fileURLWithPath:", "NSURL", '@', "@", false},

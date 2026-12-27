@@ -5313,8 +5313,12 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
             if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
-                v = sw_standardized_url(p, v, line);
-            else if (!strcmp(field, "pathComponents")) v = sw_string_split(p, v, 0, line);
+                v = sw_standardized_url(p, v, 0, line);
+            else if (cf_target_darwin() && !strcmp(field, "resolvingSymlinksInPath")) {
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
+                v = sw_standardized_url(p, v, 1, line);
+            } else if (!strcmp(field, "pathComponents")) v = sw_string_split(p, v, 0, line);
             else v = sw_url_member(p, v, field, line);
             continue;
         }

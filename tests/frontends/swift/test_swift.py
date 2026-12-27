@@ -9383,6 +9383,28 @@ print(table.map { key, value in key + String(value) }.joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_resolve_file():
+    if sys.platform != "darwin":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "target"
+        target.mkdir()
+        link = Path(tmp) / "alias"
+        link.symlink_to(target)
+        source = f"""import Foundation
+let path = URL(fileURLWithPath: "{link}", isDirectory: true)
+let resolved = path.resolvingSymlinksInPath()
+print(resolved.lastPathComponent)
+print(resolved.hasDirectoryPath)
+"""
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode == 0 and r.stdout == "target\ntrue\n", (r.stdout, r.stderr)
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12809,6 +12831,7 @@ def run_fast_tier(s2_cases):
     check_reversed_result()
     check_string_file()
     check_tuple_transform()
+    check_resolve_file()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
