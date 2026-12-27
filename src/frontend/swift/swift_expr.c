@@ -27,11 +27,12 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
                                char (*names)[16][48], int count, char labels[16][48], unsigned n) {
     if (!first || p->lex.t.kind != SW_SYM) return -1;
     int array = !strcmp(p->lex.t.text, "[");
-    if (!array && strcmp(p->lex.t.text, ".")) return -1;
+    int closure = !strcmp(p->lex.t.text, "{");
+    if (!closure && !array && strcmp(p->lex.t.text, ".")) return -1;
     SwLexer look = p->lex;
     sw_next(&look);
     if (array && strcmp(look.t.text, ".")) return -1;
-    if (!array && look.t.kind != SW_ID) return -1;
+    if (!closure && !array && look.t.kind != SW_ID) return -1;
     int type = -1;
     for (int i = 0; i < count; i++) {
         SwFunc *m = &methods[i];
@@ -50,6 +51,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
             break;
         }
     }
+    if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
     if (array) return type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY ? type : -1;
     if (sw_is_enum(p, type)) return type;
     return sw_is_struct(p, type) && !strcmp(look.t.text, "init") ? type : -1;
@@ -2825,6 +2827,9 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
     int target = type;
     while (sw_is_optional(p, target)) target = p->types[target].inner;
+    if (target >= 0 && p->types[target].kind == SW_T_CALLBACK &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))
+        return sw_closure_value(p, target, p->lex.t.line);
     if (sw_is_struct(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
