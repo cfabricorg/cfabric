@@ -2971,6 +2971,37 @@ print(result == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_pipe_test():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func test() throws {
+    let child = Process()
+    let input = Pipe()
+    let output = Pipe()
+    child.executableURL = URL(fileURLWithPath: "/bin/cat")
+    child.standardInput = input
+    child.standardOutput = output
+    child.standardError = FileHandle.standardError
+    try child.run()
+    try input.fileHandleForWriting.write(contentsOf: Data("ab🚀".utf8))
+    try input.fileHandleForWriting.close()
+    let bytes = output.fileHandleForReading.availableData
+    child.waitUntilExit()
+    print(bytes.count, bytes[0], bytes[5], child.terminationStatus)
+    print(output.fileHandleForReading.availableData.isEmpty)
+    try output.fileHandleForReading.close()
+}
+try test()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "6 97 128 0\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6040,6 +6071,7 @@ def run_fast_tier(s2_cases):
     check_qualified_default()
     check_value_self()
     check_process_test()
+    check_pipe_test()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

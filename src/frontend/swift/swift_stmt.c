@@ -32,7 +32,7 @@ static int sw_managed_case(SwiftParser *p, const SwEnumCase *ec) {
 int sw_managed_type(SwiftParser *p, int type) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
-    if (t.kind == SW_T_PROCESS) return 1;
+    if (sw_objc_kind(t.kind)) return 1;
     if (t.kind == SW_T_CLASS) return p->classes[t.ref].deinit.name[0] != 0;
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT)
         return sw_managed_type(p, t.inner);
@@ -88,7 +88,7 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
     if (t.kind == SW_T_CLASS) {
         cd = &p->classes[t.ref];
         if (!cd->deinit.name[0]) return 0;
-    } else if (t.kind != SW_T_PROCESS) return 0;
+    } else if (!sw_objc_kind(t.kind)) return 0;
     if (op != SW_TEMPORARY) {
         sw_ref_change(p, cd, *words, op == SW_RETAIN, line);
         return 1;

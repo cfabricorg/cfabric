@@ -77,6 +77,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
     if (!strcmp(name, "Any")) return sw_type_intern(p, SW_T_ANY, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "Pipe"))
+        return sw_type_intern(p, SW_T_PIPE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Process"))
         return sw_type_intern(p, SW_T_PROCESS, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLResponse"))
@@ -1295,6 +1297,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
     else if (ty->kind == SW_T_JSON_DECODER) snprintf(out, cap, "JSONDecoder");
     else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
+    else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
+    else if (ty->kind == SW_T_PIPE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_PROCESS) snprintf(out, cap, "Process");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL_RESPONSE) snprintf(out, cap, "URLResponse");

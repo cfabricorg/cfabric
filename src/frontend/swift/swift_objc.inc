@@ -176,13 +176,13 @@ static uint16_t sw_objc_new(SwiftParser *p, const char *name) {
     return sw_objc_send(p, "NSObject", "new", cls, NULL, 0);
 }
 
-static SwVal sw_process_new(SwiftParser *p, int line) {
+static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
-        sw_die(line, "Process requires native macOS");
+        sw_die(line, "Process and Pipe require native macOS");
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
-    SwVal result = {.type = sw_type_intern(p, SW_T_PROCESS, 0, 0), .n = 1,
-                    .w = {sw_objc_new(p, "NSTask")}};
+    SwVal result = {.type = sw_type_intern(p, kind, 0, 0), .n = 1,
+                    .w = {sw_objc_new(p, kind == SW_T_PROCESS ? "NSTask" : "NSPipe")}};
     sw_owned_result(p, result, line);
     return result;
 }
@@ -229,8 +229,75 @@ void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value
         uint16_t array = sw_process_arguments(p, value, line);
         sw_objc_send(p, NULL, "setArguments:", process.w[0], &array, 1);
         sw_objc_reference(p, array, 0);
+    } else if (!strcmp(name, "standardInput") || !strcmp(name, "standardOutput") || !strcmp(name, "standardError")) {
+        const char *setter = !strcmp(name, "standardInput") ? "setStandardInput:" :
+                             !strcmp(name, "standardOutput") ? "setStandardOutput:" : "setStandardError:";
+        if (value.type < 0) sw_die(line, "expected Pipe or FileHandle");
+        SwTKind kind = p->types[value.type].kind;
+        uint16_t object = value.w[0];
+        if (kind == SW_T_FILE_HANDLE) {
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSFileHandle");
+            uint16_t handle = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+            uint16_t fd = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), object, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t args[] = {fd, sw_const(0)};
+            object = sw_objc_send(p, NULL, "initWithFileDescriptor:closeOnDealloc:", handle, args, 2);
+        } else if (kind != SW_T_PIPE && kind != SW_T_PIPE_HANDLE) sw_die(line, "expected Pipe or FileHandle");
+        sw_objc_send(p, NULL, setter, process.w[0], &object, 1);
+        if (kind == SW_T_FILE_HANDLE) sw_objc_reference(p, object, 0);
     } else sw_die(line, "unsupported Process setter '%s'", name);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+}
+
+static SwVal sw_objc_throwing_unit(SwiftParser *p, uint16_t raw, int line) {
+    int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
+    int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, unit);
+    SwVal out = {.type = result, .n = 2, .w = {sw_actor_norm(raw, 1, true), sw_const(0)}};
+    return sw_effect_result(p, out, p->try_mode, line);
+}
+
+static SwVal sw_pipe_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (p->types[v.type].kind == SW_T_PIPE) {
+        if (strcmp(field, "fileHandleForReading") && strcmp(field, "fileHandleForWriting"))
+            sw_die(line, "unsupported Pipe member '%s'", field);
+        uint16_t handle = sw_objc_send(p, NULL, field, v.w[0], NULL, 0);
+        sw_objc_reference(p, handle, 1);
+        SwVal result = {.type = sw_type_intern(p, SW_T_PIPE_HANDLE, 0, 0), .n = 1, .w = {handle}};
+        sw_owned_result(p, result, line);
+        return result;
+    }
+    int read = !strcmp(field, "availableData"), write = !strcmp(field, "write");
+    SwVal data = {0};
+    if (!read) {
+        if (!write && strcmp(field, "close")) sw_die(line, "unsupported pipe handle member '%s'", field);
+        sw_expect_sym(p, "(");
+        if (write) {
+            if (strcmp(p->lex.t.text, "contentsOf")) sw_die(line, "expected contentsOf:");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            data = sw_expr(p, 1);
+            if (data.type < 0 || p->types[data.type].kind != SW_T_DATA) sw_die(line, "write requires Data");
+        }
+        sw_expect_sym(p, ")");
+    }
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    if (read) {
+        uint16_t block = sw_objc_send(p, NULL, "availableData", v.w[0], NULL, 0);
+        uint16_t len = sw_objc_send(p, NULL, "length", block, NULL, 0);
+        uint16_t bytes = sw_objc_send(p, NULL, "bytes", block, NULL, 0);
+        uint16_t dst = sw_field_arena_alloc_words(p, sw_node(OP_ADD, FLAG_PURE, 0, len, sw_const(1), WIRE_NONE, 0), line);
+        sw_unpack_bytes(p, dst, bytes, len, line);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        return (SwVal){.type = sw_type_intern(p, SW_T_DATA, 0, 0), .n = 2, .w = {dst, len}};
+    }
+    uint16_t args[] = {sw_const(0), sw_const(0)};
+    if (write) {
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
+        uint16_t buffer[] = {sw_packed_bytes(p, data, 0, line), data.w[1]};
+        args[0] = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, buffer, 2);
+    }
+    uint16_t raw = sw_objc_send(p, NULL, write ? "writeData:error:" : "closeAndReturnError:", v.w[0], args, write ? 2 : 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return sw_objc_throwing_unit(p, raw, line);
 }
 
 static SwVal sw_process_member(SwiftParser *p, SwVal task, const char *field, int line) {
@@ -246,12 +313,7 @@ static SwVal sw_process_member(SwiftParser *p, SwVal task, const char *field, in
     uint16_t nil = sw_const(0);
     uint16_t raw = sw_objc_send(p, NULL, run ? "launchAndReturnError:" : field, task.w[0], &nil, run);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    if (run) {
-        int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
-        int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, unit);
-        SwVal out = {.type = result, .n = 2, .w = {sw_actor_norm(raw, 1, true), nil}};
-        return sw_effect_result(p, out, p->try_mode, line);
-    }
+    if (run) return sw_objc_throwing_unit(p, raw, line);
     if (method) return sw_void_value();
     return (SwVal){.type = running ? SW_TYPE_BOOL : SW_TYPE_INT, .n = 1,
                    .w = {sw_actor_norm(raw, running ? 1 : 32, running)}};
