@@ -688,6 +688,31 @@ static CppExpr *parse_primary(void) {
             strncat(e->name, cur()->text, sizeof(e->name) - strlen(e->name) - 1);
             advance();
         }
+        if (cur()->kind == TOP_LT) {
+            CppType targs[16];
+            int64_t tvals[16] = {0};
+            uint8_t isval[16];
+            CppExpr *texprs[16];
+            int ntargs = 0;
+            int save_lt = tok_pos;
+            if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
+                e->ntpl = ntargs;
+                if (ntargs > 0) {
+                    e->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
+                    e->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
+                    e->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)ntargs);
+                    e->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)ntargs);
+                    for (int ai = 0; ai < ntargs; ai++) {
+                        e->tpl_args[ai] = targs[ai];
+                        e->tpl_vals[ai] = tvals[ai];
+                        e->tpl_is_value[ai] = isval[ai];
+                        e->tpl_exprs[ai] = texprs[ai];
+                    }
+                }
+            } else {
+                tok_pos = save_lt;
+            }
+        }
         return e;
     }
     if (t->kind == TOP_IDENT) {
@@ -921,6 +946,30 @@ static CppExpr *parse_primary(void) {
                             }
                         }
                         return te;
+                    }
+                    if (have_targs3 && cur()->kind != TOP_COLONCOLON &&
+                        cur()->kind != TOP_LPAREN) {
+                        const char *lseg = full;
+                        for (const char *q3 = full; *q3; q3++)
+                            if (q3[0] == ':' && q3[1] == ':') lseg = q3 + 2;
+                        if (cpp_find_function_template(lseg) >= 0) {
+                            CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
+                            snprintf(te->name, sizeof(te->name), "%s", full);
+                            te->ntpl = nt3;
+                            if (nt3 > 0) {
+                                te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)nt3);
+                                te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)nt3);
+                                te->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)nt3);
+                                te->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)nt3);
+                                for (int ai = 0; ai < nt3; ai++) {
+                                    te->tpl_args[ai] = targs3[ai];
+                                    te->tpl_vals[ai] = tvals3[ai];
+                                    te->tpl_is_value[ai] = isval3[ai];
+                                    te->tpl_exprs[ai] = texprs3[ai];
+                                }
+                            }
+                            return te;
+                        }
                     }
                     if (have_targs3 &&
                         cur()->kind == TOP_COLONCOLON &&
@@ -2717,6 +2766,30 @@ static CppFunction *register_member_function(CppStruct *self, CppType ret_type,
 
 /* Parse members of an aggregate body (cursor after '{'). Data members are
  * laid out; member functions/ctors are registered on the struct. */
+static int register_fn_sig(CppParam *params, int nparams, bool variadic) {
+    if (P->nfn_sig == P->fn_sig_cap) {
+        P->fn_sig_cap = P->fn_sig_cap ? P->fn_sig_cap * 2 : 16;
+        P->fn_sigs = realloc(P->fn_sigs, (size_t)P->fn_sig_cap * sizeof(CppFnSig));
+    }
+    int id = P->nfn_sig++;
+    CppFnSig *s = &P->fn_sigs[id];
+    memset(s, 0, sizeof(*s));
+    s->ret = cpp_type_scalar(TY_VOID);
+    s->nparams = nparams;
+    s->variadic = variadic;
+    for (int i = 0; i < nparams; i++) s->params[i] = params[i].type;
+    return id + 1;
+}
+
+static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref) {
+    if (fn_sig_id <= 0) return;
+    CppFnSig *sig = &P->fn_sigs[fn_sig_id - 1];
+    sig->ret = base;
+    sig->ret.ptr += ret_ptr;
+    sig->ret.fn_sig = 0;
+    if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
+}
+
 static void parse_aggregate_members(CppStruct *s) {
     uint8_t cur_access = s->is_class ? CPP_ACC_PRIVATE : CPP_ACC_PUBLIC;
     while (cur()->kind != TOP_RBRACE && cur()->kind != TOP_EOF) {
@@ -3161,8 +3234,24 @@ static void parse_aggregate_members(CppStruct *s) {
             }
         }
         if (flags.is_typedef) {
-            if (cur()->kind == TOP_LPAREN)
-                cpp_die(cur()->line, "function-type typedef members are not supported yet");
+            if (cur()->kind == TOP_LPAREN) {
+                /* function-type typedef member: Ret Name(Params); */
+                CppParam fp2[CPP_MAX_PARAMS];
+                int fnp2 = 0;
+                bool fvar2 = false;
+                parse_params(fp2, &fnp2, &fvar2);
+                int fsig2 = register_fn_sig(fp2, fnp2, fvar2);
+                apply_fn_sig_ret(fsig2, type, 0, 0);
+                CppType ftype2 = cpp_type_scalar(TY_VOID);
+                ftype2.fn_sig = fsig2;
+                ftype2.template_param = -1;
+                char qtd2[300];
+                typedef_add(mname, ftype2);
+                snprintf(qtd2, sizeof(qtd2), "%s::%s", s->name, mname);
+                typedef_add(qtd2, ftype2);
+                expect(TOP_SEMI, "';' after member typedef");
+                continue;
+            }
             {
                 char qtd[300];
                 typedef_add(mname, type);
@@ -3677,7 +3766,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             seen = true;
             continue;
         }
-        if (!strcmp(w, "decltype") && tok_at(1)->kind == TOP_LPAREN && !have_type) {
+        if ((!strcmp(w, "decltype") || !strcmp(w, "typeof") || !strcmp(w, "__typeof__")) &&
+            tok_at(1)->kind == TOP_LPAREN && !have_type) {
             advance();
             advance(); /* '(' */
             if (is_ident("auto") && tok_at(1)->kind == TOP_RPAREN) {
@@ -3806,7 +3896,24 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             strncat(bname, cur()->text, sizeof(bname) - strlen(bname) - 1);
                             advance();
                         }
-                        int bid = struct_find_qname(bname);
+                        int bid = -1;
+                        if (cur()->kind == TOP_LT) {
+                            int tidx = cpp_find_class_template(bname);
+                            if (tidx < 0)
+                                cpp_die(cur()->line, "base class '%s' is not defined", bname);
+                            CppType targs[16];
+                            int64_t tvals[16] = {0};
+                            uint8_t isval[16];
+                            CppExpr *texprs[16];
+                            int ntargs = 0;
+                            if (!parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs))
+                                cpp_die(cur()->line, "bad template arguments for base class '%s'", bname);
+                            for (int ai = 0; ai < ntargs; ai++)
+                                if (isval[ai] && texprs[ai]) eval_const(texprs[ai], &tvals[ai]);
+                            bid = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
+                        } else {
+                            bid = struct_find_qname(bname);
+                        }
                         if (bid < 0) cpp_die(cur()->line, "base class '%s' is not defined", bname);
                         if (nbases < 16) bases[nbases++] = bid;
                         {
@@ -4361,30 +4468,6 @@ static CppType parse_type_name(bool *ok) {
     return t;
 }
 
-static int register_fn_sig(CppParam *params, int nparams, bool variadic) {
-    if (P->nfn_sig == P->fn_sig_cap) {
-        P->fn_sig_cap = P->fn_sig_cap ? P->fn_sig_cap * 2 : 16;
-        P->fn_sigs = realloc(P->fn_sigs, (size_t)P->fn_sig_cap * sizeof(CppFnSig));
-    }
-    int id = P->nfn_sig++;
-    CppFnSig *s = &P->fn_sigs[id];
-    memset(s, 0, sizeof(*s));
-    s->ret = cpp_type_scalar(TY_VOID);
-    s->nparams = nparams;
-    s->variadic = variadic;
-    for (int i = 0; i < nparams; i++) s->params[i] = params[i].type;
-    return id + 1;
-}
-
-static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref) {
-    if (fn_sig_id <= 0) return;
-    CppFnSig *sig = &P->fn_sigs[fn_sig_id - 1];
-    sig->ret = base;
-    sig->ret.ptr += ret_ptr;
-    sig->ret.fn_sig = 0;
-    if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
-}
-
 /* declarator suffixes for functions */
 static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
     *nparams = 0;
@@ -4811,7 +4894,8 @@ static bool is_decl_start(void) {
     const CppTok *t = cur();
     if (t->kind != TOP_IDENT) return false;
     if (is_type_start_word(t->text)) return true;
-    if (!strcmp(t->text, "decltype") && tok_at(1)->kind == TOP_LPAREN) return true;
+    if ((!strcmp(t->text, "decltype") || !strcmp(t->text, "typeof") ||
+         !strcmp(t->text, "__typeof__")) && tok_at(1)->kind == TOP_LPAREN) return true;
     if (typedef_find_scoped(t->text)) return true;
     /* qualified call `A::f(...)` / member access `A::x<T>.m` is an
      * expression, not a declaration */
@@ -4937,8 +5021,13 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         if (base.is_decltype_auto) type.is_decltype_auto = 1;
         if (base.is_auto) type.is_auto = 1;
         if (base.is_const) type.is_const = 1;
-        type.ndims = d.type.ndims;
-        memcpy(type.dims, d.type.dims, sizeof(type.dims));
+        if (d.type.ndims > 0) {
+            type.ndims = d.type.ndims;
+            memcpy(type.dims, d.type.dims, sizeof(type.dims));
+        } else if (base.ndims > 0) {
+            type.ndims = base.ndims;
+            memcpy(type.dims, base.dims, sizeof(type.dims));
+        }
         CppExpr *init = NULL;
         CppExpr **ctor_args = NULL;
         int nctor_args = 0;
@@ -5769,6 +5858,20 @@ static void parse_general_decl(void) {
     Declarator d;
     parse_declarator(&d, true);
     if (d.is_function) {
+        if (flags.is_typedef) {
+            /* function-type typedef: Type name(params); */
+            CppType fret = base;
+            fret.ptr += d.type.ptr;
+            int fsig = register_fn_sig(d.params, d.nparams, d.variadic);
+            apply_fn_sig_ret(fsig, fret, 0, 0);
+            P->fn_sigs[fsig - 1].ret = fret;
+            CppType ftype = cpp_type_scalar(TY_VOID);
+            ftype.fn_sig = fsig;
+            ftype.template_param = -1;
+            typedef_add(d.name, ftype);
+            expect(TOP_SEMI, "';' after function typedef");
+            return;
+        }
         register_function_from(&d, base, &flags);
         return;
     }
@@ -5784,8 +5887,10 @@ static void parse_general_decl(void) {
             apply_fn_sig_ret(d.fn_sig, base, d.fn_ret_ptr, d.fn_ret_ref);
         }
         type.is_ref = d.type.is_ref;
-        type.ndims = d.type.ndims;
-        memcpy(type.dims, d.type.dims, sizeof(type.dims));
+        if (d.type.ndims > 0) {
+            type.ndims = d.type.ndims;
+            memcpy(type.dims, d.type.dims, sizeof(type.dims));
+        }
         if (base.is_const) type.is_const = 1;
         CppExpr *init = NULL;
         CppExpr **ctor_args = NULL;

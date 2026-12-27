@@ -1740,6 +1740,26 @@ static CppFunction *find_fn_designator(CppExpr *e) {
     const char *last = nm;
     for (const char *q = nm; *q; q++)
         if (q[0] == ':' && q[1] == ':') last = q + 2;
+    if (e->ntpl > 0) {
+        int tidx = cpp_find_function_template(last);
+        if (tidx >= 0 && TU->templates[tidx].is_variable) tidx = -1;
+        if (tidx >= 0) {
+            CppType targs[16];
+            int64_t vals[16] = {0};
+            for (int i = 0; i < e->ntpl && i < 16; i++) {
+                if (e->tpl_is_value && e->tpl_is_value[i]) {
+                    int64_t vv = 0;
+                    if (e->tpl_exprs && e->tpl_exprs[i])
+                        const_eval_local(e->tpl_exprs[i], &vv);
+                    vals[i] = vv;
+                } else {
+                    targs[i] = e->tpl_args ? e->tpl_args[i] : cpp_type_scalar(TY_VOID);
+                }
+            }
+            int fidx = cpp_instantiate_function_template(tidx, targs, vals, e->ntpl);
+            return &TU->fns[fidx];
+        }
+    }
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < TU->nfn; i++) {
             CppFunction *f = &TU->fns[i];
