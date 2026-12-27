@@ -980,6 +980,13 @@ static void parse_block(FabParser *p) {
             expect(p, FAB_COLON, "':' after if");
             if (at(p, FAB_NEWLINE)) advance(p);
             parse_block(p);
+            if (at_ident(p, "else")) {
+                advance(p);
+                expect(p, FAB_COLON, "':' after else");
+                if (at(p, FAB_NEWLINE)) advance(p);
+                sb_append(p, "} else {\n", 9);
+                parse_block(p);
+            }
             sb_append(p, "}\n", 2);
         } else if (at(p, FAB_LBRACK)) {
             advance(p);

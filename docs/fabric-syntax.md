@@ -56,10 +56,12 @@ This document describes the syntax implemented in the [Fab lexer](../src/fronten
 ---
 
 ## 5. Control Flow & Loops
-- **`if`:**
+- **`if` with optional `else`**
   ```fab
   if x > 0:
       return 1
+  else:
+      return 0
   ```
 - **`for` ranges (`..<` or `..` exclusive, `..=` inclusive):**
   ```fab

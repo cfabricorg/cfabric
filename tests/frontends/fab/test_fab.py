@@ -590,8 +590,10 @@ main() -> i32:
         x[i] = i % 31 - 15
     relu(x, n)
     for i in 0..<n:
-        expected: f32 = i % 31 - 15
-        if expected < 0.0:
+        expected: f32 = -1.0
+        if i % 31 > 15:
+            expected = i % 31 - 15
+        else:
             expected = 0.0
         if x[i] != expected:
             return 1
