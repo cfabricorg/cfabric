@@ -724,10 +724,10 @@ SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args,
 
 SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                            SwVal receiver, SwVal *args, unsigned nargs, int line) {
-    if (pr->main_actor && !p->in_top_level && !p->in_main_actor)
-        sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     int mi = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs);
     if (mi >= 0) req = &pr->methods[mi];
+    if ((pr->main_actor || req->main_actor) && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     SwFunc *orig_req = req;
     SwFunc spec;
     if (req->is_generic) {

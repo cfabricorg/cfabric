@@ -3391,6 +3391,27 @@ print(item.twice())
     r = compiler("--lang=swift", "-e", source.replace("final class Test", "struct Test"))
     assert r.returncode != 0 and "requires a class" in r.stderr, r.stderr
 
+def check_isolated_requirement():
+    source = r"""protocol Factory {
+    func normal() -> Int
+    @MainActor func value() -> Int
+}
+extension Factory {
+    @MainActor func value() -> Int { return normal() }
+}
+struct Example: Factory {
+    let count: Int
+    func normal() -> Int { return count }
+}
+func read(_ f: any Factory) -> Int { return f.normal() }
+let factory: any Factory = Example(count: 9)
+print(read(factory), factory.value())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "9 9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("return f.normal()", "return f.value()"))
+    assert r.returncode != 0 and "main actor isolation" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6483,6 +6504,7 @@ def run_fast_tier(s2_cases):
     check_nested_keys()
     check_static_concat()
     check_isolated_protocol()
+    check_isolated_requirement()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

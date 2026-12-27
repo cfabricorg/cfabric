@@ -2184,7 +2184,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
             int k = sw_methods_find(pr->methods, pr->nmethods, m->name, m->nparams);
             if (k >= 0) {
                 SwFunc *prev = &pr->methods[k];
-                if (prev->is_generic || prev->is_mutating != m->is_mutating ||
+                if (prev->is_generic || prev->main_actor != m->main_actor || prev->is_mutating != m->is_mutating ||
                     prev->ret_type != m->ret_type || prev->nparams != m->nparams ||
                     memcmp(prev->ptypes, m->ptypes, m->nparams * sizeof(int)) ||
                     (prev->has_default && m->has_default && prev->core != m->core))
@@ -2872,6 +2872,15 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, p->gen_types[i].kind == 1, NULL);
 }
 
+static int sw_protocol_method_attribute(SwiftParser *p) {
+    if (!sw_accept_sym(p, "@")) return 0;
+    sw_expect_word(p, "MainActor");
+    sw_access_modifier(p);
+    if ((g_cf.cli_flags & CLI_VERILOG) || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+        sw_die(p->lex.line, "@MainActor requires a native protocol method");
+    return 1;
+}
+
 void sw_protocol_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* protocol */
@@ -2920,6 +2929,7 @@ void sw_protocol_def(SwiftParser *p) {
     p->protocol_decl = idx;
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
+        int isolated = sw_protocol_method_attribute(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated protocol '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "associatedtype")) {
@@ -2982,6 +2992,7 @@ void sw_protocol_def(SwiftParser *p) {
                 sw_die(mline, "too many methods in protocol '%s'", pr->name);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
                 SwFunc *m = &pr->methods[pr->nmethods];
+                if (isolated) sw_die(mline, "isolated generic protocol requirements are unsupported");
                 sw_declare_generic_protocol_requirement(p, pr, m, mname,
                                                         pr->nmethods, is_mutating,
                                                         mline);
@@ -2994,6 +3005,7 @@ void sw_protocol_def(SwiftParser *p) {
             int mi = pr->nmethods++;
             SwFunc *m = &pr->methods[mi];
             strcpy(m->name, mname);
+            m->main_actor = isolated;
             m->is_mutating = is_mutating;
             m->body_pos = p->lex.pos;
             m->body_line = p->lex.line;
@@ -3006,8 +3018,17 @@ void sw_protocol_def(SwiftParser *p) {
                 while (p->lex.t.kind != SW_EOF &&
                        !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
                        !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var") ||
-                         !strcmp(p->lex.t.text, "mutating") || !strcmp(p->lex.t.text, "associatedtype"))))
+                         !strcmp(p->lex.t.text, "mutating") || !strcmp(p->lex.t.text, "associatedtype")))) {
+                    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+                        SwLexer look = p->lex;
+                        sw_next(&look);
+                        if (look.t.kind == SW_ID && !strcmp(look.t.text, "MainActor")) {
+                            sw_next(&look);
+                            if (look.t.kind == SW_ID && !strcmp(look.t.text, "func")) break;
+                        }
+                    }
                     sw_next(&p->lex);
+                }
             }
             pr->signature_end[mi] = p->lex.pos;
             (void)sw_accept_sym(p, ";");
@@ -3128,6 +3149,7 @@ static void sw_declare_extension(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
+        int isolated = sw_protocol_method_attribute(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -3171,6 +3193,8 @@ static void sw_declare_extension(SwiftParser *p) {
         int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
         mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
         if (mi >= 0) req = &pr->methods[mi];
+        if (isolated && !pr->main_actor && !req->main_actor)
+            sw_die(mline, "isolated default cannot satisfy a nonisolated protocol method");
         if (req->has_default) sw_die(mline, "duplicate default implementation of '%s.%s'", pr->name, mname);
         if ((int)nparams != req->nparams || ret_type != req->ret_type ||
             flat != req->flat_arity)
@@ -4729,7 +4753,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
     int saved_main_actor = p->in_main_actor;
-    p->in_main_actor = pr->main_actor;
+    p->in_main_actor = pr->main_actor || f->main_actor;
     int saved_top = p->in_top_level;
     p->core = core;
     p->var_count = 0;
@@ -4800,6 +4824,7 @@ void sw_extension_functions(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
+        int isolated = sw_protocol_method_attribute(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -4828,6 +4853,8 @@ void sw_extension_functions(SwiftParser *p) {
         (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
         mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
         if (mi >= 0) req = &pr->methods[mi];
+        if (isolated && !pr->main_actor && !req->main_actor)
+            sw_die(mline, "isolated default cannot satisfy a nonisolated protocol method");
         req->has_result = p->sig_has_result;
         sw_check_callable_sig(req, ptypes, nparams, ret_type, mline);
         if (!req->has_default)
