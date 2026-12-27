@@ -2555,7 +2555,9 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         if (p->lex.t.kind == SW_ID && sw_is_actor(p, owner)) {
             SwActor *ac = &p->actors[p->types[owner].ref];
             int type = sw_named_type(p, p->lex.t.text);
-            if (ac->nonisolated[i]) {
+            if (ac->nonisolated[i] && !ac->has_default[i]) {
+                if (!sw_is_actor(p, type)) sw_die(sites[i].line, "expected a nonisolated actor handle");
+            } else if (ac->nonisolated[i]) {
                 SwProtocol *sendable = sw_protocol_find(p, "Sendable");
                 if (!sw_is_class(p, type) || !sendable ||
                     !sw_type_conforms(p, type, (int)(sendable - p->protocols)))
@@ -2903,7 +2905,13 @@ static int sw_actor_constructor_field(SwiftParser *p, SwActor *ac, int line, int
     if (sw_accept_sym(p, ":")) {
         annotation = p->lex.t;
         if (annotation.kind != SW_ID) sw_die(line, "expected a type name");
+        SwSave site = {p->lex.pos, p->lex.line, p->lex.t};
         sw_next(&p->lex);
+        if (!constructor && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))) {
+            ac->deferred_fields[fi] = site;
+            sw_actor_shared_storage(p, ac, fi);
+            return SW_TYPE_INVALID;
+        }
     }
     sw_expect_sym(p, "=");
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a constructor name");

@@ -556,6 +556,7 @@ typedef struct {
     int loop_depth;
     int in_actor_method;
     int actor_self_id;
+    uint64_t pending_shared_fields;
     int in_mutating_method;
     int mut_self_n;
     unsigned *actor_ret_slots;

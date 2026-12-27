@@ -1165,6 +1165,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         sw_next(&p->lex);
         return;
     }
+    if (p->pending_shared_fields && (tok.kind != SW_ID || strcmp(tok.text, "self")))
+        sw_die(tok.line, "initialize nonisolated fields with direct self assignments first");
     if (tok.kind == SW_ID && !strcmp(tok.text, "async")) {
         SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
         sw_next(&p->lex);
@@ -1596,8 +1598,16 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "actor '%s' has no field '%s'",
                                    ac->name, path[i]);
-                        if (ac->nonisolated[fi])
-                            sw_die(path_line, "cannot assign to nonisolated let '%s'", path[i]);
+                        if (ac->nonisolated[fi]) {
+                            uint64_t bit = UINT64_C(1) << fi;
+                            if (!(p->pending_shared_fields & bit) || path_n != 1)
+                                sw_die(path_line, "cannot assign to nonisolated let '%s'", path[i]);
+                            value = sw_convert(p, value, ac->fields[fi].type, path_line);
+                            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_glob_addr(ac->shared_off[fi]),
+                                    WIRE_NONE, value.w[0], p->actor_self_id * 8);
+                            p->pending_shared_fields &= ~bit;
+                            return;
+                        }
                         v = &ac->inst[p->actor_self_id].state[fi];
                         cur_type = ac->fields[fi].type;
                     } else if (sw_is_struct(p, cur_type)) {

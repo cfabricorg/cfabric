@@ -1329,7 +1329,12 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
             sw_write_slot(v->slots[j], arg);
         }
     }
+    if (f == &ac->init)
+        for (int i = 0; i < ac->nfields; i++)
+            if (ac->nonisolated[i] && !ac->has_default[i])
+                p->pending_shared_fields |= UINT64_C(1) << i;
     sw_function_block(p, f && f->has_result);
+    if (p->pending_shared_fields) sw_die(line, "uninitialized nonisolated actor field");
     sw_emit_return(p, 0, (SwVal){0}, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_ret_label);

@@ -1198,7 +1198,7 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
 
 static void sw_actor_publish_shared(SwiftParser *p, SwActor *ac, int id, int line) {
     for (int i = 0; i < ac->nfields; i++) {
-        if (!ac->nonisolated[i]) continue;
+        if (!ac->nonisolated[i] || !ac->has_default[i]) continue;
         SwType type = p->types[ac->fields[i].type];
         SwVal args[16];
         uint16_t ref;
@@ -1217,6 +1217,8 @@ static void sw_actor_publish_shared(SwiftParser *p, SwActor *ac, int id, int lin
 }
 
 static SwVal sw_actor_shared_value(SwiftParser *p, SwActor *ac, int fi, uint16_t id, int line) {
+    if (p->type_scope == ac->type_id && (p->pending_shared_fields & (UINT64_C(1) << fi)))
+        sw_die(line, "nonisolated field read before initialization");
     uint16_t addr = sw_array_elem_addr(p, sw_glob_addr(ac->shared_off[fi]), id, line);
     uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
     return (SwVal){.type = ac->fields[fi].type, .n = 1, .w = {obj}};
