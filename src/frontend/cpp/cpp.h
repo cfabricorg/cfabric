@@ -71,6 +71,7 @@ typedef struct CppStruct {
     bool is_vector;       /* builtin std::vector<vec_elem> */
     bool is_array;        /* builtin std::array<elem, N> (single field) */
     bool is_reviter;      /* builtin reverse-iterator wrapper { T *ptr; } */
+    bool is_string;       /* builtin std::string (data/size/capacity) */
     CppType vec_elem;
     int ns_id;            /* declaring namespace node */
     CppBase bases[16];

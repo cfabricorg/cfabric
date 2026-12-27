@@ -256,6 +256,20 @@ CASES = [
      '  std::cout << s << " " << a.size() << " " << a[2] << std::endl;\n'
      '  return (s == 10 && a.size() == 4) ? 0 : 1; }\n',
      "", "10 4 3\n", 0),
+    ("string",
+     '#include <iostream>\n#include <string>\n'
+     'int main() {\n'
+     '  std::string s = "hello";\n'
+     '  s += " world";\n'
+     "  s.push_back('!');\n"
+     '  std::string t = s + "?";\n'
+     '  std::cout << s << " " << t.size() << " " << t[0] << " " << s.substr(6, 5) '
+     '<< " " << (s == t) << std::endl;\n'
+     '  std::string u;\n'
+     '  std::cin >> u;\n'
+     '  std::cout << u.substr(1) << " " << u.find("ell") << " " << u.compare("hello") << std::endl;\n'
+     '  return (s.size() == 12 && u == "hello") ? 0 : 1; }\n',
+     "hello\n", "hello world! 13 h world 0\nello 1 0\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

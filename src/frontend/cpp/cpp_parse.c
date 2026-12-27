@@ -1286,6 +1286,85 @@ static int make_reviter_struct(CppType elem) {
     return id;
 }
 
+
+static int make_string_struct(void) {
+    int existing = cpp_struct_find(P, "__cf_string");
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new("__cf_string", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_string = true;
+    s->vec_elem = cpp_type_scalar(TY_I8);
+    CppType data_t = cpp_type_scalar(TY_I8);
+    data_t.ptr = 1;
+    struct { const char *n; CppType t; } fields[3];
+    fields[0].n = "data"; fields[0].t = data_t;
+    fields[1].n = "size"; fields[1].t = cpp_type_scalar(TY_U64);
+    fields[2].n = "capacity"; fields[2].t = cpp_type_scalar(TY_U64);
+    s->nfields = 3;
+    s->align = 8;
+    for (int i = 0; i < 3; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].n);
+        f->type = fields[i].t;
+        f->size = 8;
+        f->offset = (uint32_t)i * 8;
+    }
+    s->size = 24;
+    register_struct_ir(s);
+    return id;
+}
+
+/* std::string type with optional ::size_type/::iterator/etc suffix */
+static CppType parse_string_type(void) {
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+        char suffix[128];
+        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
+            advance();
+            advance();
+            return cpp_type_scalar(TY_U64);
+        }
+        if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator") ||
+            !strcmp(suffix, "reverse_iterator") || !strcmp(suffix, "const_reverse_iterator")) {
+            advance();
+            advance();
+            if (strstr(suffix, "reverse")) {
+                CppType it = cpp_type_scalar(TY_VOID);
+                it.struct_id = make_reviter_struct(cpp_type_scalar(TY_I8));
+                return it;
+            }
+            CppType it = cpp_type_scalar(TY_I8);
+            it.ptr = 1;
+            return it;
+        }
+        if (!strcmp(suffix, "value_type")) {
+            advance();
+            advance();
+            return cpp_type_scalar(TY_I8);
+        }
+        if (!strcmp(suffix, "reference")) {
+            advance();
+            advance();
+            CppType r = cpp_type_scalar(TY_I8);
+            r.is_ref = 1;
+            r.ref_kind = 1;
+            return r;
+        }
+        if (!strcmp(suffix, "pointer")) {
+            advance();
+            advance();
+            CppType p = cpp_type_scalar(TY_I8);
+            p.ptr = 1;
+            return p;
+        }
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_string_struct();
+    return t;
+}
+
 static int make_array_struct(CppType elem, CppExpr *size_expr, int64_t const_n) {
     char key[256];
     elem_key(&elem, key, sizeof(key));
@@ -2092,6 +2171,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "string") && !seen) {
+                t = parse_string_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "array") && cur()->kind == TOP_LT && !seen) {
                 t = parse_array_type();
                 seen = true;
@@ -2146,6 +2231,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (is_stl && !strcmp(w, "vector") && tok_at(1)->kind == TOP_LT && !seen) {
                 advance(); /* name */
                 t = parse_vector_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "string") && !seen) {
+                advance();
+                t = parse_string_type();
                 seen = true;
                 have_type = true;
                 continue;
