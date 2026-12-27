@@ -3782,18 +3782,69 @@ static bool cf_param_debug(void) {
     return cached != 0;
 }
 
+/* (cid,param) -> param_consts index, open addressing.  Slots validate
+ * against the live entry array, so stale slots from a previous TU in
+ * the same process (embed) fail validation and are probed past. */
+static int32_t *s_param_const_index;
+static uint32_t s_param_const_index_cap, s_param_const_index_count;
+static uint64_t param_const_hash(int32_t cid, unsigned p) {
+    uint64_t h = (uint64_t)(uint32_t)cid * UINT64_C(2654435761) ^ (uint64_t)(p + 1) * UINT64_C(40503);
+    h ^= h >> 29;
+    return h;
+}
+static CfParamConst *param_const_find(int32_t cid, unsigned p) {
+    if (!s_param_const_index_cap) return NULL;
+    uint64_t h = param_const_hash(cid, p);
+    uint32_t at = (uint32_t)h & (s_param_const_index_cap - 1);
+    while (s_param_const_index[at]) {
+        uint32_t idx = (uint32_t)s_param_const_index[at] - 1;
+        if (idx < g_cf.param_const_count &&
+            g_cf.param_consts[idx].core_id == cid &&
+            g_cf.param_consts[idx].param_idx == p)
+            return &g_cf.param_consts[idx];
+        at = (at + 1) & (s_param_const_index_cap - 1);
+    }
+    return NULL;
+}
+static void param_const_index_insert(uint32_t idx) {
+    if ((s_param_const_index_count + 1) * 10 > s_param_const_index_cap * 7) {
+        uint32_t ncap = s_param_const_index_cap ? s_param_const_index_cap * 2 : 256;
+        int32_t *ns = calloc(ncap, sizeof(*ns));
+        if (!ns) cf_die(0, "out of memory in param const tracking");
+        for (uint32_t i = 0; i < g_cf.param_const_count; i++) {
+            uint64_t h = param_const_hash(g_cf.param_consts[i].core_id,
+                                          g_cf.param_consts[i].param_idx);
+            uint32_t at = (uint32_t)h & (ncap - 1);
+            while (ns[at]) at = (at + 1) & (ncap - 1);
+            ns[at] = (int32_t)i + 1;
+        }
+        free(s_param_const_index);
+        s_param_const_index = ns;
+        s_param_const_index_cap = ncap;
+        s_param_const_index_count = g_cf.param_const_count;
+    }
+    CfParamConst *e = &g_cf.param_consts[idx];
+    uint64_t h = param_const_hash(e->core_id, e->param_idx);
+    uint32_t at = (uint32_t)h & (s_param_const_index_cap - 1);
+    while (s_param_const_index[at]) {
+        uint32_t cur = (uint32_t)s_param_const_index[at] - 1;
+        if (cur < g_cf.param_const_count &&
+            g_cf.param_consts[cur].core_id == e->core_id &&
+            g_cf.param_consts[cur].param_idx == e->param_idx)
+            break;
+        at = (at + 1) & (s_param_const_index_cap - 1);
+    }
+    if (!s_param_const_index[at]) s_param_const_index_count++;
+    s_param_const_index[at] = (int32_t)idx + 1;
+}
+
 static void record_param_consts(int32_t cid, const uint16_t *argwires,
                                 unsigned nargs, unsigned nparams) {
     if (cid < 0 || (uint32_t)cid >= g_cf.core_count) return;
     if (!g_cf.cores[cid].is_static) return;
     unsigned lim = nargs < nparams ? nargs : nparams;
     for (unsigned p = 0; p < lim; p++) {
-        CfParamConst *e = NULL;
-        for (uint32_t i = 0; i < g_cf.param_const_count; i++)
-            if (g_cf.param_consts[i].core_id == cid && g_cf.param_consts[i].param_idx == p) {
-                e = &g_cf.param_consts[i];
-                break;
-            }
+        CfParamConst *e = param_const_find(cid, p);
         if (!e) {
             if (g_cf.param_const_count == g_cf.param_const_cap) {
                 uint32_t nc = g_cf.param_const_cap ? g_cf.param_const_cap * 2 : 64;
@@ -3802,11 +3853,13 @@ static void record_param_consts(int32_t cid, const uint16_t *argwires,
                 g_cf.param_consts = na;
                 g_cf.param_const_cap = nc;
             }
-            e = &g_cf.param_consts[g_cf.param_const_count++];
+            uint32_t new_idx = g_cf.param_const_count++;
+            e = &g_cf.param_consts[new_idx];
             e->core_id = cid;
             e->param_idx = (uint8_t)p;
             e->state = 0;
             e->val = 0;
+            param_const_index_insert(new_idx);
         }
         if (e->state == 2) continue;
         int64_t v = 0;
@@ -3836,9 +3889,8 @@ static void record_param_consts(int32_t cid, const uint16_t *argwires,
     /* Fewer actual args than parameters (variadic-ish call): the missing
      * parameters are not constant-tracked. */
     for (unsigned p = lim; p < nparams; p++) {
-        for (uint32_t i = 0; i < g_cf.param_const_count; i++)
-            if (g_cf.param_consts[i].core_id == cid && g_cf.param_consts[i].param_idx == p)
-                g_cf.param_consts[i].state = 2;
+        CfParamConst *e = param_const_find(cid, p);
+        if (e) e->state = 2;
     }
 }
 
@@ -3898,15 +3950,12 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
          * must not swallow the real trap_init in arch/x86/kernel/traps.c). */
         if (!cal->weak && cid != s_cur_core_id && !ty_is_struct(cal->ret_type) &&
             !ty_is_quad(cal->ret_type) && !ty_is_wide_int(cal->ret_type)) {
-            for (uint32_t bi = 0; bi < s_func_body_count; bi++) {
-                if (s_func_bodies[bi].core_id != (uint32_t)cid) continue;
-                if (s_func_bodies[bi].body_end - s_func_bodies[bi].body_tok == 2) {
-                    uint16_t z = ty_is_float(cal->ret_type)
-                        ? (cal->ret_type.base == TY_F32 ? emit_const_f32(0) : emit_const_f64(0))
-                        : emit_const_int(0);
-                    return (ExprVal){z, cal->ret_type};
-                }
-                break;
+            const FuncBodyInfo *fb = func_body_for_core((uint32_t)cid);
+            if (fb && fb->body_end - fb->body_tok == 2) {
+                uint16_t z = ty_is_float(cal->ret_type)
+                    ? (cal->ret_type.base == TY_F32 ? emit_const_f32(0) : emit_const_f64(0))
+                    : emit_const_int(0);
+                return (ExprVal){z, cal->ret_type};
             }
         }
 #ifdef CF_EMBED

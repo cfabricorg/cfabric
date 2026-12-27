@@ -81,6 +81,12 @@ typedef struct {
 static uint32_t     s_enum_count;
 static CF_SCRATCH(FuncBodyInfo, s_func_bodies, MAX_CORES);
 static uint32_t     s_func_body_count;
+static uint32_t     s_func_body_gen; /* bumped by reset_synthesis */
+/* core_id -> first body index, rebuilt lazily (see func_body_for_core). */
+static int32_t     *s_func_body_index;
+static uint32_t     s_func_body_index_cap;
+static uint32_t     s_func_body_index_gen;
+static uint32_t     s_func_body_index_count;
 static Node        *s_object_ir;
 static size_t       s_object_ir_used, s_object_ir_capacity;
 static uint32_t     s_object_ir_next, s_object_ir_limit;
@@ -2148,6 +2154,39 @@ int64_t cf_parse_const_expr(void) {
 /* ============================================================================
  * Type Specifier & Declarator Parsing
  * ============================================================================ */
+/* First FuncBodyInfo for a core id (hash-indexed; the linear scan in
+ * finish_call_by_name ran per call site).  Rebuilt when the body count
+ * or generation changes. */
+static const FuncBodyInfo *func_body_for_core(uint32_t cid) {
+    if (s_func_body_index_gen != s_func_body_gen ||
+        s_func_body_index_count != s_func_body_count) {
+        uint32_t cap = 64;
+        while (cap < s_func_body_count * 2 + 16) cap *= 2;
+        free(s_func_body_index);
+        s_func_body_index = calloc(cap, sizeof(*s_func_body_index));
+        if (!s_func_body_index) cf_die(0, "out of memory in synth");
+        s_func_body_index_cap = cap;
+        for (uint32_t i = 0; i < s_func_body_count; i++) {
+            uint32_t c = s_func_bodies[i].core_id;
+            uint32_t at = (c * 2654435761u) & (cap - 1);
+            while (s_func_body_index[at]) {
+                if (s_func_bodies[s_func_body_index[at] - 1].core_id == c) break;
+                at = (at + 1) & (cap - 1);
+            }
+            if (!s_func_body_index[at]) s_func_body_index[at] = (int32_t)i + 1;
+        }
+        s_func_body_index_gen = s_func_body_gen;
+        s_func_body_index_count = s_func_body_count;
+    }
+    uint32_t at = (cid * 2654435761u) & (s_func_body_index_cap - 1);
+    while (s_func_body_index[at]) {
+        uint32_t bi = (uint32_t)s_func_body_index[at] - 1;
+        if (s_func_bodies[bi].core_id == cid) return &s_func_bodies[bi];
+        at = (at + 1) & (s_func_body_index_cap - 1);
+    }
+    return NULL;
+}
+
 #include "c_synth_expr.inc"
 #include "c_synth_init.inc"
 #include "c_synth_par.inc"
@@ -2816,6 +2855,7 @@ static void reset_synthesis(void) {
     s_switch_label_count = 0;
     s_enum_count       = 0;
     s_func_body_count  = 0;
+    s_func_body_gen++;
     s_object_ir_used   = 0;
     s_object_ir_next   = 0;
     s_object_ir_limit  = 0;

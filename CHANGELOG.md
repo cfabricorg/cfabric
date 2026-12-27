@@ -707,6 +707,13 @@ All notable changes to CFabric are recorded here. The format follows
   instructions — the kernel exec itself was correct). Fixed to
   `uint16_t` at both sites; regression coverage in the
   correctness suite (257 checks).
+- **Synth: hash-indexed param-const and func-body lookups**:
+  `record_param_consts` no longer linearly scans all tracked
+  (core,param) pairs per call site (open-addressing index,
+  validated against live entries), and the empty-body callee
+  check in `finish_call_by_name` uses a core_id->body hash index
+  (rebuilt per TU generation) instead of scanning all bodies.
+  Sampled objects byte-identical; correctness suite 257/257.
 - **Preprocessed-include cache experiment (reverted)**:
   per-file pp-text caching with macro-delta replay and
   consulted-set agreement was implemented behind
