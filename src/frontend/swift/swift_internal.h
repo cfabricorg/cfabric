@@ -385,6 +385,7 @@ struct SwVar {
     int type;
     int n;
     int is_var;
+    int declaration_loop;
     enum { SW_LOCAL_READY, SW_LOCAL_EMPTY, SW_LOCAL_SET, SW_LOCAL_MAYBE } deferred;
     int is_pending;
     int pending_id;

@@ -2084,11 +2084,16 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         int root = sw_parse_pattern(p, &pat);
         int declared = -1;
         if (sw_accept_sym(p, ":")) declared = sw_parse_type(p);
-        if (declared >= 0 && !strcmp(tok.text, "let") && pat.nodes[root].kind == 0 &&
-            strcmp(p->lex.t.text, "=")) {
-            if (sw_managed_type(p, declared)) sw_die(line, "deferred managed bindings are unsupported");
-            sw_add_local(p, pat.nodes[root].name, declared, (SwVal){.type = SW_TYPE_INVALID}, line);
-            p->vars[p->var_count-1].deferred = SW_LOCAL_EMPTY;
+        if (declared >= 0 && pat.nodes[root].kind == 0 && strcmp(p->lex.t.text, "=")) {
+            int mutable = !strcmp(tok.text, "var");
+            int nil = mutable && sw_is_optional(p, declared);
+            if (!nil && sw_managed_type(p, declared)) sw_die(line, "deferred managed bindings are unsupported");
+            SwVal initial = nil ? sw_optional_none(p, declared, line) : (SwVal){.type = SW_TYPE_INVALID};
+            sw_add_local(p, pat.nodes[root].name, declared, initial, line);
+            SwVar *local = &p->vars[p->var_count-1];
+            local->is_var = mutable;
+            local->declaration_loop = p->loop_depth;
+            if (!nil) local->deferred = SW_LOCAL_EMPTY;
             (void)sw_accept_sym(p, ";");
             return;
         }
@@ -2178,17 +2183,28 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         }
     }
     SwVar *receiver = tok.kind == SW_ID ? sw_find_var(p, tok.text) : NULL;
-    if (receiver && receiver->deferred != SW_LOCAL_READY) {
+    if (receiver && receiver->deferred != SW_LOCAL_READY &&
+        !(receiver->is_var && receiver->deferred == SW_LOCAL_SET)) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
-            if (receiver->deferred != SW_LOCAL_EMPTY || p->loop_depth)
+            if ((!receiver->is_var && receiver->deferred != SW_LOCAL_EMPTY) ||
+                receiver->declaration_loop != p->loop_depth)
                 sw_die(tok.line, "constant '%s' may only be initialized once", tok.text);
             p->lex = look;
             sw_next(&p->lex);
             int type = receiver->type;
             SwVal value = sw_convert(p, sw_typed_expr(p, type), type, tok.line);
-            sw_write_var(p, receiver, sw_copy_aggregate_field(p, value, type, tok.line));
+            if (receiver->is_var && sw_is_array(p, type)) {
+                uint16_t base = sw_glob_addr(sw_array_alloc_site(p, SW_MAX_ARRAY, "array local", tok.line));
+                sw_array_copy_count(p, base, value.w[0], value.w[1], SW_MAX_ARRAY, tok.line);
+                value.w[0] = base;
+                sw_write_var(p, receiver, value);
+            } else if (receiver->is_var && sw_is_string(p, type)) {
+                uint32_t off = sw_string_alloc_site(p, p->string_limit, "string local", tok.line);
+                sw_write_slot(receiver->slots[0], sw_glob_addr(off));
+                sw_string_store(p, receiver, value, tok.line);
+            } else sw_write_var(p, receiver, sw_copy_aggregate_field(p, value, type, tok.line));
             receiver->deferred = SW_LOCAL_SET;
             (void)sw_accept_sym(p, ";");
             return;
