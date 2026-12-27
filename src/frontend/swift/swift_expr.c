@@ -4280,17 +4280,30 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = (SwVal){.type = type, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
                 continue;
             }
-            if (!strcmp(field, "index")) {
+            if (!strcmp(field, "index") || !strcmp(field, "formIndex")) {
+                int mutate = !strcmp(field, "formIndex");
                 sw_expect_sym(p, "(");
                 int back = !strcmp(p->lex.t.text, "before");
                 if (!back && strcmp(p->lex.t.text, "after")) sw_die(line, "expected before: or after:");
                 sw_next(&p->lex);
                 sw_expect_sym(p, ":");
-                SwVal pos = sw_expr(p, 1);
+                SwVal pos;
+                if (mutate) {
+                    sw_expect_sym(p, "&");
+                    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a mutable String.Index variable");
+                    SwVar *cursor = sw_var(p, p->lex.t.text, line);
+                    if (!cursor->is_var || cursor->is_pending) sw_die(line, "expected a mutable String.Index variable");
+                    sw_next(&p->lex);
+                    pos = sw_read_var(p, cursor);
+                } else pos = sw_expr(p, 1);
                 sw_expect_sym(p, ")");
                 if (pos.type < 0 || p->types[pos.type].kind != SW_T_STRING_INDEX)
                     sw_die(line, "expected String.Index");
                 v = (SwVal){.type = pos.type, .n = 1, .w = {sw_index_step(p, v, pos.w[0], back, line)}};
+                if (mutate) {
+                    sw_lv_store_value(p, pos, v, line);
+                    v = sw_void_value();
+                }
                 continue;
             }
             if (!strcmp(field, "first")) {
