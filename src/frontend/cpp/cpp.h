@@ -90,6 +90,9 @@ typedef struct CppStruct {
     bool is_array;        /* builtin std::array<elem, N> (single field) */
     bool is_reviter;      /* builtin reverse-iterator wrapper { T *ptr; } */
     bool is_tpl_prototype; /* parsed template definition (not concrete) */
+    bool from_incomplete_proto; /* instantiated while the prototype was
+                                   only forward-declared (empty): dedup
+                                   must supersede it once defined */
     int tpl_template;      /* template index if this is a concrete instantiation */
     int ntpl_args;
     CppType tpl_args[16];
@@ -204,6 +207,7 @@ struct CppExpr {
     CppType probe_type;   /* memoized noemit-probe type (see probe_expr_type) */
     bool probe_cached;
     bool parenthesized;   /* came from ( expr ): not an id-expression */
+    bool pack_expansion;  /* expr... in a call argument list */
     /* lambda definition (CE_LAMBDA) */
     CppLambdaCapture *lam_caps;
     int nlam_caps;

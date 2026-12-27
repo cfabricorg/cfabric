@@ -1336,7 +1336,12 @@ static CppExpr *parse_postfix(void) {
                         te->type = tt;
                         call->args[call->nargs++] = te;
                     } else {
-                        call->args[call->nargs++] = parse_assign_expr();
+                        CppExpr *ae9 = parse_assign_expr();
+                        if (cur()->kind == TOP_ELLIPSIS) {
+                            advance();
+                            ae9->pack_expansion = true;
+                        }
+                        call->args[call->nargs++] = ae9;
                     }
                     if (!accept(TOP_COMMA)) break;
                 }
@@ -7477,6 +7482,50 @@ static bool is_decl_start(void) {
     if (!strcmp(t->text, "alignas") && tok_at(1)->kind == TOP_LPAREN) return true;
     if ((!strcmp(t->text, "decltype") || !strcmp(t->text, "typeof") ||
          !strcmp(t->text, "__typeof__")) && tok_at(1)->kind == TOP_LPAREN) return true;
+    /* functional-cast prvalue `Type(args).member(...)` / `Type(a, b);`:
+     * a type name immediately followed by '(' whose matching ')' is
+     * followed by '.', '->', '[' or '(' (or whose contents contain a
+     * top-level comma, which no declarator allows) is an expression */
+    {
+        int off = 1;
+        for (;;) {
+            if (tok_at(off)->kind == TOP_COLONCOLON &&
+                tok_at(off + 1)->kind == TOP_IDENT) { off += 2; continue; }
+            if (tok_at(off)->kind == TOP_LT) {
+                int depth = 0;
+                while (tok_at(off)->kind != TOP_EOF) {
+                    int tk = tok_at(off)->kind;
+                    off++;
+                    if (tk == TOP_LT) depth++;
+                    else if (tk == TOP_GT) { if (--depth <= 0) break; }
+                    else if (tk == TOP_RSHIFT) { depth -= 2; if (depth <= 0) break; }
+                }
+                continue;
+            }
+            break;
+        }
+        if (tok_at(off)->kind == TOP_LPAREN) {
+            int inner = tok_at(off + 1)->kind;
+            if (inner != TOP_STAR && inner != TOP_AMP && inner != TOP_LAND) {
+                int depth = 0, j = off;
+                bool comma_top = false;
+                while (tok_at(j)->kind != TOP_EOF) {
+                    int tk = tok_at(j)->kind;
+                    if (tk == TOP_LPAREN) depth++;
+                    else if (tk == TOP_RPAREN) { if (--depth <= 0) break; }
+                    else if (tk == TOP_COMMA && depth == 1) comma_top = true;
+                    j++;
+                }
+                if (depth == 0) {
+                    int after = tok_at(j + 1)->kind;
+                    if (after == TOP_DOT || after == TOP_ARROW ||
+                        after == TOP_LBRACK || after == TOP_LPAREN)
+                        return false;
+                    if (comma_top) return false;
+                }
+            }
+        }
+    }
     if (typedef_find_scoped(t->text)) return true;
     /* qualified call `A::f(...)` / member access `A::x<T>.m` is an
      * expression, not a declaration */
@@ -9681,11 +9730,40 @@ static void parse_tu_items(bool in_block) {
             memcpy(tpl_active_names, saved_tpl_names, sizeof(saved_tpl_names));
             memcpy(tpl_active_is_value, saved_tpl_is_value, sizeof(saved_tpl_is_value));
             if (!handled_spec) {
-                if (P->ntemplate == P->template_cap) {
-                    P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
-                    P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+                /* a definition after a forward declaration of the same
+                 * class template merges into the existing entry (same
+                 * prototype struct) instead of shadowing it */
+                int merged9 = 0;
+                if (tmpl.is_class && tmpl.proto_struct >= 0) {
+                    for (int ti9 = 0; ti9 < P->ntemplate; ti9++) {
+                        CppTemplate *et9 = &P->templates[ti9];
+                        if (!et9->is_class || et9->proto_struct != tmpl.proto_struct ||
+                            strcmp(et9->name, tmpl.name) || et9->ns_id != tmpl.ns_id)
+                            continue;
+                        if (et9->nspecs > 0 && tmpl.nspecs == 0) {
+                            CppTemplate saved9 = *et9;
+                            *et9 = tmpl;
+                            et9->nspecs = saved9.nspecs;
+                            memcpy(et9->spec_protos, saved9.spec_protos, sizeof(et9->spec_protos));
+                            memcpy(et9->spec_patterns, saved9.spec_patterns, sizeof(et9->spec_patterns));
+                            memcpy(et9->spec_npatterns, saved9.spec_npatterns, sizeof(et9->spec_npatterns));
+                            memcpy(et9->spec_nparams, saved9.spec_nparams, sizeof(et9->spec_nparams));
+                            memcpy(et9->spec_is_value, saved9.spec_is_value, sizeof(et9->spec_is_value));
+                            memcpy(et9->spec_param_names, saved9.spec_param_names, sizeof(et9->spec_param_names));
+                        } else {
+                            *et9 = tmpl;
+                        }
+                        merged9 = 1;
+                        break;
+                    }
                 }
-                P->templates[P->ntemplate++] = tmpl;
+                if (!merged9) {
+                    if (P->ntemplate == P->template_cap) {
+                        P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                        P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+                    }
+                    P->templates[P->ntemplate++] = tmpl;
+                }
             }
             continue;
         }

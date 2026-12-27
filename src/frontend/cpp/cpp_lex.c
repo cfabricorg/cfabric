@@ -507,6 +507,11 @@ static void lex_directive(LexFrame *f) {
                 lex_frames[lex_nframes - 1].bol = true;
             }
         }
+        if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_STDEXCEPT")) {
+            char *ecopy = strdup(cf_prelude_stdexcept);
+            lex_push_frame(ecopy, ecopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
         if (!strcmp(hdr, "bitset") && !macro_find("__CF_PRELUDE_STDEXCEPT")) {
             char *ecopy = strdup(cf_prelude_stdexcept);
             lex_push_frame(ecopy, ecopy, "", f->line);
@@ -535,7 +540,8 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "complex") || !strcmp(hdr, "utility") ||
             !strcmp(hdr, "functional") || !strcmp(hdr, "regex") ||
             !strcmp(hdr, "atomic") || !strcmp(hdr, "chrono") ||
-            !strcmp(hdr, "condition_variable") || !strcmp(hdr, "random")) {
+            !strcmp(hdr, "condition_variable") || !strcmp(hdr, "future") ||
+            !strcmp(hdr, "random")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);
                 lex_push_frame(tcopy, tcopy, "", f->line);
@@ -544,6 +550,26 @@ static void lex_directive(LexFrame *f) {
             if (!macro_find("__CF_PRELUDE_LIMITS")) {
                 char *lcopy = strdup(cf_prelude_limits);
                 lex_push_frame(lcopy, lcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_CHRONO")) {
+                char *hcopy = strdup(cf_prelude_chrono);
+                lex_push_frame(hcopy, hcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_SYSTEM_ERROR")) {
+                char *ycopy = strdup(cf_prelude_system_error);
+                lex_push_frame(ycopy, ycopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_THREAD")) {
+                char *wcopy = strdup(cf_prelude_thread);
+                lex_push_frame(wcopy, wcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_EXCEPTION")) {
+                char *xcopy = strdup(cf_prelude_exception);
+                lex_push_frame(xcopy, xcopy, "", f->line);
                 lex_frames[lex_nframes - 1].bol = true;
             }
             if (!strcmp(hdr, "condition_variable") && !macro_find("__CF_PRELUDE_CHRONO")) {
