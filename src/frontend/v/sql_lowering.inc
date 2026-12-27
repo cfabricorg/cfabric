@@ -235,6 +235,16 @@ static VValue sql_expression(VParser *p) {
                 VValue rhs = typed_expression(p, 1, sql_column_type(record->fields[k].type));
                 store_array_literal_element(p, params, update ? 1 : 0, sql_text(p, rhs, at));
             }
+            if (select && sql_take(p, CF_STR_LIT("limit"))) {
+                VValue limit = typed_expression(p, 1, VT_INT);
+                if (!integer_width(underlying(limit.type))) cf_die(at, "V: expected integer SQL limit");
+                sql_append(&query, " LIMIT ?");
+                VValue args = reserve_array_literal(p, array_tag(VT_STRING, 0, at), params.type ? 2 : 1);
+                if (params.type)
+                    store_array_literal_element(p, args, 0, load_element(p, params, constant(p, VT_INT, 0)));
+                store_array_literal_element(p, args, params.type ? 1 : 0, sql_text(p, limit, at));
+                params = args;
+            }
         } else if (insert) {
             if (!columns) cf_die(at, "V: insert requires a stored column");
             sql_append(&query, ") VALUES (");
