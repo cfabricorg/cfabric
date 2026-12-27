@@ -663,7 +663,10 @@ void cf_parse_pointer_stars(CType *type, DeclAttributes *attrs) {
         }
         if (attrs) {
             DeclAttributes tmp = {0};
+            uint32_t line = cur_line();
             parse_attributes(&tmp);
+            if (tmp.declspec_alignment)
+                cf_die((int)line, "__declspec(align) is not allowed here");
             if (peek_kind() != TOK_STAR) merge_declarator_attrs(attrs, &tmp);
         } else {
             parse_attributes(NULL);

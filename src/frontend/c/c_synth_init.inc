@@ -751,6 +751,8 @@ static void synth_local_decl(void) {
         bool has_init = false;
         if (peek_kind() == TOK_ASSIGN) {
             cf_token_pos++;
+            if (peek_kind() == TOK_SEMI || peek_kind() == TOK_COMMA)
+                cf_die((int)cur_line(), "expected initializer after '='");
             has_init = true;
         }
         if (is_stat) {

@@ -686,7 +686,7 @@ static const char *macro_args(const char *p, const char *end, const MacroDef *m,
 static void stringify_arg(PpBuffer *out, CfStr arg) {
     /* Standard whitespace rule: each whitespace run between tokens becomes
      * one space, leading/trailing runs are deleted.  A run we inserted
-     * ourselves purely to stop re-lexing from forming a `//` or `/*`
+     * ourselves purely to stop re-lexing from forming a line or block
      * comment (append_macro_chunk) must not survive: the original tokens
      * were adjacent. */
     pp_append(out, CF_STR_LIT("\""));
@@ -1901,6 +1901,13 @@ static CfStr collect_line(const char **src, const char *end, int *line, bool *in
                 continue;
             }
             if (depth > 0 && *active && starts_pp_directive(p + 1)) {
+                /* Parentheses also span ordinary calls with #include
+                 * arguments. Let the outer preprocessor handle those. */
+                const char *next = p + 1;
+                while (is_pp_space(*next) || *next == '\r') next++;
+                next++;
+                while (is_pp_space(*next)) next++;
+                if (!strncmp(next, "include", 7) && !is_ident_char(next[7])) break;
                 /* Directive inside a macro invocation's argument list
                  * (e.g. #ifdef inside struct_group(...)): process the
                  * conditional inline, joining the surviving lines. */
