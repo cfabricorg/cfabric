@@ -238,6 +238,8 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
     if (nargs != 1)
         sw_die(line, "'contains' expects 1 argument, got %u", nargs);
     int elem = sw_collection_element(p, v.type);
+    if (v.byte_literals && args[0].type >= 0 && p->types[args[0].type].kind == SW_T_UINT8)
+        elem = args[0].type;
     SwVal needle = sw_convert(p, args[0], elem, line);
     int width = sw_type_nvals(p, elem);
 

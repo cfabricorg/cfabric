@@ -2415,6 +2415,14 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.array_literal = 1;
+    out.byte_literals = 1;
+    for (int i = 0; i < n; i++) {
+        long long value;
+        if (!items[i].integer_literal || !sw_const_eval(items[i].w[0], &value, 0) || value < 0 || value > 255) {
+            out.byte_literals = 0;
+            break;
+        }
+    }
     out.type = type;
     out.n = 2;
     out.w[0] = base;

@@ -376,7 +376,7 @@ typedef struct {
     int literal_range; /* Both bounds can adopt the contains argument type. */
     int integer_literal; /* 0 for expressions, +1 or -1 for literal sign */
     int shifted_literal; /* a positive literal shifted in an unsigned context */
-    int string_literal, scalar_literal, array_literal, float_literal;
+    int string_literal, scalar_literal, array_literal, float_literal, byte_literals;
     int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
 
