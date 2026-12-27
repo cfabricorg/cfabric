@@ -2600,6 +2600,7 @@ void     cf_x86_dos32_patch(uint8_t *code, uint32_t code_base, uint32_t str_base
 void     cf_bm_pdp11_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                            uint32_t entry_off, uint32_t init_off, bool has_init,
                            const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_avr_write_hex(const char *path, const uint8_t *image, uint32_t len);
 void     cf_bm_6809_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                           uint32_t entry_off, uint32_t init_off, bool has_init,
                           const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);

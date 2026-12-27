@@ -117,6 +117,7 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_Z80)    return "Z80";
     if (arch == ARCH_6502)   return "6502";
     if (arch == ARCH_65816)  return "65816";
+    if (arch == ARCH_AVR)    return "AVR/ATmega328P";
     if (arch == ARCH_6809)   return "6809/Vectrex";
     if (arch == ARCH_M68K)   return "68000";
     if (arch == ARCH_SH2)    return "SH-2";
@@ -347,6 +348,7 @@ static void print_usage(void) {
         "  --msx2                  MSX2/V9938 (.ROM cartridge or .DSK MSX-DOS disk)\n"
         "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon, BBC .ssd, Atari 800 .xex, NES .nes)\n"
         "  --arch=65816            WDC 65C816 (SNES .sfc LoROM cartridge)\n"
+        "  --arch=avr              ATmega328P (Intel HEX .hex or raw flash .bin)\n"
         "  --arch=6809             Motorola 6809 (Vectrex .vec cartridge)\n"
         "  --arch=8086             Intel 8086 MS-DOS real-mode .COM/.EXE (run in DOSBox)\n"
         "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
@@ -4723,6 +4725,11 @@ static int run_cli(int argc, char **argv) {
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
+        if (strcmp(a, "--arch=avr") == 0 || strcmp(a, "--target=atmega328p") == 0) {
+            g_cf.target_arch = ARCH_AVR;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
         if (strcmp(a, "--arch=6809") == 0 || strcmp(a, "--arch=vectrex") == 0 ||
             strcmp(a, "--target=vectrex") == 0) {
             g_cf.target_arch = ARCH_6809;
@@ -5225,6 +5232,10 @@ static int run_cli(int argc, char **argv) {
         cf_die(0, "8086 requires -o <output.com> (MS-DOS real-mode image)");
     if (g_cf.target_arch == ARCH_I8086 && g_cf.par_threads > 0)
         cf_die(0, "--parallel is not available for the 8086 target");
+    if (g_cf.target_arch == ARCH_AVR &&
+        (!(g_cf.cli_flags & CLI_BARE_METAL) || (g_cf.cli_flags & CLI_HOSTED) ||
+         g_cf.par_threads > 0))
+        cf_die(0, "AVR requires single-threaded bare-metal output");
     if (g_cf.target_arch == ARCH_PDP11 && g_cf.par_threads > 0)
         cf_die(0, "--parallel is not available for the PDP-11 target");
     if (g_cf.target_arch == ARCH_PDP11 && !out_path)
@@ -6287,7 +6298,10 @@ static int emit_or_run(const char *input_arg, const char *out_path,
             cf_bm_z80_write_com(out_path, g_cf.jit_buf, g_cf.jit_len, 0, 0, false, NULL, 0, 0);
         } else if (g_cf.console_code_len) {
             cf_write_console_program(out_path);
-        } else if (g_cf.target_arch == ARCH_ARM64) {
+        } else if (g_cf.target_arch == ARCH_AVR &&
+                   (path_ends_with(out_path, ".hex") || path_ends_with(out_path, ".HEX"))) {
+            cf_bm_avr_write_hex(out_path, g_cf.jit_buf, g_cf.jit_len);
+        } else if (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_AVR) {
             if (!cf_write_file(out_path, g_cf.jit_buf, g_cf.jit_len))
                 cf_die(0, "cannot write '%s': %s", out_path, strerror(errno));
         } else if (g_cf.target_arch == ARCH_RV64) {

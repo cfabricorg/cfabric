@@ -150,6 +150,7 @@ CORE_SRCS := src/policy.c src/runtime.c src/util.c src/link_api.c src/pkgconfig/
              src/arch/bm_68k.c \
              src/arch/bm_8086.c \
              src/arch/bm_pdp11.c \
+             src/arch/bm_avr.c \
              src/arch/bm_6809.c \
              src/arch/bm_arm32.c \
              src/fpga/verilog.c \
