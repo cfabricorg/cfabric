@@ -8883,7 +8883,9 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         t = pt;
                     } else if (!strcmp(suf, "iterator") || !strcmp(suf, "const_iterator")) {
                         advance(); advance();
-                        t = it;
+                        t = cpp_type_scalar(TY_VOID);
+                        t.struct_id = make_match_iter_struct(it);
+                        t.template_param = -1;
                     } else if (!strcmp(suf, "size_type")) {
                         advance(); advance();
                         t = cpp_type_scalar(TY_U64);
