@@ -5297,6 +5297,25 @@ inspect(Tool(schema: .object(["type": .string("custom")])))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_constrained():
+    source = r"""struct Store<T> { let value: T }
+let first = Store<Int>(value: 7)
+extension Store where T == Int {
+    func load(onFailure: ((Int) -> Void)? = nil, offset: Int = 3) throws -> Int {
+        return value + offset
+    }
+}
+print(try! first.load())
+print(try! Store<Int>(value: 9).load(offset: 5))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "10\n14\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8496,6 +8515,7 @@ def run_fast_tier(s2_cases):
     check_custom_hash()
     check_substring_drop()
     check_enum_literal()
+    check_constrained()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

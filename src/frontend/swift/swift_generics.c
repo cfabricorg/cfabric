@@ -254,6 +254,7 @@ void sw_attach_extension_method(SwiftParser *p, SwStruct *sd, SwGenMethod *gm) {
     if (sw_struct_method_index(sd, gm->name) >= 0)
         sw_die(gm->line, "duplicate extension method '%s'", gm->name);
     if (sd->nmethods == SW_MAX_STRUCT_METHODS) sw_die(gm->line, "too many struct methods");
+    memcpy(sd->method_labels[sd->nmethods], gm->labels, sizeof(gm->labels));
     sw_gen_method_to_func(p, gm, sd->gen_types, p->gen_types[sd->gen_tpl].ntypes,
                           &sd->methods[sd->nmethods++], gm->line);
 }

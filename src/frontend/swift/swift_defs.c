@@ -3088,10 +3088,9 @@ static void sw_resolve_extensions(SwiftParser *p) {
             gm->extension_param = k + 1;
             gm->extension_type = type;
             gm->extension_protocol = proto;
-            unsigned nparams = 0;
-            sw_parse_signature(p, gm->pnames, gm->ptypes, &nparams, &gm->ret_type, line);
-            gm->nparams = (int)nparams;
-            gm->has_result = p->sig_has_result;
+            sw_template_signature(p, gm, line);
+            if (mutating && p->types[gm->ret_type].kind == SW_T_EFFECT_RESULT)
+                sw_die(line, "effectful mutating generic methods are unsupported");
             gm->body_pos = p->lex.pos;
             gm->body_line = p->lex.line;
             gm->body_tok = p->lex.t;
