@@ -4595,7 +4595,9 @@ SwVal sw_primary(SwiftParser *p) {
                 if (fi >= 0) {
                     uint16_t obj = sw_read_slot(self->slots[0]);
                     SwVal field = sw_class_load_field(p, cd, fi, obj, line);
-                    field.lv_mem = !cd->fields[fi].is_let;
+                    field.lv_mem = !cd->fields[fi].is_let ||
+                        (p->core == &g_cf.cores[cd->init.core] && !(cd->default_mask & (1u << fi)) &&
+                         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="));
                     field.lv_base = obj;
                     field.lv_byte_off = cd->field_off[fi] * 8;
                     return field;
