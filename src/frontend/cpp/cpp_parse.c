@@ -72,6 +72,10 @@ static bool accept_ident(const char *s) {
     if (is_ident(s)) { advance(); return true; }
     return false;
 }
+static bool peek_is_namespace(void) {
+    const CppTok *t = tok_at(1);
+    return t->kind == TOP_IDENT && !strcmp(t->text, "namespace");
+}
 static void expect(int kind, const char *what) {
     if (!accept(kind)) cpp_die(cur()->line, "expected %s", what);
 }
@@ -128,6 +132,16 @@ int64_t cpp_const_lookup(CppTU *tu, const char *name, bool *found) {
             *found = true;
             return tu->consts[i].value;
         }
+    /* scoped: same plain name declared in an enclosing namespace */
+    if (!strstr(name, "::")) {
+        for (int ns = tu->parse_cur_ns; ns > 0; ns = tu->namespaces[ns].parent) {
+            for (int i = 0; i < tu->nconst; i++)
+                if (tu->consts[i].ns_id == ns && !strcmp(tu->consts[i].name, name)) {
+                    *found = true;
+                    return tu->consts[i].value;
+                }
+        }
+    }
     *found = false;
     return 0;
 }
@@ -143,6 +157,7 @@ static void const_add(CppTU *tu, const char *name, int64_t value) {
     CppConst *c = &tu->consts[tu->nconst++];
     snprintf(c->name, sizeof(c->name), "%s", name);
     c->value = value;
+    c->ns_id = tu->parse_cur_ns;
 }
 
 static CppTypedef *typedef_find(const char *name) {
@@ -159,6 +174,237 @@ static void typedef_add(const char *name, CppType type) {
     CppTypedef *td = &P->typedefs[P->ntypedef++];
     snprintf(td->name, sizeof(td->name), "%s", name);
     td->type = type;
+    td->ns_id = P->parse_cur_ns;
+}
+
+/* ---- namespace tree ---- */
+int cpp_ns_create(CppTU *tu, int parent, const char *name, bool is_inline, bool is_anonymous) {
+    if (tu->nnamespace == tu->namespace_cap) {
+        tu->namespace_cap = tu->namespace_cap ? tu->namespace_cap * 2 : 16;
+        tu->namespaces = realloc(tu->namespaces, (size_t)tu->namespace_cap * sizeof(CppNamespace));
+    }
+    int id = tu->nnamespace++;
+    CppNamespace *ns = &tu->namespaces[id];
+    memset(ns, 0, sizeof(*ns));
+    snprintf(ns->name, sizeof(ns->name), "%s", name);
+    ns->parent = parent;
+    ns->alias_target = -1;
+    ns->is_inline = is_inline;
+    ns->is_anonymous = is_anonymous;
+    return id;
+}
+
+int cpp_ns_parent(CppTU *tu, int ns_id) {
+    if (ns_id <= 0 || ns_id >= tu->nnamespace) return -1;
+    return tu->namespaces[ns_id].parent;
+}
+
+void cpp_ns_path(CppTU *tu, int ns_id, char *out, size_t cap, bool for_mangle) {
+    out[0] = '\0';
+    if (ns_id <= 0) return;
+    /* collect segments leaf-to-root (bounded) */
+    int chain[64];
+    int n = 0;
+    for (int id = ns_id; id > 0 && n < 64; id = tu->namespaces[id].parent)
+        chain[n++] = id;
+    for (int i = n - 1; i >= 0; i--) {
+        CppNamespace *ns = &tu->namespaces[chain[i]];
+        if (ns->is_anonymous && !for_mangle) continue;
+        if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
+        strncat(out, ns->name, cap - strlen(out) - 1);
+    }
+}
+
+/* direct child lookup following inline namespaces transitively */
+static int ns_lookup_child(CppTU *tu, int parent, const char *name, int depth) {
+    if (depth > 8 || parent < 0) return -1;
+    for (int i = 0; i < tu->nnamespace; i++) {
+        if (tu->namespaces[i].parent == parent && !strcmp(tu->namespaces[i].name, name))
+            return i;
+    }
+    for (int i = 0; i < tu->nnamespace; i++) {
+        if (tu->namespaces[i].parent == parent && tu->namespaces[i].is_inline) {
+            int r = ns_lookup_child(tu, i, name, depth + 1);
+            if (r >= 0) return r;
+        }
+    }
+    return -1;
+}
+
+static int ns_find_or_create(CppTU *tu, int parent, const char *name) {
+    /* direct children only (no inline search) for declaration purposes */
+    for (int i = 0; i < tu->nnamespace; i++) {
+        if (tu->namespaces[i].parent == parent && !strcmp(tu->namespaces[i].name, name) &&
+            tu->namespaces[i].alias_target < 0)
+            return i;
+    }
+    return cpp_ns_create(tu, parent, name, false, false);
+}
+
+/* resolve a qualified namespace path to a node id; segments split on "::".
+ * A leading "::" starts at global. The first segment is searched from
+ * from_ns outward through enclosing namespaces. Returns -1 if any segment
+ * is missing. Alias nodes jump to their target. */
+static int ns_resolve_inner(CppTU *tu, const char *qname, int from_ns, int depth) {
+    if (depth > 6) return -1;
+    if (!qname || !qname[0]) return from_ns;
+    bool absolute = qname[0] == ':' && qname[1] == ':';
+    /* copy segments */
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", qname);
+    char *segs[32];
+    int nseg = 0;
+    char *p = buf;
+    if (absolute) p += 2;
+    while (p && nseg < 32) {
+        char *sep = strstr(p, "::");
+        if (sep) *sep = '\0';
+        if (p[0]) segs[nseg++] = p;
+        p = sep ? sep + 2 : NULL;
+    }
+    if (nseg == 0) return 0;
+    int cur = -1;
+    if (absolute) {
+        cur = ns_lookup_child(tu, 0, segs[0], 0);
+    } else {
+        for (int scope = from_ns; scope >= 0 && cur < 0; scope = scope > 0 ? tu->namespaces[scope].parent : -1)
+            cur = ns_lookup_child(tu, scope, segs[0], 0);
+        if (cur < 0) {
+            /* TU using-directives naming this namespace's first segment */
+            for (int u = 0; u < tu->nusing && cur < 0; u++) {
+                if (!tu->usings[u].is_namespace) continue;
+                int tns = ns_resolve_inner(tu, tu->usings[u].qname, tu->usings[u].in_ns, depth + 1);
+                if (tns >= 0) cur = ns_lookup_child(tu, tns, segs[0], 0);
+            }
+        }
+    }
+    if (cur < 0) return -1;
+    if (tu->namespaces[cur].alias_target >= 0) cur = tu->namespaces[cur].alias_target;
+    for (int i = 1; i < nseg; i++) {
+        int next = ns_lookup_child(tu, cur, segs[i], 0);
+        if (next < 0) return -1;
+        cur = next;
+        if (tu->namespaces[cur].alias_target >= 0) cur = tu->namespaces[cur].alias_target;
+    }
+    return cur;
+}
+
+int cpp_ns_resolve(CppTU *tu, const char *qname, int from_ns) {
+    return ns_resolve_inner(tu, qname, from_ns, 0);
+}
+
+/* ensure a namespace path exists (creating nodes), relative to from_ns or
+ * global when absolute/empty. Returns the deepest node. */
+static int ns_ensure_path(CppTU *tu, const char *qname, int from_ns) {
+    if (!qname || !qname[0]) return from_ns;
+    bool absolute = qname[0] == ':' && qname[1] == ':';
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", qname);
+    char *segs[32];
+    int nseg = 0;
+    char *p = buf;
+    if (absolute) p += 2;
+    while (p && nseg < 32) {
+        char *sep = strstr(p, "::");
+        if (sep) *sep = '\0';
+        if (p[0]) segs[nseg++] = p;
+        p = sep ? sep + 2 : NULL;
+    }
+    int cur = absolute ? 0 : from_ns;
+    for (int i = 0; i < nseg; i++) {
+        cur = ns_find_or_create(tu, cur, segs[i]);
+        if (tu->namespaces[cur].alias_target >= 0) cur = tu->namespaces[cur].alias_target;
+    }
+    return cur;
+}
+
+static void using_record(int in_ns, const char *qname, bool is_namespace) {
+    if (P->nusing == P->using_cap) {
+        P->using_cap = P->using_cap ? P->using_cap * 2 : 16;
+        P->usings = realloc(P->usings, (size_t)P->using_cap * sizeof(CppUsing));
+    }
+    CppUsing *u = &P->usings[P->nusing++];
+    u->in_ns = in_ns;
+    u->is_namespace = is_namespace;
+    snprintf(u->qname, sizeof(u->qname), "%s", qname);
+}
+
+/* scoped finders: search from P->parse_cur_ns outward, then TU usings,
+ * then legacy any-namespace fallback. */
+static CppTypedef *typedef_find_in_ns(int ns, const char *name, int depth) {
+    if (depth > 8 || ns < 0) return NULL;
+    for (int i = 0; i < P->ntypedef; i++)
+        if (P->typedefs[i].ns_id == ns && !strcmp(P->typedefs[i].name, name))
+            return &P->typedefs[i];
+    /* inline children */
+    for (int i = 0; i < P->nnamespace; i++) {
+        if (P->namespaces[i].parent == ns && P->namespaces[i].is_inline) {
+            CppTypedef *r = typedef_find_in_ns(i, name, depth + 1);
+            if (r) return r;
+        }
+    }
+    return NULL;
+}
+
+static CppTypedef *typedef_find_scoped(const char *name) {
+    for (int ns = P->parse_cur_ns; ns >= 0; ns = ns > 0 ? P->namespaces[ns].parent : -1) {
+        CppTypedef *r = typedef_find_in_ns(ns, name, 0);
+        if (r) return r;
+    }
+    for (int u = 0; u < P->nusing; u++) {
+        if (!P->usings[u].is_namespace) continue;
+        int tns = cpp_ns_resolve(P, P->usings[u].qname, P->usings[u].in_ns);
+        if (tns >= 0) {
+            CppTypedef *r = typedef_find_in_ns(tns, name, 0);
+            if (r) return r;
+        }
+    }
+    return typedef_find(name);
+}
+
+static int struct_find_in_ns(int ns, const char *name, int depth) {
+    if (depth > 8 || ns < 0) return -1;
+    for (int i = 0; i < P->nstruct; i++)
+        if (P->structs[i].ns_id == ns && !strcmp(P->structs[i].name, name)) return i;
+    for (int i = 0; i < P->nnamespace; i++) {
+        if (P->namespaces[i].parent == ns && P->namespaces[i].is_inline) {
+            int r = struct_find_in_ns(i, name, depth + 1);
+            if (r >= 0) return r;
+        }
+    }
+    return -1;
+}
+
+static int struct_find_scoped(const char *name) {
+    for (int ns = P->parse_cur_ns; ns >= 0; ns = ns > 0 ? P->namespaces[ns].parent : -1) {
+        int r = struct_find_in_ns(ns, name, 0);
+        if (r >= 0) return r;
+    }
+    for (int u = 0; u < P->nusing; u++) {
+        if (!P->usings[u].is_namespace) continue;
+        int tns = cpp_ns_resolve(P, P->usings[u].qname, P->usings[u].in_ns);
+        if (tns >= 0) {
+            int r = struct_find_in_ns(tns, name, 0);
+            if (r >= 0) return r;
+        }
+    }
+    return cpp_struct_find(P, name);
+}
+
+/* find a struct by canonical qualified path ("a::b::S" or "S") */
+static int struct_find_qname(const char *qname) {
+    const char *last = qname;
+    for (const char *p = qname; *p; p++)
+        if (p[0] == ':' && p[1] == ':') last = p + 2;
+    if (last == qname) return struct_find_scoped(qname);
+    char prefix[192];
+    size_t plen = (size_t)(last - qname) - 2;
+    if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+    memcpy(prefix, qname, plen);
+    prefix[plen] = '\0';
+    int ns = cpp_ns_resolve(P, prefix, P->parse_cur_ns);
+    if (ns < 0) return -1;
+    return struct_find_in_ns(ns, last, 0);
 }
 
 /* ---- const evaluation for Case labels / enum / array sizes ---- */
@@ -676,7 +922,7 @@ static bool is_type_start_word(const char *s) {
 
 static CppType parse_decl_type(SpecFlags *flags, bool *defined_something);
 
-static int parse_enum_body(const char *tag) {
+static int parse_enum_body(const char *tag, bool scoped_enum) {
     /* cursor after '{' */
     int64_t next = 0;
     while (cur()->kind != TOP_RBRACE && cur()->kind != TOP_EOF) {
@@ -696,7 +942,7 @@ static int parse_enum_body(const char *tag) {
             snprintf(full, sizeof(full), "%s::%s", tag, name);
             const_add(P, full, next);
         }
-        const_add(P, name, next);
+        if (!scoped_enum) const_add(P, name, next);
         next++;
         if (!accept(TOP_COMMA)) break;
     }
@@ -713,6 +959,8 @@ static CppStruct *struct_new(const char *name, bool is_union) {
     memset(s, 0, sizeof(*s));
     snprintf(s->name, sizeof(s->name), "%s", name);
     s->is_union = is_union;
+    s->ns_id = P->parse_cur_ns;
+    s->dtor_fn = -1;
     s->align = 1;
     s->ir_id = (int)g_cf.struct_count++;
     if (s->ir_id >= MAX_STRUCTS) cpp_die(0, "too many structs");
@@ -926,6 +1174,7 @@ static CppFunction *register_member_function(CppStruct *self, CppType ret_type,
     snprintf(fn->ns, sizeof(fn->ns), "%s", self->name);
     fn->is_method = true;
     fn->is_ctor = is_ctor;
+    fn->ns_id = self->ns_id;
     fn->this_struct = (int)(self - P->structs);
     fn->ret = ret_type;
     if (is_ctor) fn->ret = cpp_type_scalar(TY_VOID);
@@ -962,7 +1211,41 @@ static void parse_aggregate_members(CppStruct *s) {
         if (is_ident("friend")) cpp_die(cur()->line, "'friend' declarations are not supported yet");
         if (is_ident("template")) cpp_die(cur()->line, "member templates are not supported yet");
         if (is_ident("using")) {
-            while (cur()->kind != TOP_SEMI && cur()->kind != TOP_EOF) advance();
+            {
+                char qname[256] = "";
+                if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
+                while (cur()->kind == TOP_IDENT) {
+                    if (qname[0] && strcmp(qname, "::")) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
+                    strncat(qname, cur()->text, sizeof(qname) - strlen(qname) - 1);
+                    advance();
+                    if (!accept(TOP_COLONCOLON)) break;
+                }
+                using_record(P->parse_cur_ns, qname, false);
+                /* type alias if the target names a type */
+                const char *last = qname;
+                for (const char *q = qname; *q; q++)
+                    if (q[0] == ':' && q[1] == ':') last = q + 2;
+                char prefix[192];
+                size_t plen2 = last == qname ? 0 : (size_t)(last - qname) - 2;
+                if (plen2 >= sizeof(prefix)) plen2 = sizeof(prefix) - 1;
+                memcpy(prefix, qname, plen2);
+                prefix[plen2] = '\0';
+                int tns = plen2 ? cpp_ns_resolve(P, prefix, P->parse_cur_ns) : P->parse_cur_ns;
+                if (tns >= 0) {
+                    CppTypedef *td2 = typedef_find_in_ns(tns, last, 0);
+                    if (td2) {
+                        CppType tt = td2->type;
+                        typedef_add(last, tt);
+                    } else {
+                        int sid2 = struct_find_in_ns(tns, last, 0);
+                        if (sid2 >= 0) {
+                            CppType tt = cpp_type_scalar(TY_VOID);
+                            tt.struct_id = sid2;
+                            typedef_add(last, tt);
+                        }
+                    }
+                }
+            }
             expect(TOP_SEMI, "';' after using declaration");
             continue;
         }
@@ -1263,7 +1546,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 }
                 /* elaborated specifier `struct S` without body */
                 if (cur()->kind != TOP_LBRACE && cur()->kind != TOP_COLON) {
-                    int id = name[0] ? cpp_struct_find(P, name) : -1;
+                    int id = name[0] ? struct_find_qname(name) : -1;
                     if (id < 0 && name[0]) {
                         /* forward declaration / opaque use */
                         CppStruct *s = struct_new(name, is_union);
@@ -1276,7 +1559,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 }
                 /* inheritance: copy base fields (data layout subset) */
                 CppStruct *self = NULL;
-                int self_id = name[0] ? cpp_struct_find(P, name) : -1;
+                int self_id = name[0] ? struct_find_qname(name) : -1;
                 if (self_id < 0) {
                     self = struct_new(name[0] ? name : "", is_union);
                     self_id = (int)(self - P->structs);
@@ -1293,7 +1576,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         char bname[256];
                         snprintf(bname, sizeof(bname), "%s", cur()->text);
                         advance();
-                        int bid = cpp_struct_find(P, bname);
+                        int bid = struct_find_qname(bname);
                         if (bid < 0) cpp_die(cur()->line, "base class '%s' is not defined", bname);
                         if (nbases < 16) bases[nbases++] = bid;
                         if (!accept(TOP_COMMA)) break;
@@ -1324,8 +1607,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (!strcmp(w, "enum")) {
                 advance();
-                accept_ident("class");
-                accept_ident("struct");
+                bool scoped_enum = accept_ident("class");
+                scoped_enum = accept_ident("struct") || scoped_enum;
                 char name[256] = "";
                 if (cur()->kind == TOP_IDENT) {
                     snprintf(name, sizeof(name), "%s", cur()->text);
@@ -1333,7 +1616,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 }
                 /* underlying type `enum E : int` */
                 if (accept(TOP_COLON)) (void)parse_decl_type(flags, defined_something);
-                if (accept(TOP_LBRACE)) parse_enum_body(name);
+                if (accept(TOP_LBRACE)) parse_enum_body(name, scoped_enum);
                 t.base = TY_I32;
                 seen = true;
                 continue;
@@ -1344,7 +1627,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             tok_at(2)->kind == TOP_IDENT) {
             char sub[128];
             snprintf(sub, sizeof(sub), "%s", tok_at(2)->text);
-            CppTypedef *td = typedef_find(sub);
+            CppTypedef *td = typedef_find_scoped(sub);
             advance();
             advance();
             advance();
@@ -1366,7 +1649,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             seen = true;
             continue;
         }
-        int sid = cpp_struct_find(P, w);
+        int sid = struct_find_scoped(w);
         if (sid >= 0 && !seen) {
             t.struct_id = sid;
             advance();
@@ -1396,7 +1679,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
         }
-        CppTypedef *td = typedef_find(w);
+        CppTypedef *td = typedef_find_scoped(w);
         if (td) {
             CppType base = td->type;
             advance();
@@ -1631,11 +1914,11 @@ static bool is_decl_start(void) {
     const CppTok *t = cur();
     if (t->kind != TOP_IDENT) return false;
     if (is_type_start_word(t->text)) return true;
-    if (typedef_find(t->text)) return true;
-    if (cpp_struct_find(P, t->text) >= 0) return true;
+    if (typedef_find_scoped(t->text)) return true;
+    if (struct_find_scoped(t->text) >= 0) return true;
     if (!strcmp(t->text, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
         tok_at(2)->kind == TOP_IDENT &&
-        (typedef_find(tok_at(2)->text) || is_stl_name(tok_at(2)->text))) return true;
+        (typedef_find_scoped(tok_at(2)->text) || is_stl_name(tok_at(2)->text))) return true;
     if (!strcmp(t->text, "vector") && tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;
@@ -1892,11 +2175,42 @@ static CppStmt *parse_stmt(void) {
             expect(TOP_SEMI, "';' after continue");
             return new_stmt(CS_CONTINUE, line);
         }
+        if (!strcmp(w, "using")) {
+            advance();
+            CppStmt *s = new_stmt(CS_USING, line);
+            if (accept_ident("namespace")) {
+                s->using_is_namespace = true;
+            } else if (cur()->kind == TOP_IDENT && tok_at(1)->kind == TOP_ASSIGN) {
+                /* block-scope using alias: register the typedef now */
+                char tname[128];
+                snprintf(tname, sizeof(tname), "%s", cur()->text);
+                advance();
+                advance();
+                bool ok = false;
+                CppType tt = parse_type_name(&ok);
+                while (accept(TOP_STAR)) tt.ptr++;
+                if (!ok) cpp_die(line, "expected type in using alias");
+                typedef_add(tname, tt);
+                expect(TOP_SEMI, "';' after using alias");
+                s->kind = CS_EMPTY;
+                return s;
+            }
+            if (accept(TOP_COLONCOLON)) strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
+            while (cur()->kind == TOP_IDENT) {
+                if (s->using_qname[0] && strcmp(s->using_qname, "::"))
+                    strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
+                strncat(s->using_qname, cur()->text, sizeof(s->using_qname) - strlen(s->using_qname) - 1);
+                advance();
+                if (!accept(TOP_COLONCOLON)) break;
+            }
+            expect(TOP_SEMI, "';' after using directive/declaration");
+            return s;
+        }
         if (!strcmp(w, "goto")) cpp_die(line, "'goto' is not supported yet");
         if (!strcmp(w, "try")) cpp_die(line, "'try'/'catch' (exceptions) are not supported yet");
         if (!strcmp(w, "throw")) cpp_die(line, "'throw' (exceptions) are not supported yet");
         /* label: name ':' (but not '::' and not a declaration) */
-        if (tok_at(1)->kind == TOP_COLON && !typedef_find(w) && !is_type_start_word(w)) {
+        if (tok_at(1)->kind == TOP_COLON && !typedef_find_scoped(w) && !is_type_start_word(w)) {
             cpp_die(line, "labels/'goto' are not supported yet");
         }
         if (is_decl_start()) {
@@ -2000,6 +2314,11 @@ void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap) {
 /* ---- TU parsing ---- */
 static char cur_ns[128];
 static bool cur_extern_c;
+
+static void set_cur_ns(int ns_id) {
+    P->parse_cur_ns = ns_id;
+    cpp_ns_path(P, ns_id, cur_ns, sizeof(cur_ns), false);
+}
 
 static CppFunction *fn_register(void) {
     if (P->nfn == P->fn_cap) {
@@ -2171,6 +2490,8 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     fn->ret = ret;
     fn->is_method = is_out_method;
     fn->is_ctor = is_ctor;
+    fn->ns_id = is_out_method && this_sid >= 0 ? P->structs[this_sid].ns_id
+              : (qns[0] ? cpp_ns_resolve(P, qns, P->parse_cur_ns) : P->parse_cur_ns);
     fn->this_struct = this_sid;
     fn->nparams = d->nparams + this_off;
     if (is_out_method) {
@@ -2269,7 +2590,9 @@ static void parse_general_decl(void) {
         snprintf(g->name, sizeof(g->name), "%s", shortname);
         if (qns[0]) snprintf(g->ns, sizeof(g->ns), "%s", qns);
         else snprintf(g->ns, sizeof(g->ns), "%s", cur_ns);
+        if (qns[0]) { int r_ = cpp_ns_resolve(P, qns, P->parse_cur_ns); if (r_ >= 0) g->ns_id = r_; }
         g->type = type;
+        g->ns_id = P->parse_cur_ns;
         g->init = init;
         g->ctor_args = ctor_args;
         g->nctor_args = has_ctor_args ? nctor_args : -1;
@@ -2294,26 +2617,74 @@ static void parse_tu_items(bool in_block) {
         if (accept(TOP_SEMI)) continue;
         if (is_ident("template"))
             cpp_die(line, "templates are not supported yet (later phase)");
-        if (is_ident("namespace")) {
-            advance();
-            char saved[128];
-            snprintf(saved, sizeof(saved), "%s", cur_ns);
-            if (cur()->kind == TOP_IDENT) {
-                if (cur_ns[0]) strncat(cur_ns, "::", sizeof(cur_ns) - strlen(cur_ns) - 1);
-                strncat(cur_ns, cur()->text, sizeof(cur_ns) - strlen(cur_ns) - 1);
+        if (is_ident("namespace") || (is_ident("inline") && peek_is_namespace())) {
+            bool is_inline = accept_ident("inline");
+            advance(); /* namespace */
+            int saved_ns = P->parse_cur_ns;
+            if (cur()->kind == TOP_LBRACE) {
+                /* anonymous namespace */
+                char aname[64];
+                snprintf(aname, sizeof(aname), "_GLOBAL__N_%d", ++P->anon_counter);
+                int anon = cpp_ns_create(P, saved_ns, aname, false, true);
+                set_cur_ns(anon);
                 advance();
+                parse_tu_items(true);
+                expect(TOP_RBRACE, "'}' after anonymous namespace");
+                set_cur_ns(saved_ns);
+                continue;
             }
-            if (accept(TOP_ASSIGN)) cpp_die(line, "namespace aliases are not supported yet");
+            if (cur()->kind != TOP_IDENT) cpp_die(line, "expected namespace name");
+            char segs[16][128];
+            int nseg = 0;
+            while (cur()->kind == TOP_IDENT && nseg < 16) {
+                snprintf(segs[nseg++], sizeof(segs[0]), "%s", cur()->text);
+                advance();
+                if (cur()->kind == TOP_COLONCOLON) { advance(); continue; }
+                break;
+            }
+            if (accept(TOP_ASSIGN)) {
+                /* namespace alias: namespace X = a::b; */
+                if (nseg != 1) cpp_die(line, "namespace alias must have a single name");
+                char target[256] = "";
+                bool abs_target = accept(TOP_COLONCOLON);
+                if (abs_target) strncat(target, "::", sizeof(target) - strlen(target) - 1);
+                while (cur()->kind == TOP_IDENT) {
+                    if (target[0] && strcmp(target, "::")) strncat(target, "::", sizeof(target) - strlen(target) - 1);
+                    strncat(target, cur()->text, sizeof(target) - strlen(target) - 1);
+                    advance();
+                    if (!accept(TOP_COLONCOLON)) break;
+                }
+                int node = ns_find_or_create(P, saved_ns, segs[0]);
+                P->namespaces[node].alias_target = ns_ensure_path(P, target, saved_ns);
+                expect(TOP_SEMI, "';' after namespace alias");
+                continue;
+            }
             expect(TOP_LBRACE, "'{' after namespace name");
+            int inner = saved_ns;
+            for (int i = 0; i < nseg; i++) {
+                inner = ns_find_or_create(P, inner, segs[i]);
+                if (i == nseg - 1 && is_inline) P->namespaces[inner].is_inline = true;
+                if (P->namespaces[inner].alias_target >= 0)
+                    cpp_die(line, "namespace alias '%s' cannot be reopened", segs[i]);
+            }
+            set_cur_ns(inner);
             parse_tu_items(true);
             expect(TOP_RBRACE, "'}' after namespace");
-            snprintf(cur_ns, sizeof(cur_ns), "%s", saved);
+            set_cur_ns(saved_ns);
             continue;
         }
         if (is_ident("using")) {
             advance();
             if (accept_ident("namespace")) {
-                while (cur()->kind == TOP_IDENT || cur()->kind == TOP_COLONCOLON) advance();
+                char qname[256] = "";
+                if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
+                while (cur()->kind == TOP_IDENT) {
+                    if (qname[0] && strcmp(qname, "::")) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
+                    strncat(qname, cur()->text, sizeof(qname) - strlen(qname) - 1);
+                    advance();
+                    if (!accept(TOP_COLONCOLON)) break;
+                }
+                using_record(P->parse_cur_ns, qname, true);
                 expect(TOP_SEMI, "';' after using directive");
                 continue;
             }
@@ -2370,6 +2741,9 @@ void cpp_parse_tu(const char *path, CppTU *tu) {
     tok_count = 0;
     cur_ns[0] = '\0';
     cur_extern_c = false;
+    tu->nnamespace = 0;
+    cpp_ns_create(tu, -1, "", false, false); /* node 0 = global */
+    tu->parse_cur_ns = 0;
     /* common typedefs */
     typedef_add("size_t", cpp_type_scalar(TY_U64));
     typedef_add("ssize_t", cpp_type_scalar(TY_I64));

@@ -25,19 +25,30 @@ typedef struct CppType {
     uint16_t base;        /* IR BaseType of the element/scalar */
     uint8_t ptr;          /* pointer depth */
     uint8_t is_ref;       /* T& (lowered as a pointer) */
+    uint8_t ref_kind;     /* 0 none, 1 lvalue, 2 rvalue (&&) */
     uint8_t is_const;
+    uint8_t is_volatile;
     uint8_t is_auto;      /* deduced from the initializer at lowering */
     int32_t struct_id;    /* own-struct index or -1 */
     int32_t dims[CPP_MAX_DIMS];
     uint8_t ndims;
 } CppType;
 
+enum CppAccess { CPP_ACC_PUBLIC = 0, CPP_ACC_PRIVATE = 1, CPP_ACC_PROTECTED = 2 };
+
 typedef struct CppField {
     char name[128];
     CppType type;
     uint32_t offset;
     uint32_t size;
+    uint8_t access;       /* enum CppAccess (recorded; enforcement is later) */
 } CppField;
+
+typedef struct CppBase {
+    int struct_id;
+    uint8_t access;
+    bool is_virtual;
+} CppBase;
 
 typedef struct CppStruct {
     char name[128];
@@ -51,12 +62,36 @@ typedef struct CppStruct {
     bool is_union;
     bool is_vector;       /* builtin std::vector<vec_elem> */
     CppType vec_elem;
+    int ns_id;            /* declaring namespace node */
+    CppBase bases[16];
+    int nbases;
+    int dtor_fn;          /* destructor function index or -1 */
+    bool has_virtual;     /* any virtual member (vptr needed at layout) */
+    char friends[16][128];
+    int nfriends;
 } CppStruct;
 
 typedef struct CppConst {
     char name[192];
     int64_t value;
+    int ns_id;
 } CppConst;
+
+/* namespace tree (node 0 = global) */
+typedef struct CppNamespace {
+    char name[128];       /* segment; anonymous: unique "_GLOBAL__N_k" */
+    int parent;
+    int alias_target;     /* namespace alias -> target node, else -1 */
+    bool is_inline;
+    bool is_anonymous;
+} CppNamespace;
+
+/* a recorded using-directive / using-declaration (TU scope) */
+typedef struct CppUsing {
+    int in_ns;            /* namespace the directive appears in */
+    char qname[256];      /* target qualified name (canonical path) */
+    bool is_namespace;    /* using namespace X vs using X::y */
+} CppUsing;
 
 /* expressions */
 enum CppExprKind {
@@ -86,7 +121,7 @@ struct CppExpr {
 enum CppStmtKind {
     CS_BLOCK, CS_DECL, CS_EXPR, CS_IF, CS_WHILE, CS_DO, CS_FOR,
     CS_SWITCH, CS_CASE, CS_BREAK, CS_CONTINUE, CS_RETURN, CS_EMPTY,
-    CS_LABEL
+    CS_LABEL, CS_USING
 };
 
 typedef struct CppStmt CppStmt;
@@ -116,6 +151,8 @@ struct CppStmt {
     bool case_is_default;
     bool is_range_for;    /* CS_FOR: decls[0] is the loop variable */
     char label[128];
+    char using_qname[256]; /* CS_USING target */
+    bool using_is_namespace;
 };
 
 typedef struct CppParam {
@@ -137,6 +174,11 @@ typedef struct CppFunction {
     bool is_method;
     bool is_ctor;
     int this_struct;      /* struct index for methods/ctors, else -1 */
+    int ns_id;            /* declaring namespace node */
+    uint8_t access;       /* enum CppAccess for members */
+    bool is_virtual;
+    bool is_static_member;
+    uint8_t linkage;      /* 0 external, 1 internal (static/anon-ns), 2 inline */
     CppType ret;
     CppParam params[CPP_MAX_PARAMS];
     int nparams;
@@ -160,6 +202,7 @@ typedef struct CppGlobal {
     int nctor_args;
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
+    int ns_id;
     uint32_t off;
     uint32_t size;
     char mangled[256];
@@ -168,6 +211,7 @@ typedef struct CppGlobal {
 typedef struct CppTypedef {
     char name[128];
     CppType type;
+    int ns_id;
 } CppTypedef;
 
 typedef struct CppTU {
@@ -181,6 +225,12 @@ typedef struct CppTU {
     int ntypedef, typedef_cap;
     CppConst *consts;
     int nconst, const_cap;
+    CppNamespace *namespaces;
+    int nnamespace, namespace_cap;
+    int anon_counter;
+    int parse_cur_ns;     /* node id during parsing (for scoped lookup) */
+    CppUsing *usings;
+    int nusing, using_cap;
 } CppTU;
 
 /* arena */
@@ -223,6 +273,11 @@ uint32_t cpp_type_size(const CppType *t);
 uint32_t cpp_type_align(const CppType *t);
 int cpp_struct_find(CppTU *tu, const char *name);
 int64_t cpp_const_lookup(CppTU *tu, const char *name, bool *found);
+/* namespace tree helpers (cpp_parse.c) */
+int cpp_ns_create(CppTU *tu, int parent, const char *name, bool is_inline, bool is_anonymous);
+int cpp_ns_resolve(CppTU *tu, const char *qname, int from_ns);
+void cpp_ns_path(CppTU *tu, int ns_id, char *out, size_t cap, bool for_mangle);
+int cpp_ns_parent(CppTU *tu, int ns_id);
 void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap);
 void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap);
 
