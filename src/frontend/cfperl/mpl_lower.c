@@ -261,7 +261,7 @@ static CType mpl_expr_type(MplLower *l, MplExpr *e) {
     CType number = {.base = mpl_type()};
     if (!e) return number;
     if (e->kind == MPL_E_FIELD) return mpl_field(l, e)->type;
-    if (e->kind == MPL_E_CALL) {
+    if (e->kind == MPL_E_CALL || e->kind == MPL_E_EXTERN) {
         MplExtern *fn = mpl_external(g_unit.prog->externs, e->text);
         if (fn) return fn->result;
     }
@@ -721,6 +721,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
         mpl_label(OP_LABEL, WIRE_NONE, done);
         return mpl_slot_read(result);
     }
+    case MPL_E_EXTERN:
     case MPL_E_CALL:
         return mpl_lower_call(l, e);
     }

@@ -518,6 +518,20 @@ before dereferencing them. The caller must respect the lifetime and
 ownership rules of the C library. A wrong declaration can crash a program.
 Use a fixed-arity C wrapper for variadic functions or structs passed by value.
 
+### Native calls from modules
+
+Declare `extern sub` before calling it in the same source file. Each C
+symbol can be declared once per program. Other modules and the entry
+script can call the Perl wrapper without seeing its extern declarations.
+
+Modules, objects and other dynamic values support signed and unsigned
+integers up to 32 bits, `str`, and `void` results. Arguments are evaluated
+once from left to right. Each `str` argument is a separate NUL-terminated
+copy. A returned string is copied immediately and a null pointer becomes
+`undef`. Use a C adapter for output buffers or library-owned resources.
+Raw pointers, extern structs and 64-bit integer declarations require the
+direct IR path.
+
 ### POD and portable scripts
 
 At the start of a line, ordinary POD directives such as `=head1` begin
@@ -558,8 +572,7 @@ can therefore consume substantial memory. The direct IR path uses
 word-sized integer division and a 1,024-byte buffer per stored concatenation.
 
 This subset omits `eval`, multiple inheritance,
-destructors, autoloading and full Perl context and coercion rules. Programs using
-typed extern declarations currently require the direct IR path.
+destructors, autoloading and full Perl context and coercion rules.
 
 ## Tests
 

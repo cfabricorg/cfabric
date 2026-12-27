@@ -384,6 +384,63 @@ static const char *mpl_length(MplDynamic *d, MplExpr *e) {
     return mpl_fmt("byte_length(%s)", mpl_value(d, e));
 }
 
+/* Dynamic scalars can represent 32-bit integers exactly. Keep raw pointers
+ * and wide integer ABIs on the typed direct path. */
+static const char *mpl_native_type(CType t, int line) {
+    if (mpl_is_string(t)) return "const char *";
+    if (!t.ptr_depth) {
+        switch (t.base) {
+        case TY_VOID: return "void";
+        case TY_I8: return "int8_t";
+        case TY_U8: return "uint8_t";
+        case TY_I16: return "int16_t";
+        case TY_U16: return "uint16_t";
+        case TY_I32: return "int32_t";
+        case TY_U32: return "uint32_t";
+        }
+    }
+    mpl_die(line, "dynamic externs support str, integers up to 32 bits and void results");
+}
+
+static void mpl_native_declarations(MplCode *code, MplExtern *fn) {
+    for (; fn; fn = fn->next) {
+        if (memchr(fn->name.ptr, ':', fn->name.len))
+            mpl_die(fn->line, "expected a C symbol name");
+        mpl_add(code, mpl_fmt("extern %s %.*s(", mpl_native_type(fn->result, fn->line), CF_STR_FMT(fn->name)));
+        if (!fn->arity) mpl_add(code, "void");
+        for (unsigned i = 0; i < fn->arity; i++) {
+            if (i) mpl_add(code, ",");
+            mpl_add(code, mpl_native_type(fn->params[i], fn->line));
+        }
+        mpl_add(code, ");\n");
+    }
+}
+
+/* Sequence conversions before the call. Each C string needs independent
+ * storage because cstr() reuses a single scratch buffer. */
+static const char *mpl_native_call(MplDynamic *d, MplExpr *e) {
+    MplExtern *fn = mpl_external(g_unit.prog->externs, e->text);
+    if (fn->arity != e->nargs)
+        mpl_die(e->line, "%.*s takes %u arguments", CF_STR_FMT(fn->name), fn->arity);
+    unsigned k = d->serial++;
+    MplCode call = {0};
+    mpl_add(&call, "(");
+    for (unsigned i = 0; i < fn->arity; i++) {
+        CType t = fn->params[i];
+        mpl_add(&d->body, mpl_fmt("%s arg%u_%u;\n", mpl_native_type(t, e->line), k, i));
+        mpl_add(&call, mpl_fmt("arg%u_%u=%s(%s),", k, i, mpl_is_string(t) ? "native_text" : "(int64_t)number",
+                               mpl_value(d, e->args[i])));
+    }
+    bool text = mpl_is_string(fn->result);
+    bool empty = !text && fn->result.base == TY_VOID;
+    if (!empty) mpl_add(&call, text ? "native_result(" : "numeric(");
+    mpl_add(&call, mpl_fmt("%.*s(", CF_STR_FMT(fn->name)));
+    for (unsigned i = 0; i < fn->arity; i++)
+        mpl_add(&call, mpl_fmt("%sarg%u_%u", i ? "," : "", k, i));
+    mpl_add(&call, empty ? "),0)" : ")))");
+    return call.data;
+}
+
 static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     CfStr f = e->text;
     MplExpr *a = e->nargs ? e->args[0] : NULL;
@@ -618,6 +675,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
                           mpl_value(d, e->args[i+1]));
         return ref;
     }
+    case MPL_E_EXTERN: return mpl_native_call(d, e);
     case MPL_E_CALL: return mpl_dynamic_call(d, e);
     case MPL_E_INCDEC:
         return mpl_fmt("change(&%s,%d,%d)", mpl_access(d, e->a, true),
@@ -1455,8 +1513,9 @@ static void mpl_dispatchers(MplCode *code, MplDynamic *d, MplProgram *p) {
 }
 
 static void mpl_dynamic_program(MplProgram *p) {
-    if (p->externs) mpl_die(p->externs->line, "cannot combine extern declarations with dynamic values");
+
     MplDynamic d = {0};
+    mpl_native_declarations(&d.globals, p->externs);
     mpl_add(&d.globals, "static MPL_TLS V v__;\n");
     for (unsigned i = 0; i < p->nsubs; i++) {
         MplSub *sub = &p->subs[i];
@@ -1504,6 +1563,7 @@ static void mpl_dynamic_program(MplProgram *p) {
         !(g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP | CLI_DENSITY)))
         mpl_add(&code, "#define MPL_VECTOR_SEARCH 1\n");
     mpl_add(&code, mpl_values);
+    if (p->externs) mpl_add(&code, mpl_native_strings);
     if (d.append) mpl_add(&code, mpl_append);
     if (d.objects) d.hashes = true;
     if (d.arrays || d.hashes) mpl_add(&code, mpl_arrays);

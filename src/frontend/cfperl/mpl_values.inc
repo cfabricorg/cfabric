@@ -3,6 +3,17 @@
  * Aligned references use tag 2 for hash objects and 6 for queues.
  * The program owns a pool so values survive collection growth and getline. */
 #define MPL_C(...) #__VA_ARGS__ "\n"
+static const char mpl_native_strings[] = MPL_C(
+static const char *native_text(V v) {
+    Str *s = bytes(v);
+    char *p = take(s->len + 1);
+    memcpy(p, s->ptr, s->len);
+    p[s->len] = 0;
+    return p;
+}
+static V native_result(const char *p) { return p ? string(p) : 0; }
+);
+
 static const char mpl_values[] =
     "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
     MPL_C(

@@ -381,7 +381,7 @@ static MplExpr *mpl_string_expr(MplLex *lex) {
             MplExpr *field = mpl_expr(MPL_E_FIELD, t.line);
             field->a = var;
             field->text = cf_str_between(key, p);
-            if (!lex->externs) {
+            if (!lex->externs || lex->objects) {
                 lex->dynamic = lex->objects = true;
                 field->b = mpl_literal(field->text, t.line);
             }
@@ -589,8 +589,9 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
             if (hash) mpl_expect_sym(lex, "}");
             else mpl_expect_sym(lex, "]");
         } else if (mpl_is_sym(lex, "(")) {
-            e->kind = MPL_E_CALL;
-            if (MPL_IS(e->text, "index") || MPL_IS(e->text, "read") || MPL_IS(e->text, "unpack"))
+            e->kind = mpl_external(lex->externs, e->text) ? MPL_E_EXTERN : MPL_E_CALL;
+            if (e->kind == MPL_E_CALL &&
+                (MPL_IS(e->text, "index") || MPL_IS(e->text, "read") || MPL_IS(e->text, "unpack")))
                 lex->dynamic = true;
             mpl_parse_args(lex, e);
         } else if (MPL_IS(e->text, "shift") && (mpl_is_sym(lex, ";") || mpl_is_sym(lex, "}") ||
@@ -724,7 +725,7 @@ static MplExpr *mpl_parse_unary(MplLex *lex) {
         bool braces = mpl_accept_sym(lex, "{");
         MplExpr *field = mpl_expr(MPL_E_FIELD, line);
         field->a = e;
-        if (braces && !lex->externs) {
+        if (braces && (!lex->externs || lex->objects)) {
             lex->dynamic = lex->objects = true;
             field->b = mpl_parse_expr(lex);
             if (field->b->kind == MPL_E_VAR && !strchr("$@%", field->b->text.ptr[0]))
@@ -1161,7 +1162,8 @@ static void mpl_infer_params(MplSub *sub) {
 static void mpl_parse_sub(MplLex *lex, MplProgram *out) {
     int line = lex->t.line;
     mpl_next(lex);   /* sub */
-    if (lex->t.kind != MPL_T_ID) mpl_die(line, "expected a subroutine name");
+    if (lex->t.kind != MPL_T_ID && !(lex->objects && lex->t.kind == MPL_T_KW))
+        mpl_die(line, "expected a subroutine name");
     if (out->nsubs >= MPL_MAX_FUNCS)
         mpl_die(line, "too many subroutines (limit %d)", MPL_MAX_FUNCS);
     MplSub *sub = &out->subs[out->nsubs++];
@@ -1688,8 +1690,20 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
             m->top[i]->package = lex.package;
         }
     }
+    /* Calls bind to declarations in their own file. The generated program
+     * has one C symbol table, so reject duplicates across units too. */
+    for (unsigned i = 0; i < out->nsubs; i++)
+        if (out->subs[i].unit == unit && mpl_external(lex.externs, out->subs[i].name))
+            mpl_die(out->subs[i].line, "subroutine conflicts with extern declaration");
+    for (MplExtern *fn = lex.externs, *next; fn; fn = next) {
+        next = fn->next;
+        if (mpl_external(out->externs, fn->name))
+            mpl_die(fn->line, "duplicate extern '%.*s'", CF_STR_FMT(fn->name));
+        fn->next = out->externs;
+        out->externs = fn;
+    }
     if (unit) {
-        if (lex.externs) mpl_die(lex.line, "extern declarations in modules are unsupported");
+        if (lex.nrecords) mpl_die(lex.line, "extern structs in modules are unsupported");
         MplStmt *last = m->ntop ? m->top[m->ntop - 1] : NULL;
         if (!last || (m->nloads && m->loads[m->nloads-1].at == m->ntop) || last->kind != MPL_S_EXPR ||
             last->e->kind != MPL_E_NUM || !last->e->num)
@@ -1697,12 +1711,8 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
         m->ntop--;
         return;
     }
-    out->externs = lex.externs;
     out->records = lex.records;
     out->nrecords = lex.nrecords;
-    for (unsigned i = 0; i < out->nsubs; i++)
-        if (mpl_external(out->externs, out->subs[i].name))
-            mpl_die(out->subs[i].line, "subroutine conflicts with extern declaration");
     out->dynamic = lex.dynamic || (!lex.externs && lex.stored_text && (lex.needs_numeric || out->nsubs));
 }
 

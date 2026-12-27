@@ -133,6 +133,24 @@ def check_modules(tmp):
     script('use lib "lib"; sub add { return 1; } use Test::Math;', error="conflicting import")
     script('use lib "lib"; use Test::Math; sub add { return 1; }', error="conflicts with import")
 
+    write(lib / "Test", "Native.pm", """
+        package Test::Native;
+        use strict;
+        use warnings;
+        extern sub strcmp($a: str, $b: str) -> i32;
+        extern sub strchr($s: str, $c: i32) -> str;
+        sub before { strcmp(shift, shift) < 0 }
+        sub tail { strchr($_[0], $_[1]) }
+        1;
+    """)
+    script('use lib "lib"; use Test::Native; sub strcmp { 7 } '
+           'print Test::Native::before("abc","xyz"), strcmp(), Test::Native::tail("abc",98), '
+           'defined(Test::Native::tail("abc",120));', "17bc0")
+    script('use lib "lib"; use Test::Native; print strchr("x",120);', error="unknown function")
+    script('use lib "lib"; use Test::Native; extern sub strcmp() -> i32;', error="duplicate extern")
+    script('package Foo; extern sub f() -> ptr;', error="dynamic externs")
+    script('package Foo; extern sub f($x: i32) -> i32; f();', error="takes 1")
+
     path = write(entry, "native.pl", 'use lib "lib"; use Test::Order; use Test::Client qw(product); '
                  'print Test::Order::number(), " ", product();')
     exe = root / "native"
@@ -1667,6 +1685,26 @@ def check(tmp):
     assert r.returncode == 0, r.stderr
     subprocess.run([os.environ.get("CC", "cc"), shim, obj, "-o", exe], check=True)
     assert subprocess.check_output([exe], timeout=10) == b"-5 37 test ABCD 32 -1 65535 42 ok"
+    count += 1
+    write(tmp, "Native.pm", """
+        package Native;
+        extern sub small($x: i8) -> i8;
+        extern sub medium($x: u16) -> u16;
+        extern sub echo_string($s: str) -> str;
+        extern sub touch() -> void;
+        sub new { bless { text => $_[1] }, $_[0] }
+        sub show {
+            my $self = shift;
+            touch();
+            print small(255), " ", medium(-1), " ", echo_string($self->{text});
+        }
+        1;
+    """)
+    native = write(tmp, "native.pl", 'require "Native.pm"; Native->new("ok")->show();')
+    r = compiler("-c", "-o", obj, native)
+    assert r.returncode == 0, r.stderr
+    subprocess.run([os.environ.get("CC", "cc"), shim, obj, "-o", exe], check=True)
+    assert subprocess.check_output([exe], timeout=10) == b"-1 65535 ok"
     count += 1
     for source, needle in [
         ("extern sub f() -> ptr<Absent>;", "unknown extern struct"),
