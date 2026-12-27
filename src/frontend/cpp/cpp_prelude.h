@@ -783,6 +783,8 @@ static const char cf_prelude_system_error[] =
     "  string _M_msg;\n"
     "  system_error(error_code ec) : _M_code(ec), _M_msg(ec.message()) {}\n"
     "  system_error(error_code ec, const char *msg) : _M_code(ec), _M_msg(msg) {}\n"
+    "  system_error(error_code ec, const string &msg) : _M_code(ec), _M_msg(msg) {}\n"
+    "  system_error(int ev, const error_category &ecat, const string &msg) : _M_code(ev, ecat), _M_msg(msg) {}\n"
     "  system_error(int ev, const error_category &ecat, const char *msg) : _M_code(ev, ecat), _M_msg(msg) {}\n"
     "  system_error(int ev, const error_category &ecat) : _M_code(ev, ecat), _M_msg(error_code(ev, ecat).message()) {}\n"
     "  const error_code &code() const { return _M_code; }\n"
