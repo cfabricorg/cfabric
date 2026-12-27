@@ -369,14 +369,33 @@ SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
 SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line) {
     if (!sw_mutable_collection(p, v)) sw_die(line, "remove requires a mutable array");
     sw_expect_sym(p, "(");
+    if (strcmp(name, "remove") && !sw_accept_sym(p, ")")) {
+        uint16_t count = sw_int_wire(p, sw_expr(p, 1), name, line);
+        sw_expect_sym(p, ")");
+        uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, count, v.w[1], WIRE_NONE, 0);
+        uint32_t ok = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+        /* The retained window shares immutable storage with earlier snapshots. */
+        uint16_t base = v.w[0];
+        if (!strcmp(name, "removeFirst")) {
+            int width = sw_type_nvals(p, p->types[v.type].inner);
+            uint16_t skip = sw_node(OP_MUL, FLAG_PURE, 0, count, sw_const(width), WIRE_NONE, 0);
+            base = sw_array_elem_addr(p, base, skip, line);
+        }
+        uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], count, WIRE_NONE, 0);
+        sw_lv_store_wires(p, v, (SwVal){.type = v.type, .n = 2, .w = {base, size}}, line);
+        return sw_void_value();
+    }
     SwVal index = {.type = SW_TYPE_INT, .n = 1};
     if (!strcmp(name, "remove")) {
         sw_expect_word(p, "at");
         sw_expect_sym(p, ":");
         index = sw_expr(p, 1);
+        sw_expect_sym(p, ")");
     } else if (!strcmp(name, "removeFirst")) index.w[0] = sw_const(0);
     else index.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1), WIRE_NONE, 0);
-    sw_expect_sym(p, ")");
     uint16_t i = sw_value_array_index(p, v, index, line);
     int elem = p->types[v.type].inner;
     SwVal removed = {.type = elem, .n = sw_type_nvals(p, elem)};
