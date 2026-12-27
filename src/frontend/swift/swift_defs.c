@@ -4936,12 +4936,12 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
                 continue;
             }
             int value = sw_is_optional(p, type) ? p->types[type].inner : type;
-            if (f == &ac->init && sw_is_protocol(p, value)) {
+            if (sw_is_protocol(p, value)) {
                 sw_resolve_parent(p, &p->protocols[p->types[value].ref]);
                 SwProtocol *sendable = sw_protocol_find(p, "Sendable");
                 if (sendable && p->protocols[p->types[value].ref].inherits[sendable - p->protocols])
                     continue;
-                sw_die(line, "actor initializer protocol must inherit Sendable");
+                sw_die(line, "actor %s protocol must inherit Sendable", f == &ac->init ? "initializer" : kind);
             }
             if (sw_is_actor(p, type)) continue;
             /* Aggregate layout can still depend on later declarations.

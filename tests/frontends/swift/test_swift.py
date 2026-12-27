@@ -6345,6 +6345,25 @@ print(other == nil, state.count, n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_protocol_args():
+    source = r"""protocol Provider: Sendable { func code() -> Int }
+struct Local: Provider { let n: Int; func code() -> Int { n } }
+actor Runner {
+    func call(_ provider: any Provider) -> Int { provider.code() }
+}
+let runner = Runner()
+let provider: any Provider = Local(n: 30)
+print(await runner.call(provider))
+print(await runner.call(Local(n: 42)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "30\n42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9593,6 +9612,7 @@ def run_fast_tier(s2_cases):
     check_actor_array_reply()
     check_wide_actor_reply()
     check_actor_writeback()
+    check_actor_protocol_args()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -9884,6 +9904,8 @@ def run_fast_tier(s2_cases):
          "'inout' parameters are only supported on free functions"),
         ("protocol P { func f(_ a: inout [Int]) }; print(1)",
          "'inout' parameters are only supported on free functions"),
+        ("protocol Unsafe {}; actor Runner { func call(_ p: any Unsafe) -> Int { 1 } }",
+         "actor method protocol must inherit Sendable"),
         ("actor A { init() {}; func f(_ a: inout [Int]) { } }; print(1)",
          "actor 'A' method parameters must be Int"),
         ("actor A { func f(_ n: inout Int) -> Int { return n } }; let a = A(); "

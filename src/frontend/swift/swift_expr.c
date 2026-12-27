@@ -1466,6 +1466,11 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_UINT8: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT32: case SW_T_UINT64: return 1;
     case SW_T_FLOAT: case SW_T_DOUBLE: case SW_T_DATA: case SW_T_STRING:
     case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
+    case SW_T_PROTOCOL: {
+        SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+        return !(g_cf.cli_flags & CLI_VERILOG) && sendable &&
+               p->protocols[p->types[type].ref].inherits[sendable - p->protocols];
+    }
     case SW_T_DICT:
         /* Dictionary updates replace the table. Both keys and values
          * must be safe to share with a queued actor message. */
