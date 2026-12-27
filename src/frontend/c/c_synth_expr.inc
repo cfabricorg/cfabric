@@ -478,6 +478,8 @@ static uint16_t quad_truth(uint16_t address) {
     return emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_NE, bits, WIRE_NONE, WIRE_NONE, 0);
 }
 
+static uint16_t wide_slot(void);
+
 static uint16_t convert_quad(uint16_t wire, CType from, CType to) {
     if (ty_is_quad(from) && ty_is_quad(to)) return wire;
     if (ty_is_ptr_or_arr(from) || ty_is_ptr_or_arr(to) || ty_is_struct(from) || ty_is_struct(to))
@@ -505,8 +507,9 @@ static uint16_t convert_quad(uint16_t wire, CType from, CType to) {
                             wire, WIRE_NONE, WIRE_NONE);
         }
         CType integer = make_type(ty_is_unsigned(to) ? TY_U64 : TY_I64);
+        uint16_t dst = ty_is_wide_int(integer) ? wide_slot() : WIRE_NONE;
         uint16_t r = x87_node(ty_is_unsigned(to) ? X87_TO_U64 : X87_TO_I64,
-                              FLAG_PURE, wire, WIRE_NONE, WIRE_NONE);
+                              FLAG_PURE, wire, WIRE_NONE, dst);
         return coerce_wire(r, integer, to);
     }
     const char *symbol;
@@ -1470,7 +1473,8 @@ static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, co
     /* imm: declared return kind (0 void, 1 int/ptr, 2 f64, 3 f32). Backends
      * that need an exact callee signature (Wasm call_indirect) use it; the
      * fixed-register backends ignore it. */
-    g_cf.nodes[call_w].imm = wide != WIRE_NONE ? 8
+    g_cf.nodes[call_w].imm = g_cf.target_arch == ARCH_X86 && ty_is_quad(sig->ret_type) ? 12
+                           : wide != WIRE_NONE ? 8
                            : (sig->ret_type.base == TY_VOID) ? 0
                            : ty_is_f32(sig->ret_type) ? 3
                            : ty_is_float(sig->ret_type) ? 2 : 1;

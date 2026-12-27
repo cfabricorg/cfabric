@@ -936,8 +936,8 @@ static uint16_t coerce_wire(uint16_t w, CType from, CType to) {
         return coerce_wire(lo, make_type(TY_U64), to);
     }
     if (cf_type_is_complex(from) || cf_type_is_complex(to)) return complex_coerce(w, from, to);
-    if (ty_is_wide_int(from) || ty_is_wide_int(to)) return convert_wide(w, from, to);
     if (ty_is_quad(from) || ty_is_quad(to)) return convert_quad(w, from, to);
+    if (ty_is_wide_int(from) || ty_is_wide_int(to)) return convert_wide(w, from, to);
     if (from.ptr_depth > 0 || from.is_array) {
         if (to.ptr_depth > 0 || to.is_array) return w;
         if (to.base == TY_BOOL) {

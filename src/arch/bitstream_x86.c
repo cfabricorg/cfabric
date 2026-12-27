@@ -351,16 +351,14 @@ static void emit_prologue(IPCore *core) {
     int rp = 0;
     for (uint8_t p = 0; p < core->num_params; p++) {
         CType pty = g_cf.param_types[core->param_offset + p];
-        if (ty_is_wide_int(pty)) {
-            /* 64-bit integers arrive as two words and live in their own frame
-             * object, exactly like `long double`. */
+        if (ty_is_wide_int(pty) || ty_is_quad(pty)) {
             uint32_t qoff = g_cf.body_params[core->body_param_offset + p].quad_offset;
             int32_t d = local_disp(qoff);
-            mov_rm(X_EAX, X_EBP, -1, 0, src);
-            mov_mr(X_EBP, -1, 0, d, X_EAX);
-            mov_rm(X_EAX, X_EBP, -1, 0, src + 4);
-            mov_mr(X_EBP, -1, 0, d + 4, X_EAX);
-            src += 8;
+            for (unsigned off = 0; off < cf_type_size(pty); off += 4) {
+                mov_rm(X_EAX, X_EBP, -1, 0, src);
+                mov_mr(X_EBP, -1, 0, d + off, X_EAX);
+                src += 4;
+            }
             continue;
         }
         uint8_t phys = core->slots[p].phys;
@@ -510,7 +508,7 @@ static bool x86_handles_fp(uint8_t op) {
     switch (op) {
     case OP_CONST: case OP_FFLOP_RD: case OP_FFLOP_WR: case OP_RET:
     case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
-    case OP_FMIN: case OP_FMAX:
+    case OP_X87: case OP_FMIN: case OP_FMAX:
     case OP_FNEG: case OP_FABS: case OP_FSQRT: case OP_FCMP:
     case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
     case OP_F32_TO_F64: case OP_F64_TO_F32:
@@ -524,6 +522,103 @@ static bool x86_handles_fp(uint8_t op) {
 }
 
 /* --- Per-core emission ------------------------------------------------------ */
+static void load_extended(uint16_t wire) {
+    unsigned src = load_int_op(wire, X_EAX);
+    eb(0xdb); modrm_mem(5, src, -1, 0, 0); /* fldt */
+}
+
+static void store_extended(unsigned dst) {
+    eb(0xdb); modrm_mem(7, dst, -1, 0, 0); /* fstpt */
+    eb(0x66); eb(0xc7); modrm_mem(0, dst, -1, 0, 10); e16(0);
+}
+
+/* Exact powers of two as binary32 constants, consumed directly from esp. */
+static void x87_bias(unsigned exponent, unsigned operation) {
+    eb(0x68); e32((127u + exponent) << 23);
+    eb(0xd8); modrm_mem(operation, X_ESP, -1, 0, 0);
+    eb(0x83); eb(0xc4); eb(4);
+}
+
+static void emit_extended(const Node *n) {
+    switch (n->aux) {
+    case X87_ADD: case X87_SUB: case X87_MUL: case X87_DIV: {
+        static const uint8_t pop[] = {0xc1, 0xe9, 0xc9, 0xf9};
+        load_extended(n->in0);
+        load_extended(n->in1);
+        eb(0xde); eb(pop[n->aux - X87_ADD]);
+        break;
+    }
+    case X87_NEG:
+        load_extended(n->in0);
+        eb(0xd9); eb(0xe0);
+        break;
+    case X87_TRUTH: case X87_CMP_EQ: case X87_CMP_NE:
+    case X87_CMP_LT: case X87_CMP_LE: case X87_CMP_GT: case X87_CMP_GE: {
+        static const uint8_t cond[] = {4, 5, 2, 6, 7, 3};
+        unsigned cc = n->aux == X87_TRUTH ? CC_NE : n->aux - X87_CMP_EQ;
+        if (n->aux == X87_TRUTH) { eb(0xd9); eb(0xee); } /* fldz */
+        else load_extended(n->in1);
+        load_extended(n->in0);
+        eb(0xda); eb(0xe9); /* fucompp */
+        eb(0xdf); eb(0xe0); eb(0x9e); /* fnstsw ax; sahf */
+        setcc_r8(cond[cc], X_ECX);
+        if (cc == CC_NE || cc == CC_EQ || cc == CC_LT || cc == CC_LE) {
+            setcc_r8(cc == CC_NE ? 10 : 11, X_EDX);
+            eb(cc == CC_NE ? 0x08 : 0x20); modrm_rr(X_EDX, X_ECX);
+        }
+        eb(0x0f); eb(0xb6); modrm_rr(X_EAX, X_ECX);
+        store_int_dst(n, X_EAX);
+        return;
+    }
+    case X87_FROM_F32: case X87_FROM_F64:
+        fp_load(fp_disp(&g_cf.nodes[n->in0]), n->aux == X87_FROM_F32);
+        break;
+    case X87_TO_F32: case X87_TO_F64:
+        if (n->reg == REG_NONE) return;
+        load_extended(n->in0);
+        fp_store(dst_fp_disp(n), n->aux == X87_TO_F32);
+        return;
+    case X87_FROM_I64: case X87_FROM_U64: {
+        unsigned src = load_int_op(n->in0, X_EAX);
+        eb(0xdf); modrm_mem(5, src, -1, 0, 0); /* fildq */
+        if (n->aux == X87_FROM_U64) {
+            eb(0x83); modrm_mem(7, src, -1, 0, 4); eb(0);
+            uint32_t positive = short_jcc(9);
+            x87_bias(64, 0);
+            patch_short(positive);
+        }
+        break;
+    }
+    case X87_TO_I64: case X87_TO_U64: {
+        load_extended(n->in0);
+        unsigned dst = load_int_op(n->in2, X_ECX);
+        /* Truncate before rebiasing unsigned values into the signed range. */
+        eb(0x83); eb(0xec); eb(4);
+        eb(0xd9); modrm_mem(7, X_ESP, -1, 0, 0);
+        mov_rm(X_EAX, X_ESP, -1, 0, 0);
+        eb(0x66); eb(0x0d); e16(0x0c00);
+        eb(0x66); eb(0x89); modrm_mem(X_EAX, X_ESP, -1, 0, 2);
+        eb(0xd9); modrm_mem(5, X_ESP, -1, 0, 2);
+        if (n->aux == X87_TO_U64) {
+            eb(0xd9); eb(0xfc); /* frndint */
+            x87_bias(63, 4);
+        }
+        eb(0xdf); modrm_mem(7, dst, -1, 0, 0); /* fistpq */
+        eb(0xd9); modrm_mem(5, X_ESP, -1, 0, 0);
+        eb(0x83); eb(0xc4); eb(4);
+        if (n->aux == X87_TO_U64) {
+            eb(0x81); modrm_mem(6, dst, -1, 0, 4); e32(0x80000000u);
+        }
+        store_int_dst(n, dst);
+        return;
+    }
+    default: cf_die(0, "IA-32: unknown x87 operation");
+    }
+    unsigned dst = load_int_op(n->in2, X_ECX);
+    store_extended(dst);
+    store_int_dst(n, dst);
+}
+
 static void emit_core_code(IPCore *core) {
     emit_prologue(core);
     core->body_offset = s_off;
@@ -1245,7 +1340,7 @@ static void emit_core_code(IPCore *core) {
                 .wire = n->in0,
                 .idx  = n->aux,
                 .wide = n->imm == 8,   /* 64-bit integer: two words on the stack */
-                .bytes = n->imm < 0 ? (uint32_t)(-n->imm) : 0,  /* struct by value */
+                .bytes = (n->aux & ARG_QUAD) ? 12 : n->imm < 0 ? (uint32_t)(-n->imm) : 0,  /* struct by value */
             };
             break;
 
@@ -1346,7 +1441,12 @@ static void emit_core_code(IPCore *core) {
                           (uint32_t)n->imm);
             }
             if (cleanup) { eb(0x81); eb(0xC4); e32(cleanup); } /* add esp, cleanup */
-            if (n->in2 != WIRE_NONE) {
+            if (n->in2 != WIRE_NONE &&
+                (op == OP_CALL_IND ? n->imm == 12 :
+                 op == OP_EXTERN_CALL ? ty_is_quad(g_cf.externs[n->imm].ret_type) :
+                                        ty_is_quad(g_cf.cores[n->imm].ret_type))) {
+                store_extended(load_int_op(n->in2, X_ECX));
+            } else if (n->in2 != WIRE_NONE) {
                 /* 64-bit integer result in edx:eax, stored into its slot. */
                 uint32_t slot = load_int_op(n->in2, X_ECX);
                 if (slot != X_ECX) mov_rr(X_ECX, (uint8_t)slot);
@@ -1366,6 +1466,11 @@ static void emit_core_code(IPCore *core) {
         }
 
         case OP_RET:
+            if (n->in0 != WIRE_NONE && ty_is_quad(core->ret_type)) {
+                load_extended(n->in0);
+                emit_epilogue();
+                break;
+            }
             if (n->in0 != WIRE_NONE && n->imm == 8) {
                 /* 64-bit integer result: low word in eax, high word in edx. */
                 uint32_t base = load_int_op(n->in0, X_ECX);
@@ -1667,7 +1772,7 @@ static void emit_core_code(IPCore *core) {
             break;
         }
         case OP_X87:
-            cf_die(0, "IA-32: x87 lowering is not implemented yet");
+            emit_extended(n);
             break;
 
         default:

@@ -1812,9 +1812,9 @@ static inline bool cf_uses_arm_quad(void) {
     return cf_uses_quad() && g_cf.target_arch == ARCH_ARM64;
 }
 
-/* x86-64 x87 extended precision: 80-bit values in 16-byte slots. */
+/* x87 extended precision occupies 12 bytes on IA-32 and 16 on x64. */
 static inline bool cf_uses_x87_quad(void) {
-    return cf_uses_quad() && g_cf.target_arch == ARCH_X64;
+    return cf_uses_quad() && (g_cf.target_arch == ARCH_X64 || g_cf.target_arch == ARCH_X86);
 }
 
 static inline bool cf_core_has_quad_abi(const IPCore *core) {
