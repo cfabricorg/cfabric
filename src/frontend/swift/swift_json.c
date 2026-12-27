@@ -351,8 +351,10 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
         for (int i = 0; i < 2; i++)
             text.w[i] = sw_node(OP_MUX, FLAG_PURE, 0, yes.w[i], no.w[i], v.w[0], 0);
     } else {
-        if (t.kind != SW_T_INT && t.kind != SW_T_INT64 && t.kind != SW_T_UINT64) sw_die(line, "unsupported JSONEncoder field type");
-        text = sw_int_to_string(p, v.w[0], t.kind == SW_T_UINT64, line);
+        int is_unsigned = t.kind == SW_T_UINT8 || t.kind == SW_T_UINT32 || t.kind == SW_T_UINT64;
+        if (!is_unsigned && t.kind != SW_T_INT && t.kind != SW_T_INT32 && t.kind != SW_T_INT64)
+            sw_die(line, "unsupported JSONEncoder field type");
+        text = sw_int_to_string(p, v.w[0], is_unsigned, line);
     }
     uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
     json_room(data->w[1], text.w[1], line);
