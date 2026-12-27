@@ -8879,6 +8879,22 @@ print(offsets[0])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_trim_charset():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let s = "last: -42é"
+print(s.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: " :-é")))
+print("   foo ".dropFirst(1).trimmingCharacters(in: .whitespaces))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\nfoo\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12275,6 +12291,7 @@ def run_fast_tier(s2_cases):
     check_interpolate_slice()
     check_array_flatmap()
     check_range_filter()
+    check_trim_charset()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

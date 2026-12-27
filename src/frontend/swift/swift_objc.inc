@@ -371,6 +371,28 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
     return value;
 }
 
+static SwVal sw_foundation_trim_set(SwiftParser *p, SwVal text, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "charactersIn");
+    SwVal characters = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, ")");
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "custom CharacterSet trimming requires native macOS");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t str = sw_nsstring_object(p, text, line);
+    uint16_t chars = sw_nsstring_object(p, characters, line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCharacterSet");
+    uint16_t set = sw_objc_send(p, "NSCharacterSet", "characterSetWithCharactersInString:", cls, &chars, 1);
+    uint16_t trimmed = sw_objc_send(p, NULL, "stringByTrimmingCharactersInSet:", str, &set, 1);
+    SwVal result = sw_nsstring_copy(p, trimmed, SW_TYPE_STRING, line);
+    sw_objc_send(p, NULL, "release", chars, NULL, 0);
+    sw_objc_send(p, NULL, "release", str, NULL, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
+}
+
 static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "of");

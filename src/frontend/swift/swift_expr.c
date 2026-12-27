@@ -5097,6 +5097,8 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_string_split(p, v, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
+            !strcmp(field, "trimmingCharacters")) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
             if (!strcmp(field, "startIndex") || !strcmp(field, "endIndex")) {
                 int type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
@@ -5220,6 +5222,10 @@ SwVal sw_postfix(SwiftParser *p) {
                     sw_die(line, "expected in: for trimmingCharacters");
                 sw_next(&p->lex);
                 sw_expect_sym(p, ":");
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "CharacterSet")) {
+                    v = sw_foundation_trim_set(p, v, line);
+                    continue;
+                }
                 sw_expect_sym(p, ".");
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected a character set");
                 const char *set = p->lex.t.text;

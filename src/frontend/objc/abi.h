@@ -126,6 +126,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"numberWithLong:", "NSNumber", '@', "q", false},
         {"numberWithDouble:", "NSNumber", '@', "d", false},
         {"length", NULL, 'Q', "", false},
+        {"characterSetWithCharactersInString:", "NSCharacterSet", '@', "@", false},
+        {"stringByTrimmingCharactersInSet:", NULL, '@', "@", false},
         {"substringToIndex:", NULL, '@', "Q", false},
         {"lengthOfBytesUsingEncoding:", NULL, 'Q', "Q", false},
         {"stringByReplacingOccurrencesOfString:withString:", NULL, '@', "@@", false},
