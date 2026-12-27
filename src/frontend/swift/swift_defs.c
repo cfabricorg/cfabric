@@ -3044,6 +3044,25 @@ static void sw_resolve_functions(SwiftParser *p, unsigned first) {
     p->lex = saved;
 }
 
+static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner_type, int declare);
+
+/* The receiver is a concrete tagged value. Keep methods on distinct
+ * Wrapped types separate, including their generated core names. */
+static void sw_optional_extension(SwiftParser *p, int declare) {
+    sw_expect_word(p, "Optional");
+    sw_expect_word(p, "where");
+    sw_expect_word(p, "Wrapped");
+    sw_expect_sym(p, "==");
+    int wrapped = sw_parse_type(p);
+    int owner = sw_type_intern(p, SW_T_OPTIONAL, 0, wrapped);
+    char name[48];
+    snprintf(name, sizeof(name), "Optional_%d", wrapped);
+    int saved = p->type_scope;
+    p->type_scope = owner;
+    sw_builtin_members(p, name, owner, declare);
+    p->type_scope = saved;
+}
+
 static void sw_resolve_extensions(SwiftParser *p) {
     SwLexer saved = p->lex;
     for (int i = 0; i < p->extension_count; i++) {
@@ -3052,6 +3071,10 @@ static void sw_resolve_extensions(SwiftParser *p) {
         p->lex.line = ext.line;
         p->lex.t = ext.t;
         sw_next(&p->lex);
+        if (!strcmp(p->lex.t.text, "Optional")) {
+            sw_optional_extension(p, 1);
+            continue;
+        }
         SwGenericType *gt = sw_gen_type_find(p, p->lex.t.text);
         if (!gt || gt->kind != 1)
             sw_die(ext.line, "constrained extension requires a generic struct '%s'", p->lex.t.text);
@@ -3611,8 +3634,14 @@ static int sw_constrained_extension(SwiftParser *p, int declare) {
     SwLexer look = p->lex;
     sw_next(&look);
     if (look.t.kind != SW_ID) return 0;
+    int optional = !strcmp(look.t.text, "Optional");
     sw_next(&look);
     if (look.t.kind != SW_ID || strcmp(look.t.text, "where")) return 0;
+    if (!declare && optional) {
+        sw_next(&p->lex);
+        sw_optional_extension(p, 0);
+        return 1;
+    }
     if (declare) {
         if (p->extension_count == SW_MAX_FUNCS) sw_die(p->lex.line, "too many constrained extensions");
         p->extensions[p->extension_count++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
@@ -3646,10 +3675,11 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
     while (!sw_accept_sym(p, "}")) {
         int file = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "fileprivate")
                    ? sw_source_file(p->lex.t.line) : 0;
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private"))
+        int restricted = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private");
+        if (restricted && p->types[owner_type].kind != SW_T_OPTIONAL)
             sw_die(p->lex.t.line, "private built-in extension members are unsupported");
         sw_access_modifier(p);
-        if (!file && sw_static_member(p, owner_type, owner_name, declare)) continue;
+        if (!file && p->types[owner_type].kind != SW_T_OPTIONAL && sw_static_member(p, owner_type, owner_name, declare)) continue;
         if (!file && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             sw_next(&p->lex);
             SwToken method = p->lex.t;
@@ -3664,6 +3694,7 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
                 if (i == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
                     sw_die(method.line, "too many built-in extension methods");
                 p->builtin_method_owner[i] = owner_type;
+                p->builtin_private_file[i] = restricted ? sw_source_file(method.line) : 0;
                 SwFunc *m = &p->builtin_methods[p->builtin_method_count++];
                 sw_store_callable(m, method.text, g_cf.core_count++, NULL, NULL, 0, 0, 0);
                 unsigned count;

@@ -562,6 +562,7 @@ typedef struct {
     int extension_count;
     int builtin_method_count;
     int builtin_method_owner[SW_MAX_METHODS];
+    int builtin_private_file[SW_MAX_METHODS];
     char builtin_method_labels[SW_MAX_METHODS][16][48];
     SwFunc builtin_methods[SW_MAX_METHODS];
     int string_getter_count;

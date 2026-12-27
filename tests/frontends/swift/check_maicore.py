@@ -251,6 +251,27 @@ print(AgentExecutionScope.directory.path == base)
     print("AgentExecutionScope directory binding and restoration matched swiftc", flush=True)
 
 
+def compare_usage_merge(sources, tmp):
+    models = (sources / "AgentModels.swift").read_text()
+    budget = (sources / "AgentRunBudget.swift").read_text()
+    start = models.index("public struct TokenUsage:")
+    end = models.index("  private enum CodingKeys", start)
+    ext = budget.index("extension Optional where Wrapped == TokenUsage")
+    main = tmp / "main.swift"
+    main.write_text(models[start:end] + "}\n" + budget[ext:budget.index("\n}", ext) + 2] + """
+let a: TokenUsage? = TokenUsage(inputTokens: 5, outputTokens: 3, cachedTokens: 1)
+let b: TokenUsage? = TokenUsage.estimated(inputTokens: 9, outputTokens: 2)
+let missing: TokenUsage? = nil
+let total = a.merging(b)!
+print(total.inputTokens, total.outputTokens, total.totalTokens, total.cachedTokens ?? -1, total.reasoningTokens ?? -1, total.isEstimated)
+print(missing.merging(a)!.totalTokens, b.merging(missing)!.totalTokens, missing.merging(missing) == nil)
+""")
+    reference, result = compare_output(main, tmp, "usage-merge")
+    if result != reference or result != ["14 5 19 1 -1 true", "8 11 true"]:
+        raise SystemExit(f"TokenUsage merge mismatch: {reference!r} vs {result!r}")
+    print("Optional TokenUsage merging matched swiftc", flush=True)
+
+
 def compare_launch_gate(sources, tmp):
     tools = (sources / "AgentRuntime+Tools.swift").read_text()
     start = tools.index("private final class LaunchGate")
@@ -746,6 +767,7 @@ def main():
         compare_command_host(core, tmp)
         compare_tool_names(core, tmp)
         compare_chat_records(core, tmp)
+        compare_usage_merge(core, tmp)
         if sys.platform == "darwin":
             compare_launch_gate(core, tmp)
             compare_redaction_rule(core, tmp)

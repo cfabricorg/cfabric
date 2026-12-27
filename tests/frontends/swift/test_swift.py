@@ -5342,6 +5342,34 @@ print(workspace.changes, number)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_opt_ext():
+    source = r"""extension Optional where Wrapped == Int {
+    func merging(_ other: Int?) -> Int? {
+        guard let other else { return self }
+        guard let current = self else { return other }
+        return sum(current, other)
+    }
+    private func sum(_ lhs: Int, _ rhs: Int) -> Int { lhs + rhs }
+}
+extension Optional where Wrapped == Bool {
+    func merging(_ other: Bool) -> Bool { self ?? other }
+}
+let a: Int? = 5
+let b: Int? = nil
+let c: Bool? = nil
+print(a.merging(7) ?? -1, a.merging(b) ?? -1, b.merging(a) ?? -1, c.merging(true))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "12 5 5 true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source + "print(a.sum(2, 4))")
+    assert r.returncode != 0 and "private Optional method" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8543,6 +8571,7 @@ def run_fast_tier(s2_cases):
     check_enum_literal()
     check_constrained()
     check_template_inout()
+    check_opt_ext()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
