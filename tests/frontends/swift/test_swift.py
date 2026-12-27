@@ -7019,6 +7019,33 @@ print(data == Data("1".utf8), text.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_failable():
+    source = r"""enum Count {
+    case some(Int)
+    init(validating n: Int) throws {
+        guard n > 0 else { throw CancellationError() }
+        self = .some(n)
+    }
+    init?(setting: Int) {
+        guard setting > 0 else { return nil }
+        self = .some(setting)
+    }
+}
+let item = Count(setting: 3)!
+switch item { case .some(let n): print(n) }
+print(Count(setting: 0) == nil)
+let failed = try? Count(validating: 0)
+let ok = try? Count(validating: 1)
+print(failed == nil, ok != nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\ntrue\ntrue true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10296,6 +10323,7 @@ def run_fast_tier(s2_cases):
     check_json_constant_key()
     check_json_enum_payload()
     check_json_enum_witness()
+    check_enum_failable()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

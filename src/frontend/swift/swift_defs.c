@@ -1669,7 +1669,7 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
     p->lex.pos = sig.pos;
     p->lex.line = sig.line;
     p->lex.t = sig.t;
-    if (sd && sw_accept_sym(p, "?")) {
+    if (sw_accept_sym(p, "?")) {
         if (sw_type_nvals(p, owner) >= SW_MAX_WIRES)
             sw_die(sig.line, "failable initializer result exceeds the wire limit");
         init->failable = 1;
@@ -1696,7 +1696,7 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
             break;
         }
     }
-    if (sd && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
         if (sw_type_nvals(p, owner) >= SW_MAX_WIRES)
             sw_die(sig.line, "throwing initializer result exceeds the wire limit");
         if (init->failable) sw_die(sig.line, "throwing failable initializers are unsupported");
@@ -1780,6 +1780,18 @@ static void sw_enum_init_path(SwiftParser *p, int owner, int early) {
         goto done;
     }
     int line = p->lex.t.line;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throw")) {
+        sw_stmt(p);
+        goto done;
+    }
+    if (sw_is_optional(p, p->cur_ret_type) && p->lex.t.kind == SW_ID &&
+        !strcmp(p->lex.t.text, "return")) {
+        sw_next(&p->lex);
+        sw_expect_word(p, "nil");
+        (void)sw_accept_sym(p, ";");
+        sw_emit_return(p, 1, sw_optional_none(p, p->cur_ret_type, line), line);
+        goto done;
+    }
     sw_expect_word(p, "self");
     sw_expect_sym(p, "=");
     SwVal value = sw_convert(p, sw_typed_expr(p, owner), owner, line);
@@ -5807,23 +5819,24 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
         if (!initializer && ((inout_mask >> i) & 1u)) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }
+    int owner = initializer && (initializer->throwing || initializer->failable) ?
+                p->types[ret_type].inner : ret_type;
     if (expression) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);
         SwVal value = sw_typed_expr(p, ret_type);
         sw_emit_return(p, 1, value, line);
         sw_cleanup_end(p, &scope, line);
-    } else if (initializer && sw_is_enum(p, ret_type)) {
+    } else if (initializer && sw_is_enum(p, owner)) {
         int saved_owner = p->static_owner;
-        p->static_owner = ret_type;
+        p->static_owner = owner;
         sw_expect_sym(p, "{");
-        sw_enum_init_path(p, ret_type, 0);
+        sw_enum_init_path(p, owner, 0);
         sw_expect_sym(p, "}");
         p->static_owner = saved_owner;
     } else if (initializer) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);
-        int owner = initializer->throwing || initializer->failable ? p->types[ret_type].inner : ret_type;
         sw_initializer_body(p, &p->structs[p->types[owner].ref], line);
         sw_cleanup_end(p, &scope, line);
     }
