@@ -423,6 +423,13 @@ before a required parameter.
 
 ## Async streams on macOS
 
+Concrete structs can conform to `AsyncSequence` and `AsyncIteratorProtocol`.
+Call `makeAsyncIterator()` and use `while let` with `try? await iterator.next()`
+to stop on either an error or the end of the sequence. The compiler checks
+the iterator conformance, optional result and explicit `Element` aliases.
+A mutating async method writes its receiver back even when it throws.
+These checks do not provide general `for try await` lowering.
+
 `AsyncStream<Element>.makeStream()` and
 `AsyncThrowingStream<Element, Error>.makeStream()` return a stream and
 continuation sharing one FIFO. Use `yield` as a statement, then `finish()`

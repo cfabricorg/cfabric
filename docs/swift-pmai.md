@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `LinuxURLSessionBytes.swift:9` requires `AsyncSequence`. |
+| MaiCore | 147 | `LinuxURLSessionBytes.swift:127` reports `NSObject` as an unknown protocol. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -75,9 +75,12 @@ declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 CFabric collects top-level declarations and extensions across all 147
 files and resolves reference fields. Protocol validation then stops at
-`URLSessionAsyncBytes`. This compatibility type is included on Darwin too.
-Many signatures and bodies still await compilation. No MaiCore object is
-produced.
+`SharedStreamingDelegate`. Its first inherited type is the Foundation
+superclass `NSObject`. CFabric parses that entry as a protocol. The class
+also requires `URLSessionDataDelegate` callbacks. This compatibility code
+is included on Darwin too. Many signatures and bodies still await
+compilation, including validation of the concrete sequence witnesses.
+No MaiCore object is produced.
 
 The comparison suite runs the original `ChatRecord` extension with a
 concrete record type. It checks ordering and merging by UUID, including
