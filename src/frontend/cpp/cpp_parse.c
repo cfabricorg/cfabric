@@ -1822,6 +1822,10 @@ static CppExpr *parse_unary_expr(void) {
                 for (;;) {
                     if (e->nargs >= 64) cpp_die(line, "too many new arguments");
                     e->args[e->nargs++] = parse_assign_expr();
+                    if (cur()->kind == TOP_ELLIPSIS) {
+                        advance();
+                        e->args[e->nargs - 1]->pack_expansion = true;
+                    }
                     if (!accept(TOP_COMMA)) break;
                 }
             }
@@ -3772,6 +3776,8 @@ static bool trait_name_is_builtin(const char *n) {
         "is_move_assignable", "is_copy_constructible", "is_move_constructible",
         "is_default_constructible", "is_bind_expression", "is_callable",
         "is_error_code_enum", "underlying_type", "make_unsigned", "make_signed",
+        "add_const", "add_volatile", "add_cv", "remove_const", "remove_volatile",
+        "remove_cv", "add_lvalue_reference", "add_rvalue_reference", "remove_reference",
         "is_trivially_copyable", "is_pod", "is_literal_type", "is_empty",
         "is_destructible", "is_trivially_default_constructible",
         "is_trivially_copy_constructible", "is_trivially_move_constructible",
@@ -4405,6 +4411,38 @@ int cpp_make_trait_struct_same_for(CppType a1, CppType a2) {
 static CppType parse_trait_type(const char *tname) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after trait name");
+    if (!strcmp(tname, "add_const") || !strcmp(tname, "add_volatile") ||
+        !strcmp(tname, "add_cv") || !strcmp(tname, "remove_const") ||
+        !strcmp(tname, "remove_volatile") || !strcmp(tname, "remove_cv") ||
+        !strcmp(tname, "add_lvalue_reference") || !strcmp(tname, "add_rvalue_reference") ||
+        !strcmp(tname, "remove_reference")) {
+        tpl_arg_depth++;
+        CppType arg9 = parse_tpl_component_type(line);
+        tpl_arg_depth--;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT &&
+            !strcmp(tok_at(1)->text, "type")) {
+            advance();
+            advance();
+        }
+        CppType r9 = arg9;
+        if (!strcmp(tname, "add_const")) { if (!r9.is_ref) r9.is_const = 1; }
+        else if (!strcmp(tname, "add_volatile")) { if (!r9.is_ref) r9.is_volatile = 1; }
+        else if (!strcmp(tname, "add_cv")) { if (!r9.is_ref) { r9.is_const = 1; r9.is_volatile = 1; } }
+        else if (!strcmp(tname, "remove_const")) r9.is_const = 0;
+        else if (!strcmp(tname, "remove_volatile")) r9.is_volatile = 0;
+        else if (!strcmp(tname, "remove_cv")) { r9.is_const = 0; r9.is_volatile = 0; }
+        else if (!strcmp(tname, "add_lvalue_reference")) {
+            if (!r9.is_ref) { r9.is_ref = 1; r9.ref_kind = 1; }
+            else r9.ref_kind = 1;
+        } else if (!strcmp(tname, "add_rvalue_reference")) {
+            if (!r9.is_ref) { r9.is_ref = 1; r9.ref_kind = 2; }
+        } else if (!strcmp(tname, "remove_reference")) {
+            r9.is_ref = 0;
+            r9.ref_kind = 0;
+        }
+        return r9;
+    }
     if (!strcmp(tname, "make_unsigned") || !strcmp(tname, "make_signed")) {
         bool want_unsigned = !strcmp(tname, "make_unsigned");
         tpl_arg_depth++;
@@ -10362,15 +10400,24 @@ static bool is_decl_start(void) {
         if (struct_find_qname(qq) >= 0 || typedef_find_qname(qq) ||
             cpp_find_class_template(qq) >= 0) return true;
         {
-            /* std::Struct::nested / std::Struct::Nested: the prefix is a
+            /* std::Struct::nested: the prefix (up to the last ::) is a
              * known struct, or the suffix is a registered nested typedef */
             char qq3[256];
             snprintf(qq3, sizeof(qq3), "%s", qq);
-            char *cc3 = strstr(qq3 + 1, "::");
+            char *cc3 = NULL;
+            for (char *q9 = qq3; *q9; q9++)
+                if (q9[0] == ':' && q9[1] == ':') cc3 = q9;
             if (cc3) {
-                *cc3 = '\0';
+                char saved9 = cc3[0];
+                cc3[0] = '\0';
                 if (struct_find_qname(qq3) >= 0) return true;
-                if (typedef_find_qname(qq + (cc3 - qq3) + 2)) return true;
+                cc3[0] = saved9;
+                /* suffix after the FIRST :: as plain "<Struct>::<member>" */
+                const char *fc9 = strstr(qq, "::");
+                if (fc9) {
+                    for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--)
+                        if (!strcmp(P->typedefs[ti9].name, fc9 + 2)) return true;
+                }
             }
         }
     }
