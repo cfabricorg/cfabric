@@ -8230,14 +8230,24 @@ static VValue copy_raw_bytes(VParser *p, VToken name, const char *symbol) {
     VValue size = coerce(p, VT_INT, typed_expression(p, 1, VT_INT), name.line, false);
     expect(p, ')', "')' after byte count");
     VType dest_type = array_descriptor_type(dest.type), source_type = array_descriptor_type(source.type);
-    if (!!dest_type != !!source_type)
+    bool raw_target = !dest_type && array_type(source_type) && underlying(dest.type) == VT_POINTER;
+    if (!raw_target && !!dest_type != !!source_type)
         cf_die(name.line, "V: array header copies require two array header pointers");
     VValue args[] = {coerce(p, VT_POINTER, dest, name.line, false),
                      coerce(p, VT_POINTER, source, name.line, false), size};
 
     uint32_t done = label(p);
     check_memory_call(p, args, 2, size, done);
-    if (dest_type) {
+    if (raw_target) {
+        /* Raw storage has room for the public descriptor only. Keep the
+         * backing alive independently of the source frame. */
+        VValue bytes = constant(p, VT_INT, V_ARRAY_DESCRIPTOR_SIZE);
+        guard_or_panic(p, compare(p, CC_EQ, size, bytes).wire, "array header copy requires the full descriptor");
+        check_memory_extent(p, args[0], size, "memory copy length exceeds buffer size");
+        source.type = source_type;
+        VValue retained = transfer_array(p, source, application_allocations(p, name.line), V_RECORD_SHARE, true);
+        copy_bytes(p, args[0], retained, V_ARRAY_DESCRIPTOR_SIZE);
+    } else if (dest_type) {
         copy_array_descriptor(p, args[0], dest_type, args[1], source_type, size, name.line);
     } else {
         check_memory_extent(p, args[0], size, "memory copy length exceeds buffer size");
@@ -12157,14 +12167,23 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
         }
     }
     VType source_array = array_pointer_target(value.type);
-    if (p->unsafe && !source_array && c_pointer(value.type) && array_type(target) && array_of(target).length) {
+    if (p->unsafe && !source_array && c_pointer(value.type) && array_type(target) &&
+        (array_of(target).length || underlying(value.type) == VT_POINTER)) {
         uint16_t slot = typed_slot(p, reference);
         uint32_t done = label(p);
         write_slot(p, slot, constant(p, reference, 0));
         branch(p, OP_BRZ, value.wire, done);
-        VValue view = allocate_application(p, constant(p, VT_USIZE, V_ARRAY_HEADER), 8, "fixed array view", at);
+        VValue view = allocate_application(p, constant(p, VT_USIZE, V_ARRAY_HEADER), 8, "array view", at);
         view.type = target;
-        init_array(p, view, value.wire, constant(p, VT_INT, array_of(target).length));
+        if (array_of(target).length) {
+            init_array(p, view, value.wire, constant(p, VT_INT, array_of(target).length));
+        } else {
+            /* A raw dynamic array contains only the public prefix. Never
+             * read CFabric ownership fields beyond sizeof(array). */
+            copy_bytes(p, view, value, V_ARRAY_DESCRIPTOR_SIZE);
+            init_array_owner(p, view, constant(p, VT_POINTER, 0));
+            init_array_backing(p, view);
+        }
         store_field(p, view, &array_external_data, constant(p, VT_BOOL, 1));
         view.type = reference;
         write_slot(p, slot, view);
@@ -13568,7 +13587,11 @@ static VType path_value_type(VParser *p, VType type, VLexer *path, bool read) {
                     if (!common_sum_field(record_of(type), member, &field, &uniform, 0) &&
                         (!indexed || unique_sum_field(record_of(type), member, &field) < 0)) return VT_VOID;
                 } else if (!record_type(type) || !select_field(record_of(type), member, &field)) {
-                    return VT_VOID;
+                    if (!read || !vlib_scalar_receiver(underlying(type))) return VT_VOID;
+                    int id = register_vlib_function(p, underlying(type), member);
+                    if (id < 0) return VT_VOID;
+                    VType signature = function_reference_type(p, id, member);
+                    field.type = bound_callback_type(*callback_of(signature), member.line);
                 }
                 type = field.type;
             }

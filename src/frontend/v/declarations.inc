@@ -982,6 +982,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         VLexer saved = p->lex;
         p->lex = *argument;
         int id = specialize_function(p, current_module(p), name, VT_VOID, true);
+        if (id < 0 && imported >= 0) id = specialize_function(p, imported, name, VT_VOID, true);
         if (id >= 0) *argument = p->lex;
         p->lex = saved;
         if (id >= 0 && v_skip_group(argument, '('))
@@ -1278,6 +1279,8 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
         return operand;
     }
     case V_INTEGER: {
+        if (argument->token.kind == '.')
+            return (VNumericOperand){.type = path_value_type(p, VT_INT, argument, true)};
         int64_t integer = signed_integer_literal(value, false, VT_USIZE);
         if (translated_file(p) && (uint64_t)integer > UINT32_MAX)
             return (VNumericOperand){integer < 0 ? VT_USIZE : VT_I64, true, integer};
