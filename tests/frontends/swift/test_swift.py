@@ -2708,6 +2708,19 @@ print(twice(3), twice(UInt8(7)), twice(UInt32(9)))
     r = compiler("--lang=swift", "-e", source + "print(twice(true))")
     assert r.returncode != 0 and "FixedWidthInteger" in r.stderr, r.stderr
 
+def check_metatype():
+    source = r"""func zero<T: FixedWidthInteger>(_ type: T.Type) -> T { return 0 }
+func pick<T>(_ value: T, as type: T.Type) -> T { return value }
+let kind: UInt8.Type = UInt8.self
+print(zero(kind), zero(Int.self), pick("yes", as: String.self))
+func kindOf<T>(_ x: T) -> T.Type { return T.self }
+print(zero(kindOf(3)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 0 yes\n0\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "print(pick(7, as: String.self))")
+    assert r.returncode != 0 and "conflicting inferred types" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5763,6 +5776,7 @@ def run_fast_tier(s2_cases):
     check_ports()
     check_value_nested_class()
     check_stdlib_constraints()
+    check_metatype()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

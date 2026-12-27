@@ -2447,6 +2447,18 @@ SwVal sw_primary(SwiftParser *p) {
             return v;
         }
         sw_next(&p->lex);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".") && !sw_find_var(p, tok.text)) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "self")) {
+                int concrete = sw_active_type(p, tok.text);
+                if (concrete < 0) concrete = sw_type_lookup(p, tok.text, line);
+                sw_next(&look);
+                p->lex = look;
+                return (SwVal){.type = sw_type_intern(p, SW_T_METATYPE, 0, concrete),
+                               .n = 1, .w = {sw_const(concrete)}};
+            }
+        }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");

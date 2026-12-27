@@ -897,6 +897,20 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     return -1;
 }
 
+int sw_active_type(SwiftParser *p, const char *name) {
+    if (p->type_gen_active >= 0) {
+        SwGenericType *g = &p->gen_types[p->type_gen_active];
+        for (int i = 0; i < g->ntypes; i++)
+            if (!strcmp(name, g->tnames[i])) return p->type_gen_active_types[i];
+    }
+    if (p->gen_active_generic >= 0) {
+        SwGeneric *g = &p->generics[p->gen_active_generic];
+        for (int i = 0; i < g->ntypes; i++)
+            if (!strcmp(name, g->tnames[i])) return p->gen_active_types[i];
+    }
+    return -1;
+}
+
 int sw_parse_base_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
@@ -988,27 +1002,9 @@ int sw_parse_base_type(SwiftParser *p) {
         int resolved = 0;
         int decl_param_idx = -1;
         int decl_outer = 0;
-        int active_resolved = 0;
-        if (p->type_gen_active >= 0) {
-            SwGenericType *ga = &p->gen_types[p->type_gen_active];
-            for (int i = 0; i < ga->ntypes; i++)
-                if (!strcmp(name, ga->tnames[i])) {
-                    t = p->type_gen_active_types[i];
-                    resolved = 1;
-                    active_resolved = 1;
-                    break;
-                }
-        }
-        if (!resolved && p->gen_active_generic >= 0) {
-            SwGeneric *ga = &p->generics[p->gen_active_generic];
-            for (int i = 0; i < ga->ntypes; i++)
-                if (!strcmp(name, ga->tnames[i])) {
-                    t = p->gen_active_types[i];
-                    resolved = 1;
-                    active_resolved = 1;
-                    break;
-                }
-        }
+        t = sw_active_type(p, name);
+        int active_resolved = t >= 0;
+        resolved = active_resolved;
         if (!resolved && p->generic_type_decl >= 0) {
             SwGenericType *gd = &p->gen_types[p->generic_type_decl];
             for (int i = 0; i < gd->ntypes; i++)
@@ -1054,7 +1050,9 @@ int sw_parse_base_type(SwiftParser *p) {
             snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
             int aline = p->lex.t.line;
             sw_next(&p->lex);
-            if (decl_param_idx >= 0) {
+            if (!strcmp(aname, "Type")) {
+                t = sw_type_intern(p, SW_T_METATYPE, 0, t);
+            } else if (decl_param_idx >= 0) {
                 int ncon = 0;
                 const int *con = NULL;
                 if (decl_outer && p->generic_type_decl >= 0) {
@@ -1126,12 +1124,15 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
             resolved = 1;
         }
-        if (!resolved && !strcmp(name, "String") && sw_accept_sym(p, ".")) {
-            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Index"))
-                sw_die(line, "expected String.Index");
-            sw_next(&p->lex);
-            t = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
-            resolved = 1;
+        if (!resolved && !strcmp(name, "String") && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "Index")) {
+                sw_next(&look);
+                p->lex = look;
+                t = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+                resolved = 1;
+            }
         }
         if (!resolved && (!strcmp(name, "Range") || !strcmp(name, "ClosedRange"))) {
             sw_expect_sym(p, "<");
@@ -1230,6 +1231,15 @@ int sw_parse_type(SwiftParser *p) {
         sw_next(&p->lex);
         t = sw_protocol_requirement(p, "Error", line)->type_id;
     } else t = sw_parse_base_type(p);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "Type")) {
+            t = sw_type_intern(p, SW_T_METATYPE, 0, t);
+            sw_next(&look);
+            p->lex = look;
+        }
+    }
     if (existential && !sw_is_protocol(p, t))
         sw_die(line, "'any' requires a protocol type");
     if (existential) p->protocols[p->types[t].ref].existential_line = line;
