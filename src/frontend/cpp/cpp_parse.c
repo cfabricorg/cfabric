@@ -7813,7 +7813,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                     }
                                 }
                             }
-                            if (!have9) { result9 = cpp_type_scalar(TY_I64); have9 = true; }
+                            if (!have9) { result9 = cpp_type_scalar(TY_U64); have9 = true; }
                         } else if (!have9) {
                             bool empty9 = alloc9.struct_id >= 0 &&
                                           P->structs[alloc9.struct_id].nfields == 0;

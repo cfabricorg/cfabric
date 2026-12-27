@@ -11591,7 +11591,6 @@ static bool member_type_of(CppType base, const char *mname, CppType *out) {
         }
         snprintf(qn, sizeof(qn), "%s::%s", sname9, mname);
         for (int i = 0; i < TU->ntypedef; i++) {
-                fprintf(stderr, "DEP2C td=%s tp=%d\n", TU->typedefs[i].name, TU->typedefs[i].type.template_param);
             if (!strcmp(TU->typedefs[i].name, qn)) {
                 CppType tt = TU->typedefs[i].type;
                 CppExpr *dte9 = tt.dt_expr;
