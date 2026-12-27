@@ -34,7 +34,7 @@ int sw_managed_type(SwiftParser *p, int type) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
     if (t.kind == SW_T_ENUMERATED || t.kind == SW_T_LAZY_COMPACT || t.kind == SW_T_REVERSED_ARRAY) return sw_managed_type(p, t.ref);
-    if (sw_objc_kind(t.kind)) return 1;
+    if (sw_objc_kind(t.kind) || t.kind == SW_T_SESSION_BYTES) return 1;
     if (t.kind == SW_T_VALUE_ARRAY) {
         if (p->checking_refs[type]) return 0;
         p->checking_refs[type] = 1;
@@ -88,6 +88,12 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT) {
         /* Absent optionals carry a zero-filled payload. */
         return sw_refs(p, t.inner, words + 1, op, line);
+    }
+    if (t.kind == SW_T_SESSION_BYTES) {
+        int object = sw_type_intern(p, SW_T_NATIVE_DELEGATE, 0, 0);
+        sw_refs(p, object, words, op, line);
+        sw_refs(p, object, words + 1, op, line);
+        return 1;
     }
     if (t.kind == SW_T_PROTOCOL && p->protocols[t.ref].class_only) {
         /* The second word is the class reference. Match the concrete tag
@@ -1598,7 +1604,14 @@ void sw_for(SwiftParser *p) {
     SwVal iter = sw_expr(p, 1);
     unsigned saved_vars = p->var_count;
     if (case_url || async) {
-        if (async) {
+        unsigned cursor = 0;
+        int bytes = async && iter.type >= 0 && p->types[iter.type].kind == SW_T_SESSION_BYTES;
+        if (bytes) {
+            if (case_url || !throwing) sw_die(line, "session bytes require for try await");
+            iter = sw_session_byte_buffer(p, iter);
+            cursor = sw_new_slot(p->core);
+            sw_write_slot(cursor, sw_const(0));
+        } else if (async) {
             if (case_url || iter.type < 0 || p->types[iter.type].kind != SW_T_STREAM)
                 sw_die(line, "for await requires an async stream");
         } else if (iter.type < 0 || p->types[iter.type].kind != SW_T_DIRECTORY_ENUMERATOR)
@@ -1611,7 +1624,16 @@ void sw_for(SwiftParser *p) {
         p->break_labels[p->break_depth++] = done;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
         SwVal entry;
-        if (async) {
+        if (bytes) {
+            uint16_t index = sw_read_slot(cursor);
+            uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, index, iter.w[1], WIRE_NONE, 0);
+            sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+            uint16_t addr = sw_node(OP_ADD, FLAG_PURE, 0, iter.w[0], index, WIRE_NONE, 0);
+            uint16_t byte = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), addr, WIRE_NONE, WIRE_NONE, 0);
+            sw_write_slot(cursor, sw_node(OP_ADD, FLAG_PURE, 0, index, sw_const(1), WIRE_NONE, 0));
+            int type = sw_type_intern(p, SW_T_UINT8, 0, 0);
+            entry = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {more, byte}};
+        } else if (async) {
             int mode = p->try_mode;
             p->try_mode = throwing ? 3 : 0;
             p->awaiting++;

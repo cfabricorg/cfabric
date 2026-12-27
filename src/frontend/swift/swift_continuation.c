@@ -201,7 +201,7 @@ uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, 
     uint16_t zero = sw_const(0);
     uint16_t sem = sw_extern_call(p, "dispatch_semaphore_create", ptr, &zero, 1, &integer, line);
     require_wire(sem, line);
-    *context = sw_stack_buffer(p, 24);
+    *context = sw_stack_buffer(p, core == &p->data_completion_core ? 32 : 24);
     store_word(*context, 0, sem);
     return sw_native_block(p, core, *context, line);
 }
@@ -220,10 +220,10 @@ static void emit_completion(SwiftParser *p, unsigned id, int object) {
     IPCore *saved = p->core;
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "__swift_%s_completion", object ? "object" : "authorization");
+    snprintf(core->name, sizeof(core->name), "__swift_%s_completion", object == 2 ? "data" : object ? "object" : "authorization");
     core->is_static = core->is_defined = true;
     core->ret_type = unit;
-    core->num_params = object ? 2 : 3;
+    core->num_params = object == 2 ? 4 : object ? 2 : 3;
     core->param_offset = cf_reserve_param_types(core->num_params);
     for (int j = 0; j < core->num_params; j++) {
         g_cf.param_types[core->param_offset + j] = !object && j == 1 ? (CType){.base = TY_U8} : ptr;
@@ -235,9 +235,11 @@ static void emit_completion(SwiftParser *p, unsigned id, int object) {
     uint16_t sem = load_word(context, 0);
     if (object) {
         /* The completion queue may drain its autorelease pool immediately. */
-        uint16_t value = sw_read_slot(1);
-        sw_objc_reference(p, value, 1);
-        store_word(context, 8, value);
+        for (int i = 1; i < core->num_params; i++) {
+            uint16_t value = sw_read_slot(i);
+            sw_objc_reference(p, value, 1);
+            store_word(context, 8 * i, value);
+        }
     } else {
         store_word(context, 8, sw_actor_norm(sw_read_slot(1), 1, true));
         store_word(context, 16, sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, sw_read_slot(2), WIRE_NONE, WIRE_NONE, 0));
@@ -336,6 +338,7 @@ void sw_emit_completion_callbacks(SwiftParser *p) {
     emit_directory_error(p);
     emit_completion(p, p->authorization_core, 0);
     emit_completion(p, p->object_completion_core, 1);
+    emit_completion(p, p->data_completion_core, 2);
 }
 
 /* A clock-only child of a first-result group can be fused into a timed
@@ -729,6 +732,23 @@ static uint16_t wait_deadline(SwiftParser *p, int line) {
     CType time_types[] = {{.base = TY_U64}, integer};
     uint16_t until = sw_extern_call(p, "dispatch_time", time_types[0], time_args, 2, time_types, line);
     return sw_node(OP_MUX, FLAG_PURE, 0, until, sw_const(-1), deadline, 0);
+}
+
+uint16_t sw_wait_data_task(SwiftParser *p, uint16_t context, uint16_t task, int line) {
+    uint16_t sem = load_word(context, 0);
+    uint16_t args[] = {sem, wait_deadline(p, line)};
+    CType params[] = {ptr, {.base = TY_U64}};
+    uint16_t timeout = sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, timeout, WIRE_NONE, WIRE_NONE, done);
+    /* Cancellation still invokes the completion block. Join it before
+     * returning so the block cannot outlive its stack packet. */
+    sw_cancel_url_task(p, task);
+    args[1] = sw_const(-1);
+    sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
+    return timeout;
 }
 
 static void emit_cancel_handler(SwiftParser *p) {

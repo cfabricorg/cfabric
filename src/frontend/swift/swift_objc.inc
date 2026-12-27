@@ -2300,6 +2300,66 @@ static SwVal sw_request_member(SwiftParser *p, SwVal request, const char *name, 
     return result;
 }
 
+/* Foundation owns the transfer. Its completion block hands retained
+ * data, response and error objects to the waiting caller. Byte sequences
+ * borrow the packed NSData buffer instead of expanding it into words. */
+static SwVal sw_session_load(SwiftParser *p, SwVal session, int bytes, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "for");
+    SwVal input = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_URL_REQUEST, 0, 0), line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t context;
+    uint16_t block = sw_completion_block(p, &p->data_completion_core, &context, line);
+    uint16_t args[] = {input.w[0], block};
+    uint16_t task = sw_objc_send(p, NULL, "dataTaskWithRequest:completionHandler:", session.w[0], args, 2);
+    sw_require_objc(task, line);
+    sw_objc_send(p, NULL, "resume", task, NULL, 0);
+    uint16_t timeout = sw_wait_data_task(p, context, task, line);
+    uint16_t objects[3];
+    for (int i = 0; i < 3; i++)
+        objects[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64() | MEM_AUX_VOLATILE, context, WIRE_NONE, WIRE_NONE, 8 * (i+1));
+    uint16_t data = objects[0], response = objects[1], error = objects[2];
+    int types[] = {sw_type_intern(p, bytes ? SW_T_SESSION_BYTES : SW_T_DATA, 0, 0),
+                   sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0)};
+    char labels[][48] = {"0", "1"};
+    int tuple = sw_tuple_type(p, types, labels, 2, line);
+    SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS | SW_ASYNC, tuple), .n = 4};
+    unsigned status = sw_new_slot(p->core);
+    sw_write_slot(status, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, response, sw_const(0), WIRE_NONE, 0));
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, error, WIRE_NONE, WIRE_NONE, ok);
+    SwVal failure = {.type = sw_type_intern(p, SW_T_URL_ERROR, 0, 0), .n = 1,
+                     .w = {sw_objc_send(p, NULL, "code", error, NULL, 0)}};
+    sw_write_slot(status, sw_error_status(p, failure, line));
+    sw_objc_reference(p, error, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    out.w[0] = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(SW_CANCELLED), sw_read_slot(status), timeout, 0);
+    if (bytes) {
+        sw_objc_reference(p, task, 1);
+        out.w[1] = task;
+        out.w[2] = data;
+    } else {
+        uint16_t len = sw_objc_send(p, NULL, "length", data, NULL, 0);
+        uint16_t ptr = sw_objc_send(p, NULL, "bytes", data, NULL, 0);
+        out.w[1] = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(1), len, 0), line);
+        out.w[2] = len;
+        sw_unpack_bytes(p, out.w[1], ptr, len, line);
+        sw_objc_reference(p, data, 0);
+    }
+    out.w[3] = response;
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    sw_owned_result(p, out, line);
+    return sw_effect_result(p, out, p->try_mode, line);
+}
+
+SwVal sw_session_byte_buffer(SwiftParser *p, SwVal bytes) {
+    uint16_t data = bytes.w[1];
+    return (SwVal){.type = bytes.type, .n = 2,
+                   .w = {sw_objc_send(p, NULL, "bytes", data, NULL, 0),
+                         sw_objc_send(p, NULL, "length", data, NULL, 0)}};
+}
+
 static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
     sw_expect_sym(p, "(");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "with"))

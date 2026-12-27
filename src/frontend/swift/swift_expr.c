@@ -6773,6 +6773,15 @@ SwVal sw_postfix(SwiftParser *p) {
                         .w = {cookies ? sw_actor_norm(raw, 1, true) : sw_double_bits(p, raw, 0)}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION &&
+            (!strcmp(field, "data") || !strcmp(field, "bytes"))) {
+            v = sw_session_load(p, v, !strcmp(field, "bytes"), line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SESSION_BYTES && !strcmp(field, "task")) {
+            v = (SwVal){.type = sw_type_intern(p, SW_T_URL_TASK, 0, 0), .n = 1, .w = {v.w[0]}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION && !strcmp(field, "configuration")) {
             v = (SwVal){.type = sw_type_intern(p, SW_T_SESSION_CONFIGURATION, 0, 0), .n = 1,
                         .w = {sw_objc_send(p, NULL, field, v.w[0], NULL, 0)}};
