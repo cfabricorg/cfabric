@@ -2128,8 +2128,10 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int type;
     if (op == SW_FLAT_MAP) {
         type = value.type;
+        if (type >= 0 && p->types[type].kind == SW_T_SET)
+            type = sw_array_type(p, p->types[type].ref, line);
         if (type < 0 || (!sw_is_array(p, type) && p->types[type].kind != SW_T_VALUE_ARRAY))
-            sw_die(line, "flatMap requires an array result");
+            sw_die(line, "flatMap requires an array or set result");
         if (sw_is_array(p, type)) type = sw_array_type(p, SW_TYPE_INT, line);
         int width = sw_is_array(p, type) ? 1 : sw_type_nvals(p, p->types[type].inner);
         sw_node(OP_BRZ, 0, 0, value.w[1], WIRE_NONE, WIRE_NONE, next);

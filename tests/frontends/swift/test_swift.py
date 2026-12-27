@@ -9307,6 +9307,20 @@ print("\r\n a".drop(while: \.isNewline).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_flatmap_set():
+    source = r"""func neighbors(_ i: Int) -> Set<Int> { [i, i + 1] }
+let all = [2,3].flatMap { neighbors($0) }
+print(all.count)
+print(Set(all).count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\n3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12728,6 +12742,7 @@ def run_fast_tier(s2_cases):
     check_capitalized()
     check_optional_initializer()
     check_drop_predicate()
+    check_flatmap_set()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
