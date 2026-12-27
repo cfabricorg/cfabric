@@ -1274,9 +1274,8 @@ static int sw_escaping_attribute(SwiftParser *p) {
     return 1;
 }
 
-static void sw_emit_noop(SwiftParser *p, SwType param, SwSave body);
 
-static void sw_parse_noop(SwiftParser *p, int type, int line) {
+void sw_parse_noop(SwiftParser *p, int type, int line) {
     SwType param = p->types[type];
     SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
     sw_expect_sym(p, "{");
@@ -1296,8 +1295,7 @@ static void sw_parse_noop(SwiftParser *p, int type, int line) {
         sw_next(&p->lex);
     }
     sw_expect_sym(p, "}");
-    if (p->collecting_declarations) p->pending_noop[type] = body;
-    else sw_emit_noop(p, param, body);
+    p->pending_noop[type] = body;
 }
 
 int sw_locale_identifier_expr(SwiftParser *p) {
@@ -1957,20 +1955,24 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 /* No-op callbacks never load their arguments. Share a core per ABI width. */
-static void sw_emit_noop(SwiftParser *p, SwType param, SwSave body) {
-    int width = param.ref ? sw_type_nvals(p, param.ref - 1) : 0;
-    if (width > MAX_CALL_ARGS) sw_die(body.line, "callback argument exceeds the wire limit");
-    if (p->empty_callback_core[width]) return;
-    if (g_cf.core_count >= MAX_CORES) sw_die(body.line, "too many function cores");
-    p->empty_callback_core[width] = g_cf.core_count++;
+void sw_emit_pending_noops(SwiftParser *p) {
     SwLexer saved = p->lex;
-    p->lex.pos = body.pos;
-    p->lex.line = body.line;
-    p->lex.t = body.t;
-    char name[48];
-    snprintf(name, sizeof(name), "__swift_noop_%d", width);
-    sw_emit_free_function_body(p, name, name, p->empty_callback_core[width],
-        NULL, NULL, 0, param.inner, width, 0, 0, body.line, NULL);
+    unsigned char emitted[MAX_CALL_ARGS + 1] = {0};
+    for (int i = 0; i < p->type_count; i++) {
+        SwSave body = p->pending_noop[i];
+        if (!body.line) continue;
+        SwType param = p->types[i];
+        int width = param.ref ? sw_type_nvals(p, param.ref - 1) : 0;
+        if (width > MAX_CALL_ARGS || !p->empty_callback_core[width] || emitted[width]) continue;
+        emitted[width] = 1;
+        p->lex.pos = body.pos;
+        p->lex.line = body.line;
+        p->lex.t = body.t;
+        char name[48];
+        snprintf(name, sizeof(name), "__swift_noop_%d", width);
+        sw_emit_free_function_body(p, name, name, p->empty_callback_core[width],
+            NULL, NULL, 0, param.inner, width, 0, 0, body.line, NULL);
+    }
     p->lex = saved;
 }
 
@@ -2885,8 +2887,6 @@ void sw_resolve_protocols(SwiftParser *p) {
         }
     }
     p->type_scope = outer;
-    for (int i = 0; i < SW_MAX_TYPES; i++)
-        if (p->pending_noop[i].line) sw_emit_noop(p, p->types[i], p->pending_noop[i]);
     /* Actor method signatures can name models declared in later files. */
     for (int ai = 0; ai < p->actor_count; ai++) {
         SwActor *ac = &p->actors[ai];

@@ -3829,6 +3829,36 @@ print(provider.name(), item.name())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_protocol_trailing():
+    if sys.platform != "darwin":
+        return
+    source = r"""typealias Handler = @Sendable (Int) async -> Void
+protocol Provider {
+    func complete(_ x: Int, emit: @escaping Handler) async throws -> Int
+}
+extension Provider {
+    func complete(_ x: Int) async throws -> Int {
+        try await complete(x) { _ in }
+    }
+}
+struct Local: Provider {
+    func complete(_ x: Int, emit: @escaping Handler) async throws -> Int {
+        await emit(x)
+        return x + 1
+    }
+}
+let item: any Provider = Local()
+print(try await item.complete(6))
+print(try await item.complete(7) { _ in })
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n8\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6942,6 +6972,7 @@ def run_fast_tier(s2_cases):
     check_guard_continue()
     check_array_map()
     check_protocol_helper()
+    check_protocol_trailing()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

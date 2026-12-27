@@ -1007,8 +1007,14 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
 SwVal sw_noop_value(SwiftParser *p, int type, int line) {
     int param = p->types[type].ref;
     int width = param ? sw_type_nvals(p, param - 1) : 0;
-    if (width > MAX_CALL_ARGS || !p->empty_callback_core[width])
-        sw_die(line, "missing empty callback implementation");
+    if (width > MAX_CALL_ARGS) sw_die(line, "callback argument exceeds the wire limit");
+    if (!p->pending_noop[type].line) sw_die(line, "missing empty callback implementation");
+    /* Reserve only used widths. Emit after all callers to avoid inserting
+     * callback nodes in the middle of a function containing a closure. */
+    if (!p->empty_callback_core[width]) {
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
+        p->empty_callback_core[width] = g_cf.core_count++;
+    }
     uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                WIRE_NONE, WIRE_NONE, p->empty_callback_core[width]);
     return (SwVal){.type = type, .n = 1, .w = {address}};

@@ -739,6 +739,20 @@ SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args,
 
 SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                            SwVal receiver, SwVal *args, unsigned nargs, int line) {
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{") && cf_target_darwin() &&
+        !(g_cf.cli_flags & CLI_VERILOG)) {
+        int candidate = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs + 1);
+        if (candidate >= 0 && !pr->methods[candidate].is_generic) {
+            int type = pr->methods[candidate].ptypes[nargs];
+            SwType callback = p->types[type];
+            if (callback.kind == SW_T_CALLBACK && p->types[callback.inner].kind == SW_T_EFFECT_RESULT &&
+                p->types[callback.inner].ref == SW_ASYNC &&
+                p->types[p->types[callback.inner].inner].kind == SW_T_UNIT) {
+                sw_parse_noop(p, type, line);
+                args[nargs++] = sw_noop_value(p, type, line);
+            }
+        }
+    }
     int mi = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs);
     if (mi >= 0) req = &pr->methods[mi];
     if ((pr->main_actor || req->main_actor) && !p->in_top_level && !p->in_main_actor)
