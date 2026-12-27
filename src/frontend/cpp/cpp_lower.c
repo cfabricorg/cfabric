@@ -563,6 +563,7 @@ static bool type_is_pair_or_tuple(const CppType *t);
 static void tuple_elementwise_init(uint16_t dst, const CppType *dtype,
                                    uint16_t src, const CppType *stype, int line);
 static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, int nargs, int line);
+static void emit_default_construct_members(int sid, uint16_t addr, int line, int depth);
 static CppFunction *find_default_ctor(int sid);
 static uint32_t typeinfo_global_for(const CppType *t, int *gv_out);
 static void type_key_rec(const CppType *t, char *out, size_t cap, int depth);
@@ -3980,6 +3981,7 @@ static bool lower_io_chain(CppExpr *e) {
     return true;
 }
 
+static int fm_want_const = -1; /* object constness hint for method scoring */
 static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, int nargs) {
     if (sid < 0) return NULL;
     CppStruct *s = &TU->structs[sid];
@@ -4002,6 +4004,10 @@ static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, i
         while (min_args > 0 && fn->params[min_args - 1 + poff9].deflt) min_args--;
         if (nargs >= 0 && !fn->variadic && (nargs < min_args || nargs > explicit_params)) continue;
         int score = 0;
+        if (fm_want_const >= 0 && poff9 == 1) {
+            int csc = (fn->is_const_method || fn->params[0].type.is_const) ? 1 : 0;
+            if (csc != fm_want_const) score += 50;
+        }
         if (argt) {
             for (int a = 0; a < nargs && a < explicit_params; a++)
                 score += arg_type_score(&fn->params[a + poff9].type, &argt[a]);
@@ -4940,6 +4946,38 @@ static void sp_destroy_unique_addr(uint16_t addr, const CppType *type, int line)
     CppStruct *s = &TU->structs[type->struct_id];
     CppType u64z = cpp_type_scalar(TY_U64);
     uint16_t cnt = load_at(add_off(addr, 8), &u64z, 0);
+    if (s->sp_has_deleter) {
+        uint16_t obj = sp_load_ptr_field(addr);
+        uint32_t done = cf_new_label(line);
+        uint16_t isn = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, obj, const_int(0), 0);
+        node(OP_BRNZ, 0, 0, isn, WIRE_NONE, (int32_t)done);
+        uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, cnt, const_int(0), 0);
+        uint32_t skip = cf_new_label(line);
+        node(OP_BRZ, 0, 0, nz, WIRE_NONE, (int32_t)skip);
+        CppType argt9 = s->vec_elem;
+        argt9.ndims = 0;
+        argt9.dims[0] = 0;
+        argt9.ptr = 1;
+        argt9.is_ref = 0;
+        int downer9 = -1;
+        CppFunction *mf = find_method_full(s->sp_deleter.struct_id, "operator()", &argt9, 1, 0, &downer9);
+        if (mf && mf->core >= 0) {
+            uint16_t daddr = add_off(addr, (int32_t)s->fields[2].offset);
+            uint16_t ws9[2] = {daddr, obj};
+            CppType ts9[2];
+            ts9[0] = mf->params[0].type;
+            ts9[1] = mf->nparams > 1 ? mf->params[1].type : argt9;
+            CppType rt9 = mf->ret;
+            rt9.is_ref = 0;
+            if (rt9.ptr == 0 && rt9.struct_id < 0) rt9.ptr = 0;
+            emit_call(OP_CORE_CALL, mf->core, &rt9, ws9, ts9, 2, 2, false, line);
+        } else {
+            sp_destroy_obj(obj, &s->vec_elem, cnt, line);
+        }
+        emit_label(skip);
+        emit_label(done);
+        return;
+    }
     sp_destroy_obj(sp_load_ptr_field(addr), &s->vec_elem, cnt, line);
 }
 
@@ -5022,6 +5060,12 @@ static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, 
                 CppType u64z = cpp_type_scalar(TY_U64);
                 store_at(add_off(addr, 8), &u64z, 0, load_at(add_off(saddr, 8), &u64z, 0));
             }
+            if (s->sp_has_deleter && ss->sp_has_deleter) {
+                uint32_t dsz = cpp_type_size(&s->sp_deleter);
+                if (dsz)
+                    node(OP_MEM_BLOCK, 0, 0, add_off(addr, (int32_t)s->fields[2].offset),
+                         add_off(saddr, (int32_t)ss->fields[2].offset), (int32_t)dsz);
+            }
             sp_store_ptr_field(saddr, const_int(0));
             return;
         }
@@ -5042,6 +5086,21 @@ static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, 
         if (s->is_weak_ptr) cpp_die(line, "weak_ptr cannot be constructed from a raw pointer");
         CppValue pv = lower_expr(args[0]);
         smart_adopt_ptr(addr, type, rvalue_of(pv), line);
+        if (s->sp_has_deleter) {
+            uint16_t daddr = add_off(addr, (int32_t)s->fields[2].offset);
+            uint32_t dsz = cpp_type_size(&s->sp_deleter);
+            if (nargs >= 2) {
+                CppValue dv9 = lower_expr(args[1]);
+                uint16_t dsrc = dv9.lvalue ? dv9.addr : dv9.wire;
+                if (dsz) node(OP_MEM_BLOCK, 0, 0, daddr, dsrc, (int32_t)dsz);
+            } else {
+                CppFunction *dctor = find_default_ctor(s->sp_deleter.struct_id);
+                if (dctor && dctor->defined)
+                    (void)call_method_fn(dctor, daddr, NULL, 0, line);
+                else
+                    emit_default_construct_members(s->sp_deleter.struct_id, daddr, line, 0);
+            }
+        }
         return;
     }
     if (nargs >= 2 && probe.type.struct_id >= 0 && type_is_smart_ptr(&probe.type)) {
@@ -14785,6 +14844,33 @@ static CppValue lower_call(CppExpr *e) {
                 emit_label(done9);
                 return make_value(taddr9, st9);
             }
+            if (!strcmp(mname, "get_deleter") && e->nargs == 0) {
+                if (!ss9->sp_has_deleter) cpp_die(e->line, "unsupported smart pointer member '%s'", mname);
+                CppType dt9 = ss9->sp_deleter;
+                if (probe_expr_type(callee->a).type.is_const) dt9.is_const = 1;
+                return make_lvalue(add_off(addr, (int32_t)ss9->fields[2].offset), dt9);
+            }
+            if (!strcmp(mname, "reset") && e->nargs >= 2) {
+                CppType tt9 = cpp_type_scalar(TY_VOID);
+                tt9.struct_id = sid;
+                tt9.template_param = -1;
+                if (ss9->is_shared_ptr) sp_decref_shared_addr(addr, &tt9, e->line);
+                else if (ss9->is_weak_ptr) sp_decref_weak_addr(addr, &tt9, e->line);
+                else sp_destroy_unique_addr(addr, &tt9, e->line);
+                sp_store_ptr_field(addr, const_int(0));
+                sp_store_ctrl(addr, const_int(0));
+                CppValue av9 = lower_expr(e->args[0]);
+                smart_adopt_ptr(addr, &tt9, rvalue_of(av9), e->line);
+                if (ss9->sp_has_deleter && e->nargs >= 2) {
+                    CppValue dv9 = lower_expr(e->args[1]);
+                    uint16_t dsrc = dv9.lvalue ? dv9.addr : dv9.wire;
+                    uint32_t dsz = cpp_type_size(&ss9->sp_deleter);
+                    if (dsz)
+                        node(OP_MEM_BLOCK, 0, 0, add_off(addr, (int32_t)ss9->fields[2].offset), dsrc, (int32_t)dsz);
+                }
+                for (int ai9 = 2; ai9 < e->nargs; ai9++) (void)lower_expr(e->args[ai9]);
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
             cpp_die(e->line, "unsupported smart pointer member '%s'", mname);
         }
         if (TU->structs[sid].is_regex_traits && !strcmp(mname, "getloc") && e->nargs == 0) {
@@ -15144,8 +15230,17 @@ static CppValue lower_call(CppExpr *e) {
                                          callee, e->line);
             if (method) mowner = sid;
         }
-        if (!method)
+        if (!method) {
+            {
+                int saved_ne9 = noemit;
+                noemit++;
+                CppValue lv9 = lower_lvalue(callee->a);
+                noemit = saved_ne9;
+                fm_want_const = lv9.type.is_const ? 1 : 0;
+            }
             method = find_method_full(sid, mname, argt2, e->nargs, 0, &mowner);
+            fm_want_const = -1;
+        }
         if (!method) {
             method = try_member_template(sid, mname, argt2, e->nargs, e->args,
                                          callee, e->line);

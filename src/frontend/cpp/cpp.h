@@ -142,6 +142,8 @@ typedef struct CppStruct {
     bool is_wconv;        /* builtin std::wstring_convert / wbuffer_convert */
     bool is_shared_ptr;   /* builtin std::shared_ptr (ptr+ctrl fields) */
     bool is_unique_ptr;   /* builtin std::unique_ptr (ptr field) */
+    CppType sp_deleter;   /* unique_ptr deleter type (valid when sp_has_deleter) */
+    bool sp_has_deleter;
     bool is_weak_ptr;     /* builtin std::weak_ptr (ptr+ctrl fields) */
     bool is_regex;        /* builtin std::regex */
     bool is_regex_traits; /* builtin std::regex_traits */
@@ -311,6 +313,7 @@ typedef struct CppFunction {
     bool is_static_member;
     bool is_conversion;   /* operator T() */
     bool is_noexcept;     /* declared noexcept */
+    bool is_const_method; /* const-qualified member function */
     bool is_explicit_spec;/* explicit template specialization */
     bool is_lambda_op;    /* synthesized lambda operator() */
     CppLambdaCapture *lam_caps;

@@ -2568,10 +2568,21 @@ static int make_wconv_struct(const char *dname, CppType cvt) {
 }
 
 /* builtin std::shared_ptr/unique_ptr/weak_ptr: {T* ptr; ctrl/count} */
+static int make_smart_ptr_struct_dl(const char *kind, CppType elem, const CppType *deleter);
 static int make_smart_ptr_struct(const char *kind, CppType elem) {
+    return make_smart_ptr_struct_dl(kind, elem, NULL);
+}
+static int make_smart_ptr_struct_dl(const char *kind, CppType elem, const CppType *deleter) {
+    bool has_dl = deleter && deleter->struct_id >= 0;
     char k1[256], name[320];
     elem_key(&elem, k1, sizeof(k1));
-    snprintf(name, sizeof(name), "__cf_%s_%s", kind, k1);
+    if (has_dl) {
+        char k2[256];
+        elem_key(deleter, k2, sizeof(k2));
+        snprintf(name, sizeof(name), "__cf_%s_%s_d%s", kind, k1, k2);
+    } else {
+        snprintf(name, sizeof(name), "__cf_%s_%s", kind, k1);
+    }
     int existing = cpp_struct_find(P, name);
     if (existing >= 0) return existing;
     CppStruct *s = struct_new(name, false);
@@ -2601,6 +2612,19 @@ static int make_smart_ptr_struct(const char *kind, CppType elem) {
     f1->offset = 8;
     s->align = 8;
     s->size = 16;
+    if (has_dl) {
+        s->sp_has_deleter = true;
+        s->sp_deleter = *deleter;
+        s->nfields = 3;
+        CppField *f2 = &s->fields[2];
+        memset(f2, 0, sizeof(*f2));
+        snprintf(f2->name, sizeof(f2->name), "%s", "_M_deleter");
+        f2->type = *deleter;
+        f2->size = cpp_type_size(deleter);
+        f2->offset = 16;
+        s->size = 16 + (f2->size ? f2->size : 8);
+        s->size = (s->size + 7) & ~7u;
+    }
     register_struct_ir(s);
     return id;
 }
@@ -2967,11 +2991,36 @@ static CppType parse_smart_ptr_type(const char *kind) {
         expect(TOP_RBRACK, "']' in smart pointer element type");
         if (elem.ndims < CPP_MAX_DIMS) elem.dims[elem.ndims++] = (int32_t)dv;
     }
+    CppType deleter9;
+    memset(&deleter9, 0, sizeof(deleter9));
+    deleter9 = cpp_type_scalar(TY_VOID);
+    bool have_dl9 = false;
+    if (cur()->kind == TOP_COMMA) {
+        advance();
+        deleter9 = parse_tpl_component_type(line);
+        have_dl9 = true;
+    }
     while (accept(TOP_COMMA)) (void)parse_tpl_component_type(line);
     tpl_arg_depth--;
     if (!accept_gt()) cpp_die(line, "expected '>' after smart pointer element type");
     CppType t = cpp_type_scalar(TY_VOID);
-    t.struct_id = make_smart_ptr_struct(kind, elem);
+    if (!strcmp(kind, "unique_ptr") && have_dl9 && deleter9.struct_id >= 0 &&
+        !(deleter9.struct_id >= 0 && P->structs[deleter9.struct_id].is_tpl_prototype)) {
+        /* a concrete deleter type (not default_delete<Elem> spelled out by
+         * the user but still stored: keep it only when it is not the
+         * library default_delete template instantiation) */
+        const char *dln9 = P->structs[deleter9.struct_id].name;
+        if (strncmp(dln9, "default_delete", 14)) have_dl9 = true;
+        else have_dl9 = false;
+    } else if (!strcmp(kind, "unique_ptr") && have_dl9 &&
+               deleter9.struct_id >= 0 &&
+               P->structs[deleter9.struct_id].is_tpl_prototype) {
+        /* default_delete<Elem> instantiation: treat as no deleter */
+        have_dl9 = false;
+    } else {
+        have_dl9 = false;
+    }
+    t.struct_id = make_smart_ptr_struct_dl(kind, elem, have_dl9 ? &deleter9 : NULL);
     t.template_param = -1;
     return t;
 }
@@ -5552,6 +5601,7 @@ typedef struct {
     int fn_ret_ref;    /* ref kind before the parens, for the return type */
     bool is_conv;
     bool is_noexcept;
+    bool is_const_method;
     CppType conv_type;
     /* template-id arguments captured on the final declarator segment
      * (variable-template partial specializations: vt<T, T>) */
@@ -6303,7 +6353,7 @@ static void parse_aggregate_members(int sidx) {
             bool var = false;
             parse_params(params, &np, &var);
             /* trailing qualifiers */
-            accept_ident("const");
+            bool mconst9 = accept_ident("const");
             accept_ident("volatile");
             bool mnoex = accept_ident("noexcept");
             if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
@@ -6330,6 +6380,8 @@ static void parse_aggregate_members(int sidx) {
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
                     if (is_conv_member) rfn->is_conversion = true;
                     rfn->is_noexcept = mnoex;
+                    rfn->is_const_method = mconst9;
+                    cpp_mangle_function(rfn, rfn->mangled, sizeof(rfn->mangled));
                 }
                 continue;
             }
@@ -6342,6 +6394,8 @@ static void parse_aggregate_members(int sidx) {
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
                     if (is_conv_member) rfn->is_conversion = true;
                     rfn->is_noexcept = mnoex;
+                    rfn->is_const_method = mconst9;
+                    cpp_mangle_function(rfn, rfn->mangled, sizeof(rfn->mangled));
                 }
                 continue;
             }
@@ -6354,6 +6408,8 @@ static void parse_aggregate_members(int sidx) {
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
                     if (is_conv_member) rfn->is_conversion = true;
                     rfn->is_noexcept = mnoex;
+                    rfn->is_const_method = mconst9;
+                    cpp_mangle_function(rfn, rfn->mangled, sizeof(rfn->mangled));
                 }
                 continue;
             }
@@ -10044,7 +10100,7 @@ suffixes:
         d->has_trail_ret = true;
     }
     if (d->is_function || d->fn_sig) {
-        accept_ident("const");
+        if (accept_ident("const")) d->is_const_method = true;
         accept_ident("volatile");
         if (accept_ident("noexcept")) {
             d->is_noexcept = true;
@@ -11142,7 +11198,7 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
     bool tpl_suffix = fn->tpl_template >= 0 && fn->tpl_template < P->ntemplate &&
                       fn->ntpl_args > 0 &&
                       !P->templates[fn->tpl_template].is_class;
-    cf_str_copy(out, cap, nested ? "_ZN" : "_Z");
+    cf_str_copy(out, cap, nested ? (fn->is_const_method ? "_ZNK" : "_ZN") : "_Z");
     mangle_path(path, out, cap);
     if (fn->is_method && fn->this_struct >= 0 && fn->this_struct < P->nstruct) {
         mangle_parent_segments(fn->this_struct, out, cap);
@@ -11331,6 +11387,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
         else snprintf(probe.ns, sizeof(probe.ns), "%s", cur_ns);
         probe.nparams = d->nparams + this_off;
         probe.variadic = d->variadic;
+        probe.is_const_method = d->is_const_method;
         if (is_out_method) {
             probe.params[0].type = cpp_type_scalar(TY_VOID);
             probe.params[0].type.struct_id = this_sid;
@@ -11389,6 +11446,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     fn->variadic = d->variadic;
     fn->is_conversion = d->is_conv;
     fn->is_noexcept = d->is_noexcept;
+    fn->is_const_method = d->is_const_method;
     for (int i = 0; i < d->nparams; i++) fn->params[i + this_off] = d->params[i];
     fn->body = body;
     fn->defined = has_body || (pure_or_defaulted && is_ctor);
