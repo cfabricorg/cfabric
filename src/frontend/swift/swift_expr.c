@@ -3423,6 +3423,10 @@ SwVal sw_primary(SwiftParser *p) {
             int sline = p->lex.t.line;
             SwLexer look = p->lex;
             sw_next(&look);
+            if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "contentsOf")) {
+                p->lex = look;
+                return sw_data_file(p, NULL, 1, sline);
+            }
             if (look.t.kind == SW_ID && !strcmp(look.t.text, "decoding")) {
                 p->lex = look;
                 return sw_decode_utf8_view(p, sline);
@@ -3523,7 +3527,7 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_file_handle(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Data") && sw_accept_sym(p, "(")) {
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "contentsOf"))
-                return sw_data_file(p, NULL, line);
+                return sw_data_file(p, NULL, 0, line);
             int data = sw_type_intern(p, SW_T_DATA, 0, 0);
             if (sw_accept_sym(p, ")"))
                 return (SwVal){.type = data, .n = 2, .w = {sw_const(0), sw_const(0)}};
@@ -5134,7 +5138,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "write")) {
-            v = sw_data_file(p, &v, line);
+            v = sw_data_file(p, &v, 0, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "append")) {

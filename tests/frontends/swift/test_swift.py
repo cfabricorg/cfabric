@@ -9350,6 +9350,25 @@ print(reverse(["a","b"]).joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_file():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let url = URL(fileURLWithPath: "/etc/hosts")
+let contents = try? String(contentsOf: url, encoding: .utf8)
+print(contents != nil)
+let missing = URL(fileURLWithPath: "/dev/null/missing")
+let other = try? String(contentsOf: missing, encoding: .utf8)
+print(other == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12774,6 +12793,7 @@ def run_fast_tier(s2_cases):
     check_flatmap_set()
     check_path_components()
     check_reversed_result()
+    check_string_file()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

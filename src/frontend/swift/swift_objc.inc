@@ -279,11 +279,17 @@ static SwVal sw_file_argument(SwiftParser *p, const char *label, int line) {
     return value;
 }
 
-static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int line) {
+static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "Data file access requires native macOS");
     if (data) sw_expect_sym(p, "(");
     SwVal file = sw_file_argument(p, data ? "to" : "contentsOf", line);
+    if (text) {
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "encoding");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "utf8");
+    }
     int atomic = 0;
     if (data && sw_accept_sym(p, ",")) {
         sw_foundation_label(p, "options");
@@ -295,8 +301,8 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int line) {
     }
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
-    uint16_t args[] = {sw_foundation_file_url(p, file, line), sw_const(atomic), sw_const(0)};
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", text ? "NSString" : "NSData");
+    uint16_t args[] = {sw_foundation_file_url(p, file, line), sw_const(text ? 4 : atomic), sw_const(0)};
     if (data) {
         uint16_t bytes[] = {sw_packed_bytes(p, *data, 0, line), data->w[1]};
         uint16_t obj = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
@@ -304,13 +310,15 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int line) {
         sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
         return sw_objc_throwing_unit(p, raw, line);
     }
-    uint16_t obj = sw_objc_send(p, "NSData", "dataWithContentsOfURL:options:error:", cls, args, 3);
-    uint16_t len = sw_objc_send(p, NULL, "length", obj, NULL, 0);
-    uint16_t bytes = sw_objc_send(p, NULL, "bytes", obj, NULL, 0);
+    uint16_t obj = text ? sw_objc_send(p, "NSString", "stringWithContentsOfURL:encoding:error:", cls, args, 3)
+                        : sw_objc_send(p, "NSData", "dataWithContentsOfURL:options:error:", cls, args, 3);
+    uint16_t len = text ? sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", obj, &args[1], 1)
+                        : sw_objc_send(p, NULL, "length", obj, NULL, 0);
+    uint16_t bytes = sw_objc_send(p, NULL, text ? "UTF8String" : "bytes", obj, NULL, 0);
     uint16_t dst = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(1), len, 0), line);
     sw_unpack_bytes(p, dst, bytes, len, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    int type = sw_type_intern(p, SW_T_DATA, 0, 0);
+    int type = text ? SW_TYPE_STRING : sw_type_intern(p, SW_T_DATA, 0, 0);
     uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
     SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 3, .w = {valid, dst, len}};
     return sw_effect_result(p, out, p->try_mode, line);

@@ -89,6 +89,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"dateWithTimeIntervalSinceReferenceDate:", "NSDate", '@', "d", false},
         {"isDate:inSameDayAsDate:", NULL, 'B', "@@", false},
         {"defaultManager", "NSFileManager", '@', "", false},
+        {"stringWithContentsOfURL:encoding:error:", "NSString", '@', "@Q@", false},
         {"dataWithContentsOfURL:options:error:", "NSData", '@', "@Q@", false},
         {"writeToURL:options:error:", NULL, 'B', "@Q@", false},
         {"createDirectoryAtURL:withIntermediateDirectories:attributes:error:", NULL, 'B', "@B@@", false},
