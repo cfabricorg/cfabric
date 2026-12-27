@@ -1896,8 +1896,10 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     SwType source = p->types[input.type];
     char second[48] = "";
     int declared = SW_TYPE_INVALID;
-    if (source.kind == SW_T_ENUMERATED) {
-        if (op != SW_MAP && op != SW_COMPACT_MAP)
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (source.kind == SW_T_ENUMERATED || (op == SW_REDUCE && !strcmp(look.t.text, ","))) {
+        if (op != SW_MAP && op != SW_COMPACT_MAP && op != SW_REDUCE)
             sw_die(line, "expected map or compactMap on enumerated elements");
         if (p->lex.t.kind != SW_ID) sw_die(line, "expected an offset binding");
         snprintf(name, sizeof(name), "%s", p->lex.t.text);
@@ -1972,8 +1974,8 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     } else {
         if (op == SW_REDUCE) {
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
-            sw_add_local(p, "$0", accumulator, acc, line);
-            sw_transform_binding(p, "$1", item, line);
+            sw_add_local(p, name, accumulator, acc, line);
+            sw_transform_binding(p, second[0] ? second : "$1", item, line);
         } else if (second[0]) {
             SwVal offset = {.type = SW_TYPE_INT, .n = 1, .w = {i}};
             sw_transform_binding(p, name, offset, line);
