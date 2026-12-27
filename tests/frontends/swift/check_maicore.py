@@ -55,6 +55,39 @@ def compare_output(main, tmp, label):
     return outputs
 
 
+def compare_transcript_pin(sources, tmp):
+    source = (sources / "ChunkedChatStore.swift").read_text()
+    start = source.index("private final class ChatTranscriptPin")
+    end = source.index("\n}", start) + 2
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + source[start:end] + """
+struct ChatStorageAccess {
+    static func pin(_ files: Set<String>, in directory: URL, delta: Int) {
+        print(delta, files.count, directory.path)
+    }
+}
+private struct Snapshot {
+    let pin: ChatTranscriptPin
+    init(_ url: URL) {
+        self.pin = ChatTranscriptPin(directory: url, files: ["one", "two"])
+    }
+}
+func exercise(_ url: URL) {
+    var first: Snapshot? = Snapshot(url)
+    let second = first
+    first = nil
+    if let second { print(second.pin.files.contains("two")) }
+    print("leaving")
+}
+exercise(URL(fileURLWithPath: "/tmp/transcript"))
+print("finished")
+""")
+    reference, result = compare_output(main, tmp, "transcript_pin")
+    if result != reference:
+        raise SystemExit(f"transcript_pin mismatch: expected {reference!r}, got {result!r}")
+    print("ChatTranscriptPin matched swiftc with logged storage calls across snapshot copies", flush=True)
+
+
 def compare_provider_policy(sources, tmp):
     main = tmp / "main.swift"
     main.write_text((sources / "ProviderPolicyError.swift").read_text() + """
@@ -549,6 +582,7 @@ def main():
         core = sources / "MaiCore"
         compare(core, tmp)
         compare_provider_policy(core, tmp)
+        compare_transcript_pin(core, tmp)
         compare_fragments(core, tmp)
         compare_titles(core, tmp)
         compare_enums(core, tmp)
