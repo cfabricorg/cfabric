@@ -10468,6 +10468,24 @@ print(Tint("")?.name ?? "-")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_whole_init():
+    source = r"""struct Pair {
+    let n: Int
+    let label: String
+    init(_ x: Int) { n = x; label = "ok" }
+    init(copy: Pair) { self = copy }
+}
+let pair = Pair(copy: Pair(5))
+print(pair.n, pair.label)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 ok\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13949,6 +13967,7 @@ def run_fast_tier(s2_cases):
     check_task_join_handler()
     check_pass_error()
     check_init_branches()
+    check_whole_init()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

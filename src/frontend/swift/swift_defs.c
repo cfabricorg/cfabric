@@ -1856,6 +1856,18 @@ int sw_initializer_assignment(SwiftParser *p) {
     int explicit_self = !strcmp(look.t.text, "self");
     if (explicit_self) {
         sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            SwVal replacement = sw_convert(p, sw_typed_expr(p, self->type), self->type, line);
+            for (int j = 0; j < sd->nfields; j++) {
+                if (sd->fields[j].is_let && (p->loop_depth || (p->possible_fields & (UINT64_C(1) << j))))
+                    sw_die(line, "constant field '%s' initialized twice", sd->fields[j].name);
+                sw_init_store(p, sd, j, sw_struct_field(p, replacement, j), line);
+            }
+            (void)sw_accept_sym(p, ";");
+            return 1;
+        }
         if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
         sw_next(&look);
     }
