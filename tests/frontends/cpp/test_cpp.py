@@ -491,6 +491,30 @@ CASES = [
      '  std::cout << x << std::endl;\n'
      '  return 0; }\n',
      "", "0010001010 3 10\n101100\n2 0010000010\n1101111101\n64 70\n10110 22\n00000011 00111111 00111100 11110000\n00111100 00000011 0\n01111000\n", 0),
+    ("rtti",
+     '#include <iostream>\n'
+     '#include <typeinfo>\n'
+     'struct Base { virtual int f() { return 1; } virtual ~Base() {} int b = 10; };\n'
+     'struct Der : Base { int f() { return 2; } int d = 20; };\n'
+     'struct Other : Base { int f() { return 3; } };\n'
+     'int main() {\n'
+     '  Der der;\n'
+     '  Base *p = &der;\n'
+     '  std::cout << (typeid(der) == typeid(Der)) << (typeid(*p) == typeid(Der)) << (typeid(*p) == typeid(Base)) << std::endl;\n'
+     '  std::cout << typeid(int).name() << " " << typeid(Der).name() << std::endl;\n'
+     '  Der *dp = dynamic_cast<Der*>(p);\n'
+     '  std::cout << (dp != nullptr) << " " << dp->f() << " " << dp->d << std::endl;\n'
+     '  Other *op = dynamic_cast<Other*>(p);\n'
+     '  std::cout << (op == nullptr) << std::endl;\n'
+     '  Base *bp = dynamic_cast<Base*>(dp);\n'
+     '  std::cout << bp->f() << " " << bp->b << std::endl;\n'
+     '  Der &dr = dynamic_cast<Der&>(*p);\n'
+     '  std::cout << dr.f() << std::endl;\n'
+     '  Base *nullp = nullptr;\n'
+     '  Der *np = dynamic_cast<Der*>(nullp);\n'
+     '  std::cout << (np == nullptr) << std::endl;\n'
+     '  return 0; }\n',
+     "", "110\ni 3Der\n1 2 20\n1\n2 10\n2\n1\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

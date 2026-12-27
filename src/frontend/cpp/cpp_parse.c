@@ -656,6 +656,27 @@ static CppExpr *parse_primary(void) {
             advance();
             return e;
         }
+        if (!strcmp(name, "typeid")) {
+            int save = tok_pos;
+            advance();
+            if (accept(TOP_LPAREN)) {
+                int save2 = tok_pos;
+                bool ok = false;
+                CppType target = parse_type_name(&ok);
+                if (ok && accept(TOP_RPAREN)) {
+                    CppExpr *e = new_expr(CE_TYPEID, line);
+                    e->type = target;
+                    return e;
+                }
+                tok_pos = save2;
+                CppExpr *e = new_expr(CE_TYPEID, line);
+                e->a = parse_expr(true);
+                expect(TOP_RPAREN, "')' after typeid");
+                (void)save;
+                return e;
+            }
+            tok_pos = save;
+        }
         if (!strcmp(name, "static_cast") || !strcmp(name, "const_cast") ||
             !strcmp(name, "dynamic_cast") || !strcmp(name, "reinterpret_cast")) {
             int save = tok_pos;
@@ -665,6 +686,7 @@ static CppExpr *parse_primary(void) {
                 CppType target = parse_type_name(&ok);
                 if (ok && accept(TOP_GT)) {
                     CppExpr *e = new_expr(CE_CAST, line);
+                    e->extra = !strcmp(name, "dynamic_cast") ? 1 : 0;
                     e->type = target;
                     if (accept(TOP_LPAREN)) {
                         e->a = parse_expr(true);
@@ -1783,6 +1805,34 @@ int cpp_make_bitset_struct_for(int64_t n) {
 }
 
 static int bitref_struct_id_cached = -1;
+int cpp_make_typeinfo_struct_for(void) {
+    int existing = cpp_struct_find(P, "__cf_typeinfo");
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new("__cf_typeinfo", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_typeinfo = true;
+    CppType np = cpp_type_scalar(TY_I8);
+    np.ptr = 1;
+    CppField *f0 = &s->fields[0];
+    memset(f0, 0, sizeof(*f0));
+    snprintf(f0->name, sizeof(f0->name), "%s", "name");
+    f0->type = np;
+    f0->size = 8;
+    f0->offset = 0;
+    CppField *f1 = &s->fields[1];
+    memset(f1, 0, sizeof(*f1));
+    snprintf(f1->name, sizeof(f1->name), "%s", "tag");
+    f1->type = cpp_type_scalar(TY_I64);
+    f1->size = 8;
+    f1->offset = 8;
+    s->nfields = 2;
+    s->align = 8;
+    s->size = 16;
+    register_struct_ir(s);
+    return id;
+}
+
 int cpp_bitref_struct_id(void) {
     if (bitref_struct_id_cached >= 0) return bitref_struct_id_cached;
     CppStruct *s = struct_new("__cf_bitref", false);

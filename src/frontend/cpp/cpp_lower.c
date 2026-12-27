@@ -5683,12 +5683,235 @@ static int abort_extern_id(void) {
     return id;
 }
 
+
+/* ---- RTTI: typeinfo globals ---- */
+typedef struct {
+    char key[256];
+    uint32_t off;
+    int gv;
+} TypeinfoCacheEnt;
+static TypeinfoCacheEnt typeinfo_cache[512];
+static int n_typeinfo_cache;
+
+static bool type_is_typeinfo(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           TU->structs[t->struct_id].is_typeinfo;
+}
+
+static void mangle_type_name_rec(const CppType *t, char *out, size_t cap, int depth) {
+    if (depth > 8) { strncat(out, "v", cap - strlen(out) - 1); return; }
+    CppType tt = *t;
+    if (tt.is_ref) {
+        strncat(out, tt.ref_kind == 2 ? "O" : "R", cap - strlen(out) - 1);
+        tt.is_ref = 0;
+        tt.ref_kind = 0;
+        mangle_type_name_rec(&tt, out, cap, depth + 1);
+        return;
+    }
+    if (tt.ptr > 0) {
+        strncat(out, "P", cap - strlen(out) - 1);
+        tt.ptr--;
+        mangle_type_name_rec(&tt, out, cap, depth + 1);
+        return;
+    }
+    if (tt.ndims > 0) {
+        char dim[32];
+        snprintf(dim, sizeof(dim), "A%lld_", (long long)(tt.dims[0] > 0 ? tt.dims[0] : 0));
+        strncat(out, dim, cap - strlen(out) - 1);
+        CppType et = tt;
+        et.ndims--;
+        for (int i = 0; i < CPP_MAX_DIMS - 1; i++) et.dims[i] = tt.dims[i + 1];
+        mangle_type_name_rec(&et, out, cap, depth + 1);
+        return;
+    }
+    if (tt.struct_id >= 0) {
+        CppStruct *s = &TU->structs[tt.struct_id];
+        const char *synth = NULL;
+        CppType elem = s->vec_elem;
+        if (s->is_vector) synth = "vector";
+        else if (s->is_list) synth = "list";
+        else if (s->is_set) synth = "set";
+        else if (s->is_map) synth = "map";
+        else if (s->is_forward_list) synth = "forward_list";
+        else if (s->is_pair) synth = "pair";
+        else if (s->is_string) synth = "basic_string";
+        else if (s->is_bitset) synth = "bitset";
+        else if (s->is_initializer_list) synth = "initializer_list";
+        if (synth) {
+            char tmp[64];
+            snprintf(tmp, sizeof(tmp), "N3std%zu%sI", strlen(synth), synth);
+            strncat(out, tmp, cap - strlen(out) - 1);
+            if (s->is_bitset) {
+                char vb[64];
+                snprintf(vb, sizeof(vb), "Lm%lldE", (long long)s->aux_n);
+                strncat(out, vb, cap - strlen(out) - 1);
+            } else if (s->is_pair) {
+                mangle_type_name_rec(&s->vec_elem, out, cap, depth + 1);
+                mangle_type_name_rec(&s->vec_elem2, out, cap, depth + 1);
+            } else if (s->is_string) {
+                strncat(out, "IcSt11char_traitsIcESaIcE", cap - strlen(out) - 1);
+            } else {
+                mangle_type_name_rec(&elem, out, cap, depth + 1);
+            }
+            strncat(out, "EE", cap - strlen(out) - 1);
+            return;
+        }
+        if (s->is_array) {
+            strncat(out, "N3std5arrayI", cap - strlen(out) - 1);
+            mangle_type_name_rec(&elem, out, cap, depth + 1);
+            char vb[64];
+            snprintf(vb, sizeof(vb), "Lm%lld", (long long)s->fields[0].type.dims[0]);
+            strncat(out, vb, cap - strlen(out) - 1);
+            strncat(out, "EE", cap - strlen(out) - 1);
+            return;
+        }
+        /* user class: strip template args from stored name for base */
+        char base[192];
+        snprintf(base, sizeof(base), "%s", s->name);
+        char *lt = strchr(base, '<');
+        bool hastpl = lt != NULL;
+        if (lt) *lt = '\0';
+        char path[256];
+        cpp_ns_path(TU, s->ns_id, path, sizeof(path), false);
+        bool nested = path[0] != '\0' || hastpl;
+        if (nested) strncat(out, "N", cap - strlen(out) - 1);
+        if (path[0]) {
+            char pbuf[256];
+            snprintf(pbuf, sizeof(pbuf), "%s", path);
+            for (char *seg = strtok(pbuf, "::"); seg; seg = strtok(NULL, "::")) {
+                char lb[32];
+                snprintf(lb, sizeof(lb), "%zu%s", strlen(seg), seg);
+                strncat(out, lb, cap - strlen(out) - 1);
+            }
+        }
+        {
+            char lb[256];
+            snprintf(lb, sizeof(lb), "%zu%s", strlen(base), base);
+            strncat(out, lb, cap - strlen(out) - 1);
+        }
+        if (hastpl) {
+            strncat(out, "I", cap - strlen(out) - 1);
+            for (int i = 0; i < s->ntpl_args; i++) {
+                if (s->tpl_template >= 0 && TU->templates[s->tpl_template].param_is_value[i]) {
+                    char vb[64];
+                    snprintf(vb, sizeof(vb), "L%lldE", (long long)s->tpl_vals[i]);
+                    strncat(out, vb, cap - strlen(out) - 1);
+                } else {
+                    mangle_type_name_rec(&s->tpl_args[i], out, cap, depth + 1);
+                }
+            }
+            strncat(out, "E", cap - strlen(out) - 1);
+        }
+        if (nested) strncat(out, "E", cap - strlen(out) - 1);
+        return;
+    }
+    const char *code = "?";
+    switch (tt.base) {
+    case TY_VOID: code = "v"; break;
+    case TY_BOOL: code = "b"; break;
+    case TY_I8: code = "c"; break;
+    case TY_U8: code = "h"; break;
+    case TY_I16: code = "s"; break;
+    case TY_U16: code = "t"; break;
+    case TY_I32: code = "i"; break;
+    case TY_U32: code = "j"; break;
+    case TY_I64: code = "l"; break;
+    case TY_U64: code = "m"; break;
+    case TY_F32: code = "f"; break;
+    case TY_F64: code = "d"; break;
+    default: break;
+    }
+    strncat(out, code, cap - strlen(out) - 1);
+}
+
+static int64_t type_tag_of_fwd(const CppType *t);
+
+static uint32_t typeinfo_global_for(const CppType *t, int *gv_out) {
+    CppType st = *t;
+    st.is_ref = 0;
+    st.ref_kind = 0;
+    st.is_const = 0;
+    st.is_volatile = 0;
+    st.is_decayed = 0;
+    char key[512];
+    key[0] = '\0';
+    type_key_rec(&st, key, sizeof(key), 0);
+    for (int i = 0; i < n_typeinfo_cache; i++)
+        if (!strcmp(typeinfo_cache[i].key, key)) {
+            if (gv_out) *gv_out = typeinfo_cache[i].gv;
+            return typeinfo_cache[i].off;
+        }
+    if (n_typeinfo_cache >= 512) cpp_die(0, "cpp: too many typeinfo objects");
+    char display[512];
+    display[0] = '\0';
+    mangle_type_name_rec(&st, display, sizeof(display), 0);
+    /* name string global */
+    CppType arr_t = cpp_type_scalar(TY_I8);
+    arr_t.ndims = 1;
+    arr_t.dims[0] = (int32_t)strlen(display) + 1;
+    CppExpr *sinit = cpp_alloc(sizeof(CppExpr));
+    memset(sinit, 0, sizeof(*sinit));
+    sinit->kind = CE_STR;
+    {
+        size_t dl = strlen(display);
+        if (dl >= sizeof(sinit->name)) dl = sizeof(sinit->name) - 1;
+        memcpy(sinit->name, display, dl);
+        sinit->slen = dl;
+    }
+    char gname[128];
+    snprintf(gname, sizeof(gname), "__cf_tiname_%d", n_typeinfo_cache);
+    int name_gv = (int)g_cf.global_count;
+    (void)alloc_global_storage(gname, &arr_t, sinit, 0, false);
+    /* typeinfo object global: { const char *name; int64_t tag; } */
+    if (g_cf.global_count >= MAX_GLOBALS) cpp_die(0, "cpp: too many globals");
+    uint32_t off = (g_cf.data_used + 7) & ~7u;
+    if (off + 16 > DATA_ARENA_SIZE) cpp_die(0, "cpp: global storage limit exceeded");
+    int gi = (int)g_cf.global_count++;
+    GlobalVar *gv = &g_cf.globals[gi];
+    memset(gv, 0, sizeof(*gv));
+    snprintf(gv->name, sizeof(gv->name), "__cf_tinfo_%d", n_typeinfo_cache);
+    {
+        CppType at = cpp_type_scalar(TY_VOID);
+        at.ptr = 1;
+        at.ndims = 1;
+        at.dims[0] = 2;
+        gv->type = abi_type(&at);
+        gv->type.base = at.base;
+        gv->type.ptr_depth = 1;
+        gv->type.is_array = 1;
+    }
+    gv->data_off = off;
+    gv->byte_size = 16;
+    gv->alignment = 8;
+    gv->has_init = 1;
+    gv->is_static = true;
+    g_cf.data_used = off + 16;
+    cf_record_global_initializer((GlobalInit){off, MEM_I64, INIT_GLOBAL,
+                                              (uint32_t)name_gv, 0, 0});
+    cf_record_global_initializer((GlobalInit){off + 8, MEM_I64, INIT_VALUE, 0,
+                                              type_tag_of_fwd(&st), 0});
+    TypeinfoCacheEnt *ce = &typeinfo_cache[n_typeinfo_cache++];
+    snprintf(ce->key, sizeof(ce->key), "%s", key);
+    ce->off = off;
+    ce->gv = gi;
+    if (gv_out) *gv_out = gi;
+    return off;
+}
+
+static int64_t type_tag_of_fwd(const CppType *t) {
+    if (t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 && !t->is_member_ptr)
+        return (int64_t)t->struct_id + 1;
+    int base = t->is_member_ptr ? TY_I64 : t->base;
+    return -(int64_t)(1 + base + t->ptr * 32 + (t->ndims ? 1024 : 0));
+}
+
+
 static uint32_t ensure_vtable(int sid) {
     compute_vslots(sid);
     CppStruct *s = &TU->structs[sid];
     if (s->nvslot == 0) return UINT32_MAX;
     if (s->vtable_off >= 0) return (uint32_t)s->vtable_off;
-    uint32_t size = (uint32_t)s->nvslot * 8;
+    uint32_t size = (uint32_t)(s->nvslot + 1) * 8; /* + RTTI header word */
     uint32_t off = (g_cf.data_used + 7) & ~7u;
     if (off + size > DATA_ARENA_SIZE) cpp_die(0, "cpp: global storage limit exceeded");
     if (g_cf.global_count >= MAX_GLOBALS) cpp_die(0, "cpp: too many globals");
@@ -5713,11 +5936,21 @@ static uint32_t ensure_vtable(int sid) {
     gv->is_static = true;
     g_cf.data_used = off + size;
     s = &TU->structs[sid];
-    s->vtable_off = (int)off;
+    s->vtable_off = (int)(off + 8); /* vptr points at slot 0; header at -8 */
     s->vtable_gv = gi;
+    {
+        /* RTTI header: typeinfo pointer for this struct */
+        CppType stt = cpp_type_scalar(TY_VOID);
+        stt.struct_id = sid;
+        int tgv = -1;
+        (void)typeinfo_global_for(&stt, &tgv);
+        if (tgv >= 0)
+            cf_record_global_initializer((GlobalInit){off, MEM_I64, INIT_GLOBAL,
+                                                      (uint32_t)tgv, 0, 0});
+    }
     for (int j = 0; j < s->nvslot; j++) {
         CppFunction *fn = &TU->fns[s->vslot_fn[j]];
-        uint32_t soff = off + (uint32_t)j * 8;
+        uint32_t soff = off + 8 + (uint32_t)j * 8;
         if (fn->defined && !fn->defaulted) {
             if (fn->core < 0) register_function_core(fn);
             cf_record_global_initializer((GlobalInit){soff, MEM_I64, INIT_CORE,
@@ -5728,7 +5961,7 @@ static uint32_t ensure_vtable(int sid) {
                                                       (uint32_t)abort_extern_id(), 0, 0});
         }
     }
-    return off;
+    return off + 8; /* slot 0; RTTI header word sits at -8 */
 }
 
 static void emit_set_vptr(int sid, uint16_t addr, int line) {
@@ -5844,6 +6077,18 @@ static CppValue lower_call(CppExpr *e) {
         if (TU->structs[sid].is_vector) {
             cur_core_uses_vector = true;
             return lower_vector_method_call(sid, addr, mname, e->args, e->nargs, e->line);
+        }
+        if (TU->structs[sid].is_typeinfo) {
+            CppType u64t = cpp_type_scalar(TY_U64);
+            if (!strcmp(mname, "name") && e->nargs == 0) {
+                CppType cpt = cpp_type_scalar(TY_I8);
+                cpt.ptr = 1;
+                return make_value(load_at(addr, &cpt, 0), cpt);
+            }
+            if (!strcmp(mname, "hash_code") && e->nargs == 0) {
+                return make_value(load_at(addr, &u64t, 8), u64t);
+            }
+            cpp_die(e->line, "unsupported type_info method '%s'", mname);
         }
         if (TU->structs[sid].is_bitset) {
             return lower_bitset_method_call(sid, addr, mname, e->args, e->nargs, e->line);
@@ -6680,6 +6925,18 @@ static CppValue lower_expr(CppExpr *e) {
                     return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lp, rp, 0),
                                       cpp_type_scalar(TY_BOOL));
                 }
+                if ((type_is_typeinfo(&lt2) || type_is_typeinfo(&rt2)) &&
+                    (e->op == TOP_EQ || e->op == TOP_NE)) {
+                    if (saved_noemit > 0)
+                        return make_value(WIRE_NONE, cpp_type_scalar(TY_BOOL));
+                    CppValue vl = lower_expr(e->a);
+                    CppValue vr = lower_expr(e->b);
+                    uint16_t eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                       rvalue_of(vl), rvalue_of(vr), 0);
+                    if (e->op == TOP_NE)
+                        eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, eq, const_int(0), 0);
+                    return make_value(eq, cpp_type_scalar(TY_BOOL));
+                }
                 if (type_is_bitset(&lt2) && type_is_bitset(&rt2) &&
                     lt2.struct_id == rt2.struct_id) {
                     if (saved_noemit > 0)
@@ -7225,6 +7482,79 @@ static CppValue lower_expr(CppExpr *e) {
         return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
     }
     case CE_CAST: {
+        if (e->extra == 1 && noemit == 0) {
+            /* dynamic_cast: runtime check via the vtable RTTI header */
+            CppType tt = e->type;
+            bool to_ref = tt.is_ref != 0;
+            CppType pointee = tt;
+            pointee.is_ref = 0;
+            pointee.ref_kind = 0;
+            if (pointee.ptr > 0) pointee.ptr--;
+            if (pointee.struct_id < 0)
+                cpp_die(e->line, "dynamic_cast target must be a class type");
+            CppValue sv = lower_expr(e->a);
+            CppType spo = sv.type;
+            spo.is_ref = 0;
+            spo.ref_kind = 0;
+            bool src_is_ptr = spo.ptr > 0;
+            if (src_is_ptr) spo = elem_type(&spo);
+            uint16_t objaddr = rvalue_of(sv);
+            /* static upcast (or same type): adjust and go */
+            if (struct_derives_from(spo.struct_id, pointee.struct_id, 0) ||
+                spo.struct_id == pointee.struct_id) {
+                uint16_t adj = adjust_this(objaddr, spo.struct_id, pointee.struct_id);
+                if (to_ref) {
+                    CppType rt2 = pointee;
+                    return make_lvalue(adj, rt2);
+                }
+                return make_value(adj, tt);
+            }
+            int voff = vptr_field_offset(spo.struct_id);
+            uint32_t res_off = stack_alloc(8, 8);
+            CppType u64t = cpp_type_scalar(TY_U64);
+            store_at(stack_addr(res_off), &u64t, 0, const_int(0));
+            uint32_t done_lbl = cf_new_label(e->line);
+            if (src_is_ptr) {
+                uint16_t isnz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, objaddr, const_int(0), 0);
+                uint32_t nz_lbl = cf_new_label(e->line);
+                node(OP_BRNZ, 0, 0, isnz, WIRE_NONE, (int32_t)nz_lbl);
+                emit_jump(done_lbl);
+                emit_label(nz_lbl);
+            }
+            if (voff >= 0) {
+                CppType pt2 = cpp_type_scalar(TY_VOID);
+                pt2.ptr = 1;
+                uint16_t vt = load_at(add_off(objaddr, voff), &pt2, 0);
+                uint16_t ti = load_at(add_off(vt, -8), &pt2, 0);
+                uint16_t tag = load_at(add_off(ti, 8), &u64t, 0);
+                uint16_t acc = const_int(0);
+                for (int cand = 0; cand < TU->nstruct; cand++) {
+                    if (cand != pointee.struct_id &&
+                        !struct_derives_from(cand, pointee.struct_id, 0))
+                        continue;
+                    uint16_t eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag,
+                                       const_int((int64_t)cand + 1), 0);
+                    acc = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, acc, eq, 0);
+                }
+                uint16_t adj = adjust_this(objaddr, spo.struct_id, pointee.struct_id);
+                uint16_t pick = node3(OP_MUX, FLAG_PURE, 0, adj, const_int(0), acc, 0);
+                store_at(stack_addr(res_off), &u64t, 0, pick);
+            }
+            emit_label(done_lbl);
+            uint16_t resw = load_at(stack_addr(res_off), &u64t, 0);
+            if (!to_ref)
+                return make_value(resw, tt);
+            if (voff >= 0) {
+                uint32_t ok_lbl = cf_new_label(e->line);
+                uint16_t isnz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, resw, const_int(0), 0);
+                node(OP_BRNZ, 0, 0, isnz, WIRE_NONE, (int32_t)ok_lbl);
+                exc_terminate(e->line); /* bad_cast: throw not modeled */
+                emit_label(ok_lbl);
+                return make_lvalue(resw, pointee);
+            }
+            exc_terminate(e->line);
+            return make_value(const_int(0), tt);
+        }
         if (e->type.is_ref) {
             CppValue lv = lower_lvalue(e);
             return lv;
@@ -7471,6 +7801,48 @@ static CppValue lower_expr(CppExpr *e) {
         }
         scope_pop();
         return r;
+    }
+    case CE_TYPEID: {
+        CppType ti_type = cpp_type_scalar(TY_VOID);
+        ti_type.struct_id = cpp_make_typeinfo_struct_for();
+        if (!e->a) {
+            uint32_t off = typeinfo_global_for(&e->type, NULL);
+            return make_lvalue(glob_addr(off), ti_type);
+        }
+        /* operand expression: dynamic type for polymorphic glvalues */
+        CppType ot;
+        uint16_t objaddr = WIRE_NONE;
+        bool is_glvalue = false;
+        if (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT ||
+            e->a->kind == CE_INDEX || e->a->kind == CE_MEMBER ||
+            (e->a->kind == CE_UN && e->a->op == TOP_STAR)) {
+            CppValue lv = lower_lvalue(e->a);
+            ot = lv.type;
+            objaddr = lv.addr;
+            is_glvalue = true;
+        } else {
+            CppValue v = lower_expr(e->a);
+            ot = v.type;
+            objaddr = v.lvalue ? v.addr : v.wire;
+            is_glvalue = v.lvalue;
+        }
+        CppType st = ot;
+        st.is_ref = 0;
+        st.ref_kind = 0;
+        st.is_const = 0;
+        st.is_volatile = 0;
+        if (is_glvalue && st.struct_id >= 0 && st.ptr == 0 && st.ndims == 0) {
+            int voff = vptr_field_offset(st.struct_id);
+            if (voff >= 0) {
+                CppType pt2 = cpp_type_scalar(TY_VOID);
+                pt2.ptr = 1;
+                uint16_t vt = load_at(add_off(objaddr, voff), &pt2, 0);
+                uint16_t ti = load_at(add_off(vt, -8), &pt2, 0);
+                return make_value(ti, ti_type);
+            }
+        }
+        uint32_t off = typeinfo_global_for(&st, NULL);
+        return make_lvalue(glob_addr(off), ti_type);
     }
     case CE_THROW:
         return emit_throw(e->a, e->line);
@@ -8781,6 +9153,7 @@ static void emit_init_globals_core(void) {
 void cpp_lower_tu(CppTU *tu, const char *path) {
     (void)path;
     TU = tu;
+    n_typeinfo_cache = 0;
     {
         CppType ht = cpp_type_scalar(TY_I64);
         exc_head_off = alloc_global_storage("__cf_exc_head", &ht, NULL, 0, false);
@@ -8841,7 +9214,7 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
                 if (vgv >= 0)
                     cf_record_global_initializer((GlobalInit){
                         g->off + (uint32_t)voff, MEM_I64, INIT_GLOBAL,
-                        (uint32_t)vgv, 0, 0});
+                        (uint32_t)vgv, 8, 0});
             }
         }
     }

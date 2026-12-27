@@ -88,6 +88,7 @@ typedef struct CppStruct {
     bool is_initializer_list; /* builtin std::initializer_list (view) */
     bool is_bitset;       /* builtin std::bitset<N> (word array) */
     bool is_bitref;       /* builtin bitset proxy reference */
+    bool is_typeinfo;     /* builtin std::type_info */
     int64_t aux_n;        /* bitset<N>: the N, or -1 when dependent */
     bool is_pair;         /* builtin std::pair (first/second) */
     CppType vec_elem;
@@ -133,7 +134,7 @@ enum CppExprKind {
     CE_INT, CE_FLOAT, CE_CHAR, CE_STR, CE_IDENT, CE_BIN, CE_UN, CE_POST,
     CE_ASSIGN, CE_CALL, CE_INDEX, CE_MEMBER, CE_CAST, CE_TERN, CE_SIZEOF,
     CE_NEW, CE_DELETE, CE_SCOPE_IDENT, CE_INITLIST, CE_THIS, CE_MEMBERPTR,
-    CE_THROW, CE_STMTEXPR
+    CE_THROW, CE_STMTEXPR, CE_TYPEID
 };
 
 struct CppExpr {
@@ -351,6 +352,7 @@ int cpp_make_seq_struct_for(CppType elem, int kind);
 int cpp_make_bitset_struct_for(int64_t n);
 int cpp_make_string_struct_for(void);
 int cpp_bitref_struct_id(void);
+int cpp_make_typeinfo_struct_for(void);
 int cpp_make_reviter_struct_for(CppType elem);
 int cpp_make_array_struct_for(CppType elem, int64_t n);
 int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs);
