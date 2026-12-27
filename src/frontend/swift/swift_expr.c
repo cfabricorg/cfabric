@@ -3098,6 +3098,14 @@ static SwVal sw_string_repeat(SwiftParser *p, SwVal text, SwVal count, int line)
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {base, size}};
 }
 
+static SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line) {
+    int elem = p->types[v.type].inner;
+    uint16_t start = v.w[2];
+    uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], start, WIRE_NONE, 0);
+    uint16_t base = sw_sequence_address(p, v, start, sw_type_nvals(p, elem), line);
+    return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, size}};
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3376,14 +3384,8 @@ SwVal sw_primary(SwiftParser *p) {
             if (values.type >= 0 && p->types[values.type].kind == SW_T_SCALAR_VIEW)
                 return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0),
                                .n = 2, .w = {values.w[0], values.w[1]}};
-            if (values.type >= 0 && p->types[values.type].kind == SW_T_VALUE_SLICE) {
-                int elem = p->types[values.type].inner;
-                uint16_t start = values.w[2];
-                uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, values.w[1], start, WIRE_NONE, 0);
-                uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, start, sw_const(sw_type_nvals(p, elem)), WIRE_NONE, 0);
-                uint16_t base = sw_array_elem_addr(p, values.w[0], offset, line);
-                return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, size}};
-            }
+            if (values.type >= 0 && p->types[values.type].kind == SW_T_VALUE_SLICE)
+                return sw_rebase_slice(p, values, line);
             if (values.type >= 0 && (sw_is_array(p, values.type) || p->types[values.type].kind == SW_T_VALUE_ARRAY))
                 return (SwVal){.type = values.type, .n = 2, .w = {values.w[0], values.w[1]}};
             if (values.type < 0 || p->types[values.type].kind != SW_T_VALUES)
@@ -4813,12 +4815,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_VALUE_SLICE) &&
             (p->types[v.type].inner == SW_TYPE_STRING || p->types[p->types[v.type].inner].kind == SW_T_SUBSTRING) &&
             !strcmp(field, "joined")) {
-            if (v.n == 3) {
-                uint16_t offset = sw_node(OP_ADD, FLAG_PURE, 0, v.w[2], v.w[2], WIRE_NONE, 0);
-                v.w[0] = sw_array_elem_addr(p, v.w[0], offset, line);
-                v.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], v.w[2], WIRE_NONE, 0);
-                v.n = 2;
-            }
+            if (v.n == 3) v = sw_rebase_slice(p, v, line);
             sw_expect_sym(p, "(");
             SwVal sep = {.type = SW_TYPE_STRING, .n = 2, .w = {sw_const(0), sw_const(0)}};
             if (!sw_accept_sym(p, ")")) {
@@ -4905,11 +4902,7 @@ SwVal sw_postfix(SwiftParser *p) {
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
             int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
-            if (v.n == 3) {
-                uint16_t skip = sw_node(OP_MUL, FLAG_PURE, 0, v.w[2], sw_const(sw_type_nvals(p, elem)), WIRE_NONE, 0);
-                v.w[0] = sw_array_elem_addr(p, v.w[0], skip, line);
-                v.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], v.w[2], WIRE_NONE, 0);
-            }
+            if (v.n == 3) v = sw_rebase_slice(p, v, line);
             v = (SwVal){.type = sw_type_intern(p, SW_T_ENUMERATED, v.type, elem),
                         .n = 2, .w = {v.w[0], v.w[1]}};
             continue;
@@ -4935,9 +4928,18 @@ SwVal sw_postfix(SwiftParser *p) {
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_ENUMERATED ||
-                            sw_is_range(p, v.type)) &&
+                            sw_is_range(p, v.type) || p->types[v.type].kind == SW_T_VALUE_SLICE) &&
             sw_array_operation(field, &op)) {
+            uint16_t start = WIRE_NONE;
+            if (p->types[v.type].kind == SW_T_VALUE_SLICE) {
+                if (op == SW_FIRST_INDEX || op == SW_LAST_INDEX) start = v.w[2];
+                v = sw_rebase_slice(p, v, line);
+            }
             v = sw_array_transform(p, v, op, line);
+            if (start != WIRE_NONE) {
+                uint16_t index = sw_node(OP_ADD, FLAG_PURE, 0, start, v.w[1], WIRE_NONE, 0);
+                v.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, index, sw_const(0), v.w[0], 0);
+            }
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "contains")) {
