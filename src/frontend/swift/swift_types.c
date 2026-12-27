@@ -937,6 +937,42 @@ int sw_callback_parameters(SwiftParser *p, const int *types, int n) {
     return tail + 1;
 }
 
+/* Each concrete Result pair has the ordinary two-case enum layout.
+ * The internal spelling cannot collide with a source identifier. */
+static int sw_result_type(SwiftParser *p, int line) {
+    sw_expect_sym(p, "<");
+    int success = sw_parse_type(p);
+    sw_expect_sym(p, ",");
+    int failure = sw_parse_type(p);
+    sw_expect_sym(p, ">");
+    if (sw_type_has_param(p, success) || sw_type_has_param(p, failure))
+        sw_die(line, "Result requires concrete type arguments");
+    SwProtocol *error = sw_protocol_requirement(p, "Error", line);
+    if (failure != error->type_id && !sw_type_conforms(p, failure, (int)(error - p->protocols)))
+        sw_die(line, "Result failure type must conform to Error");
+    char name[48];
+    snprintf(name, sizeof(name), "Result<%d,%d>", success, failure);
+    SwEnum *en = sw_enum_find(p, name);
+    if (en) return en->type_id;
+    if (p->enum_count == SW_MAX_ENUMS) sw_die(line, "too many enums");
+    int idx = p->enum_count++;
+    en = &p->enums[idx];
+    memset(en, 0, sizeof(*en));
+    strcpy(en->name, name);
+    en->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
+    en->decl_line = line;
+    en->pending_layout = en->has_payload = 1;
+    en->ncases = 2;
+    for (int i = 0; i < 2; i++) {
+        SwEnumCase *ec = &en->cases[i];
+        strcpy(ec->name, i ? "failure" : "success");
+        ec->value = i;
+        ec->nfields = 1;
+        ec->field_types[0] = i ? failure : success;
+    }
+    return en->type_id;
+}
+
 int sw_parse_base_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
@@ -1189,6 +1225,10 @@ int sw_parse_base_type(SwiftParser *p) {
         if (!resolved && cf_target_darwin() &&
             (!strcmp(name, "AsyncStream") || !strcmp(name, "AsyncThrowingStream"))) {
             t = sw_stream_type(p, !strcmp(name, "AsyncThrowingStream"), 1, line);
+            resolved = 1;
+        }
+        if (!resolved && !strcmp(name, "Result") && !sw_gen_type_find(p, name)) {
+            t = sw_result_type(p, line);
             resolved = 1;
         }
         if (!resolved && cf_target_darwin() && (!strcmp(name, "CheckedContinuation") || !strcmp(name, "Task"))) {

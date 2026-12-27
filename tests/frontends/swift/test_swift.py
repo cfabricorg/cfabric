@@ -3677,6 +3677,28 @@ print(Settings(name: nil).selected, Settings(name: "swift").active)
     r = compiler("--lang=swift", "-e", source.replace("var active", "var name"))
     assert r.returncode != 0 and "duplicate member" in r.stderr, r.stderr
 
+def check_swift_result():
+    source = r"""struct Problem: Error { let text: String }
+struct Job {
+    var outcome: Result<String, any Error>?
+}
+let value: Result<String, any Error> = .success("done")
+let job = Job(outcome: value)
+switch job.outcome! {
+case .success(let text): print(text)
+case .failure: print("unexpected")
+}
+let other: Result<Int, Problem> = .failure(Problem(text: "failed"))
+switch other {
+case .success(let number): print(number)
+case .failure(let issue): print(issue.text)
+}
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "done\nfailed\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "let bad: Result<Int, String> = .success(1)")
+    assert r.returncode != 0 and "must conform to Error" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6785,6 +6807,7 @@ def run_fast_tier(s2_cases):
     check_string_ext()
     check_uuid_ext()
     check_struct_ext()
+    check_swift_result()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

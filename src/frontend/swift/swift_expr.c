@@ -1694,6 +1694,7 @@ static SwVal sw_enum_all_cases(SwiftParser *p, SwEnum *en, int line) {
 }
 
 SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
+    if (en->pending_layout) sw_layout_enum(p, en);
     SwEnumCase *ec = &en->cases[ci];
     SwVal v;
     memset(&v, 0, sizeof(v));
