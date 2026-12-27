@@ -107,6 +107,14 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic);
 static int register_fn_sig(CppParam *params, int nparams, bool variadic);
 static bool fn_ptr_type_for_name(const char *qname, CppType *out);
 static bool fn_ptr_type_for_expr(CppExpr *e, CppType *out);
+/* deduction guides: Class(params) -> RetType; */
+typedef struct {
+    int ctidx;
+    CppType ret;
+    int nparams;
+} CppDedGuide;
+static CppDedGuide ded_guides[64];
+static int n_ded_guides;
 static bool ctad_global_decay_type(CppExpr *e, CppType *out);
 static void append_operator_name(char *buf, size_t cap);
 static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref);
@@ -6800,6 +6808,50 @@ static bool ctad_try_decl_args(const char *sub, CppType *out) {
     advance(); /* past declarator name */
     if (!strcmp(sub, "pair")) return ctad_try_pair(out);
     if (!strcmp(sub, "tuple")) return ctad_try_tuple(out);
+    {
+        int ctidx9 = cpp_find_class_template(sub);
+        if (ctidx9 >= 0) {
+            CppExpr *args9[16];
+            int n9 = 0;
+            if (ctad_collect_args(args9, &n9, 16)) {
+                for (int gi9 = 0; gi9 < n_ded_guides; gi9++) {
+                    CppDedGuide *gd9 = &ded_guides[gi9];
+                    if (gd9->ctidx != ctidx9 || gd9->nparams != n9) continue;
+                    CppStruct *rs9 = gd9->ret.struct_id >= 0 && gd9->ret.ptr == 0
+                                         ? &P->structs[gd9->ret.struct_id] : NULL;
+                    bool identity9 = false;
+                    if (rs9) {
+                        for (int ai9 = 0; ai9 < rs9->ntpl_args; ai9++) {
+                            CppType *ta9 = &rs9->tpl_args[ai9];
+                            if (ta9->base == TY_I64 && ta9->struct_id < 0 &&
+                                ta9->template_param < 0 && !ta9->fn_sig && !ta9->ptr)
+                                identity9 = true;
+                        }
+                    }
+                    if (identity9 && rs9) {
+                        CppType fargs9[16];
+                        int64_t fvals9[16] = {0};
+                        for (int ai9 = 0; ai9 < rs9->ntpl_args && ai9 < 16; ai9++) {
+                            CppType *ta9 = &rs9->tpl_args[ai9];
+                            if (ta9->base == TY_I64 && ta9->struct_id < 0 &&
+                                ta9->template_param < 0 && !ta9->fn_sig && !ta9->ptr &&
+                                ai9 < n9)
+                                fargs9[ai9] = ctad_deduced_scalar(args9[ai9]);
+                            else
+                                fargs9[ai9] = *ta9;
+                        }
+                        out->struct_id = cpp_instantiate_class_template(
+                            ctidx9, fargs9, fvals9, rs9->ntpl_args);
+                        out->template_param = -1;
+                        return true;
+                    }
+                    *out = gd9->ret;
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
     int kind = !strcmp(sub, "list") ? 0 : !strcmp(sub, "set") ? 1
                : !strcmp(sub, "forward_list") ? 3 : !strcmp(sub, "deque") ? 5
                : !strcmp(sub, "unordered_set") ? 9 : !strcmp(sub, "unordered_map") ? 10
@@ -11077,6 +11129,36 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
 }
 
 static void parse_general_decl(void) {
+    /* deduction guide speculation: Name(params) -> Type; */
+    if (cur()->kind == TOP_IDENT && tok_at(1)->kind == TOP_LPAREN &&
+        cpp_find_class_template(cur()->text) >= 0) {
+        int gsave = tok_pos;
+        int gctidx = cpp_find_class_template(cur()->text);
+        advance(); /* name */
+        CppParam gparams[CPP_MAX_PARAMS];
+        int gnparams = 0;
+        bool gvar = false;
+        parse_params(gparams, &gnparams, &gvar);
+        if (accept_ident("const")) { /* guides have no cv */ }
+        if (accept(TOP_ARROW)) {
+            SpecFlags gfl;
+            memset(&gfl, 0, sizeof(gfl));
+            bool gdef = false;
+            CppType gret = parse_decl_type(&gfl, &gdef);
+            while (accept(TOP_STAR)) { gret.ptr++; accept_ident("const"); }
+            if (accept(TOP_LAND)) { gret.is_ref = 1; gret.ref_kind = 2; }
+            else if (accept(TOP_AMP)) { gret.is_ref = 1; gret.ref_kind = 1; }
+            apply_abstract_suffixes(&gret);
+            if (accept(TOP_SEMI) && n_ded_guides < 64) {
+                ded_guides[n_ded_guides].ctidx = gctidx;
+                ded_guides[n_ded_guides].ret = gret;
+                ded_guides[n_ded_guides].nparams = gnparams;
+                n_ded_guides++;
+                return;
+            }
+        }
+        tok_seek(gsave);
+    }
     SpecFlags flags;
     memset(&flags, 0, sizeof(flags));
     bool defined = false;
