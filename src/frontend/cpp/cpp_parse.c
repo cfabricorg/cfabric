@@ -1884,6 +1884,184 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
     return id;
 }
 
+/* ---- conditional/common type and integer_sequence makers ---- */
+static CppType decay_type_simple(CppType t) {
+    t.is_ref = 0;
+    t.ref_kind = 0;
+    if (t.ndims > 0) { t.ndims = 0; t.ptr++; }
+    if (t.fn_sig) t.ptr = 1;
+    return t;
+}
+
+static int arith_rank(const CppType *t) {
+    switch (t->base) {
+    case TY_BOOL: return 0;
+    case TY_I8: case TY_U8: return 1;
+    case TY_I16: case TY_U16: return 2;
+    case TY_I32: case TY_U32: return 3;
+    case TY_I64: case TY_U64: return 4;
+    default: return -1;
+    }
+}
+
+static bool is_unsigned_t(const CppType *t) {
+    return t->base == TY_U8 || t->base == TY_U16 || t->base == TY_U32 || t->base == TY_U64;
+}
+
+static CppType conditional_type(CppType a, CppType b) {
+    a = decay_type_simple(a);
+    b = decay_type_simple(b);
+    bool af = a.base == TY_F32 || a.base == TY_F64;
+    bool bf = b.base == TY_F32 || b.base == TY_F64;
+    if (af || bf) {
+        CppType r = cpp_type_scalar((a.base == TY_F64 || b.base == TY_F64) ? TY_F64 : TY_F32);
+        r.template_param = -1;
+        return r;
+    }
+    int ra = arith_rank(&a), rb = arith_rank(&b);
+    if (ra < 0 || rb < 0) return a;
+    if (ra < rb) { CppType tmp = a; a = b; b = tmp; int tr = ra; ra = rb; rb = tr; }
+    /* a has the higher (or equal) rank */
+    bool au = is_unsigned_t(&a), bu = is_unsigned_t(&b);
+    if (au == bu) {
+        a.template_param = -1;
+        return a;
+    }
+    if (au) { /* unsigned a: wins when its rank >= signed b's rank */
+        a.template_param = -1;
+        return a;
+    }
+    /* a signed (higher rank), b unsigned */
+    if (ra > rb) {
+        a.template_param = -1;
+        return a;
+    }
+    /* same rank, mixed sign -> unsigned version of a */
+    {
+        CppType r = a;
+        switch (a.base) {
+        case TY_I8: r.base = TY_U8; break;
+        case TY_I16: r.base = TY_U16; break;
+        case TY_I32: r.base = TY_U32; break;
+        default: r.base = TY_U64; break;
+        }
+        r.template_param = -1;
+        return r;
+    }
+}
+
+static int make_named_type_struct(const char *name, const char *tdname, CppType td) {
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->nfields = 0;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    if (tdname) {
+        char qn[384];
+        snprintf(qn, sizeof(qn), "%s::%s", name, tdname);
+        typedef_add(qn, td);
+    }
+    return id;
+}
+
+static CppType parse_common_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after common_type");
+    CppType args[8];
+    int na = 0;
+    for (;;) {
+        if (na >= 8) cpp_die(line, "too many common_type arguments");
+        args[na++] = parse_tpl_component_type(line);
+        if (!accept(TOP_COMMA)) break;
+    }
+    if (!accept_gt()) cpp_die(line, "expected '>' after common_type arguments");
+    CppType ct = args[0];
+    for (int i = 1; i < na; i++) ct = conditional_type(ct, args[i]);
+    ct = decay_type_simple(ct);
+    char name[512];
+    snprintf(name, sizeof(name), "%s", "__cf_common_type");
+    for (int i = 0; i < na; i++) {
+        char k[128];
+        elem_key(&args[i], k, sizeof(k));
+        strncat(name, "_", sizeof(name) - strlen(name) - 1);
+        strncat(name, k, sizeof(name) - strlen(name) - 1);
+    }
+    int sid = make_named_type_struct(name, "type", ct);
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT &&
+        !strcmp(tok_at(1)->text, "type")) {
+        advance();
+        advance();
+        return ct;
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = sid;
+    t.template_param = -1;
+    return t;
+}
+
+static CppType parse_integer_sequence(bool make_seq) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after integer_sequence");
+    CppType elem = parse_tpl_component_type(line);
+    int64_t vals[64];
+    int nv = 0;
+    bool dep = false;
+    tpl_arg_depth++;
+    if (accept(TOP_COMMA)) {
+    if (make_seq) {
+        CppExpr *ne = parse_assign_expr();
+        int64_t n = 0;
+        if (!eval_const(ne, &n) || n < 0 || n > 64) dep = true;
+        else { nv = (int)n; for (int i = 0; i < nv; i++) vals[i] = i; }
+        (void)ne;
+    } else {
+        while (cur()->kind != TOP_GT && cur()->kind != TOP_RSHIFT &&
+               cur()->kind != TOP_EOF && nv < 64) {
+            CppExpr *ve = parse_assign_expr();
+            int64_t v = 0;
+            if (!eval_const(ve, &v)) dep = true;
+            vals[nv++] = v;
+            if (!accept(TOP_COMMA)) break;
+        }
+    }
+    }
+    tpl_arg_depth--;
+    if (!accept_gt()) cpp_die(line, "expected '>' after integer_sequence arguments");
+    char k[128], name[512];
+    elem_key(&elem, k, sizeof(k));
+    snprintf(name, sizeof(name), "__cf_intseq_%s", k);
+    if (dep) {
+        char suf[48];
+        snprintf(suf, sizeof(suf), "_dep%d", nv);
+        strncat(name, suf, sizeof(name) - strlen(name) - 1);
+    } else {
+        for (int i = 0; i < nv; i++) {
+            char suf[32];
+            snprintf(suf, sizeof(suf), "_%lld", (long long)vals[i]);
+            strncat(name, suf, sizeof(name) - strlen(name) - 1);
+        }
+    }
+    int sid = make_named_type_struct(name, "value_type", elem);
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT &&
+        !strcmp(tok_at(1)->text, "value_type")) {
+        advance();
+        advance();
+        return elem;
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = sid;
+    t.template_param = -1;
+    t.size_expr = NULL;
+    /* remember the count for ::size() via a synth field type is overkill;
+     * identity is what is_same checks need */
+    (void)line;
+    return t;
+}
+
 /* builtin std::complex<T> / _Complex T: { T re; T im; } */
 static int make_complex_struct(CppType elem) {
     char k1[128], name[320];
@@ -2796,6 +2974,7 @@ static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
         "vector", "string", "wstring", "basic_string", "map", "set", "unordered_map",
         "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair", "complex", "valarray", "type_index",
+        "common_type", "integer_sequence", "make_integer_sequence",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
@@ -4310,6 +4489,24 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "common_type") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_common_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "integer_sequence") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_integer_sequence(false);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "make_integer_sequence") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_integer_sequence(true);
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "valarray") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_valarray_type();
                 seen = true;
@@ -4592,6 +4789,27 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (is_stl && !strcmp(w, "bitset") && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 t = parse_bitset_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "common_type") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_common_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "integer_sequence") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_integer_sequence(false);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "make_integer_sequence") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_integer_sequence(true);
                 seen = true;
                 have_type = true;
                 continue;

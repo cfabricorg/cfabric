@@ -261,6 +261,7 @@ static CType abi_type(const CppType *t) {
 }
 
 static uint16_t rvalue_of(CppValue v);
+static CppFunction *find_fn_designator(CppExpr *e);
 static bool type_same_key(const CppType *a, const CppType *b);
 static int arg_type_score(const CppType *param, const CppType *arg);
 static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
@@ -462,9 +463,12 @@ static uint16_t ref_arg_addr(const CppType *param, CppExpr *arg, int line) {
                       k == CE_MEMBER || k == CE_TERN ||
                       (k == CE_UN && arg->op == TOP_STAR) ||
                       (k == CE_CAST && arg->type.is_ref);
-    if (lvalue_cap && arg->kind != CE_INITLIST) {
+    if (lvalue_cap && arg->kind != CE_INITLIST &&
+        !((arg->kind == CE_IDENT || arg->kind == CE_SCOPE_IDENT) &&
+          find_fn_designator(arg))) {
         /* A ternary may still fail in lower_lvalue for non-lvalue arms;
-         * that diagnostic is accurate enough. */
+         * that diagnostic is accurate enough. (Function designators are
+         * prvalues: decay to a pointer temporary below.) */
         CppValue lv = lower_lvalue(arg);
         return lv.addr;
     }
@@ -489,6 +493,15 @@ static uint16_t ref_arg_addr(const CppType *param, CppExpr *arg, int line) {
     }
     if (arg->kind == CE_INITLIST && (rt.ndims > 0 || (rt.struct_id >= 0 && rt.ptr == 0))) {
         store_init(addr, &rt, arg, line);
+        return addr;
+    }
+    if (arg->kind == CE_INITLIST && rt.ndims == 0 && rt.struct_id < 0) {
+        /* scalar brace-init argument: {} value-initializes, {x} copies x */
+        zero_fill(addr, sz, line);
+        if (arg->nargs == 1) {
+            CppValue v = lower_expr(arg->args[0]);
+            store_at(addr, &rt, 0, convert_wire(rvalue_of(v), &v.type, &rt, line));
+        }
         return addr;
     }
     {
@@ -6118,6 +6131,184 @@ static CppValue lower_string_method_call(int sid, uint16_t addr, const char *mna
             return make_lvalue(addr, st);
         }
     }
+    if (!strcmp(mname, "compare") && nargs >= 3) {
+        /* compare(pos1, count1, str[, pos2[, count2]]) / (pos1, count1, cstr[, count2]) */
+        CppValue pv1 = lower_expr(args[0]);
+        CppValue cv1 = lower_expr(args[1]);
+        uint16_t pos1 = convert_wire(rvalue_of(pv1), &pv1.type, &u64t, line);
+        uint16_t cnt1w = convert_wire(rvalue_of(cv1), &cv1.type, &u64t, line);
+        uint16_t sz1 = vec_load_size(addr);
+        uint16_t avail1 = node(OP_SUB, FLAG_PURE, 0, sz1, pos1, 0);
+        uint16_t lt1 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, cnt1w, avail1, 0);
+        uint16_t use1 = node3(OP_MUX, FLAG_PURE, 0, cnt1w, avail1, lt1, 0);
+        uint16_t lptr = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, &chart), pos1, 0);
+        int saved_noemit5 = noemit;
+        noemit++;
+        CppValue probe2 = lower_expr(args[2]);
+        noemit = saved_noemit5;
+        uint16_t rptr, use2;
+        if (type_is_string(&probe2.type)) {
+            CppValue sv = lower_expr(args[2]);
+            uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
+            uint16_t pos2 = const_int(0);
+            uint16_t cnt2w = WIRE_NONE;
+            if (nargs >= 4) {
+                CppValue pv2 = lower_expr(args[3]);
+                pos2 = convert_wire(rvalue_of(pv2), &pv2.type, &u64t, line);
+            }
+            if (nargs >= 5) {
+                CppValue cv2 = lower_expr(args[4]);
+                cnt2w = convert_wire(rvalue_of(cv2), &cv2.type, &u64t, line);
+            }
+            uint16_t sz2 = vec_load_size(saddr);
+            uint16_t avail2 = node(OP_SUB, FLAG_PURE, 0, sz2, pos2, 0);
+            uint16_t want2 = cnt2w != WIRE_NONE ? cnt2w : avail2;
+            uint16_t lt2 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, want2, avail2, 0);
+            use2 = node3(OP_MUX, FLAG_PURE, 0, want2, avail2, lt2, 0);
+            rptr = node(OP_ADD, FLAG_PURE, 0, vec_load_data(saddr, &chart), pos2, 0);
+        } else {
+            CppValue sv = lower_expr(args[2]);
+            rptr = rvalue_of(sv);
+            if (nargs >= 4) {
+                CppValue cv2 = lower_expr(args[3]);
+                use2 = convert_wire(rvalue_of(cv2), &cv2.type, &u64t, line);
+            } else {
+                CppType ats1[1] = {cpt};
+                uint16_t aw1[1] = {rptr};
+                use2 = emit_extern_call("strlen", aw1, ats1, 1, line);
+            }
+        }
+        uint16_t lt3 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, use1, use2, 0);
+        uint16_t ncmp = node3(OP_MUX, FLAG_PURE, 0, use1, use2, lt3, 0);
+        uint16_t aws[3] = {lptr, rptr, ncmp};
+        CppType ats[3] = {cpt, cpt, u64t};
+        uint16_t r = emit_extern_call("strncmp", aws, ats, 3, line);
+        uint16_t isne = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, r, const_int(0), 0);
+        uint16_t diff = node(OP_SUB, FLAG_PURE, 0, use1, use2, 0);
+        CppType i32t = cpp_type_scalar(TY_I32);
+        uint16_t outv = node3(OP_MUX, FLAG_PURE, 0, r, diff, isne, 0);
+        return make_value(convert_wire(outv, &u64t, &i32t, line), i32t);
+    }
+    if ((!strcmp(mname, "insert") && nargs >= 2) ||
+        (!strcmp(mname, "replace") && nargs >= 3)) {
+        bool is_insert = !strcmp(mname, "insert");
+        CppValue pv1 = lower_expr(args[0]);
+        uint16_t pos = convert_wire(rvalue_of(pv1), &pv1.type, &u64t, line);
+        uint16_t del = const_int(0);
+        int src_arg = is_insert ? 1 : 2;
+        if (!is_insert) {
+            CppValue cv1 = lower_expr(args[1]);
+            uint16_t cntw = convert_wire(rvalue_of(cv1), &cv1.type, &u64t, line);
+            uint16_t avail = node(OP_SUB, FLAG_PURE, 0, vec_load_size(addr), pos, 0);
+            uint16_t lt4 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, cntw, avail, 0);
+            del = node3(OP_MUX, FLAG_PURE, 0, cntw, avail, lt4, 0);
+        }
+        if (src_arg >= nargs) cpp_die(line, "string insert/replace: missing source argument");
+        /* resolve the inserted sequence: ptr+len, or fill char */
+        uint16_t ins_ptr = WIRE_NONE, ins_len = const_int(0), ins_ch = WIRE_NONE, ins_chcnt = const_int(0);
+        bool fill_form = false;
+        bool src_is_obj = false; /* ins_ptr holds a string object address */
+        {
+            int saved_noemit6 = noemit;
+            noemit++;
+            CppValue probe3 = lower_expr(args[src_arg]);
+            noemit = saved_noemit6;
+            if (type_is_string(&probe3.type)) {
+                CppValue sv = lower_expr(args[src_arg]);
+                uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
+                /* note: for self-insert the data pointer is reloaded
+                 * after reserve below via saddr (object address) */
+                uint16_t pos2 = const_int(0);
+                uint16_t cnt2w = WIRE_NONE;
+                int extra = nargs - src_arg - 1;
+                if (extra >= 1) {
+                    CppValue pv2 = lower_expr(args[src_arg + 1]);
+                    pos2 = convert_wire(rvalue_of(pv2), &pv2.type, &u64t, line);
+                }
+                if (extra >= 2) {
+                    CppValue cv2 = lower_expr(args[src_arg + 2]);
+                    cnt2w = convert_wire(rvalue_of(cv2), &cv2.type, &u64t, line);
+                }
+                uint16_t sz2 = vec_load_size(saddr);
+                uint16_t avail2 = node(OP_SUB, FLAG_PURE, 0, sz2, pos2, 0);
+                uint16_t want2 = cnt2w != WIRE_NONE ? cnt2w : avail2;
+                uint16_t lt5 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, want2, avail2, 0);
+                ins_len = node3(OP_MUX, FLAG_PURE, 0, want2, avail2, lt5, 0);
+                ins_ptr = saddr;
+                ins_ch = pos2; /* carries pos2; resolved after reserve */
+                src_is_obj = true;
+            } else if (probe3.type.ptr > 0 && probe3.type.base == TY_I8) {
+                CppValue sv = lower_expr(args[src_arg]);
+                ins_ptr = rvalue_of(sv);
+                ins_ch = const_int(0);
+                if (nargs > src_arg + 1) {
+                    CppValue cv2 = lower_expr(args[src_arg + 1]);
+                    ins_len = convert_wire(rvalue_of(cv2), &cv2.type, &u64t, line);
+                } else {
+                    CppType ats1[1] = {cpt};
+                    uint16_t aw1[1] = {ins_ptr};
+                    ins_len = emit_extern_call("strlen", aw1, ats1, 1, line);
+                }
+            } else if (!is_insert && nargs >= src_arg + 2 &&
+                       probe3.type.ptr == 0 && probe3.type.base != TY_VOID) {
+                /* replace(pos, count, count2, ch): char fill */
+                CppValue nv2 = lower_expr(args[src_arg]);
+                ins_chcnt = convert_wire(rvalue_of(nv2), &nv2.type, &u64t, line);
+                CppValue chv = lower_expr(args[src_arg + 1]);
+                ins_ch = rvalue_of(chv);
+                ins_len = ins_chcnt;
+                fill_form = true;
+            } else if (is_insert && nargs == 3 && probe3.type.base == TY_I8 && probe3.type.ptr == 0) {
+                /* insert(pos, count, ch) */
+                CppValue nv2 = lower_expr(args[src_arg]);
+                ins_chcnt = convert_wire(rvalue_of(nv2), &nv2.type, &u64t, line);
+                CppValue chv = lower_expr(args[src_arg + 1]);
+                ins_ch = rvalue_of(chv);
+                ins_len = ins_chcnt;
+                fill_form = true;
+            } else {
+                cpp_die(line, "string insert/replace with this argument type is not supported yet");
+            }
+        }
+        uint16_t oldsz = vec_load_size(addr);
+        uint16_t newsz = node(OP_ADD, FLAG_PURE, 0,
+                              node(OP_SUB, FLAG_PURE, 0, oldsz, del, 0), ins_len, 0);
+        vec_reserve(addr, &chart, node(OP_ADD, FLAG_PURE, 0, newsz, const_int(1), 0), line);
+        uint16_t data = vec_load_data(addr, &chart);
+        uint16_t tail_src = node(OP_ADD, FLAG_PURE, 0, data,
+                                 node(OP_ADD, FLAG_PURE, 0, pos, del, 0), 0);
+        uint16_t ins_dst = node(OP_ADD, FLAG_PURE, 0, data, pos, 0);
+        uint16_t tail_dst = node(OP_ADD, FLAG_PURE, 0, ins_dst, ins_len, 0);
+        uint16_t tail_len = node(OP_SUB, FLAG_PURE, 0,
+                                 node(OP_SUB, FLAG_PURE, 0, oldsz, pos, 0), del, 0);
+        {
+            uint16_t maws[3] = {tail_dst, tail_src, tail_len};
+            CppType mats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+            mats[0].ptr = 1;
+            mats[1].ptr = 1;
+            emit_extern_call("memmove", maws, mats, 3, line);
+        }
+        if (fill_form) {
+            uint16_t maws[3] = {ins_dst, ins_ch, ins_len};
+            CppType mats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_I32), u64t};
+            mats[0].ptr = 1;
+            emit_extern_call("memset", maws, mats, 3, line);
+        } else {
+            uint16_t sp = src_is_obj
+                ? node(OP_ADD, FLAG_PURE, 0, vec_load_data(ins_ptr, &chart), ins_ch, 0)
+                : ins_ptr;
+            uint16_t maws[3] = {ins_dst, sp, ins_len};
+            CppType mats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+            mats[0].ptr = 1;
+            mats[1].ptr = 1;
+            emit_extern_call("memcpy", maws, mats, 3, line);
+        }
+        vec_set_size(addr, newsz);
+        str_terminate(addr);
+        CppType st = cpp_type_scalar(TY_VOID);
+        st.struct_id = sid;
+        return make_lvalue(addr, st);
+    }
     if (!strcmp(mname, "compare") && nargs == 1) {
         CppValue ov = lower_expr(args[0]);
         uint16_t aws[2] = {vec_load_data(addr, &chart), str_ptr_of(ov)};
@@ -7951,7 +8142,7 @@ static CppValue lower_call(CppExpr *e) {
         for (const char *q = nmq; *q; q++)
             if (q[0] == ':' && q[1] == ':') ql = q + 2;
         bool std_ok = !strstr(nmq, "::") || !strncmp(nmq, "std::", 5);
-        if (std_ok && !strcmp(ql, "get") && callee->ntpl == 1) {
+        if (std_ok && !strcmp(ql, "get") && callee->ntpl >= 1) {
             int saved_noemit3 = noemit;
             noemit++;
             CppValue pv = lower_expr(e->args[0]);
@@ -10735,6 +10926,14 @@ static CppValue lower_expr(CppExpr *e) {
                     if (type_is_string(&av.type)) {
                         CppType chart9 = str_elem_type();
                         vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart9, e->line);
+                    } else if (av.type.struct_id >= 0 &&
+                               TU->structs[av.type.struct_id].is_initializer_list) {
+                        /* string(initializer_list<char>): copy the sequence
+                         * (an empty list leaves the zero-filled string) */
+                        CppType chart9 = str_elem_type();
+                        CppType il_elem = TU->structs[av.type.struct_id].vec_elem;
+                        if (il_elem.base == TY_I8 && il_elem.ptr == 0)
+                            vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart9, e->line);
                     } else {
                         str_assign_cstr(addr, rvalue_of(av), e->line);
                     }
@@ -10947,6 +11146,10 @@ static CppValue lower_expr(CppExpr *e) {
             ilt.struct_id = cpp_make_seq_struct_for(et, 4);
             return make_value(WIRE_NONE, ilt);
         }
+        if (e->nargs == 0)
+            return make_value(const_int(0), cpp_type_scalar(TY_I64));
+        if (e->nargs == 1)
+            return lower_expr(e->args[0]);
         cpp_die(e->line, "initializer list in this context is not supported yet");
     case CE_LAMBDA:
         return lower_lambda(e);
