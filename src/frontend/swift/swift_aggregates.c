@@ -2179,7 +2179,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_write_slot(count, total);
     } else {
         type = map_values ? sw_dict_type(p, key.type, value.type, line) :
-               dict && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
+               (dict || source.kind == SW_T_SET) && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
         if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
         value = sw_copy_aggregate_field(p, value, value.type, line);
         if (map_values) {

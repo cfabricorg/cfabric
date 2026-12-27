@@ -5223,8 +5223,10 @@ SwVal sw_postfix(SwiftParser *p) {
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_ENUMERATED ||
-                            sw_is_range(p, v.type) || p->types[v.type].kind == SW_T_VALUE_SLICE) &&
-            sw_array_operation(field, &op)) {
+                            sw_is_range(p, v.type) || p->types[v.type].kind == SW_T_VALUE_SLICE ||
+                            p->types[v.type].kind == SW_T_SET) &&
+            sw_array_operation(field, &op) &&
+            (p->types[v.type].kind != SW_T_SET || (op != SW_FIRST_INDEX && op != SW_LAST_INDEX))) {
             uint16_t start = WIRE_NONE;
             if (p->types[v.type].kind == SW_T_VALUE_SLICE) {
                 if (op == SW_FIRST_INDEX || op == SW_LAST_INDEX) start = v.w[2];

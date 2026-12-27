@@ -10192,6 +10192,22 @@ print(keys.isDisjoint(with: keys))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_set_transforms():
+    source = r"""let keys: Set<String> = ["a","b"]
+let mapping = ["a": "b"]
+let updated = Set(keys.map { mapping[$0] ?? $0 })
+print(updated.count)
+let filtered: Set<String> = keys.filter { $0 == "b" }
+print(filtered.contains("b"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13660,6 +13676,7 @@ def run_fast_tier(s2_cases):
     check_tuple_shorthand()
     check_dict_first()
     check_set_disjoint()
+    check_set_transforms()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
