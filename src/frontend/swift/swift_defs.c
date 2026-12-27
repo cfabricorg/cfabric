@@ -2520,7 +2520,7 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             unsigned nparams = 0;
             p->inout_allowed = m->is_mutating ? 0 : 2;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                         sig.line, m, sd->method_labels[i], !m->is_mutating);
+                                         sig.line, m, sd->method_labels[i], 1);
             p->inout_allowed = 0;
             m->inout_mask = p->sig_inout_mask;
             m->nparams = (int)nparams;

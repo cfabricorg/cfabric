@@ -196,6 +196,23 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
  * into SSA wires, so a later call can reuse the buffer safely. */
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
     if (p->cur_ret_type == SW_TYPE_VOID && has_value) sw_die(line, "deinit cannot return a value");
+    /* Effectful calls return a success tag followed by the ordinary payload.
+     * A cancellation already carries its own (zero) tag. */
+    if (p->cur_ret_type >= 0 && p->types[p->cur_ret_type].kind == SW_T_EFFECT_RESULT &&
+        (!has_value || value.type != p->cur_ret_type)) {
+        int inner = p->types[p->cur_ret_type].inner;
+        int n = sw_type_nvals(p, inner);
+        SwVal tagged = {.type = p->cur_ret_type, .n = n + 1};
+        tagged.w[0] = sw_const(1);
+        if (has_value && value.type != SW_TYPE_VOID) {
+            value = sw_convert(p, value, inner, line);
+            for (int j = 0; j < n; j++) tagged.w[j+1] = value.w[j];
+        } else {
+            for (int j = 0; j < n; j++) tagged.w[j+1] = sw_const(0);
+        }
+        value = tagged;
+        has_value = 1;
+    }
     if (p->in_mutating_method) {
         int self_n = p->mut_self_n;
         int ret_n = sw_type_nvals(p, p->cur_ret_type);
@@ -228,23 +245,6 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         uint16_t base = sw_retbuf_addr(p);
         sw_node(OP_RET, 0, 0, base, WIRE_NONE, WIRE_NONE, 0);
         return;
-    }
-    /* Effectful calls return a success tag followed by the ordinary payload.
-     * A cancellation already carries its own (zero) tag. */
-    if (p->cur_ret_type >= 0 && p->types[p->cur_ret_type].kind == SW_T_EFFECT_RESULT &&
-        (!has_value || value.type != p->cur_ret_type)) {
-        int inner = p->types[p->cur_ret_type].inner;
-        int n = sw_type_nvals(p, inner);
-        SwVal tagged = {.type = p->cur_ret_type, .n = n + 1};
-        tagged.w[0] = sw_const(1);
-        if (has_value && value.type != SW_TYPE_VOID) {
-            value = sw_convert(p, value, inner, line);
-            for (int j = 0; j < n; j++) tagged.w[j+1] = value.w[j];
-        } else {
-            for (int j = 0; j < n; j++) tagged.w[j+1] = sw_const(0);
-        }
-        value = tagged;
-        has_value = 1;
     }
     int nret = sw_type_nvals(p, p->cur_ret_type);
     if (p->in_actor_method) {

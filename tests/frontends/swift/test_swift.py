@@ -4209,6 +4209,36 @@ print(accept(list), list.items[0].id)
     r = compiler("--lang=swift", "-e", source + "let data = try JSONEncoder().encode(list)")
     assert r.returncode != 0 and "JSONEncoder requires" in r.stderr, r.stderr
 
+def check_mutating_async():
+    source = r"""struct Cursor {
+    var position: Int
+    mutating func next() async throws -> Int? {
+        position += 1
+        if position == 2 { throw CancellationError() }
+        if position > 3 { return nil }
+        return position
+    }
+}
+func run() async {
+    var cursor = Cursor(position: 0)
+    for _ in 0..<4 {
+        let n = try? await cursor.next()
+        print(n ?? -1, cursor.position)
+    }
+}
+await run()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 1\n-1 2\n3 3\n-1 4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for call, error in [("try? cursor.next()", "requires await"), ("await cursor.next()", "requires try")]:
+        r = compiler("--lang=swift", "-e", source.replace("try? await cursor.next()", call))
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7340,6 +7370,7 @@ def run_fast_tier(s2_cases):
     check_optional_protocol()
     check_marker()
     check_decodable()
+    check_mutating_async()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

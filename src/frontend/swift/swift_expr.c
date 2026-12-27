@@ -601,7 +601,8 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     for (int j = 0; j < ret_n; j++)
         out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
                            WIRE_NONE, (self_n + j) * 8);
-    sw_detach_return(p, m->ret_type, &out, line);
+    out = sw_effect_result(p, out, p->try_mode, line);
+    if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
 }
 
