@@ -2558,6 +2558,17 @@ print(c.next, c.next, c.n)
     r = compiler("--lang=swift", "-e", source.replace("var c =", "let c ="))
     assert r.returncode != 0 and "mutable receiver" in r.stderr, r.stderr
 
+def check_scalar_value():
+    source = r"""var input = Array("Aé€🚀".unicodeScalars)[...]
+while let c = input.popFirst() {
+    let code: UInt32 = c.value
+    print(code)
+}
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "65\n233\n8364\n128640\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5604,6 +5615,7 @@ def run_fast_tier(s2_cases):
     check_data_bytes()
     check_implicit_struct_init()
     check_mutating_getter()
+    check_scalar_value()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

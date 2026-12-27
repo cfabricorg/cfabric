@@ -2217,6 +2217,28 @@ static SwVal sw_extremum(SwiftParser *p, const char *name, int line) {
     return result;
 }
 
+/* Unicode.Scalar holds exactly one validated UTF-8 sequence. Strip
+ * the lead prefix, then append six payload bits per continuation byte. */
+static uint16_t sw_scalar_code(SwiftParser *p, SwVal scalar, int line) {
+    uint16_t lead = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), scalar.w[0], WIRE_NONE, WIRE_NONE, 0);
+    uint16_t multi = sw_compare(CC_GT, scalar.w[1], sw_const(1));
+    uint16_t shift = sw_node(OP_MUL, FLAG_PURE, 0, multi, scalar.w[1], WIRE_NONE, 0);
+    uint16_t mask = sw_node(OP_LSR, FLAG_PURE, 0, sw_const(127), shift, WIRE_NONE, 0);
+    unsigned result = sw_new_slot(p->core);
+    sw_write_slot(result, sw_node(OP_AND, FLAG_PURE, 0, lead, mask, WIRE_NONE, 0));
+    uint32_t done = cf_new_label(line);
+    for (int i = 1; i < 4; i++) {
+        uint16_t finished = sw_compare(CC_EQ, scalar.w[1], sw_const(i));
+        sw_node(OP_BRNZ, 0, 0, finished, WIRE_NONE, WIRE_NONE, done);
+        uint16_t byte = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), scalar.w[0], WIRE_NONE, WIRE_NONE, 8 * i);
+        uint16_t bits = sw_node(OP_AND, FLAG_PURE, 0, byte, sw_const(63), WIRE_NONE, 0);
+        uint16_t high = sw_node(OP_SHL, FLAG_PURE, 0, sw_read_slot(result), sw_const(6), WIRE_NONE, 0);
+        sw_write_slot(result, sw_node(OP_OR, FLAG_PURE, 0, high, bits, WIRE_NONE, 0));
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_read_slot(result);
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3295,6 +3317,11 @@ SwVal sw_postfix(SwiftParser *p) {
             uint16_t hi = sw_compare(p->types[v.type].inner ? CC_LE : CC_LT, x, v.w[1]);
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1};
             v.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SCALAR && !strcmp(field, "value")) {
+            v = (SwVal){.type = sw_type_intern(p, SW_T_UINT32, 0, 0), .n = 1,
+                        .w = {sw_scalar_code(p, v, line)}};
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_SCALAR_SLICE ||
