@@ -1758,6 +1758,17 @@ def test_python_test_discovery():
         assert "1 passed; 1 failed" in result.stdout, result
 
 
+def test_large_test_listing():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_project(root, simple_manifest().replace('"rust"', '"python"'), None)
+        (root / "src/main.py").write_text("".join(
+            f"def test_{i:03d}():\n    assert {i < 256}\n" for i in range(257)))
+        result = run(["test"], cwd=root)
+        assert result.returncode != 0 and "test test_256 ... FAILED" in result.stdout, result
+        assert "256 passed; 1 failed" in result.stdout, result
+
+
 def test_test_harness():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -5702,6 +5713,7 @@ def main():
         test_check_features,
         test_test_artifact_isolation,
         test_python_test_discovery,
+        test_large_test_listing,
         test_test_harness,
         test_targets_wasm_and_verilog,
         test_declared_inputs,

@@ -6229,10 +6229,9 @@ static int run_test_artifact(char *artifact, size_t *passed_total,
         free(artifact);
         return 1;
     }
-    char *names[256];
-    size_t name_count = 0;
+    DirList names = {0};
     char *cursor = listing;
-    while (cursor && *cursor && name_count < 256) {
+    while (cursor && *cursor) {
         char *line = cursor;
         char *nl = strchr(cursor, '\n');
         if (nl) {
@@ -6245,45 +6244,43 @@ static int run_test_artifact(char *artifact, size_t *passed_total,
         while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' '))
             line[--len] = '\0';
         if (!len) continue;
-        names[name_count] = (char *)malloc(len + 1);
-        if (!names[name_count]) {
+        if (dirlist_append(&names, line)) {
             errorf("out of memory");
-            for (size_t i = 0; i < name_count; i++) free(names[i]);
+            dirlist_free(&names);
             free(listing);
             free(artifact);
             return 1;
         }
-        memcpy(names[name_count], line, len + 1);
-        name_count++;
     }
     free(listing);
 
-    printf("running %zu test%s\n", name_count, name_count == 1 ? "" : "s");
-    for (size_t i = 0; i < name_count; i++) {
+    printf("running %zu test%s\n", names.count, names.count == 1 ? "" : "s");
+    for (size_t i = 0; i < names.count; i++) {
+        char *name = names.items[i];
         int expect_panic = 0;
-        size_t nlen = strlen(names[i]);
+        size_t nlen = strlen(name);
         static const char sp_suf[] = " [should_panic]";
         size_t sp_len = sizeof(sp_suf) - 1;
-        if (nlen > sp_len && strcmp(names[i] + nlen - sp_len, sp_suf) == 0) {
-            names[i][nlen - sp_len] = '\0';
+        if (nlen > sp_len && strcmp(name + nlen - sp_len, sp_suf) == 0) {
+            name[nlen - sp_len] = '\0';
             expect_panic = 1;
         }
-        char *test_argv[] = {artifact, names[i], NULL};
+        char *test_argv[] = {artifact, name, NULL};
         int rc = cfpkg_run_process(test_argv);
         if (expect_panic ? (rc != 0) : (rc == 0)) {
-            printf("test %s ... ok%s\n", names[i],
+            printf("test %s ... ok%s\n", name,
                    expect_panic ? " - should panic" : "");
             (*passed_total)++;
         } else if (expect_panic) {
-            printf("test %s ... FAILED (did not panic)\n", names[i]);
+            printf("test %s ... FAILED (did not panic)\n", name);
             (*failed_total)++;
         } else {
-            printf("test %s ... FAILED (exit %d)\n", names[i], rc);
+            printf("test %s ... FAILED (exit %d)\n", name, rc);
             (*failed_total)++;
         }
         fflush(stdout);
-        free(names[i]);
     }
+    dirlist_free(&names);
     free(artifact);
     return 0;
 }
