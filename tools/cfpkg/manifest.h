@@ -46,6 +46,8 @@ typedef struct {
 typedef struct {
     char *name;
     char *path;
+    char **extra_sources;
+    size_t extra_source_count;
 } CfPkgBinary;
 
 typedef struct CfPkgTarget {

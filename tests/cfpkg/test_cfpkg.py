@@ -4843,6 +4843,65 @@ def test_import_swiftpm():
         assert dest.read_text() == expected
 
 
+def test_import_swiftpm_sources():
+    if not shutil.which("swift"):
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = root / "Package.swift"
+        package.write_text("""// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(name: "Suite", targets: [
+    .executableTarget(name: "Demo", path: "App", exclude: ["Ignored.swift"]),
+    .testTarget(name: "DemoTests", dependencies: ["Demo"])
+])
+""")
+        app = root / "App"
+        app.mkdir()
+        (app / "Answer.swift").write_text("func answer() -> Int { return 42 }\n")
+        main = app / "main.swift"
+        main.write_text("print(answer())\n")
+        (app / "Ignored.swift").write_text("invalid swift")
+        tests = root / "Tests/DemoTests"
+        tests.mkdir(parents=True)
+        (tests / "Tests.swift").touch()
+        r = run(["import-swiftpm"], root)
+        assert r.returncode == 0, r.stderr
+        dest = root / "cfabric.toml"
+        text = dest.read_text()
+        assert 'path = "App/Answer.swift"' in text and '"App/main.swift"' in text, text
+        assert 'Ignored.swift' not in text and 'Tests.swift' not in text
+        r = run(["check"], root)
+        assert r.returncode == 0, r.stderr
+        for expected in (42, 43):
+            main.write_text(f"print(answer() + {expected - 42})\n")
+            r = run(["run"], root)
+            assert r.returncode == 0 and r.stdout.strip() == str(expected), r
+
+        for bad in ("../outside.swift", "App/Answer.swift", "-flag.swift", "App/other.c"):
+            dest.write_text(text.replace("App/main.swift", bad))
+            r = run(["check"], root)
+            assert r.returncode and "Swift source" in r.stderr, r
+        dest.write_text(text)
+
+        package.write_text(package.read_text().replace('.testTarget(', """
+    .target(name: "Core"),
+    .executableTarget(name: "Other", dependencies: ["Core"]),
+    .testTarget("""))
+        for file in ("Sources/Core/Core.swift", "Sources/Other/main.swift"):
+            (root / file).parent.mkdir(parents=True)
+            (root / file).touch()
+        r = run(["import-swiftpm", "--print"], root)
+        assert r.returncode and "--target" in r.stderr, r
+        args = ["import-swiftpm", "--print", "--target", "Other"]
+        r = run(args, root)
+        assert r.returncode and "--sources-only" in r.stderr, r
+        r = run([*args, "--sources-only"], root)
+        assert r.returncode == 0 and "warning" in r.stderr, r
+        assert '"Core"' in r.stdout and '"Sources/Other/main.swift"' in r.stdout, r
+        assert dest.read_text() == text
+
+
 def test_frameworks():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -4865,6 +4924,7 @@ def main():
         return 1
     tests = [
         test_import_swiftpm,
+        test_import_swiftpm_sources,
         test_frameworks,
         test_version,
         test_help,

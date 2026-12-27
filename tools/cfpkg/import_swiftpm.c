@@ -16,11 +16,6 @@ static int read_swiftpm(Json *doc, char **data, char **args) {
     return 1;
 }
 
-static size_t only_item(const Json *j, size_t array) {
-    size_t item = json_first(j, array);
-    return item && !json_next(j, array, item) ? item : 0;
-}
-
 static int matches(const Json *j, size_t obj, const char *key, const char *value) {
     char *s = json_string(j, json_get(j, obj, key));
     int ok = s && !strcmp(s, value);
@@ -28,22 +23,75 @@ static int matches(const Json *j, size_t obj, const char *key, const char *value
     return ok;
 }
 
+static size_t find_target(const Json *j, const char *name) {
+    size_t targets = json_get(j, 1, "targets"), found = 0;
+    for (size_t t = json_first(j, targets); t; t = json_next(j, targets, t)) {
+        if (!matches(j, t, "type", "executable") || (name && !matches(j, t, "name", name)))
+            continue;
+        if (found) return 0;
+        found = t;
+    }
+    return found;
+}
+
+static int write_sources(FILE *out, const Json *d, size_t target, const char *bin) {
+    size_t sources = json_get(d, target, "sources");
+    size_t first = json_first(d, sources);
+    char *path = json_string(d, json_get(d, target, "path"));
+    if (!path || !first) {
+        fprintf(stderr, "cfpkg: cannot resolve Swift sources for '%s'\n", bin);
+        free(path);
+        return 0;
+    }
+    fprintf(out, "\n[[bin]]\nname = \"%s\"\npath = ", bin);
+    size_t count = 0;
+    for (size_t i = first; i; i = json_next(d, sources, i)) {
+        char *src = json_string(d, i);
+        const char *ext = src ? strrchr(src, '.') : NULL;
+        char file[CFPKG_PATH_MAX];
+        int root = !strcmp(path, ".");
+        if (!ext || strcmp(ext, ".swift") ||
+            snprintf(file, sizeof(file), "%s%s%s", root ? "" : path, root ? "" : "/", src)
+                >= (int)sizeof(file) || file[0] == '-') {
+            fprintf(stderr, "cfpkg: unsupported source in Swift target '%s': %s\n", bin, src ? src : "");
+            free(src);
+            free(path);
+            return 0;
+        }
+        free(src);
+        if (count == 1) fputs("\nextra-sources = [", out);
+        if (count) fputs("\n    ", out);
+        json_quote(out, file);
+        if (count) fputc(',', out);
+        count++;
+    }
+    fputs(count > 1 ? "\n]\n" : "\n", out);
+    free(path);
+    return !ferror(out);
+}
+
 /* dump-package carries linker settings. describe resolves SwiftPM's source
  * layout, including custom target paths and exclusions. */
-static int convert(FILE *out, char *dir) {
+static int convert(FILE *out, char *dir, const char *selected, int partial) {
     char *dump[] = {"swift", "package", "--package-path", dir, "dump-package", NULL};
     char *describe[] = {"swift", "package", "--package-path", dir, "describe", "--type", "json", NULL};
     Json j = {0}, d = {0};
-    char *raw = NULL, *layout = NULL, *name = NULL, *bin = NULL, *path = NULL, *src = NULL;
+    char *raw = NULL, *layout = NULL, *name = NULL, *bin = NULL;
     int ok = 0;
     if (!read_swiftpm(&j, &raw, dump)) goto done;
-    size_t target = only_item(&j, json_get(&j, 1, "targets"));
-    if (!matches(&j, target, "type", "executable") ||
-        json_first(&j, json_get(&j, 1, "dependencies")) ||
-        json_first(&j, json_get(&j, target, "dependencies")) ||
-        json_first(&j, json_get(&j, target, "resources")) ||
+    size_t target = find_target(&j, selected);
+    if (!target) {
+        fprintf(stderr, "cfpkg: expected one SwiftPM executable target (select with --target NAME)\n");
+        goto done;
+    }
+    if (json_first(&j, json_get(&j, target, "resources")) ||
         json_first(&j, json_get(&j, target, "pluginUsages"))) {
-        fprintf(stderr, "cfpkg: expected one SwiftPM executable target without dependencies, resources or plugins\n");
+        fprintf(stderr, "cfpkg: SwiftPM resources and plugins are unsupported\n");
+        goto done;
+    }
+    int deps = json_first(&j, json_get(&j, target, "dependencies")) != 0;
+    if (deps && !partial) {
+        fprintf(stderr, "cfpkg: SwiftPM target dependencies are unsupported (use --sources-only to omit them)\n");
         goto done;
     }
     name = json_string(&j, json_get(&j, 1, "name"));
@@ -70,42 +118,47 @@ static int convert(FILE *out, char *dir) {
     }
     if (first) fputs("]\n", out);
     if (!read_swiftpm(&d, &layout, describe)) goto done;
-    size_t resolved = only_item(&d, json_get(&d, 1, "targets"));
-    path = json_string(&d, json_get(&d, resolved, "path"));
-    src = json_string(&d, only_item(&d, json_get(&d, resolved, "sources")));
-    if (!matches(&d, resolved, "name", bin) || !path || !src ||
-        !strrchr(src, '.') || strcmp(strrchr(src, '.'), ".swift")) {
-        fprintf(stderr, "cfpkg: expected one Swift source file in target '%s'\n", bin);
-        goto done;
+    size_t resolved = find_target(&d, bin);
+    if (deps) {
+        fprintf(stderr, "cfpkg: warning: omitting SwiftPM dependencies of '%s'\n", bin);
+        fputs("# SwiftPM dependencies omitted by --sources-only\n", out);
+        const char *keys[] = {"target_dependencies", "product_dependencies"};
+        for (size_t k = 0; k < 2; k++) {
+            size_t list = json_get(&d, resolved, keys[k]);
+            for (size_t i = json_first(&d, list); i; i = json_next(&d, list, i)) {
+                char *dep = json_string(&d, i);
+                if (!dep) continue;
+                fputs("#   ", out);
+                json_quote(out, dep);
+                fputc('\n', out);
+                free(dep);
+            }
+        }
     }
-    char file[CFPKG_PATH_MAX];
-    if (snprintf(file, sizeof(file), "%s%s%s", !strcmp(path, ".") ? "" : path,
-                 !strcmp(path, ".") ? "" : "/", src) >= (int)sizeof(file)) {
-        fprintf(stderr, "cfpkg: Swift source path too long\n");
-        goto done;
-    }
-    fprintf(out, "\n[[bin]]\nname = \"%s\"\npath = ", bin);
-    json_quote(out, file);
-    fputc('\n', out);
-    ok = !ferror(out);
+    ok = write_sources(out, &d, resolved, bin);
 done:
     json_free(&j);
     json_free(&d);
-    free(raw); free(layout); free(name); free(bin); free(path); free(src);
+    free(raw); free(layout); free(name); free(bin);
     return ok;
 }
 
 int cfpkg_cmd_import_swiftpm(int argc, char **argv) {
-    int print = 0;
+    int print = 0, partial = 0;
+    const char *selected = NULL;
     char *dir = NULL;
-    const char *usage = "Usage: cfpkg import-swiftpm [--dry-run|--print] [directory|Package.swift]\n"
-                        "Evaluate a trusted local SwiftPM manifest and create cfabric.toml.\n";
+    const char *usage = "Usage: cfpkg import-swiftpm [--dry-run|--print] [--target NAME] [--sources-only] [directory|Package.swift]\n"
+                        "Evaluate a trusted local SwiftPM manifest and create cfabric.toml.\n"
+                        "  --target NAME   Select an executable target by name.\n"
+                        "  --sources-only  Omit target dependencies and list them in comments.\n";
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             fputs(usage, stdout);
             return 0;
         }
         if (!strcmp(argv[i], "--dry-run") || !strcmp(argv[i], "--print")) print = 1;
+        else if (!strcmp(argv[i], "--sources-only")) partial = 1;
+        else if (!strcmp(argv[i], "--target") && !selected && i + 1 < argc) selected = argv[++i];
         else if (!dir && argv[i][0] != '-') dir = argv[i];
         else { fputs(usage, stderr); return 2; }
     }
@@ -128,7 +181,7 @@ int cfpkg_cmd_import_swiftpm(int argc, char **argv) {
     size_t len = 0;
     FILE *stream = open_memstream(&text, &len);
     if (!stream) { perror("cfpkg"); return 1; }
-    int ok = convert(stream, dir);
+    int ok = convert(stream, dir, selected, partial);
     if (fclose(stream) || !ok) { free(text); return 1; }
     CfPkgManifest *manifest = NULL;
     CfPkgManifestError error;

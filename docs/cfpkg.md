@@ -243,7 +243,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
-| `cfpkg import-swiftpm [--print] [path]` | Convert a local SwiftPM executable to `cfabric.toml` |
+| `cfpkg import-swiftpm [--print] [--target NAME] [--sources-only] [path]` | Convert a local SwiftPM executable to `cfabric.toml` |
 | `cfpkg import-cargo [options]` | Convert Cargo manifests to `cfabric.toml` |
 | `cfpkg import-pyproject [options]` | Convert PEP 621 `pyproject.toml` manifests to `cfabric.toml` |
 | `cfpkg help <command>` | Show command help |
@@ -918,7 +918,7 @@ the cfpkg test suites.
 Run `cfpkg import-swiftpm` in a trusted Swift package directory or pass the
 directory or its `Package.swift` path. SwiftPM evaluates the manifest as
 Swift code. The importer calls `swift package dump-package` for settings
-and `swift package describe --type json` for the resolved source path.
+and `swift package describe --type json` for the resolved source list.
 Use `--print` or `--dry-run` to preview. Existing manifests are preserved.
 
 ```sh
@@ -928,12 +928,19 @@ cd examples/swift
 swift run Dice
 ```
 
-The importer supports one executable target with one Swift source file,
-no dependencies, plugins or resources, and unconditional
-`.linkedFramework("Security")` style settings. It uses the target name
-for the binary and assigns version `0.1.0` because the package manifest
-does not declare its own release version. The source must also fit
-[CFabric's Swift subset](swift.md).
+The importer selects the sole executable target, ignoring tests and unrelated
+targets. If there are multiple executables, use `--target NAME`. It uses the
+target name for the binary and assigns version `0.1.0`. SwiftPM resolves custom
+paths and exclusions. The first file becomes `[[bin]].path` and the remaining
+files go in the same table's `extra-sources` array. CFabric compiles up to 256
+Swift files together in the listed order. Adjust that order if a declaration
+must precede its use. The sources must fit [CFabric's Swift subset](swift.md).
+
+Target dependencies stop the import by default. To inspect or port just the
+executable sources, run `cfpkg import-swiftpm --sources-only --print`. This
+warns and records the omitted dependencies in comments. It does not fetch,
+compile or link their modules. Resources and plugins remain unsupported.
+Only unconditional `.linkedFramework("Security")` style settings are accepted.
 
 For a native macOS executable, put `frameworks = ["Security", "Network"]`
 in `[package]` to pass one `-framework` argument per library at link time.

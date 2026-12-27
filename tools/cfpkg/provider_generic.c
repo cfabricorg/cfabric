@@ -56,7 +56,14 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
         }
     }
     size_t pf = r->profile ? r->profile->flag_count : 0, tf = r->target ? r->target->flag_count : 0;
-    char **argv = calloc(16 + pf + tf + nodes, sizeof(*argv));
+    const CfPkgBinary *bin = NULL;
+    if (!library && r->build_name) {
+        for (size_t i = 0; i < r->manifest->bin_count; i++)
+            if (!strcmp(r->manifest->bins[i].name, r->build_name))
+                bin = &r->manifest->bins[i];
+    }
+    size_t extra = bin ? bin->extra_source_count : 0;
+    char **argv = calloc(16 + pf + tf + nodes + extra, sizeof(*argv));
     if (!argv) { snprintf(error, size, "out of memory"); return 1; }
     char flag[48];
     snprintf(flag, sizeof(flag), "--lang=%s", lang);
@@ -91,6 +98,7 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
         argv[n++] = (char *)r->output_path;
     }
     argv[n++] = (char *)r->build_path;
+    for (size_t i = 0; i < extra; i++) argv[n++] = bin->extra_sources[i];
     char **objects = calloc(nodes ? nodes : 1, sizeof(*objects));
     if (!objects) {
 #ifdef __APPLE__

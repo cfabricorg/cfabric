@@ -426,6 +426,8 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
         for (size_t i = 0; i < table->as.table.count; i++) {
             CfPkgTomlEntry *entry = &table->as.table.entries[i];
             int ok = manifest->use_cc && native_target_key(entry->key);
+            if (!strcmp(manifest->language, "swift") && !strcmp(entry->key, "extra-sources"))
+                ok = 1;
             for (size_t j = 0; allowed[j]; j++) {
                 if (entry->key_len == strlen(allowed[j]) &&
                     !memcmp(entry->key, allowed[j], entry->key_len)) {
@@ -520,9 +522,31 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
         return 0;
     }
     manifest->bins = grown;
-    manifest->bins[manifest->bin_count].name = name;
-    manifest->bins[manifest->bin_count].path = path;
-    manifest->bin_count++;
+    CfPkgBinary *bin = &manifest->bins[manifest->bin_count++];
+    *bin = (CfPkgBinary){.name = name, .path = path};
+    CfPkgTomlEntry *extra = table ? find_entry(table, "extra-sources") : NULL;
+    if (extra) {
+        if (!extract_string_array(ctx, extra->value, "bin.extra-sources",
+                                  &bin->extra_sources, &bin->extra_source_count)) return 0;
+        if (bin->extra_source_count >= 256) {
+            fail(ctx, extra->line, extra->column, "at most 256 Swift sources per binary");
+            return 0;
+        }
+        for (size_t i = 0; i < bin->extra_source_count; i++) {
+            const char *src = bin->extra_sources[i];
+            const char *ext = strrchr(src, '.');
+            if (!valid_relative_path(src) || *src == '-' || !ext || strcmp(ext, ".swift")) {
+                fail(ctx, extra->line, extra->column, "invalid Swift source '%s'", src);
+                return 0;
+            }
+            for (size_t j = 0; j <= i; j++) {
+                if (!strcmp(src, j == i ? path : bin->extra_sources[j])) {
+                    fail(ctx, extra->line, extra->column, "duplicate Swift source '%s'", src);
+                    return 0;
+                }
+            }
+        }
+    }
     if (manifest->bin_count == 1) {
         manifest->bin_name = dup_literal(name);
         manifest->bin_path = dup_literal(path);
@@ -1584,6 +1608,9 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     for (size_t i = 0; i < manifest->bin_count; i++) {
         free(manifest->bins[i].name);
         free(manifest->bins[i].path);
+        for (size_t j = 0; j < manifest->bins[i].extra_source_count; j++)
+            free(manifest->bins[i].extra_sources[j]);
+        free(manifest->bins[i].extra_sources);
     }
     free(manifest->bins);
     for (size_t i = 0; i < manifest->dependency_count; i++)
