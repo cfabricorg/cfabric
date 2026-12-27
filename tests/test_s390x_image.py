@@ -115,6 +115,25 @@ PROGRAMS = {
             return s & 0xff;
         }
     """,
+    "atomic_widths": r"""
+        int main(void) {
+            unsigned char b[4] = {23, 254, 10, 34};
+            unsigned char expected = 0;
+            if (__atomic_fetch_add(b + 1, 5, 5) != 254) return 1;
+            if (__atomic_compare_exchange_n(b + 1, &expected, 6, 0, 5, 5)) return 2;
+            if (expected != 3) return 3;
+            if (!__atomic_compare_exchange_n(b + 1, &expected, 6, 0, 5, 5)) return 4;
+            if (b[0] != 23 || b[1] != 6 || b[2] != 10 || b[3] != 34) return 5;
+            unsigned short half[2] = {0x1234, 0x9876};
+            if (__atomic_fetch_xor(half + 1, 0xabcd, 5) != 0x9876) return 6;
+            if (half[0] != 0x1234 || half[1] != 0x33bb) return 7;
+            unsigned word = 0xf0000000;
+            if (__atomic_exchange_n(&word, 5, 5) != 0xf0000000) return 8;
+            unsigned long wide = 0x100000001UL;
+            if (__atomic_fetch_sub(&wide, word, 5) != 0x100000001UL) return 9;
+            return __atomic_load_n(&wide, 5) == 0xfffffffcUL ? 42 : 10;
+        }
+    """,
     "mixed_varargs": r"""
         #include <stdarg.h>
         static int get(int n, ...) {

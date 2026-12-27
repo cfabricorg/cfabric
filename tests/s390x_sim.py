@@ -360,7 +360,21 @@ class CPU:
         sh = ((self.r[b2] if b2 else 0) + d) & 63
         self.pc += 6
         val = self.r[r3]
-        if op2 == 0x0D: self.r[r1] = (val << sh) & MASK64
+        if op2 in (0x14, 0x30):  # CSY / CSG
+            addr = ((self.r[b2] if b2 else 0) + sext(d, 20)) & MASK64
+            width = 4 if op2 == 0x14 else 8
+            if addr % width:
+                raise SystemExit("unaligned s390x compare and swap")
+            mask = (1 << (width * 8)) - 1
+            old = self.load32(addr) if width == 4 else self.load64(addr)
+            self.cc = int(old != (self.r[r1] & mask))
+            if self.cc:
+                self.r[r1] = (self.r[r1] & ~mask) | old
+            elif width == 4:
+                self.store32(addr, val & mask)
+            else:
+                self.store64(addr, val)
+        elif op2 == 0x0D: self.r[r1] = (val << sh) & MASK64
         elif op2 == 0x0C: self.r[r1] = val >> sh
         elif op2 == 0x0A: self.signed_result(r1, s64(val) >> sh)
         else:
