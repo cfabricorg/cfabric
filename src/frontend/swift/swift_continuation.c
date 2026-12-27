@@ -443,6 +443,33 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
         (void)word(p, "return");
         if (mode) expect(p, "try");
         expect(p, "await");
+        SwVar *task = p->lex.t.kind == SW_ID ? sw_find_var(p, p->lex.t.text) : NULL;
+        if (task && task->type >= 0 && p->types[task->type].kind == SW_T_TASK) {
+            /* Eager tasks are complete when joined. A parent already
+             * cancelled on entry runs the handler before reading value. */
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            expect(p, "value");
+            sw_expect_sym(p, "}");
+            expect(p, "onCancel");
+            sw_expect_sym(p, ":");
+            uint16_t deadline = deadline_or_forever(current_deadline(p, task_key(p, line), line));
+            uint32_t done = cf_new_label(line);
+            sw_node(OP_BRZ, 0, 0, expired(p, deadline, line), WIRE_NONE, WIRE_NONE, done);
+            int floor = p->break_floor;
+            p->break_floor = p->break_depth;
+            p->in_continuation++;
+            sw_function_block(p, 0);
+            p->in_continuation--;
+            p->break_floor = floor;
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            p->try_mode = mode;
+            p->awaiting++;
+            SwVal result = sw_task_member(p, sw_read_var(p, task), "value", line);
+            p->awaiting--;
+            p->try_mode = 0;
+            return result;
+        }
     }
     expect(p, mode ? "withCheckedThrowingContinuation" : "withCheckedContinuation");
     sw_expect_sym(p, "{");

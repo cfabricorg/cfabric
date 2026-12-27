@@ -10396,6 +10396,34 @@ catch { print("other") }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_task_join_handler():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func item(_ n: Int) throws -> Int {
+    if n < 0 { throw CancellationError() }
+    return n + 1
+}
+func join(_ task: Task<Int, Error>) async throws -> Int {
+    let n = try await withTaskCancellationHandler {
+        try await task.value
+    } onCancel: { task.cancel() }
+    return n
+}
+let first = Task { try item(7) }
+print(try await join(first))
+print(first.isCancelled)
+let bad = Task { try item(-1) }
+print(try? await join(bad) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8\nfalse\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13874,6 +13902,7 @@ def run_fast_tier(s2_cases):
     check_character_indices()
     check_slice_contains()
     check_task_throw()
+    check_task_join_handler()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
