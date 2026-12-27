@@ -4845,6 +4845,30 @@ print(item.name, item.n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_numeric_default():
+    source = r"""enum Limits {
+    static let minimum = 5
+    static let enabled = true
+}
+struct Budget {
+    var count: Int
+    mutating func add(_ n: Int = Limits.minimum, enabled: Bool = Limits.enabled) {
+        if enabled { count += n }
+    }
+}
+var budget = Budget(count: 2)
+budget.add()
+budget.add(1, enabled: false)
+print(budget.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7998,6 +8022,7 @@ def run_fast_tier(s2_cases):
     check_getter_callback()
     check_method_inout()
     check_outer_default()
+    check_numeric_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

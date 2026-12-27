@@ -2208,7 +2208,17 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         int default_pos = p->lex.pos;
         if ((defaults || nil_defaults) && sw_accept_sym(p, "=")) {
             SwType param = p->types[ptypes[nparams]];
-            if (!is_inout && param.kind == SW_T_OPTIONAL &&
+            SwStaticLet *constant = defaults && !is_inout && p->lex.t.kind == SW_ID &&
+                (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE || param.kind == SW_T_BOOL)
+                ? sw_qualified_default(p, NULL) : NULL;
+            if (constant) {
+                if (constant->type != ptypes[nparams] || constant->init_core || constant->task_local)
+                    sw_die(line, "expected matching static literal default");
+                defaults->default_int[nparams] = constant->literal.value;
+                sw_next(&p->lex);
+                sw_expect_sym(p, ".");
+                sw_next(&p->lex);
+            } else if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_STRUCT && sw_accept_sym(p, ".")) {
