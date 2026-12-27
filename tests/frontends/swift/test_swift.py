@@ -6926,6 +6926,21 @@ print(Key(rawValue: 0) == nil, Key(rawValue: 3)!.rawValue)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_float_array():
+    source = r"""import Foundation
+struct Chunk: Codable { let embedding: [Float]? }
+let values: [Float] = [1.5, 2, -0.5]
+let data = try! JSONEncoder().encode(Chunk(embedding: values))
+print(data == Data("{\"embedding\":[1.5,2,-0.5]}".utf8))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10199,6 +10214,7 @@ def run_fast_tier(s2_cases):
     check_json_optional_method()
     check_json_getter()
     check_raw_failable()
+    check_json_float_array()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -82,13 +82,14 @@ static void json_string(SwiftParser *p, SwVal *data, SwVal v, int line) {
 /* The default strategy writes reference seconds as a JSON number.
  * 17 significant digits round-trip a finite binary64 value. */
 static void json_double(SwiftParser *p, SwVal *data, SwVal v, unsigned success, int line) {
-    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "encoding Double or Date requires native macOS");
+    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "encoding Float, Double or Date requires native macOS");
     uint16_t buf = sw_stack_buffer(p, 32);
     CType params[] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_U64},
                       {.base = TY_I8, .ptr_depth = 1}};
     int id = sw_extern_id(p, "snprintf", (CType){.base = TY_I32}, 3, params);
     g_cf.externs[id].is_variadic = 1;
     uint16_t fmt = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                           v.type == SW_TYPE_FLOAT ? cf_store_literal("%.9g", sizeof("%.9g")) :
                            cf_store_literal("%.17g", sizeof("%.17g")));
     uint16_t args[] = {buf, sw_const(32), fmt, sw_double_bits(p, v.w[0], 1)};
     for (int i = 0; i < 4; i++) {
@@ -252,7 +253,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
         data->w[1] = sw_read_slot(pos);
         return;
     }
-    if (t.kind == SW_T_DATE || t.kind == SW_T_DOUBLE) {
+    if (t.kind == SW_T_DATE || t.kind == SW_T_DOUBLE || t.kind == SW_T_FLOAT) {
         json_double(p, data, v, success, line);
         return;
     }
