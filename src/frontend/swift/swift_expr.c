@@ -1137,7 +1137,23 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
 unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                                   SwVal *args, unsigned nargs, int line,
                                   uint16_t *flat) {
-    if (f) nargs = sw_fill_defaults(p, f, args, nargs, line);
+    if (f == &ac->init) {
+        while (nargs < (unsigned)f->nparams && (f->default_mask & (1u << nargs))) {
+            SwSave site = ac->init_defaults[nargs];
+            if (site.line) {
+                SwLexer saved = p->lex;
+                int scope = p->type_scope;
+                p->type_scope = ac->type_id;
+                p->lex.pos = site.pos;
+                p->lex.line = site.line;
+                p->lex.t = site.t;
+                args[nargs] = sw_primary(p);
+                p->lex = saved;
+                p->type_scope = scope;
+            } else args[nargs] = sw_default_argument(p, f, nargs, line);
+            nargs++;
+        }
+    } else if (f) nargs = sw_fill_defaults(p, f, args, nargs, line);
     int expected = f ? f->nparams : 0;
     if ((int)nargs != expected)
         sw_die(line, "actor '%s' method expects %d arguments, got %u",

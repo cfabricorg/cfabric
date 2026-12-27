@@ -431,6 +431,7 @@ typedef struct {
     SwSave deferred_fields[SW_MAX_ACTOR_FIELDS];
     int has_init;
     SwFunc init;
+    SwSave init_defaults[16];
     SwSave deinit_body;
     unsigned char nonisolated[SW_MAX_ACTOR_FIELDS];
     uint32_t shared_off[SW_MAX_ACTOR_FIELDS];

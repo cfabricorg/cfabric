@@ -1501,6 +1501,16 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        (!strcmp(p->lex.t.text, "true") || !strcmp(p->lex.t.text, "false"))) {
                 defaults->default_int[nparams] = !strcmp(p->lex.t.text, "true");
                 sw_next(&p->lex);
+            } else if (defaults && sw_is_actor(p, p->type_scope) && param.kind == SW_T_PROTOCOL &&
+                       p->lex.t.kind == SW_ID && defaults == &p->actors[p->types[p->type_scope].ref].init) {
+                SwActor *ac = &p->actors[p->types[p->type_scope].ref];
+                int concrete = sw_named_type(p, p->lex.t.text);
+                if (!sw_is_struct(p, concrete) || !sw_type_conforms(p, concrete, param.ref))
+                    sw_die(line, "actor default requires a conforming struct");
+                ac->init_defaults[nparams] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+                sw_next(&p->lex);
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
             } else if (defaults && allow_effects && labels && param.kind == SW_T_CALLBACK &&
                        !param.ref && p->types[param.inner].kind == SW_T_EFFECT_RESULT &&
                        p->types[param.inner].ref == SW_ASYNC &&
