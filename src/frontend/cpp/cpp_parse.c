@@ -6516,6 +6516,202 @@ static bool fn_ptr_type_for_expr(CppExpr *e, CppType *out) {
     return fn_ptr_type_for_name(e->name, out);
 }
 
+/* Deduced element type for class template argument deduction from a
+ * braced/parenthesized argument expression (literals narrowed) */
+static CppType ctad_deduced_scalar(CppExpr *e) {
+    if (!e) return cpp_type_scalar(TY_I64);
+    if (e->kind == CE_INITLIST) {
+        if (e->nargs >= 2) {
+            CppType a = ctad_deduced_scalar(e->args[0]);
+            CppType b = ctad_deduced_scalar(e->args[1]);
+            CppType pt = cpp_type_scalar(TY_VOID);
+            pt.struct_id = make_pair_struct(a, b);
+            pt.template_param = -1;
+            return pt;
+        }
+        if (e->nargs == 1) return ctad_deduced_scalar(e->args[0]);
+        return cpp_type_scalar(TY_I64);
+    }
+    if (e->kind == CE_STR) {
+        CppType t = cpp_type_scalar(TY_I8);
+        t.ptr = 1;
+        t.is_const = 1;
+        t.template_param = -1;
+        return t;
+    }
+    CppType t = e->type;
+    if (e->kind != CE_CAST) {
+        int64_t vv;
+        if (eval_const(e, &vv)) {
+            if (t.base == TY_I64 && vv >= -2147483648LL && vv <= 2147483647LL)
+                t.base = TY_I32;
+            else if (t.base == TY_U64 && vv >= 0 && vv <= 4294967295LL)
+                t.base = TY_U32;
+        }
+    }
+    if (t.is_ref) { t.is_ref = 0; t.ref_kind = 0; }
+    t.template_param = -1;
+    return t;
+}
+
+static const char *ctad_seq_prefix(int kind) {
+    return kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list"
+           : kind == 4 ? "initializer_list" : kind == 5 ? "deque"
+           : kind == 6 ? "queue" : kind == 7 ? "stack"
+           : kind == 8 ? "priority_queue" : kind == 9 ? "unordered_set"
+           : kind == 10 ? "unordered_map" : kind == 11 ? "multiset"
+           : kind == 12 ? "multimap" : kind == 13 ? "unordered_multimap"
+           : kind == 14 ? "unordered_multiset" : "map";
+}
+
+/* speculative CTAD parses; the caller rewinds tokens afterwards */
+static CppType ctad_common_elem(CppExpr *e) {
+    if (!e || e->kind != CE_INITLIST || e->nargs < 1)
+        return cpp_type_scalar(TY_I64);
+    CppType first = ctad_deduced_scalar(e->args[0]);
+    if (first.struct_id >= 0 || first.ptr > 0) return first;
+    /* numeric promotion across scalar elements (vector{1, 2.0}) */
+    int rank = 0; /* 1 bool..9 f64 */
+    for (int i = 0; i < e->nargs; i++) {
+        CppType t = ctad_deduced_scalar(e->args[i]);
+        if (t.struct_id >= 0 || t.ptr > 0 || t.ndims > 0) return first;
+        int r = t.base == TY_F64 ? 9 : t.base == TY_F32 ? 8
+              : t.base == TY_U64 ? 7 : t.base == TY_I64 ? 6
+              : t.base == TY_U32 ? 5 : t.base == TY_I32 ? 4
+              : t.base == TY_U16 ? 3 : t.base == TY_I16 ? 2 : 1;
+        if (r > rank) rank = r;
+    }
+    CppType out = cpp_type_scalar(rank >= 9 ? TY_F64 : rank == 8 ? TY_F32
+                                  : rank == 7 ? TY_U64 : rank == 6 ? TY_I64
+                                  : rank == 5 ? TY_U32 : TY_I32);
+    out.template_param = -1;
+    return out;
+}
+
+static bool ctad_try_seq(int kind, CppType *out) {
+    if (cur()->kind != TOP_LBRACE) return false;
+    CppExpr *e = parse_primary();
+    if (!e || e->kind != CE_INITLIST || e->nargs < 1) return false;
+    if (e->args[0]->kind == CE_INITLIST) {
+        CppType elem = ctad_deduced_scalar(e->args[0]);
+        out->struct_id = make_seq_struct(elem, ctad_seq_prefix(kind), kind);
+        out->template_param = -1;
+        return true;
+    }
+    CppType elem = ctad_common_elem(e);
+    out->struct_id = make_seq_struct(elem, ctad_seq_prefix(kind), kind);
+    out->template_param = -1;
+    return true;
+}
+
+static bool ctad_collect_args(CppExpr **args, int *nargs_out, int maxn) {
+    int n = 0;
+    if (cur()->kind == TOP_LBRACE) {
+        CppExpr *e = parse_primary();
+        if (!e || e->kind != CE_INITLIST) return false;
+        for (int i = 0; i < e->nargs && n < maxn; i++) args[n++] = e->args[i];
+    } else if (cur()->kind == TOP_LPAREN) {
+        advance();
+        if (cur()->kind == TOP_RPAREN) return false;
+        for (;;) {
+            if (n >= maxn) return false;
+            args[n++] = parse_assign_expr();
+            if (!accept(TOP_COMMA)) break;
+        }
+        if (!accept(TOP_RPAREN)) return false;
+    } else return false;
+    *nargs_out = n;
+    return n > 0;
+}
+
+static bool ctad_try_pair(CppType *out) {
+    CppExpr *args[4];
+    int n = 0;
+    if (!ctad_collect_args(args, &n, 4) || n < 2) return false;
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.struct_id = make_pair_struct(ctad_deduced_scalar(args[0]),
+                                    ctad_deduced_scalar(args[1]));
+    pt.template_param = -1;
+    *out = pt;
+    return true;
+}
+
+static bool ctad_try_tuple(CppType *out) {
+    CppExpr *args[16];
+    int n = 0;
+    if (!ctad_collect_args(args, &n, 16)) return false;
+    CppType elems[16];
+    for (int i = 0; i < n; i++) elems[i] = ctad_deduced_scalar(args[i]);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.struct_id = cpp_make_tuple_struct_for(elems, n);
+    pt.template_param = -1;
+    *out = pt;
+    return true;
+}
+
+/* CTAD: at entry the cursor is on the declarator name and the next
+ * token opens the initializer; deduce from it (caller rewinds). */
+static bool ctad_try_decl_args(const char *sub, CppType *out) {
+    if (cur()->kind != TOP_IDENT) return false;
+    if (tok_at(1)->kind != TOP_LPAREN && tok_at(1)->kind != TOP_LBRACE) return false;
+    advance(); /* past declarator name */
+    if (!strcmp(sub, "pair")) return ctad_try_pair(out);
+    if (!strcmp(sub, "tuple")) return ctad_try_tuple(out);
+    int kind = !strcmp(sub, "list") ? 0 : !strcmp(sub, "set") ? 1
+               : !strcmp(sub, "forward_list") ? 3 : !strcmp(sub, "deque") ? 5
+               : !strcmp(sub, "unordered_set") ? 9 : !strcmp(sub, "unordered_map") ? 10
+               : !strcmp(sub, "multiset") ? 11 : !strcmp(sub, "multimap") ? 12
+               : !strcmp(sub, "unordered_multimap") ? 13 : !strcmp(sub, "unordered_multiset") ? 14
+               : !strcmp(sub, "map") ? 2 : -1;
+    if (!strcmp(sub, "vector")) {
+        if (cur()->kind == TOP_LPAREN) {
+            /* copy deduction: std::vector v(other) */
+            char mname[128];
+            snprintf(mname, sizeof(mname), "__cf_ctad_vector");
+            int msid = cpp_struct_find(P, mname);
+            if (msid < 0) {
+                CppStruct *ms = struct_new(mname, false);
+                msid = (int)(ms - P->structs);
+                ms->is_vector = true;
+                register_struct_ir(ms);
+            }
+            out->struct_id = msid;
+            out->template_param = -1;
+            return true;
+        }
+        if (cur()->kind != TOP_LBRACE) return false;
+        CppExpr *e = parse_primary();
+        if (!e || e->kind != CE_INITLIST || e->nargs < 1) return false;
+        CppType elem = ctad_common_elem(e);
+        out->struct_id = cpp_make_vector_struct_for(elem);
+        out->template_param = -1;
+        return true;
+    }
+    if (kind < 0) return false;
+    if (cur()->kind == TOP_LPAREN) {
+        /* copy deduction: std::map m(other) */
+        char mname[128];
+        snprintf(mname, sizeof(mname), "__cf_ctad_%s", sub);
+        int msid = cpp_struct_find(P, mname);
+        if (msid < 0) {
+            CppStruct *ms = struct_new(mname, false);
+            msid = (int)(ms - P->structs);
+            register_struct_ir(ms);
+            ms->is_map = (kind == 2 || kind == 10 || kind == 12 || kind == 13);
+            ms->is_set = (kind == 1 || kind == 9 || kind == 11 || kind == 14);
+            ms->is_list = (kind == 0);
+            ms->is_deque = (kind == 5);
+            ms->is_forward_list = (kind == 3);
+            ms->is_unordered = (kind == 9 || kind == 10 || kind == 13 || kind == 14);
+            ms->is_multi = (kind == 11 || kind == 12 || kind == 13 || kind == 14);
+        }
+        out->struct_id = msid;
+        out->template_param = -1;
+        return true;
+    }
+    return ctad_try_seq(kind, out);
+}
+
 /* Parse a declaration specifier sequence. Handles scalar keywords, typedef
  * names, std:: names, struct/union/class/enum. Sets *defined_something when
  * an inline aggregate definition was consumed. */
@@ -7622,6 +7818,18 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
             if (td) { t = td->type; seen = true; continue; }
+            if (!have_type && !seen) {
+                int sv9 = tok_pos;
+                CppType ct9;
+                bool ok9 = ctad_try_decl_args(sub, &ct9);
+                tok_seek(sv9);
+                if (ok9) {
+                    t = ct9;
+                    seen = true;
+                    have_type = true;
+                    continue;
+                }
+            }
             {
                 char sqn9[256];
                 snprintf(sqn9, sizeof(sqn9), "std::%s", sub);
@@ -7652,6 +7860,45 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 seen = true;
                 have_type = true;
                 continue;
+            }
+            if (!have_type && cur()->kind == TOP_LBRACE &&
+                (!strcmp(sub, "list") || !strcmp(sub, "set") || !strcmp(sub, "map") ||
+                 !strcmp(sub, "deque") || !strcmp(sub, "forward_list") || !strcmp(sub, "vector") ||
+                 !strcmp(sub, "unordered_set") || !strcmp(sub, "unordered_map") ||
+                 !strcmp(sub, "multiset") || !strcmp(sub, "multimap") ||
+                 !strcmp(sub, "unordered_multimap") || !strcmp(sub, "unordered_multiset"))) {
+                int k9 = !strcmp(sub, "list") ? 0 : !strcmp(sub, "set") ? 1
+                         : !strcmp(sub, "forward_list") ? 3 : !strcmp(sub, "deque") ? 5
+                         : !strcmp(sub, "unordered_set") ? 9 : !strcmp(sub, "unordered_map") ? 10
+                         : !strcmp(sub, "multiset") ? 11 : !strcmp(sub, "multimap") ? 12
+                         : !strcmp(sub, "unordered_multimap") ? 13 : !strcmp(sub, "unordered_multiset") ? 14
+                         : !strcmp(sub, "vector") ? 0 : 2;
+                /* vector uses kind 0 prefix slot in make_seq_struct via
+                 * its own maker; map kind 2 for map/multimap handled above */
+                int sv9 = tok_pos;
+                CppType ct9;
+                const char *pfx9 = !strcmp(sub, "map") ? "map" : !strcmp(sub, "vector") ? "vector" : ctad_seq_prefix(k9);
+                CppType elem9;
+                bool ok9 = false;
+                {
+                    CppExpr *e9 = parse_primary();
+                    if (e9 && e9->kind == CE_INITLIST && e9->nargs >= 1) {
+                        elem9 = ctad_deduced_scalar(e9->args[0]);
+                        ok9 = true;
+                    }
+                }
+                tok_seek(sv9);
+                (void)ct9;
+                if (ok9) {
+                    t = cpp_type_scalar(TY_VOID);
+                    t.struct_id = !strcmp(sub, "vector")
+                                      ? make_seq_struct(elem9, "vector", 15)
+                                      : make_seq_struct(elem9, pfx9, k9);
+                    t.template_param = -1;
+                    seen = true;
+                    have_type = true;
+                    continue;
+                }
             }
             if ((!strcmp(sub, "list") || !strcmp(sub, "set") || !strcmp(sub, "map") ||
                  !strcmp(sub, "deque") || !strcmp(sub, "queue") || !strcmp(sub, "stack") ||
@@ -7970,11 +8217,37 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "pair") && !have_type &&
+                (cur()->kind == TOP_LPAREN || cur()->kind == TOP_LBRACE)) {
+                int sv9 = tok_pos;
+                CppType ct9;
+                bool ok9 = ctad_try_pair(&ct9);
+                tok_seek(sv9);
+                if (ok9) {
+                    t = ct9;
+                    seen = true;
+                    have_type = true;
+                    continue;
+                }
+            }
             if (!strcmp(sub, "pair") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_pair_type();
                 seen = true;
                 have_type = true;
                 continue;
+            }
+            if (!strcmp(sub, "tuple") && !have_type &&
+                (cur()->kind == TOP_LPAREN || cur()->kind == TOP_LBRACE)) {
+                int sv9 = tok_pos;
+                CppType ct9;
+                bool ok9 = ctad_try_tuple(&ct9);
+                tok_seek(sv9);
+                if (ok9) {
+                    t = ct9;
+                    seen = true;
+                    have_type = true;
+                    continue;
+                }
             }
             if (!strcmp(sub, "tuple") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_tuple_type();

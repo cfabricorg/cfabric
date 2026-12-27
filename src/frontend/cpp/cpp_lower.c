@@ -18443,6 +18443,16 @@ static CppFunction *resolve_fn_for_sig(const char *name, CppFnSig *sig) {
 
 static void lower_one_decl(CppDeclarator *cd, int line) {
     CppType type = resolve_decltype_type(cd->type, cd->init, line);
+    if (type.struct_id >= 0 &&
+        !strncmp(TU->structs[type.struct_id].name, "__cf_ctad_", 10)) {
+        /* copy deduction (std::map m(other)): take the source type */
+        CppExpr *src9 = cd->init ? cd->init
+                                 : (cd->nctor_args > 0 && cd->ctor_args ? cd->ctor_args[0] : NULL);
+        if (src9) {
+            CppValue pv9 = probe_expr_type(src9);
+            if (pv9.type.struct_id >= 0) type = pv9.type;
+        }
+    }
     if (cd->sb_temp[0]) {
         /* structured binding: element cd->sb_index of the hidden
          * temporary declared just before this declarator */
