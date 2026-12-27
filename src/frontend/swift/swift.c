@@ -111,6 +111,22 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
+    if (p.imports_foundation && strstr(source, "DecodingError") &&
+        !sw_enum_find(&p, "DecodingError") && !sw_struct_find(&p, "DecodingError")) {
+        SwLexer saved = p.lex;
+        p.lex = (SwLexer){.line = 1, .src =
+            "enum DecodingError: Error { "
+            "struct Key { let stringValue: String } "
+            "struct Context { let codingPath: [Key]; let debugDescription: String } "
+            "case keyNotFound(Key, Context) "
+            "case typeMismatch(Any.Type, Context) "
+            "case valueNotFound(Any.Type, Context) "
+            "case dataCorrupted(Context) }"};
+        sw_next(&p.lex);
+        sw_enum_def(&p);
+        p.decoding_error = p.enums[p.enum_count - 1].type_id;
+        p.lex = saved;
+    }
     for (int i = 0; i < p.gen_type_count; i++)
         sw_resolve_generic_fields(&p, &p.gen_types[i]);
     SwLexer end = p.lex;

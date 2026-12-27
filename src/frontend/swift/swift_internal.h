@@ -640,6 +640,8 @@ typedef struct {
     int pending_dict_line[SW_MAX_TYPES];
     unsigned json_core[SW_MAX_TYPES];
     unsigned json_object_core;
+    int decoding_error;
+    unsigned decoding_error_core, decoding_status;
     unsigned decode_core[SW_MAX_TYPES];
     unsigned array_refs[2][SW_MAX_TYPES];
     unsigned char checking_refs[SW_MAX_TYPES];
@@ -1190,6 +1192,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line);
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line);
 SwVal sw_unary(SwiftParser *p);
 void sw_emit_equalities(SwiftParser *p);
+uint16_t sw_corrupt_data(SwiftParser *p, SwVal description, int line);
 void sw_emit_json_decoders(SwiftParser *p);
 void sw_emit_json_encoders(SwiftParser *p);
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);

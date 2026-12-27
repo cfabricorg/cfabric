@@ -2242,10 +2242,11 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             sw_expect_sym(p, ",");
             sw_expect_word(p, "debugDescription");
             sw_expect_sym(p, ":");
-            if (sw_expr(p, 1).type != SW_TYPE_STRING) sw_die(tok.line, "expected String debug description");
+            SwVal description = sw_expr(p, 1);
+            if (description.type != SW_TYPE_STRING) sw_die(tok.line, "expected String debug description");
             sw_expect_sym(p, ")");
             if (context) sw_expect_sym(p, ")");
-            sw_propagate(p, sw_const(0), tok.line);
+            sw_propagate(p, sw_corrupt_data(p, description, tok.line), tok.line);
             return;
         }
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "CancellationError")) {

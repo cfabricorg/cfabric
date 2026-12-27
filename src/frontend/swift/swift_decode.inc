@@ -31,6 +31,121 @@ static void json_require(uint16_t valid, uint32_t fail) {
     sw_node(OP_BRZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, fail);
 }
 
+/* Keep failure construction off the success path. The decoder helpers
+ * return the same tagged status as throwing Swift initializers. */
+static uint16_t json_failure(SwiftParser *p, uint16_t obj, int type, const char *key, int length, int line) {
+    if (!p->decoding_error) return sw_const(0);
+    if (!p->decoding_error_core) {
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many JSON decoders");
+        p->decoding_error_core = g_cf.core_count++;
+    }
+    SwVal name = key ? sw_string_value(p, key, length, line) :
+                       (SwVal){.w = {sw_const(0), sw_const(0)}};
+    uint16_t args[] = {obj, sw_const(type), name.w[0], name.w[1], sw_read_slot(p->decoding_status)};
+    return sw_call_flat(p, p->decoding_error_core, args, 5, SW_TYPE_INT, NULL, 0, line).w[0];
+}
+
+static void json_check_status(SwiftParser *p, uint16_t status, uint32_t fail, int line) {
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, sw_effect_success(status), WIRE_NONE, WIRE_NONE, ok);
+    sw_write_slot(p->decoding_status, status);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+}
+
+uint16_t sw_corrupt_data(SwiftParser *p, SwVal description, int line) {
+    if (!p->decoding_error) return sw_const(0);
+    SwEnum *en = &p->enums[p->types[p->decoding_error].ref];
+    SwVal error = {.type = en->type_id, .n = sw_type_nvals(p, en->type_id)};
+    for (int j = 0; j < error.n; j++) error.w[j] = sw_const(0);
+    error.w[0] = sw_const(en->cases[3].value);
+    error.w[3] = description.w[0];
+    error.w[4] = description.w[1];
+    return sw_error_status(p, error, line);
+}
+
+static void json_emit_failure(SwiftParser *p, int line) {
+    IPCore *core = &g_cf.cores[p->decoding_error_core];
+    cf_reset_core(core);
+    strcpy(core->name, "__swift_decoding_error");
+    core->is_static = core->is_defined = true;
+    core->ret_type = (CType){.base = TY_I64};
+    core->num_params = 5;
+    core->param_offset = cf_reserve_param_types(5);
+    for (int i = 0; i < 5; i++) {
+        g_cf.param_types[core->param_offset+i] = (CType){.base = TY_I64};
+        (void)sw_new_slot(core);
+    }
+    p->core = core;
+    core->start_node = g_cf.node_count;
+    uint16_t obj = sw_read_slot(0), type = sw_read_slot(1), key = sw_read_slot(2);
+    uint16_t len = sw_read_slot(3), nested = sw_read_slot(4);
+    uint32_t classify = cf_new_label(line), missing = cf_new_label(line), mismatch = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, nested, WIRE_NONE, WIRE_NONE, classify);
+    /* A nested decoder has already classified the failure. Prepend the
+     * enclosing key to its Context, leaving unrelated thrown errors intact. */
+    uint32_t propagate = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, key, WIRE_NONE, WIRE_NONE, propagate);
+    uint16_t record = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, nested, sw_const(SW_CANCELLED), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, record, WIRE_NONE, WIRE_NONE, propagate);
+    uint16_t tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), nested, WIRE_NONE, WIRE_NONE, 16);
+    uint16_t same = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(p->decoding_error), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, same, WIRE_NONE, WIRE_NONE, propagate);
+    SwEnum *en = &p->enums[p->types[p->decoding_error].ref];
+    uint16_t which = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), nested, WIRE_NONE, WIRE_NONE, 24);
+    uint16_t offset = sw_const(0);
+    for (int i = 0; i < en->ncases; i++) {
+        SwEnumCase *ec = &en->cases[i];
+        uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, which, sw_const(ec->value), WIRE_NONE, 0);
+        offset = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(32 + 8 * ec->field_off[ec->nfields-1]), offset, match, 0);
+    }
+    uint16_t context = sw_node(OP_ADD, FLAG_PURE, 0, nested, offset, WIRE_NONE, 0);
+    uint16_t old = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), context, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t count = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), context, WIRE_NONE, WIRE_NONE, 8);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, count, sw_const(2), WIRE_NONE, 0);
+    uint16_t total = sw_node(OP_ADD, FLAG_PURE, 0, words, sw_const(2), WIRE_NONE, 0);
+    uint16_t keys = sw_field_arena_alloc_words(p, total, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), keys, WIRE_NONE, key, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), keys, WIRE_NONE, len, 8);
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, keys, sw_const(2), line), old, words, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), context, WIRE_NONE, keys, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), context, WIRE_NONE,
+            sw_node(OP_ADD, FLAG_PURE, 0, count, sw_const(1), WIRE_NONE, 0), 8);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, propagate);
+    sw_node(OP_RET, 0, 0, nested, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, classify);
+    sw_node(OP_BRNZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, mismatch);
+    sw_node(OP_BRNZ, 0, 0, key, WIRE_NONE, WIRE_NONE, missing);
+    SwVal desc = sw_string_value(p, "Invalid JSON", 12, line);
+    sw_node(OP_RET, 0, 0, sw_corrupt_data(p, desc, line), WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, missing);
+    SwVal error = {.type = en->type_id, .n = sw_type_nvals(p, en->type_id)};
+    desc = sw_string_value(p, "Missing key", 11, line);
+    error.w[0] = sw_const(en->cases[0].value);
+    error.w[1] = key;
+    error.w[2] = len;
+    error.w[3] = error.w[4] = sw_const(0);
+    error.w[5] = desc.w[0];
+    error.w[6] = desc.w[1];
+    sw_node(OP_RET, 0, 0, sw_error_status(p, error, line), WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, mismatch);
+    uint16_t path = sw_field_arena_alloc_words(p, sw_const(2), line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), path, WIRE_NONE, key, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), path, WIRE_NONE, len, 8);
+    desc = sw_string_value(p, "Unexpected value", 16, line);
+    error.w[0] = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(en->cases[2].value), sw_const(en->cases[1].value),
+                         json_is_kind(p, obj, "NSNull"), 0);
+    error.w[1] = type;
+    error.w[2] = path;
+    error.w[3] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, key, sw_const(0), WIRE_NONE, 0);
+    error.w[4] = desc.w[0];
+    error.w[5] = desc.w[1];
+    error.w[6] = sw_const(0);
+    sw_node(OP_RET, 0, 0, sw_error_status(p, error, line), WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+}
+
 static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t fail, int line) {
     SwType t = p->types[type];
     SwVal out = {.type = type, .n = sw_type_nvals(p, type)};
@@ -133,7 +248,7 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
              * slot here would be overwritten on each loop iteration. */
             uint16_t call = sw_call_raw(p, init->core, &obj, 1, line);
             SwVal decoded = sw_take_call_result(p, call, result, NULL, 0);
-            if (init->throwing) json_require(sw_effect_success(decoded.w[0]), fail);
+            if (init->throwing) json_check_status(p, decoded.w[0], fail, line);
             for (int j = 0; j < out.n; j++) out.w[j] = decoded.w[j + !!init->throwing];
             return out;
         }
@@ -143,8 +258,8 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         }
         uint16_t storage = sw_stack_buffer(p, 8 * out.n);
         uint16_t args[] = {obj, storage};
-        SwVal ok = sw_call_flat(p, p->decode_core[type], args, 2, SW_TYPE_BOOL, NULL, 0, line);
-        json_require(ok.w[0], fail);
+        SwVal ok = sw_call_flat(p, p->decode_core[type], args, 2, SW_TYPE_INT, NULL, 0, line);
+        json_check_status(p, ok.w[0], fail, line);
         for (int j = 0; j < out.n; j++)
             out.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), storage, WIRE_NONE, WIRE_NONE, j*8);
         return out;
@@ -217,7 +332,10 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
     return out;
 }
 
-static SwVal json_read_result(SwiftParser *p, uint16_t obj, int type, int line) {
+static SwVal json_keyed_result(SwiftParser *p, uint16_t obj, int type, SwEnumCase *key, int line) {
+    unsigned saved = p->decoding_status;
+    p->decoding_status = sw_new_slot(p->core);
+    sw_write_slot(p->decoding_status, sw_const(0));
     int width = sw_type_nvals(p, type);
     if (width >= SW_MAX_WIRES) sw_die(line, "decoded value exceeds the wire limit");
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
@@ -231,11 +349,17 @@ static SwVal json_read_result(SwiftParser *p, uint16_t obj, int type, int line) 
     }
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
-    for (int j = 0; j < out.n; j++) sw_write_slot(slots[j], sw_const(0));
+    sw_write_slot(slots[0], json_failure(p, obj, type, key ? key->raw : NULL, key ? key->raw_len : 0, line));
+    p->decoding_status = saved;
+    for (int j = 1; j < out.n; j++) sw_write_slot(slots[j], sw_const(0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     for (int j = 0; j < out.n; j++) out.w[j] = sw_read_slot(slots[j]);
     sw_owned_result(p, out, line);
     return out;
+}
+
+static SwVal json_read_result(SwiftParser *p, uint16_t obj, int type, int line) {
+    return json_keyed_result(p, obj, type, NULL, line);
 }
 
 static SwVal json_checked_read(SwiftParser *p, uint16_t obj, int type, int line) {
@@ -296,7 +420,7 @@ static SwVal json_keyed_member(SwiftParser *p, SwVal receiver, const char *field
         SwVal value = {.type = result, .n = 2, .w = {present, json_is_kind(p, obj, "NSNull")}};
         return sw_effect_result(p, value, p->try_mode, line);
     }
-    return json_checked_read(p, obj, type, line);
+    return sw_effect_result(p, json_keyed_result(p, obj, type, key, line), p->try_mode, line);
 }
 
 static SwVal json_unkeyed_member(SwiftParser *p, SwVal c, const char *field, int line) {
@@ -350,7 +474,16 @@ static void json_decode_struct(SwiftParser *p, SwStruct *sd, uint16_t obj, uint1
                 len = key->raw_len;
             }
             uint16_t child = json_lookup(p, obj, name, len, line);
-            value = json_read_object(p, child, field->type, fail, line);
+            uint32_t invalid = p->decoding_error ? cf_new_label(line) : fail;
+            value = json_read_object(p, child, field->type, invalid, line);
+            if (p->decoding_error) {
+                uint32_t valid = cf_new_label(line);
+                sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, invalid);
+                sw_write_slot(p->decoding_status, json_failure(p, child, field->type, name, len, line));
+                sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
+            }
         }
         for (int k = 0; k < value.n; k++)
             sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), target, WIRE_NONE, value.w[k], (sd->field_off[j]+k)*8);
@@ -635,6 +768,8 @@ void sw_emit_json_decoders(SwiftParser *p) {
         p->core = core;
         core->start_node = g_cf.node_count;
         uint32_t fail = cf_new_label(line);
+        p->decoding_status = sw_new_slot(core);
+        sw_write_slot(p->decoding_status, sw_const(0));
         uint16_t obj = sw_read_slot(0), target = sw_read_slot(1);
         int managed = sw_managed_type(p, type);
         int width = sw_type_nvals(p, type);
@@ -651,9 +786,10 @@ void sw_emit_json_decoders(SwiftParser *p) {
                 partial.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), target, WIRE_NONE, WIRE_NONE, j*8);
             sw_release_value(p, partial, line);
         }
-        sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_RET, 0, 0, sw_read_slot(p->decoding_status), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
         sw_batch_boundary();
     }
+    if (p->decoding_error_core) json_emit_failure(p, 1);
     p->core = saved;
 }
