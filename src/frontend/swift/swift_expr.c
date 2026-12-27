@@ -55,7 +55,8 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     }
     if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
     if (array) return type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY ? type : -1;
-    if (sw_is_enum(p, type) || (type >= 0 && p->types[type].kind == SW_T_FILE_MANAGER)) return type;
+    if (sw_is_enum(p, type) || (type >= 0 && (p->types[type].kind == SW_T_FILE_MANAGER ||
+        p->types[type].kind == SW_T_COCOA_CODE || p->types[type].kind == SW_T_URL_ERROR_CODE))) return type;
     return sw_is_struct(p, type) && !strcmp(look.t.text, "init") ? type : -1;
 }
 
@@ -2918,7 +2919,24 @@ static int sw_tuple_literal(SwLexer look) {
     return 0;
 }
 
+SwVal sw_cocoa_error_code(SwiftParser *p, int line) {
+    static const struct { const char *name; int value; } codes[] = {
+        {"fileNoSuchFile", 4}, {"fileReadNoPermission", 257}, {"fileReadNoSuchFile", 260},
+        {"fileWriteUnknown", 512}, {"fileWriteNoPermission", 513},
+        {"fileWriteInvalidFileName", 514}, {"fileWriteFileExists", 516}
+    };
+    sw_expect_sym(p, ".");
+    for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, codes[i].name)) continue;
+        sw_next(&p->lex);
+        return (SwVal){.type = sw_type_intern(p, SW_T_COCOA_CODE, 0, 0), .n = 1, .w = {sw_const(codes[i].value)}};
+    }
+    sw_die(line, "unknown CocoaError code '%s'", p->lex.t.text);
+}
+
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_COCOA_CODE && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, ".")) return sw_cocoa_error_code(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_URL_ERROR_CODE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
     if (type >= 0 && p->types[type].kind == SW_T_DURATION && p->lex.t.kind == SW_SYM &&
@@ -3816,6 +3834,13 @@ SwVal sw_primary(SwiftParser *p) {
             if (bytes.type < 0 || p->types[bytes.type].kind != SW_T_UTF8)
                 sw_die(line, "Data requires a String UTF-8 view");
             return sw_materialize_field_payload(p, bytes, data, line);
+        }
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "CocoaError")) {
+            if (!sw_accept_sym(p, "(")) return sw_cocoa_error_code(p, line);
+            int type = sw_type_intern(p, SW_T_COCOA_CODE, 0, 0);
+            SwVal code = sw_convert(p, sw_typed_expr(p, type), type, line);
+            sw_expect_sym(p, ")");
+            return (SwVal){.type = sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0), .n = 1, .w = {code.w[0]}};
         }
         if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "URLError"))
             return sw_url_error(p, line);
@@ -5856,12 +5881,16 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {sw_read_slot(slots[0]), sw_read_slot(slots[1])}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_COCOA_ERROR && !strcmp(field, "code")) {
+            v = (SwVal){.type = sw_type_intern(p, SW_T_COCOA_CODE, 0, 0), .n = 1, .w = {v.w[0]}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR && !strcmp(field, "code")) {
             v = (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0), .n = 1,
                         .w = {sw_objc_send(p, NULL, "code", v.w[0], NULL, 0)}};
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR_CODE && !strcmp(field, "rawValue")) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_URL_ERROR_CODE || p->types[v.type].kind == SW_T_COCOA_CODE) && !strcmp(field, "rawValue")) {
             v.type = SW_TYPE_INT;
             continue;
         }
@@ -7354,7 +7383,8 @@ static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected,
                        (p->types[left.type].kind == SW_T_INSTANT &&
                         (!strcmp(op.text, "+") || !strcmp(op.text, "-")))) &&
                        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
-        int error_code = left.type >= 0 && p->types[left.type].kind == SW_T_URL_ERROR_CODE &&
+        int error_code = left.type >= 0 && (p->types[left.type].kind == SW_T_URL_ERROR_CODE ||
+                         p->types[left.type].kind == SW_T_COCOA_CODE) &&
                          (!strcmp(op.text, "==") || !strcmp(op.text, "!=")) &&
                          p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
         int comparison_type = left.type;
@@ -7369,7 +7399,7 @@ static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected,
         int array = !strcmp(op.text, "+") && left.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY &&
                     p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex);
         SwVal right = array ? sw_array_literal(p, left.type) : enum_case ? sw_typed_expr(p, comparison_type) :
-                      error_code ? sw_url_error_code(p, op.line) : duration ? sw_duration(p, op.line) :
+                      error_code ? sw_typed_expr(p, left.type) : duration ? sw_duration(p, op.line) :
                       sw_expr(p, prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }

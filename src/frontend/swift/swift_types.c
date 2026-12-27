@@ -177,6 +177,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL_DATA_TASK, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSession"))
         return sw_type_intern(p, SW_T_URL_SESSION, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "CocoaError"))
+        return sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLError"))
         return sw_type_intern(p, SW_T_URL_ERROR, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "HTTPURLResponse"))
@@ -1544,6 +1546,10 @@ int sw_parse_type(SwiftParser *p) {
         sw_next(&p->lex);
         t = sw_protocol_requirement(p, "Error", line)->type_id;
     } else t = sw_parse_base_type(p);
+    if (t >= 0 && p->types[t].kind == SW_T_COCOA_ERROR && sw_accept_sym(p, ".")) {
+        sw_expect_word(p, "Code");
+        t = sw_type_intern(p, SW_T_COCOA_CODE, 0, 0);
+    }
     if (t >= 0 && p->types[t].kind == SW_T_URL_ERROR && sw_accept_sym(p, ".")) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Code")) sw_die(line, "expected URLError.Code");
         sw_next(&p->lex);
@@ -1625,6 +1631,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_CHALLENGE) snprintf(out, cap, "URLAuthenticationChallenge");
     else if (ty->kind == SW_T_URL_CREDENTIAL) snprintf(out, cap, "URLCredential");
     else if (ty->kind == SW_T_URL_SESSION) snprintf(out, cap, "URLSession");
+    else if (ty->kind == SW_T_COCOA_ERROR) snprintf(out, cap, "CocoaError");
+    else if (ty->kind == SW_T_COCOA_CODE) snprintf(out, cap, "CocoaError.Code");
     else if (ty->kind == SW_T_URL_ERROR) snprintf(out, cap, "URLError");
     else if (ty->kind == SW_T_URL_ERROR_CODE) snprintf(out, cap, "URLError.Code");
     else if (ty->kind == SW_T_HTTP_RESPONSE) snprintf(out, cap, "HTTPURLResponse");

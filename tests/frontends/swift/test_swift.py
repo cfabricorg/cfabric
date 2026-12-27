@@ -11023,6 +11023,27 @@ print((try? run(3)) == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_cocoa_error():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func run(_ code: CocoaError.Code) throws -> Int {
+    do { throw CocoaError(code) }
+    catch CocoaError.fileReadNoSuchFile { return 1 }
+    catch let error as CocoaError where error.code == .fileWriteNoPermission { return error.code.rawValue }
+}
+print(try! run(.fileReadNoSuchFile))
+print(try! run(.fileWriteNoPermission))
+print((try? run(.fileWriteUnknown)) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n513\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14534,6 +14555,7 @@ def run_fast_tier(s2_cases):
     check_lazy_reverse_prefix()
     check_substring_cursor()
     check_catch_where()
+    check_cocoa_error()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
