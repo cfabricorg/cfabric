@@ -2955,6 +2955,39 @@ static CppFunction *find_fn_designator(CppExpr *e) {
             }
         }
     }
+    if (strstr(nm, "::")) {
+        /* static member function designator on a non-template class */
+        const char *want9 = (nm[0] == ':' && nm[1] == ':') ? nm + 2 : nm;
+        for (int i = 0; i < TU->nfn; i++) {
+            CppFunction *f = &TU->fns[i];
+            if (!f->is_method || !f->is_static_member || f->is_tpl_prototype ||
+                !f->defined || f->this_struct < 0)
+                continue;
+            if (strcmp(f->name, last)) continue;
+            int chain9[16];
+            int nch9 = 0;
+            for (int s9 = f->this_struct; s9 >= 0 && nch9 < 16; s9 = TU->structs[s9].parent_struct)
+                chain9[nch9++] = s9;
+            char path9[256];
+            cpp_ns_path(TU, TU->structs[chain9[nch9 - 1]].ns_id, path9, sizeof(path9), false);
+            char qn9[512];
+            qn9[0] = '\0';
+            if (path9[0]) snprintf(qn9, sizeof(qn9), "%s", path9);
+            for (int ci9 = nch9 - 1; ci9 >= 0; ci9--) {
+                if (qn9[0]) strncat(qn9, "::", sizeof(qn9) - strlen(qn9) - 1);
+                strncat(qn9, TU->structs[chain9[ci9]].name, sizeof(qn9) - strlen(qn9) - 1);
+            }
+            strncat(qn9, "::", sizeof(qn9) - strlen(qn9) - 1);
+            strncat(qn9, last, sizeof(qn9) - strlen(qn9) - 1);
+            if (!strcmp(qn9, want9)) return f;
+            /* also accept matches ignoring the namespace prefix */
+            const char *suf9 = strstr(qn9, "::");
+            while (suf9) {
+                if (!strcmp(suf9 + 2, want9)) return f;
+                suf9 = strstr(suf9 + 2, "::");
+            }
+        }
+    }
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < TU->nfn; i++) {
             CppFunction *f = &TU->fns[i];

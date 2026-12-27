@@ -102,6 +102,8 @@ int cpp_make_match_results_for(CppType iter);
 static int make_placeholder_struct(CppType arg);
 static int make_named_type_struct(const char *name, const char *tdname, CppType td);
 static CppType parse_tpl_component_type(int line);
+static void apply_abstract_suffixes(CppType *tp);
+static bool tok_can_start_param(const CppTok *t);
 static bool try_parse_member_ptr_class(int *sid_out);
 static bool parse_params(CppParam *params, int *nparams, bool *variadic);
 static int register_fn_sig(CppParam *params, int nparams, bool variadic);
@@ -3499,6 +3501,25 @@ static CppType parse_tpl_component_type(int line) {
         if (accept_ident("const")) { t.is_const = 1; continue; }
         if (accept_ident("volatile")) { t.is_volatile = 1; continue; }
         break;
+    }
+    apply_abstract_suffixes(&t);
+    if (!t.fn_sig && cur()->kind == TOP_LPAREN && tok_can_start_param(tok_at(1))) {
+        /* plain function type R(Args) in a template argument */
+        CppParam ps9[CPP_MAX_PARAMS];
+        int np9 = 0;
+        bool var9 = false;
+        parse_params(ps9, &np9, &var9);
+        int fs9 = register_fn_sig(ps9, np9, var9);
+        apply_fn_sig_ret(fs9, t, 0, 0);
+        CppType nt9 = cpp_type_scalar(TY_VOID);
+        nt9.fn_sig = fs9;
+        nt9.template_param = -1;
+        nt9.ptr = t.ptr;
+        nt9.is_ref = t.is_ref;
+        nt9.ref_kind = t.ref_kind;
+        nt9.is_const = t.is_const;
+        nt9.is_volatile = t.is_volatile;
+        t = nt9;
     }
     if (t.base == 0xFFFE)
         cpp_die(line, "unsupported template component type");
@@ -9367,6 +9388,9 @@ static void apply_abstract_suffixes(CppType *tp) {
                 bool var9 = false;
                 parse_params(ps9, &np9, &var9);
                 int fs9 = register_fn_sig(ps9, np9, var9);
+                if (accept_ident("noexcept") && fs9 > 0 && fs9 <= P->nfn_sig)
+                    P->fn_sigs[fs9 - 1].is_noexcept = true;
+                if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
                 apply_fn_sig_ret(fs9, t, 0, 0);
                 t.fn_sig = fs9;
                 t.base = TY_VOID;
