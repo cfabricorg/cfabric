@@ -1,0 +1,45 @@
+# C++ frontend
+
+CFabric's C++ frontend (`--lang=cpp`, `.cpp/.cc/.cxx`) is a **direct
+netlist-IR** frontend in `src/frontend/cpp/` (own lexer, parser and semantic
+lowering to `src/ir/cfabric_ir.h`, following the Rust/Vala precedents) — it
+does not transpile to C99 and does not link `libstdc++`. The standard library
+surface is a self-hosted mini-STL: iostream output/input is lowered to
+formatted runtime calls, and containers/algorithms are added incrementally
+as the test-suite census demands.
+
+## Scope and sequencing
+
+Development is driven top-down by the nine-chapter manual
+(`manualC++Public.txt`, 2006) — its surface is C plus `bool`, references,
+`new`/`delete`, `cin`/`cout` and function overloading; the manual
+explicitly **excludes `class`**, so OOP arrives from the test suite, not the
+manual:
+
+1. Program skeleton, types/operators; `<iostream>` (`cout`/`cin`/`endl`).
+2. Control flow; functions, prototypes, overloading, default arguments.
+3. Arrays/strings, pointers, references (lowered as pointers).
+4. `enum`/`union`/`struct`, `new`/`delete`, file I/O, C stdlib calls.
+5. Beyond the manual, in census order: `class` (ctors, members, `this`),
+   operator overloading, namespaces, inheritance/virtuals, templates
+   (monomorphisation), exceptions, and the `cxx17/cxx20/cxx23` shards.
+
+Anything outside the implemented subset fails with a diagnostic naming the
+construct rather than emitting wrong code.
+
+## Measurement
+
+The [Fujitsu compiler-test-suite](https://github.com/fujitsu/compiler-test-suite)
+C++ tree (`0000`–`0053`, `cxx17`, `cxx20`, `cxx23`) is run with a runner
+cloned from the C one; each test's `reference_output` is the expected
+combined stdout+stderr plus a final `exit N` line.
+
+```sh
+make test-compiler-test-suite-cpp                                # full run (clones on first use)
+python3 tests/external/compiler-test-suite-cpp/run.py --census   # feature census, no compiling
+python3 tests/external/compiler-test-suite-cpp/run.py --only 0000 --limit-per-dir 20
+make test-cpp                                                    # local differential suite
+```
+
+`--only <shard>` restricts to one directory, `--refresh` updates the clone
+(`CF_COMPILER_TEST_SUITE_DIR` overrides its location).

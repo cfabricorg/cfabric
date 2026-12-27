@@ -225,7 +225,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-soname,$(LIB_ABI) -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-compiler-test-suite-cpp test-cpp test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -1179,6 +1179,13 @@ test-c-testsuite: all
 # Optional external C compatibility suite (clones compiler-test-suite into build/ on first run):
 test-compiler-test-suite: all
 	python3 tests/external/compiler-test-suite/run.py
+
+# Optional external C++ compatibility suite (Manual-subset direct-IR frontend):
+test-compiler-test-suite-cpp: all
+	python3 tests/external/compiler-test-suite-cpp/run.py
+
+test-cpp: all
+	python3 tests/frontends/cpp/test_cpp.py
 
 test-portable: all
 	python3 tests/backends/test_syscalls.py
