@@ -1415,6 +1415,18 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!annotated || p->lex.t.kind != SW_ID)
             sw_die(token.line, "expected an enum case with an explicit type");
         token = p->lex.t;
+        if (parameter && sw_is_actor(p, type)) {
+            SwActor *ac = &p->actors[p->types[type].ref];
+            int index = 0;
+            while (index < ac->ninstances && strcmp(token.text, ac->inst[index].static_name)) index++;
+            if (index == ac->ninstances)
+                sw_die(token.line, "unknown static actor instance '%s.%s'", ac->name, token.text);
+            token.kind = SW_ACTOR_DEFAULT;
+            token.value = index;
+            *dest = token;
+            sw_next(&p->lex);
+            return type;
+        }
         if (parameter && sw_is_struct(p, type) && !strcmp(token.text, "init")) {
             token.kind = SW_STRUCT_DEFAULT;
             token.value = p->lex.pos;

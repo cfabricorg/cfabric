@@ -4741,6 +4741,32 @@ print(policy.remaining(), policy.remaining(usage: Usage(count: 4)), used())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_shared_default():
+    if sys.platform != "darwin":
+        return
+    source = r"""actor Host {
+    static let shared = Host()
+    var count: Int
+    init() { self.count = 0 }
+    func increment() -> Int { count += 1; return count }
+}
+struct Commands {
+    let host: Host
+    init(host: Host = .shared) { self.host = host }
+}
+let a = Commands()
+let b = Commands()
+let c = Commands(host: Host())
+print(await a.host.increment(), await b.host.increment(), await c.host.increment())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 2 1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7890,6 +7916,7 @@ def run_fast_tier(s2_cases):
     check_context_init()
     check_member_default()
     check_method_init_default()
+    check_shared_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

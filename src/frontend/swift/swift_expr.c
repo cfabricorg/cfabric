@@ -297,7 +297,11 @@ SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line) {
     return sw_convert(p, value, type, line);
 }
 
+static SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line);
+
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
+    if (token->kind == SW_ACTOR_DEFAULT)
+        return sw_actor_instance(p, &p->actors[p->types[type].ref], token->value, line);
     if (token->kind == SW_STRUCT_DEFAULT)
         return sw_default_struct(p, type, token->value, token->line);
     if (token->kind == SW_UUID_DEFAULT)
@@ -1576,21 +1580,26 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
     return sw_actor_roundtrip(p, ac->inst[id].mbox_off, 0, flat, words, line);
 }
 
-static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
+static SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line) {
     if (!p->in_top_level) sw_die(line, "static actor access requires top-level code");
+    SwActorInstance *inst = &ac->inst[i];
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, sw_read_slot(inst->ready_slot), WIRE_NONE, WIRE_NONE, done);
+    SwVal args[16];
+    (void)sw_actor_initialize(p, ac, i, args, 0, line);
+    sw_write_slot(inst->ready_slot, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = ac->type_id, .n = 1, .w = {sw_const(i)}};
+}
+
+static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
     sw_expect_sym(p, ".");
     for (int i = 0; i < ac->ninstances; i++) {
         SwActorInstance *inst = &ac->inst[i];
         if (!inst->static_name[0] || p->lex.t.kind != SW_ID ||
             strcmp(inst->static_name, p->lex.t.text)) continue;
         sw_next(&p->lex);
-        uint32_t done = cf_new_label(line);
-        sw_node(OP_BRNZ, 0, 0, sw_read_slot(inst->ready_slot), WIRE_NONE, WIRE_NONE, done);
-        SwVal args[16];
-        (void)sw_actor_initialize(p, ac, i, args, 0, line);
-        sw_write_slot(inst->ready_slot, sw_const(1));
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        return (SwVal){.type = ac->type_id, .n = 1, .w = {sw_const(i)}};
+        return sw_actor_instance(p, ac, i, line);
     }
     sw_die(line, "unknown static actor instance '%s.%s'", ac->name, p->lex.t.text);
     return (SwVal){0};
