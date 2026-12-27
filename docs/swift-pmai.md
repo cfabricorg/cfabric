@@ -30,7 +30,7 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
 compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, at `4f23c1cd`.
+used a changing local checkout of pmai, at `cd773257`.
 
 ## Reproduce the build probes
 
@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `ChatFileStore.swift:13` declares a static method in a protocol extension. |
+| MaiCore | 147 | `LinuxURLSessionBytes.swift:9` requires `AsyncSequence`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -73,22 +73,29 @@ getters even when the extension precedes the actor. Compiling just
 `AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
-CFabric collects top-level declarations across all 147 files. While resolving
-extensions it reaches `ChatRecord.precedes(_:_:)` in `ChatFileStore.swift`.
-This static protocol extension method takes two values of the conforming
-`Self` type. The next method, `newest(of:)`, uses `[Self]` and `[UUID: Self]`.
-Both need specialization for the concrete record type. Earlier files still
-have deferred signatures and bodies. This pass produces no MaiCore object.
+CFabric collects top-level declarations and extensions across all 147
+files and resolves reference fields. Protocol validation then stops at
+`URLSessionAsyncBytes`. This compatibility type is included on Darwin too.
+Many signatures and bodies still await compilation. No MaiCore object is
+produced.
+
+The comparison suite runs the original `ChatRecord` extension with a
+concrete record type. It checks ordering and merging by UUID, including
+timestamp ties and empty input. On macOS it also exercises the original
+`LaunchGate` with `open()` before `wait()`. Concurrent waiting remains
+untested.
 
 The include path exposes SwiftPM C target headers such as
 `CMaiWinHTTP/include`. The importer reads simple anonymous enum integer
 constants. C functions and callback types still need bindings. The native
 macOS process and pipe tests exercise argument boundaries, launch errors,
 stream redirection and UTF-8 output. The URL tests cover file URLs and
-selected URLProtocol overrides. They do not execute URLSession requests.
+selected URLProtocol overrides. On macOS tests create suspended data tasks
+through `URLSession.shared` and cancel them without starting requests.
 
 The configuration record occupies 209 words. A 210-word regression test
-checks copies, mutation, generic method arguments and protocol dispatch.
+checks copies, mutation, free function arguments, generic methods and
+protocol dispatch.
 Separate tests exercise nested Float arrays, concrete Result cases,
 file-scoped String getters and computed struct extension properties.
 Static UUID extension functions can be declared and called. The full

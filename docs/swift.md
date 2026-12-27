@@ -107,7 +107,8 @@ the original sets and removes duplicate keys.
 Use qualified calls such as `Index.get(1)`. Static methods can reference
 sibling members directly or through `Self`. Static constants are excluded
 from instance layout and encoding.
-A guard can bind optionals and must have a single return in its else block.
+A guard can bind optionals and run several statements before exiting.
+Inside a loop, `continue` targets the enclosing loop even within a switch.
 Integer literals accept decimal, binary (`0b`), octal (`0o`) and hexadecimal
 (`0x`) digits up to `Int.max`. Integer and decimal `Double` literals accept
 underscore separators, including in the fraction and exponent.
@@ -240,6 +241,16 @@ supported. Concrete `Result<Success, Failure>` types use enum payloads for
 Struct extensions can define computed getters. String extensions support
 getters including `fileprivate` properties scoped to a single input file.
 String and Foundation UUID extensions can declare static functions.
+Native types such as `URLSession` support instance method extensions.
+On macOS, `URLSession.shared` supports creating suspended data tasks
+and cancelling them. Network delivery remains untested.
+
+Stored struct fields support typed key paths and reads via `[keyPath:]`.
+Generic free functions taking `inout [T]` write back the array storage
+and count. Arrays support inline `map` and `compactMap` transforms.
+`Decodable` and `Encodable` have independent checks for stored fields and
+generic constraints. These checks do not expand the JSON decoder's set
+of supported values.
 
 ## Value structs and JSON on macOS
 
@@ -688,8 +699,11 @@ S2 additions:
   defaulted requirement; dispatch selects its concrete method when present and
   otherwise calls the extension body with a protocol receiver, including
   concrete-value calls and defaults that call other requirements on `self`.
-  `mutating` default methods, extension constraints, non-requirement extension
-  methods, `mutating` on class methods, protocol `let` properties/initializers,
+  Getter defaults fill missing witnesses. Instance helpers declared only
+  in an extension use static dispatch. Static functions using `Self` are
+  specialized on demand for the concrete conformer.
+  `mutating` default methods, extension constraints,
+  `mutating` on class methods, protocol `let` properties/initializers,
   associated types, and nested protocol property assignment are outside this
   slice and diagnosed.
 - On native macOS a named callback can take one `inout` struct parameter.
