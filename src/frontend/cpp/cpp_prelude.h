@@ -372,6 +372,7 @@ static const char cf_prelude_locale[] =
     "#define __CF_PRELUDE_LOCALE 1\n"
     "namespace std {\n"
     "struct messages_base { typedef int catalog; };\n"
+    "struct mbstate_t { unsigned long long v_; };\n"
     "}\n"
     "#endif\n";
 

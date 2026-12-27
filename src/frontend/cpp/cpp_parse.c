@@ -94,6 +94,7 @@ static char tpl_active_names[16][128];
 static bool tpl_active_is_value[16];
 static int make_complex_struct(CppType elem);
 static int make_placeholder_struct(CppType arg);
+static int make_named_type_struct(const char *name, const char *tdname, CppType td);
 static CppType parse_tpl_component_type(int line);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
@@ -1907,6 +1908,113 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
     return id;
 }
 
+/* builtin codecvt / wstring_convert identity makers */
+static int make_codecvt_struct(const char *dname, CppType elem) {
+    char k1[128], name[320];
+    elem_key(&elem, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_%s_%s", dname, k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->nfields = 0;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    return id;
+}
+
+static int make_wconv_struct(const char *dname, CppType cvt) {
+    char k1[128], name[320];
+    elem_key(&cvt, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_%s_%s", dname, k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_wconv = true;
+    s->vec_elem = cvt;
+    s->nfields = 2;
+    CppField *f0 = &s->fields[0];
+    memset(f0, 0, sizeof(*f0));
+    snprintf(f0->name, sizeof(f0->name), "%s", "_M_count");
+    f0->type = cpp_type_scalar(TY_U64);
+    f0->size = 8;
+    f0->offset = 0;
+    CppField *f1 = &s->fields[1];
+    memset(f1, 0, sizeof(*f1));
+    snprintf(f1->name, sizeof(f1->name), "%s", "_M_cv");
+    f1->type = cpp_type_scalar(TY_VOID);
+    f1->type.ptr = 1;
+    f1->size = 8;
+    f1->offset = 8;
+    s->align = 8;
+    s->size = 16;
+    char qn[384];
+    snprintf(qn, sizeof(qn), "%s::byte_string", name);
+    typedef_add(qn, cpp_type_scalar(TY_VOID));
+    {
+        CppType st2 = cpp_type_scalar(TY_VOID);
+        st2.struct_id = cpp_make_string_struct_for();
+        st2.template_param = -1;
+        typedef_add(qn, st2);
+        char qw[384];
+        snprintf(qw, sizeof(qw), "%s::wide_string", name);
+        typedef_add(qw, st2);
+    }
+    register_struct_ir(s);
+    return id;
+}
+
+static CppType parse_tuple_element(bool alias_t) {
+    int line = cur()->line;
+    /* cursor at '<' */
+    expect(TOP_LT, "'<' after tuple_element");
+    tpl_arg_depth++;
+    CppExpr *ne = parse_assign_expr();
+    int64_t nv = 0;
+    bool dep = false;
+    if (!eval_const(ne, &nv)) dep = true;
+    (void)ne;
+    expect(TOP_COMMA, "',' in tuple_element");
+    CppType targ = parse_tpl_component_type(line);
+    tpl_arg_depth--;
+    if (!accept_gt()) cpp_die(line, "expected '>' after tuple_element arguments");
+    CppType field_t = cpp_type_scalar(TY_VOID);
+    bool have_field = false;
+    if (targ.struct_id >= 0 && nv >= 0 && nv < 16) {
+        CppStruct *ts3 = &P->structs[targ.struct_id];
+        int64_t cnt = ts3->is_pair ? 2 : ts3->is_tuple ? ts3->nfields : -1;
+        if (cnt > nv) { field_t = ts3->fields[nv].type; have_field = true; }
+        if (targ.ndims > 0 && nv == 0) {
+            field_t = targ;
+            field_t.ndims--;
+            for (int di = 0; di < field_t.ndims; di++) field_t.dims[di] = targ.dims[di + 1];
+            have_field = true;
+        }
+    }
+    if (alias_t) {
+        if (!have_field && !dep) cpp_die(line, "tuple_element index out of range");
+        return field_t;
+    }
+    char k1[128], name[512];
+    elem_key(&targ, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_tuple_element_%lld_%s", (long long)nv, k1);
+    int sid = make_named_type_struct(name, "type", field_t);
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT &&
+        !strcmp(tok_at(1)->text, "type")) {
+        advance();
+        advance();
+        return field_t;
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = sid;
+    t.template_param = -1;
+    return t;
+}
+
 /* builtin std::tuple_size<T> and std::chrono durations */
 static int make_chrono_struct(const char *dname) {
     char name[320];
@@ -3288,6 +3396,8 @@ static bool is_stl_name(const char *w) {
         "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair", "complex", "valarray", "type_index",
         "common_type", "integer_sequence", "make_integer_sequence",
         "integral_constant", "tuple_size", "reverse_iterator", "const_reverse_iterator",
+        "codecvt_utf8", "codecvt_utf16", "codecvt_utf32", "codecvt_utf8_utf16",
+        "codecvt", "wstring_convert", "wbuffer_convert",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
@@ -4915,6 +5025,43 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if ((!strcmp(sub, "tuple_element") || !strcmp(sub, "tuple_element_t")) &&
+                cur()->kind == TOP_LT && !have_type) {
+                t = parse_tuple_element(!strcmp(sub, "tuple_element_t"));
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strncmp(sub, "codecvt", 7)) && cur()->kind == TOP_LT && !have_type) {
+                /* codecvt<...> / codecvt_utf8<Elem> etc: identity facet */
+                char dn2[160];
+                snprintf(dn2, sizeof(dn2), "%s", sub);
+                /* cursor is at '<' (name already consumed): skip args */
+                skip_template_args();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_codecvt_struct(dn2[0] ? dn2 : "codecvt", cpp_type_scalar(TY_I32));
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "wstring_convert") || !strcmp(sub, "wbuffer_convert")) &&
+                cur()->kind == TOP_LT && !have_type) {
+                char dn3[160];
+                snprintf(dn3, sizeof(dn3), "%s", sub);
+                /* args: first is the codecvt type; parse generically */
+                int ln3 = cur()->line;
+                expect(TOP_LT, "'<' after wstring_convert");
+                CppType cvt = parse_tpl_component_type(ln3);
+                while (accept(TOP_COMMA)) (void)parse_tpl_component_type(ln3);
+                if (!accept_gt()) cpp_die(ln3, "expected '>' after wstring_convert arguments");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_wconv_struct(dn3, cvt);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "valarray") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_valarray_type();
                 seen = true;
@@ -5226,6 +5373,43 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 tok_at(1)->kind == TOP_LT && !have_type) {
                 advance();
                 t = parse_reviter_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "tuple_element") || !strcmp(w, "tuple_element_t")) &&
+                tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_tuple_element(!strcmp(w, "tuple_element_t"));
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strncmp(w, "codecvt", 7) && tok_at(1)->kind == TOP_LT && !have_type) {
+                char dn2[160];
+                snprintf(dn2, sizeof(dn2), "%s", w);
+                advance();
+                skip_template_args();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_codecvt_struct(dn2, cpp_type_scalar(TY_I32));
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "wstring_convert") || !strcmp(w, "wbuffer_convert")) &&
+                tok_at(1)->kind == TOP_LT && !have_type) {
+                char dn3[160];
+                snprintf(dn3, sizeof(dn3), "%s", w);
+                advance();
+                int ln3 = cur()->line;
+                expect(TOP_LT, "'<' after wstring_convert");
+                CppType cvt = parse_tpl_component_type(ln3);
+                while (accept(TOP_COMMA)) (void)parse_tpl_component_type(ln3);
+                if (!accept_gt()) cpp_die(ln3, "expected '>' after wstring_convert arguments");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_wconv_struct(dn3, cvt);
+                t.template_param = -1;
                 seen = true;
                 have_type = true;
                 continue;
@@ -5950,7 +6134,11 @@ static bool is_decl_start(void) {
     if ((!strcmp(t->text, "list") || !strcmp(t->text, "set") ||
          !strcmp(t->text, "map") || !strcmp(t->text, "pair") ||
          !strcmp(t->text, "forward_list") || !strcmp(t->text, "initializer_list") ||
-         !strcmp(t->text, "bitset") || !strcmp(t->text, "valarray")) &&
+         !strcmp(t->text, "bitset") || !strcmp(t->text, "valarray") ||
+         !strcmp(t->text, "codecvt_utf8") || !strcmp(t->text, "codecvt_utf16") ||
+         !strcmp(t->text, "codecvt_utf32") || !strcmp(t->text, "codecvt_utf8_utf16") ||
+         !strcmp(t->text, "codecvt") || !strcmp(t->text, "wstring_convert") ||
+         !strcmp(t->text, "wbuffer_convert")) &&
         tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;

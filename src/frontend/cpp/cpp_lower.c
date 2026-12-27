@@ -8259,6 +8259,82 @@ static CppValue lower_call(CppExpr *e) {
             if (q[0] == ':' && q[1] == ':') ql = q + 2;
         bool std_ok = !strstr(nmq, "::") || !strncmp(nmq, "std::", 5);
         if (std_ok && e->nargs >= 1 &&
+            (!strcmp(ql, "isfinite") || !strcmp(ql, "isinf") || !strcmp(ql, "isnan") ||
+             !strcmp(ql, "isnormal") || !strcmp(ql, "signbit") || !strcmp(ql, "fpclassify") ||
+             !strcmp(ql, "isgreater") || !strcmp(ql, "isgreaterequal") ||
+             !strcmp(ql, "isless") || !strcmp(ql, "islessequal") ||
+             !strcmp(ql, "islessgreater") || !strcmp(ql, "isunordered"))) {
+            CppValue av0 = lower_expr(e->args[0]);
+            uint16_t xw = convert_wire(rvalue_of(av0), &av0.type,
+                                        &((CppType){.base = TY_F64, .struct_id = -1}), e->line);
+            CppType f64t = cpp_type_scalar(TY_F64);
+            CppType bt2 = cpp_type_scalar(TY_BOOL);
+            CppType dt9;
+            uint16_t isnan_w = binop_wire(TOP_NE, xw, &f64t, xw, &f64t, &dt9, e->line);
+            double infd;
+            { uint64_t ib = 0x7FF0000000000000ULL; memcpy(&infd, &ib, 8); }
+            uint16_t isinf_w = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0,
+                binop_wire(TOP_EQ, xw, &f64t, const_f64(infd), &f64t, &dt9, e->line),
+                binop_wire(TOP_EQ, xw, &f64t, const_f64(-infd), &f64t, &dt9, e->line), 0);
+            uint16_t fin_w = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, isnan_w, const_int(0), 0),
+                node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, isinf_w, const_int(0), 0), 0);
+            if (!strcmp(ql, "isnan")) return make_value(isnan_w, bt2);
+            if (!strcmp(ql, "isinf")) return make_value(isinf_w, bt2);
+            if (!strcmp(ql, "isfinite")) return make_value(fin_w, bt2);
+            if (!strcmp(ql, "signbit")) {
+                uint32_t soff9 = stack_alloc(8, 8);
+                store_at(stack_addr(soff9), &f64t, 0, xw);
+                CppType i64z = cpp_type_scalar(TY_I64);
+                uint16_t bits = load_at(stack_addr(soff9), &i64z, 0);
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, bits, const_int(0), 0), bt2);
+            }
+            if (!strcmp(ql, "isnormal") || !strcmp(ql, "fpclassify")) {
+                uint16_t iszero = binop_wire(TOP_EQ, xw, &f64t, const_f64(0.0), &f64t, &dt9, e->line);
+                uint16_t ge_min = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0,
+                    binop_wire(TOP_GE, xw, &f64t, const_f64(2.2250738585072014e-308), &f64t, &dt9, e->line),
+                    binop_wire(TOP_LE, xw, &f64t, const_f64(-2.2250738585072014e-308), &f64t, &dt9, e->line), 0);
+                uint16_t norm_w = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, iszero, const_int(0), 0),
+                    node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, fin_w, ge_min, 0), 0);
+                uint16_t sub_w = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, iszero, const_int(0), 0),
+                    node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, fin_w,
+                         node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ge_min, const_int(0), 0), 0), 0);
+                if (!strcmp(ql, "isnormal")) return make_value(norm_w, bt2);
+                /* glibc: FP_INFINITE=1 FP_ZERO=2 FP_SUBNORMAL=3 FP_NORMAL=4 FP_NAN=0 */
+                uint16_t cls = const_int(4);
+                cls = node3(OP_MUX, FLAG_PURE, 0, const_int(3), cls, sub_w, 0);
+                cls = node3(OP_MUX, FLAG_PURE, 0, const_int(2), cls, iszero, 0);
+                cls = node3(OP_MUX, FLAG_PURE, 0, const_int(1), cls, isinf_w, 0);
+                cls = node3(OP_MUX, FLAG_PURE, 0, const_int(0), cls, isnan_w, 0);
+                return make_value(cls, cpp_type_scalar(TY_I32));
+            }
+            /* comparisons */
+            CppValue av1 = lower_expr(e->args[1]);
+            uint16_t yw = convert_wire(rvalue_of(av1), &av1.type, &f64t, e->line);
+            int cmpop = !strcmp(ql, "isgreater") ? TOP_GT
+                : !strcmp(ql, "isgreaterequal") ? TOP_GE
+                : !strcmp(ql, "isless") ? TOP_LT
+                : !strcmp(ql, "islessequal") ? TOP_LE
+                : !strcmp(ql, "islessgreater") ? -1 : -2;
+            if (cmpop == -2) {
+                /* isunordered: either nan */
+                uint16_t yn = binop_wire(TOP_NE, yw, &f64t, yw, &f64t, &dt9, e->line);
+                return make_value(node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, isnan_w, yn, 0), bt2);
+            }
+            uint16_t cw;
+            if (cmpop == -1) {
+                /* islessgreater: (x<y) || (x>y) */
+                uint16_t lt2 = binop_wire(TOP_LT, xw, &f64t, yw, &f64t, &dt9, e->line);
+                uint16_t gt2 = binop_wire(TOP_GT, xw, &f64t, yw, &f64t, &dt9, e->line);
+                cw = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, lt2, gt2, 0);
+            } else {
+                cw = binop_wire(cmpop, xw, &f64t, yw, &f64t, &dt9, e->line);
+            }
+            return make_value(cw, bt2);
+        }
+        if (std_ok && e->nargs >= 1 &&
             (!strcmp(ql, "stod") || !strcmp(ql, "stof") || !strcmp(ql, "stold") ||
              !strcmp(ql, "stoi") || !strcmp(ql, "stol") || !strcmp(ql, "stoll") ||
              !strcmp(ql, "stoul") || !strcmp(ql, "stoull"))) {
@@ -8510,6 +8586,13 @@ static CppValue lower_call(CppExpr *e) {
         }
         if (TU->structs[sid].is_stringstream) {
             CppType chart2 = str_elem_type();
+            if (!strcmp(mname, "rdbuf") && e->nargs == 0) {
+                CppType rtp = cpp_type_scalar(TY_VOID);
+                rtp.struct_id = sid;
+                rtp.ptr = 1;
+                rtp.template_param = -1;
+                return make_value(addr, rtp);
+            }
             if (!strcmp(mname, "str") && e->nargs == 0) {
                 uint32_t tsz = 24; /* string layout */
                 uint32_t toff = stack_alloc(tsz ? tsz : 24, 8);
@@ -8553,6 +8636,30 @@ static CppValue lower_call(CppExpr *e) {
         if (TU->structs[sid].is_vector) {
             cur_core_uses_vector = true;
             return lower_vector_method_call(sid, addr, mname, e->args, e->nargs, e->line);
+        }
+        if (TU->structs[sid].is_wconv) {
+            CppType u64z = cpp_type_scalar(TY_U64);
+            if (!strcmp(mname, "converted") && e->nargs == 0)
+                return make_value(load_at(addr, &u64z, 0), u64z);
+            if ((!strcmp(mname, "to_bytes") || !strcmp(mname, "from_bytes") ||
+                 !strcmp(mname, "convert")) && e->nargs >= 1) {
+                CppValue sv = lower_expr(e->args[0]);
+                uint32_t tsz = 24;
+                uint32_t toff = stack_alloc(tsz, 8);
+                uint16_t taddr = stack_addr(toff);
+                zero_fill(taddr, tsz, e->line);
+                if (type_is_string(&sv.type)) {
+                    CppType chart9 = str_elem_type();
+                    vec_copy_assign(taddr, sv.lvalue ? sv.addr : sv.wire, &chart9, e->line);
+                }
+                uint16_t cnt9 = load_at(addr, &u64z, 0);
+                store_at(addr, &u64z, 0, node(OP_ADD, FLAG_PURE, 0, cnt9, const_int(1), 0));
+                CppType rt9 = type_is_string(&sv.type) ? sv.type : cpp_type_scalar(TY_VOID);
+                if (!type_is_string(&sv.type)) rt9.struct_id = cpp_make_string_struct_for();
+                rt9.template_param = -1;
+                return make_value(taddr, rt9);
+            }
+            cpp_die(e->line, "unsupported wstring_convert member '%s'", mname);
         }
         if (TU->structs[sid].is_typeinfo) {
             CppType u64t = cpp_type_scalar(TY_U64);
@@ -11976,6 +12083,18 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         CppVar *v = var_push(cd->name, type);
         v->off = off;
         uint16_t addr = stack_addr(off);
+        if (TU->structs[type.struct_id].is_wconv ||
+            !strncmp(TU->structs[type.struct_id].name, "__cf_codecvt", 12)) {
+            zero_fill(addr, sz, line);
+            if (cd->nctor_args >= 1 && TU->structs[type.struct_id].is_wconv) {
+                CppValue av = lower_expr(cd->ctor_args[0]);
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                store_at(add_off(addr, 8), &pt9, 0, rvalue_of(av));
+            }
+            for (int ai = 0; ai < cd->nctor_args; ai++) (void)lower_expr(cd->ctor_args[ai]);
+            return;
+        }
         if (TU->structs[type.struct_id].is_string) {
             cur_core_uses_vector = true;
             CppType chart = str_elem_type();
