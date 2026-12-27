@@ -15,6 +15,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "macho_objc.h"
+
 #define MX_PAGE        0x4000u
 #define MX_CODE_PAGE   4096u
 #define MX_BASE        0x100000000ULL
@@ -258,7 +260,7 @@ static uint32_t mx_get_stub(MexGot *gots, uint32_t got_index, uint32_t *stub_cou
 }
 
 static void mx_append_bind_name(MexBuf *bind, const char *name, bool weak) {
-    mx_u8(bind, 0x10 | 1); /* BIND_OPCODE_SET_DYLIB_ORDINAL_IMM, libSystem */
+    mx_u8(bind, 0x10 | mx_ordinal(name)); /* BIND_OPCODE_SET_DYLIB_ORDINAL_IMM */
     mx_u8(bind, weak ? 0x41 : 0x40); /* BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM */
     mx_put_cstr(bind, name);
     mx_u8(bind, 0x50 | 1); /* BIND_OPCODE_SET_TYPE_IMM, pointer */
@@ -513,6 +515,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
                          (has_data ? 0u : 232u) + (has_tls ? 160u : 0u);
     uint32_t seg_bias = dylib ? 1u : 0u;
     uint64_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
+    cmds_size += mx_objc_size();
     uint64_t reserved_cmds = cmds_size + extra_cmds;
     uint64_t debug_rel[DW_SECTIONS] = {0};
     uint64_t debug_total = 0;
@@ -733,7 +736,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         bool weak = mx_weak_import(obj, gots[gi].key);
         binds_weak |= weak;
         mx_u8(&nlist, weak ? N_WEAK_REF : 0);
-        mx_u8(&nlist, 1); /* library ordinal 1: libSystem */
+        mx_u8(&nlist, mx_ordinal(name));
         mx_u64(&nlist, 0);
     }
     (void)nundef;
@@ -869,6 +872,16 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_u32(&cmds, 0x00010000u);
     mx_put_cstr(&cmds, "/usr/lib/libSystem.B.dylib");
     while (cmds.len & 7) mx_u8(&cmds, 0);
+    for (unsigned j = 0; j < mx_objc_count(); j++) {
+        mx_u32(&cmds, 0xc);
+        mx_u32(&cmds, mx_objc_command(j));
+        mx_u32(&cmds, 24);
+        mx_u32(&cmds, 2);
+        mx_u32(&cmds, 0);
+        mx_u32(&cmds, 0);
+        mx_put_cstr(&cmds, mx_objc_paths[j]);
+        while (cmds.len & 7) mx_u8(&cmds, 0);
+    }
     if (want_uuid) {
         uint8_t hash[32] = {0};
         cf_sha256(obj->sections[M_TEXT].contents, obj->sections[M_TEXT].header.size, hash);
@@ -902,7 +915,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_put32(file + 4, 0x0100000cu);
     mx_put32(file + 8, 0);
     mx_put32(file + 12, dylib ? 6u : 2u);
-    mx_put32(file + 16, (dylib ? 10u : 12u) + (has_data ? 1u : 0u) +
+    mx_put32(file + 16, (dylib ? 10u : 12u) + mx_objc_count() + (has_data ? 1u : 0u) +
                          (want_uuid ? 1u : 0u) +
                          ((emit_debug && dbg) ? 1u : 0u));
     mx_put32(file + 20, (uint32_t)cmds.len);

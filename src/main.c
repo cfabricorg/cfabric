@@ -5354,6 +5354,18 @@ static int run_cli(int argc, char **argv) {
     cf_safe_check_output(out_path);
     CfLanguage rt_lang = (g_cf.cli_flags & CLI_INLINE_CODE) ? g_language
                        : (input_arg ? input_language(input_arg) : CF_LANG_AUTO);
+#if CF_FRONTEND_C && defined(CF_HOSTED_POSIX)
+    /* Native single-file builds can use the C target pipeline directly.
+     * JIT and mixed-language linking retain their host-specific paths. */
+    if (rt_lang == CF_LANG_OBJC && g_native_objc && !link_mode && !special_output &&
+        (cf_linker || g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS) &&
+        (out_path || (g_cf.cli_flags & CLI_HOSTED)) &&
+        (self_contained_macho_exe() || self_contained_macho_x64_exe())) {
+        g_cf.objc_mode = true;
+        if (g_objc_arc) add_define("__CF_OBJC_ARC__");
+        rt_lang = CF_LANG_C;
+    }
+#endif
     /* The TypeScript runtime has one form now: the catalog's. */
     if (rt_lang == CF_LANG_TS && (g_cf.cli_flags & CLI_RT_EMBEDDED))
         cf_die(0, "this build has no embedded TypeScript runtime: it is compiled "

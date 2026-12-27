@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "macho_objc.h"
+
 #define XM_BASE   0x100000000ULL
 #define XM_PAGE   0x1000u
 
@@ -99,7 +101,7 @@ static uint32_t xm_dyld_bind(uint8_t *buf, uint32_t ngot, uint64_t got_base, int
     for (uint32_t i = 0; i < ngot; i++) {
         char sym[CF_IDENT_SIZE + 2];
         snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_names.names[i]));
-        *p++ = 0x11; /* SET_DYLIB_ORDINAL_IMM | 1 */
+        *p++ = 0x10 | mx_ordinal(sym);
         *p++ = 0x40 | (s_imports[i].weak ? 1 : 0); /* BIND_SYMBOL_FLAGS_WEAK_IMPORT */
         size_t n = strlen(sym) + 1;
         memcpy(p, sym, n);
@@ -345,6 +347,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     }
     uint32_t cmds_size = 912u + (ntls ? 160u : 0u);
     uint32_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
+    cmds_size += mx_objc_size();
     uint32_t reserved_cmds = cmds_size + extra_cmds;
     uint32_t debug_rel[DW_SECTIONS] = {0}, debug_total = 0;
     if (include_debug && dbg) {
@@ -480,7 +483,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
         xm_put32(nlist + nlist_len, sx);
         nlist[nlist_len + 4] = 0x01;
         nlist[nlist_len + 5] = 0;
-        xm_put16(nlist + nlist_len + 6, s_imports[i].weak ? 0x40 : 0); /* N_WEAK_REF */
+        xm_put16(nlist + nlist_len + 6, (mx_ordinal(sym) << 8) | (s_imports[i].weak ? 0x40 : 0)); /* N_WEAK_REF */
         xm_put64(nlist + nlist_len + 8, 0);
         nlist_len += 16;
         xm_put32(indirect + indirect_len, undef_idx[i]);
@@ -645,6 +648,13 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     xm_put32(c, 0xc); xm_put32(c + 4, 56); xm_put32(c + 8, 24); xm_put32(c + 12, 2);
     xm_put32(c + 16, 0x05070000u); xm_put32(c + 20, 0x00010000u);
     memcpy(c + 24, "/usr/lib/libSystem.B.dylib", 27); memset(c + 51, 0, 5); c += 56;
+    for (unsigned j = 0; j < mx_objc_count(); j++) {
+        unsigned size = mx_objc_command(j);
+        memset(c, 0, size);
+        xm_put32(c, 0xc); xm_put32(c+4, size); xm_put32(c+8, 24); xm_put32(c+12, 2);
+        memcpy(c+24, mx_objc_paths[j], strlen(mx_objc_paths[j]));
+        c += size;
+    }
     if (want_uuid) {
         uint8_t hash[32] = {0};
         cf_sha256(g_cf.jit_buf, g_cf.jit_len, hash);
@@ -674,7 +684,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     xm_put32(file + 4, 0x01000007u); /* CPU_TYPE_X86_64 */
     xm_put32(file + 8, 3);           /* CPU_SUBTYPE_X86_64_ALL */
     xm_put32(file + 12, 2);          /* MH_EXECUTE */
-    xm_put32(file + 16, 12u + (want_uuid ? 1u : 0u) +
+    xm_put32(file + 16, 12u + mx_objc_count() + (want_uuid ? 1u : 0u) +
                          ((include_debug && dbg) ? 1u : 0u));
     xm_put32(file + 20, actual_cmds);
     xm_put32(file + 24, 0x00000085u | (binds_weak ? 0x10000u : 0u) | (ntls ? 0x00800000u : 0u)); /* + MH_HAS_TLV_DESCRIPTORS */

@@ -258,3 +258,13 @@ for compiler in clang cfabric; do
     "$cf" --objc-compiler="$compiler" -fobjc-arc -o "$dir/arc" tests/frontends/objc/arc.m
     "$dir/arc"
 done
+
+# No system linker or SDK required. Exercise the host executable and inspect
+# the other architecture without requiring Rosetta.
+for arch in arm64 x86_64; do
+    "$cf" --objc-compiler=cfabric --linker=cfabric --target="$arch-macos" \
+        -o "$dir/$arch" tests/frontends/objc/properties.m
+    otool -L "$dir/$arch" | grep -q '/usr/lib/libobjc.A.dylib'
+    otool -L "$dir/$arch" | grep -q 'Foundation.framework'
+    if [ "$arch" = "$(uname -m)" ]; then "$dir/$arch"; fi
+done

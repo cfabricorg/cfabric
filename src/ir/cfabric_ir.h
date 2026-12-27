@@ -1268,6 +1268,7 @@ typedef struct {
      * not execute generated code, spawn host tools, dlopen libraries,
      * consult the environment, or read outside safe_roots. */
     bool      objc_mode;
+    bool      objc_appkit, objc_webkit;
     bool      safe_mode;
     char      **safe_roots;
     uint32_t  safe_root_count;
