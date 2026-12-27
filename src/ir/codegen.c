@@ -180,6 +180,14 @@ void cf_release_jit_units(void) {
     }
 }
 
+/* Link synthesis uses object mode for batching and symbol retention. Both
+ * emission paths need JIT relocations when writing to the linker's slab. */
+static uint32_t native_emission_flags(void) {
+    uint32_t saved = g_cf.cli_flags;
+    if (cf_link_active()) g_cf.cli_flags &= ~CLI_HOSTED_OBJ;
+    return saved;
+}
+
 int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,
                               bool (*load)(void *), void *context) {
     bool trace = cf_safe_getenv("CF_LINK_TRACE") != NULL;
@@ -187,13 +195,7 @@ int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,
     int64_t opt_ns = 0, pnr_ns = 0, emit_ns = 0;
     bool arm = g_cf.target_arch == ARCH_ARM64;
     g_cf.object_ir_batched = true;
-    /* In a JIT link the batches land in the slab, not an object file: drop
-     * HOSTED_OBJ for the emit so externs resolve through link relocs/dlsym
-     * (x64_native_object would otherwise emit object-style address loads
-     * that nobody patches in this mode).  Synthesis already used the flag
-     * for per-function batching and retention. */
-    uint32_t saved_flags = g_cf.cli_flags;
-    if (cf_link_active()) g_cf.cli_flags &= ~CLI_HOSTED_OBJ;
+    uint32_t saved_flags = native_emission_flags();
     prepare_jit_unit_data();
     /* Scalar global initializers are pre-applied to the data arena here
      * (cf_codegen does the same); without this a JIT-linked program runs
@@ -317,6 +319,7 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
     int64_t t_pnr = cf_now_ns();
 
     if (!(g_cf.cli_flags & CLI_VERILOG) && !g_cf.lean_output) {
+        uint32_t saved_flags = native_emission_flags();
         prepare_jit_unit_data();
         apply_scalar_global_inits();
         if (trace_step) fprintf(stderr, "[step] emit\n");
@@ -369,6 +372,7 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
         } else {
             cf_bitstream_emit_x64();
         }
+        g_cf.cli_flags = saved_flags;
         for (uint32_t c = 0; c < g_cf.core_count; c++) {
             IPCore *core = &g_cf.cores[c];
             if (core->state != CF_CORE_PRUNED && core->is_defined) core->state = CF_CORE_EMITTED;
