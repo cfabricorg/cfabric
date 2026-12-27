@@ -331,6 +331,37 @@ SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
     return sw_void_value();
 }
 
+SwVal sw_value_array_remove(SwiftParser *p, SwVal v, int line) {
+    if (!sw_mutable_collection(p, v)) sw_die(line, "remove requires a mutable array");
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "at");
+    sw_expect_sym(p, ":");
+    SwVal index = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    uint16_t i = sw_value_array_index(p, v, index, line);
+    int elem = p->types[v.type].inner;
+    SwVal removed = {.type = elem, .n = sw_type_nvals(p, elem)};
+    uint16_t width = sw_const(removed.n);
+    uint16_t prefix = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
+    uint16_t item = sw_array_elem_addr(p, v.w[0], prefix, line);
+    for (int j = 0; j < removed.n; j++)
+        removed.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), item, WIRE_NONE, WIRE_NONE, j*8);
+    if (sw_managed_type(p, elem)) {
+        sw_retain_value(p, removed, line);
+        sw_owned_result(p, removed, line);
+    }
+    uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1), WIRE_NONE, 0);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, size, width, WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), size, 0), line);
+    sw_array_copy_dynamic(p, base, v.w[0], prefix, line);
+    uint16_t suffix = sw_node(OP_SUB, FLAG_PURE, 0, words, prefix, WIRE_NONE, 0);
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, prefix, line),
+                          sw_array_elem_addr(p, item, width, line), suffix, line);
+    SwVal updated = {.type = v.type, .n = 2, .w = {base, size}};
+    sw_lv_store_wires(p, v, updated, line);
+    return removed;
+}
+
 SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
     if (!sw_mutable_collection(p, v))
         sw_die(line, "append requires a mutable local or isolated array field");
