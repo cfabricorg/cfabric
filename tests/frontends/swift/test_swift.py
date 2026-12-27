@@ -9129,6 +9129,22 @@ print(b.joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_group_counts():
+    source = r"""struct Row { let id: Int; let kind: String }
+let rows = [Row(id: 1, kind: "x"), Row(id: 2, kind: "y"), Row(id: 3, kind: "x")]
+let counts = Dictionary(grouping: rows, by: \.kind).mapValues(\.count)
+print(counts.count)
+print(counts["x"] ?? 0)
+print(counts["y"] ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n2\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12540,6 +12556,7 @@ def run_fast_tier(s2_cases):
     check_join_slice()
     check_deferred_var()
     check_compact_returns()
+    check_group_counts()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

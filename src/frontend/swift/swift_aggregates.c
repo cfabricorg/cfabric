@@ -2321,7 +2321,8 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
  * insertion position, so duplicate resolution never copies the prefix. */
 SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
     int unique = !strcmp(p->lex.t.text, "uniqueKeysWithValues");
-    if (unique) {
+    int grouping = !strcmp(p->lex.t.text, "grouping");
+    if (unique || grouping) {
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
     }
@@ -2331,12 +2332,36 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
     int elem = p->types[input.type].inner;
     if (!sw_is_struct(p, elem)) sw_die(line, "expected key/value pairs");
     SwStruct *pair = &p->structs[p->types[elem].ref];
-    if (!pair->is_tuple || pair->nfields != 2 || sw_managed_type(p, elem))
-        sw_die(line, "expected unmanaged key/value pairs");
-    int key = pair->fields[0].type, value = pair->fields[1].type;
+    int key, value, offset = 0, last = 0;
+    if (grouping) {
+        /* Fuse a stored key path and mapValues(\.count). No group array
+         * or copy of the input record is needed for a frequency table. */
+        sw_expect_sym(p, ",");
+        sw_expect_word(p, "by");
+        sw_expect_sym(p, ":");
+        sw_expect_sym(p, "\\");
+        sw_expect_sym(p, ".");
+        int field = sw_struct_field_index(pair, p->lex.t.text);
+        if (field < 0) sw_die(line, "expected stored grouping key");
+        key = pair->fields[field].type;
+        value = SW_TYPE_INT;
+        offset = pair->field_off[field];
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "mapValues");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, "\\");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "count");
+    } else {
+        if (!pair->is_tuple || pair->nfields != 2 || sw_managed_type(p, elem))
+            sw_die(line, "expected unmanaged key/value pairs");
+        key = pair->fields[0].type;
+        value = pair->fields[1].type;
+    }
     int type = sw_dict_type(p, key, value, line);
-    int last = 0;
-    if (!unique) {
+    if (!unique && !grouping) {
         sw_expect_sym(p, ",");
         sw_expect_word(p, "uniquingKeysWith");
         sw_expect_sym(p, ":");
@@ -2355,7 +2380,7 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
         sw_expect_sym(p, "}");
     }
     sw_expect_sym(p, ")");
-    int width = pair->total_nvals;
+    int width = grouping ? sw_type_nvals(p, key) + 1 : pair->total_nvals;
     uint16_t words = sw_element_offset(input.w[1], width);
     uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0), line);
     unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
@@ -2366,7 +2391,8 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_sequence_address(p, input, i, width, line);
+    uint16_t src = sw_sequence_address(p, input, i, pair->total_nvals, line);
+    if (offset) src = sw_array_elem_addr(p, src, sw_const(offset), line);
     SwVal k = {.type = key, .n = sw_type_nvals(p, key)};
     for (int j = 0; j < k.n; j++)
         k.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
@@ -2378,9 +2404,19 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
         sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, ok);
         sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
-    } else if (!last) sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
+    } else if (!last && !grouping) sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
     uint16_t dest = sw_array_elem_addr(p, base, sw_element_offset(pos, width), line);
-    sw_array_copy_dynamic(p, dest, src, sw_const(width), line);
+    if (grouping) {
+        uint32_t fresh = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, fresh);
+        uint16_t old = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), dest, WIRE_NONE, WIRE_NONE, k.n * 8);
+        uint16_t inc = sw_node(OP_ADD, FLAG_PURE, 0, old, sw_const(1), WIRE_NONE, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, inc, k.n * 8);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
+        sw_array_copy_dynamic(p, dest, src, sw_const(k.n), line);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, sw_const(1), k.n * 8);
+    } else sw_array_copy_dynamic(p, dest, src, sw_const(width), line);
     uint16_t added = sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0);
     sw_write_slot(count, sw_node(OP_MUX, FLAG_PURE, 0, n, added, found, 0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
