@@ -4285,40 +4285,33 @@ static SwFunc *sw_sort_comparator(SwiftParser *p, int elem, int line) {
  * resolve against the enclosing scope and each matching arm exits locally. */
 static uint16_t sw_sort_closure(SwiftParser *p, int elem, uint16_t lhs, uint16_t rhs, int line) {
     unsigned saved = p->var_count;
+    char names[2][48] = {"$0", "$1"};
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (p->lex.t.kind == SW_ID && !strcmp(look.t.text, ",")) {
+        for (int k = 0; k < 2; k++) {
+            if (k) sw_expect_sym(p, ",");
+            if (p->lex.t.kind != SW_ID) sw_die(line, "expected a comparator parameter");
+            snprintf(names[k], sizeof(names[k]), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+        }
+        sw_expect_word(p, "in");
+    }
     for (int k = 0; k < 2; k++) {
         SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
         for (int j = 0; j < item.n; j++)
             item.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), k ? rhs : lhs, WIRE_NONE, WIRE_NONE, j*8);
-        sw_add_local(p, k ? "$1" : "$0", elem, (SwVal){.type = SW_TYPE_INVALID}, line);
+        sw_add_local(p, names[k], elem, (SwVal){.type = SW_TYPE_INVALID}, line);
         sw_write_var(p, &p->vars[p->var_count-1], item);
     }
-    unsigned result = sw_new_slot(p->core);
-    uint32_t done = cf_new_label(line);
     SwCleanup scope;
     sw_cleanup_begin(p, &scope);
-    for (;;) {
-        int guarded = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if");
-        uint32_t next = guarded ? cf_new_label(line) : done;
-        unsigned before = p->var_count;
-        if (guarded) {
-            sw_next(&p->lex);
-            sw_condition_clauses(p, next);
-            sw_expect_sym(p, "{");
-            sw_expect_word(p, "return");
-        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
-        sw_write_slot(result, sw_bool_wire(p, sw_expr(p, 1), "sort comparator", line));
-        (void)sw_accept_sym(p, ";");
-        sw_expect_sym(p, "}");
-        sw_release_locals(p, before, line);
-        p->var_count = before;
-        if (!guarded) break;
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
-    }
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    SwVal value = sw_transform_body(p, SW_TYPE_BOOL, elem, 0, line);
+    uint16_t result = sw_bool_wire(p, value, "sort comparator", line);
+    sw_expect_sym(p, "}");
     sw_cleanup_end(p, &scope, line);
     p->var_count = saved;
-    return sw_read_slot(result);
+    return result;
 }
 
 /* Insert after equal elements. Sort addresses so wide indirect arguments
@@ -5362,6 +5355,14 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
+            if (!strcmp(field, "sorted")) {
+                int types[] = {p->types[v.type].ref, p->types[v.type].inner};
+                char labels[][48] = {"key", "value"};
+                int elem = sw_tuple_type(p, types, labels, 2, line);
+                v.type = sw_array_type(p, elem, line);
+                v = sw_array_sorted(p, v, line);
+                continue;
+            }
             v = sw_dict_member(p, v, field, line);
             continue;
         }

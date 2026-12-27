@@ -1767,7 +1767,7 @@ static void sw_transform_binding(SwiftParser *p, const char *name, SwVal item, i
 
 /* Each explicit return joins the current iteration, including returns
  * from guard and switch arms inside nested transforms. */
-static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int compact, int line) {
+SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int compact, int line) {
     int statements = 0;
     if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "if") || !strcmp(p->lex.t.text, "switch"))) {
         SwLexer look = p->lex;
