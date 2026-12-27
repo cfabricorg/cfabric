@@ -1639,30 +1639,20 @@ static void vec_reserve(uint16_t addr, const CppType *elem, uint16_t need, int l
     uint32_t done = cf_new_label(line);
     uint16_t ge = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, cap, need, 0);
     node(OP_BRNZ, 0, 0, ge, WIRE_NONE, (int32_t)done);
-    CppType u64 = cpp_type_scalar(TY_U64);
-    uint16_t slot = alloc_slot(&u64);
+    /* nc = max(max(cap * 2, 4), need), computed branchlessly with MUXes
+     * (no flop temp with conditional writes across forward labels) */
     uint16_t dbl = node(OP_ADD, FLAG_PURE, 0, cap, cap, 0);
-    node(OP_FFLOP_WR, 0, 0, dbl, WIRE_NONE, (int32_t)slot);
-    uint16_t four = const_int(4);
-    uint16_t lt4 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, dbl, four, 0);
-    uint32_t skip4 = cf_new_label(line);
-    node(OP_BRZ, 0, 0, lt4, WIRE_NONE, (int32_t)skip4);
-    node(OP_FFLOP_WR, 0, 0, four, WIRE_NONE, (int32_t)slot);
-    emit_label(skip4);
-    uint16_t newcap = node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)slot);
-    uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, newcap, need, 0);
-    uint32_t skipneed = cf_new_label(line);
-    node(OP_BRZ, 0, 0, lt, WIRE_NONE, (int32_t)skipneed);
-    node(OP_FFLOP_WR, 0, 0, need, WIRE_NONE, (int32_t)slot);
-    emit_label(skipneed);
-    newcap = node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)slot);
-    uint16_t bytes = node(OP_MUL, FLAG_PURE, 0, newcap, const_int((int64_t)cpp_type_size(elem)), 0);
+    uint16_t lt4 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, dbl, const_int(4), 0);
+    uint16_t nc = node3(OP_MUX, FLAG_PURE, 0, const_int(4), dbl, lt4, 0);
+    uint16_t ltneed = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, nc, need, 0);
+    nc = node3(OP_MUX, FLAG_PURE, 0, need, nc, ltneed, 0);
+    uint16_t bytes = node(OP_MUL, FLAG_PURE, 0, nc, const_int((int64_t)cpp_type_size(elem)), 0);
     uint16_t aws[2] = {vec_load_data(addr, elem), bytes};
     CppType ats[2] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_U64)};
     ats[0].ptr = 1;
     uint16_t nd = emit_extern_call("realloc", aws, ats, 2, line);
     vec_set_data(addr, elem, nd);
-    vec_set_cap(addr, newcap);
+    vec_set_cap(addr, nc);
     emit_label(done);
 }
 
@@ -3875,11 +3865,13 @@ static void lower_function(CppFunction *fn) {
         node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
     }
     c->end_node = g_cf.node_count;
-    /* The optimizer's SROA pass miscompiles a pattern our vector lowering
-     * emits (loop-carried promoted slots with conditional writes from
-     * vec_reserve's forward branches): correct at CF_NO_OPT=1, wrong or
-     * crashing under opt. Restrict such cores to local rewrites until
-     * the optimizer bug is isolated. */
+    /* Optimizer interaction bug (const_and_sr + SROA + PnR flop
+     * versioning): a loop-carried size slot read after a loop loses its
+     * reaching definition under full opt (correct at CF_NO_OPT=1 and
+     * with CF_SKIP_PASS=const_and_sr; needs LC+VN interaction in CAS).
+     * vec_reserve is branchless to minimize the pattern, but the
+     * residual trigger remains, so restrict such cores to local
+     * rewrites until the optimizer bug is fixed at its root. */
     if (cur_core_uses_vector) c->label_addresses = true;
     scope_pop();
 }
