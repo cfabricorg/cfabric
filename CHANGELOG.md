@@ -672,7 +672,37 @@ All notable changes to CFabric are recorded here. The format follows
   in the kernel expanded to the 3-arg form with size 0
   (`console_setup` copied nothing, so the serial console never
   matched `console=ttyS0`).
-  Regression coverage in `tests/core/test_correctness_fixes.py` (256 checks).
+  Regression coverage in `tests/core/test_correctness_fixes.py` (257 checks).
+- **cfpkg kernel linux build: make-free kernel pipeline**
+  (`tools/cfpkg/kernel.c`): `cfpkg kernel linux build <srcdir>`
+  generates the Phase 1 config output and all generated headers
+  (bounds/asm-offsets via gcc `-S` plus the sed-offsets transform,
+  `timeconst.h` via a C reimplementation of `timeconst.bc`,
+  syscall headers, asm-generic wrappers, uts/compile headers —
+  all byte-identical to kbuild's), builds the vDSO and realmode
+  images (including a C reimplementation of `vdso2c`), enumerates
+  TUs and effective flags from the Kbuild files with a small
+  make-evaluator subset (verified against the oracle tree's
+  `.cmd` records: 675 TUs, flag sets match 674/675), compiles
+  them in-tree with cfabric/gcc under a `-j` fork pool, links
+  composites and `built-in.a` (internal `ar`), runs the multi-pass
+  kallsyms link (identity-token generator; final `vmlinux` +
+  `System.map`), and assembles the bzImage (compressed kernel via
+  the internal gzip/mkpiggy/objcopy tools, setup image, and a C
+  reimplementation of `tools/build`). The resulting bzImage boots
+  to the `/init` marker and to the VFS panic, like the
+  Kbuild+shim build; a clean build takes ~8 s wall at `-j32`.
+  Remaining external pieces: GNU `ld`, gcc for `.S`/cpp steps, one
+  `objcopy` strip step, and objtool/sorttable (not yet run).
+- **Global `__aligned(N)` truncated through `uint8_t`** (again):
+  `gv->alignment = (uint8_t)al` in the global and static-local
+  registration paths truncated 4096 to 0, so the vDSO
+  `__aligned(PAGE_SIZE)` image landed unaligned in `vmlinux` and
+  glibc walked garbage program headers from the vDSO mapping
+  (`#GP` in `_dl_non_dynamic_init` on the very first `/init`
+  instructions — the kernel exec itself was correct). Fixed to
+  `uint16_t` at both sites; regression coverage in the
+  correctness suite (257 checks).
 - **cfpkg kernel: Linux config Phase 1 and internal binary tools**
   (`tools/cfpkg/kernel.c`): a new `cfpkg kernel` command group — the
   umbrella for kernel targets, with Linux-specific pieces under

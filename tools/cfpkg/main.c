@@ -63,6 +63,7 @@ static int native_help(const char *command) {
         puts("Usage: cfpkg uninstall [--prefix DIR] [--destdir DIR] [--dry-run]");
     else if (!strcmp(command, "kernel"))
         puts("Usage: cfpkg kernel linux config <srcdir>\n"
+             "       cfpkg kernel linux build [--dry-run] [-jN] <srcdir>\n"
              "       cfpkg kernel tool ar <out.a> <obj>...\n"
              "       cfpkg kernel tool objcopy-binary <in> <out> [section ...]\n"
              "       cfpkg kernel tool gzip <in> <out>\n"

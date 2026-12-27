@@ -299,18 +299,64 @@ Per-TU `cfabric` invocations therefore remain the driver model; a
 correct batch mode needs a full cross-TU state audit first (see
 Open issues).
 
-Still to do for a make-free `kernel linux build`: generated headers
-(`bounds.h`, `asm-offsets.h`, `timeconst.h` — note: currently an
-external `bc` dependency of Kbuild's — `utsrelease.h`, syscall
-headers), Makefile enumeration including composite objects
-(`foo-core.o` from `foo-core-y` constituents; a naive `obj-y` walk
-finds 219 leaf names vs 747 compiled TUs), per-directory Kbuild
-flags, `ld -r` composite linking (internal ar covers the archives;
-`ld -r` itself is still external), the final `vmlinux` link and
-kallsyms passes, and the compressed/setup image assembly
-(`piggy.S` via GNU as, `build` tool logic). The `.S` files and the
-`-fPIE` compressed objects remain delegated to GNU tools in the
-hybrid phase, as in the Kbuild flow above.
+`cfpkg kernel linux build <srcdir>` now runs the whole pipeline
+without make (verified end-to-end on the allnoconfig tree: the
+resulting bzImage boots to the `/init` marker and to the VFS panic,
+exactly like the Kbuild+shim build):
+
+1. Phase 1 config generation (above), then generated headers:
+   `bounds.h`/`asm-offsets.h` (gcc `-S` of `bounds.c`/`asm-offsets.c`
+   plus the `sed-offsets` extraction from `scripts/Makefile.lib`),
+   `timeconst.h` (the `kernel/time/timeconst.bc` arithmetic
+   reimplemented in C — no external `bc`), `utsrelease.h`,
+   `uapi/linux/version.h`, `utsversion.h` (+ the
+   `init/utsversion-tmp.h` placeholder and `.version` bump),
+   `compile.h` (compiler identity captured from
+   `cfabric --version` and `ld --version`), the x86 syscall headers
+   (reimplementing `syscallhdr.sh`/`syscalltbl.sh`), and asm-generic
+   wrapper headers (mandatory-y minus arch-provided, plus generic-y).
+   All verified byte-identical to the kbuild-generated files.
+2. The vDSO image (`vdso.lds`, the `vobjs` with CFL flags,
+   `vdso64.so.dbg` link, strip, and a C reimplementation of
+   `vdso2c`) and the realmode image (`rm/` objects, `pasyms.h`
+   from nm output, `realmode.lds`, `elf_i386` link, binary
+   extraction, and the `relocs` host tool built from the tree's
+   own sources).
+3. Makefile enumeration (root `Kbuild` descent, per-directory
+   Kbuild-or-Makefile, composites, `lib-y`/`always-y`) and per-TU
+   effective flag generation — verified against kbuild's `.cmd`
+   records: TU set matches (675 C TUs) and effective flag sets
+   match for 674/675 (the one diff is an oracle-tree artifact).
+4. TU compilation in-tree: C via cfabric (fork pool, `-jN`,
+   mtime freshness), `.S` via gcc; composites via `ld -r`;
+   `init/version-timestamp.o` by its special rule. 700 TUs built
+   with 0 failures in ~5 s wall at `-j32`; 676 objects
+   byte-identical to the oracle build.
+5. `built-in.a` via the internal `ar`, the multi-pass kallsyms
+   link (dummy → pass1 → pass2 → final, comparing kallsyms object
+   sizes like `link-vmlinux.sh`; the generator reimplements
+   `scripts/kallsyms.c` filtering/sorting but uses identity
+   tokens instead of the compression optimizer — valid, just
+   larger), `System.map` generation, and the final `vmlinux` link
+   with a cpp-generated `vmlinux.lds`.
+6. bzImage assembly: inner stripped-ELF `vmlinux.bin` (+ relocs
+   appended when `CONFIG_X86_NEED_RELOCS=y`), stored-gzip
+   compression (the kernel decompressor accepts it; the image is
+   ~30 MB instead of ~4 MB), `piggy.S` via mkpiggy, compressed
+   objects via gcc (`-fPIE` delegation as in the hybrid flow),
+   compressed `vmlinux` link, `zoffset.h`, setup objects and
+   `setup.elf` link, and the `tools/build` concatenation/CRC logic
+   reimplemented in C.
+
+Remaining external tools in this flow (documented hybrid-phase
+exceptions, same boundaries as the Kbuild+shim build): GNU `ld`
+for all links, gcc for `.S` assembly, bounds/asm-offsets
+assembly generation and the `vmlinux.lds` cpp steps, and GNU
+`objcopy` for the one ELF-strip step (`vdso64.so`). Not yet
+replicated: objtool (so `.orc_unwind` sections are absent —
+unwinding works via frame pointers at a degraded level), the
+sorttable pass, a real DEFLATE compressor, and an internal ld.
+A full clean cfpkg build takes ~8 s wall at `-j32`.
 
 ## Open issues
 
@@ -340,11 +386,13 @@ hybrid phase, as in the Kbuild flow above.
   experiment above). The state that survives `cf_reset_ir` /
   `reset_synthesis` and changes synth-inline/prune decisions needs
   identification before any in-process multi-TU mode is safe.
-* **`cfpkg kernel linux build` does not exist yet**: generated
-  headers, composite-object enumeration/linking, per-directory
-  flags, kallsyms, and the compressed-image assembly are listed
-  under "Building without Kbuild" above. Until then the Kbuild +
-  shim flow in "Build and boot" is the way this kernel is built.
+* **`cfpkg kernel linux build` gaps**: objtool is not yet run (no
+  `.orc_unwind` sections in cfpkg-built objects; frame-pointer
+  unwinding works, ORC unwinding is degraded), the sorttable pass
+  is skipped, kallsyms uses identity tokens instead of compressed
+  tokens (larger image, same semantics), gzip emits stored blocks
+  (~30 MB bzImage vs ~4 MB), and GNU `ld`/`objcopy` (one strip
+  step) remain external. See "Building without Kbuild" above.
 
 ## Licensing note
 
