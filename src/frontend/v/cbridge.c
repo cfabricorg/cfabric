@@ -460,6 +460,16 @@ static bool bridge_name_declared(const VBridge *bridge) {
         }
     }
     if (!hosted_headers_shadowed()) {
+        /* These prototypes are provided by the preamble even on systems
+         * where the compiler resolves the headers inside an SDK. Rebuilding
+         * them from V would lose const qualifiers and pointer target types. */
+        if (!strcmp(bridge->name, "malloc") || !strcmp(bridge->name, "calloc") ||
+            !strcmp(bridge->name, "realloc") || !strcmp(bridge->name, "free"))
+            return true;
+#ifndef _WIN32
+        if (!strcmp(bridge->name, "nanosleep") || !strcmp(bridge->name, "unlink"))
+            return true;
+#endif
         /* Declarations pulled in by the hosted standard preamble. */
         static const char *const hosted[] = {
             "signal.h", "pthread.h", "unistd.h", "termios.h", "poll.h", "sys/poll.h",
@@ -556,7 +566,7 @@ static void standard_headers(FILE *out) {
     fputs("typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;\n"
           "typedef int8_t i8; typedef int16_t i16; typedef int32_t i32; typedef int64_t i64;\n", out);
     if (!shadowed)
-        fputs("#ifndef _WIN32\n#include <pthread.h>\n#include <sys/select.h>\n"
+        fputs("#ifndef _WIN32\n#include <pthread.h>\n#include <time.h>\n#include <sys/select.h>\n"
               "#include <termios.h>\n#include <unistd.h>\n#include <sys/stat.h>\n"
               "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);
 }

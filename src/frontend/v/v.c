@@ -3371,7 +3371,8 @@ static VType common_numeric_type(VNumericOperand a, VNumericOperand b) {
         a = b;
         b = swap;
     }
-    if (narrow_integer(a.type) && b.type == VT_INT && b.constant) return a.type;
+    if (narrow_integer(a.type) && b.type == VT_INT && b.constant &&
+        fits_narrow_integer(a.type, b.integer, false)) return a.type;
     return VT_INT;
 }
 
@@ -6974,9 +6975,16 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
                    local->type == single_pointer_target(type)) {
             /* mut &T parameter from a mutable T variable: a stack cell
              * holding the variable's address. */
-            if (!local->scalar_offset && !local->scalar_address_slot)
-                init_scalar_local(p, (uint16_t)index, local_value(p, index), true);
-            VValue addr = scalar_local_address(p, &p->locals[index]);
+            VValue addr;
+            if (record_type(local->type)) {
+                /* Records already denote storage. A scalar slot would add
+                 * an extra indirection and expose adjacent frame data. */
+                addr = local_value(p, index);
+            } else {
+                if (!local->scalar_offset && !local->scalar_address_slot)
+                    init_scalar_local(p, (uint16_t)index, local_value(p, index), true);
+                addr = scalar_local_address(p, &p->locals[index]);
+            }
             addr.type = VT_POINTER;
             VValue cell = stack_value(p, VT_POINTER, reserve_stack(p, 8, 8));
             store_field(p, cell, &(VField){.type = VT_POINTER}, addr);
@@ -7159,7 +7167,10 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             continue;
         }
         if (shared) {
-            if (!shared_modifier(p)) cf_die(at, "V: shared parameter requires a shared argument");
+            /* At a call site the parameter already determines the role of shared.
+             * A following comma or ')' terminates the argument, not a type. */
+            if (kind(p) != V_NAME || !cf_str_eq(token(p).text, CF_STR_LIT("shared")))
+                cf_die(at, "V: shared parameter requires a shared argument");
             v_advance(&p->lex);
             VToken name = expect(p, V_NAME, "a shared argument");
             int id = find_local(p, name.text);
@@ -10044,7 +10055,7 @@ static VValue variable_address(VParser *p, int at) {
         }
     }
     if (take(p, '(')) {
-        VType cast = call_cast_type(p, root, current_module(p));
+        VType cast = path ? call_cast_type(p, root, current_module(p)) : 0;
         if (cast) {
             /* &T(int_expr): reinterpret the integer address as &T. */
             VValue inner = expression(p, 1);
@@ -11369,8 +11380,24 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             /* V also permits a reflected call to a mutable method on a value receiver. */
             if (record_type(target) || reflected_call) value.writable = true;
             if (record_type(target) && functions[method].releases_receiver) value.record_reference = true;
+            bool guard_str = record_type(target) && functions[method].borrow_receiver &&
+                functions[method].param_count == 1 && cf_str_eq(member.text, CF_STR_LIT("str")) &&
+                functions[method].result == VT_STRING;
+            uint16_t text = 0;
+            uint32_t done = 0;
+            if (guard_str) {
+                text = typed_slot(p, VT_STRING);
+                done = label(p);
+                write_slot(p, text, string_constant(p, "&nil"));
+                branch(p, OP_BRZ, value.wire, done);
+            }
             VValue result = parse_function_call(p, method, &value, reflected_call);
             value = boxed_method_text(p, value, member, result);
+            if (guard_str) {
+                write_slot(p, text, value);
+                mark(p, done);
+                value = read_slot(p, VT_STRING, text);
+            }
             if (reflected_call && !option_type(value.type) && !result_type(value.type) && take(p, V_OR_BLOCK))
                 skip_block(&p->lex);
             if (functions[method].inactive) g_cf.node_count = first_operand;
@@ -11552,7 +11579,9 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
         /* &U(mut_param): reinterpret the caller's slot address itself
          * (the width-view idiom), not the loaded value. */
         int idx = find_local(p, token(p).text);
-        if (idx >= 0) {
+        /* Casting a pointer reinterprets its value, even if the pointer
+         * itself lives in a mutable parameter or an escaped local slot. */
+        if (idx >= 0 && !c_pointer(p->locals[idx].type)) {
             const VLocal *loc = &p->locals[idx];
             if (loc->mutable_parameter || loc->element_ref) {
                 v_advance(&p->lex);
@@ -12552,7 +12581,7 @@ static VValue expression(VParser *p, int min_prec) {
                 }
             }
             bool shift = tok.kind == V_SHL || tok.kind == V_SHR || tok.kind == V_USHR;
-            if (lhs.untyped_integer && rhs.untyped_integer && lhs.type == VT_INT && rhs.type == VT_INT &&
+            if (!shift && lhs.untyped_integer && rhs.untyped_integer && lhs.type == VT_INT && rhs.type == VT_INT &&
                 g_cf.nodes[lhs.wire].op == OP_CONST && g_cf.nodes[rhs.wire].op == OP_CONST) {
                 VStaticValue a = {.type = VT_INT, .value.integer = g_cf.consts[g_cf.nodes[lhs.wire].imm]};
                 VStaticValue b = {.type = VT_INT, .value.integer = g_cf.consts[g_cf.nodes[rhs.wire].imm]};

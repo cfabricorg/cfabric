@@ -4380,6 +4380,53 @@ fn main() {
 """)
 
 
+def test_reference_and_shared_calls():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Counter {
+mut:
+    calls []fn (mut &Counter, int)
+    total int
+}
+fn add(mut c &Counter, n int) { c.total += n }
+fn update(shared c Counter, n int) { lock c { c.total += n } }
+fn read(shared c Counter) int { rlock c { return c.total } }
+struct Wrapper[T] { item T }
+fn (w &Wrapper[T]) str() string { return 'item=${w.item}' }
+fn write_byte(mut ptr voidptr) {
+    unsafe { *(&u8(ptr)) = 42 }
+}
+fn main() {
+    mut c := Counter{}
+    c.calls << add
+    c.calls[0](mut c, 3)
+    assert c.total == 3 && c.calls.len == 1
+    shared other := Counter{}
+    update(shared other, 7)
+    assert read(shared other) == 7
+    empty := unsafe { &Wrapper[int](nil) }
+    assert empty.str() == '&nil'
+    full := &Wrapper[int]{item: 42}
+    assert full.str() == 'item=42'
+    mut bytes := [u8(0)]
+    mut ptr := voidptr(bytes.data)
+    write_byte(mut ptr)
+    assert bytes[0] == 42
+    assert 300 + u8(120) == 420
+    assert i8(100) + 1000 == 1100
+}
+""")
+    run(CFABRIC, "--lang=v", "-e", """
+@[translated]
+module main
+struct Item { value int }
+fn main() {
+    item := Item{42}
+    ptr := &(&Item(voidptr(&item)))[0]
+    assert ptr.value == 42
+}
+""")
+
+
 def test_mutable_struct_parameter_rebinding():
     run(CFABRIC, "--lang=v", "-e", """
 @[heap]
@@ -6939,6 +6986,19 @@ def test_c_headers():
         run(CFABRIC, "--lang=v", "-e", f"fn main() {{ assert C.O_NOFOLLOW == {os.O_NOFOLLOW} }}")
     if sys.platform == "darwin":
         run(CFABRIC, "--lang=v", "-e", """
+module main
+#include <time.h>
+struct C.timespec {
+    tv_sec i64
+    tv_nsec i64
+}
+fn C.nanosleep(req &C.timespec, rem &C.timespec) i32
+fn main() {
+    delay := C.timespec{}
+    assert C.nanosleep(&delay, unsafe { nil }) == 0
+}
+""")
+        run(CFABRIC, "--lang=v", "-e", """
 fn main() {
     info := C.stat{st_flags: u32(0x40000000), st_gen: u32(7)}
     assert info.st_flags & u32(0x40000000) != 0 && info.st_gen == 7
@@ -7872,6 +7932,7 @@ def main():
     test_unbuffered_select()
     test_index_operators()
     test_unsafe_field_defaults()
+    test_reference_and_shared_calls()
     test_mutable_struct_parameter_rebinding()
     test_mutable_parameter_captures()
     test_callback_parameter_compatibility()
