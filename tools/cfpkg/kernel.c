@@ -2862,9 +2862,10 @@ static int gen_initramfs_inc(const char *srcdir) {
             unsigned gid = (unsigned)strtoul(words[4], NULL, 10);
             if (!strcmp(type, "dir")) {
                 newc_entry(&out, &offset, ino++, 0040000 | mode, uid, gid, 0, 0, 0, 0, name);
-            } else if (!strcmp(type, "nod") && nw >= 7) {
-                unsigned rmajor = (unsigned)strtoul(words[5], NULL, 10);
-                unsigned rminor = (unsigned)strtoul(words[6], NULL, 10);
+            } else if (!strcmp(type, "nod") && nw >= 8) {
+                /* nod <name> <mode> <uid> <gid> <type> <major> <minor> */
+                unsigned rmajor = (unsigned)strtoul(words[6], NULL, 10);
+                unsigned rminor = (unsigned)strtoul(words[7], NULL, 10);
                 newc_entry(&out, &offset, ino++, 0020000 | mode, uid, gid, 0, 0, rmajor, rminor, name);
             } else {
                 fprintf(stderr, "cfpkg kernel: unsupported default_cpio_list entry '%s'\n", type);
