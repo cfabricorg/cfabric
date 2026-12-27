@@ -258,7 +258,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
         json_double(p, data, v, success, line);
         return;
     }
-    if (t.kind == SW_T_ARRAY || t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_DICT) {
+    if (t.kind == SW_T_ARRAY || t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_SET || t.kind == SW_T_DICT) {
         int dict = t.kind == SW_T_DICT;
         if (dict && t.ref != SW_TYPE_STRING)
             sw_die(line, "JSONEncoder requires String dictionary keys");
@@ -468,8 +468,11 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
             text.w[i] = sw_node(OP_MUX, FLAG_PURE, 0, yes.w[i], no.w[i], v.w[0], 0);
     } else {
         int is_unsigned = t.kind == SW_T_UINT8 || t.kind == SW_T_UINT32 || t.kind == SW_T_UINT64;
-        if (!is_unsigned && t.kind != SW_T_INT && t.kind != SW_T_INT32 && t.kind != SW_T_INT64)
-            sw_die(line, "unsupported JSONEncoder field type");
+        if (!is_unsigned && t.kind != SW_T_INT && t.kind != SW_T_INT32 && t.kind != SW_T_INT64) {
+            char name[96];
+            sw_type_display(p, v.type, name, sizeof(name));
+            sw_die(line, "unsupported JSONEncoder field type '%s'", name);
+        }
         text = sw_int_to_string(p, v.w[0], is_unsigned, line);
     }
     uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
