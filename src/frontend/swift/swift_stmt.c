@@ -1539,15 +1539,44 @@ static void sw_loop_body(SwiftParser *p, int line) {
 void sw_for(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
+    int case_url = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case");
+    if (case_url) sw_next(&p->lex);
     int mutable = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var");
     if (mutable || (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let"))) sw_next(&p->lex);
     SwPat pat = {0};
     int root = sw_parse_pattern(p, &pat);
+    if (case_url) {
+        sw_expect_word(p, "as");
+        sw_expect_word(p, "URL");
+    }
     if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "in")))
         sw_die(line, "expected 'in' in for loop");
     sw_next(&p->lex);
     SwVal iter = sw_expr(p, 1);
     unsigned saved_vars = p->var_count;
+    if (case_url) {
+        if (iter.type < 0 || p->types[iter.type].kind != SW_T_DIRECTORY_ENUMERATOR)
+            sw_die(line, "expected a URL directory enumerator");
+        if (p->break_depth == SW_MAX_BREAK) sw_die(line, "nested loop/switch too deep");
+        uint32_t next = cf_new_label(line), done = cf_new_label(line);
+        p->break_vars[p->break_depth] = saved_vars;
+        p->break_cleanup[p->break_depth] = p->cleanup;
+        p->continue_labels[p->break_depth] = next;
+        p->break_labels[p->break_depth++] = done;
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        SwVal entry = sw_directory_next(p, iter, line);
+        sw_node(OP_BRZ, 0, 0, entry.w[0], WIRE_NONE, WIRE_NONE, done);
+        SwVal url = sw_optional_payload(p, entry, line);
+        sw_bind_pattern(p, &pat, root, url, url.type, line);
+        for (unsigned j = saved_vars; j < p->var_count; j++) p->vars[j].is_var = mutable;
+        sw_loop_body(p, line);
+        p->break_depth--;
+        sw_release_locals(p, saved_vars, line);
+        p->var_count = saved_vars;
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return;
+    }
     int reverse = iter.type >= 0 && p->types[iter.type].kind == SW_T_REVERSED_RANGE;
     int stride = iter.type >= 0 && p->types[iter.type].kind == SW_T_STRIDE;
     if (stride || reverse || sw_is_range(p, iter.type)) {

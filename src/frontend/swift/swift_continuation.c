@@ -172,10 +172,9 @@ static const CType ptr = {.base = TY_VOID, .ptr_depth = 1};
 static const CType unit = {.base = TY_VOID};
 static const CType integer = {.base = TY_I64};
 
-/* Darwin block ABI with a single borrowed capture. A framework may copy
- * the block before returning. Its capture points to the waiting frame,
- * which stays live until the one-shot callback publishes its result. */
-uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, int line) {
+/* Darwin block ABI with one captured word. The owner must keep the
+ * referenced storage alive for the lifetime of any copied block. */
+uint16_t sw_native_block(SwiftParser *p, unsigned *core, uint16_t context, int line) {
     if (!*core) {
         if (g_cf.core_count == MAX_CORES) sw_die(line, "too many completion handlers");
         *core = g_cf.core_count++;
@@ -187,10 +186,6 @@ uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, 
     uint16_t isa = sw_extern_call(p, "dlsym", ptr, lookup, 2, pointers, line);
     require_wire(isa, line);
     uint16_t zero = sw_const(0);
-    uint16_t sem = sw_extern_call(p, "dispatch_semaphore_create", ptr, &zero, 1, &integer, line);
-    require_wire(sem, line);
-    *context = sw_stack_buffer(p, 24);
-    store_word(*context, 0, sem);
     static const uint64_t descriptor[] = {0, 40};
     uint32_t desc = cf_store_literal((const char *)descriptor, sizeof(descriptor));
     uint16_t block = sw_stack_buffer(p, 40);
@@ -198,8 +193,17 @@ uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, 
     store_word(block, 8, zero); /* flags and reserved */
     store_word(block, 16, sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *core));
     store_word(block, 24, sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, desc));
-    store_word(block, 32, *context);
+    store_word(block, 32, context);
     return block;
+}
+
+uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, int line) {
+    uint16_t zero = sw_const(0);
+    uint16_t sem = sw_extern_call(p, "dispatch_semaphore_create", ptr, &zero, 1, &integer, line);
+    require_wire(sem, line);
+    *context = sw_stack_buffer(p, 24);
+    store_word(*context, 0, sem);
+    return sw_native_block(p, core, *context, line);
 }
 
 uint16_t sw_wait_completion(SwiftParser *p, uint16_t context, int line) {
@@ -245,7 +249,33 @@ static void emit_completion(SwiftParser *p, unsigned id, int object) {
     p->core = saved;
 }
 
+static void emit_directory_error(SwiftParser *p) {
+    if (!p->directory_error_core) return;
+    IPCore *saved = p->core;
+    IPCore *core = &g_cf.cores[p->directory_error_core];
+    cf_reset_core(core);
+    strcpy(core->name, "__swift_directory_error");
+    core->is_static = core->is_defined = true;
+    core->ret_type = (CType){.base = TY_U8};
+    core->num_params = 3;
+    core->param_offset = cf_reserve_param_types(3);
+    for (int j = 0; j < 3; j++) {
+        g_cf.param_types[core->param_offset + j] = ptr;
+        (void)sw_new_slot(core);
+    }
+    p->core = core;
+    core->start_node = g_cf.node_count;
+    uint16_t callback = load_word(sw_read_slot(0), 32);
+    SwVal args = {.n = 2, .w = {sw_read_slot(1), sw_read_slot(2)}};
+    SwVal result = sw_call_callback_raw(p, callback, args, SW_TYPE_BOOL, 1, 1);
+    sw_node(OP_RET, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+    p->core = saved;
+}
+
 void sw_emit_completion_callbacks(SwiftParser *p) {
+    emit_directory_error(p);
     emit_completion(p, p->authorization_core, 0);
     emit_completion(p, p->object_completion_core, 1);
 }

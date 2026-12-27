@@ -905,7 +905,63 @@ static SwVal sw_file_attribute(SwiftParser *p, uint16_t attrs, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {has, value}};
 }
 
+static SwVal sw_directory_enumerator(SwiftParser *p, SwVal manager, int line) {
+    sw_expect_sym(p, "(");
+    SwVal root = sw_file_argument(p, "at", line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "includingPropertiesForKeys");
+    sw_expect_word(p, "nil");
+    int options = 0;
+    uint16_t block = sw_const(0);
+    unsigned handler = 0;
+    if (sw_accept_sym(p, ",")) {
+        if (!strcmp(p->lex.t.text, "options")) {
+            sw_foundation_label(p, "options");
+            sw_expect_sym(p, "[");
+            if (!sw_accept_sym(p, "]")) {
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "skipsHiddenFiles");
+                sw_expect_sym(p, "]");
+                options = 4;
+            }
+            if (sw_accept_sym(p, ",")) sw_expect_word(p, "errorHandler");
+        } else sw_expect_word(p, "errorHandler");
+        if (sw_accept_sym(p, ":")) {
+            /* The URL and NSError are borrowed Objective-C objects. Only
+             * ignored parameters are supported until both have bridges. */
+            SwLexer look = p->lex;
+            const char *tokens[] = {"{", "_", ",", "_", "in"};
+            for (int i = 0; i < 5; i++) {
+                if (strcmp(look.t.text, tokens[i])) sw_die(line, "expected { _, _ in ... } directory error handler");
+                sw_next(&look);
+            }
+            if (p->directory_handler_count == SW_MAX_FUNCS) sw_die(line, "too many directory handlers");
+            unsigned index = p->directory_handler_count++;
+            p->directory_handlers[index].core = p->core;
+            SwCaptureUpdates *updates = &p->directory_handlers[index].updates;
+            int args[] = {SW_TYPE_INT, SW_TYPE_INT};
+            int type = sw_type_intern(p, SW_T_CALLBACK, sw_callback_parameters(p, args, 2), SW_TYPE_BOOL);
+            SwVal callback = sw_argument_closure(p, type, line, updates);
+            block = sw_native_block(p, &p->directory_error_core, callback.w[0], line);
+            if (updates->count) handler = index + 1;
+        }
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t args[] = {sw_foundation_url(p, root, line), sw_const(0), sw_const(options), block};
+    uint16_t obj = sw_objc_send(p, NULL, "enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:",
+                                manager.w[0], args, 4);
+    sw_objc_reference(p, obj, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    int type = sw_type_intern(p, SW_T_DIRECTORY_ENUMERATOR, handler, 0);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    SwVal out = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {ok, obj}};
+    sw_owned_result(p, out, line);
+    return out;
+}
+
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
+    if (!strcmp(field, "enumerator")) return sw_directory_enumerator(p, manager, line);
     if (!strcmp(field, "createFile")) return sw_create_file(p, manager, line);
     int link = !strcmp(field, "destinationOfSymbolicLink");
     if (link || !strcmp(field, "contentsOfDirectory")) {
@@ -1760,6 +1816,22 @@ static SwVal sw_url_snapshot(SwiftParser *p, uint16_t url, int line) {
     uint16_t tag = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0), sw_const(2), file, 0);
     uint16_t flags = sw_node(OP_OR, FLAG_PURE, 0, tag, dir, WIRE_NONE, 0);
     return (SwVal){.type = sw_type_intern(p, SW_T_URL, 0, 0), .n = 3, .w = {text.w[0], text.w[1], flags}};
+}
+
+SwVal sw_directory_next(SwiftParser *p, SwVal entries, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t obj = sw_objc_send(p, NULL, "nextObject", entries.w[0], NULL, 0);
+    int handler = p->types[entries.type].ref;
+    if (handler) {
+        if (p->directory_handlers[handler-1].core != p->core)
+            sw_die(line, "directory error handler captures must remain local");
+        sw_capture_writeback(&p->directory_handlers[handler-1].updates);
+    }
+    SwVal url = sw_url_snapshot(p, obj, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, url.type), .n = 4,
+                   .w = {ok, url.w[0], url.w[1], url.w[2]}};
 }
 
 static SwVal sw_parse_url_object(SwiftParser *p, uint16_t str, int line) {

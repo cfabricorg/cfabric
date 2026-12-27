@@ -1,4 +1,5 @@
 #include "swift_internal.h"
+static void sw_capture_writeback(SwCaptureUpdates *updates);
 #include "swift_objc.inc"
 
 
@@ -870,8 +871,6 @@ static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16]
     }
     return n;
 }
-
-static void sw_capture_writeback(SwCaptureUpdates *updates);
 
 static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                     uint16_t self_wire, SwVal *args, unsigned nargs, SwCaptureUpdates *updates, int line) {
@@ -6201,6 +6200,20 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_ATTRIBUTE_NUMBER &&
             (!strcmp(field, "intValue") || !strcmp(field, "uint64Value"))) {
             v.type = field[0] == 'i' ? SW_TYPE_INT : sw_type_intern(p, SW_T_UINT64, 0, 0);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DIRECTORY_ENUMERATOR) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            if (!strcmp(field, "skipDescendants")) {
+                sw_objc_send(p, NULL, "skipDescendants", v.w[0], NULL, 0);
+                v = sw_void_value();
+            } else if (!strcmp(field, "nextObject")) {
+                sw_expect_word(p, "as");
+                sw_expect_sym(p, "?");
+                sw_expect_word(p, "URL");
+                v = sw_directory_next(p, v, line);
+            } else sw_die(line, "unsupported directory enumerator member '%s'", field);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {

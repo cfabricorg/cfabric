@@ -69,14 +69,14 @@ typedef enum {
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_REVERSED_RANGE, SW_T_STRIDE, SW_T_STRING_INDEX, SW_T_STRING_INDICES, SW_T_SUBSTRING,
     SW_T_SCALAR, SW_T_SCALAR_VIEW, SW_T_SCALAR_ARRAY, SW_T_SCALAR_SLICE, SW_T_VALUE_SLICE,
     SW_T_STRING, SW_T_CHARACTER, SW_T_REGEX,
-    SW_T_METATYPE, SW_T_KEY_PATH, SW_T_PARAM_LIST, SW_T_APPLICATION, SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT8, SW_T_INT32, SW_T_INT64, SW_T_UINT32, SW_T_UINT64, SW_T_UUID, SW_T_DATE, SW_T_DATE_INTERVAL, SW_T_ISO_STYLE, SW_T_DATE_FORMATTER, SW_T_CALENDAR, SW_T_TIME_ZONE, SW_T_LOCALE, SW_T_URL, SW_T_URL_COMPONENTS, SW_T_URL_REQUEST, SW_T_URL_RESPONSE, SW_T_HTTP_RESPONSE, SW_T_URL_ERROR, SW_T_URL_ERROR_CODE, SW_T_URL_SESSION, SW_T_URL_CHALLENGE, SW_T_URL_CREDENTIAL, SW_T_URL_TASK, SW_T_URL_DATA_TASK, SW_T_RAW_POINTER, SW_T_C_CALLBACK, SW_T_OPAQUE_POINTER, SW_T_TIMER, SW_T_QUEUE, SW_T_FILE_ATTRIBUTES, SW_T_ATTRIBUTE_NUMBER, SW_T_NS_REGEX, SW_T_MUTABLE_STRING, SW_T_PROCESS, SW_T_PIPE, SW_T_PIPE_HANDLE, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES, SW_T_KEYS, SW_T_ENUMERATED,
+    SW_T_METATYPE, SW_T_KEY_PATH, SW_T_PARAM_LIST, SW_T_APPLICATION, SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT8, SW_T_INT32, SW_T_INT64, SW_T_UINT32, SW_T_UINT64, SW_T_UUID, SW_T_DATE, SW_T_DATE_INTERVAL, SW_T_ISO_STYLE, SW_T_DATE_FORMATTER, SW_T_CALENDAR, SW_T_TIME_ZONE, SW_T_LOCALE, SW_T_URL, SW_T_URL_COMPONENTS, SW_T_URL_REQUEST, SW_T_URL_RESPONSE, SW_T_HTTP_RESPONSE, SW_T_URL_ERROR, SW_T_URL_ERROR_CODE, SW_T_URL_SESSION, SW_T_URL_CHALLENGE, SW_T_URL_CREDENTIAL, SW_T_URL_TASK, SW_T_URL_DATA_TASK, SW_T_RAW_POINTER, SW_T_C_CALLBACK, SW_T_OPAQUE_POINTER, SW_T_TIMER, SW_T_QUEUE, SW_T_DIRECTORY_ENUMERATOR, SW_T_FILE_ATTRIBUTES, SW_T_ATTRIBUTE_NUMBER, SW_T_NS_REGEX, SW_T_MUTABLE_STRING, SW_T_PROCESS, SW_T_PIPE, SW_T_PIPE_HANDLE, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES, SW_T_KEYS, SW_T_ENUMERATED,
     SW_T_STREAM, SW_T_STREAM_WRITER, SW_T_STREAM_ITERATOR,
     SW_T_REVERSED_ARRAY, SW_T_LAZY_COMPACT, SW_T_CHARACTER_SET, SW_T_COCOA_ERROR, SW_T_COCOA_CODE, SW_T_CAUGHT_ERROR, SW_T_CONTINUATION, SW_T_TASK, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_JSON_ENCODER, SW_T_JSON_DECODER, SW_T_ENCODER, SW_T_SINGLE_ENCODING, SW_T_DECODER, SW_T_SINGLE_DECODING, SW_T_UNKEYED_DECODING, SW_T_KEYED_DECODING, SW_T_USER_INFO_KEY, SW_T_DATA, SW_T_NSSTRING, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK, SW_T_MAIN_CALLBACK, SW_T_INOUT_CALLBACK, SW_T_DOUBLE, SW_T_FLOAT,
     SW_T_ANY, SW_T_HASHER, SW_T_NSNULL, SW_T_OBJC_BOOL, SW_T_USER_DEFAULTS, SW_T_FILE_MANAGER, SW_T_NOTIFICATION_CENTER, SW_T_NOTIFICATION_CONTENT, SW_T_NOTIFICATION_TRIGGER, SW_T_DATE_COMPONENTS, SW_T_NOTIFICATION_SETTINGS
 } SwTKind;
 
 static inline int sw_objc_kind(SwTKind kind) {
-    return kind == SW_T_NOTIFICATION_TRIGGER || kind == SW_T_DATE_COMPONENTS || kind == SW_T_NOTIFICATION_CONTENT || kind == SW_T_NOTIFICATION_SETTINGS || kind == SW_T_LOCALE || kind == SW_T_TIME_ZONE || kind == SW_T_DATE_FORMATTER || kind == SW_T_CALENDAR || kind == SW_T_NS_REGEX || kind == SW_T_FILE_ATTRIBUTES || kind == SW_T_MUTABLE_STRING || kind == SW_T_URL_COMPONENTS || kind == SW_T_URL_TASK || kind == SW_T_URL_DATA_TASK ||
+    return kind == SW_T_NOTIFICATION_TRIGGER || kind == SW_T_DATE_COMPONENTS || kind == SW_T_NOTIFICATION_CONTENT || kind == SW_T_NOTIFICATION_SETTINGS || kind == SW_T_LOCALE || kind == SW_T_TIME_ZONE || kind == SW_T_DATE_FORMATTER || kind == SW_T_CALENDAR || kind == SW_T_NS_REGEX || kind == SW_T_DIRECTORY_ENUMERATOR || kind == SW_T_FILE_ATTRIBUTES || kind == SW_T_MUTABLE_STRING || kind == SW_T_URL_COMPONENTS || kind == SW_T_URL_TASK || kind == SW_T_URL_DATA_TASK ||
            kind == SW_T_URL_CHALLENGE || kind == SW_T_URL_CREDENTIAL ||
            kind == SW_T_TIMER || kind == SW_T_QUEUE || kind == SW_T_PROCESS || kind == SW_T_PIPE || kind == SW_T_PIPE_HANDLE;
 }
@@ -546,6 +546,11 @@ typedef struct {
 } SwTransformScope;
 
 typedef struct {
+    uint16_t base;
+    unsigned count, slots[16], offsets[16];
+} SwCaptureUpdates;
+
+typedef struct {
     SwLexer lex;
     IPCore *core;
     SwVar vars[SW_MAX_VARS];
@@ -684,7 +689,9 @@ typedef struct {
     int *task_failure;
     unsigned task_status;
     unsigned task_key_core, task_key_offset;
-    unsigned authorization_core, object_completion_core;
+    unsigned authorization_core, object_completion_core, directory_error_core;
+    struct { IPCore *core; SwCaptureUpdates updates; } directory_handlers[SW_MAX_FUNCS];
+    unsigned directory_handler_count;
     int loop_depth;
     int in_actor_method, in_isolated_function;
     int actor_self_id;
@@ -967,10 +974,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
 void sw_parse_noop(SwiftParser *p, int type, int line);
 void sw_check_callback_defaults(SwiftParser *p);
-typedef struct {
-    uint16_t base;
-    unsigned count, slots[16], offsets[16];
-} SwCaptureUpdates;
+
 SwVal sw_local_callback(SwiftParser *p, SwVar *local, int type, int line, SwCaptureUpdates *updates);
 SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *updates);
 SwVal sw_return_closure(SwiftParser *p, int type, int line);
@@ -1179,6 +1183,8 @@ SwVal sw_stream_member(SwiftParser *p, SwVal v, const char *name, int line);
 int sw_async_handle_type(SwiftParser *p, SwTKind kind, int line);
 void sw_emit_task_key(SwiftParser *p);
 void sw_emit_completion_callbacks(SwiftParser *p);
+uint16_t sw_native_block(SwiftParser *p, unsigned *core, uint16_t context, int line);
+SwVal sw_directory_next(SwiftParser *p, SwVal entries, int line);
 uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, int line);
 uint16_t sw_wait_completion(SwiftParser *p, uint16_t context, int line);
 SwVal sw_current_task(SwiftParser *p, int line);
