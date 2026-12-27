@@ -2014,7 +2014,7 @@ static SwVal sw_components_get(SwiftParser *p, SwVal receiver, const char *name,
     return value;
 }
 
-static uint16_t sw_http_headers(SwiftParser *p, SwVal headers, int line) {
+static uint16_t sw_string_dictionary_object(SwiftParser *p, SwVal headers, int line) {
     if (headers.type == SW_TYPE_NIL) return sw_const(0);
     int type = sw_dict_type(p, SW_TYPE_STRING, SW_TYPE_STRING, line);
     headers = sw_convert(p, headers, type, line);
@@ -2164,7 +2164,7 @@ static SwVal sw_http_response(SwiftParser *p, int line) {
     uint16_t protocol = version.type == SW_TYPE_NIL ? sw_const(0) : sw_nsstring_object(p, version, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSHTTPURLResponse");
     uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
-    uint16_t fields = sw_http_headers(p, headers, line);
+    uint16_t fields = sw_string_dictionary_object(p, headers, line);
     uint16_t args[] = {url, code.w[0], protocol, fields};
     obj = sw_objc_send(p, NULL, "initWithURL:statusCode:HTTPVersion:headerFields:", obj, args, 4);
     if (headers.type != SW_TYPE_NIL) sw_objc_reference(p, fields, 0);
@@ -2412,11 +2412,22 @@ static SwVal sw_session_task_member(SwiftParser *p, SwVal task, const char *fiel
 
 void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value, int line) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    if (!strcmp(name, "executableURL")) {
-        if (value.type < 0 || p->types[value.type].kind != SW_T_URL)
-            sw_die(line, "Process.executableURL requires a file URL");
-        uint16_t url = sw_foundation_url(p, value, line);
-        sw_objc_send(p, NULL, "setExecutableURL:", process.w[0], &url, 1);
+    if (!strcmp(name, "executableURL") || !strcmp(name, "currentDirectoryURL") || !strcmp(name, "environment")) {
+        int env = !strcmp(name, "environment");
+        const char *setter = env ? "setEnvironment:" :
+            !strcmp(name, "executableURL") ? "setExecutableURL:" : "setCurrentDirectoryURL:";
+        int type = env ? sw_dict_type(p, SW_TYPE_STRING, SW_TYPE_STRING, line) : sw_type_intern(p, SW_T_URL, 0, 0);
+        SwVal optional = sw_convert(p, value, sw_type_intern(p, SW_T_OPTIONAL, 0, type), line);
+        unsigned slot = sw_new_slot(p->core);
+        sw_write_slot(slot, sw_const(0));
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, optional.w[0], WIRE_NONE, WIRE_NONE, done);
+        SwVal payload = sw_optional_payload(p, optional, line);
+        sw_write_slot(slot, env ? sw_string_dictionary_object(p, payload, line) : sw_foundation_url(p, payload, line));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        uint16_t object = sw_read_slot(slot);
+        sw_objc_send(p, NULL, setter, process.w[0], &object, 1);
+        if (env) sw_objc_reference(p, object, 0);
     } else if (!strcmp(name, "arguments")) {
         uint16_t array = sw_string_array_object(p, value, line);
         sw_objc_send(p, NULL, "setArguments:", process.w[0], &array, 1);
