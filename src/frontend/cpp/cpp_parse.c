@@ -11452,13 +11452,88 @@ static void parse_tu_items(bool in_block) {
                         tmpl.param_defaults[pi] = parse_decl_type(&pfl, &pdef);
                         tmpl.param_is_value[pi] = 1;
                     }
+                    bool tpl_name_done9 = false;
+                    if (tmpl.param_is_value[pi]) {
+                        /* declarator prefixes: int *p, T &t, void (*f)(), int (&a)[3] */
+                        CppType *pt9 = &tmpl.param_defaults[pi];
+                        if (cur()->kind == TOP_LPAREN &&
+                            (tok_at(1)->kind == TOP_STAR || tok_at(1)->kind == TOP_AMP ||
+                             tok_at(1)->kind == TOP_LAND)) {
+                            advance();
+                            int ip9 = 0; bool ir9 = false; int irk9 = 0;
+                            while (accept(TOP_STAR)) { ip9++; accept_ident("const"); accept_ident("volatile"); }
+                            if (accept(TOP_LAND)) { ir9 = true; irk9 = 2; }
+                            else if (accept(TOP_AMP)) { ir9 = true; irk9 = 1; }
+                            if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
+                                snprintf(tmpl.param_names[pi], sizeof(tmpl.param_names[0]),
+                                         "%s", cur()->text);
+                                advance();
+                                tpl_name_done9 = true;
+                            }
+                            expect(TOP_RPAREN, "')' in template parameter declarator");
+                            if (cur()->kind == TOP_LPAREN && tok_can_start_param(tok_at(1))) {
+                                CppParam ps9[CPP_MAX_PARAMS];
+                                int np9 = 0; bool var9 = false;
+                                parse_params(ps9, &np9, &var9);
+                                int fs9 = register_fn_sig(ps9, np9, var9);
+                                CppType bt9 = *pt9;
+                                apply_fn_sig_ret(fs9, bt9, 0, 0);
+                                *pt9 = bt9;
+                                pt9->fn_sig = fs9;
+                                pt9->base = TY_VOID;
+                                pt9->struct_id = -1;
+                                pt9->template_param = -1;
+                                pt9->ptr = ip9;
+                                if (ir9) { pt9->is_ref = 1; pt9->ref_kind = irk9; }
+                            } else if (cur()->kind == TOP_LBRACK) {
+                                pt9->ptr = ip9;
+                                if (ir9) { pt9->is_ref = 1; pt9->ref_kind = irk9; }
+                                pt9->ptr_to_array = 1;
+                                while (cur()->kind == TOP_LBRACK) {
+                                    advance();
+                                    int64_t d9 = 0;
+                                    if (cur()->kind != TOP_RBRACK) {
+                                        CppExpr *se9 = parse_assign_expr();
+                                        if (!eval_const(se9, &d9)) d9 = -1;
+                                    }
+                                    expect(TOP_RBRACK, "']' in template parameter array type");
+                                    if (pt9->ndims < CPP_MAX_DIMS) pt9->dims[pt9->ndims++] = (int32_t)d9;
+                                }
+                            } else {
+                                pt9->ptr += ip9;
+                                if (ir9) { pt9->is_ref = 1; pt9->ref_kind = irk9; }
+                            }
+                        } else {
+                            while (cur()->kind == TOP_STAR) {
+                                advance();
+                                pt9->ptr++;
+                                accept_ident("const");
+                                accept_ident("volatile");
+                            }
+                            if (accept(TOP_LAND)) { pt9->is_ref = 1; pt9->ref_kind = 2; }
+                            else if (accept(TOP_AMP)) { pt9->is_ref = 1; pt9->ref_kind = 1; }
+                        }
+                    }
                     if (cur()->kind == TOP_ELLIPSIS) {
                         advance();
                         tmpl.param_is_pack[pi] = 1;
                     }
-                    if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
+                    if (!tpl_name_done9 && cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
                         cf_str_copy(tmpl.param_names[pi], sizeof(tmpl.param_names[0]), cur()->text);
                         advance();
+                    }
+                    if (tmpl.param_is_value[pi]) {
+                        while (cur()->kind == TOP_LBRACK) {
+                            advance();
+                            int64_t d9 = 0;
+                            if (cur()->kind != TOP_RBRACK) {
+                                CppExpr *se9 = parse_assign_expr();
+                                if (!eval_const(se9, &d9)) d9 = -1;
+                            }
+                            expect(TOP_RBRACK, "']' in template parameter array type");
+                            if (tmpl.param_defaults[pi].ndims < CPP_MAX_DIMS)
+                                tmpl.param_defaults[pi].dims[tmpl.param_defaults[pi].ndims++] = (int32_t)d9;
+                        }
                     }
                     snprintf(tpl_active_names[tpl_active_count],
                              sizeof(tpl_active_names[0]), "%s", tmpl.param_names[pi]);
