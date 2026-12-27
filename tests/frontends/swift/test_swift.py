@@ -5466,8 +5466,15 @@ let x = make()
 print(x.n0, x.n32, x.n47)
 """)
     assert r.returncode == 0 and r.stdout == "value0 value32 value47\n", (r.stdout, r.stderr)
-    padding = "; ".join(f"let n{i}: String" for i in range(32))
-    limit = source + "\nstruct Large { let a: Wide; let b: Wide; " + padding + " }"
+    large = source + "\nstruct Large { let a: Wide; let b: Wide; let c: Wide; "
+    r = compiler("--lang=swift", "-e", large + """}
+func last(_ value: Large) -> String { value.c.n47 }
+let item = Large(a: Wide(), b: Wide(), c: Wide())
+print(last(item))
+""")
+    assert r.returncode == 0 and r.stdout == "value47\n", (r.stdout, r.stderr)
+    padding = "; ".join(f"let n{i}: String" for i in range(16))
+    limit = large + padding + " }"
     r = compiler("--lang=swift", "-e", limit + "; let tooWide: Large? = nil")
     assert r.returncode != 0 and "wire limit" in r.stderr, r.stderr
     r = compiler("--lang=swift", "-e", limit + "\nclass Table { var values: [Int: Large] = [:] }")

@@ -6,7 +6,7 @@
 #define SW_MAX_FIELDS 16
 /* Keep ordinary tuples and class layouts independent of record arity.
  * Wide values can exceed the direct call ABI and travel indirectly. */
-#define SW_MAX_WIRES 256
+#define SW_MAX_WIRES 320
 #define SW_MAX_STRUCT_FIELDS 64
 #define SW_MAX_TYPES 1024
 #define SW_MAX_STRUCTS 512
