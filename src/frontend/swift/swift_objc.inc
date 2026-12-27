@@ -371,6 +371,57 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
     return value;
 }
 
+static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "of");
+    SwVal needle = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    int flags = 16; /* kCFCompareNonliteral */
+    if (sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "options");
+        int list = sw_accept_sym(p, "[");
+        while (!list || strcmp(p->lex.t.text, "]")) {
+            sw_expect_sym(p, ".");
+            if (!strcmp(p->lex.t.text, "caseInsensitive")) flags |= 1;
+            else if (!strcmp(p->lex.t.text, "literal")) flags &= ~16;
+            else if (!strcmp(p->lex.t.text, "backwards")) flags |= 4;
+            else if (!strcmp(p->lex.t.text, "anchored")) flags |= 8;
+            else sw_die(line, "unsupported String search option");
+            sw_next(&p->lex);
+            if (!list || !sw_accept_sym(p, ",")) break;
+        }
+        if (list) sw_expect_sym(p, "]");
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t src = sw_nsstring_object(p, text, line), query = sw_nsstring_object(p, needle, line);
+    uint16_t len = sw_objc_send(p, NULL, "length", src, NULL, 0);
+    uint16_t match = sw_stack_buffer(p, 16);
+    /* Darwin passes CFRange as two consecutive integer arguments. */
+    uint16_t args[] = {src, query, sw_const(0), len, sw_const(flags), match};
+    uint16_t found = sw_call_import(p, cf_objc_extern("CFStringFindWithOptions", 'B', "@@qqQ*"), args, 6);
+    found = sw_actor_norm(found, 1, true);
+    unsigned bounds[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
+    for (int i = 0; i < 2; i++) sw_write_slot(bounds[i], sw_const(0));
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
+    uint16_t lo = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), match, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t size = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), match, WIRE_NONE, WIRE_NONE, 8);
+    uint16_t positions[] = {lo, sw_node(OP_ADD, FLAG_PURE, 0, lo, size, WIRE_NONE, 0)};
+    uint16_t encoding = sw_const(4);
+    for (int i = 0; i < 2; i++) {
+        uint16_t prefix = sw_objc_send(p, NULL, "substringToIndex:", src, &positions[i], 1);
+        sw_write_slot(bounds[i], sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", prefix, &encoding, 1));
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_objc_send(p, NULL, "release", query, NULL, 0);
+    sw_objc_send(p, NULL, "release", src, NULL, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+    int range = sw_type_intern(p, SW_T_RANGE, index, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, range), .n = 3,
+                   .w = {found, sw_read_slot(bounds[0]), sw_read_slot(bounds[1])}};
+}
+
 static SwVal sw_foundation_regex(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "NSRegularExpression requires native macOS");

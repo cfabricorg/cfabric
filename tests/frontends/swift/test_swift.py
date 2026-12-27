@@ -8798,6 +8798,25 @@ print(s.index(mid, offsetBy: 0, limitedBy: mid) == mid)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_foundation_range():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let text = "🍎文École!"
+if let match = text.range(of: "éCOLE", options: [.caseInsensitive, .literal]) {
+    print(text.distance(from: text.startIndex, to: match.lowerBound))
+    print(String(text[match.lowerBound..<match.upperBound]))
+}
+print(text.range(of: "absent") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\nÉcole\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12189,6 +12208,7 @@ def run_fast_tier(s2_cases):
     check_remove_where()
     check_lazy_first()
     check_string_walk()
+    check_foundation_range()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

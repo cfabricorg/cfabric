@@ -5090,6 +5090,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = (SwVal){.type = type, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
                 continue;
             }
+            if (p->imports_foundation && !strcmp(field, "range")) {
+                v = sw_foundation_range(p, v, line);
+                continue;
+            }
             if (!strcmp(field, "distance")) {
                 sw_expect_sym(p, "(");
                 v = sw_string_walk(p, v, 1, line);
