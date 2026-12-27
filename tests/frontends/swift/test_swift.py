@@ -8498,6 +8498,21 @@ print(a.joined(), b.joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_contextual_cases():
+    source = r"""enum A { case compact(Int) }
+enum B { case compact(Int) }
+func count(_ edits: [A]) -> Int { edits.count }
+func check(_ edit: B) -> Int { 4 }
+print(count([.compact(1)]), check(.compact(2)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11874,6 +11889,7 @@ def run_fast_tier(s2_cases):
     check_local_function()
     check_last_where()
     check_typed_insert()
+    check_contextual_cases()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

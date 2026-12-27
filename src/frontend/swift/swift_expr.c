@@ -25,10 +25,13 @@ int sw_precedence(const char *op) {
  * only when every overload matching the label prefix agrees on it. */
 static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
                                char (*names)[16][48], int count, char labels[16][48], unsigned n) {
-    if (!first || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ".")) return -1;
+    if (!first || p->lex.t.kind != SW_SYM) return -1;
+    int array = !strcmp(p->lex.t.text, "[");
+    if (!array && strcmp(p->lex.t.text, ".")) return -1;
     SwLexer look = p->lex;
     sw_next(&look);
-    if (look.t.kind != SW_ID || strcmp(look.t.text, "init")) return -1;
+    if (array && strcmp(look.t.text, ".")) return -1;
+    if (!array && look.t.kind != SW_ID) return -1;
     int type = -1;
     for (int i = 0; i < count; i++) {
         SwFunc *m = &methods[i];
@@ -47,7 +50,9 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
             break;
         }
     }
-    return sw_is_struct(p, type) ? type : -1;
+    if (array) return type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY ? type : -1;
+    if (sw_is_enum(p, type)) return type;
+    return sw_is_struct(p, type) && !strcmp(look.t.text, "init") ? type : -1;
 }
 
 static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
