@@ -8437,6 +8437,21 @@ print("a::".split(separator: ":", omittingEmptySubsequences: false).joined(separ
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dictionary_pairs():
+    source = r"""let pairs = [1,2,3].map { ("a", $0) }
+let a = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+let b = Dictionary(pairs, uniquingKeysWith: { _, last in last })
+let c = Dictionary(uniqueKeysWithValues: [("a", 9), ("b", 8)])
+print(a["a"]!, b["a"]!, b.count, c["b"]!)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 3 1 8\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11809,6 +11824,7 @@ def run_fast_tier(s2_cases):
     check_optional_subscript()
     check_transform_if()
     check_separator_split()
+    check_dictionary_pairs()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -2058,7 +2058,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
 }
 
 
-static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
+static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, uint16_t *position, int line) {
     SwType type = p->types[dict.type];
     key = sw_convert(p, key, type.ref, line);
     /* A set is a key-only table. Its lookup returns membership directly. */
@@ -2066,7 +2066,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     int insert = mutating_set && update->type != SW_TYPE_NIL;
     int nk = key.n, nv = type.kind == SW_T_SET ? 0 : sw_type_nvals(p, type.inner);
     int stride = nk + nv;
-    int saved = mutating_set ? nk : nv;
+    int saved = position ? 0 : mutating_set ? nk : nv;
     if (saved >= SW_MAX_WIRES) sw_die(line, "collection result exceeds the wire limit");
     unsigned index = sw_new_slot(p->core), payload[SW_MAX_WIRES];
     sw_write_slot(index, sw_const(0));
@@ -2095,6 +2095,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
 
     i = sw_read_slot(index);
+    if (position) *position = i;
     int result = type.kind == SW_T_SET ? SW_TYPE_BOOL : sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
     if (mutating_set)
         result = insert ? sw_set_insert_type(p, type.ref, line) : sw_type_intern(p, SW_T_OPTIONAL, 0, type.ref);
@@ -2150,14 +2151,88 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
 
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
     if (p->types[dict.type].kind == SW_T_SET && update) sw_die(line, "cannot subscript a set");
-    return sw_table_access(p, dict, key, update, line);
+    return sw_table_access(p, dict, key, update, NULL, line);
+}
+
+/* Build directly into a private key/value block. A lookup returns the
+ * insertion position, so duplicate resolution never copies the prefix. */
+SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
+    int unique = !strcmp(p->lex.t.text, "uniqueKeysWithValues");
+    if (unique) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+    }
+    SwVal input = sw_expr(p, 1);
+    if (input.type < 0 || p->types[input.type].kind != SW_T_VALUE_ARRAY)
+        sw_die(line, "Dictionary requires an array of key/value pairs");
+    int elem = p->types[input.type].inner;
+    if (!sw_is_struct(p, elem)) sw_die(line, "expected key/value pairs");
+    SwStruct *pair = &p->structs[p->types[elem].ref];
+    if (!pair->is_tuple || pair->nfields != 2 || sw_managed_type(p, elem))
+        sw_die(line, "expected unmanaged key/value pairs");
+    int key = pair->fields[0].type, value = pair->fields[1].type;
+    int type = sw_dict_type(p, key, value, line);
+    int last = 0;
+    if (!unique) {
+        sw_expect_sym(p, ",");
+        sw_expect_word(p, "uniquingKeysWith");
+        sw_expect_sym(p, ":");
+        sw_expect_sym(p, "{");
+        SwToken first = p->lex.t;
+        sw_next(&p->lex);
+        sw_expect_sym(p, ",");
+        SwToken second = p->lex.t;
+        sw_next(&p->lex);
+        sw_expect_word(p, "in");
+        last = !strcmp(p->lex.t.text, second.text);
+        if (p->lex.t.kind != SW_ID || !strcmp(p->lex.t.text, "_") ||
+            (!last && strcmp(p->lex.t.text, first.text)))
+            sw_die(line, "expected a first or last value selector");
+        sw_next(&p->lex);
+        sw_expect_sym(p, "}");
+    }
+    sw_expect_sym(p, ")");
+    int width = pair->total_nvals;
+    uint16_t words = sw_element_offset(input.w[1], width);
+    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0), line);
+    unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    sw_write_slot(count, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line), next = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t src = sw_sequence_address(p, input, i, width, line);
+    SwVal k = {.type = key, .n = sw_type_nvals(p, key)};
+    for (int j = 0; j < k.n; j++)
+        k.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    uint16_t n = sw_read_slot(count), pos;
+    SwVal dict = {.type = type, .n = 2, .w = {base, n}};
+    uint16_t found = sw_table_access(p, dict, k, NULL, &pos, line).w[0];
+    if (unique) {
+        uint32_t ok = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, ok);
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    } else if (!last) sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
+    uint16_t dest = sw_array_elem_addr(p, base, sw_element_offset(pos, width), line);
+    sw_array_copy_dynamic(p, dest, src, sw_const(width), line);
+    uint16_t added = sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(count, sw_node(OP_MUX, FLAG_PURE, 0, n, added, found, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    dict.w[1] = sw_read_slot(count);
+    return dict;
 }
 
 SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) {
     if (!sw_mutable_collection(p, set))
         sw_die(line, "Set mutation requires a mutable local or isolated field");
     SwVal nil = {.type = SW_TYPE_NIL};
-    return sw_table_access(p, set, key, insert ? &key : &nil, line);
+    return sw_table_access(p, set, key, insert ? &key : &nil, NULL, line);
 }
 
 /* Compact unique keys into one fresh block. Value arrays already own

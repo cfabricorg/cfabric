@@ -997,6 +997,7 @@ SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line);
 uint16_t sw_range_bound(SwiftParser *p, SwVal range, int index, const char *what, int line);
 void sw_array_slice_copy(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t start, uint16_t count, int line);
 SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line);
+SwVal sw_dictionary_pairs(SwiftParser *p, int line);
 int sw_dict_type(SwiftParser *p, int key, int value, int line);
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line);
 SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line);

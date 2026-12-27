@@ -3200,6 +3200,9 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (!strcmp(tok.text, "zip") && !sw_func(p, "zip") && !sw_find_var(p, "zip"))
             return sw_zip_predicate(p, line);
+        if (!strcmp(tok.text, "Dictionary") && !sw_find_var(p, tok.text) &&
+            !sw_func(p, tok.text) && sw_accept_sym(p, "("))
+            return sw_dictionary_pairs(p, line);
         if (!strcmp(tok.text, "Set") && !sw_find_var(p, "Set") && !sw_func(p, "Set")) {
             int type = -1;
             if (sw_accept_sym(p, "<")) {
