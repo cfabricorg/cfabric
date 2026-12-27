@@ -2900,10 +2900,10 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (target >= 0 && p->types[target].kind == SW_T_CALLBACK &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))
         return sw_closure_value(p, target, p->lex.t.line);
-    if (sw_is_struct(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+    if (target >= 0 && !sw_is_enum(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
+        if (sw_is_struct(p, target) && look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
             p->lex = look;
             sw_next(&p->lex);
             sw_nest_enter(p, look.t.line);
@@ -2912,9 +2912,9 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
             return value;
         }
         if (look.t.kind == SW_ID) {
-            char qualified[SW_FUNCTION_NAME_SIZE];
-            SwStruct *sd = &p->structs[p->types[target].ref];
-            sw_static_name(qualified, sizeof(qualified), sd->name, &look.t);
+            char owner[48], qualified[SW_FUNCTION_NAME_SIZE];
+            sw_type_display(p, target, owner, sizeof(owner));
+            sw_static_name(qualified, sizeof(qualified), owner, &look.t);
             SwFunc *method = sw_func(p, qualified);
             if (method) {
                 p->lex = look;
