@@ -1919,7 +1919,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int declared = SW_TYPE_INVALID;
     SwLexer look = p->lex;
     sw_next(&look);
-    if (source.kind == SW_T_ENUMERATED || (op == SW_REDUCE && !strcmp(look.t.text, ","))) {
+    if ((source.kind == SW_T_ENUMERATED || op == SW_REDUCE) && p->lex.t.kind == SW_ID && !strcmp(look.t.text, ",")) {
         if (op != SW_MAP && op != SW_COMPACT_MAP && op != SW_REDUCE)
             sw_die(line, "expected map or compactMap on enumerated elements");
         if (p->lex.t.kind != SW_ID) sw_die(line, "expected an offset binding");
@@ -1971,6 +1971,16 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         uint16_t src = sw_sequence_address(p, input, i, item.n, line);
         for (int j = 0; j < item.n; j++)
             item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    }
+    if (source.kind == SW_T_ENUMERATED && (!second[0] || op == SW_REDUCE)) {
+        if (item.n >= SW_MAX_WIRES) sw_die(line, "enumerated tuple exceeds wire limit");
+        int types[] = {SW_TYPE_INT, elem};
+        char labels[][48] = {"offset", "element"};
+        elem = sw_tuple_type(p, types, labels, 2, line);
+        memmove(item.w + 1, item.w, item.n * sizeof(item.w[0]));
+        item.w[0] = i;
+        item.n++;
+        item.type = elem;
     }
     unsigned saved = p->var_count;
     char hidden[SW_MAX_VARS];
