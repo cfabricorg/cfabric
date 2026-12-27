@@ -18238,7 +18238,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                 noemit++;
                 CppValue pv = lower_expr(cd->init->args[0]);
                 noemit--;
-                et = pv.type;
+                et = narrow_literal_type(decay_type(&pv.type), cd->init->args[0]);
             }
             type = cpp_type_scalar(TY_VOID);
             type.struct_id = cpp_make_seq_struct_for(et, 4);
@@ -19536,8 +19536,55 @@ static void push_global_vars(void) {
 
 static bool core_lowered_once[MAX_CORES];
 
+/* Plain-auto return deduction must happen before core registration:
+ * the hidden out-parameter for struct returns is baked into the core
+ * signature (num_params/param_types) at registration, which runs
+ * before lower_function. Probe with dummy parameter vars (types only)
+ * and restore all caller lowering state afterwards. */
+static void deduce_plain_auto_ret(CppFunction *fn) {
+    if (!fn->ret.is_auto || fn->ret.is_decltype_auto || fn->ret.dt_expr ||
+        fn->is_tpl_prototype)
+        return;
+    if (!strcmp(fn->name, "main") && fn->ns[0] == '\0') return;
+    CppExpr *rex = lambda_first_return_expr(fn->body);
+    if (!rex) {
+        fn->ret = cpp_type_scalar(TY_VOID);
+        return;
+    }
+    int saved_nvars = nvars;
+    int saved_ns = cur_fn_ns;
+    int saved_this = cur_this_struct;
+    CppFunction *saved_fn = cur_fn;
+    bool pushed_globals = false;
+    if (nvars == 0) {
+        push_global_vars();
+        pushed_globals = true;
+    }
+    cur_fn_ns = fn->ns_id;
+    cur_this_struct = fn->this_struct;
+    cur_fn = fn;
+    for (int i = 0; i < fn->nparams; i++) {
+        if (!fn->params[i].name[0]) continue;
+        CppVar *dv = var_push(fn->params[i].name, fn->params[i].type);
+        dv->off = stack_alloc(8, 8);
+    }
+    {
+        int saved_noemit7 = noemit;
+        noemit++;
+        CppValue pv = lower_expr(rex);
+        noemit = saved_noemit7;
+        fn->ret = narrow_literal_type(lambda_strip_ref_type(pv.type), rex);
+    }
+    (void)pushed_globals;
+    nvars = saved_nvars;
+    cur_fn_ns = saved_ns;
+    cur_this_struct = saved_this;
+    cur_fn = saved_fn;
+}
+
 static void register_function_core(CppFunction *fn) {
     if (fn->core >= 0) return;
+    deduce_plain_auto_ret(fn);
     /* dedup duplicate instantiations by mangled name: two CppFunction
      * entries for the same instantiation must share one core, or
      * hosted-object output emits duplicate symbols */
