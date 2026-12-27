@@ -879,7 +879,13 @@ additional native libraries still use the host linker. Use
 wrappers directly. Object output still combines the V code and its wrappers
 into one relocatable object.
 
-CFabric caches compiled C helpers, generated header wrappers and C layout probes
+Use `--v-cc=cfabric` on arm64 or x64 to compile header wrappers, layout
+probes and C source inputs with CFabric's own frontend. Each helper runs
+in a separate compiler process so it cannot overwrite the active V IR.
+Object builds with wrappers use `ld -r` to combine the objects. The default
+`--v-cc=cc` retains host compiler support for platform headers and flags.
+
+With the host driver, CFabric caches compiled C helpers, generated header wrappers and C layout probes
 in a private per-user directory under `TMPDIR` (default `/tmp`). Set
 `CF_V_CACHE` to an absolute, private
 directory to choose a different location or to `0` to disable reuse.

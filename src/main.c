@@ -1766,17 +1766,17 @@ static int merge_v_header_bridges(const char *path, size_t count) {
     char **args = calloc(count + 10, sizeof(*args));
     if (!args) cf_die(0, "cannot allocate V C header linker arguments");
     size_t argc = 0;
-    args[argc++] = "cc";
-    args[argc++] = "-nostdlib";
+    args[argc++] = v_c_compiler ? "ld" : "cc";
+    if (!v_c_compiler) args[argc++] = "-nostdlib";
 #ifdef __APPLE__
     if (g_cf.target_arch == ARCH_X64) {
         args[argc++] = "-arch";
         args[argc++] = "x86_64";
     }
 #else
-    args[argc++] = "-no-pie";
+    if (!v_c_compiler) args[argc++] = "-no-pie";
 #endif
-    args[argc++] = "-Wl,-r";
+    args[argc++] = v_c_compiler ? "-r" : "-Wl,-r";
     args[argc++] = (char *)path;
     size_t first_object = argc;
     int result = compile_v_bridges(directory, count, args + first_object);
@@ -2052,6 +2052,8 @@ static int link_hosted(char *const base[], const char *dir) {
         /* V's math module also requests the driver's default math library. */
         if (first_lib < argc && !strcmp(v_inputs[i], "-lm")) continue;
         const char *object = v_link_source_object(v_inputs[i]);
+        if (v_c_compiler && !object && v_is_link_source(v_inputs[i]))
+            cf_die(0, "V: CFabric failed to compile link input '%s'", v_inputs[i]);
         args[first_lib + cflags + used++] = (char *)(object ? object : v_inputs[i]);
     }
     artifacts = used;

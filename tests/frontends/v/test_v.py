@@ -7506,6 +7506,23 @@ fn main() {}
     assert failed.returncode and "unsupported C ABI type" in failed.stderr, failed
 
 
+def test_native_c_helpers():
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        (directory / "answer.h").write_text("static inline int add_one(int n) { return n + 1; }\n")
+        (directory / "twice.c").write_text("int twice(int n) { return n * 2; }\n")
+        entry = directory / "main.v"
+        entry.write_text("""
+module main
+#include "@DIR/answer.h"
+#flag @DIR/twice.c
+fn C.add_one(int) int
+fn C.twice(int) int
+fn main() { assert C.twice(C.add_one(20)) == 42 }
+""")
+        run(CFABRIC, "--v-cc=cfabric", entry)
+
+
 def test_module_object():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -7911,6 +7928,7 @@ def main():
     test_channel_handoff()
     test_c_callbacks()
     test_c_exports()
+    test_native_c_helpers()
     test_module_object()
     test_shared_library_runtime()
     if args.v3d:

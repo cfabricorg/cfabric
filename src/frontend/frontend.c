@@ -8,6 +8,9 @@
 #include "vala/cli.h"
 #endif
 
+#if CF_FRONTEND_V
+#include "v/cbridge.h"
+#endif
 #include <strings.h>
 
 typedef struct {
@@ -97,6 +100,15 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
     }
 #endif
 #if CF_FRONTEND_V
+    if (!strncmp(argv[*index], "--v-cc=", 7)) {
+        const char *driver = argv[*index] + 7;
+        if (!strcmp(driver, "cc")) v_c_compiler = NULL;
+#if CF_FRONTEND_C
+        else if (!strcmp(driver, "cfabric")) v_c_compiler = argv[0];
+#endif
+        else cf_die(0, "expected --v-cc=cc or cfabric (requires the C frontend)");
+        return CF_FRONTEND_HANDLED;
+    }
     if (!strcmp(argv[*index], "--help-v")) {
         fprintf(stderr,
             "CFabric V options\n"
@@ -108,6 +120,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
             "  --exe -o <path>          Emit a native executable\n"
             "  -c -o <path>             Emit a native object (can be archived with ar)\n"
             "  -shared -o <path>        Link a native shared library\n"
+            "  --v-cc=cc|cfabric        Select the compiler for V C helpers (default cc)\n"
             "  CF_V_CACHE               Private absolute C object cache directory, or 0 to disable\n"
             "\n"
             "Standard library lookup after project modules:\n"

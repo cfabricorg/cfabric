@@ -232,7 +232,8 @@ static void publish(VCacheEntry *entry) {
 bool v_start_cc(VCCJob *job, char **args, size_t argc, const char *source, const char *object, bool generated) {
     cf_safe_check_exec(args[0]);
     *job = (VCCJob){0};
-    VCacheEntry *entry = calloc(1, sizeof(*entry));
+    /* CFabric does not emit the host driver's -MD/-MF dependency file. */
+    VCacheEntry *entry = !strcmp(args[0], "cc") ? calloc(1, sizeof(*entry)) : NULL;
     if (entry) {
         entry->generated = generated;
         if (!clock_gettime(CLOCK_REALTIME, &entry->start) && cache_path(entry, args, argc, source)) {

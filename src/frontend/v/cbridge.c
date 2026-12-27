@@ -153,6 +153,35 @@ size_t v_header_bridge_units(void) {
     return unit_count + (library_hooks[0][0] || library_hooks[1][0]);
 }
 
+const char *v_c_compiler;
+
+static size_t c_driver_args(char **args, bool generated) {
+    size_t argc = 0;
+    if (v_c_compiler) {
+        if (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_ARM64)
+            cf_die(0, "V: native C helpers require x64 or arm64");
+        args[argc++] = (char *)v_c_compiler;
+        args[argc++] = g_cf.target_arch == ARCH_X64 ? "--arch=x64" : "--arch=arm64";
+        if (generated) args[argc++] = "-fPIC";
+        return argc;
+    }
+    args[argc++] = "cc";
+    if (generated) {
+        args[argc++] = "-std=gnu99";
+        args[argc++] = "-Werror=implicit-function-declaration";
+        /* Bridge wrappers pass V callbacks as ABI-compatible void pointers. */
+        args[argc++] = "-Wno-incompatible-pointer-types";
+        args[argc++] = "-fPIC";
+    }
+#ifdef __APPLE__
+    if (g_cf.target_arch == ARCH_X64) {
+        args[argc++] = "-arch";
+        args[argc++] = "x86_64";
+    }
+#endif
+    return argc;
+}
+
 bool v_spawn_native_c(const char *source, const char *object, VCCJob *job) {
     size_t includes = g_cf.inc_dir_count, defines = g_cf.cli_def_count;
     size_t flag_count, pkg_count;
@@ -160,20 +189,7 @@ bool v_spawn_native_c(const char *source, const char *object, VCCJob *job) {
     char *const *pkg_flags = cf_pkg_config_cflags(g_cf.packages, &pkg_count);
     char **args = calloc(16 + includes * 2 + defines + flag_count + pkg_count, sizeof(*args));
     if (!args) cf_die(0, "cannot allocate V C header compiler arguments");
-    size_t argc = 0;
-    args[argc++] = "cc";
-    args[argc++] = "-std=gnu99";
-    args[argc++] = "-Werror=implicit-function-declaration";
-    /* Bridge wrappers forward V callbacks (void*-typed params) to typed C
-     * function pointers; the conversion is ABI-identical. */
-    args[argc++] = "-Wno-incompatible-pointer-types";
-    args[argc++] = "-fPIC";
-#ifdef __APPLE__
-    if (g_cf.target_arch == ARCH_X64) {
-        args[argc++] = "-arch";
-        args[argc++] = "x86_64";
-    }
-#endif
+    size_t argc = c_driver_args(args, true);
     for (size_t i = 0; i < includes; i++) {
         args[argc++] = "-I";
         args[argc++] = g_cf.inc_dirs[i];
@@ -232,7 +248,7 @@ void v_start_link_source_compiles(void) {
     uint64_t flag_hash = hash_flags(cflags, flags);
     for (size_t i = 0; i < count; i++) {
         const char *source = artifacts[i];
-        if (source[0] != '/' || !v_is_link_source(source)) continue;
+        if ((!v_c_compiler && source[0] != '/') || !v_is_link_source(source)) continue;
         bool seen = false;
         for (size_t j = 0; j < link_source_compiles.count; j++)
             if (!strcmp(link_source_compiles.data[j].source, source)) { seen = true; break; }
@@ -243,17 +259,12 @@ void v_start_link_source_compiles(void) {
         if (fd < 0) continue;
         close(fd);
         snprintf(object, sizeof(object), "%s", pattern);
-        char **args = calloc(13 + flags, sizeof(*args));
+        char **args = calloc(14 + flags, sizeof(*args));
         if (!args) cf_die(0, "cannot allocate V C link source arguments");
-        size_t argc = 0;
-        args[argc++] = "cc";
+        size_t argc = c_driver_args(args, false);
+        if (v_c_compiler && !strcmp(strrchr(source, '.'), ".m"))
+            args[argc++] = "--objc-compiler=cfabric";
         for (size_t f = 0; f < flags; f++) args[argc++] = cflags[f];
-#ifdef __APPLE__
-        if (g_cf.target_arch == ARCH_X64) {
-            args[argc++] = "-arch";
-            args[argc++] = "x86_64";
-        }
-#endif
         VCCJob job;
         bool started = v_start_cc(&job, args, argc, source, object, false);
         free(args);

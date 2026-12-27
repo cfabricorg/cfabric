@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
+extern const char *v_c_compiler; /* NULL selects the host C compiler. */
 void v_reset_header_bridges(void);
 void v_add_library_hook(const char *name, bool startup);
 void v_group_header_bridges(const VProgram *program);
