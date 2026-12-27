@@ -1206,12 +1206,23 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
             for (;;) {
                 if (npats == SW_MAX_FIELDS)
                     sw_die(cline, "too many patterns in one case");
-                if (sw_is_string(p, scrut.type) &&
+                int optional_string = p->lex.t.kind == SW_STR && sw_is_optional(p, scrut.type) &&
+                                      sw_is_string(p, p->types[scrut.type].inner);
+                if ((optional_string || sw_is_string(p, scrut.type)) &&
                     !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "_") ||
                       !strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))) {
                     if (binds.count) sw_die(cline, "inconsistent case bindings");
-                    SwVal pattern = sw_convert(p, sw_typed_expr(p, scrut.type), scrut.type, cline);
-                    uint16_t cond = sw_string_compare(p, scrut, pattern, "==", cline).w[0];
+                    SwVal subject = scrut;
+                    if (optional_string) {
+                        subject.type = p->types[scrut.type].inner;
+                        subject.n = 2;
+                        subject.w[0] = scrut.w[1];
+                        subject.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, scrut.w[2], sw_const(0), scrut.w[0], 0);
+                    }
+                    SwVal pattern = sw_convert(p, sw_typed_expr(p, subject.type), subject.type, cline);
+                    uint16_t cond = sw_string_compare(p, subject, pattern, "==", cline).w[0];
+                    if (optional_string)
+                        cond = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, scrut.w[0], cond, WIRE_NONE, 0);
                     matched = npats ? sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, matched, cond, WIRE_NONE, 0) : cond;
                     npats++;
                     if (!sw_accept_sym(p, ",")) break;

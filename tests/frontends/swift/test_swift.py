@@ -9742,6 +9742,28 @@ print(Double("3\0x") == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_string_case():
+    source = r"""func check(_ value: String?) -> Int {
+    switch value {
+    case "yes", "on": return 1
+    case "": return 2
+    case nil: return 3
+    default: return 4
+    }
+}
+print(check("on"))
+print(check(""))
+print(check(nil))
+print(check("other"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n2\n3\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13186,6 +13208,7 @@ def run_fast_tier(s2_cases):
     check_int_exact()
     check_double_string()
     check_parse_double()
+    check_optional_string_case()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
