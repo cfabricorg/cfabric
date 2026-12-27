@@ -6,6 +6,8 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "recursive": ("long fib(long n){if(n<2)return n;return fib(n-1)+fib(n-2);}",
+                  [".func", "call (", "%result"]),
     "atomic": ("""int f(int *g, int *expected) {
         __atomic_store_n(g, 9, 3);
         int a = __atomic_fetch_add(g, 2, 4);

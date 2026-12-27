@@ -309,3 +309,58 @@ static void emit_ptx_atomic(uint32_t idx, const Node *n, const char *core) {
         gpu_printf("    cvt.u64.u%u %%r%u, %s0;\n", bits, idx, tmp);
     gpu_printf("  }\n");
 }
+
+static bool s_ptx_function;
+
+static void ptx_signature(unsigned cid) {
+    gpu_printf(".func (.reg .b64 %%result) cf_fn_%u(.reg .b64 %%cf_globals, .reg .b64 %%global_id", cid);
+    for (unsigned j = 0; j < g_cf.cores[cid].num_params; j++)
+        gpu_printf(", .reg .b64 %%arg%u", j);
+    gpu_printf(")");
+}
+
+static void ptx_call(uint32_t idx, const Node *n, const char *core) {
+    unsigned count = n->aux;
+    if (idx < count || n->in2 != WIRE_NONE) reject(n->op, idx, core, n);
+    for (unsigned j = idx - count; j < idx; j++) {
+        const Node *arg = &g_cf.nodes[j];
+        if (arg->op != OP_ARG || arg->in0 == WIRE_NONE || (arg->flags & FLAG_DEAD))
+            cf_die(0, "GPU/CUDA: missing argument in '%s'", core);
+    }
+    if (n->op == OP_CORE_TAIL) {
+        if ((unsigned)n->imm != s_cur_core || count != s_num_params) reject(n->op, idx, core, n);
+        for (unsigned j = 0; j < count; j++)
+            gpu_printf("  mov.b64 %%slot%u, %%r%u;\n", j, g_cf.nodes[idx - count + j].in0);
+        gpu_printf("  bra $restart;\n");
+        return;
+    }
+    bool indirect = n->op == OP_CALL_IND;
+    bool found = false;
+    for (unsigned c = 0; c < g_cf.core_count; c++) {
+        if (!indirect && c != (unsigned)n->imm) continue;
+        if (!s_emit_core[c] || g_cf.cores[c].num_params != count || g_cf.cores[c].is_variadic) continue;
+        if (indirect) gpu_printf("  setp.eq.u64 %%p0, %%r%u, %u;\n  @%%p0 ", n->in0, c + 1);
+        gpu_printf("  call (%%r%u), cf_fn_%u, (%%cf_globals, %%global_id", idx, c);
+        for (unsigned j = idx - count; j < idx; j++) gpu_printf(", %%r%u", g_cf.nodes[j].in0);
+        gpu_printf(");\n");
+        found = true;
+    }
+    if (!found) reject(n->op, idx, core, n);
+}
+
+static void ptx_registers(const IPCore *core) {
+    unsigned slots = core->num_params + 1u;
+    bool frame = false;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_STACK_ADDR) frame = true;
+        if ((n->op == OP_FFLOP_WR || n->op == OP_FFLOP_RD) && (unsigned)n->imm >= slots)
+            slots = (unsigned)n->imm + 1u;
+    }
+    if (frame) gpu_printf("  .local .align 16 .b8 cf_frame[%u];\n", core->local_mem_bytes ? core->local_mem_bytes : 16u);
+    gpu_printf("  .reg .b64 %%addr, %%slot<%u>;\n  .reg .b32 %%t<8>;\n", slots);
+    gpu_printf("  .reg .pred %%p<%u>;\n  .reg .b64 %%r<%u>;\n", core->end_node + 1u, core->end_node + 1u);
+    s_cur_core = (unsigned)(core - g_cf.cores);
+    s_num_params = core->num_params;
+}

@@ -715,10 +715,8 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
              * parameter that is also assigned later still reads its initial
              * value first (the old "slot is written => never an arg" rule was
              * wrong for bk_pop64 and broke device-side calls). */
-            if (s_ptx && s_local_slot[slot])
+            if (s_ptx)
                 gpu_printf("  mov.b64 %s, %%slot%u;\n", d, slot);
-            else if (s_ptx)
-                gpu_printf("  ld.u64 %s, [%%cf_args + %u];\n", d, slot * 8u);
             else if (is_fp((uint16_t)idx)) {
                 char src[64], val[160];
                 snprintf(src, sizeof(src), "cf_locals[%u]", slot);
@@ -1147,7 +1145,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_CORE_CALL: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) { ptx_call(idx, n, core); return; }
         if (n->imm < 0 || n->imm >= (int32_t)g_cf.core_count ||
             !g_cf.cores[n->imm].is_defined || !s_emit_core[n->imm])
             reject(n->op, idx, core, n);
@@ -1157,7 +1155,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_CORE_TAIL: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) { ptx_call(idx, n, core); return; }
         if (n->imm < 0 || n->imm >= (int32_t)g_cf.core_count ||
             !g_cf.cores[n->imm].is_defined || !s_emit_core[n->imm])
             reject(n->op, idx, core, n);
@@ -1166,7 +1164,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_CALL_IND: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) { ptx_call(idx, n, core); return; }
         char pw[32]; reg(pw, sizeof(pw), n->in0);
         bool first = true;
         for (uint32_t c = 0; c < g_cf.core_count; c++) {
@@ -1183,11 +1181,19 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_CORE_ADDR:
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            gpu_printf("  mov.u64 %%r%u, %u;\n", idx, (unsigned)n->imm + 1u);
+            return;
+        }
         gpu_printf("  r%u = 0x%llxULL;\n", idx,
                    (unsigned long long)((uint32_t)n->imm + 1u));
         return;
     case OP_RET: {
+        if (s_ptx && s_ptx_function) {
+            reg(a, sizeof(a), n->in0);
+            gpu_printf("  mov.b64 %%result, %s;\n  ret;\n", a);
+            return;
+        }
         char rv[32];
         if (s_c && s_call_wire_count) {
             gpu_printf("  if (cf_sp > 0) {\n");
@@ -1482,20 +1488,36 @@ static void emit_core(const IPCore *core) {
                        "    switch (pc) {\n", begin);
     } else if (s_ptx) {
         if (s_ptx_shared) gpu_printf(".shared .align 16 .b8 cf_scratch[16384];\n");
+        for (unsigned c = 0; c < g_cf.core_count; c++) {
+            if (!s_emit_core[c] || !s_core_is_callee[c]) continue;
+            ptx_signature(c);
+            gpu_printf(";\n");
+        }
+        s_ptx_function = true;
+        for (unsigned c = 0; c < g_cf.core_count; c++) {
+            if (!s_emit_core[c] || !s_core_is_callee[c]) continue;
+            const IPCore *fn = &g_cf.cores[c];
+            ptx_signature(c);
+            gpu_printf(" {\n");
+            ptx_registers(fn);
+            for (unsigned j = 0; j < fn->num_params; j++)
+                gpu_printf("  mov.b64 %%slot%u, %%arg%u;\n", j, j);
+            gpu_printf("$restart:\n");
+            for (unsigned i = fn->start_node; i < fn->end_node; i++)
+                emit_node(i, &g_cf.nodes[i], fn->name);
+            gpu_printf("}\n\n");
+        }
+        s_ptx_function = false;
         gpu_printf(".entry cf_k_%u (.param .u64 cf_args, .param .u64 cf_globals) {\n", cid);
-        if (s_ptx_local) gpu_printf("  .local .align 16 .b8 cf_frame[%u];\n", s_local_frame_stride);
-        gpu_printf("  .reg .b64 %%cf_args, %%cf_globals");
-        for (uint32_t i = 0; i < g_cf.node_count; i++)
-            if (s_used[i]) gpu_printf(", %%r%u", i);
-        gpu_printf(";\n  .reg .pred %%p<%u>;\n", g_cf.node_count + 2u);
-        gpu_printf("  .reg .b32 %%t<8>;\n  .reg .b64 %%addr, %%global_id, %%slot<%u>;\n"
+        ptx_registers(core);
+        gpu_printf("  .reg .b64 %%cf_args, %%cf_globals, %%global_id;\n"
                    "  mov.u32 %%t0, %%ctaid.x;\n  mov.u32 %%t1, %%ntid.x;\n"
                    "  mov.u32 %%t2, %%tid.x;\n  mul.wide.u32 %%global_id, %%t0, %%t1;\n"
-                   "  cvt.u64.u32 %%addr, %%t2;\n  add.u64 %%global_id, %%global_id, %%addr;\n",
-                   max_slot + 1u);
-        gpu_printf("  ld.param.u64 %%cf_args, [cf_args];\n  ld.param.u64 %%cf_globals, [cf_globals];\n");
+                   "  cvt.u64.u32 %%addr, %%t2;\n  add.u64 %%global_id, %%global_id, %%addr;\n"
+                   "  ld.param.u64 %%cf_args, [cf_args];\n  ld.param.u64 %%cf_globals, [cf_globals];\n");
         for (unsigned i = 0; i < s_num_params; i++)
-            if (s_local_slot[i]) gpu_printf("  ld.global.u64 %%slot%u, [%%cf_args + %u];\n", i, i * 8u);
+            gpu_printf("  ld.global.u64 %%slot%u, [%%cf_args + %u];\n", i, i * 8u);
+        gpu_printf("$restart:\n");
     } else {
         if (s_msl)
             gpu_printf("kernel void cf_k_%u(CF_DEVICE uint64_t *cf_args, CF_DEVICE uchar *cf_globals,\n"
@@ -1781,15 +1803,18 @@ void cf_gpu_emit_source(void) {
     if (s_ptx) {
         unsigned sm = 70;
         s_ptx_shared = s_ptx_local = false;
-        const IPCore *entry = &g_cf.cores[s_entry_core];
-        for (uint32_t i = entry->start_node; i < entry->end_node; i++) {
-            const Node *n = &g_cf.nodes[i];
-            if (n->op == OP_STACK_ADDR && !(n->flags & FLAG_DEAD)) s_ptx_local = true;
-            if (n->op != OP_EXTERN_CALL || (n->flags & FLAG_DEAD)) continue;
-            const char *name = g_cf.externs[n->imm].name;
-            if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;
-            if (!strncmp(name, "cf_cuda_mma_", 12) || !strcmp(name, "cf_cuda_to_bf16") ||
-                !strcmp(name, "cf_cuda_pack_bf16") || !strcmp(name, "cf_cuda_pack_f16")) sm = 80;
+        for (unsigned c = 0; c < g_cf.core_count; c++) {
+            if (!s_emit_core[c]) continue;
+            const IPCore *entry = &g_cf.cores[c];
+            for (uint32_t i = entry->start_node; i < entry->end_node; i++) {
+                const Node *n = &g_cf.nodes[i];
+                if (n->op == OP_STACK_ADDR && !(n->flags & FLAG_DEAD)) s_ptx_local = true;
+                if (n->op != OP_EXTERN_CALL || (n->flags & FLAG_DEAD)) continue;
+                const char *name = g_cf.externs[n->imm].name;
+                if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;
+                if (!strncmp(name, "cf_cuda_mma_", 12) || !strcmp(name, "cf_cuda_to_bf16") ||
+                    !strcmp(name, "cf_cuda_pack_bf16") || !strcmp(name, "cf_cuda_pack_f16")) sm = 80;
+            }
         }
         gpu_printf("// CFabric PTX - generated, do not edit\n");
         gpu_printf(".version 7.0\n.target sm_%u\n.address_size 64\n\n", sm);
