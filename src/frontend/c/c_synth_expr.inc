@@ -2576,12 +2576,12 @@ void cf_require_dynamic_stack(int line) {
          g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_RV32 &&
          g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_MIPS32 &&
          g_cf.target_arch != ARCH_OR1K && g_cf.target_arch != ARCH_S390X &&
-         g_cf.target_arch != ARCH_SH2 &&
+         g_cf.target_arch != ARCH_SH2 && g_cf.target_arch != ARCH_LOONGARCH64 &&
          g_cf.target_arch != ARCH_JVM &&
          g_cf.target_arch != ARCH_LLVM) ||
         (g_cf.cli_flags & CLI_VERILOG))
         cf_die(line, "run-time stack storage requires the native ARM64, ARM32, RV32, "
-                     "PPC32, MIPS32, OR1K, s390x or x86-64 emitter, or the JVM or LLVM target");
+                     "PPC32, MIPS32, OR1K, s390x, LoongArch64 or x86-64 emitter, or the JVM or LLVM target");
     if (!s_cur_core) cf_die(line, "run-time stack storage requires a function body");
     s_cur_core->dynamic_stack = true;
 }
