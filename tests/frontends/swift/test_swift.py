@@ -8023,6 +8023,35 @@ print(row.x == nil, row.y == nil, row.id)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_lock_guard():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+final class Counter {
+    let lock = NSLock()
+    var n: Int = 0
+    func add(_ x: Int?) {
+        lock.withLock {
+            guard var value = x, value > 0 else { return }
+            value += 1
+            n += value
+        }
+        print(n)
+    }
+}
+let counter = Counter()
+counter.add(nil)
+counter.add(0)
+counter.add(3)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\n0\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11369,6 +11398,7 @@ def run_fast_tier(s2_cases):
     check_alias_init()
     check_local_mutation()
     check_optional_memberwise()
+    check_lock_guard()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

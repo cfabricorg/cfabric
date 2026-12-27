@@ -1663,7 +1663,20 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
     if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
         if (p->transform_core == p->core)
             sw_die(tok.line, "nested return in transform closure is unsupported");
-        if (p->in_locked_body) sw_die(tok.line, "withLock only supports a final return");
+        if (p->in_locked_body) {
+            SwLockScope *lock = p->in_locked_body;
+            sw_next(&p->lex);
+            if (!sw_accept_sym(p, ";") && strcmp(p->lex.t.text, "}"))
+                sw_die(tok.line, "withLock only supports a final value return");
+            if (!lock->early_return) lock->unlock = cf_new_label(tok.line);
+            lock->early_return = 1;
+            if (p->has_deinit)
+                for (SwCleanup *s = p->cleanup; s && s != lock->cleanup; s = s->outer)
+                    sw_release_temps(p, s, tok.line);
+            sw_release_locals(p, lock->first, tok.line);
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, lock->unlock);
+            return;
+        }
         if (p->in_continuation) sw_die(tok.line, "return inside a continuation closure is unsupported");
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_EOF ||
@@ -1679,7 +1692,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "guard")) {
-        if (p->in_top_level) sw_die(tok.line, "guard requires a function");
+        if (p->in_top_level && !p->in_locked_body) sw_die(tok.line, "guard requires a function");
         sw_next(&p->lex);
         uint32_t fail = cf_new_label(tok.line);
         uint32_t success = cf_new_label(tok.line);

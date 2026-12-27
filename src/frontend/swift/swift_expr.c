@@ -2437,7 +2437,9 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
         unsigned saved = p->var_count;
         int floor = p->break_floor;
         p->break_floor = p->break_depth;
-        p->in_locked_body++;
+        SwLockScope *outer = p->in_locked_body;
+        SwLockScope scope = {.cleanup = p->cleanup, .first = saved};
+        p->in_locked_body = &scope;
         SwVal result = sw_void_value();
         int statements = 0;
         while (!sw_accept_sym(p, "}")) {
@@ -2454,7 +2456,7 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
             }
             if (statements || (t.kind == SW_ID &&
                 (!strcmp(t.text, "let") || !strcmp(t.text, "var") ||
-                 !strcmp(t.text, "if") || !strcmp(t.text, "for") ||
+                 !strcmp(t.text, "if") || !strcmp(t.text, "for") || !strcmp(t.text, "guard") ||
                  !strcmp(t.text, "while") || !strcmp(t.text, "switch") ||
                  sw_assignment_ahead(&p->lex, 1)))) {
                 sw_stmt(p);
@@ -2466,7 +2468,16 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
             }
             statements++;
         }
-        p->in_locked_body--;
+        p->in_locked_body = outer;
+        if (scope.early_return && result.type != SW_TYPE_VOID)
+            sw_die(line, "bare return in a value-producing withLock closure");
+        if (result.type >= 0 && sw_managed_type(p, result.type)) {
+            sw_retain_value(p, result, line);
+            sw_owned_result(p, result, line);
+        }
+        sw_release_locals(p, saved, line);
+        if (scope.early_return)
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.unlock);
         p->var_count = saved;
         p->break_floor = floor;
         sw_lock_operation(p, lock, "unlock", line);

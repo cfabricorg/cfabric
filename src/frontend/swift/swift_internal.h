@@ -530,6 +530,13 @@ typedef struct SwCleanup {
 } SwCleanup;
 
 typedef struct {
+    SwCleanup *cleanup;
+    unsigned first;
+    uint32_t unlock;
+    int early_return;
+} SwLockScope;
+
+typedef struct {
     SwLexer lex;
     IPCore *core;
     SwVar vars[SW_MAX_VARS];
@@ -651,7 +658,7 @@ typedef struct {
     int imports_notifications, imports_observation, imports_power;
     int in_top_level;
     int in_continuation;
-    int in_locked_body;
+    SwLockScope *in_locked_body;
     int awaiting, try_mode;
     int track_uniqueness;
     int *task_failure;
