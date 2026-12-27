@@ -93,7 +93,27 @@ static SwVal sw_request_authorization(SwiftParser *p, uint16_t center, int line)
     return sw_effect_result(p, (SwVal){.type = effect, .n = 2, .w = {ok, granted}}, p->try_mode, line);
 }
 
+static uint16_t sw_await_object(SwiftParser *p, uint16_t receiver, const char *selector, int line) {
+    if (!p->awaiting) sw_die(line, "async call requires await");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    uint16_t context;
+    uint16_t block = sw_completion_block(p, &p->object_completion_core, &context, line);
+    sw_objc_send(p, NULL, selector, receiver, &block, 1);
+    return sw_wait_completion(p, context, line);
+}
+
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "notificationSettings")) {
+        uint16_t obj = sw_await_object(p, v.w[0], "getNotificationSettingsWithCompletionHandler:", line);
+        SwVal settings = {.type = sw_type_intern(p, SW_T_NOTIFICATION_SETTINGS, 0, 0), .n = 1, .w = {obj}};
+        sw_owned_result(p, settings, line);
+        return settings;
+    }
+    if (p->types[v.type].kind == SW_T_NOTIFICATION_SETTINGS && !strcmp(field, "authorizationStatus")) {
+        int type = sw_named_type(p, "UNAuthorizationStatus");
+        return (SwVal){.type = type, .n = 1, .w = {sw_objc_send(p, NULL, "authorizationStatus", v.w[0], NULL, 0)}};
+    }
     uint16_t flag;
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "requestAuthorization"))
         return sw_request_authorization(p, v.w[0], line);

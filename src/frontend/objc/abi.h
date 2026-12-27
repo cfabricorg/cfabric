@@ -120,6 +120,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"bundleWithPath:", "NSBundle", '@', "@", false},
         {"load", NULL, 'B', "", false},
         {"requestAuthorizationWithOptions:completionHandler:", NULL, 'v', "Q@", false},
+        {"getNotificationSettingsWithCompletionHandler:", NULL, 'v', "@", false},
+        {"authorizationStatus", NULL, 'q', "", false},
         {"currentNotificationCenter", "UNUserNotificationCenter", '@', "", false},
         {"supportsContentExtensions", NULL, 'B', "", false},
         {"arrayWithObjects:count:", "NSArray", '@', "@Q", false},

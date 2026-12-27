@@ -128,6 +128,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.json_date_strategy = p.imports_foundation && strstr(source, "dateEncodingStrategy");
     if (p.imports_foundation && (strstr(source, "Locale") || strstr(source, "DateFormatter") || strstr(source, "Calendar") || strstr(source, "NSRegularExpression") || strstr(source, "URLSession") || strstr(source, "Process") || strstr(source, "Pipe") || strstr(source, "Dispatch"))) p.has_deinit = 1;
     /* Uniqueness queries need counts even for classes without deinitializers. */
+    if (p.imports_notifications) p.has_deinit = 1;
     if (p.track_uniqueness && !sw_func(&p, "isKnownUniquelyReferenced")) p.has_deinit = 1;
     else p.track_uniqueness = 0;
     sw_trace_phase("fields");
@@ -336,7 +337,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     sw_emit_json_encoders(&p);
     sw_emit_array_refs(&p);
     sw_emit_task_key(&p);
-    sw_emit_authorization_callback(&p);
+    sw_emit_completion_callbacks(&p);
     sw_emit_cap_bodies(&p);
 
     sw_trace_phase("codegen");

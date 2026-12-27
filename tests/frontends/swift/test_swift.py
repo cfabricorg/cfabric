@@ -1424,6 +1424,8 @@ let yes = try! await center.requestAuthorization(options: [.alert, .sound])
 let no = try! await center.requestAuthorization(options: [.badge])
 let failure = try? await center.requestAuthorization(options: [])
 print(yes, no, failure == nil)
+let status = await center.notificationSettings().authorizationStatus
+print(status == .authorized)
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);
@@ -1450,18 +1452,23 @@ static void request(void *self, void *cmd, long options, void *handler) {
     block->invoke(block, 0, options == 0 ? self : (void *)0);
     _Block_release(block);
 }
+struct Reply { void *isa; long flags; void (*invoke)(void *, void *); };
+static void settings(void *self, void *cmd, struct Reply *reply) { reply->invoke(reply, self); }
+static long status(void *self, void *cmd) { return 2; }
 static int supported(void *self, void *cmd) { return 1; }
 void *testCenter(void) {
     void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestCenter", 0);
     class_addMethod(cls, sel_registerName("supportsContentExtensions"), (void *)supported, "B@:");
     class_addMethod(cls, sel_registerName("requestAuthorizationWithOptions:completionHandler:"), (void *)request, "v@:Q@?");
+    class_addMethod(cls, sel_registerName("getNotificationSettingsWithCompletionHandler:"), (void *)settings, "v@:@?");
+    class_addMethod(cls, sel_registerName("authorizationStatus"), (void *)status, "q@:");
     objc_registerClassPair(cls);
     return class_createInstance(cls, 0);
 }
 """)
         r = compiler("-o", exe, swift, bridge)
         assert r.returncode == 0, r.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\n"
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\n"
 
 
 def check_native_singletons():

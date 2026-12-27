@@ -187,6 +187,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UserDefaults"))
         return sw_type_intern(p, SW_T_USER_DEFAULTS, 0, 0);
+    if (p->imports_notifications && !strcmp(name, "UNNotificationSettings"))
+        return sw_type_intern(p, SW_T_NOTIFICATION_SETTINGS, 0, 0);
     if (p->imports_notifications && !strcmp(name, "UNUserNotificationCenter"))
         return sw_type_intern(p, SW_T_NOTIFICATION_CENTER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "ObjCBool"))

@@ -5544,6 +5544,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_DEFAULTS ||
+                            p->types[v.type].kind == SW_T_NOTIFICATION_SETTINGS ||
                             p->types[v.type].kind == SW_T_NOTIFICATION_CENTER)) {
             v = sw_system_member(p, v, field, line);
             continue;

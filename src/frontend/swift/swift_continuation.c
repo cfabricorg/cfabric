@@ -211,31 +211,43 @@ uint16_t sw_wait_completion(SwiftParser *p, uint16_t context, int line) {
     return load_word(context, 8);
 }
 
-void sw_emit_authorization_callback(SwiftParser *p) {
-    if (!p->authorization_core) return;
+static void emit_completion(SwiftParser *p, unsigned id, int object) {
+    if (!id) return;
     IPCore *saved = p->core;
-    IPCore *core = &g_cf.cores[p->authorization_core];
+    IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "__swift_authorization_completion");
+    snprintf(core->name, sizeof(core->name), "__swift_%s_completion", object ? "object" : "authorization");
     core->is_static = core->is_defined = true;
     core->ret_type = unit;
-    core->num_params = 3;
-    core->param_offset = cf_reserve_param_types(3);
-    for (int j = 0; j < 3; j++) {
-        g_cf.param_types[core->param_offset + j] = j == 1 ? (CType){.base = TY_U8} : ptr;
+    core->num_params = object ? 2 : 3;
+    core->param_offset = cf_reserve_param_types(core->num_params);
+    for (int j = 0; j < core->num_params; j++) {
+        g_cf.param_types[core->param_offset + j] = !object && j == 1 ? (CType){.base = TY_U8} : ptr;
         (void)sw_new_slot(core);
     }
     p->core = core;
     core->start_node = g_cf.node_count;
     uint16_t context = load_word(sw_read_slot(0), 32);
     uint16_t sem = load_word(context, 0);
-    store_word(context, 8, sw_actor_norm(sw_read_slot(1), 1, true));
-    store_word(context, 16, sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, sw_read_slot(2), WIRE_NONE, WIRE_NONE, 0));
+    if (object) {
+        /* The completion queue may drain its autorelease pool immediately. */
+        uint16_t value = sw_read_slot(1);
+        sw_objc_reference(p, value, 1);
+        store_word(context, 8, value);
+    } else {
+        store_word(context, 8, sw_actor_norm(sw_read_slot(1), 1, true));
+        store_word(context, 16, sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, sw_read_slot(2), WIRE_NONE, WIRE_NONE, 0));
+    }
     sw_extern_call(p, "dispatch_semaphore_signal", integer, &sem, 1, &ptr, 0);
     sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
     p->core = saved;
+}
+
+void sw_emit_completion_callbacks(SwiftParser *p) {
+    emit_completion(p, p->authorization_core, 0);
+    emit_completion(p, p->object_completion_core, 1);
 }
 
 /* A clock-only child of a first-result group can be fused into a timed
