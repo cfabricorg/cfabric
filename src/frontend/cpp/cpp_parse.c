@@ -8080,6 +8080,31 @@ static void parse_tu_items(bool in_block) {
                 if (tidx2 < 0)
                     cpp_die(line, "specialization of unknown variable template '%s'", slast);
                 CppTemplate *prim2 = &P->templates[tidx2];
+                /* repeated declarations of the same specialization share
+                 * one global; a later definition supplies the initializer */
+                for (int gi2 = 0; gi2 < P->nglobal; gi2++) {
+                    CppGlobal *og = &P->globals[gi2];
+                    if (og->var_tmpl != tidx2 || og->var_owner != prim2->var_owner ||
+                        og->var_nargs != prim2->nparams) continue;
+                    bool same2 = true;
+                    for (int j2 = 0; j2 < nsargs && j2 < 8; j2++) {
+                        if (sisval[j2]) {
+                            int64_t vv2 = 0;
+                            if (sexprs[j2]) eval_const(sexprs[j2], &vv2);
+                            if (og->var_vals[j2] != vv2) same2 = false;
+                        } else {
+                            char ka2[256], kb2[256];
+                            elem_key(&og->var_args[j2], ka2, sizeof(ka2));
+                            elem_key(&sargs[j2], kb2, sizeof(kb2));
+                            if (strcmp(ka2, kb2)) same2 = false;
+                        }
+                    }
+                    if (same2) {
+                        if (sinit) og->init = sinit;
+                        handled_spec = true;
+                        goto spec_done;
+                    }
+                }
                 CppGlobal *g = global_register();
                 snprintf(g->name, sizeof(g->name), "%s", slast);
                 g->ns_id = prim2->ns_id;

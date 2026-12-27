@@ -3538,9 +3538,12 @@ static CppValue wrap_call_result(CppFunction *fn, uint16_t w, int line) {
     (void)line;
     CppType ret = fn->ret;
     if (ret.is_ref) {
+        /* referred type as written: for `int*&` the result is an
+         * lvalue of type int* (stripping the written pointer would
+         * truncate the loaded value to int) */
         CppType lt = ret;
         lt.is_ref = 0;
-        if (ret.ptr > 0) lt.ptr--;
+        lt.ref_kind = 0;
         return make_lvalue(w, lt);
     }
     if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
@@ -8269,7 +8272,9 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         for (int i = 0; i < tmpl->nparams; i++)
             if (!tmpl->param_is_value[i] && !sb.has_type[i])
                 cpp_die(e->line, "cpp: missing template argument for '%s'", tmpl->name);
-        /* dedup */
+        /* dedup (prefer a global carrying an initializer: an explicit
+         * specialization definition over a bare declaration) */
+        int found_gi = -1;
         for (int gi = 0; gi < TU->nglobal; gi++) {
             CppGlobal *g = &TU->globals[gi];
             if (g->var_tmpl != ti || g->var_owner != tmpl->var_owner) continue;
@@ -8283,8 +8288,12 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                     same = false;
                 }
             }
-            if (same) return gi;
+            if (same) {
+                if (g->init) return gi;
+                if (found_gi < 0) found_gi = gi;
+            }
         }
+        if (found_gi >= 0) return found_gi;
         CppGlobal proto = TU->globals[tmpl->proto_global];
         if (TU->nglobal == TU->global_cap) {
             TU->global_cap = TU->global_cap ? TU->global_cap * 2 : 32;
@@ -13210,6 +13219,17 @@ static CppValue lower_expr(CppExpr *e) {
     }
     case CE_DELETE: {
         CppValue v = lower_expr(e->a);
+        /* delete on a class object: convert to a pointer first
+         * (e.g. `operator int*&()`), then delete the pointee */
+        if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0 &&
+            !v.type.is_ref) {
+            CppType vp9 = cpp_type_scalar(TY_VOID);
+            vp9.ptr = 1;
+            if (find_conversion_fn(v.type.struct_id, &vp9, 0)) {
+                uint16_t pw9 = convert_wire(rvalue_of(v), &v.type, &vp9, e->line);
+                v = make_value(pw9, vp9);
+            }
+        }
         {
             CppType et = elem_type(&v.type);
             uint16_t daddr = rvalue_of(v);
