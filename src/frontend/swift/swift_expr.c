@@ -4180,8 +4180,17 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_foundation_label(p, "cString");
                 SwVal value = sw_expr(p, 1);
                 sw_expect_sym(p, ")");
+                if (value.type >= 0 && p->types[value.type].kind == SW_T_C_POINTER &&
+                    p->types[p->types[value.type].inner].kind == SW_T_UINT8) {
+                    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+                    uint16_t len = sw_extern_call(p, "strlen", (CType){.base = TY_I64}, value.w, 1, &ptr, line);
+                    sw_index_check(sw_compare(CC_LS, len, sw_const(p->string_limit)), line);
+                    uint16_t dst = sw_field_arena_alloc_words(p, len, line);
+                    sw_unpack_bytes(p, dst, value.w[0], len, line);
+                    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
+                }
                 if (value.type < 0 || p->types[value.type].kind != SW_T_FS_PATH)
-                    sw_die(line, "expected file system representation");
+                    sw_die(line, "expected a byte pointer or file system representation");
                 return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {value.w[0], value.w[1]}};
             }
             if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "format")) {

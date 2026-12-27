@@ -3,6 +3,9 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <errno.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #endif
 
 static const CType fd_type = {.base = TY_I32};
@@ -118,6 +121,29 @@ SwVal sw_pointer_member(SwiftParser *p, SwVal value, const char *name, int line)
         return pointer_body(p, value.w[0], type, pointer.ref, line);
     }
     if (strcmp(name, "pointee")) sw_die(line, "unsupported pointer member '%s'", name);
+#if defined(__APPLE__)
+    if (p->ifaddrs_type && pointer.inner == p->ifaddrs_type) {
+        /* Snapshot the fields while libc still owns the linked list. */
+        static const unsigned offsets[] = {offsetof(struct ifaddrs, ifa_next), offsetof(struct ifaddrs, ifa_name),
+            offsetof(struct ifaddrs, ifa_flags), offsetof(struct ifaddrs, ifa_addr), offsetof(struct ifaddrs, ifa_netmask)};
+        SwVal record = {.type = pointer.inner};
+        for (unsigned i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
+            int mem = i == 2 ? MEM_U32 : MEM_I64;
+            uint16_t field = sw_node(OP_MEM_LD, 0, MEM_AUX(mem, 0), value.w[0], WIRE_NONE, WIRE_NONE, offsets[i]);
+            if (mem == MEM_I64) record.w[record.n++] = compare(CC_NE, field, sw_const(0));
+            record.w[record.n++] = field;
+        }
+        return record;
+    }
+    if (p->sockaddr_type && (pointer.inner == p->sockaddr_type || pointer.inner == p->sockaddr_in_type ||
+                            pointer.inner == p->in_addr_type)) {
+        int family = pointer.inner == p->sockaddr_type;
+        unsigned offset = family ? offsetof(struct sockaddr, sa_family) :
+            pointer.inner == p->sockaddr_in_type ? offsetof(struct sockaddr_in, sin_addr.s_addr) : offsetof(struct in_addr, s_addr);
+        uint16_t field = sw_node(OP_MEM_LD, 0, MEM_AUX((family ? MEM_U8 : MEM_U32), 0), value.w[0], WIRE_NONE, WIRE_NONE, offset);
+        return (SwVal){.type = pointer.inner, .n = 1, .w = {field}};
+    }
+#endif
     int kind;
     switch (p->types[pointer.inner].kind) {
     case SW_T_INT: case SW_T_INT64: case SW_T_UINT64: kind = MEM_I64; break;
@@ -137,11 +163,38 @@ int sw_posix_primary(SwiftParser *p, const char *name, SwVal *out, int line) {
         {"O_CLOEXEC", O_CLOEXEC}, {"O_NOFOLLOW", O_NOFOLLOW}, {"O_EXCL", O_EXCL},
         {"LOCK_EX", LOCK_EX}, {"LOCK_SH", LOCK_SH}, {"LOCK_NB", LOCK_NB}, {"LOCK_UN", LOCK_UN},
         {"EINVAL", EINVAL}, {"ELOOP", ELOOP}, {"EINTR", EINTR}, {"EAGAIN", EAGAIN},
-        {"EWOULDBLOCK", EWOULDBLOCK}
+        {"EWOULDBLOCK", EWOULDBLOCK}, {"IFF_UP", IFF_UP}, {"IFF_LOOPBACK", IFF_LOOPBACK}, {"AF_INET", AF_INET}
     };
     if (!p->imports_foundation || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG)) return 0;
     int create = !strcmp(name, "open"), close_fd = !strcmp(name, "close"), lock = !strcmp(name, "flock");
     int error = !strcmp(name, "errno");
+    if (p->ifaddrs_type && (!strcmp(name, "getifaddrs") || !strcmp(name, "freeifaddrs"))) {
+        if (sw_find_var(p, name) || sw_func(p, name)) return 0;
+        int get = !strcmp(name, "getifaddrs");
+        int ptr = sw_type_intern(p, SW_T_C_POINTER, 1, p->ifaddrs_type);
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        if (get) {
+            sw_expect_sym(p, "&");
+            SwVar *cursor = sw_var(p, p->lex.t.text, line);
+            if (!cursor->is_var || cursor->type != sw_type_intern(p, SW_T_OPTIONAL, 0, ptr))
+                sw_die(line, "getifaddrs expects mutable optional ifaddrs pointer storage");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ")");
+            uint16_t buf = sw_stack_buffer(p, 8);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), buf, WIRE_NONE, sw_const(0), 0);
+            uint16_t status = sw_extern_call(p, "getifaddrs", fd_type, &buf, 1, &pointer_type, line);
+            uint16_t head = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), buf, WIRE_NONE, WIRE_NONE, 0);
+            sw_write_var(p, cursor, (SwVal){.type = cursor->type, .n = 2, .w = {compare(CC_NE, head, sw_const(0)), head}});
+            *out = (SwVal){.type = sw_type_intern(p, SW_T_INT32, 0, 0), .n = 1, .w = {sw_actor_norm(status, 32, false)}};
+        } else {
+            SwVal head = sw_convert(p, sw_expr(p, 1), ptr, line);
+            sw_expect_sym(p, ")");
+            sw_extern_call(p, "freeifaddrs", (CType){.base = TY_VOID}, head.w, 1, &pointer_type, line);
+            *out = sw_void_value();
+        }
+        return 1;
+    }
     if (!create && !close_fd && !lock && !error && !strchr(name, '_') && name[0] != 'E') return 0;
     if (sw_find_var(p, name) || sw_func(p, name)) return 0;
     if (!create && !close_fd && !lock && !error) {

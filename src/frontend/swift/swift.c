@@ -111,6 +111,27 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
+#if defined(__APPLE__)
+    if (p.imports_foundation && cf_target_darwin() && (strstr(source, "ifaddrs") || strstr(source, "sockaddr")) &&
+        !sw_struct_find(&p, "ifaddrs") && !sw_struct_find(&p, "sockaddr") &&
+        !sw_struct_find(&p, "sockaddr_in") && !sw_struct_find(&p, "in_addr")) {
+        SwLexer saved = p.lex;
+        p.lex = (SwLexer){.line = 1, .src =
+            "struct sockaddr { var sa_family: UInt8 } "
+            "struct in_addr { var s_addr: UInt32 } "
+            "struct sockaddr_in { var sin_addr: in_addr } "
+            "struct ifaddrs { var ifa_next: UnsafeMutablePointer<ifaddrs>?; "
+            "var ifa_name: UnsafeMutablePointer<UInt8>?; var ifa_flags: UInt32; "
+            "var ifa_addr: UnsafeMutablePointer<sockaddr>?; var ifa_netmask: UnsafeMutablePointer<sockaddr>? }"};
+        sw_next(&p.lex);
+        int *ids[] = {&p.sockaddr_type, &p.in_addr_type, &p.sockaddr_in_type, &p.ifaddrs_type};
+        for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+            sw_struct_def(&p);
+            *ids[i] = p.structs[p.struct_count - 1].type_id;
+        }
+        p.lex = saved;
+    }
+#endif
     if (p.imports_foundation && strstr(source, "lstat") && !sw_struct_find(&p, "stat")) {
         SwLexer saved = p.lex;
         p.lex = (SwLexer){.line = 1, .src =

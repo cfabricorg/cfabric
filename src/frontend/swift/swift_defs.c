@@ -1209,6 +1209,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
     }
     int array = bracketed && dict_key < 0;
     if (!strcmp(token.text, "Unicode") || !strcmp(token.text, "ArraySlice") ||
+        !strcmp(token.text, "UnsafePointer") || !strcmp(token.text, "UnsafeMutablePointer") ||
         !strcmp(token.text, "any") || !strcmp(token.text, "Range") || !strcmp(token.text, "ClosedRange") ||
         sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
@@ -2262,7 +2263,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         if (sw_declare_struct_method(p, sd)) continue;
         if (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "let")))
-            sw_die(p->lex.t.line, "expected 'var', 'let' or 'func' in struct");
+            sw_die(p->lex.t.line, "expected 'var', 'let' or 'func' in struct '%s', got '%s'", sd->name, p->lex.t.text);
         int is_let = !strcmp(p->lex.t.text, "let");
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
