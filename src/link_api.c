@@ -371,7 +371,10 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         slot->state = 1;
         if (trace) fprintf(stderr, "[w%d] tu %d %.3f ms\n", w, i, (double)(cf_now_ns() - tu0)/1e6);
     }
-    if (trace) fprintf(stderr, "[w%d] done %.3f ms\n", w, (double)(cf_now_ns() - tw0)/1e6);
+    if (trace) {
+        fprintf(stderr, "[w%d] done %.3f ms\n", w, (double)(cf_now_ns() - tw0)/1e6);
+        fflush(stderr); /* _exit bypasses the CLI's buffered diagnostics. */
+    }
     _exit(0);
 }
 
@@ -398,6 +401,7 @@ static int link_compile_parallel(CfLanguage language, const char *const *paths, 
     plan_link_tasks(tasks, paths, n, workers);
     pid_t pids[CF_PAR_MAX_WORKERS];
     int forked = 0;
+    if (trace) fflush(stderr); /* Do not duplicate the parent's trace in each child. */
     int64_t tf0 = cf_now_ns();
     for (int w = 0; w < workers; w++) {
         pid_t pid = fork();
