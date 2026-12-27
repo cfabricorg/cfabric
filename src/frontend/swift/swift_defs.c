@@ -4957,7 +4957,8 @@ static void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int li
         if (type == SW_TYPE_STRING || p->types[type].kind == SW_T_UNIT ||
             (sw_type_nvals(p, f->ret_type) <= SW_MAX_WIRES &&
              (sw_actor_value_result(p, type) ||
-              (sw_is_struct(p, type) && sw_actor_value_type(p, type))))) return;
+              ((sw_is_struct(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY) &&
+               sw_actor_value_type(p, type))))) return;
     }
     sw_die(line, "actor '%s' method return type must be Int or a supported native value", ac->name);
 }
