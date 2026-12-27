@@ -292,6 +292,184 @@ def test_kernel_tools():
         assert f"z_output_len = {len(data)}" in piggy
         assert '.incbin "' in piggy
 
+        # --- internal tools replacing GNU awk/objcopy/ld/gcc -E/-S ---
+        def elf64_sections(blob):
+            (e_shoff,) = struct_mod.unpack_from("<Q", blob, 40)
+            e_shentsize, e_shnum, e_shstrndx = struct_mod.unpack_from("<HHH", blob, 58)
+            hdrs = []
+            for i in range(e_shnum):
+                off = e_shoff + i * e_shentsize
+                nm, tp = struct_mod.unpack_from("<II", blob, off)
+                (sh_off, sh_size) = struct_mod.unpack_from("<QQ", blob, off + 24)
+                hdrs.append((nm, tp, sh_off, sh_size))
+            _nm, _tp, str_off, str_size = hdrs[e_shstrndx]
+            out = []
+            for nm, tp, _off, _sz in hdrs:
+                end = blob.find(b"\0", str_off + nm, str_off + str_size)
+                out.append((blob[str_off + nm:end].decode(), tp))
+            return out
+
+        if sys.platform.startswith("linux"):
+            # objcopy-strip: -S -R .comment keeps PT_LOAD bytes identical
+            prog_dbg = td / "prog_dbg"
+            assert subprocess.run(
+                [cc, "-g", "-nostdlib", "-Wl,-e,main", "-o", str(prog_dbg), str(obj)]).returncode == 0
+            stripped = td / "prog.stripped"
+            res = run(["kernel", "tool", "objcopy-strip", str(prog_dbg), str(stripped),
+                       "-S", "-R", ".comment"])
+            assert res.returncode == 0, res.stderr
+            secs = elf64_sections(stripped.read_bytes())
+            assert all(tp != 2 for _nm, tp in secs), secs  # no SHT_SYMTAB
+            assert all(nm != ".comment" for nm, tp in secs if tp != 0)
+            assert all(not nm.startswith(".debug") for nm, tp in secs if tp != 0)
+            res = run(["kernel", "tool", "objcopy-binary", str(prog_dbg), str(td / "a.bin")])
+            assert res.returncode == 0, res.stderr
+            res = run(["kernel", "tool", "objcopy-binary", str(stripped), str(td / "b.bin")])
+            assert res.returncode == 0, res.stderr
+            assert (td / "a.bin").read_bytes() == (td / "b.bin").read_bytes()
+
+            # ld-r: partial-link two objects and run the result
+            (td / "a.c").write_text(
+                "extern int ext_fn(void);\nstatic int local_a = 5;\n"
+                "int fn_a(void){ return local_a + ext_fn(); }\n")
+            (td / "b.c").write_text(
+                "extern int fn_a(void);\nint data_b = 4;\n"
+                "int ext_fn(void){ return 40; }\n"
+                "int fn_b(void){ return fn_a() + data_b; }\n")
+            for nm in ("a", "b"):
+                assert subprocess.run(
+                    [cc, "-c", str(td / f"{nm}.c"), "-o", str(td / f"{nm}.o")]).returncode == 0
+            res = run(["kernel", "tool", "ld-r", str(td / "merged.o"),
+                       str(td / "a.o"), str(td / "b.o")])
+            assert res.returncode == 0, res.stderr
+            (td / "m.c").write_text(
+                "int fn_b(void); int main(void){ return fn_b() == 49 ? 0 : 1; }\n")
+            assert subprocess.run(
+                [cc, str(td / "m.c"), str(td / "merged.o"), "-o", str(td / "merged_prog")]).returncode == 0
+            assert subprocess.run([str(td / "merged_prog")]).returncode == 0
+
+        # inat-tables: internal awk replacement on a minimal opcode map
+        inat_src = td / "inatlinux"
+        (inat_src / "arch/x86/lib").mkdir(parents=True)
+        (inat_src / "arch/x86/lib/x86-opcode-map.txt").write_text(
+            "Table: Primary\n"
+            "Referrer:\n"
+            "AVXcode:\n"
+            "00: ADD Eb,Gb\n"
+            "63: MOVSXD Gv,Ed (v1)\n"
+            "f6: Grp3_1 Eb (1A)\n"
+            "0f: escape # 0F\n"
+            "EndTable\n"
+            "\n"
+            "Table: Escape 0x0F\n"
+            "Referrer: 0F\n"
+            "1f: NOP Ev\n"
+            "EndTable\n"
+            "\n"
+            "GrpTable: Grp3_1\n"
+            "0: TEST Eb,Ib\n"
+            "2: NOT Eb\n"
+            "EndTable\n")
+        res = run(["kernel", "tool", "inat-tables", str(inat_src)])
+        assert res.returncode == 0, res.stderr
+        inat_out = (inat_src / "arch/x86/lib/inat-tables.c").read_text()
+        assert "inat_primary_table[INAT_OPCODE_TABLE_SIZE]" in inat_out
+        assert "[0x00] = INAT_MODRM," in inat_out
+        assert "[0x63] = INAT_MODRM | INAT_VEXOK," in inat_out
+        assert "INAT_MAKE_ESCAPE(1)" in inat_out
+        assert "inat_escape_table_1[INAT_OPCODE_TABLE_SIZE]" in inat_out
+        assert "inat_group_table_1[INAT_GROUP_TABLE_SIZE]" in inat_out
+        assert "INAT_MAKE_GROUP(1)" in inat_out
+
+        # crc32table: internal hostprog replacement (slice-by-8 tables)
+        crc_src = td / "crclinux"
+        (crc_src / "include/generated").mkdir(parents=True)
+        (crc_src / "include/linux").mkdir(parents=True)
+        (crc_src / "include/generated/autoconf.h").write_text("#define CONFIG_64BIT 1\n")
+        (crc_src / "include/linux/crc32poly.h").write_text(
+            "#define CRC32_POLY_LE 0xedb88320\n"
+            "#define CRC32_POLY_BE 0x04c11db7\n"
+            "#define CRC32C_POLY_LE 0x82F63B78\n")
+        res = run(["kernel", "tool", "crc32table", str(crc_src)])
+        assert res.returncode == 0, res.stderr
+        crc_out = (crc_src / "lib/crc32table.h").read_text()
+        assert "crc32table_le[8][256]" in crc_out
+        assert "tole(0x77073096L)" in crc_out  # CRC32 byte table[1]
+        assert "tole(0xf26b8303L)" in crc_out  # CRC32C byte table[1]
+        assert "crc32table_be[8][256]" in crc_out
+
+        # offsets-probe: bounds.h values via a cfabric-compiled probe object
+        probe_src = td / "probelinux"
+        (probe_src / "include/linux").mkdir(parents=True)
+        (probe_src / "include/generated").mkdir(parents=True)
+        (probe_src / "kernel").mkdir(parents=True)
+        (probe_src / "include/linux/compiler-version.h").write_text("")
+        (probe_src / "include/linux/compiler_types.h").write_text("")
+        (probe_src / "include/generated/autoconf.h").write_text("#define CONFIG_SMP 1\n")
+        (probe_src / "include/linux/kconfig.h").write_text(
+            "#include <generated/autoconf.h>\n")
+        (probe_src / "include/linux/probe-test.h").write_text(
+            "#ifndef _LINUX_PROBE_TEST_H\n#define _LINUX_PROBE_TEST_H\n"
+            "#define offsetof(TYPE, MEMBER) __builtin_offsetof(TYPE, MEMBER)\n"
+            "struct mystruct { char a; long b; int c; };\n#endif\n")
+        (probe_src / "kernel/bounds.c").write_text(
+            "#define __GENERATING_BOUNDS_H\n"
+            "#include <linux/probe-test.h>\n"
+            "int main(void)\n{\n"
+            "\tDEFINE(NR_THINGS, 42);\n"
+            "#ifdef CONFIG_SMP\n"
+            "\tDEFINE(NR_CPUS_BITS, 7);\n"
+            "#endif\n"
+            "\tBLANK();\n"
+            "\tCOMMENT(hello world)\n"
+            "\tOFFSET(FIELD_B, mystruct, b);\n"
+            "\treturn 0;\n}\n")
+        res = run(["kernel", "tool", "offsets-probe", str(probe_src), "kernel/bounds.c",
+                   "__LINUX_BOUNDS_H__", "include/generated/bounds.h"])
+        assert res.returncode == 0, res.stderr
+        bounds_out = (probe_src / "include/generated/bounds.h").read_text()
+        assert "#define NR_THINGS 42 /* 42 */" in bounds_out
+        assert "#define NR_CPUS_BITS 7 /* 7 */" in bounds_out
+        assert "#define FIELD_B 8 /* offsetof(struct mystruct, b) */" in bounds_out
+        assert "/* hello world */" in bounds_out
+
+        # relocs: internal hostprog replacement (64-bit absolute relocs)
+        if sys.platform.startswith("linux"):
+            (td / "r.c").write_text(
+                "int arr[4]={1,2,3,4};\nint *p=&arr[2];\n"
+                "int f(void){return arr[1];}\nint (*fp)(void)=f;\n"
+                "char *s=\"hi\";\n"
+                "void _start(void){ for(;;) __asm__ volatile(\"hlt\"); }\n")
+            assert subprocess.run(
+                [cc, "-nostdlib", "-no-pie", "-Wl,-e,_start", "-Wl,--emit-relocs",
+                 "-o", str(td / "rprog"), str(td / "r.c")]).returncode == 0
+            res = run(["kernel", "tool", "relocs", str(td / "rprog"), str(td / "r.relocs")])
+            assert res.returncode == 0, res.stderr
+            rel_blob = (td / "r.relocs").read_bytes()
+            assert len(rel_blob) >= 12 and len(rel_blob) % 4 == 0
+            assert struct_mod.unpack_from("<I", rel_blob, 0)[0] == 0  # stop word
+            entries = struct_mod.unpack_from("<%dI" % (len(rel_blob) // 4),
+                                             rel_blob, 0)
+            assert any(v != 0 for v in entries)  # real absolute relocs present
+            # --realmode is invalid on a 64-bit ELF
+            res = run(["kernel", "tool", "relocs", "--realmode",
+                       str(td / "rprog"), str(td / "r2.relocs")])
+            assert res.returncode != 0
+
+        # cfabric -E: assembly preprocessing defines __ASSEMBLER__
+        (td / "x.lds.S").write_text(
+            "#ifndef __ASSEMBLER__\nC_ONLY_BRANCH\n#endif\n"
+            "SECTIONS { .text 0x1000 : { *(.text) } }\n")
+        pp_out = td / "x.lds"
+        res = subprocess.run(
+            [str(CFABRIC), "--preprocess-only", "-P", "-D__ASSEMBLY__",
+             "-o", str(pp_out), str(td / "x.lds.S")],
+            capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        pp_text = pp_out.read_text()
+        assert "SECTIONS" in pp_text
+        assert "C_ONLY_BRANCH" not in pp_text
+
 
 def test_no_arguments():
     res = run([])

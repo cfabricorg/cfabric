@@ -22,6 +22,49 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
+  `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
+  `ld-r` partial linker for composite objects, C reimplementations of
+  `gen-insn-attr-x86.awk` (inat-tables), `gen_crc32table`, `mkcapflags.sh`
+  and `mkcpustr`, bounds/asm-offsets generation via a cfabric-compiled
+  probe object, `cfabric -E/--preprocess-only` (with `-U` support and
+  `__ASSEMBLER__` for assembly inputs) now drives all four `.lds.S`
+  preprocessing steps, and the `relocs` hostprog (realmode and 64-bit
+  vmlinux modes) is reimplemented internally. Verified end-to-end on a
+  Linux 6.12 x86_64 allnoconfig tree: the resulting bzImage boots to
+  `/init` under QEMU. Remaining externals are GNU ld for
+  linker-script/shared links and gcc for `.S` assembly and the
+  compressed/setup C objects.
+- **cfabric fixes:** `alignof` on incomplete-bound arrays (element
+  alignment, e.g. `crypto_tfm.__crt_ctx[]`), imm32 truncation for
+  `mov $~imm32, %r32` (ibt.h endbr patch) and `repe`/`repz`/`repne`/
+  `repnz` prefixes in the inline assembler, honouring
+  `__attribute__((noinline))` during synth inlining, and PnR spill-slot
+  compaction by liveness intervals (large-function frames shrink
+  ~3×; a clean-built Linux kernel now boots on 16 KiB stacks).
+  `make test-selfhost` now passes fully (243/243 TUs compile and the
+  linked self-hosted compiler builds and runs the smoke program):
+  `#include` splicing inside macro arguments, `__uint128_t` types,
+  float↔`__int128` conversion, a recursive synth-inline guard, stale
+  per-core flag leakage across TUs, host macros for `lib_mode`
+  compiles, a larger data arena, and JIT-link fixes (per-function
+  batching with object-style init-core chunking, unbatched GC
+  discovery, libgcc runtime-symbol fallback, larger link tables).
+- **Windows PE images get a real command line:** the entry stub now
+  tokenizes `GetCommandLineA` (quote-aware) into `.data` buffers and
+  calls `main(argc, argv)` with correct stack alignment, instead of
+  `main(0, NULL)`; `process.h`/`io.h`/`dirent.h`/`fnmatch.h`/`glob.h`
+  virtual headers and `strtok_s`/`_putenv_s`/`_fdopen`/`_fileno`
+  declarations were added to the Windows target, and the
+  `CF_WIN_MSVCRT=1` import mapping now covers the full stdio family.
+  `cfpkg.exe` built entirely with CFabric
+  (`--target=x86_64-windows --link`) runs its kernel tools under Wine
+  with byte-identical outputs (inat-tables, crc32table, capflags,
+  cpustr, objcopy-strip, ld-r, relocs, gzip); Windows fork pools in
+  cfpkg degrade to sequential spawn execution. A Windows-hosted full
+  kernel build still needs a `cfabric.exe` host port.
+
+
 - **V frontend: the Vinix kernel compiles to an object file.** x86-64
   `asm volatile amd64 { … }` blocks (register/memory/flags operands,
   `rip`-relative operands, numeric and named labels), freestanding C

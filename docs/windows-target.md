@@ -66,6 +66,28 @@ wine test.exe
 ```
 
 This switch only changes the import library selected in the generated image.
+It covers the full stdio family: UCRT stdio also faults without CRT startup
+(which CFabric PE images never run), while the msvcrt implementations
+initialize lazily. `snprintf` is excluded regardless: both DLLs' entry
+points require the CRT security cookie, so programs that need it on
+Windows should format through `vsnprintf` or their own implementation
+(cfpkg ships `cfpkg_win_snprintf` in `tools/cfpkg/util.c` for this).
+
+PE executables receive the real `argc`/`argv`: the entry stub tokenizes
+`GetCommandLineA` into `.data` buffers itself (the UCRT
+`__p___argc`/`__p___argv` accessors fault without CRT startup). Quoting
+follows the usual Windows rules (double quotes group, `\"` is a literal
+quote); backslash handling before a closing quote is simplified.
+
+`cfpkg` itself cross-compiles with CFabric
+(`cfabric --target=x86_64-windows --link` over `tools/cfpkg/*.c` +
+`src/lsp/json.c`) and its kernel tools (`inat-tables`, `crc32table`,
+`capflags`, `cpustr`, `objcopy-strip`, `ld-r`, `relocs`, `gzip`) run
+under Wine with byte-identical outputs. Remaining gaps for a full
+Windows-hosted *kernel build*: a `cfabric.exe` (the compiler's own host
+port: `mmap` slab, `fork` pools, `dlopen`, pthreads), the Win32 fork-pool
+fallbacks in cfpkg run sequentially, and `watch` mode runs builds
+in-process instead of fork-isolated.
 
 ## Linking and object files
 

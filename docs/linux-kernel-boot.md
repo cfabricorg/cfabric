@@ -323,21 +323,22 @@ resulting bzImage boots to the `/init` marker and to the VFS panic,
 exactly like the Kbuild+shim build):
 
 1. Phase 1 config generation (above), then generated headers:
-   `bounds.h`/`asm-offsets.h` (gcc `-S` of `bounds.c`/`asm-offsets.c`
-   plus the `sed-offsets` extraction from `scripts/Makefile.lib`),
+   `bounds.h`/`asm-offsets.h` (transformed `bounds.c`/`asm-offsets.c`
+   compiled by cfabric as a probe object; values read back from its
+   symtab),
    `timeconst.h` (the `kernel/time/timeconst.bc` arithmetic
    reimplemented in C — no external `bc`), `utsrelease.h`,
    `uapi/linux/version.h`, `utsversion.h` (+ the
    `init/utsversion-tmp.h` placeholder and `.version` bump),
    `compile.h` (compiler identity captured from
-   `cfabric --version` and `ld --version`), the x86 syscall headers
+   `cfabric --version`), the x86 syscall headers
    (reimplementing `syscallhdr.sh`/`syscalltbl.sh`), and asm-generic
    wrapper headers (mandatory-y minus arch-provided, plus generic-y),
    `orc_hash.h` (SHA1 of the `orc_types.h` excerpts, in C),
    `lib/crc32table.h` and `drivers/tty/vt/consolemap_deftbl.c`
-   (tree hostprogs), `arch/x86/lib/inat-tables.c` (the tree's awk
-   script via system awk), `arch/x86/kernel/cpu/capflags.c`
-   (mkcapflags.sh), every `*_shipped` copy distclean removed, and
+   (tree hostprogs, reimplemented in C), `arch/x86/lib/inat-tables.c`
+   (the tree's awk script reimplemented in C), `arch/x86/kernel/cpu/capflags.c`
+   (mkcapflags.sh reimplemented in C), every `*_shipped` copy distclean removed, and
    `usr/initramfs_inc_data` (newc writer for the default cpio
    list; a non-empty `CONFIG_INITRAMFS_SOURCE` is rejected
    explicitly). Header generation order matters: wrappers and
@@ -380,14 +381,25 @@ exactly like the Kbuild+shim build):
    `setup.elf` link, and the `tools/build` concatenation/CRC logic
    reimplemented in C.
 
+Internalized since the hybrid phase (all verified against the system
+tools on the v6.12 allnoconfig tree, whose bzImage boots to `/init`):
+`objcopy -S/-R` strips (`vdso64.so`, inner `vmlinux.bin`) via the
+`objcopy-strip` ELF rewriter; `ld -r` composites via the internal
+partial linker; the `gcc -E` steps for all four `.lds.S` scripts via
+`cfabric --preprocess-only`; bounds/asm-offsets via a cfabric-compiled
+probe object read back through its symtab (no gcc `-S`); `awk` for
+`inat-tables.c`, `sh` for `capflags.c`, and the `gen_crc32table` /
+`mkcpustr` hostprogs, all reimplemented in C in `kernel.c`.
+
 Remaining external tools in this flow (documented hybrid-phase
-exceptions, same boundaries as the Kbuild+shim build): GNU `ld`
-for all links, gcc for `.S` assembly, bounds/asm-offsets
-assembly generation and the `vmlinux.lds` cpp steps, and GNU
-`objcopy` for the one ELF-strip step (`vdso64.so`). Not yet
-replicated: objtool (so `.orc_unwind` sections are absent —
-unwinding works via frame pointers at a degraded level), the
-sorttable pass, and an internal ld.
+exceptions, same boundaries as the Kbuild+shim build): GNU `ld` for
+the linker-script and shared-object links (vdso64.so, realmode.elf,
+compressed vmlinux, setup.elf, kallsyms/final vmlinux), and gcc for
+`.S` assembly and the compressed/setup C objects. (The `relocs`
+hostprog is also reimplemented internally.) Not yet replicated:
+objtool (so `.orc_unwind` sections are absent — unwinding works via
+frame pointers at a degraded level), the sorttable pass, and a
+linker-script-capable internal ld / GAS-grade internal assembler.
 
 Clean-build timing matrix (allnoconfig tree, `make distclean`
 plus restored `.config` before each; wall / user+sys CPU):
@@ -589,7 +601,16 @@ for `record_param_consts` and the empty-body func-body lookup
   sections still stage into a register; no kernel site appears to rely
   on it, but it is the same flaw class as the fixed `%c` case.
 * Frames are still much larger than GCC's; stack-usage headroom on
-  16 KiB thread stacks is thin in deep copy/alloc paths.
+  16 KiB thread stacks is thin in deep copy/alloc paths.  PnR spill
+  slots are now compacted by liveness interval scheduling (339→81
+  slots in `get_page_from_freelist`, frame 3104→1040 bytes), which
+  fixed the clean-build guard-page overflow in the page allocator:
+  a from-scratch build now boots at 16 KiB stacks to executing
+  `/init` (its reboot call reaches the kernel; the marker text is
+  lost to an initial-console warning from the test initrd).  Note
+  the reproduced config recipe must enable `BLK_DEV_INITRD`,
+  `DEVTMPFS(_MOUNT)` and `BINFMT_ELF` explicitly; plain
+  allnoconfig+64BIT leaves them off and cannot exec an ELF init.
 * **Aggregate ABI**: CF's internal convention passes/returns
   aggregates by reference (address of the caller's object / callee
   frame copy), which is self-consistent among CF objects but not the
@@ -611,8 +632,9 @@ for `record_param_consts` and the empty-body func-body lookup
   unwinding works, ORC unwinding is degraded), the sorttable pass
   is skipped, kallsyms uses identity tokens instead of compressed
   tokens (larger image, same semantics; deferred -- the
-  kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), GNU `ld`/`objcopy` (one strip step)
-  remain external, only x86_64 configs are supported, and a
+  kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), GNU `ld` (linker-script/shared links) and
+  gcc (`.S` assembly, compressed/setup C) remain external, only
+  x86_64 configs are supported, and a
   non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
   without Kbuild" above.
 
