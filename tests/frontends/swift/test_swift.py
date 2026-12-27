@@ -5868,6 +5868,25 @@ print(delay + .seconds(1) == .milliseconds(2000))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_clock_deadline():
+    if sys.platform != "darwin":
+        return
+    source = r"""func next(_ start: ContinuousClock.Instant, timeout: Duration = .seconds(60)) -> ContinuousClock.Instant {
+    let deadline = start.advanced(by: timeout)
+    return min(deadline, start.advanced(by: .milliseconds(100)))
+}
+let start = ContinuousClock().now
+print(next(start) == start + .milliseconds(100))
+print(next(start, timeout: Duration.milliseconds(5)) == start + .milliseconds(5))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9093,6 +9112,7 @@ def run_fast_tier(s2_cases):
     check_custom_date()
     check_signed64()
     check_duration_units()
+    check_clock_deadline()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

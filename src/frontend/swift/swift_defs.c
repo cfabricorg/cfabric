@@ -2468,6 +2468,18 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 /* Replay from just after '=' to retain raw delimiter and escape handling. */
                 defaults->default_int[nparams] = default_pos;
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_DURATION) {
+                if (p->lex.t.kind == SW_ID) sw_expect_word(p, "Duration");
+                int64_t factor = sw_duration_unit(p, line);
+                sw_expect_sym(p, "(");
+                if (sw_accept_sym(p, "-")) sw_negative_literal(p, SW_TYPE_INT);
+                if (p->lex.t.kind != SW_INT) sw_die(line, "expected integer duration default");
+                int64_t amount = p->lex.t.value;
+                if (amount > INT64_MAX / factor || amount < INT64_MIN / factor)
+                    sw_die(line, "duration default exceeds nanosecond range");
+                defaults->default_int[nparams] = amount * factor;
+                sw_next(&p->lex);
+                sw_expect_sym(p, ")");
             } else if (defaults && !is_inout && (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE)) {
                 int negative = sw_accept_sym(p, "-");
                 sw_contextual_number(&p->lex.t, ptypes[nparams]);

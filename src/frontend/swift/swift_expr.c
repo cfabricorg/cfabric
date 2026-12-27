@@ -2517,7 +2517,7 @@ SwVal sw_clock_now(SwiftParser *p, int line) {
     return instant;
 }
 
-static SwVal sw_duration(SwiftParser *p, int line) {
+int sw_duration_unit(SwiftParser *p, int line) {
     sw_expect_sym(p, ".");
     SwToken unit = p->lex.t;
     int factor = !strcmp(unit.text, "seconds") ? 1000000000 :
@@ -2526,6 +2526,11 @@ static SwVal sw_duration(SwiftParser *p, int line) {
                  !strcmp(unit.text, "nanoseconds") ? 1 : 0;
     if (unit.kind != SW_ID || !factor) sw_die(line, "expected a duration unit");
     sw_next(&p->lex);
+    return factor;
+}
+
+static SwVal sw_duration(SwiftParser *p, int line) {
+    int factor = sw_duration_unit(p, line);
     sw_expect_sym(p, "(");
     SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
     sw_expect_sym(p, ")");
@@ -2656,6 +2661,7 @@ static SwVal sw_extremum(SwiftParser *p, const char *name, int line) {
     }
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_DOUBLE: case SW_T_UINT8: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT32: case SW_T_UINT64:
+    case SW_T_INSTANT: case SW_T_DURATION:
     case SW_T_STRING: case SW_T_CHARACTER: case SW_T_DATE: case SW_T_STRUCT:
         break;
     default: sw_die(line, "%s requires comparable arguments", name);
@@ -4207,6 +4213,17 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CONTINUATION && !strcmp(field, "resume")) {
             v = sw_resume(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_INSTANT && !strcmp(field, "advanced")) {
+            sw_expect_sym(p, "(");
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "by")) sw_die(line, "expected by:");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            int type = sw_type_intern(p, SW_T_DURATION, 0, 0);
+            SwVal delta = sw_convert(p, sw_typed_expr(p, type), type, line);
+            sw_expect_sym(p, ")");
+            v = sw_binary(p, v, "+", delta, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CLOCK && !strcmp(field, "now")) {

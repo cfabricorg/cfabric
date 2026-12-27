@@ -1074,7 +1074,7 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
         if (literal.t.kind != SW_STR || literal.t.interp) sw_die(line, "invalid string default");
         return sw_literal_value(p, &literal.t, line);
     }
-    if (type == SW_TYPE_INT || type == SW_TYPE_BOOL || type == SW_TYPE_DOUBLE)
+    if (type == SW_TYPE_INT || type == SW_TYPE_BOOL || type == SW_TYPE_DOUBLE || p->types[type].kind == SW_T_DURATION)
         return (SwVal){.type = type, .n = 1, .w = {sw_const(f->default_int[index])}};
     if (p->types[type].kind == SW_T_CALLBACK) {
         if (f->default_int[index]) {
