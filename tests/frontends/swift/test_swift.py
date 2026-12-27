@@ -1717,6 +1717,21 @@ print(chats[0].title, ints[0])
     assert r.returncode == 0 and r.stdout == "chat 8\n", (r.stdout, r.stderr)
 
 
+def check_template_overloads():
+    source = """struct Store<T> {
+    let item: T
+    func decode(from value: Int) throws -> Int { value + 1 }
+    func decode(at value: Int) throws -> Int { value + 2 }
+    func save(_ force: Bool = false, replacing: Bool = true) -> Bool { force || replacing }
+}
+let s = Store(item: "chat")
+print(try! s.decode(from: 4), try! s.decode(at: 4), s.save(replacing: false))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 6 false\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("decode(at value", "decode(from value"))
+    assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4709,6 +4724,7 @@ def run_fast_tier(s2_cases):
     check_grouped_callback()
     check_generic_defaults()
     check_template_arrays()
+    check_template_overloads()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

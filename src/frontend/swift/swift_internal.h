@@ -199,6 +199,7 @@ typedef struct {
     int nouter;
     unsigned default_mask;
     int64_t default_int[16];
+    char labels[16][48];
     int extension_param; /* one-based index, zero for an ordinary method */
     int extension_type, extension_protocol;
     int has_result;

@@ -434,6 +434,7 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                                                    sd->nmethods, m, line);
                 sd->nmethods++;
             } else {
+                memcpy(sd->method_labels[sd->nmethods], gt->methods[i].labels, sizeof(gt->methods[i].labels));
                 sw_gen_method_to_func(p, &gt->methods[i], args, nargs,
                                       &sd->methods[sd->nmethods++], line);
             }
@@ -1434,13 +1435,22 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            for (int i = 0; i < gt->nmethods; i++)
-                if (!strcmp(gt->methods[i].name, mname))
-                    sw_die(mline, "duplicate method '%s'", mname);
             if (gt->nmethods == SW_MAX_METHODS)
                 sw_die(mline, "too many methods in generic type '%s'", gt->name);
             SwGenMethod *gm = &gt->methods[gt->nmethods++];
             sw_parse_gen_method(p, gm, mname, is_mutating, mline);
+            for (int i = 0; i + 1 < gt->nmethods; i++) {
+                SwGenMethod *other = &gt->methods[i];
+                if (strcmp(other->name, mname)) continue;
+                if (gt->kind == 1 && !gm->is_generic && !other->is_generic) {
+                    if (gm->nparams != other->nparams) continue;
+                    int j = 0;
+                    while (j < gm->nparams && gm->ptypes[j] == other->ptypes[j] &&
+                           !strcmp(gm->labels[j], other->labels[j])) j++;
+                    if (j < gm->nparams) continue;
+                }
+                sw_die(mline, "duplicate method '%s'", mname);
+            }
             continue;
         }
         if (p->lex.t.kind == SW_ID &&

@@ -1736,7 +1736,7 @@ void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line) {
     unsigned nparams;
     int value_type = p->generic_type_decl >= 0 && p->gen_types[p->generic_type_decl].kind == 1;
     sw_signature(p, gm->pnames, gm->ptypes, &nparams, &gm->ret_type, line,
-                 value_type ? &defaults : NULL, NULL, value_type);
+                 value_type ? &defaults : NULL, value_type ? gm->labels : NULL, value_type);
     gm->nparams = (int)nparams;
     gm->has_result = p->sig_has_result;
     gm->default_mask = defaults.default_mask;
