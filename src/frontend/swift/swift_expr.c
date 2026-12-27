@@ -4835,7 +4835,8 @@ static uint16_t sw_sort_closure(SwiftParser *p, int elem, uint16_t lhs, uint16_t
 static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     int elem = sw_collection_element(p, v.type);
     int width = sw_type_nvals(p, elem);
-    int view = p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_KEYS;
+    int view = p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_KEYS ||
+               p->types[v.type].kind == SW_T_SET;
     int parens = sw_accept_sym(p, "(");
     int natural = parens && sw_accept_sym(p, ")");
     if (parens && !natural) {
@@ -5650,7 +5651,8 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES) && !strcmp(field, "sorted")) {
+                            p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES ||
+                            p->types[v.type].kind == SW_T_SET) && !strcmp(field, "sorted")) {
             v = sw_array_sorted(p, v, line);
             continue;
         }

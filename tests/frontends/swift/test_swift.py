@@ -11365,6 +11365,20 @@ print(values.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_set_sorted():
+    source = r"""let names: Set<String> = ["two", "one", "four"]
+let sorted = names.filter { $0 != "four" }.sorted { $0 > $1 }
+print(sorted.joined(separator: ","))
+print(names.sorted().first!)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "two,one\nfour\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14893,6 +14907,7 @@ def run_fast_tier(s2_cases):
     check_int_overflow()
     check_remove_window()
     check_dictionary_increment()
+    check_set_sorted()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
