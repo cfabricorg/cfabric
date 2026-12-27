@@ -2372,7 +2372,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (transform && transform->core == p->core) {
             sw_next(&p->lex);
             int type = transform->type;
-            if (p->in_locked_body == transform && p->lex.t.kind == SW_SYM &&
+            if ((p->in_locked_body == transform || type == SW_TYPE_VOID) && p->lex.t.kind == SW_SYM &&
                 (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) {
                 if (transform->returns && type != SW_TYPE_VOID)
                     sw_die(tok.line, "bare return in a value-producing withLock closure");

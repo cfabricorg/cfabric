@@ -3592,9 +3592,11 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, const SwVal *item, int 
     int ret = p->cur_ret_type, floor = p->break_floor;
     p->cur_ret_type = fn.ret_type;
     p->break_floor = p->break_depth;
-    sw_function_block(p, 1);
-    if (!scope.returns) sw_die(line, "local function requires a result");
-    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_function_block(p, fn.has_result);
+    if (fn.has_result) {
+        if (!scope.returns) sw_die(line, "local function requires a result");
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    } else sw_release_locals(p, saved, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
     p->cur_ret_type = ret;
     p->break_floor = floor;
@@ -3603,6 +3605,7 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, const SwVal *item, int 
     for (unsigned j = first; j < saved; j++) p->vars[j].name[0] = hidden[j];
     local->expanding = 0;
     p->lex = call;
+    if (!fn.has_result) return sw_void_value();
     SwVal result = {.type = fn.ret_type, .n = sw_type_nvals(p, fn.ret_type)};
     for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(scope.slots[i]);
     if (sw_managed_type(p, result.type)) sw_owned_result(p, result, line);
