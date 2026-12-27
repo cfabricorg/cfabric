@@ -113,6 +113,8 @@ Integer literals accept decimal, binary (`0b`), octal (`0o`) and hexadecimal
 (`0x`) digits up to `Int.max`. Integer and decimal `Double` literals accept
 underscore separators, including in the fraction and exponent.
 Decimal `Int(String)` returns nil on invalid input or signed 64-bit overflow.
+`Int64` is distinct from `Int`. It supports signed arithmetic, comparisons,
+compound assignment, `min`, `max` and explicit conversion to and from `Int`.
 The frontend uses the same 64-bit representation for `UInt` and `UInt64`.
 Typed unsigned literals accept the full range through `0xffff_ffff_ffff_ffff`.
 Integer shifts (`<<`, `>>`) reverse direction for negative counts. Shifting
@@ -414,6 +416,19 @@ comparison, construction and conversion using `timeIntervalSince1970` or
 `timeIntervalSince(_:)` and `timeIntervalSinceNow`. `TimeInterval` is a
 `Double`. Default JSON encoding writes seconds since 2001-01-01 UTC with
 up to 17 significant digits.
+
+On macOS, `Calendar.current` supports day comparisons, component lookup,
+date addition and date intervals. `DateInterval.contains` includes both
+endpoints. `DateFormatter` supports calendar, time zone, locale and format
+assignment for string output. The native ISO 8601 bridge supports
+`Date.ISO8601FormatStyle(includingFractionalSeconds: true)` formatting and
+parsing. A custom `JSONEncoder.dateEncodingStrategy` can call a named
+function or static method that writes through a single-value container.
+
+`Duration` uses signed 64-bit nanoseconds. Integer factories accept seconds,
+milliseconds, microseconds and nanoseconds. Durations support addition,
+subtraction, comparisons and literal parameter defaults. On native macOS,
+`ContinuousClock.Instant.advanced(by:)` and `min` support deadline calculations.
 
 The supported subset of `Any` holds `Int`, `Double`, `Bool`, `String`,
 Foundation `NSNull()`, `[Any]` and `[String: Any]`. Use explicit collection

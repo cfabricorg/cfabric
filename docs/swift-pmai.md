@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `ChatDatePresentation.swift:10` requires Foundation’s `Calendar`. |
+| MaiCore | 147 | `IncognitoChat.swift:11` uses `IncognitoChat.instructions` as a default argument. |
 | MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -57,7 +57,7 @@ at an unsupported module import. The 396 Swift files alone occupy 4.92 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
 
-Five MaiCore files compiled in isolation. The comparison suite runs
+Six MaiCore files compiled in isolation. The comparison suite runs
 `MessagePinning.swift` unchanged with two conforming structs. It checks
 String and Int identifiers, missing messages, filtered order and copies
 made before mutation. On macOS, the suite also
@@ -81,12 +81,19 @@ getters even when the extension precedes the actor. Compiling just
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 CFabric collects top-level declarations across all 147 files and lays out
-the stored fields in `AgentRuntime.RunState`. It now stops during
-function signature resolution at the default calendar in
-`ChatDatePresentation.groupTitle`. The body needs day comparisons,
-calendar arithmetic and week intervals. The file also uses `DateFormatter`
-for localized timestamps. Many signatures and bodies still await compilation.
-No MaiCore object is produced.
+the stored fields in `AgentRuntime.RunState`. It stops during function signature
+resolution at `IncognitoChat.agent`. A minimal reproducer uses an enum’s
+static string constant as a parameter default in a static method.
+Many signatures and bodies still await compilation. No MaiCore object
+is produced.
+
+On macOS, the suite runs all of `ChatDatePresentation.swift` against
+Apple Swift. It checks grouping and timestamps using native calendar
+operations, week intervals and localized formatting. Another probe
+extracts `MaiJSONCoding.encodeFractionalISODate` from `ChatFileStore.swift`
+and compares the encoded bytes for an array of dates. Separate frontend
+tests cover the signed 64-bit arithmetic used in `DiskUsage` and the
+deadline calculation in `MaiFileLock.acquire`.
 
 The probe compares both original `ModelUsageTotals` key-path sum
 overloads using a reduced two-field model. It also checks the unchanged
