@@ -4666,7 +4666,9 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
-            v = sw_url_member(p, v, field, line);
+            if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
+                v = sw_standardized_url(p, v, line);
+            else v = sw_url_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_USER_INFO_KEY && !strcmp(field, "rawValue")) {

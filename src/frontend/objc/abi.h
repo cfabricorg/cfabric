@@ -15,6 +15,11 @@ typedef struct {
 
 static inline const CfObjcMethod *cf_objc_method(const char *selector, const char *cls) {
     static const CfObjcMethod methods[] = {
+        {"isAbsolutePath", NULL, 'B', "", false},
+        {"stringByExpandingTildeInPath", NULL, '@', "", false},
+        {"stringByStandardizingPath", NULL, '@', "", false},
+        {"URLByStandardizingPath", NULL, '@', "", false},
+        {"path", NULL, '@', "", false},
         {"fileURLWithPath:", "NSURL", '@', "@", false},
         {"addObject:", NULL, 'v', "@", false},
         {"setExecutableURL:", NULL, 'v', "@", false},

@@ -440,7 +440,11 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
     const char *selector;
     SwVal args[2];
     unsigned count = 0;
-    if (!strcmp(field, "uppercased")) selector = "uppercaseString";
+    int absolute = !strcmp(field, "isAbsolutePath");
+    if (absolute) selector = field;
+    else if (!strcmp(field, "expandingTildeInPath")) selector = "stringByExpandingTildeInPath";
+    else if (!strcmp(field, "standardizingPath")) selector = "stringByStandardizingPath";
+    else if (!strcmp(field, "uppercased")) selector = "uppercaseString";
     else if (!strcmp(field, "lowercased")) selector = "lowercaseString";
     else if (!strcmp(field, "appending")) {
         selector = "stringByAppendingString:";
@@ -467,7 +471,8 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
     uint16_t objects[2];
     for (unsigned i = 0; i < count; i++) objects[i] = sw_nsstring_object(p, args[i], line);
     uint16_t result = sw_objc_send(p, NULL, selector, receiver, objects, count);
-    SwVal text = sw_nsstring_copy(p, result, SW_TYPE_STRING, line);
+    SwVal text = absolute ? (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}} :
+                           sw_nsstring_copy(p, result, SW_TYPE_STRING, line);
     for (unsigned i = 0; i < count; i++) sw_objc_send(p, NULL, "release", objects[i], NULL, 0);
     sw_objc_send(p, NULL, "release", receiver, NULL, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
@@ -729,6 +734,16 @@ static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line) {
     uint16_t url = sw_objc_send(p, "NSURL", "fileURLWithPath:", cls, &path, 1);
     sw_objc_reference(p, path, 0);
     return url;
+}
+
+static SwVal sw_standardized_url(SwiftParser *p, SwVal value, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t url = sw_foundation_file_url(p, value, line);
+    url = sw_objc_send(p, NULL, "URLByStandardizingPath", url, NULL, 0);
+    uint16_t path = sw_objc_send(p, NULL, "path", url, NULL, 0);
+    SwVal text = sw_nsstring_copy(p, path, SW_TYPE_STRING, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = value.type, .n = 3, .w = {text.w[0], text.w[1], value.w[2]}};
 }
 
 static uint16_t sw_http_headers(SwiftParser *p, SwVal headers, int line) {
