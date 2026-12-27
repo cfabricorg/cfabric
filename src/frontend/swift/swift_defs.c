@@ -2174,6 +2174,13 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_STRUCT && sw_accept_sym(p, ".")) {
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
+                    sw_die(line, "expected .init() for struct default");
+                defaults->default_int[nparams] = p->lex.pos;
+                sw_next(&p->lex);
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
             } else if (defaults && !is_inout && param.kind == SW_T_DICT &&
                        param.ref == SW_TYPE_STRING && param.inner == SW_TYPE_STRING && sw_environment_expr(p)) {
                 defaults->default_int[nparams] = 1;

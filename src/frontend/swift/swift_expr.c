@@ -285,18 +285,21 @@ static SwVal sw_construct_struct(SwiftParser *p, SwStruct *sd, int line) {
     return init;
 }
 
+SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line) {
+    SwLexer saved = p->lex;
+    sw_nest_enter(p, line);
+    p->lex.pos = pos;
+    p->lex.line = line;
+    sw_next(&p->lex);
+    SwVal value = sw_construct_struct(p, &p->structs[p->types[type].ref], line);
+    p->lex = saved;
+    sw_nest_leave(p);
+    return sw_convert(p, value, type, line);
+}
+
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
-    if (token->kind == SW_STRUCT_DEFAULT) {
-        SwLexer saved = p->lex;
-        sw_nest_enter(p, line);
-        p->lex.pos = token->value;
-        p->lex.line = token->line;
-        sw_next(&p->lex);
-        SwVal value = sw_construct_struct(p, &p->structs[p->types[type].ref], line);
-        p->lex = saved;
-        sw_nest_leave(p);
-        return sw_convert(p, value, type, line);
-    }
+    if (token->kind == SW_STRUCT_DEFAULT)
+        return sw_default_struct(p, type, token->value, token->line);
     if (token->kind == SW_UUID_DEFAULT)
         return sw_format_uuid(p, sw_make_uuid(p, line), token->value, 1, line);
     if (token->kind == SW_ENUM_DEFAULT) {

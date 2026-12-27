@@ -4720,6 +4720,27 @@ print(Limits().model, Limits(model: 3).model, Limits().calls, turns)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_method_init_default():
+    source = r"""struct Usage {
+    let count: Int
+    init(count: Int = 2) { self.count = count }
+}
+struct Policy {
+    let cap: Int
+    func remaining(usage: Usage = .init()) -> Int { cap - usage.count }
+}
+func used(_ usage: Usage = .init()) -> Int { usage.count }
+let policy = Policy(cap: 9)
+print(policy.remaining(), policy.remaining(usage: Usage(count: 4)), used())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7 5 2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7868,6 +7889,7 @@ def run_fast_tier(s2_cases):
     check_uuid_default()
     check_context_init()
     check_member_default()
+    check_method_init_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
