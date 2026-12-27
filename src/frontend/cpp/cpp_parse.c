@@ -3668,11 +3668,137 @@ static bool trait_name_is_builtin(const char *n) {
         "is_assignable", "is_constructible", "is_copy_assignable",
         "is_move_assignable", "is_copy_constructible", "is_move_constructible",
         "is_default_constructible", "is_bind_expression", "is_callable",
-        "is_error_code_enum", "underlying_type", NULL
+        "is_error_code_enum", "underlying_type",
+        "is_trivially_copyable", "is_pod", "is_literal_type", "is_empty",
+        "is_destructible", "is_trivially_default_constructible",
+        "is_trivially_copy_constructible", "is_trivially_move_constructible",
+        "is_trivially_destructible", "is_trivially_assignable",
+        "is_trivially_copy_assignable", "is_trivially_move_assignable",
+        "is_trivially_constructible", "is_nothrow_constructible",
+        "is_nothrow_copy_constructible", "is_nothrow_move_constructible",
+        "is_nothrow_destructible", "is_nothrow_assignable",
+        "is_nothrow_copy_assignable", "is_nothrow_move_assignable",
+        "has_virtual_destructor", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
     return false;
+}
+
+static bool trait_is_void_t(const CppType *a) {
+    return a->base == TY_VOID && a->struct_id < 0 && !a->ptr && !a->is_nullptr_t;
+}
+
+static bool trait_user_dtor(int sid) {
+    CppStruct *s = &P->structs[sid];
+    return s->dtor_fn >= 0 && P->fns[s->dtor_fn].defined &&
+           !P->fns[s->dtor_fn].defaulted;
+}
+
+/* which: 0 any user ctor, 1 copy-like, 2 default (callable with 0 args) */
+static bool trait_has_user_ctor_kind(int sid, int which) {
+    CppStruct *s = &P->structs[sid];
+    for (int i = 0; i < s->nmethods; i++) {
+        CppFunction *mf = &P->fns[s->method_ids[i]];
+        if (!mf->is_ctor || !mf->defined || mf->defaulted) continue;
+        int off = mf->is_method ? 1 : 0;
+        int expl = mf->nparams - off;
+        if (which == 0) return true;
+        if (which == 2) {
+            int req = expl;
+            while (req > 0 && mf->params[req - 1 + off].deflt) req--;
+            if (req == 0) return true;
+        }
+        if (which == 1 && expl == 1 &&
+            mf->params[off].type.struct_id == sid && mf->params[off].type.ptr == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool trait_has_user_copy_assign(int sid) {
+    CppStruct *s = &P->structs[sid];
+    for (int i = 0; i < s->nmethods; i++) {
+        CppFunction *mf = &P->fns[s->method_ids[i]];
+        if (!mf->defined || mf->defaulted) continue;
+        if (strcmp(mf->name, "operator=")) continue;
+        int off = mf->is_method ? 1 : 0;
+        if (mf->nparams - off == 1 && mf->params[off].type.struct_id == sid)
+            return true;
+    }
+    return false;
+}
+
+static CppType trait_elem_type(const CppType *t) {
+    CppType e = *t;
+    if (e.ndims > 0) {
+        e.ndims--;
+        for (int i = 0; i < e.ndims; i++) e.dims[i] = t->dims[i + 1];
+        if (e.ndims == 0) e.dims[0] = 0;
+    }
+    return e;
+}
+
+static bool trait_trivially_copyable_t(const CppType *a, int depth) {
+    if (depth > 8) return true;
+    if (trait_is_void_t(a)) return false;
+    if (a->ptr > 0) return true;
+    if (a->ndims > 0) {
+        CppType e = trait_elem_type(a);
+        return trait_trivially_copyable_t(&e, depth + 1);
+    }
+    if (a->struct_id < 0) return !a->is_ref;
+    CppStruct *s = &P->structs[a->struct_id];
+    if (trait_user_dtor(a->struct_id)) return false;
+    if (trait_has_user_ctor_kind(a->struct_id, 1)) return false;
+    if (trait_has_user_copy_assign(a->struct_id)) return false;
+    for (int i = 0; i < s->nfields; i++)
+        if (!trait_trivially_copyable_t(&s->fields[i].type, depth + 1)) return false;
+    return true;
+}
+
+static bool trait_trivially_constructible_t(const CppType *a, int which, int depth) {
+    /* which: 0 default, 1 copy, 2 move */
+    if (depth > 8) return true;
+    if (trait_is_void_t(a)) return false;
+    if (a->ndims > 0) return false;
+    if (a->ptr > 0) return true;
+    if (a->struct_id < 0) return !a->is_ref;
+    CppStruct *s = &P->structs[a->struct_id];
+    if (which == 0 && trait_has_user_ctor_kind(a->struct_id, 2)) return false;
+    if (which >= 1 && trait_has_user_ctor_kind(a->struct_id, 1)) return false;
+    for (int i = 0; i < s->nfields; i++)
+        if (!trait_trivially_constructible_t(&s->fields[i].type, which, depth + 1))
+            return false;
+    return true;
+}
+
+static bool trait_trivially_assignable_t(const CppType *a, int depth) {
+    if (depth > 8) return true;
+    if (trait_is_void_t(a) || a->is_const || a->is_ref || a->ndims > 0) return false;
+    if (a->ptr > 0) return true;
+    if (a->struct_id < 0) return true;
+    CppStruct *s = &P->structs[a->struct_id];
+    if (trait_has_user_copy_assign(a->struct_id)) return false;
+    for (int i = 0; i < s->nfields; i++)
+        if (!trait_trivially_assignable_t(&s->fields[i].type, depth + 1)) return false;
+    return true;
+}
+
+static bool trait_nothrow_copyable_t(const CppType *a, int depth) {
+    if (depth > 8) return true;
+    if (trait_is_void_t(a)) return false;
+    if (a->ptr > 0) return true;
+    if (a->ndims > 0) {
+        CppType e = trait_elem_type(a);
+        return trait_nothrow_copyable_t(&e, depth + 1);
+    }
+    if (a->struct_id < 0) return true;
+    CppStruct *s = &P->structs[a->struct_id];
+    if (s->is_string || s->is_vector || s->is_list || s->is_set || s->is_map ||
+        s->is_deque || s->is_stringstream || s->is_regex || s->is_function_builtin ||
+        s->is_packaged_task || s->is_forward_list) return false;
+    return trait_trivially_copyable_t(a, depth);
 }
 
 static bool trait_compute(const char *n, const CppType *a) {
@@ -3767,6 +3893,90 @@ static bool trait_compute(const char *n, const CppType *a) {
         if (a->base == TY_VOID && a->struct_id < 0) return false;
         return true;
     }
+    if (!strcmp(n, "is_trivially_copyable"))
+        return trait_trivially_copyable_t(a, 0);
+    if (!strcmp(n, "is_pod")) {
+        if (trait_is_void_t(a)) return false;
+        if (a->ptr > 0) return true;
+        if (a->struct_id < 0) return trait_is_integral_t(a) || trait_is_floating_t(a);
+        return P->structs[a->struct_id].dtor_fn < 0 &&
+               !P->structs[a->struct_id].has_virtual;
+    }
+    if (!strcmp(n, "is_literal_type")) {
+        if (trait_is_void_t(a)) return false;
+        if (a->ptr > 0 || a->struct_id < 0) return true;
+        if (trait_user_dtor(a->struct_id)) return false;
+        {
+            CppStruct *s = &P->structs[a->struct_id];
+            for (int i = 0; i < s->nfields; i++)
+                if (!trait_compute(n, &s->fields[i].type)) return false;
+        }
+        return true;
+    }
+    if (!strcmp(n, "is_empty")) {
+        if (a->struct_id < 0 || a->ptr || a->ndims) return false;
+        CppStruct *s = &P->structs[a->struct_id];
+        for (int i = 0; i < s->nfields; i++)
+            if (strcmp(s->fields[i].name, "__vptr")) return false;
+        return true;
+    }
+    if (!strcmp(n, "is_destructible")) {
+        if (trait_is_void_t(a)) return false;
+        if (a->ndims > 0) {
+            CppType e = trait_elem_type(a);
+            return trait_compute(n, &e);
+        }
+        if (a->struct_id >= 0) {
+            CppStruct *s = &P->structs[a->struct_id];
+            if (s->dtor_fn >= 0 && P->fns[s->dtor_fn].is_deleted) return false;
+        }
+        return true;
+    }
+    if (!strcmp(n, "is_trivially_destructible")) {
+        if (trait_is_void_t(a)) return false;
+        if (a->ptr > 0) return true;
+        if (a->ndims > 0) {
+            CppType e = trait_elem_type(a);
+            return trait_compute(n, &e);
+        }
+        if (a->struct_id < 0) return true;
+        if (trait_user_dtor(a->struct_id)) return false;
+        {
+            CppStruct *s = &P->structs[a->struct_id];
+            for (int i = 0; i < s->nfields; i++)
+                if (!trait_compute(n, &s->fields[i].type)) return false;
+        }
+        return true;
+    }
+    if (!strcmp(n, "is_trivially_default_constructible"))
+        return trait_trivially_constructible_t(a, 0, 0);
+    if (!strcmp(n, "is_trivially_copy_constructible"))
+        return trait_trivially_constructible_t(a, 1, 0);
+    if (!strcmp(n, "is_trivially_move_constructible"))
+        return trait_trivially_constructible_t(a, 2, 0);
+    if (!strcmp(n, "is_trivially_copy_assignable") ||
+        !strcmp(n, "is_trivially_move_assignable"))
+        return trait_trivially_assignable_t(a, 0);
+    if (!strcmp(n, "is_nothrow_copy_constructible") ||
+        !strcmp(n, "is_nothrow_move_constructible") ||
+        !strcmp(n, "is_nothrow_copy_assignable") ||
+        !strcmp(n, "is_nothrow_move_assignable"))
+        return trait_nothrow_copyable_t(a, 0);
+    if (!strcmp(n, "is_nothrow_destructible")) {
+        if (trait_is_void_t(a)) return false;
+        if (a->ndims > 0) {
+            CppType e = trait_elem_type(a);
+            return trait_compute(n, &e);
+        }
+        if (a->struct_id >= 0 && trait_user_dtor(a->struct_id))
+            return P->fns[P->structs[a->struct_id].dtor_fn].is_noexcept != 0;
+        return true;
+    }
+    if (!strcmp(n, "has_virtual_destructor")) {
+        if (a->struct_id < 0) return false;
+        CppStruct *s = &P->structs[a->struct_id];
+        return s->dtor_fn >= 0 && P->fns[s->dtor_fn].is_virtual;
+    }
     if (!strcmp(n, "is_polymorphic"))
         return a->struct_id >= 0 && P->structs[a->struct_id].has_virtual;
     if (!strcmp(n, "is_abstract")) {
@@ -3790,10 +4000,26 @@ int cpp_trait_compute(const char *n, const CppType *a) {
 static bool trait_compute_multi(const char *n, const CppType *a,
                                 const CppType *b, int nargs) {
     (void)b;
-    if (!strcmp(n, "is_assignable")) {
-        if (a->is_const || a->is_ref || a->ndims > 0) return false;
-        if (a->base == TY_VOID && a->struct_id < 0) return false;
-        return true;
+    {
+        bool triv9 = strstr(n, "trivially") != NULL;
+        bool nothrow9 = strstr(n, "nothrow") != NULL;
+        if (strstr(n, "assignable")) {
+            if (a->is_const || a->is_ref || a->ndims > 0) return false;
+            if (a->base == TY_VOID && a->struct_id < 0) return false;
+            if (triv9) return trait_trivially_assignable_t(a, 0);
+            if (nothrow9) return trait_nothrow_copyable_t(a, 0);
+            return true;
+        }
+        if (!triv9 && !nothrow9) {
+            /* fall through to the is_constructible logic below */
+        } else {
+            if (a->ndims > 0 || (a->base == TY_VOID && a->struct_id < 0)) return false;
+            if (nargs <= 1)
+                return triv9 ? trait_trivially_constructible_t(a, 0, 0)
+                             : trait_compute("is_nothrow_default_constructible", a);
+            return triv9 ? trait_trivially_copyable_t(a, 0)
+                         : trait_nothrow_copyable_t(a, 0);
+        }
     }
     /* is_constructible<T, Args...> */
     if (a->is_ref) return true;
@@ -3819,6 +4045,10 @@ static bool trait_compute_multi(const char *n, const CppType *a,
 }
 
 int cpp_make_trait_struct_same_for(CppType a1, CppType a2);
+
+int cpp_make_trait_struct_multi_for(const char *tname, CppType a, CppType b, int nargs) {
+    return make_trait_struct(tname, a, trait_compute_multi(tname, &a, &b, nargs));
+}
 
 int cpp_make_trait_struct_for(const char *tname, CppType arg) {
     /* recompute the same struct parse_trait_type would create */
@@ -4202,7 +4432,11 @@ static CppType parse_trait_type(const char *tname) {
         }
         return t;
     }
-    if ((!strcmp(tname, "is_assignable") || !strcmp(tname, "is_constructible")) &&
+    if ((!strcmp(tname, "is_assignable") || !strcmp(tname, "is_constructible") ||
+         !strcmp(tname, "is_trivially_assignable") ||
+         !strcmp(tname, "is_trivially_constructible") ||
+         !strcmp(tname, "is_nothrow_assignable") ||
+         !strcmp(tname, "is_nothrow_constructible")) &&
         accept(TOP_COMMA)) {
         CppType arg2 = parse_tpl_component_type(line);
         while (cur()->kind == TOP_LBRACK) {
@@ -4216,7 +4450,9 @@ static CppType parse_trait_type(const char *tname) {
             if (arg2.ndims < CPP_MAX_DIMS) arg2.dims[arg2.ndims++] = (int32_t)dimv;
         }
         int nargs2 = 2;
-        if (!strcmp(tname, "is_constructible")) {
+        if (!strcmp(tname, "is_constructible") ||
+            !strcmp(tname, "is_trivially_constructible") ||
+            !strcmp(tname, "is_nothrow_constructible")) {
             while (accept(TOP_COMMA)) {
                 (void)parse_tpl_component_type(line);
                 while (cur()->kind == TOP_LBRACK) {

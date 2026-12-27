@@ -1168,7 +1168,19 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             "is_null_pointer", "is_member_pointer", "is_abstract",
             "is_polymorphic", "is_same", "is_reference", "is_lvalue_reference",
             "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
-            "is_placeholder", "is_nothrow_default_constructible", "is_final", NULL
+            "is_placeholder", "is_nothrow_default_constructible", "is_final",
+            "is_assignable", "is_constructible", "is_copy_assignable",
+            "is_move_assignable", "is_copy_constructible", "is_move_constructible",
+            "is_default_constructible", "is_trivially_copyable", "is_pod",
+            "is_literal_type", "is_empty", "is_destructible",
+            "is_trivially_default_constructible", "is_trivially_copy_constructible",
+            "is_trivially_move_constructible", "is_trivially_destructible",
+            "is_trivially_assignable", "is_trivially_copy_assignable",
+            "is_trivially_move_assignable", "is_trivially_constructible",
+            "is_nothrow_constructible", "is_nothrow_copy_constructible",
+            "is_nothrow_move_constructible", "is_nothrow_destructible",
+            "is_nothrow_assignable", "is_nothrow_copy_assignable",
+            "is_nothrow_move_assignable", "has_virtual_destructor", NULL
         };
         bool is_builtin = false;
         for (int i = 0; builtin_traits[i]; i++)
@@ -1177,11 +1189,20 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
         /* the trait struct was created at parse time by name; find it
          * via a fresh maker call with the parsed argument types */
         extern int cpp_make_trait_struct_for(const char *tname, CppType arg);
+        extern int cpp_make_trait_struct_multi_for(const char *tname, CppType a, CppType b, int nargs);
         extern int cpp_make_is_base_of_for(CppType base, CppType derived);
+        bool multi9 = e->ntpl >= 2 &&
+            (!strcmp(lastseg, "is_assignable") || !strcmp(lastseg, "is_constructible") ||
+             !strcmp(lastseg, "is_trivially_assignable") ||
+             !strcmp(lastseg, "is_trivially_constructible") ||
+             !strcmp(lastseg, "is_nothrow_assignable") ||
+             !strcmp(lastseg, "is_nothrow_constructible"));
         int sid2 = (!strcmp(lastseg, "is_same") && e->ntpl >= 2)
             ? cpp_make_trait_struct_same_for(e->tpl_args[0], e->tpl_args[1])
             : (!strcmp(lastseg, "is_base_of") && e->ntpl >= 2)
             ? cpp_make_is_base_of_for(e->tpl_args[0], e->tpl_args[1])
+            : multi9
+            ? cpp_make_trait_struct_multi_for(lastseg, e->tpl_args[0], e->tpl_args[1], e->ntpl)
             : cpp_make_trait_struct_for(lastseg, e->tpl_args[0]);
         if (sid2 < 0) return NULL;
         char full2[512];
