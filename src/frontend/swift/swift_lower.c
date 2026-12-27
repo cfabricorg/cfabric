@@ -1538,7 +1538,7 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
         v->type = f->ptypes[i];
         v->n = sw_type_nvals(p, v->type);
         words += v->n;
-        if (v->n > SW_MAX_WIRES || words > MAX_CALL_ARGS)
+        if (v->n > SW_MAX_WIRES || words > SW_MAX_WIRES)
             sw_die(line, "invalid actor argument width");
         for (int j = 0; j < v->n; j++) {
             v->slots[j] = sw_new_slot(core);
@@ -1597,7 +1597,7 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     SwFunc *method = &ac->methods[mi];
     if (ac->template_id[mi] || p->types[method->ret_type].kind == SW_T_EFFECT_RESULT)
         sw_die(line, "expected a synchronous actor method");
-    uint16_t flat[MAX_CALL_ARGS];
+    uint16_t flat[SW_MAX_WIRES];
     sw_actor_prepare_args(p, ac, method, args, n, line, flat);
     SwLexer lex = p->lex;
     SwCleanup *cleanup = p->cleanup;

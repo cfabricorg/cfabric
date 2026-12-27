@@ -1733,7 +1733,7 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
         SwVal a = sw_call_argument(p, f, i, args[i], borrowed, &nborrow, line);
         /* A queued call can outlive a mutable String's current contents. */
         a = sw_copy_aggregate_field(p, a, f->ptypes[i], line);
-        if (a.n != sw_type_nvals(p, f->ptypes[i]) || words + a.n > MAX_CALL_ARGS)
+        if (a.n != sw_type_nvals(p, f->ptypes[i]) || words + a.n > SW_MAX_WIRES)
             sw_die(line, "invalid actor argument width");
         for (int j = 0; j < a.n; j++) flat[words++] = a.w[j];
     }
@@ -1818,7 +1818,7 @@ SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line) {
 
 static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
                                     SwVal *args, unsigned nargs, int line) {
-    uint16_t flat[MAX_CALL_ARGS];
+    uint16_t flat[SW_MAX_WIRES];
     SwFunc *f = &ac->init;
     if (ac->has_init) {
         for (unsigned index = 0; index < (unsigned)f->nparams; index++) {
@@ -1953,7 +1953,7 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
 
 static SwVal sw_actor_invoke(SwiftParser *p, SwActor *ac, int message, SwFunc *m,
                              SwVal receiver, SwVal *args, unsigned nargs, int line) {
-    uint16_t flat[MAX_CALL_ARGS];
+    uint16_t flat[SW_MAX_WIRES];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
     if (!ac->ninstances) sw_actor_reserve_receiver(p, ac, line);

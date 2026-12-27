@@ -1390,7 +1390,7 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
             sw_die(mline, "async let cannot borrow a managed actor argument");
     if (m->ret_type != SW_TYPE_INT)
         sw_die(mline, "async let requires a nonthrowing Int actor result");
-    uint16_t flat[MAX_CALL_ARGS];
+    uint16_t flat[SW_MAX_WIRES];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, mline, flat);
     if (p->lex.t.kind == SW_SYM) {
         const char *tail = p->lex.t.text;
