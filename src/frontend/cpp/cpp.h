@@ -349,6 +349,13 @@ typedef struct CppTemplate {
     bool spec_is_value[8][4];
     char spec_param_names[8][4][128];
     int nspecs;
+    /* variable-template partial specializations (spec_protos[si] is
+     * the prototype global index; patterns unify against use args) */
+    int var_nspecs;
+    uint8_t var_spec_pat_isval[8][4];
+    CppExpr *var_spec_pat_exprs[8][4];
+    CppType var_spec_defaults[8][4];
+    bool var_spec_hasdef[8][4];
     int member_of;        /* member templates: declaring struct, else -1 */
     int member_param_base; /* tpl_active offset where our params started */
     CppFunction proto_fn; /* function templates: prototype signature+body */

@@ -2028,7 +2028,7 @@ static void global_init_recurse(const CppType *type, CppExpr *init, uint32_t off
             cf_record_global_initializer((GlobalInit){off + i, MEM_U8, INIT_VALUE, 0, 0, 0});
         return;
     }
-    if (type->struct_id >= 0)
+    if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0)
         cpp_die(line, "struct global initializer must be braced");
     if (type_is_float(type)) {
         double dv;
@@ -8280,7 +8280,15 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             if (lt) oname[lt - on] = '\0';
             if (path[0]) snprintf(want, sizeof(want), "%s::%s::%s", path, oname, tmpl->name);
             else snprintf(want, sizeof(want), "%s::%s", oname, tmpl->name);
-            if (strcmp(want, nm)) continue;
+            if (strcmp(want, nm)) {
+                /* unqualified-owner form: accept when the owner's
+                 * namespace is in scope at the use site */
+                char want2[384];
+                snprintf(want2, sizeof(want2), "%s::%s", oname, tmpl->name);
+                if (strcmp(want2, nm) ||
+                    !ns_in_chain(cur_fn_ns, TU->structs[tmpl->var_owner].ns_id))
+                    continue;
+            }
         } else if (strstr(nm, "::")) {
             char path[256];
             cpp_ns_path(TU, tmpl->ns_id, path, sizeof(path), false);
@@ -8366,12 +8374,12 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             CppGlobal *g = &TU->globals[gi];
             if (g->var_tmpl != ti || g->var_owner != tmpl->var_owner) continue;
             if (gi == tmpl->proto_global) continue;
-            if (g->var_nargs != tmpl->nparams) continue;
+            if (g->var_nargs != bind_tmpl->nparams) continue;
             bool same = true;
-            for (int i = 0; i < tmpl->nparams; i++) {
-                if (tmpl->param_is_value[i]) {
-                    if (g->var_vals[i] != sb.vals[vbase + i]) same = false;
-                } else if (!type_same_key(&g->var_args[i], &sb.types[vbase + i])) {
+            for (int i = 0; i < bind_tmpl->nparams; i++) {
+                if (bind_tmpl->param_is_value[i]) {
+                    if (g->var_vals[i] != sb.vals[i]) same = false;
+                } else if (!type_same_key(&g->var_args[i], &sb.types[i])) {
                     same = false;
                 }
             }
@@ -8379,6 +8387,79 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                 if (g->init) return gi;
                 if (found_gi < 0) found_gi = gi;
             }
+        }
+        /* partial specializations: unify patterns against use args */
+        for (int si9 = 0; si9 < tmpl->var_nspecs; si9++) {
+            CppTemplate ssynth;
+            memset(&ssynth, 0, sizeof(ssynth));
+            ssynth.nparams = tmpl->spec_nparams[si9];
+            for (int pi9 = 0; pi9 < ssynth.nparams && pi9 < 4; pi9++) {
+                ssynth.param_is_value[pi9] = tmpl->spec_is_value[si9][pi9] ? 1 : 0;
+                ssynth.param_defaults[pi9] = tmpl->var_spec_defaults[si9][pi9];
+                ssynth.has_param_default[pi9] = tmpl->var_spec_hasdef[si9][pi9];
+                snprintf(ssynth.param_names[pi9], sizeof(ssynth.param_names[0]), "%s",
+                         tmpl->spec_param_names[si9][pi9]);
+            }
+            Subst ssb;
+            memset(&ssb, 0, sizeof(ssb));
+            ssb.tmpl = &ssynth;
+            bool ok9 = true;
+            for (int ai = 0; ai < tmpl->spec_npatterns[si9] && ok9; ai++) {
+                int uidx = vbase + ai;
+                if (uidx >= bind_tmpl->nparams) { ok9 = false; break; }
+                if (tmpl->var_spec_pat_isval[si9][ai]) {
+                    int64_t pv9;
+                    CppExpr *pe9 = tmpl->var_spec_pat_exprs[si9][ai];
+                    if (!pe9 || !eval_subst_expr(pe9, &ssb, &pv9) ||
+                        pv9 != sb.vals[uidx]) ok9 = false;
+                } else {
+                    ok9 = unify_pattern(&tmpl->spec_patterns[si9][ai],
+                                        &sb.types[uidx], &ssb, &ssynth);
+                }
+            }
+            if (!ok9) continue;
+            subst_fill_defaults(&ssynth, &ssb, 0);
+            for (int pi9 = 0; pi9 < ssynth.nparams && ok9; pi9++) {
+                if (ssynth.param_is_value[pi9]) { if (!ssb.has_val[pi9]) ok9 = false; }
+                else if (!ssb.has_type[pi9]) ok9 = false;
+            }
+            if (!ok9) continue;
+            CppGlobal sproto9 = TU->globals[tmpl->spec_protos[si9]];
+            if (TU->nglobal == TU->global_cap) {
+                TU->global_cap = TU->global_cap ? TU->global_cap * 2 : 32;
+                TU->globals = realloc(TU->globals, (size_t)TU->global_cap * sizeof(CppGlobal));
+            }
+            int ngi9 = TU->nglobal++;
+            CppGlobal *ng9 = &TU->globals[ngi9];
+            *ng9 = sproto9;
+            ng9->type = subst_type(&sproto9.type, &ssb);
+            ng9->init = clone_expr(sproto9.init, &ssb);
+            ng9->var_tmpl = ti;
+            ng9->var_owner = tmpl->var_owner;
+            ng9->var_nargs = bind_tmpl->nparams;
+            for (int i = 0; i < bind_tmpl->nparams && i < 8; i++) {
+                ng9->var_args[i] = sb.types[i];
+                ng9->var_vals[i] = sb.vals[i];
+            }
+            {
+                char key[512];
+                snprintf(key, sizeof(key), "%s", "__cf_vartpl");
+                for (int i = 0; i < bind_tmpl->nparams; i++) {
+                    char one[256];
+                    if (bind_tmpl->param_is_value[i]) snprintf(one, sizeof(one), "%lld", (long long)sb.vals[i]);
+                    else type_key_rec(&sb.types[i], one, sizeof(one), 0);
+                    strncat(key, "_", sizeof(key) - strlen(key) - 1);
+                    strncat(key, one, sizeof(key) - strlen(key) - 1);
+                }
+                ng9->mangled[0] = '\0';
+                snprintf(ng9->mangled, sizeof(ng9->mangled), "%s_%d_%s", key, tmpl->var_owner, ng9->name);
+            }
+            ng9->dyn_init = global_dyn_init(ng9);
+            ng9->off = alloc_global_storage(ng9->mangled, &ng9->type,
+                                            ng9->dyn_init ? NULL : ng9->init, 0, false);
+            ng9->allocated = true;
+            ng9->size = cpp_type_size(&ng9->type);
+            return ngi9;
         }
         if (found_gi >= 0) return found_gi;
         CppGlobal proto = TU->globals[tmpl->proto_global];
@@ -8393,10 +8474,10 @@ static int instantiate_variable_template_expr(CppExpr *e) {
         ng->init = clone_expr(proto.init, &sb);
         ng->var_tmpl = ti;
         ng->var_owner = tmpl->var_owner;
-        ng->var_nargs = tmpl->nparams;
-        for (int i = 0; i < tmpl->nparams && i < 8; i++) {
-            ng->var_args[i] = sb.types[vbase + i];
-            ng->var_vals[i] = sb.vals[vbase + i];
+        ng->var_nargs = bind_tmpl->nparams;
+        for (int i = 0; i < bind_tmpl->nparams && i < 8; i++) {
+            ng->var_args[i] = sb.types[i];
+            ng->var_vals[i] = sb.vals[i];
         }
         {
             char key[512];
