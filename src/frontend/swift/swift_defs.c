@@ -455,6 +455,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
     sw_node(OP_RET, 0, 0, sw_glob_addr(off), WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
+    sw_batch_boundary();
     p->static_owner = owner;
     p->core = saved;
 }
@@ -5875,6 +5876,7 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
     else sw_function_block(p, has_result);
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
+    sw_batch_boundary();
     p->core = saved_core;
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
@@ -6015,6 +6017,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     sw_function_block(p, f->has_result);
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
+    sw_batch_boundary();
     p->core = saved_core;
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
@@ -6207,6 +6210,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     }
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
+    sw_batch_boundary();
     p->class_init_mask_slot = saved_mask;
     p->in_main_actor = saved_main_actor;
     p->core = saved_core;
@@ -6421,6 +6425,7 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     p->in_mutating_method = saved_mut;
     p->mut_self_n = saved_mut_self;
     core->end_node = g_cf.node_count;
+    sw_batch_boundary();
     p->core = saved_core;
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
@@ -6640,9 +6645,7 @@ void sw_enum_functions(SwiftParser *p) {
                 sw_next(&p->lex);
             continue;
         }
-        int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
-            is_mutating = 1;
             sw_next(&p->lex);
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {

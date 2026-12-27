@@ -380,6 +380,7 @@ void sw_emit_cap_bodies(SwiftParser *p) {
         c->start_node = g_cf.node_count;
         cf_rt_cap_emit(c, (CfRtCap)cap);
         c->end_node = g_cf.node_count;
+        sw_batch_boundary();
         p->cap_emitted[cap] = 1;
     }
 }
@@ -1744,6 +1745,7 @@ void sw_actor_dispatch_end(SwiftParser *p) {
     }
     sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
     c->end_node = g_cf.node_count;
+    sw_batch_boundary();
 }
 
 

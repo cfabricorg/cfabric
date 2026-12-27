@@ -754,6 +754,13 @@ typedef struct {
 /* Internal entry points across the Swift frontend modules. */
 void sw_nest_enter(SwiftParser *p, int line);
 void sw_nest_leave(SwiftParser *p);
+/* Keep wire IDs local to batches of complete functions. Leave headroom
+ * for large synthesized bodies and for the optimizer's appended nodes. */
+static inline void sw_batch_boundary(void) {
+    if (!(g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
+        cf_native_batch_save(MAX_NODES / 8);
+}
+
 uint16_t sw_node(uint8_t op, uint8_t flags, uint8_t aux, uint16_t a, uint16_t b, uint16_t c, int32_t imm);
 uint16_t sw_const(int64_t value);
 void sw_ensure_retbuf(SwiftParser *p);

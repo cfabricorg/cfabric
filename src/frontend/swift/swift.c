@@ -55,6 +55,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.lex.uses_uniqueness = &p.track_uniqueness;
     sw_next(&p.lex);
 
+    cf_native_batches_reset();
     cf_reset_ir();
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
@@ -157,6 +158,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         core->start_node = g_cf.node_count;
         sw_node(OP_RET, 0, 0, sw_const(truth), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
+        sw_batch_boundary();
     }
     sw_trace_phase("actors");
     sw_actor_discover_instances(&p);
@@ -297,6 +299,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.core = main;
     sw_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, 0);
     main->end_node = g_cf.node_count;
+    sw_batch_boundary();
 
     /* Actor calls in main determine which generic handlers are needed.
      * The dispatcher core ID was reserved when the actor was declared. */
@@ -334,5 +337,5 @@ void swift_compile_pipeline(const char *source, const char *path) {
 
     sw_trace_phase("codegen");
     int64_t parsed = cf_now_ns();
-    cf_codegen(start, parsed, cf_now_ns());
+    cf_native_batches_emit(start, parsed);
 }

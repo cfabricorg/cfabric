@@ -611,6 +611,7 @@ void sw_emit_json_encoders(SwiftParser *p) {
         }
         sw_node(OP_RET, 0, 0, sw_const(-1), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
+        sw_batch_boundary();
     }
     p->core = saved;
 }

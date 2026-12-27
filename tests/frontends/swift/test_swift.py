@@ -10,6 +10,7 @@ itself covered without requiring swiftc.
 import argparse
 import json
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -9571,6 +9572,26 @@ print(y == y)
     assert r.returncode == 0 and r.stdout == "true\nfalse\n42\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_native_function_batches():
+    if platform.machine() not in ("arm64", "aarch64", "x86_64", "AMD64"):
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "many.swift"
+        steps = "x = x + 1;" * 40
+        path.write_text("".join(
+            f"func f{i}(_ a: Int) -> Int {{ var x = a; {steps} return x }}\n"
+            for i in range(500)
+        ) + "print(f0(f250(f499(1))))\n")
+        r = compiler(path)
+        assert r.returncode == 0 and r.stdout == "121\n", (r.stdout, r.stderr)
+        binary = path.with_suffix("")
+        r = compiler("--gc-functions", "-o", binary, path)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([binary], text=True, timeout=10) == "121\n"
+        r = compiler("-g", "-c", "-o", path.with_suffix(".o"), path)
+        assert r.returncode == 0 and path.with_suffix(".o").stat().st_size, r.stderr
+
+
 def check_large_type_table():
     source = "".join(
         f"struct T{i} {{ let n: Int }}\nfunc f{i}(_ items: [T{i}]?) -> Int {{ return 7 }}\n"
@@ -10830,6 +10851,7 @@ def run_fast_tier(s2_cases):
     check_field_defaults()
     check_enum_equality()
     check_custom_equality()
+    check_native_function_batches()
     check_large_type_table()
     check_struct_method_limit()
     check_struct_extensions()

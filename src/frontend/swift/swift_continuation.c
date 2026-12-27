@@ -206,6 +206,7 @@ void sw_emit_task_key(SwiftParser *p) {
     require_wire(sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, status, WIRE_NONE, WIRE_NONE, 0), 0);
     sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
+    sw_batch_boundary();
     p->core = saved;
 }
 

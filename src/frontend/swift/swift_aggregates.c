@@ -1617,6 +1617,7 @@ void sw_emit_equalities(SwiftParser *p) {
         uint16_t equal = sw_equal_body(p, type, a, b, line);
         sw_node(OP_RET, 0, 0, equal, WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
+        sw_batch_boundary();
     }
     p->core = saved;
 }
