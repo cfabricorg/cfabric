@@ -669,6 +669,36 @@ static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line) {
     return url;
 }
 
+static SwVal sw_http_response(SwiftParser *p, int line) {
+    sw_foundation_label(p, "url");
+    SwVal input = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_URL, 0, 0), line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "statusCode");
+    SwVal code = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "httpVersion");
+    SwVal version = sw_expr(p, 1);
+    if (version.type != SW_TYPE_NIL && version.type != SW_TYPE_STRING)
+        sw_die(line, "expected HTTP version string or nil");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "headerFields");
+    SwVal headers = sw_expr(p, 1);
+    if (headers.type != SW_TYPE_NIL) sw_die(line, "expected nil HTTP headers");
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t url = sw_foundation_file_url(p, input, line);
+    uint16_t protocol = version.type == SW_TYPE_NIL ? sw_const(0) : sw_nsstring_object(p, version, line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSHTTPURLResponse");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    uint16_t args[] = {url, code.w[0], protocol, sw_const(0)};
+    obj = sw_objc_send(p, NULL, "initWithURL:statusCode:HTTPVersion:headerFields:", obj, args, 4);
+    if (version.type != SW_TYPE_NIL) sw_objc_reference(p, protocol, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    int type = sw_type_intern(p, SW_T_HTTP_RESPONSE, 0, 0);
+    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {valid, obj}};
+}
+
 static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
     sw_expect_sym(p, "(");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "with"))

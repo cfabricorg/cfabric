@@ -121,6 +121,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL_DATA_TASK, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSession"))
         return sw_type_intern(p, SW_T_URL_SESSION, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "HTTPURLResponse"))
+        return sw_type_intern(p, SW_T_HTTP_RESPONSE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLResponse"))
         return sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UserDefaults"))
@@ -1485,6 +1487,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_TASK) snprintf(out, cap, "URLSessionTask");
     else if (ty->kind == SW_T_URL_DATA_TASK) snprintf(out, cap, "URLSessionDataTask");
     else if (ty->kind == SW_T_URL_SESSION) snprintf(out, cap, "URLSession");
+    else if (ty->kind == SW_T_HTTP_RESPONSE) snprintf(out, cap, "HTTPURLResponse");
     else if (ty->kind == SW_T_URL_RESPONSE) snprintf(out, cap, "URLResponse");
     else if (ty->kind == SW_T_URL_REQUEST) snprintf(out, cap, "URLRequest");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");

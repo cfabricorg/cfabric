@@ -3139,6 +3139,8 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(line, "Data requires a String UTF-8 view");
             return sw_materialize_field_payload(p, bytes, data, line);
         }
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "HTTPURLResponse") && sw_accept_sym(p, "("))
+            return sw_http_response(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URLResponse") && sw_accept_sym(p, "("))
             return sw_url_response(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URLRequest") && sw_accept_sym(p, "(")) {
@@ -4185,6 +4187,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_date_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_HTTP_RESPONSE && !strcmp(field, "statusCode")) {
+            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, "statusCode", v.w[0], NULL, 0)}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_RESPONSE) {
             v = sw_response_member(p, v, field, line);
             continue;
@@ -4995,6 +5001,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     if (!strcmp(op, "===") || !strcmp(op, "!==")) {
         if (left.type != right.type || left.type < 0 ||
             (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE &&
+             p->types[left.type].kind != SW_T_HTTP_RESPONSE &&
              p->types[left.type].kind != SW_T_FILE_MANAGER &&
              p->types[left.type].kind != SW_T_URL_SESSION &&
              !sw_objc_kind(p->types[left.type].kind)))
