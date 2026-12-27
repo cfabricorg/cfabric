@@ -8077,6 +8077,24 @@ for pair in [3,4].enumerated() { print(pair.offset, pair.element) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_sort_closure():
+    source = r"""struct Row { let id: String; let key: Int? }
+let rows = ["a": Row(id: "a", key: nil), "b": Row(id: "b", key: 1), "c": Row(id: "c", key: 1)]
+let order = ["b": 2, "c": 1]
+let result = rows.values.sorted {
+ if $0.key != $1.key { return ($0.key ?? .max) < ($1.key ?? .max) }
+ return (order[$0.id] ?? .max) < (order[$1.id] ?? .max)
+}
+for row in result { print(row.id) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "c\nb\na\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11426,6 +11444,7 @@ def run_fast_tier(s2_cases):
     check_lock_guard()
     check_truncate_int()
     check_enumerated()
+    check_sort_closure()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
