@@ -4917,6 +4917,24 @@ print(Key(make()).name)
     r = compiler("--lang=swift", "-e", source.replace("Key(make())", "Key(4)"))
     assert r.returncode != 0 and "no matching initializer" in r.stderr, r.stderr
 
+def check_int_set():
+    source = r"""let indexes = [3, 5, 3, -1]
+let unique = Set(indexes)
+var values: Set<Int> = [2, 2, 4]
+let saved = values
+print(unique.count, unique.contains(-1), values.count)
+print(values.insert(3).inserted, values.insert(3).inserted)
+print(values.union(unique).count, saved.contains(3))
+print(values.remove(3) ?? 0, values.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 true 2\ntrue false\n5 false\n3 2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5295,7 +5313,7 @@ print(Set(noItems).isEmpty)
 print(Tools.all.count, Tools.names.count, Tools.all.contains("c"))
 """)
     assert r.returncode == 0 and r.stdout == "4 2 true\n", (r.stdout, r.stderr)
-    for source in ('let a: Set<Int> = [1]', 'let a = ["x"]; let b: Set<String> = a',
+    for source in ('let a: Set<Int> = ["x"]', 'let a = ["x"]; let b: Set<String> = a',
                    'let a = Set(["x"]); print(a[0])', 'let a = Set()'):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
@@ -8080,6 +8098,7 @@ def run_fast_tier(s2_cases):
     check_numeric_default()
     check_named_default()
     check_overload_init()
+    check_int_set()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

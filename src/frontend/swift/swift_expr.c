@@ -2075,7 +2075,7 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
         if (!sw_accept_sym(p, ",") || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))) break;
     }
     sw_expect_sym(p, "]");
-    if (items[0].type != SW_TYPE_INT) {
+    if (items[0].type != SW_TYPE_INT || (context >= 0 && p->types[context].kind == SW_T_SET)) {
         int type = sw_array_type(p, items[0].type, line);
         int stride = sw_type_nvals(p, items[0].type);
         uint16_t base = sw_field_arena_alloc_words(p, sw_const(n * stride), line);
@@ -2099,6 +2099,7 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
     }
     SwVal out;
     memset(&out, 0, sizeof(out));
+    out.array_literal = 1;
     out.type = type;
     out.n = 2;
     out.w[0] = base;

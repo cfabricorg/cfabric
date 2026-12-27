@@ -1808,9 +1808,9 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     }
     if (array.type < 0) sw_die(line, "Set requires an array of supported elements");
     SwType input = p->types[array.type];
-    if (input.kind != SW_T_VALUE_ARRAY && input.kind != SW_T_KEYS && input.kind != SW_T_SET)
+    if (input.kind != SW_T_ARRAY && input.kind != SW_T_VALUE_ARRAY && input.kind != SW_T_KEYS && input.kind != SW_T_SET)
         sw_die(line, "Set requires an array of supported elements");
-    int elem = input.kind == SW_T_KEYS ? input.ref : input.inner;
+    int elem = input.kind == SW_T_KEYS || input.kind == SW_T_ARRAY ? input.ref : input.inner;
     if (type < 0) type = sw_set_type(p, elem, line);
     if (p->types[type].inner != elem) sw_die(line, "Set element type mismatch");
     int stride = sw_type_nvals(p, elem);
