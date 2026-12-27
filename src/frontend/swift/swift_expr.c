@@ -356,8 +356,6 @@ static int sw_init_argument(SwLexer *lex, const char *label) {
     return !strcmp(label, "_");
 }
 
-/* Match labels before emitting argument expressions. Nested calls and
- * collection literals can contain commas of their own. */
 static unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int indirect, int line) {
     if (indirect) {
         uint16_t address = sw_stack_buffer(p, value->n * 8);
@@ -371,12 +369,16 @@ static unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args
     return value->n;
 }
 
-static int sw_init_matches(SwLexer lex, SwInitializer *init) {
+/* Match labels before emitting argument expressions. Nested calls and
+ * collection literals can contain commas of their own. */
+static int sw_init_matches(SwLexer lex, SwInitializer *init, uint64_t *mask) {
+    if (mask) *mask = 0;
     for (int i = 0; i < init->nparams; i++) {
         if (!sw_init_argument(&lex, init->labels[i])) {
             if (init->defaults[i].kind == SW_EOF) return 0;
             continue;
         }
+        if (mask) *mask |= UINT64_C(1) << i;
         int depth = 0;
         while (lex.t.kind != SW_EOF) {
             if (lex.t.kind == SW_SYM) {
@@ -392,23 +394,11 @@ static int sw_init_matches(SwLexer lex, SwInitializer *init) {
     return lex.t.kind == SW_SYM && !strcmp(lex.t.text, ")");
 }
 
-SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
-    int ref = p->types[owner].ref;
-    int is_enum = sw_is_enum(p, owner);
-    SwInitializer *list = is_enum ? p->enums[ref].initializers : p->structs[ref].initializers;
-    const char *owner_name = is_enum ? p->enums[ref].name : p->structs[ref].name;
+static SwVal sw_call_initializer(SwiftParser *p, int owner, int delegating, int line,
+                                 SwInitializer *list, SwInitializer *init, const char *owner_name,
+                                 SwVal *supplied, uint64_t mask) {
     uint16_t args[MAX_CALL_ARGS];
     unsigned n = 0;
-    SwInitializer *init = list;
-    if (init->next) {
-        init = NULL;
-        for (SwInitializer *candidate = list; candidate; candidate = candidate->next) {
-            if (!sw_init_matches(p->lex, candidate)) continue;
-            if (init) sw_die(line, "ambiguous initializer for '%s'", owner_name);
-            init = candidate;
-        }
-        if (!init) sw_die(line, "no matching initializer for '%s'", owner_name);
-    }
     if (delegating) {
         SwInitializer *caller = list;
         while (caller && &g_cf.cores[caller->core] != p->core) caller = caller->next;
@@ -417,11 +407,14 @@ SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
             if (target == caller) sw_die(line, "cyclic initializer delegation in '%s'", owner_name);
         caller->delegate = init;
     }
+    int next = 0;
     for (int i = 0; i < init->nparams; i++) {
         int type = init->types[i];
         const char *name = init->labels[i];
         SwVal value;
-        if (sw_init_argument(&p->lex, name)) {
+        if (supplied && (mask & (UINT64_C(1) << i))) {
+            value = sw_convert(p, supplied[next++], type, line);
+        } else if (!supplied && sw_init_argument(&p->lex, name)) {
             value = sw_convert(p, sw_typed_expr(p, type), type, line);
             if (!sw_accept_sym(p, ",") && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
                 sw_die(line, "expected comma between initializer arguments");
@@ -440,6 +433,64 @@ SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
     if (init->failable) result = sw_type_intern(p, SW_T_OPTIONAL, 0, owner);
     SwVal value = sw_call_flat(p, init->core, args, n, result, NULL, 0, line);
     return sw_effect_result(p, value, p->try_mode, line);
+}
+
+/* When labels alone cannot distinguish overloads, evaluate supplied
+ * expressions once. Emit omitted defaults only for the selected signature. */
+static SwVal sw_overloaded_init(SwiftParser *p, int owner, int delegating, int line,
+                                SwInitializer *list, SwInitializer *first, const char *name) {
+    SwLexer start = p->lex;
+    SwVal supplied[SW_MAX_STRUCT_FIELDS];
+    int count = 0;
+    for (int i = 0; i < first->nparams; i++) {
+        if (!sw_init_argument(&p->lex, first->labels[i])) continue;
+        supplied[count++] = sw_expr(p, 1);
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    SwInitializer *best = NULL;
+    int score = 0, tied = 0;
+    uint64_t selected = 0;
+    for (SwInitializer *it = list; it; it = it->next) {
+        uint64_t mask;
+        if (!sw_init_matches(start, it, &mask)) continue;
+        int cost = it->nparams - count, j = 0;
+        for (int i = 0; i < it->nparams; i++) {
+            if (!(mask & (UINT64_C(1) << i))) continue;
+            if (j == count) { j = -1; break; }
+            int have = supplied[j++].type, want = it->types[i];
+            if (have == want || (sw_is_array(p, have) && sw_is_array(p, want))) continue;
+            if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have)) cost++;
+            else { j = -1; break; }
+        }
+        if (j != count) continue;
+        if (!best || cost < score) {
+            best = it;
+            selected = mask;
+            score = cost;
+            tied = 0;
+        } else if (cost == score) tied = 1;
+    }
+    if (!best) sw_die(line, "no matching initializer for '%s'", name);
+    if (tied) sw_die(line, "ambiguous initializer for '%s'", name);
+    return sw_call_initializer(p, owner, delegating, line, list, best, name, supplied, selected);
+}
+
+SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
+    int ref = p->types[owner].ref;
+    int is_enum = sw_is_enum(p, owner);
+    SwInitializer *list = is_enum ? p->enums[ref].initializers : p->structs[ref].initializers;
+    const char *owner_name = is_enum ? p->enums[ref].name : p->structs[ref].name;
+    SwInitializer *init = list;
+    if (init->next) {
+        init = NULL;
+        for (SwInitializer *candidate = list; candidate; candidate = candidate->next) {
+            if (!sw_init_matches(p->lex, candidate, NULL)) continue;
+            if (init) return sw_overloaded_init(p, owner, delegating, line, list, init, owner_name);
+            init = candidate;
+        }
+        if (!init) sw_die(line, "no matching initializer for '%s'", owner_name);
+    }
+    return sw_call_initializer(p, owner, delegating, line, list, init, owner_name, NULL, 0);
 }
 
 /* Match supplied arguments once, in source order. A missing label may
@@ -3119,7 +3170,7 @@ SwVal sw_primary(SwiftParser *p) {
                 SwLexer args = p->lex;
                 sw_next(&args);
                 for (SwInitializer *init = en->initializers; init; init = init->next) {
-                    if (en->string_raw && !sw_init_matches(args, init)) continue;
+                    if (en->string_raw && !sw_init_matches(args, init, NULL)) continue;
                     p->lex = args;
                     return sw_explicit_init(p, en->type_id, 0, line);
                 }

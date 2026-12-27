@@ -1642,7 +1642,8 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
     for (SwInitializer *other = list; other != init; other = other->next) {
         if (other->nparams != init->nparams) continue;
         int j = 0;
-        while (j < init->nparams && !strcmp(other->labels[j], init->labels[j])) j++;
+        while (j < init->nparams && other->types[j] == init->types[j] &&
+               !strcmp(other->labels[j], init->labels[j])) j++;
         if (j == init->nparams) sw_die(sig.line, "duplicate %s initializer labels", sd ? "struct" : "enum");
     }
     init->body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};

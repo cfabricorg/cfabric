@@ -4894,6 +4894,29 @@ print(tracker.used)
     r = compiler("--lang=swift", "-e", source.replace("tokens(_ r: Request) -> Int { r.count + 1 }", "tokens(_ r: Int) -> Int { r + 1 }"))
     assert r.returncode != 0 and "does not match callback type" in r.stderr, r.stderr
 
+def check_overload_init():
+    source = r"""struct Parsed { let name: String }
+struct Call { let name: String }
+struct Key {
+    let name: String
+    init(name: String) { self.name = name }
+    init(_ value: Parsed) { self.init(name: value.name + " parsed") }
+    init(_ value: Call) { self.init(name: value.name + " call") }
+}
+func make() -> Call { print("once"); return Call(name: "second") }
+print(Key(Parsed(name: "first")).name)
+print(Key(make()).name)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "first parsed\nonce\nsecond call\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source.replace("Key(make())", "Key(4)"))
+    assert r.returncode != 0 and "no matching initializer" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8056,6 +8079,7 @@ def run_fast_tier(s2_cases):
     check_outer_default()
     check_numeric_default()
     check_named_default()
+    check_overload_init()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
