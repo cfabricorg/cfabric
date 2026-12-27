@@ -7391,6 +7391,24 @@ print(a.n, a.label, b.n, b.label)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_context_call_init():
+    source = r"""struct Run { let n: Int }
+struct Other { let n: Int }
+struct Handler {
+    static func send(run: Run) -> Int { run.n }
+    static func send(other: Other) -> Int { other.n }
+    func read(_ run: Run) -> Int { run.n }
+}
+print(Handler.send(run: .init(n: 3)), Handler.send(other: .init(n: 4)), Handler().read(.init(n: 5)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 4 5\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10682,6 +10700,7 @@ def run_fast_tier(s2_cases):
     check_managed_arrays()
     check_json_managed_array()
     check_initializer_branches()
+    check_context_call_init()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

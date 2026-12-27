@@ -21,8 +21,38 @@ int sw_precedence(const char *op) {
 
 
 
-static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
-                            int line, char labels[16][48]) {
+/* A shorthand constructor has no type of its own. Use a parameter type
+ * only when every overload matching the label prefix agrees on it. */
+static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
+                               char (*names)[16][48], int count, char labels[16][48], unsigned n) {
+    if (!first || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ".")) return -1;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "init")) return -1;
+    int type = -1;
+    for (int i = 0; i < count; i++) {
+        SwFunc *m = &methods[i];
+        if (m->is_getter || m->is_generic || strcmp(first->name, m->name)) continue;
+        unsigned used = 0;
+        for (int j = 0; j < m->nparams; j++) {
+            if (strcmp(names[i][j], labels[used])) {
+                if (m->default_mask & (1u << j)) continue;
+                break;
+            }
+            if (used++ != n) continue;
+            int candidate = m->ptypes[j];
+            if (sw_is_optional(p, candidate)) candidate = p->types[candidate].inner;
+            if (type >= 0 && candidate != type) return -1;
+            type = candidate;
+            break;
+        }
+    }
+    return sw_is_struct(p, type) ? type : -1;
+}
+
+static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
+                               int line, char labels[16][48], SwFunc *first, SwFunc *methods,
+                               char (*names)[16][48], int count) {
     unsigned n = 0;
     sw_expect_sym(p, "(");
     if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
@@ -59,7 +89,8 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 args[n].is_borrow = 1;
                 n++;
             } else {
-                args[n++] = sw_expr(p, 1);
+                int context = sw_argument_context(p, first, methods, names, count, labels, n);
+                args[n++] = context < 0 ? sw_expr(p, 1) : sw_typed_expr(p, context);
             }
             if (!sw_accept_sym(p, ",")) break;
         }
@@ -69,6 +100,11 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
 }
 
 
+
+static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
+                            int line, char labels[16][48]) {
+    sw_contextual_args(p, args, out_n, line, labels, NULL, NULL, NULL, 0);
+}
 
 void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line) {
     sw_labeled_args(p, args, out_n, line, NULL);
@@ -655,7 +691,7 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     unsigned nargs = 0;
     if (!m->is_getter && !m->is_generic && !cd->from_generic) {
         char labels[16][48];
-        sw_labeled_args(p, args, &nargs, line, labels);
+        sw_contextual_args(p, args, &nargs, line, labels, m, cd->methods, cd->method_labels, cd->nmethods);
         m = sw_select_method(p, cd->methods, cd->method_labels, cd->nmethods, cd->name,
                              m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, cd->method_labels[m - cd->methods], labels, args, nargs, line);
@@ -727,7 +763,7 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     SwVal args[16];
     char labels[16][48];
     unsigned n = 0;
-    sw_labeled_args(p, args, &n, line, labels);
+    sw_contextual_args(p, args, &n, line, labels, f, p->funcs, p->function_labels, p->func_count);
     if (f->variadic) n = sw_pack_variadic(p, f, args, n, labels, line);
     else if (strchr(f->name, '.')) f = sw_select_method(p, p->funcs, p->function_labels, p->func_count, NULL, f, args, n, labels, line);
     n = sw_labeled_defaults(p, f, p->function_labels[f - p->funcs], labels, args, n, line);
@@ -751,14 +787,14 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         sw_expect_sym(p, "]");
     } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
         char labels[16][48];
-        sw_labeled_args(p, args, &nargs, line, labels);
         SwStruct *sd = &p->structs[p->types[type_id].ref];
+        sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods);
         m = sw_select_method(p, sd->methods, sd->method_labels, sd->nmethods, sd->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, sd->method_labels[m - sd->methods], labels, args, nargs, line);
     } else if (!m->is_getter && !m->is_generic && sw_is_enum(p, type_id)) {
         char labels[16][48];
-        sw_labeled_args(p, args, &nargs, line, labels);
         SwEnum *en = &p->enums[p->types[type_id].ref];
+        sw_contextual_args(p, args, &nargs, line, labels, m, en->methods, en->method_labels, en->nmethods);
         m = sw_select_method(p, en->methods, en->method_labels, en->nmethods, en->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
     } else if (!m->is_getter && !m->is_generic) {
