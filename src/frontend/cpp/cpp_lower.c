@@ -13856,7 +13856,8 @@ static CppValue lower_call(CppExpr *e) {
             elem.ndims = 0;
             elem.dims[0] = 0;
             uint32_t esz = cpp_type_size(&elem);
-            uint16_t countw = const_int(1);
+            if (esz == 0) esz = 1; /* empty types allocate as 1 byte */
+        uint16_t countw = const_int(1);
             int ctor_off = 0;
             if (is_array_elem && e->nargs >= 1) {
                 CppValue cv9 = lower_expr(e->args[0]);
@@ -18821,6 +18822,9 @@ static CppValue lower_expr(CppExpr *e) {
                     } else if (known_size && !is_array_del &&
                                (mf9 = find_member_alloc_fn(et2.struct_id, dname9, 2, 0)) != NULL) {
                         maw9[1] = const_int((int64_t)cpp_type_size(&et2));
+                        mnw9 = 2;
+                    } else if ((mf9 = find_member_alloc_fn(et2.struct_id, dname9, 2, 1)) != NULL) {
+                        maw9[1] = const_int((int64_t)cpp_type_align(&et2));
                         mnw9 = 2;
                     } else if ((mf9 = find_member_alloc_fn(et2.struct_id, dname9, 1, -1)) != NULL) {
                         mnw9 = 1;
