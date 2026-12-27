@@ -155,6 +155,8 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
     m->end = oc_close(i, TOK_LBRACE, TOK_RBRACE) + 1;
     oc_emit(")");
     for (unsigned j = m->body; j < m->end; j++) {
+        if (j == m->end-1 && !strcmp(m->selector,"dealloc") && find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0)
+            oc_emit("[__cf_super instance %s self dealloc];", cls->parent);
         if (oc_kind(j) == TOK_LBRACK && oc_is(j+1, "super")) {
             oc_emit("[__cf_super %s %s self", m->meta ? "meta" : "instance", cls->parent);
             j++;

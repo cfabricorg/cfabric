@@ -38,6 +38,7 @@ static const CfObjcMethod *objc_method(const char *selector, const char *cls) {
         {"rectValue", NULL, 'R', "", false},
         {"sizeValue", NULL, 'S', "", false},
         {"rangeValue", NULL, 'G', "", false},
+        {"dealloc", NULL, 'v', "", false},
         {"addObject:", NULL, 'v', "@", false},
         {"objectForKey:", NULL, '@', "@", false},
         {"numberWithUnsignedLong:", "NSNumber", '@', "Q", false},

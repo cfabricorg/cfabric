@@ -37,7 +37,7 @@
 #endif
 
 static CfLanguage g_language = CF_LANG_AUTO;
-static bool g_native_objc;
+static bool g_native_objc, g_objc_arc;
 static bool g_verilog_tb = false;
 static const char *debug_path;
 static bool g_linker_force_system = false;
@@ -374,6 +374,7 @@ static void print_usage(void) {
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
         "  --lang=objc            Compile Objective-C (.m or .objc) with Clang on macOS\n"
+        "  -fobjc-arc             Enable Objective-C automatic reference counting\n"
         "  --objc-compiler=clang|cfabric  Select the macOS compiler (default clang)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
 #if CF_FRONTEND_RUBY
@@ -3171,7 +3172,10 @@ static int compile_objc(const char *source, const char *object) {
         const char *text = cf_load_source(source);
         if (!text) cf_die(0, "%s", g_cf.last_err);
         g_cf.objc_mode = true;
+        unsigned saved_defs = g_cf.cli_def_count;
+        if (g_objc_arc) add_define("__CF_OBJC_ARC__");
         cf_compile_pipeline(text);
+        g_cf.cli_def_count = saved_defs;
         g_cf.objc_mode = false;
         return object ? write_hosted_object(object) : 0;
     }
@@ -3185,6 +3189,7 @@ static int compile_objc(const char *source, const char *object) {
     args[n++] = "clang";
     args[n++] = "-x";
     args[n++] = "objective-c";
+    if (g_objc_arc) args[n++] = "-fobjc-arc";
     if (g_cf.no_simd) {
         args[n++] = "-fno-vectorize";
         args[n++] = "-fno-slp-vectorize";
@@ -4367,6 +4372,10 @@ static int run_cli(int argc, char **argv) {
             return 0;
         }
         if (frontend_option == CF_FRONTEND_HANDLED) continue;
+        if (!strcmp(a, "-fobjc-arc") || !strcmp(a, "-fno-objc-arc")) {
+            g_objc_arc = !strcmp(a, "-fobjc-arc");
+            continue;
+        }
         if (!strncmp(a, "--objc-compiler=", 16)) {
             if (!strcmp(a + 16, "cfabric")) g_native_objc = true;
             else if (!strcmp(a + 16, "clang")) g_native_objc = false;
@@ -5427,6 +5436,7 @@ static int run_cli(int argc, char **argv) {
         g_cf.target_os == HOST_OS) {
         /* Use the same JIT path as C, including inline source and argv. */
         g_cf.objc_mode = true;
+        if (g_objc_arc) add_define("__CF_OBJC_ARC__");
         rt_lang = CF_LANG_C;
     }
 #endif

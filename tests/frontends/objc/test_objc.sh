@@ -252,3 +252,9 @@ clang -fobjc-arc -c tests/frontends/objc/block_consumer.m -o "$dir/block_consume
 "$cf" --objc-compiler=cfabric tests/frontends/objc/captures.m
 "$cf" --objc-compiler=cfabric -o "$dir/captures" tests/frontends/objc/captures.m
 "$dir/captures"
+
+for compiler in clang cfabric; do
+    "$cf" --objc-compiler="$compiler" -fobjc-arc tests/frontends/objc/arc.m
+    "$cf" --objc-compiler="$compiler" -fobjc-arc -o "$dir/arc" tests/frontends/objc/arc.m
+    "$dir/arc"
+done
