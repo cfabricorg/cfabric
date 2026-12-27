@@ -2539,6 +2539,12 @@ static void sw_actor_shared_storage(SwiftParser *p, SwActor *ac, int fi) {
     ac->nonisolated[fi] = 1;
 }
 
+static void sw_check_actor_optional(SwiftParser *p, int type, int line) {
+    int leaf = sw_optional_aggregate_leaf(p, type);
+    if (leaf >= 0 && (!sw_is_string(p, leaf) || (g_cf.cli_flags & CLI_VERILOG)))
+        sw_die(line, "optional aggregate actor fields require native strings");
+}
+
 static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, SwSave *sites, int n) {
     p->type_scope = owner;
     for (int i = 0; i < n; i++) {
@@ -2546,17 +2552,6 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         p->lex.pos = sites[i].pos;
         p->lex.line = sites[i].line;
         p->lex.t = sites[i].t;
-        if (sites[i].t.kind == SW_SYM && !strcmp(sites[i].t.text, ":")) {
-            SwActor *ac = &p->actors[p->types[owner].ref];
-            sw_next(&p->lex);
-            int type = sw_parse_type(p);
-            sw_expect_sym(p, "=");
-            sw_expect_sym(p, ".");
-            sw_resolve_enum_default(p, type, &p->lex.t);
-            fields[i].type = type;
-            ac->defaults[i] = p->lex.t.value;
-            continue;
-        }
         if (p->lex.t.kind == SW_ID && sw_is_actor(p, owner)) {
             SwActor *ac = &p->actors[p->types[owner].ref];
             int type = sw_named_type(p, p->lex.t.text);
@@ -2570,10 +2565,10 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
             fields[i].type = type;
             continue;
         }
+        int annotated = sw_accept_sym(p, ":");
         int type = sw_parse_type(p);
         if (sw_is_optional(p, type)) {
-            if (sw_optional_aggregate_leaf(p, type) >= 0)
-                sw_die(sites[i].line, "optional String/array fields in actors are not in the S11a subset");
+            sw_check_actor_optional(p, type, sites[i].line);
             if (sw_type_nvals(p, type) > SW_MAX_WIRES)
                 sw_die(sites[i].line, "actor field exceeds the wire limit");
             fields[i].type = type;
@@ -2585,6 +2580,14 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
             continue;
         }
         sw_expect_sym(p, "=");
+        if (annotated) {
+            SwActor *ac = &p->actors[p->types[owner].ref];
+            sw_expect_sym(p, ".");
+            sw_resolve_enum_default(p, type, &p->lex.t);
+            fields[i].type = type;
+            ac->defaults[i] = p->lex.t.value;
+            continue;
+        }
         sw_expect_sym(p, "[");
         int dict = sw_accept_sym(p, ":");
         sw_expect_sym(p, "]");
@@ -2618,7 +2621,15 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (ac && p->lex.t.kind == SW_ID) {
             SwLexer look = p->lex;
             sw_next(&look);
-            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+                sw_next(&look);
+                if (look.t.kind != SW_SYM || !strcmp(look.t.text, ";") || !strcmp(look.t.text, "}")) {
+                    ac->deferred_fields[fi] = annotation;
+                    ac->has_default[fi] = 1;
+                    p->lex = look;
+                    return SW_TYPE_INVALID;
+                }
+            } else if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
                 sw_next(&look);
                 if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
                     sw_next(&look);
@@ -3046,9 +3057,7 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "array fields are not in the S6a subset");
             if (sw_is_string(p, ftype))
                 sw_die(fline, "string fields are not in the S7a subset");
-            int leaf = sw_optional_aggregate_leaf(p, ftype);
-            if (leaf >= 0 && (!sw_is_string(p, leaf) || (g_cf.cli_flags & CLI_VERILOG)))
-                sw_die(fline, "optional aggregate actor fields require native strings");
+            sw_check_actor_optional(p, ftype, fline);
             if (!is_let && sw_is_optional(p, ftype)) ac->has_default[ac->nfields] = 1;
             int fi = ac->nfields++;
             snprintf(ac->fields[fi].name, sizeof(ac->fields[fi].name), "%s", fname);

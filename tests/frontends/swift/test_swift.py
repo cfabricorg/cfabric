@@ -839,6 +839,33 @@ print(await r.name())
     r = compiler("--lang=swift", "-e", "actor A { var e: E = .item }; enum E { case item(Int) }")
     assert r.returncode != 0 and "requires a payload" in r.stderr, r.stderr
 
+def check_actor_optional_models():
+    source = """actor Runtime {
+    var usage: UsageStore?
+    var status: StatusStore?
+    var settings: Settings?
+    func empty() -> Bool { usage == nil && status == nil && settings == nil }
+    func configure() { self.settings = Settings(count: 9) }
+    func count() -> Int {
+        if let value = settings { return value.count }
+        return 0
+    }
+}
+actor UsageStore { var total = 0 }
+final class StatusStore: @unchecked Sendable { var active = true }
+struct Settings { var count: Int }
+let r = Runtime()
+print(await r.empty(), await r.count())
+await r.configure()
+print(await r.empty(), await r.count())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 0\nfalse 9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("usage: UsageStore?", "usage: Missing?"))
+    assert r.returncode != 0 and "unknown type 'Missing'" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "actor A { let value: B? }; struct B { var n: Int }")
+    assert r.returncode != 0 and "requires an explicit init" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3782,6 +3809,7 @@ def run_fast_tier(s2_cases):
     check_actor_struct_defaults()
     check_actor_optional_strings()
     check_actor_enum_defaults()
+    check_actor_optional_models()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

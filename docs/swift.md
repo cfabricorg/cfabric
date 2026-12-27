@@ -680,7 +680,7 @@ S2 additions:
   declarations of key and value types. Hashability is checked after lookup.
   Native actors construct struct defaults such as `var policy = Policy()` once
   per instance. The initializer must accept zero arguments.
-  Mutable actor fields with an optional value array or tuple type start
+  Mutable actor fields with an optional named type, value array or tuple start
   at `nil` and can refer to later model declarations.
   The dispatcher boxes conforming value types in its own field arena.
   Native actor initializers and methods accept structs and enums containing
