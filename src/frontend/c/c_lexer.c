@@ -3713,6 +3713,7 @@ static void concat_string_tokens(void) {
 
 #include "frontend/objc/classes.inc"
 #include "frontend/objc/enumeration.inc"
+#include "frontend/objc/captures.inc"
 #include "frontend/objc/blocks.inc"
 
 void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
@@ -3754,6 +3755,7 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     if (g_cf.objc_mode) {
         objc_expand_classes();
         objc_expand_enumeration();
+        objc_expand_captures();
         objc_lift_blocks();
     }
     if (lex_t0)

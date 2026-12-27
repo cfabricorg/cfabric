@@ -243,3 +243,12 @@ if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error";
 "$cf" --objc-compiler=cfabric tests/frontends/objc/geometry.m
 "$cf" --objc-compiler=cfabric -o "$dir/geometry" tests/frontends/objc/geometry.m
 "$dir/geometry"
+
+# A separate compiler must be able to copy and invoke the stack block.
+clang -fobjc-arc -c tests/frontends/objc/block_consumer.m -o "$dir/block_consumer.o"
+"$cf" --objc-compiler=cfabric -o "$dir/block_test" tests/frontends/objc/block_producer.m "$dir/block_consumer.o"
+"$dir/block_test"
+
+"$cf" --objc-compiler=cfabric tests/frontends/objc/captures.m
+"$cf" --objc-compiler=cfabric -o "$dir/captures" tests/frontends/objc/captures.m
+"$dir/captures"
