@@ -3340,6 +3340,19 @@ print(voice.language.isEmpty, voice.language == Locale.current.identifier)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_nested_keys():
+    source = r"""struct Voice {
+    static let settingNames = CodingKeys.allCases.map(\.rawValue)
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case language, mode
+    }
+}
+print(Voice.settingNames.joined(separator: ","))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "language,mode\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6429,6 +6442,7 @@ def run_fast_tier(s2_cases):
     check_static_math()
     check_dict_arrays()
     check_locale_test()
+    check_nested_keys()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

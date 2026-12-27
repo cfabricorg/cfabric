@@ -1638,7 +1638,7 @@ static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
 /* Project synthesized cases in declaration order without building an
  * intermediate tag array or dispatching a key path for each element. */
 int sw_raw_case_map(SwiftParser *p, SwEnum *en) {
-    if (!en->case_iterable || !en->string_raw || sw_static_let(p, en->type_id, "allCases")) return 0;
+    if (en && (!en->case_iterable || !en->string_raw || sw_static_let(p, en->type_id, "allCases"))) return 0;
     SwLexer saved = p->lex;
     if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "map")) {
         sw_next(&p->lex);

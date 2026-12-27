@@ -500,10 +500,17 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
     int raw_map = 0, bare = 0;
-    if (!minus && literal.kind == SW_ID && !strcmp(literal.text, "allCases") && sw_is_enum(p, owner)) {
+    if (!minus && literal.kind == SW_ID) {
         SwLexer start = p->lex;
         sw_next(&p->lex);
-        raw_map = sw_raw_case_map(p, &p->enums[p->types[owner].ref]);
+        if (!strcmp(literal.text, "allCases") && sw_is_enum(p, owner))
+            raw_map = sw_raw_case_map(p, &p->enums[p->types[owner].ref]);
+        else if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "allCases")) {
+            /* The nested enum may follow this constant. Validate the
+             * projection when the initializer is emitted with full types. */
+            sw_next(&p->lex);
+            raw_map = sw_raw_case_map(p, NULL);
+        }
         if (!raw_map) p->lex = start;
     }
     char map_source[48] = {0};
