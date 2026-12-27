@@ -1817,6 +1817,37 @@ static void sw_transform_return(SwiftParser *p, SwTransformScope *transform, SwV
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, target);
 }
 
+uint16_t sw_error_status(SwiftParser *p, SwVal error, int line) {
+    if (error.type >= 0 && p->types[error.type].kind == SW_T_CAUGHT_ERROR) return error.w[0];
+    if (sw_is_error(p, error.type)) return error.w[1];
+    SwProtocol *pr = sw_protocol_find(p, "Error");
+    if (!pr || error.type < 0 || !sw_type_conforms(p, error.type, (int)(pr - p->protocols)))
+        sw_die(line, "thrown value must conform to Error");
+    /* Error records hold a description, nominal type, then the
+     * value payload for typed catches across call boundaries. */
+    int width = sw_managed_type(p, error.type) ? 0 : error.n;
+    uint16_t status = sw_field_arena_alloc_words(p, sw_const(3 + width), line);
+    SwVal text = sw_string_value(p, "The operation could not be completed.", 37, line);
+    if (sw_is_enum(p, error.type)) {
+        SwEnum *en = &p->enums[p->types[error.type].ref];
+        SwFunc *getter = sw_find_getter(en->methods, en->nmethods, "errorDescription");
+        if (getter && sw_is_optional(p, getter->ret_type) &&
+            p->types[getter->ret_type].inner == SW_TYPE_STRING) {
+            SwVal desc = sw_value_call_method(p, error.type, en->name, getter, error, line);
+            for (int j = 0; j < 2; j++)
+                text.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, desc.w[j+1], text.w[j], desc.w[0], 0);
+        }
+    }
+    text = sw_copy_aggregate_field(p, text, text.type, line);
+    for (int j = 0; j < 2; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, text.w[j], j * 8);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, sw_const(error.type), 16);
+    if (width) error = sw_copy_aggregate_field(p, error, error.type, line);
+    for (int j = 0; j < width; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, error.w[j], 24 + j * 8);
+    return status;
+}
+
 void sw_catch_jump(SwiftParser *p, uint16_t status, int line) {
     SwCatch *handler = p->handler;
     sw_write_slot(handler->status, status);
@@ -2023,31 +2054,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 sw_propagate(p, error.w[0], tok.line);
                 return;
             }
-            SwProtocol *pr = sw_protocol_find(p, "Error");
-            if (!pr || error.type < 0 || !sw_type_conforms(p, error.type, (int)(pr - p->protocols)))
-                sw_die(tok.line, "thrown value must conform to Error");
-            /* Error records hold a description, nominal type, then the
-             * value payload for typed catches across call boundaries. */
-            int width = sw_managed_type(p, error.type) ? 0 : error.n;
-            uint16_t status = sw_field_arena_alloc_words(p, sw_const(3 + width), tok.line);
-            SwVal text = sw_string_value(p, "The operation could not be completed.", 37, tok.line);
-            if (sw_is_enum(p, error.type)) {
-                SwEnum *en = &p->enums[p->types[error.type].ref];
-                SwFunc *getter = sw_find_getter(en->methods, en->nmethods, "errorDescription");
-                if (getter && sw_is_optional(p, getter->ret_type) &&
-                    p->types[getter->ret_type].inner == SW_TYPE_STRING) {
-                    SwVal desc = sw_value_call_method(p, error.type, en->name, getter, error, tok.line);
-                    for (int j = 0; j < 2; j++)
-                        text.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, desc.w[j+1], text.w[j], desc.w[0], 0);
-                }
-            }
-            text = sw_copy_aggregate_field(p, text, text.type, tok.line);
-            for (int j = 0; j < 2; j++)
-                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, text.w[j], j * 8);
-            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, sw_const(error.type), 16);
-            if (width) error = sw_copy_aggregate_field(p, error, error.type, tok.line);
-            for (int j = 0; j < width; j++)
-                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, error.w[j], 24 + j * 8);
+            uint16_t status = sw_error_status(p, error, tok.line);
             sw_propagate(p, status, tok.line);
             return;
         }

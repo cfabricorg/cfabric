@@ -3258,6 +3258,12 @@ SwVal sw_primary(SwiftParser *p) {
         sw_next(&p->lex);
         return sw_read_var(p, arg);
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "CancellationError") && !sw_find_var(p, tok.text)) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        return (SwVal){.type = sw_type_intern(p, SW_T_CAUGHT_ERROR, 0, 0), .n = 1, .w = {sw_const(SW_CANCELLED)}};
+    }
     if (tok.kind == SW_ID && p->imports_foundation && !strcmp(tok.text, "NSNotFound") &&
         !sw_find_var(p, tok.text)) {
         tok.kind = SW_INT;
@@ -5519,8 +5525,9 @@ SwVal sw_postfix(SwiftParser *p) {
             else v = sw_date_member(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_CAUGHT_ERROR && !strcmp(field, "localizedDescription")) {
-            uint16_t record = v.w[0];
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_CAUGHT_ERROR || sw_is_error(p, v.type)) &&
+            !strcmp(field, "localizedDescription")) {
+            uint16_t record = sw_error_status(p, v, line);
             SwVal text = sw_string_value(p, "The operation could not be completed.", 37, line);
             unsigned slots[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
             for (int j = 0; j < 2; j++) sw_write_slot(slots[j], text.w[j]);
@@ -6760,6 +6767,12 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
     sw_next(&p->lex);
     int conditional = !test && sw_accept_sym(p, "?");
     int forced = !test && !conditional && sw_accept_sym(p, "!");
+    if (test && value.type >= 0 && (p->types[value.type].kind == SW_T_CAUGHT_ERROR || sw_is_error(p, value.type)) &&
+        p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "CancellationError")) {
+        sw_next(&p->lex);
+        uint16_t status = sw_error_status(p, value, line);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, status, sw_const(SW_CANCELLED))}};
+    }
     /* A following ?? or ternary ? belongs to the expression. */
     int type = sw_parse_base_type(p);
     if (!test && !conditional && value.type >= 0 &&

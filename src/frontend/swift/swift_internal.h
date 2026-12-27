@@ -1139,6 +1139,8 @@ typedef struct SwCatch {
 
 void sw_propagate(SwiftParser *p, uint16_t status, int line);
 void sw_catch_jump(SwiftParser *p, uint16_t status, int line);
+int sw_is_error(SwiftParser *p, int type);
+uint16_t sw_error_status(SwiftParser *p, SwVal error, int line);
 #define SW_CANCELLED 2
 static inline uint16_t sw_effect_success(uint16_t status) {
     return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, status, sw_const(1), WIRE_NONE, 0);

@@ -10424,6 +10424,29 @@ print(try? await join(bad) == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_pass_error():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+enum Problem: LocalizedError {
+    case failed
+    var errorDescription: String? { "failure" }
+}
+func show(_ e: Error) {
+    if e is CancellationError { print("cancelled") }
+    else { print(e.localizedDescription) }
+}
+show(CancellationError())
+do { throw Problem.failed } catch { show(error) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "cancelled\nfailure\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13903,6 +13926,7 @@ def run_fast_tier(s2_cases):
     check_slice_contains()
     check_task_throw()
     check_task_join_handler()
+    check_pass_error()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

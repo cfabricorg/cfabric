@@ -720,6 +720,10 @@ static SwVal sw_protocol_array(SwiftParser *p, SwVal input, int want, int line) 
     return out;
 }
 
+int sw_is_error(SwiftParser *p, int type) {
+    return sw_is_protocol(p, type) && !strcmp(p->protocols[p->types[type].ref].name, "Error");
+}
+
 SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_VOID)
         sw_die(line, "a Void array method result cannot be used as a value");
@@ -850,6 +854,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
             sw_die(line, "array capacity mismatch in the S6a subset");
         /* A bare [Int] annotation adopts the initializer's concrete capacity. */
         return v;
+    }
+    if (sw_is_error(p, want)) {
+        uint16_t status = sw_error_status(p, v, line);
+        return (SwVal){.type = want, .n = 2, .w = {sw_const(0), status}};
     }
     if (wt->kind == SW_T_PROTOCOL) {
         SwiftParser *pp = p;
