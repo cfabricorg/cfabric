@@ -1410,6 +1410,14 @@ static void sw_default_literal(SwiftParser *p) {
     sw_nest_leave(p);
 }
 
+static int sw_actor_default_index(SwiftParser *p, int type, SwToken token) {
+    SwActor *ac = &p->actors[p->types[type].ref];
+    for (int i = 0; i < ac->ninstances; i++)
+        if (token.kind == SW_ID && !strcmp(token.text, ac->inst[i].static_name)) return i;
+    sw_die(token.line, "unknown static actor instance '%s.%s'", ac->name, token.text);
+    return -1;
+}
+
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
@@ -1468,13 +1476,8 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
             return type;
         }
         if (parameter && sw_is_actor(p, type)) {
-            SwActor *ac = &p->actors[p->types[type].ref];
-            int index = 0;
-            while (index < ac->ninstances && strcmp(token.text, ac->inst[index].static_name)) index++;
-            if (index == ac->ninstances)
-                sw_die(token.line, "unknown static actor instance '%s.%s'", ac->name, token.text);
+            token.value = sw_actor_default_index(p, type, token);
             token.kind = SW_ACTOR_DEFAULT;
-            token.value = index;
             *dest = token;
             sw_next(&p->lex);
             return type;
@@ -2360,6 +2363,13 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_next(&p->lex);
             } else if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+                sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_ACTOR &&
+                       (!sw_is_actor(p, p->type_scope) || strchr(defaults->name, '.'))) {
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, p->actors[param.ref].name))
+                    sw_next(&p->lex);
+                sw_expect_sym(p, ".");
+                defaults->default_int[nparams] = sw_actor_default_index(p, ptypes[nparams], p->lex.t);
                 sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_URL && p->imports_foundation) {
                 sw_expect_word(p, "URL");
