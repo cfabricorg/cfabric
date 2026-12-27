@@ -863,18 +863,8 @@ static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16]
     return n;
 }
 
-SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
-                                  uint16_t self_wire, int line) {
-    sw_check_class_isolation(p, cd, line);
-    SwVal args[64];
-    unsigned nargs = 0;
-    if (!m->is_getter && !m->is_generic && !cd->from_generic) {
-        char labels[16][48];
-        sw_contextual_args(p, args, &nargs, line, labels, m, cd->methods, cd->method_labels, cd->nmethods, NULL);
-        m = sw_select_method(p, cd->methods, cd->method_labels, cd->nmethods, cd->name,
-                             m, args, nargs, labels, line);
-        nargs = sw_labeled_defaults(p, m, cd->method_labels[m - cd->methods], labels, args, nargs, line);
-    } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
+static SwVal sw_invoke_class_method(SwiftParser *p, SwClass *cd, SwFunc *m,
+                                    uint16_t self_wire, SwVal *args, unsigned nargs, int line) {
     if (m->is_generic)
         m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
                                    line);
@@ -903,7 +893,20 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     return r;
 }
 
-
+SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
+                                  uint16_t self_wire, int line) {
+    sw_check_class_isolation(p, cd, line);
+    SwVal args[64];
+    unsigned nargs = 0;
+    if (!m->is_getter && !m->is_generic && !cd->from_generic) {
+        char labels[16][48];
+        sw_contextual_args(p, args, &nargs, line, labels, m, cd->methods, cd->method_labels, cd->nmethods, NULL);
+        m = sw_select_method(p, cd->methods, cd->method_labels, cd->nmethods, cd->name,
+                             m, args, nargs, labels, line);
+        nargs = sw_labeled_defaults(p, m, cd->method_labels[m - cd->methods], labels, args, nargs, line);
+    } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
+    return sw_invoke_class_method(p, cd, m, self_wire, args, nargs, line);
+}
 
 static SwVal sw_pack_array_items(SwiftParser *p, int type, int elem, SwVal *items, unsigned n, int line) {
     int width = sw_type_nvals(p, elem);
@@ -5151,6 +5154,26 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
         }
     }
     SwVar *local = sw_find_var(p, owner.text);
+    if (!local && !strcmp(look.t.text, ")")) {
+        SwVar *self = sw_find_var(p, "self");
+        if (self && sw_is_class(p, self->type)) {
+            SwClass *cd = &p->classes[p->types[self->type].ref];
+            SwFunc *match = NULL;
+            for (int i = 0; i < cd->nmethods; i++) {
+                SwFunc *m = &cd->methods[i];
+                if (strcmp(m->name, owner.text) || m->is_getter || m->is_generic ||
+                    m->inout_mask || m->nparams != 1 || m->ptypes[0] != item.type) continue;
+                if (match) sw_die(line, "ambiguous transform method '%s'", owner.text);
+                match = m;
+            }
+            if (match) {
+                sw_check_class_isolation(p, cd, line);
+                p->lex = look;
+                SwVal args[16] = {item};
+                return sw_invoke_class_method(p, cd, match, sw_read_var(p, self).w[0], args, 1, line);
+            }
+        }
+    }
     if (local && local->type >= 0 && !strcmp(look.t.text, ")")) {
         SwType callback = p->types[local->type];
         if (callback.kind == SW_T_CALLBACK || callback.kind == SW_T_C_CALLBACK ||
