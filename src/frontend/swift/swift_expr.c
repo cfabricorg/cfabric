@@ -6095,6 +6095,16 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_array_first_last(p, v, last, predicate, line);
             continue;
         }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+            !strcmp(field, "sort")) {
+            int mutable_self = v.lv_var && p->in_mutating_method && !strcmp(v.lv_var->name, "self");
+            if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
+                sw_die(line, "sort requires a mutable array");
+            SwVal sorted = sw_array_sorted(p, v, line);
+            sw_lv_store_value(p, v, sorted, line);
+            v = sw_void_value();
+            continue;
+        }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES ||
                             p->types[v.type].kind == SW_T_SET) && !strcmp(field, "sorted")) {
