@@ -103,7 +103,88 @@ static uint16_t sw_await_object(SwiftParser *p, uint16_t receiver, const char *s
     return sw_wait_completion(p, context, line);
 }
 
+static SwVal json_read_result(SwiftParser *p, uint16_t obj, int type, int line);
+
+/* Bridge a homogeneous property-list dictionary directly. No JSON text
+ * is produced. The reader shares the NSNumber/NSString type checks. */
+static uint16_t sw_property_dictionary(SwiftParser *p, SwVal value, int line) {
+    int elem = p->types[value.type].inner;
+    int width = 2 + sw_type_nvals(p, elem);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMutableDictionary");
+    uint16_t dict = sw_objc_send(p, "NSMutableDictionary", "dictionary", cls, NULL, 0);
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, value.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t entry = sw_sequence_address(p, value, i, width, line);
+    uint16_t fields[4];
+    for (int j = 0; j < width; j++)
+        fields[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, 8*j);
+    SwVal key = {.type = SW_TYPE_STRING, .n = 2, .w = {fields[0], fields[1]}};
+    uint16_t object;
+    if (elem == SW_TYPE_STRING) {
+        SwVal text = {.type = elem, .n = 2, .w = {fields[2], fields[3]}};
+        object = sw_nsstring_object(p, text, line);
+    } else {
+        const char *selector = elem == SW_TYPE_DOUBLE ? "numberWithDouble:" :
+                               elem == SW_TYPE_BOOL ? "numberWithBool:" : "numberWithLong:";
+        uint16_t number = elem == SW_TYPE_DOUBLE ? sw_double_bits(p, fields[2], 1) : fields[2];
+        uint16_t box = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+        object = sw_objc_send(p, "NSNumber", selector, box, &number, 1);
+    }
+    uint16_t pair[] = {object, sw_nsstring_object(p, key, line)};
+    sw_objc_send(p, NULL, "setObject:forKey:", dict, pair, 2);
+    sw_objc_reference(p, pair[1], 0);
+    if (elem == SW_TYPE_STRING) sw_objc_reference(p, object, 0);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return dict;
+}
+
+static SwVal sw_defaults_dictionary(SwiftParser *p, uint16_t defaults, int write, int line) {
+    sw_expect_sym(p, "(");
+    SwVal value = {0};
+    if (write) {
+        value = sw_expr(p, 1);
+        sw_expect_sym(p, ",");
+    }
+    sw_expect_word(p, "forKey");
+    sw_expect_sym(p, ":");
+    SwVal key = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    if (!write) {
+        sw_expect_word(p, "as");
+        sw_expect_sym(p, "?");
+        value.type = sw_parse_base_type(p);
+    }
+    if (value.type < 0 || p->types[value.type].kind != SW_T_DICT || p->types[value.type].ref != SW_TYPE_STRING)
+        sw_die(line, "expected a String-keyed preferences dictionary");
+    int elem = p->types[value.type].inner;
+    if (elem != SW_TYPE_DOUBLE && elem != SW_TYPE_STRING && elem != SW_TYPE_INT && elem != SW_TYPE_BOOL)
+        sw_die(line, "unsupported preferences dictionary element");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t name = sw_nsstring_object(p, key, line);
+    SwVal result = sw_void_value();
+    if (write) {
+        uint16_t args[] = {sw_property_dictionary(p, value, line), name};
+        sw_objc_send(p, NULL, "setObject:forKey:", defaults, args, 2);
+    } else {
+        uint16_t dict = sw_objc_send(p, NULL, "dictionaryForKey:", defaults, &name, 1);
+        result = json_read_result(p, dict, value.type, line);
+        result.type = sw_type_intern(p, SW_T_OPTIONAL, 0, value.type);
+    }
+    sw_objc_reference(p, name, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
+}
+
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") || !strcmp(field, "set")))
+        return sw_defaults_dictionary(p, v.w[0], !strcmp(field, "set"), line);
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "notificationSettings")) {
         uint16_t obj = sw_await_object(p, v.w[0], "getNotificationSettingsWithCompletionHandler:", line);
         SwVal settings = {.type = sw_type_intern(p, SW_T_NOTIFICATION_SETTINGS, 0, 0), .n = 1, .w = {obj}};

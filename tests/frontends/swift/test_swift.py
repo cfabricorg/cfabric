@@ -1418,6 +1418,7 @@ def check_notification_bridge():
         swift.write_text(r"""import Foundation
 import UserNotifications
 @_extern(c) func testCenter() -> UNUserNotificationCenter
+@_extern(c) func testDefaults() -> UserDefaults
 let center = testCenter()
 print(center.supportsContentExtensions)
 let yes = try! await center.requestAuthorization(options: [.alert, .sound])
@@ -1426,6 +1427,15 @@ let failure = try? await center.requestAuthorization(options: [])
 print(yes, no, failure == nil)
 let status = await center.notificationSettings().authorizationStatus
 print(status == .authorized)
+let defaults = testDefaults()
+let missing = defaults.dictionary(forKey: "test") as? [String: Double]
+print(missing == nil)
+let dates: [String: Double] = ["A": 1.5, "B": 2.75]
+defaults.set(dates, forKey: "test")
+let saved = defaults.dictionary(forKey: "test") as? [String: Double] ?? [:]
+print(saved.count, saved["B"] == 2.75)
+let wrong = defaults.dictionary(forKey: "test") as? [String: String]
+print(wrong == nil)
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);
@@ -1455,6 +1465,21 @@ static void request(void *self, void *cmd, long options, void *handler) {
 struct Reply { void *isa; long flags; void (*invoke)(void *, void *); };
 static void settings(void *self, void *cmd, struct Reply *reply) { reply->invoke(reply, self); }
 static long status(void *self, void *cmd) { return 2; }
+extern void *objc_retain(void *);
+extern void objc_release(void *);
+static void *stored;
+static void store(void *self, void *cmd, void *dict, void *key) {
+    objc_release(stored);
+    stored = objc_retain(dict);
+}
+static void *load(void *self, void *cmd, void *key) { return stored; }
+void *testDefaults(void) {
+    void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestPreferences", 0);
+    class_addMethod(cls, sel_registerName("setObject:forKey:"), (void *)store, "v@:@@");
+    class_addMethod(cls, sel_registerName("dictionaryForKey:"), (void *)load, "@@:@");
+    objc_registerClassPair(cls);
+    return class_createInstance(cls, 0);
+}
 static int supported(void *self, void *cmd) { return 1; }
 void *testCenter(void) {
     void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestCenter", 0);
@@ -1468,7 +1493,7 @@ void *testCenter(void) {
 """)
         r = compiler("-o", exe, swift, bridge)
         assert r.returncode == 0, r.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\n"
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n"
 
 
 def check_native_singletons():
