@@ -11078,6 +11078,23 @@ print(try! remove(url))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_predicate_keypaths():
+    source = r"""struct Item { let name: String; let done: Bool }
+var items = [Item(name: "a", done: false), Item(name: "b", done: true), Item(name: "c", done: false)]
+print(items.contains(where: \.done))
+print(items.allSatisfy(\.done))
+items.removeAll(where: \.done)
+print(items.map(\.name).joined())
+print(items.contains(where: \.done))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\nac\nfalse\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14591,6 +14608,7 @@ def run_fast_tier(s2_cases):
     check_catch_where()
     check_cocoa_error()
     check_file_cocoa()
+    check_predicate_keypaths()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

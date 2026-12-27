@@ -1974,7 +1974,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
     }
-    int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
+    int path = parens && (search || op == SW_REMOVE_WHERE || op == SW_FILTER || op == SW_MAP ||
+                          op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     int function = parens && !path && p->lex.t.kind == SW_ID;
     if (!path && !function) sw_expect_sym(p, "{");
     char name[48] = "$0";
