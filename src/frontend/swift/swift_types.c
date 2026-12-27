@@ -44,7 +44,7 @@ static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
     char nested[48];
     if (sw_nested_name(p, name, nested)) snprintf(name, cap, "%s", nested);
-    while ((sw_struct_find(p, name) || sw_enum_find(p, name) || sw_actor_find(p, name)) &&
+    while ((sw_struct_find(p, name) || sw_enum_find(p, name) || sw_actor_find(p, name) || sw_class_find(p, name)) &&
            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);

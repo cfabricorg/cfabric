@@ -2178,7 +2178,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
     if (cd->from_generic) return;
     SwLexer saved = p->lex;
     int outer = p->type_scope;
-    if (strchr(cd->name, '.')) p->type_scope = cd->type_id;
+    p->type_scope = cd->type_id;
     for (int i = cd->has_init ? -1 : 0; i < cd->nmethods; i++) {
         SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
         if (m->is_generic || m->is_getter) continue;
@@ -3005,11 +3005,15 @@ void sw_class_def(SwiftParser *p) {
     p->class_count++;
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
-    if (outer) p->type_scope = cd->type_id;
+    p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int setter = sw_class_access(p, cd);
         if (sw_static_member(p, cd->type_id, cd->name, 1)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_def(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated class '%s'", cd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -4090,11 +4094,15 @@ void sw_class_functions(SwiftParser *p) {
                !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
             sw_next(&p->lex);
     }
-    if (outer) p->type_scope = cd->type_id;
+    p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_class_access(p, cd);
         if (sw_static_member(p, cd->type_id, cd->name, 0)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_functions(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_ID) sw_next(&p->lex);

@@ -1401,6 +1401,22 @@ print(item.status)
     r = compiler("--lang=swift", "-e", source + 'item.status = "outside"')
     assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
 
+def check_class_enum():
+    source = """final class Job {
+    enum State: String {
+        case ready
+        case done
+        var label: String { self.rawValue }
+    }
+    func describe(_ state: State) -> String { state.label }
+}
+let job = Job()
+print(job.describe(Job.State.ready), job.describe(.done))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "ready done\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4374,6 +4390,7 @@ def run_fast_tier(s2_cases):
     check_native_singletons()
     check_forward_class_field()
     check_class_status()
+    check_class_enum()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
