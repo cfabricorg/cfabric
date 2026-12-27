@@ -1104,6 +1104,8 @@ static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, in
         if (method >= 0 && functions[method].unsafe_call && !style.boxed) {
             VValue label = display_type_name(p, type, at);
             text = format_string(p, "%s{}", (VValue[4]){[3] = label}, 4, at);
+        } else if (type == VT_POINTER) {
+            text = format_string(p, "0x%" PRIx64, (VValue[4]){[3] = payload}, 4, at);
         } else text = named_element_string(p, payload, style, at);
         VValue args[5] = {[3] = name, [4] = text};
         write_slot(p, result, style.boxed ? text : format_string(p, "%s(%s)", args, 5, at));

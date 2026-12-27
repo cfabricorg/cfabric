@@ -3,7 +3,7 @@ static CfStr function_parameter_name(const VFunction *function, unsigned paramet
     return g_cf.body_params[core->body_param_offset + indirect_result(function->result) + parameter].name;
 }
 
-static bool uses_record_fields(VLexer path, VType type) {
+static bool uses_record_fields(VLexer path, VType type, int before) {
     if (path.token.kind != '.') return false;
     while (path.token.kind == '.' || path.token.kind == '[') {
         if (path.token.kind == '[') {
@@ -14,9 +14,12 @@ static bool uses_record_fields(VLexer path, VType type) {
         }
         v_advance(&path);
         VToken field = path.token;
-        if (field.kind != V_NAME || cf_str_eq(field.text, CF_STR_LIT("data")) ||
-            cf_str_eq(field.text, CF_STR_LIT("str"))) return false;
+        if (field.kind != V_NAME) return false;
         v_advance(&path);
+        if (cf_str_eq(field.text, CF_STR_LIT("data")) || cf_str_eq(field.text, CF_STR_LIT("str"))) {
+            /* Comparing addresses does not retain either operand. */
+            return before == V_EQ || before == V_NE || path.token.kind == V_EQ || path.token.kind == V_NE;
+        }
         if (path.token.kind == '(') return type == VT_STRING;
         type = method_receiver_type(type);
         VField selected;
@@ -134,7 +137,7 @@ static bool short_record_borrow(VParser *p, const VFunction *function, unsigned 
                 v_advance(&member);
                 direct_method = index >= 0 && member.token.kind == '(';
             }
-            if (!direct_method && (interface || !uses_record_fields(body, target))) {
+            if (!direct_method && (interface || !uses_record_fields(body, target, before))) {
                 int callee = interface ? -1 : borrow_receiver_method(p, function->params[parameter], body);
                 unsigned index = 0;
                 int separator = interface && before == V_MUT ? previous[1].kind : before;

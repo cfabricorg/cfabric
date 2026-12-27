@@ -2042,9 +2042,12 @@ static VValue interface_match_tag(VParser *p, VValue value) {
     return tag;
 }
 
+static void zero_record(VParser *p, const VRecord *record, VValue value);
+
 static VValue interface_value(VParser *p, VType type, VType tag, VValue payload, bool reference) {
     remember_dynamic_tag(&interface_tags, tag, line(p));
     VValue value = new_record(p, type);
+    if (tag == VT_POINTER) zero_record(p, record_of(type), value);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, tag));
     uint32_t identity = interface_identity(tag, line(p));
     if (reference) identity |= V_BOXED_POINTER;
@@ -7770,7 +7773,9 @@ static VValue interface_method_code(VParser *p, VValue receiver, const VField *m
         uint16_t valid = compare(p, CC_EQ, unsafe_call, constant(p, VT_BOOL, 0)).wire;
         guard_or_panic(p, valid, "calling this interface implementation requires unsafe");
     }
-    return load_field(p, receiver, method);
+    VValue code = load_field(p, receiver, method);
+    guard_or_panic(p, code.wire, "missing interface method");
+    return code;
 }
 
 static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
@@ -12154,8 +12159,10 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
         return allocate_string_reference(p, value, reference, at);
     if (p->unsafe && comptime_struct_type(target)) {
         value = narrow_option_member(p, value);
-        if (interface_type(value.type))
+        if (interface_type(value.type) || interface_type(single_pointer_target(value.type))) {
+            value = variant_receiver(p, value);
             return interface_payload(p, value, reference, at);
+        }
     }
     VType source_sum = single_pointer_target(value.type);
     if (p->unsafe && sum_type(source_sum) && record_type(target)) {
@@ -12225,10 +12232,14 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
     if (!interface_type(target) || value.type == reference || value.type == VT_NIL)
         return coerce(p, reference, value, at, true);
 
-    VValue boxed = coerce(p, target, value, at, false);
-    /* V can explicitly free this wrapper. Its payload keeps its original owner. */
+    VValue boxed;
+    if (underlying(value.type) == VT_POINTER) {
+        /* &I(voidptr(...)) wraps an opaque address. It carries no
+         * concrete implementation or field addresses. */
+        boxed = interface_value(p, target, VT_POINTER, value, false);
+    } else boxed = coerce(p, target, value, at, false);
     VValue size = constant(p, VT_USIZE, record_of(target)->size);
-    VValue storage = allocate_bytes(p, size, "cannot allocate V interface reference");
+    VValue storage = allocate_application(p, size, 8, "interface reference", at);
     copy_record(p, record_at(p, storage, target, 0), boxed);
     storage.type = reference;
     return storage;
@@ -13085,7 +13096,8 @@ static VValue expression(VParser *p, int min_prec) {
         if (equality && (interface_type(left_record) || sum_type(left_record)) &&
             left_record == underlying(method_receiver_type(rhs.type)) &&
             (pointer_type(lhs.type) || pointer_type(rhs.type)) &&
-            !lhs.pointer_identity && !rhs.pointer_identity) {
+            ((!lhs.pointer_identity && !rhs.pointer_identity) ||
+             (interface_type(left_record) && lhs.pointer_identity != rhs.pointer_identity))) {
             if (pointer_type(lhs.type) && pointer_type(rhs.type)) {
                 lhs = lower_record_comparison(p, -1, tok, lhs, rhs);
             } else {
