@@ -223,9 +223,24 @@ static SwVal sw_notification_list(SwiftParser *p, uint16_t center, int delivered
     return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, count}};
 }
 
+static uint16_t sw_string_array_object(SwiftParser *p, SwVal value, int line);
+
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
     if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") || !strcmp(field, "set")))
         return sw_defaults_dictionary(p, v.w[0], !strcmp(field, "set"), line);
+    if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER &&
+        (!strcmp(field, "removePendingNotificationRequests") || !strcmp(field, "removeDeliveredNotifications"))) {
+        sw_expect_sym(p, "(");
+        sw_expect_word(p, "withIdentifiers");
+        sw_expect_sym(p, ":");
+        uint16_t ids = sw_string_array_object(p, sw_expr(p, 1), line);
+        sw_expect_sym(p, ")");
+        sw_objc_send(p, NULL, !strcmp(field, "removePendingNotificationRequests") ?
+            "removePendingNotificationRequestsWithIdentifiers:" :
+            "removeDeliveredNotificationsWithIdentifiers:", v.w[0], &ids, 1);
+        sw_objc_reference(p, ids, 0);
+        return sw_void_value();
+    }
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER &&
         (!strcmp(field, "pendingNotificationRequests") || !strcmp(field, "deliveredNotifications")))
         return sw_notification_list(p, v.w[0], !strcmp(field, "deliveredNotifications"), line);
@@ -1240,11 +1255,11 @@ static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
 
 /* Preserve argument boundaries. Each NSString is copied from Swift storage
  * and retained by the array before releasing our temporary reference. */
-static uint16_t sw_process_arguments(SwiftParser *p, SwVal value, int line) {
+static uint16_t sw_string_array_object(SwiftParser *p, SwVal value, int line) {
     uint16_t array = sw_objc_new(p, "NSMutableArray");
     if (value.type == SW_TYPE_EMPTY_ARRAY) return array;
     if (value.type < 0 || p->types[value.type].kind != SW_T_VALUE_ARRAY ||
-        p->types[value.type].inner != SW_TYPE_STRING) sw_die(line, "Process.arguments requires [String]");
+        p->types[value.type].inner != SW_TYPE_STRING) sw_die(line, "expected [String] for Foundation array");
     unsigned slot = sw_new_slot(p->core);
     sw_write_slot(slot, sw_const(0));
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
@@ -1436,7 +1451,7 @@ void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value
         uint16_t url = sw_foundation_file_url(p, value, line);
         sw_objc_send(p, NULL, "setExecutableURL:", process.w[0], &url, 1);
     } else if (!strcmp(name, "arguments")) {
-        uint16_t array = sw_process_arguments(p, value, line);
+        uint16_t array = sw_string_array_object(p, value, line);
         sw_objc_send(p, NULL, "setArguments:", process.w[0], &array, 1);
         sw_objc_reference(p, array, 0);
     } else if (!strcmp(name, "standardInput") || !strcmp(name, "standardOutput") || !strcmp(name, "standardError")) {

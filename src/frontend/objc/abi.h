@@ -121,6 +121,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"bundleWithPath:", "NSBundle", '@', "@", false},
         {"load", NULL, 'B', "", false},
         {"requestAuthorizationWithOptions:completionHandler:", NULL, 'v', "Q@", false},
+        {"removePendingNotificationRequestsWithIdentifiers:", NULL, 'v', "@", false},
+        {"removeDeliveredNotificationsWithIdentifiers:", NULL, 'v', "@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

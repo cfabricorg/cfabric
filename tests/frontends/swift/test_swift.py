@@ -1439,6 +1439,11 @@ print(wrong == nil)
 let pending = await center.pendingNotificationRequests().filter { $0.identifier == "sample" }
 let delivered = await center.deliveredNotifications().map(\.request)
 print(pending.count, delivered[0].content.title, pending[0].content.userInfo.count)
+print(pending[0].content.userInfo["B"] as? Double == 2.75)
+center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
+center.removeDeliveredNotifications(withIdentifiers: [])
+@_extern(c) func removed() -> Int
+print(removed())
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);
@@ -1493,6 +1498,12 @@ static void *sample(void *self, void *cmd) {
 }
 static void *identity(void *self, void *cmd) { return self; }
 static void *info(void *self, void *cmd) { return stored; }
+static long removals;
+long removed(void) { return removals; }
+static void removeIDs(void *self, void *cmd, void *ids) {
+    long count = (long)objc_msgSend(ids, sel_registerName("count"), (void *)0);
+    removals = removals * 10 + count + 1;
+}
 static int supported(void *self, void *cmd) { return 1; }
 void *testCenter(void) {
     void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestCenter", 0);
@@ -1506,6 +1517,8 @@ void *testCenter(void) {
     class_addMethod(cls, sel_registerName("identifier"), (void *)sample, "@@:");
     class_addMethod(cls, sel_registerName("title"), (void *)sample, "@@:");
     class_addMethod(cls, sel_registerName("userInfo"), (void *)info, "@@:");
+    class_addMethod(cls, sel_registerName("removePendingNotificationRequestsWithIdentifiers:"), (void *)removeIDs, "v@:@");
+    class_addMethod(cls, sel_registerName("removeDeliveredNotificationsWithIdentifiers:"), (void *)removeIDs, "v@:@");
     class_addMethod(cls, sel_registerName("authorizationStatus"), (void *)status, "q@:");
     objc_registerClassPair(cls);
     return class_createInstance(cls, 0);
@@ -1513,7 +1526,7 @@ void *testCenter(void) {
 """)
         r = compiler("-o", exe, swift, bridge)
         assert r.returncode == 0, r.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n1 sample 2\n"
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n1 sample 2\ntrue\n21\n"
 
 
 def check_native_singletons():
