@@ -4415,6 +4415,22 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
 }
 
 static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int line) {
+    if (!strcmp(field, "prefix") && !strcmp(p->lex.t.text, "{")) {
+        unsigned cursor = sw_new_slot(p->core);
+        sw_write_slot(cursor, sw_const(0));
+        uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        uint16_t pos = sw_read_slot(cursor);
+        sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, s.w[1]), WIRE_NONE, WIRE_NONE, done);
+        uint16_t after = sw_index_step(p, s, pos, 0, line);
+        SwVal ch = sw_string_view(p, s, pos, after, SW_T_CHARACTER, line);
+        uint16_t keep = sw_character_predicate(p, ch, line);
+        sw_node(OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
+        sw_write_slot(cursor, after);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return sw_string_view(p, s, sw_const(0), pos, SW_T_SUBSTRING, line);
+    }
     int drop = field[0] == 'd';
     int back = !strcmp(field, "dropLast") || !strcmp(field, "suffix");
     uint16_t count = sw_slice_count(p, drop, line);

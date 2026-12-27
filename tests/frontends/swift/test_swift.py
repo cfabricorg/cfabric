@@ -9064,6 +9064,19 @@ print(ids["b"] ?? -1)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_prefix_predicate():
+    source = r"""print(String("ééxé".prefix { $0 == "é" }))
+print(String("abc".prefix { ch in ch != "z" }))
+print(String("".prefix { _ in true }).count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "éé\nabc\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12471,6 +12484,7 @@ def run_fast_tier(s2_cases):
     check_repeat_string()
     check_string_components()
     check_enumerated_tuple()
+    check_prefix_predicate()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
