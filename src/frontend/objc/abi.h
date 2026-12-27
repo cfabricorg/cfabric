@@ -36,6 +36,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"isRunning", NULL, 'B', "", false},
         {"terminationStatus", NULL, 'i', "", false},
         {"processIdentifier", NULL, 'i', "", false},
+        {"sharedSession", "NSURLSession", '@', "", false},
         {"currentLocale", "NSLocale", '@', "", false},
         {"localeIdentifier", NULL, '@', "", false},
         {"standardUserDefaults", "NSUserDefaults", '@', "", false},

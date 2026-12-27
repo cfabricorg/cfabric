@@ -3695,13 +3695,21 @@ void sw_resolve_reference_fields(SwiftParser *p) {
 int sw_native_singleton_type(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) return -1;
     int center = p->imports_notifications && !strcmp(p->lex.t.text, "UNUserNotificationCenter");
-    if (!center && !(p->imports_foundation && !strcmp(p->lex.t.text, "UserDefaults"))) return -1;
+    int session = p->imports_foundation && !strcmp(p->lex.t.text, "URLSession");
+    if (session) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return -1;
+        sw_next(&look);
+        if (look.t.kind != SW_ID || strcmp(look.t.text, "shared")) return -1;
+    }
+    if (!session && !center && !(p->imports_foundation && !strcmp(p->lex.t.text, "UserDefaults"))) return -1;
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(p->lex.line, "system singleton requires native macOS");
     int type = sw_named_type(p, p->lex.t.text);
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
-    sw_expect_word(p, center ? "current" : "standard");
+    sw_expect_word(p, session ? "shared" : center ? "current" : "standard");
     if (center) {
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");

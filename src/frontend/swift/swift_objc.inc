@@ -39,7 +39,9 @@ static SwVal sw_nsstring_length(SwiftParser *p, SwVal value, int line) {
  * Foundation references used to load the framework need a local pool. */
 static uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
     int center = kind == SW_T_NOTIFICATION_CENTER;
-    const char *name = center ? "UNUserNotificationCenter" : "NSUserDefaults";
+    int session = kind == SW_T_URL_SESSION;
+    const char *name = session ? "NSURLSession" : center ? "UNUserNotificationCenter" : "NSUserDefaults";
+    const char *selector = session ? "sharedSession" : center ? "currentNotificationCenter" : "standardUserDefaults";
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     if (center) {
         /* Both JIT and standalone executables initially load only Foundation. */
@@ -51,7 +53,7 @@ static uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
         sw_objc_send(p, NULL, "load", bundle, NULL, 0);
     }
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
-    uint16_t ref = sw_objc_send(p, name, center ? "currentNotificationCenter" : "standardUserDefaults",
+    uint16_t ref = sw_objc_send(p, name, selector,
                                 cls, NULL, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     uint32_t ok = cf_new_label(line);

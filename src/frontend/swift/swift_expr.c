@@ -4407,6 +4407,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     if (!strcmp(op, "===") || !strcmp(op, "!==")) {
         if (left.type != right.type || left.type < 0 ||
             (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE &&
+             p->types[left.type].kind != SW_T_URL_SESSION &&
              !sw_objc_kind(p->types[left.type].kind)))
             sw_die(line, "identity comparison requires two values of the same class type");
         if (left.n != 1 || right.n != 1)
