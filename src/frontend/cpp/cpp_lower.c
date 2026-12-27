@@ -287,8 +287,6 @@ static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
                                        uint16_t *out, int line);
 static CppFunction *find_fn_designator(CppExpr *e);
 static CppFunction *find_fn_by_qname(const char *qname);
-static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb,
-                                                const CppTemplate *synth);
 static bool type_same_key(const CppType *a, const CppType *b);
 static int arg_type_score(const CppType *param, const CppType *arg);
 static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
@@ -495,6 +493,8 @@ typedef struct {
                                for argument-list splicing only) */
 } Subst;
 static CppType subst_type(const CppType *t, const Subst *sb);
+static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb,
+                                                const CppTemplate *synth);
 static CppExpr *clone_expr(CppExpr *e, const Subst *sb);
 static CppFunction *resolve_ctor(int sid, CppType *argt, int nargs, CppExpr **args,
                                  int line);
@@ -2847,6 +2847,22 @@ static CppFunction *find_fn_designator(CppExpr *e) {
             }
             int fidx = cpp_instantiate_function_template(tidx, targs, vals, e->ntpl);
             return &TU->fns[fidx];
+        }
+    }
+    if (strstr(nm, "::") && e->ntpl > 0) {
+        /* static member function designator: Class<args>::name */
+        char pfx9[256];
+        size_t pl9 = (size_t)(last - nm) - 2;
+        if (pl9 < sizeof(pfx9)) {
+            memcpy(pfx9, nm, pl9);
+            pfx9[pl9] = '\0';
+            int ctidx9 = cpp_find_class_template(pfx9[0] == ':' ? pfx9 + 2 : pfx9);
+            if (ctidx9 >= 0) {
+                int cn9 = TU->templates[ctidx9].nparams;
+                int sid9 = cpp_instantiate_class_template(ctidx9, e->tpl_args, e->tpl_vals, cn9);
+                CppFunction *sf9 = find_method_full(sid9, last, NULL, -1, 0, NULL);
+                if (sf9 && sf9->is_static_member) return sf9;
+            }
         }
     }
     for (int pass = 0; pass < 2; pass++) {
