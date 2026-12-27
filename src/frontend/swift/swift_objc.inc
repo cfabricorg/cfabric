@@ -1512,6 +1512,9 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
         args[count++] = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
         sw_expect_sym(p, ")");
     } else if (absolute) selector = field;
+    else if (!strcmp(field, "deletingPathExtension")) selector = "stringByDeletingPathExtension";
+    else if (!strcmp(field, "deletingLastPathComponent")) selector = "stringByDeletingLastPathComponent";
+    else if (!strcmp(field, "pathExtension") || !strcmp(field, "lastPathComponent")) selector = field;
     else if (!strcmp(field, "expandingTildeInPath")) selector = "stringByExpandingTildeInPath";
     else if (!strcmp(field, "standardizingPath")) selector = "stringByStandardizingPath";
     else if (!strcmp(field, "capitalized")) selector = "capitalizedString";

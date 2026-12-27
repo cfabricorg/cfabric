@@ -135,6 +135,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"requestWithIdentifier:content:trigger:", "UNNotificationRequest", '@', "@@@", false},
         {"addNotificationRequest:withCompletionHandler:", NULL, 'v', "@@", false},
         {"URLByDeletingPathExtension", NULL, '@', "", false},
+        {"stringByDeletingPathExtension", NULL, '@', "", false},
+        {"stringByDeletingLastPathComponent", NULL, '@', "", false},
         {"pathExtension", NULL, '@', "", false},
         {"URLByAppendingPathExtension:", NULL, '@', "@", false},
         {"alphanumericCharacterSet", "NSCharacterSet", '@', "", false},
