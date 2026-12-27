@@ -1652,6 +1652,7 @@ static void parse_aggregate_members(CppStruct *s) {
 static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     CppType t = cpp_type_scalar(TY_VOID);
     bool seen = false;
+    bool have_type = false; /* a concrete type word/name was consumed */
     int nsigned = 0; /* -1 unsigned, 1 signed, 0 unspecified */
     int nlong = 0;
     bool shorts = false, ints = false, chars = false, floats = false, doubles = false;
@@ -1681,9 +1682,9 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         if (!strcmp(w, "friend")) cpp_die(cur()->line, "'friend' is not supported yet");
         if (is_type_start_word(w) && strcmp(w, "typename")) {
             /* handled below for aggregates/enums; scalars here */
-            if (!strcmp(w, "void")) { t.base = TY_VOID; advance(); seen = true; continue; }
-            if (!strcmp(w, "bool")) { t.base = TY_BOOL; advance(); seen = true; continue; }
-            if (!strcmp(w, "char")) { chars = true; advance(); seen = true; continue; }
+            if (!strcmp(w, "void")) { t.base = TY_VOID; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "bool")) { t.base = TY_BOOL; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "char")) { chars = true; advance(); seen = true; have_type = true; continue; }
             if (!strcmp(w, "char8_t")) { chars = true; advance(); seen = true; continue; }
             if (!strcmp(w, "char16_t") || !strcmp(w, "char32_t") || !strcmp(w, "wchar_t")) {
                 t.base = TY_U32;
@@ -1691,13 +1692,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 seen = true;
                 continue;
             }
-            if (!strcmp(w, "short")) { shorts = true; advance(); seen = true; continue; }
-            if (!strcmp(w, "int")) { ints = true; advance(); seen = true; continue; }
-            if (!strcmp(w, "long")) { nlong++; advance(); seen = true; continue; }
-            if (!strcmp(w, "float")) { floats = true; advance(); seen = true; continue; }
-            if (!strcmp(w, "double")) { doubles = true; advance(); seen = true; continue; }
-            if (!strcmp(w, "signed")) { nsigned = 1; advance(); seen = true; continue; }
-            if (!strcmp(w, "unsigned")) { nsigned = -1; advance(); seen = true; continue; }
+            if (!strcmp(w, "short")) { shorts = true; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "int")) { ints = true; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "long")) { nlong++; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "float")) { floats = true; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "double")) { doubles = true; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "signed")) { nsigned = 1; advance(); seen = true; have_type = true; continue; }
+            if (!strcmp(w, "unsigned")) { nsigned = -1; advance(); seen = true; have_type = true; continue; }
             if (!strcmp(w, "auto")) {
                 flags->is_auto = true;
                 t.is_auto = 1;
@@ -1841,7 +1842,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             seen = true;
             continue;
         }
-        if (tok_at(1)->kind == TOP_COLONCOLON) {
+        if (!have_type && tok_at(1)->kind == TOP_COLONCOLON) {
             /* qualified type name: ns::...::Type */
             char qq[256] = "";
             const CppTok *tt = cur();
@@ -1869,10 +1870,11 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
         }
         int sid = struct_find_scoped(w);
-        if (sid >= 0 && !seen) {
+        if (sid >= 0 && !have_type) {
             t.struct_id = sid;
             advance();
             seen = true;
+            have_type = true;
             continue;
         }
         /* known STL names imported by `using namespace std;` */

@@ -33,6 +33,7 @@ static int nscopes;
 static CppType cur_ret;
 static bool cur_core_uses_vector;
 static int cur_fn_ns;
+static char cur_stream_param[128];
 
 /* active using-directives/declarations for the current function scope */
 typedef struct {
@@ -284,6 +285,70 @@ static CppValue lower_lvalue(CppExpr *e);
 static uint16_t truth_wire(CppValue v, int line);
 static bool type_is_vector(const CppType *t);
 static uint16_t vec_load_data(uint16_t addr, const CppType *elem);
+static bool type_is_class(const CppType *t);
+static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs);
+static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
+static void zero_fill(uint16_t addr, uint32_t size, int line);
+static uint16_t rvalue_of(CppValue v);
+
+/* Address to pass for a reference parameter: the argument's own address
+ * for lvalues, or a materialized temporary for prvalues. */
+static uint16_t ref_arg_addr(const CppType *param, CppExpr *arg, int line) {
+    int k = arg->kind;
+    bool lvalue_cap = k == CE_IDENT || k == CE_SCOPE_IDENT || k == CE_INDEX ||
+                      k == CE_MEMBER || k == CE_TERN ||
+                      (k == CE_UN && arg->op == TOP_STAR) ||
+                      (k == CE_CAST && arg->type.is_ref);
+    if (lvalue_cap && arg->kind != CE_INITLIST) {
+        /* A ternary may still fail in lower_lvalue for non-lvalue arms;
+         * that diagnostic is accurate enough. */
+        CppValue lv = lower_lvalue(arg);
+        return lv.addr;
+    }
+    CppType rt = *param;
+    rt.is_ref = 0;
+    rt.ref_kind = 0;
+    uint32_t sz = cpp_type_size(&rt);
+    if (sz == 0) sz = 8;
+    uint32_t off = stack_alloc(sz, cpp_type_align(&rt));
+    uint16_t addr = stack_addr(off);
+    if (arg->kind == CE_INITLIST && (rt.ndims > 0 || (rt.struct_id >= 0 && rt.ptr == 0))) {
+        store_init(addr, &rt, arg, line);
+        return addr;
+    }
+    zero_fill(addr, sz, line);
+    CppValue v = lower_expr(arg);
+    if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0) {
+        uint16_t src = v.lvalue ? v.addr : v.wire;
+        node(OP_MEM_BLOCK, 0, 0, addr, src, (int32_t)sz);
+    } else if (rt.ndims > 0 && arg->kind == CE_INITLIST) {
+        store_init(addr, &rt, arg, line);
+    } else if (rt.ndims == 0) {
+        store_at(addr, &rt, 0, convert_wire(rvalue_of(v), &v.type, &rt, line));
+    } else {
+        store_init(addr, &rt, arg, line);
+    }
+    return addr;
+}
+
+static void collect_comma_args(CppExpr *e, CppExpr **out, int *n, int maxout) {
+    if (!e || *n >= maxout) return;
+    if (e->kind == CE_BIN && e->op == TOP_COMMA) {
+        collect_comma_args(e->a, out, n, maxout);
+        collect_comma_args(e->b, out, n, maxout);
+        return;
+    }
+    out[(*n)++] = e;
+}
+
+static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
+                               CppExpr **args, int nargs, int line);
+static CppFunction *find_operator_free(const char *opname, CppType *argt, int nargs);
+static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
+                                  uint16_t first_wire, bool has_first, int line);
+static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
+static void zero_fill(uint16_t addr, uint32_t size, int line);
+static uint16_t rvalue_of(CppValue v);
 
 static uint16_t rvalue_of(CppValue v) {
     if (v.lvalue) {
@@ -1041,6 +1106,27 @@ static CppValue lower_lvalue(CppExpr *e) {
                                   scale_index(iw, cpp_type_size(elem)), 0);
             return make_lvalue(eaddr, *elem);
         }
+        if (type_is_class(&base.type)) {
+            int saved_noemit = noemit;
+            noemit++;
+            CppValue pidx = lower_expr(e->b);
+            noemit = saved_noemit;
+            CppType argt1[1] = {pidx.type};
+            CppFunction *method = find_method(base.type.struct_id, "operator[]", argt1, 1);
+            if (method) {
+                CppExpr *xs[1] = {e->b};
+                uint16_t w = call_method_fn(method, base.lvalue ? base.addr : base.wire,
+                                            xs, 1, e->line);
+                if (method->ret.is_ref) {
+                    CppType lt = method->ret;
+                    lt.is_ref = 0;
+                    lt.ref_kind = 0;
+                    if (lt.ptr > 0) lt.ptr--;
+                    return make_lvalue(w, lt);
+                }
+                cpp_die(e->line, "operator[] must return a reference to be used as an lvalue");
+            }
+        }
         if (base.lvalue && base.type.ndims > 0) {
             base_addr = base.addr;
         } else if (e->a->kind == CE_STR) {
@@ -1113,8 +1199,28 @@ static CppValue lower_lvalue(CppExpr *e) {
             return lv;
         }
         break;
-    case CE_TERN:
-        cpp_die(e->line, "conditional expressions as lvalues are not supported yet");
+    case CE_TERN: {
+        CppValue cond = lower_expr(e->a);
+        uint16_t cw = truth_wire(cond, e->line);
+        uint32_t tmp_off = stack_alloc(8, 8);
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.ptr = 1;
+        uint32_t else_label = cf_new_label(e->line);
+        uint32_t end_label = cf_new_label(e->line);
+        node(OP_BRZ, 0, 0, cw, WIRE_NONE, (int32_t)else_label);
+        CppValue bv = lower_lvalue(e->b);
+        store_at(stack_addr(tmp_off), &pt, 0, bv.addr);
+        emit_jump(end_label);
+        emit_label(else_label);
+        CppValue cv = lower_lvalue(e->c);
+        store_at(stack_addr(tmp_off), &pt, 0, cv.addr);
+        emit_label(end_label);
+        CppType rt = bv.type;
+        rt.is_ref = 0;
+        rt.ref_kind = 0;
+        (void)cv;
+        return make_lvalue(load_at(stack_addr(tmp_off), &pt, 0), rt);
+    }
     default:
         break;
     }
@@ -1133,7 +1239,7 @@ static int extern_for_function(CppFunction *fn) {
     snprintf(ex->name, sizeof(ex->name), "%s", fn->mangled);
     CType rc;
     memset(&rc, 0, sizeof(rc));
-    if (fn->ret.struct_id >= 0 && fn->ret.ptr == 0)
+    if (fn->ret.struct_id >= 0 && fn->ret.ptr == 0 && !fn->ret.is_ref)
         cpp_die(0, "functions returning structs by value are not supported yet");
     rc.base = fn->ret.base;
     rc.ptr_depth = (uint16_t)(fn->ret.ptr + (fn->ret.is_ref ? 1 : 0));
@@ -1189,6 +1295,36 @@ static void print_operand(CppExpr *e) {
     if (e->kind == CE_STR) t = e->type;
     CppType promoted;
     const char *fmt = io_format_for(&t, false, &promoted);
+    if (!fmt && type_is_class(&t)) {
+        CppType argt2[2];
+        argt2[0] = cpp_type_scalar(TY_VOID);
+        argt2[0].ptr = 1;
+        argt2[1] = t;
+        CppFunction *opfn = find_operator_free("operator<<", argt2, 2);
+        if (opfn && opfn->nparams >= 2) {
+            uint16_t wires[2];
+            CppType types[2];
+            wires[0] = const_int(0);
+            types[0] = opfn->params[0].type;
+            if (opfn->params[1].type.is_ref) {
+                wires[1] = w;
+                types[1] = opfn->params[1].type;
+                types[1].is_ref = 0;
+                types[1].ref_kind = 0;
+                types[1].ptr++;
+            } else {
+                cpp_die(e->line, "stream operator<< taking the value by copy is not supported yet");
+            }
+            if (opfn->defined && opfn->core >= 0 && !opfn->defaulted)
+                emit_call(OP_CORE_CALL, opfn->core, &opfn->ret, wires, types, 2, 2, false, e->line);
+            else {
+                int ext = extern_for_function(opfn);
+                emit_call(OP_EXTERN_CALL, ext, &opfn->ret, wires, types, 2,
+                          opfn->nparams, opfn->variadic, e->line);
+            }
+            return;
+        }
+    }
     if (!fmt) cpp_die(e->line, "stream output of this type is not supported yet");
     uint16_t fw = convert_wire(w, &t, &promoted, e->line);
     /* a string literal prints through %s with the pointer itself */
@@ -1242,6 +1378,43 @@ static const char *io_format_for(const CppType *t, bool is_input, CppType *promo
 }
 
 static void scan_operand(CppExpr *e) {
+    {
+        int saved_noemit = noemit;
+        noemit++;
+        CppValue pv = lower_expr(e);
+        noemit = saved_noemit;
+        if (type_is_class(&pv.type)) {
+            CppType argt2[2];
+            argt2[0] = cpp_type_scalar(TY_VOID);
+            argt2[0].ptr = 1;
+            argt2[1] = pv.type;
+            CppFunction *opfn = find_operator_free("operator>>", argt2, 2);
+            if (!opfn || opfn->nparams < 2)
+                cpp_die(e->line, "no viable operator>> for this type");
+            CppValue lv0 = lower_lvalue(e);
+            uint16_t wires[2];
+            CppType types[2];
+            wires[0] = const_int(0);
+            types[0] = opfn->params[0].type;
+            wires[1] = lv0.addr;
+            types[1] = opfn->params[1].type;
+            if (types[1].is_ref) {
+                types[1].is_ref = 0;
+                types[1].ref_kind = 0;
+                types[1].ptr++;
+            } else {
+                cpp_die(e->line, "stream operator>> must take the value by reference");
+            }
+            if (opfn->defined && opfn->core >= 0 && !opfn->defaulted)
+                emit_call(OP_CORE_CALL, opfn->core, &opfn->ret, wires, types, 2, 2, false, e->line);
+            else {
+                int ext = extern_for_function(opfn);
+                emit_call(OP_EXTERN_CALL, ext, &opfn->ret, wires, types, 2,
+                          opfn->nparams, opfn->variadic, e->line);
+            }
+            return;
+        }
+    }
     CppValue lv = lower_lvalue(e);
     CppType t = lv.type;
     CppType promoted;
@@ -1293,8 +1466,10 @@ static bool lower_io_chain(CppExpr *e) {
     while (head->kind == CE_BIN && head->op == e->op) head = head->a;
     if (head->kind != CE_IDENT && head->kind != CE_SCOPE_IDENT) return false;
     const char *lname = last_component(head->name);
-    bool is_out_stream = !strcmp(lname, "cout") || !strcmp(lname, "cerr") || !strcmp(lname, "clog");
-    bool is_in_stream = !strcmp(lname, "cin");
+    bool is_out_stream = !strcmp(lname, "cout") || !strcmp(lname, "cerr") || !strcmp(lname, "clog") ||
+                         (cur_stream_param[0] && !strcmp(lname, cur_stream_param));
+    bool is_in_stream = !strcmp(lname, "cin") ||
+                        (cur_stream_param[0] && !strcmp(lname, cur_stream_param));
     if (out && !is_out_stream) return false;
     if (!out && !is_in_stream) return false;
     /* emit left-to-right */
@@ -1349,8 +1524,7 @@ static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
         int ai = i - 1;
         if (ai < nargs) {
             if (p->type.is_ref) {
-                CppValue lv = lower_lvalue(args[ai]);
-                wires[nw] = lv.addr;
+                wires[nw] = ref_arg_addr(&p->type, args[ai], line);
                 types[nw] = p->type;
                 types[nw].is_ref = 0;
                 types[nw].ptr++;
@@ -1397,14 +1571,14 @@ static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
 
 static CppValue wrap_call_result(CppFunction *fn, uint16_t w, int line) {
     CppType ret = fn->ret;
-    if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
-        cpp_die(line, "functions returning structs by value are not supported yet");
     if (ret.is_ref) {
         CppType lt = ret;
         lt.is_ref = 0;
         if (ret.ptr > 0) lt.ptr--;
         return make_lvalue(w, lt);
     }
+    if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
+        cpp_die(line, "functions returning structs by value are not supported yet");
     return make_value(w, ret);
 }
 
@@ -1601,6 +1775,138 @@ static void collect_type_ns(const CppType *t, int *out, int *n, int maxout) {
         CppType e = elem_type(t);
         collect_type_ns(&e, out, n, maxout);
     }
+}
+
+/* ---- operator-function invocation (free functions) ---- */
+static CppFunction *find_operator_free(const char *opname, CppType *argt, int nargs) {
+    CppFunction *best = NULL;
+    int best_score = 1 << 28;
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *fn = &TU->fns[i];
+        if (fn->is_method || strcmp(fn->name, opname)) continue;
+        int min_args = fn->nparams;
+        while (min_args > 0 && fn->params[min_args - 1].deflt) min_args--;
+        if (!fn->variadic && (nargs < min_args || nargs > fn->nparams)) continue;
+        int score = 0;
+        for (int a = 0; a < nargs && a < fn->nparams; a++)
+            score += arg_type_score(&fn->params[a].type, &argt[a]);
+        if (score < best_score) {
+            best_score = score;
+            best = fn;
+        }
+    }
+    return best;
+}
+
+/* Invoke a free function with already-parsed argument expressions.
+ * When has_first is set, args[0] is skipped and first_wire is passed
+ * instead (used for stream operators, whose stream argument is fake). */
+static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
+                                  uint16_t first_wire, bool has_first, int line) {
+    uint16_t wires[128];
+    CppType types[128];
+    int nw = 0;
+    int argi = 0;
+    for (int i = 0; i < fn->nparams; i++) {
+        CppParam *p = &fn->params[i];
+        if (has_first && i == 0) {
+            wires[nw] = first_wire;
+            types[nw] = p->type;
+            nw++;
+            continue;
+        }
+        int ai = has_first ? argi + 1 : argi;
+        if (ai < nargs) {
+            argi++;
+            if (p->type.is_ref) {
+                wires[nw] = ref_arg_addr(&p->type, args[ai], line);
+                types[nw] = p->type;
+                types[nw].is_ref = 0;
+                types[nw].ptr++;
+                nw++;
+            } else if (p->type.struct_id >= 0 && p->type.ptr == 0 && p->type.ndims == 0) {
+                cpp_die(line, "passing structs by value is not supported yet");
+            } else if (p->type.ndims > 0) {
+                CppValue lv = lower_lvalue(args[ai]);
+                wires[nw] = lv.addr;
+                types[nw] = decay_type(&p->type);
+                nw++;
+            } else {
+                CppValue v = lower_expr(args[ai]);
+                uint16_t w = rvalue_of(v);
+                CppType pt = p->type;
+                if (pt.ptr == 0 && pt.ndims == 0)
+                    w = convert_wire(w, &v.type, &pt, line);
+                wires[nw] = w;
+                types[nw] = pt;
+                nw++;
+            }
+        } else if (p->deflt) {
+            CppValue v = lower_expr(p->deflt);
+            wires[nw] = convert_wire(rvalue_of(v), &v.type, &p->type, line);
+            types[nw] = p->type;
+            nw++;
+        } else {
+            wires[nw] = const_int(0);
+            types[nw] = p->type;
+            nw++;
+        }
+    }
+    for (int i = (has_first ? argi + 1 : fn->nparams); i < nargs; i++) {
+        CppValue v = lower_expr(args[i]);
+        wires[nw] = rvalue_of(v);
+        types[nw] = v.type;
+        nw++;
+    }
+    CppType ret = fn->ret;
+    if (fn->is_ctor) ret = cpp_type_scalar(TY_VOID);
+    if (fn->defined && fn->core >= 0 && !fn->defaulted) {
+        CppType rt = ret;
+        if (ret.is_ref) { rt.is_ref = 0; rt.ptr++; }
+        return emit_call(OP_CORE_CALL, fn->core, &rt, wires, types, nw, nw, false, line);
+    }
+    if (fn->defaulted) return const_int(0);
+    int ext = extern_for_function(fn);
+    return emit_call(OP_EXTERN_CALL, ext, &ret, wires, types, nw, fn->nparams, fn->variadic, line);
+}
+
+static const char *binop_symbol(int op) {
+    switch (op) {
+    case TOP_PLUS: return "+";
+    case TOP_MINUS: return "-";
+    case TOP_STAR: return "*";
+    case TOP_SLASH: return "/";
+    case TOP_PERCENT: return "%";
+    case TOP_EQ: return "==";
+    case TOP_NE: return "!=";
+    case TOP_LT: return "<";
+    case TOP_GT: return ">";
+    case TOP_LE: return "<=";
+    case TOP_GE: return ">=";
+    case TOP_LSHIFT: return "<<";
+    case TOP_RSHIFT: return ">>";
+    case TOP_AMP: return "&";
+    case TOP_PIPE: return "|";
+    case TOP_CARET: return "^";
+    default: return NULL;
+    }
+}
+
+static CppType approx_ret_type(CppFunction *fn) {
+    CppType t = fn->ret;
+    if (t.is_ref) {
+        t.is_ref = 0;
+        t.ref_kind = 0;
+        if (t.ptr > 0 && fn->is_method == false) { /* ref return: referred type */
+            /* ret encoding for refs from free functions keeps ptr as-is;
+             * strip one level only when the reference was to a value */
+        }
+    }
+    return t;
+}
+
+static bool type_is_class(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 && !t->is_ref;
 }
 
 static CppValue lower_call(CppExpr *e) {
@@ -2004,6 +2310,34 @@ static CppValue lower_call(CppExpr *e) {
         uint16_t w = call_method_fn(method, addr, e->args, e->nargs, e->line);
         return wrap_call_result(method, w, e->line);
     }
+    {
+        bool functor_candidate =
+            callee->kind == CE_INDEX ||
+            ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
+             var_lookup_scoped(callee->name) != NULL);
+        if (functor_candidate) {
+            int saved_noemit = noemit;
+            noemit++;
+            CppValue pv = lower_expr(callee);
+            noemit = saved_noemit;
+            if (type_is_class(&pv.type)) {
+                CppType argt9[128];
+                for (int i = 0; i < e->nargs; i++) {
+                    noemit++;
+                    CppValue av = lower_expr(e->args[i]);
+                    noemit--;
+                    argt9[i] = av.type;
+                }
+                CppFunction *method = find_method(pv.type.struct_id, "operator()", argt9, e->nargs);
+                if (!method)
+                    cpp_die(e->line, "no viable operator() for this object type");
+                CppValue lv = lower_lvalue(callee);
+                uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire,
+                                            e->args, e->nargs, e->line);
+                return wrap_call_result(method, w, e->line);
+            }
+        }
+    }
     if (callee->kind != CE_IDENT && callee->kind != CE_SCOPE_IDENT) {
         /* function pointers etc */
         CppValue cv = lower_expr(callee);
@@ -2170,8 +2504,7 @@ static CppValue lower_call(CppExpr *e) {
             CppParam *p = &fn->params[i];
             if (i < e->nargs) {
                 if (p->type.is_ref) {
-                    CppValue lv = lower_lvalue(e->args[i]);
-                    wires[nw] = lv.addr;
+                    wires[nw] = ref_arg_addr(&p->type, e->args[i], e->line);
                     types[nw] = p->type;
                     types[nw].is_ref = 0;
                     types[nw].ptr++;
@@ -2223,14 +2556,14 @@ static CppValue lower_call(CppExpr *e) {
             CppType rt = ret;
             w = emit_call(OP_EXTERN_CALL, ext, &rt, wires, types, nw, fn->nparams, fn->variadic, e->line);
         }
-        if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
-            cpp_die(e->line, "functions returning structs by value are not supported yet");
         if (ret.is_ref) {
             CppType lt = ret;
             lt.is_ref = 0;
             if (ret.ptr > 0) lt.ptr--;
             return make_lvalue(w, lt);
         }
+        if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
+            cpp_die(e->line, "functions returning structs by value are not supported yet");
         if (ret.base == TY_BOOL && ret.ptr == 0)
             w = convert_wire(w, &ret, &ret, e->line);
         return make_value(w, ret);
@@ -2363,6 +2696,44 @@ static CppValue lower_expr(CppExpr *e) {
             (void)lower_expr(e->a);
             return lower_expr(e->b);
         }
+        {
+            const char *sym = binop_symbol(e->op);
+            if (sym && e->a->kind != CE_INITLIST && e->b->kind != CE_INITLIST) {
+                int saved_noemit = noemit;
+                noemit++;
+                CppValue pl = lower_expr(e->a);
+                CppValue pr = lower_expr(e->b);
+                noemit = saved_noemit;
+                CppType lt2 = pl.type;
+                CppType rt2 = pr.type;
+                if (type_is_class(&lt2) || type_is_class(&rt2)) {
+                    char opname[32];
+                    snprintf(opname, sizeof(opname), "operator%s", sym);
+                    CppType argt2[1] = {rt2};
+                    CppFunction *method = type_is_class(&lt2)
+                        ? find_method(lt2.struct_id, opname, argt2, 1) : NULL;
+                    CppType argt3[2] = {lt2, rt2};
+                    CppFunction *freefn = method ? NULL : find_operator_free(opname, argt3, 2);
+                    CppFunction *chosen = method ? method : freefn;
+                    if (chosen) {
+                        if (saved_noemit > 0)
+                            return make_value(WIRE_NONE, approx_ret_type(chosen));
+                        uint16_t w;
+                        if (method) {
+                            CppValue lv = lower_lvalue(e->a);
+                            CppExpr *xs[1] = {e->b};
+                            w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, xs, 1, e->line);
+                        } else {
+                            CppExpr *xs[2] = {e->a, e->b};
+                            w = invoke_free_exprs(freefn, xs, 2, 0, false, e->line);
+                        }
+                        return wrap_call_result(chosen, w, e->line);
+                    }
+                    if (saved_noemit == 0)
+                        cpp_die(e->line, "no viable operator%s for these operand types", sym);
+                }
+            }
+        }
         CppValue l = lower_expr(e->a);
         CppValue r = lower_expr(e->b);
         if ((l.type.struct_id >= 0 && l.type.ptr == 0) ||
@@ -2387,6 +2758,33 @@ static CppValue lower_expr(CppExpr *e) {
         return make_value(w, rest);
     }
     case CE_UN: {
+        if (noemit == 0 && (e->op == TOP_MINUS || e->op == TOP_PLUS || e->op == TOP_BANG ||
+                            e->op == TOP_TILDE || e->op == TOP_INC || e->op == TOP_DEC)) {
+            int saved_noemit = noemit;
+            noemit++;
+            CppValue pv = lower_expr(e->a);
+            noemit = saved_noemit;
+            if (type_is_class(&pv.type)) {
+                const char *opname =
+                    e->op == TOP_MINUS ? "operator-" : e->op == TOP_PLUS ? "operator+" :
+                    e->op == TOP_BANG ? "operator!" : e->op == TOP_TILDE ? "operator~" :
+                    e->op == TOP_INC ? "operator++" : "operator--";
+                CppFunction *method = find_method(pv.type.struct_id, opname, NULL, 0);
+                if (method) {
+                    CppValue lv = lower_lvalue(e->a);
+                    uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, NULL, 0, e->line);
+                    return wrap_call_result(method, w, e->line);
+                }
+                CppType argt1[1] = {pv.type};
+                CppFunction *freefn = find_operator_free(opname, argt1, 1);
+                if (freefn) {
+                    CppExpr *xs[1] = {e->a};
+                    uint16_t w = invoke_free_exprs(freefn, xs, 1, 0, false, e->line);
+                    return wrap_call_result(freefn, w, e->line);
+                }
+                cpp_die(e->line, "no viable %s for this operand type", opname);
+            }
+        }
         switch (e->op) {
         case TOP_INC: case TOP_DEC:
             return lower_incdec(e, true);
@@ -2436,9 +2834,84 @@ static CppValue lower_expr(CppExpr *e) {
             cpp_die(e->line, "unsupported unary operator");
         }
     }
-    case CE_POST:
+    case CE_POST: {
+        if (noemit == 0 && (e->op == TOP_INC || e->op == TOP_DEC)) {
+            int saved_noemit = noemit;
+            noemit++;
+            CppValue pv = lower_expr(e->a);
+            noemit = saved_noemit;
+            if (type_is_class(&pv.type)) {
+                const char *opname = e->op == TOP_INC ? "operator++" : "operator--";
+                CppType intarg[1] = {cpp_type_scalar(TY_I32)};
+                CppFunction *method = find_method(pv.type.struct_id, opname, intarg, 1);
+                if (!method) method = find_method(pv.type.struct_id, opname, NULL, 0);
+                CppExpr *dummy = cpp_alloc(sizeof(CppExpr));
+                dummy->kind = CE_INT;
+                dummy->line = e->line;
+                dummy->type = cpp_type_scalar(TY_I32);
+                dummy->ival = 0;
+                if (method) {
+                    CppValue lv = lower_lvalue(e->a);
+                    CppExpr *xs[1] = {dummy};
+                    int use_n = (method->nparams - 1) >= 1 ? 1 : 0;
+                    uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, xs, use_n, e->line);
+                    return wrap_call_result(method, w, e->line);
+                }
+                CppType argt2[2] = {pv.type, cpp_type_scalar(TY_I32)};
+                CppFunction *freefn = find_operator_free(opname, argt2, 2);
+                if (!freefn) freefn = find_operator_free(opname, &pv.type, 1);
+                if (freefn) {
+                    CppExpr *xs[2] = {e->a, dummy};
+                    int use_n = freefn->nparams >= 2 ? 2 : 1;
+                    uint16_t w = invoke_free_exprs(freefn, xs, use_n, 0, false, e->line);
+                    return wrap_call_result(freefn, w, e->line);
+                }
+                cpp_die(e->line, "no viable postfix %s for this operand type", opname);
+            }
+        }
         return lower_incdec(e, false);
+    }
     case CE_ASSIGN: {
+        if (noemit == 0 && e->b->kind != CE_INITLIST) {
+            int saved_noemit = noemit;
+            noemit++;
+            CppValue plv = lower_lvalue(e->a);
+            CppValue prv = lower_expr(e->b);
+            noemit = saved_noemit;
+            if (type_is_class(&plv.type) && !type_is_vector(&plv.type)) {
+                const char *opname =
+                    e->op == TOP_ASSIGN ? "operator=" :
+                    e->op == TOP_PLUSEQ ? "operator+=" :
+                    e->op == TOP_MINUSEQ ? "operator-=" :
+                    e->op == TOP_STAREQ ? "operator*=" :
+                    e->op == TOP_SLASHEQ ? "operator/=" :
+                    e->op == TOP_PERCENTEQ ? "operator%=" :
+                    e->op == TOP_AMPEQ ? "operator&=" :
+                    e->op == TOP_PIPEEQ ? "operator|=" :
+                    e->op == TOP_CARETEQ ? "operator^=" :
+                    e->op == TOP_LSHIFTEQ ? "operator<<=" :
+                    e->op == TOP_RSHIFTEQ ? "operator>>=" : NULL;
+                if (opname) {
+                    CppType argt1[1] = {prv.type};
+                    CppFunction *method = find_method(plv.type.struct_id, opname, argt1, 1);
+                    if (method) {
+                        CppValue lv = lower_lvalue(e->a);
+                        CppExpr *xs[1] = {e->b};
+                        uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, xs, 1, e->line);
+                        return wrap_call_result(method, w, e->line);
+                    }
+                    CppType argt2[2] = {plv.type, prv.type};
+                    CppFunction *freefn = find_operator_free(opname, argt2, 2);
+                    if (freefn) {
+                        CppExpr *xs[2] = {e->a, e->b};
+                        uint16_t w = invoke_free_exprs(freefn, xs, 2, 0, false, e->line);
+                        return wrap_call_result(freefn, w, e->line);
+                    }
+                    if (e->op != TOP_ASSIGN)
+                        cpp_die(e->line, "no viable %s for this operand type", opname);
+                }
+            }
+        }
         CppValue lv = lower_lvalue(e->a);
         CppType lt = lv.type;
         if (e->op == TOP_ASSIGN) {
@@ -2542,6 +3015,37 @@ static CppValue lower_expr(CppExpr *e) {
         if (e->type.is_ref) {
             CppValue lv = lower_lvalue(e);
             return lv;
+        }
+        if (type_is_class(&e->type) && e->a && noemit == 0) {
+            CppExpr *cargs[64];
+            int ncargs = 0;
+            if (e->a->kind == CE_INITLIST) {
+                for (int i = 0; i < e->a->nargs && ncargs < 64; i++) cargs[ncargs++] = e->a->args[i];
+            } else {
+                collect_comma_args(e->a, cargs, &ncargs, 64);
+            }
+            CppType argt7[64];
+            for (int i = 0; i < ncargs; i++) {
+                noemit++;
+                CppValue av = lower_expr(cargs[i]);
+                noemit--;
+                argt7[i] = av.type;
+            }
+            const char *sname = TU->structs[e->type.struct_id].name;
+            CppFunction *ctor = find_method(e->type.struct_id, sname, argt7, ncargs);
+            uint32_t sz = cpp_type_size(&e->type);
+            uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&e->type));
+            uint16_t addr = stack_addr(off);
+            zero_fill(addr, sz, e->line);
+            if (ctor && ctor->is_ctor) {
+                (void)call_method_fn(ctor, addr, cargs, ncargs, e->line);
+                return make_value(addr, e->type);
+            }
+            if (e->a->kind == CE_INITLIST) {
+                store_init(addr, &e->type, e->a, e->line);
+                return make_value(addr, e->type);
+            }
+            cpp_die(e->line, "no matching constructor for functional cast");
         }
         if (e->a && e->a->kind == CE_INITLIST) {
             if (e->a->nargs == 1 && e->type.struct_id < 0 && e->type.ndims == 0) {
@@ -3196,6 +3700,11 @@ static void register_function_core(CppFunction *fn) {
     for (int ns = fn->ns_id; ns > 0; ns = TU->namespaces[ns].parent)
         if (TU->namespaces[ns].is_anonymous) c->is_static = true;
     bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
+    bool is_stream_op = !strcmp(fn->name, "operator<<") || !strcmp(fn->name, "operator>>");
+    if (is_stream_op && fn->ret.base == 0xFFFE) {
+        fn->ret = cpp_type_scalar(TY_VOID);
+        fn->ret.ptr = 1;
+    }
     if (fn->ret.base == 0xFFFE)
         cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
     if (is_main) {
@@ -3203,7 +3712,7 @@ static void register_function_core(CppFunction *fn) {
             cpp_die(0, "cpp: multiple definitions of 'main'");
         g_cf.main_core_id = id;
         c->ret_type = (CType){.base = TY_I32};
-    } else if (fn->ret.struct_id >= 0 && fn->ret.ptr == 0 && fn->ret.ndims == 0) {
+    } else if (fn->ret.struct_id >= 0 && fn->ret.ptr == 0 && fn->ret.ndims == 0 && !fn->ret.is_ref) {
         cpp_die(0, "cpp: functions returning structs by value are not supported yet");
     } else {
         CppType rt = fn->ret;
@@ -3214,8 +3723,15 @@ static void register_function_core(CppFunction *fn) {
     c->param_offset = cf_reserve_param_types(fn->nparams > 0 ? fn->nparams : 1);
     for (int i = 0; i < fn->nparams; i++) {
         CppType pt = fn->params[i].type;
-        if (pt.base == 0xFFFE)
-            cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
+        if (pt.base == 0xFFFE) {
+            bool stream_param0 = is_stream_op && i == 0;
+            if (!stream_param0)
+                cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
+            pt = cpp_type_scalar(TY_VOID);
+            pt.ptr = 1;
+            g_cf.param_types[c->param_offset + i] = abi_type(&pt);
+            continue;
+        }
         if (pt.is_ref) { pt.is_ref = 0; pt.ptr++; }
         else if (pt.ndims > 0) { pt.ndims = 0; pt.ptr++; }
         else if (pt.struct_id >= 0 && pt.ptr == 0 && fn->defined) {
@@ -3236,6 +3752,10 @@ static void lower_function(CppFunction *fn) {
     (void)cur_is_main;
     cur_core_uses_vector = false;
     cur_fn_ns = fn->ns_id;
+    cur_stream_param[0] = '\0';
+    if ((!strcmp(fn->name, "operator<<") || !strcmp(fn->name, "operator>>")) &&
+        fn->nparams > 0 && fn->params[0].name[0])
+        snprintf(cur_stream_param, sizeof(cur_stream_param), "%s", fn->params[0].name);
     nactive_usings = 0;
     for (int u = 0; u < TU->nusing && nactive_usings < 64; u++) {
         if (!ns_in_chain(cur_fn_ns, TU->usings[u].in_ns)) continue;

@@ -200,13 +200,34 @@ CASES = [
      '  delete n;\n'
      '  return 0; }\n',
      "", "9\n", 0),
+    ("operators",
+     '#include <iostream>\n'
+     'struct Vec {\n'
+     '  int x, y;\n'
+     '  Vec(int a = 0, int b = 0) : x(a), y(b) {}\n'
+     '  Vec &operator+=(const Vec &o) { x += o.x; y += o.y; return *this; }\n'
+     '  bool operator==(const Vec &o) { return x == o.x && y == o.y; }\n'
+     '  Vec &operator++() { ++x; ++y; return *this; }\n'
+     '  int &operator[](int i) { return i == 0 ? x : y; }\n'
+     '  int operator()(int d) { return x + d; }\n'
+     '};\n'
+     'int operator-(const Vec &a, const Vec &b) { return a.x - b.x; }\n'
+     'std::ostream &operator<<(std::ostream &os, const Vec &v) '
+     '{ os << "(" << v.x << "," << v.y << ")"; return os; }\n'
+     'int main() {\n'
+     '  Vec a(1, 2), b(3, 4);\n'
+     '  a += b;\n'
+     '  ++a;\n'
+     '  std::cout << a << " " << (b - a) << " " << a[1] << " " << a(10) '
+     '<< " " << (a == Vec(5, 7)) << std::endl;\n'
+     '  return (a == Vec(5, 7) && a(10) == 15) ? 0 : 1; }\n',
+     "", "(5,7) -2 7 15 1\n", 0),
 ]
 
 FAIL_CASES = [
-    ("operator-overload",
-     'struct S { int v; int operator+(S &o) { return v + o.v; } };\n'
-     'int main() { S a; S b; return (a + b) == 0 ? 0 : 1; }\n',
-     "operator overloading is a later phase"),
+    ("struct-by-value-return",
+     'struct S { int v; S operator+(S &o) { return o; } };\nint main() { return 0; }\n',
+     "functions returning structs by value are not supported yet"),
     ("template",
      'template <typename T> T id(T v) { return v; }\nint main() { return id(1); }\n',
      "templates are not supported yet"),

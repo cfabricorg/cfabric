@@ -60,8 +60,11 @@ graph, friends, virtual/static/operator member functions, and
 destructor/bit flags for the phases that will enforce them.
 
 Not yet (fail closed, by design): templates, virtual dispatch,
-exceptions, operator dispatch (operator functions parse and register),
-struct by-value parameters/returns,
+exceptions, struct by-value parameters/returns (reference returns and
+temporary materialization for reference parameters are supported;
+operator overloading is dispatched for member and free functions,
+including `[]`, `()`, unary/postfix inc/dec, compound assignment, and
+stream `<<`/`>>` through user operators),
 function/member pointers, rvalue references, VLAs, non-constant global
 initializers, globals whose type has a constructor, and STL types
 beyond iostream/vector. `cerr` currently shares the `printf` path (the
