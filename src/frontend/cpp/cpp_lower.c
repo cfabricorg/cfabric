@@ -1394,6 +1394,26 @@ static bool expr_noexcept(CppExpr *e);
 static int64_t const_lookup_scoped(const char *name, bool *found) {
     *found = false;
     {
+        /* std::string::npos (and basic_string/wstring forms) */
+        const char *nm9 = name[0] == ':' && name[1] == ':' ? name + 2 : name;
+        size_t nl9 = strlen(nm9);
+        if (nl9 > 6 && !strcmp(nm9 + nl9 - 6, "::npos")) {
+            char pfx9[256];
+            size_t pl9 = nl9 - 6;
+            if (pl9 >= sizeof(pfx9)) pl9 = sizeof(pfx9) - 1;
+            memcpy(pfx9, nm9, pl9);
+            pfx9[pl9] = '\0';
+            const char *ls9 = pfx9;
+            for (const char *q9 = pfx9; *q9; q9++)
+                if (q9[0] == ':' && q9[1] == ':') ls9 = q9 + 2;
+            if (!strcmp(ls9, "string") || !strcmp(ls9, "basic_string") ||
+                !strcmp(ls9, "wstring") || !strcmp(ls9, "basic_string_view")) {
+                *found = true;
+                return -1;
+            }
+        }
+    }
+    {
         const char *nm = name[0] == ':' && name[1] == ':' ? name + 2 : name;
         const char *last = nm;
         for (const char *q = nm; *q; q++)
@@ -17777,6 +17797,13 @@ static CppValue lower_expr(CppExpr *e) {
                 if ((e->op == TOP_INC || e->op == TOP_DEC) &&
                     type_is_insert_iter(&pv.type)) {
                     return lower_incdec(e, true);
+                }
+                if (e->op == TOP_BANG && type_is_smart_ptr(&pv.type)) {
+                    CppValue ov9 = lower_expr(e->a);
+                    uint16_t a9 = ov9.lvalue ? ov9.addr : ov9.wire;
+                    uint16_t pw9 = sp_load_ptr_field(a9);
+                    return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, pw9, const_int(0), 0),
+                                      cpp_type_scalar(TY_BOOL));
                 }
                 if (e->op == TOP_BANG && type_is_function_or_packaged(&pv.type)) {
                     CppValue ov9 = lower_expr(e->a);
