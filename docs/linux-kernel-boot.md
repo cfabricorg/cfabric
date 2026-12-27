@@ -438,12 +438,20 @@ node could not replace it. Fixed in cfpkg's
 3/3 with the /init marker printing (poweroff then halts, as on
 GCC with this config). A separate intermittent `/init` crash
 remains (~1/6 boots): `Bad page map`/`Corrupted page table`
-during exec, with the trace localizing to
-`elf_load -> do_mmap -> clear_page` faulting on a user VA whose
-PTE contains a kernel-pointer-like value -- i.e. page-table
+during exec. Trace (via `-d int` capture + nm resolution):
+`elf_load -> do_mmap -> ramfs_mmu_get_unmapped_area ->
+exc_page_fault`, faulting in `rep_stos_alternative`/
+`clear_page_orig` when zeroing a freshly mapped user page at
+~0x4a5ac0; the PTE there contains a kernel-pointer-like value
+(`fbffffff813614e7`, i.e. a 0xffffffff81... text address with
+NX/accessed bits) instead of a physical frame -- page-table
 corruption during ELF segment mapping, in the same family as
-the earlier exec-teardown investigations (pmd_install
-struct-return area). Not yet root-caused.
+the earlier exec-teardown investigations (pmd_install /
+by-value `pte_t` struct-return area in `set_pte_vaddr` /
+`fill_pte`). Next step when resumed: gdbstub watchpoint on
+the PTE slot during exec to catch the writer, comparing
+CF vs GCC `set_pte_vaddr`/`fill_pte` codegen. Not yet
+root-caused.
 
 Compile-time work (per-TU phase profile via `CF_LINK_TRACE` over a
 40-TU sample: lex 36%, synth 41%, opt 20%, PnR 2%, emit ~0%;
