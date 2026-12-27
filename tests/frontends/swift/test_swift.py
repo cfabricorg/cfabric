@@ -1219,6 +1219,27 @@ print(n ?? 0)
         r = compiler("--lang=swift", "-e", bad)
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
+def check_generic_edit():
+    if sys.platform != "darwin":
+        return
+    source = """struct List: Sendable { var count: Int }
+func increment(_ list: inout List) throws -> Int {
+    list.count = list.count + 1
+    return list.count
+}
+struct Store {
+    static func update<Result: Sendable>(_ edit: @Sendable (inout List) throws -> Result) async throws -> Result {
+        var list = List(count: 4)
+        return try edit(&list)
+    }
+}
+let n = try? await Store.update(increment)
+print(n ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4182,6 +4203,7 @@ def run_fast_tier(s2_cases):
     check_actor_static_members()
     check_many_actor_methods()
     check_inout_callback()
+    check_generic_edit()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

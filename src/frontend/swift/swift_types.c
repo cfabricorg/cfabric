@@ -895,7 +895,8 @@ int sw_parse_base_type(SwiftParser *p) {
                 result = sw_type_intern(p, SW_T_UNIT, 0, 0);
             } else {
                 result = sw_parse_type(p);
-                if (result != SW_TYPE_BOOL && result != SW_TYPE_INT && result != SW_TYPE_STRING)
+                if (result != SW_TYPE_BOOL && result != SW_TYPE_INT && result != SW_TYPE_STRING &&
+                    !sw_is_param(p, result))
                     sw_die(line, "unsupported callback result");
             }
             if (effects) result = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, result);
