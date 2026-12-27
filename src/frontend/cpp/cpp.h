@@ -49,6 +49,8 @@ typedef struct CppStruct {
     uint32_t align;
     int ir_id;            /* TY_STRUCT_BASE + ir_id */
     bool is_union;
+    bool is_vector;       /* builtin std::vector<vec_elem> */
+    CppType vec_elem;
 } CppStruct;
 
 typedef struct CppConst {
@@ -112,6 +114,7 @@ struct CppStmt {
     int ndecls;
     int64_t case_value;   /* CS_CASE */
     bool case_is_default;
+    bool is_range_for;    /* CS_FOR: decls[0] is the loop variable */
     char label[128];
 };
 

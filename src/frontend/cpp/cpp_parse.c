@@ -556,8 +556,8 @@ static int bin_prec(int op) {
     case TOP_CARET: return 4;
     case TOP_AMP: return 5;
     case TOP_EQ: case TOP_NE: return 6;
-    case TOP_LT: case TOP_GT: case TOP_LE: case TOP_GE: return 7;
-    case TOP_LSHIFT: case TOP_RSHIFT: return 8;
+    case TOP_LSHIFT: case TOP_RSHIFT: return 7;
+    case TOP_LT: case TOP_GT: case TOP_LE: case TOP_GE: return 8;
     case TOP_PLUS: case TOP_MINUS: return 9;
     case TOP_STAR: case TOP_SLASH: case TOP_PERCENT: return 10;
     default: return 0;
@@ -725,6 +725,186 @@ static CppStruct *struct_new(const char *name, bool is_union) {
 
 static uint32_t align_up(uint32_t v, uint32_t a) {
     return a <= 1 ? v : (v + a - 1) & ~(a - 1);
+}
+
+static void register_struct_ir(CppStruct *s) {
+    s->size = align_up(s->size, s->align);
+    StructDef *def = &g_cf.structs[s->ir_id];
+    def->size = s->size;
+    def->align = s->align;
+    def->num_fields = (uint16_t)s->nfields;
+    def->defined = 1;
+    def->fields = calloc(s->nfields ? (size_t)s->nfields : 1, sizeof(StructField));
+    for (int i = 0; i < s->nfields; i++) {
+        StructField *f = &def->fields[i];
+        CppField *cf = &s->fields[i];
+        f->name = (CfStr){cpp_strdup_range(cf->name, strlen(cf->name)),
+                          strlen(cf->name)};
+        f->offset = cf->offset;
+        f->alignment = cpp_type_align(&cf->type);
+        f->type.base = cf->type.struct_id >= 0 && cf->type.ptr == 0 && cf->type.ndims == 0
+                           ? (uint16_t)(TY_STRUCT_BASE + P->structs[cf->type.struct_id].ir_id)
+                           : cf->type.base;
+        f->type.ptr_depth = (uint16_t)(cf->type.ptr + (cf->type.ndims > 0 ? 1 : 0));
+        f->type.is_array = cf->type.ndims > 0;
+        f->type.array_len = cf->type.ndims > 0 ? (uint32_t)cf->type.dims[0] : 0;
+    }
+}
+
+static void elem_key(const CppType *t, char *out, size_t cap) {
+    out[0] = '\0';
+    if (t->ptr > 0) {
+        CppType inner = *t;
+        inner.ptr--;
+        char buf[200];
+        elem_key(&inner, buf, sizeof(buf));
+        snprintf(out, cap, "P%s", buf);
+        return;
+    }
+    if (t->is_ref) strncat(out, "R", cap - 1);
+    if (t->struct_id >= 0 && t->struct_id < P->nstruct) {
+        snprintf(out + strlen(out), cap - strlen(out), "%s", P->structs[t->struct_id].name);
+        return;
+    }
+    char code = '?';
+    switch (t->base) {
+    case TY_VOID: code = 'v'; break;
+    case TY_BOOL: code = 'b'; break;
+    case TY_I8: code = 'c'; break;
+    case TY_U8: code = 'h'; break;
+    case TY_I16: code = 's'; break;
+    case TY_U16: code = 't'; break;
+    case TY_I32: code = 'i'; break;
+    case TY_U32: code = 'j'; break;
+    case TY_I64: code = 'l'; break;
+    case TY_U64: code = 'm'; break;
+    case TY_F32: code = 'f'; break;
+    case TY_F64: code = 'd'; break;
+    default: break;
+    }
+    char tmp[2] = {code, '\0'};
+    strncat(out, tmp, cap - strlen(out) - 1);
+}
+
+static int make_vector_struct(CppType elem) {
+    char key[256];
+    elem_key(&elem, key, sizeof(key));
+    char name[320];
+    snprintf(name, sizeof(name), "__cf_vector_%s", key);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_vector = true;
+    s->vec_elem = elem;
+    /* fields: data (T*), size, capacity -- 8-byte slots */
+    struct { const char *n; CppType t; } fields[3];
+    CppType data_t = elem;
+    data_t.is_ref = 0;
+    data_t.ptr++;
+    data_t.ndims = 0;
+    fields[0].n = "data"; fields[0].t = data_t;
+    fields[1].n = "size"; fields[1].t = cpp_type_scalar(TY_U64);
+    fields[2].n = "capacity"; fields[2].t = cpp_type_scalar(TY_U64);
+    s->nfields = 3;
+    s->align = 8;
+    for (int i = 0; i < 3; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].n);
+        f->type = fields[i].t;
+        f->size = 8;
+        f->offset = (uint32_t)i * 8;
+    }
+    s->size = 24;
+    register_struct_ir(s);
+    return id;
+}
+
+static int pending_gt;
+static bool accept_gt(void) {
+    if (pending_gt > 0) {
+        pending_gt--;
+        return true;
+    }
+    if (cur()->kind == TOP_GT) { advance(); return true; }
+    if (cur()->kind == TOP_RSHIFT) { pending_gt++; advance(); return true; }
+    return false;
+}
+
+/* Parse `<Elem>` after a consumed `vector` name, plus an optional
+ * `::iterator`/`::size_type`/... suffix. Returns the resulting type. */
+static CppType parse_vector_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after 'vector'");
+    SpecFlags flags;
+    memset(&flags, 0, sizeof(flags));
+    bool defined = false;
+    CppType elem = parse_decl_type(&flags, &defined);
+    while (accept(TOP_STAR)) elem.ptr++;
+    if (accept(TOP_AMP)) elem.is_ref = 1;
+    if (elem.base == 0xFFFE)
+        cpp_die(line, "vector of this element type is not supported yet");
+    if (cur()->kind == TOP_COMMA)
+        cpp_die(line, "vector allocator arguments are not supported yet");
+    if (!accept_gt()) cpp_die(line, "expected '>' after vector element type");
+    /* nested-type suffixes */
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+        char suffix[128];
+        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator") ||
+            !strcmp(suffix, "reverse_iterator") || !strcmp(suffix, "const_reverse_iterator")) {
+            advance();
+            advance();
+            CppType it = elem;
+            it.is_ref = 0;
+            it.ptr++;
+            it.ndims = 0;
+            return it;
+        }
+        if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
+            advance();
+            advance();
+            return cpp_type_scalar(TY_U64);
+        }
+        if (!strcmp(suffix, "value_type")) {
+            advance();
+            advance();
+            return elem;
+        }
+        if (!strcmp(suffix, "reference")) {
+            advance();
+            advance();
+            CppType r = elem;
+            r.is_ref = 1;
+            return r;
+        }
+        if (!strcmp(suffix, "pointer")) {
+            advance();
+            advance();
+            CppType p = elem;
+            p.ptr++;
+            return p;
+        }
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_vector_struct(elem);
+    return t;
+}
+
+static bool is_stl_name(const char *w) {
+    static const char *stl_names[] = {
+        "vector", "string", "wstring", "map", "set", "unordered_map",
+        "unordered_set", "list", "deque", "queue", "stack", "pair",
+        "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
+        "ostream", "istream", "iostream", "stringstream", "fstream",
+        "ifstream", "ofstream", "function", "optional", "variant",
+        NULL
+    };
+    for (int i = 0; stl_names[i]; i++)
+        if (!strcmp(w, stl_names[i])) return true;
+    return false;
 }
 
 /* Register a member function (or ctor) parsed inside an aggregate body.
@@ -1017,28 +1197,7 @@ static void parse_aggregate_members(CppStruct *s) {
         expect(TOP_SEMI, "';' after member declaration");
     }
     expect(TOP_RBRACE, "'}' after aggregate definition");
-    s->size = align_up(s->size, s->align);
-    /* register with the IR */
-    StructDef *def = &g_cf.structs[s->ir_id];
-    def->size = s->size;
-    def->align = s->align;
-    def->num_fields = (uint16_t)s->nfields;
-    def->defined = 1;
-    def->fields = calloc(s->nfields ? (size_t)s->nfields : 1, sizeof(StructField));
-    for (int i = 0; i < s->nfields; i++) {
-        StructField *f = &def->fields[i];
-        CppField *cf = &s->fields[i];
-        f->name = (CfStr){cpp_strdup_range(cf->name, strlen(cf->name)),
-                          strlen(cf->name)};
-        f->offset = cf->offset;
-        f->alignment = cpp_type_align(&cf->type);
-        f->type.base = cf->type.struct_id >= 0 && cf->type.ptr == 0 && cf->type.ndims == 0
-                           ? (uint16_t)(TY_STRUCT_BASE + P->structs[cf->type.struct_id].ir_id)
-                           : cf->type.base;
-        f->type.ptr_depth = (uint16_t)(cf->type.ptr + (cf->type.ndims > 0 ? 1 : 0));
-        f->type.is_array = cf->type.ndims > 0;
-        f->type.array_len = cf->type.ndims > 0 ? (uint32_t)cf->type.dims[0] : 0;
-    }
+    register_struct_ir(s);
 }
 
 /* Parse a declaration specifier sequence. Handles scalar keywords, typedef
@@ -1195,7 +1354,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
             if (td) { t = td->type; seen = true; continue; }
-            /* std::string / std::vector<T> / ...: mark unsupported sentinel;
+            if (!strcmp(sub, "vector") && cur()->kind == TOP_LT && !seen) {
+                t = parse_vector_type();
+                seen = true;
+                continue;
+            }
+            /* std::string / other std types: mark unsupported sentinel;
              * consume any template argument list. */
             if (cur()->kind == TOP_LT) skip_template_args();
             t.base = 0xFFFE;
@@ -1211,17 +1375,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         }
         /* known STL names imported by `using namespace std;` */
         {
-            static const char *stl_names[] = {
-                "vector", "string", "wstring", "map", "set", "unordered_map",
-                "unordered_set", "list", "deque", "queue", "stack", "pair",
-                "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
-                "ostream", "istream", "iostream", "stringstream", "fstream",
-                "ifstream", "ofstream", "function", "optional", "variant",
-                NULL
-            };
-            bool is_stl = false;
-            for (int i = 0; stl_names[i]; i++)
-                if (!strcmp(w, stl_names[i])) is_stl = true;
+            bool is_stl = is_stl_name(w);
+            if (is_stl && !strcmp(w, "vector") && tok_at(1)->kind == TOP_LT && !seen) {
+                advance(); /* name */
+                t = parse_vector_type();
+                seen = true;
+                continue;
+            }
             if (is_stl && tok_at(1)->kind == TOP_LT) {
                 advance(); /* name */
                 skip_template_args();
@@ -1474,7 +1634,11 @@ static bool is_decl_start(void) {
     if (typedef_find(t->text)) return true;
     if (cpp_struct_find(P, t->text) >= 0) return true;
     if (!strcmp(t->text, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
-        tok_at(2)->kind == TOP_IDENT && typedef_find(tok_at(2)->text)) return true;
+        tok_at(2)->kind == TOP_IDENT &&
+        (typedef_find(tok_at(2)->text) || is_stl_name(tok_at(2)->text))) return true;
+    if (!strcmp(t->text, "vector") && tok_at(1)->kind == TOP_LT) return true;
+    if (is_stl_name(t->text) &&
+        (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;
     return false;
 }
 
@@ -1562,6 +1726,47 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
     return s->decls;
 }
 
+/* Speculative range-for: `for (decl : container) body`. Rewinds and
+ * returns false when the clause is not a range-for declaration. */
+static bool try_parse_range_for(CppStmt *s, int line) {
+    int save = tok_pos;
+    SpecFlags flags;
+    memset(&flags, 0, sizeof(flags));
+    bool defined = false;
+    CppType type = parse_decl_type(&flags, &defined);
+    if (tok_pos == save || type.base == 0xFFFE) { tok_pos = save; return false; }
+    while (accept(TOP_STAR)) {
+        type.ptr++;
+        accept_ident("const");
+    }
+    if (accept(TOP_AMP)) type.is_ref = 1;
+    accept(TOP_AMP);
+    if (cur()->kind != TOP_IDENT) { tok_pos = save; return false; }
+    char name[256];
+    snprintf(name, sizeof(name), "%s", cur()->text);
+    advance();
+    if (cur()->kind != TOP_COLON) { tok_pos = save; return false; }
+    advance(); /* ':' */
+    s->is_range_for = true;
+    CppStmt *decl = new_stmt(CS_DECL, line);
+    decl->decls = cpp_alloc(sizeof(CppDeclarator));
+    CppDeclarator *cd = decl->decls;
+    memset(cd, 0, sizeof(*cd));
+    snprintf(cd->name, sizeof(cd->name), "%s", name);
+    if (flags.is_auto) type.is_auto = 1;
+    cd->type = type;
+    cd->is_ref = type.is_ref;
+    cd->nctor_args = -1;
+    decl->ndecls = 1;
+    s->s3 = decl;
+    s->decls = decl->decls;
+    s->ndecls = 1;
+    s->expr2 = parse_assign_expr();
+    expect(TOP_RPAREN, "')' after range-for container");
+    s->s1 = parse_stmt();
+    return true;
+}
+
 static CppStmt *parse_stmt(void) {
     const CppTok *t = cur();
     int line = t->line;
@@ -1616,6 +1821,8 @@ static CppStmt *parse_stmt(void) {
             expect(TOP_LPAREN, "'(' after for");
             if (accept(TOP_SEMI)) {
                 /* no initializer */
+            } else if (is_decl_start() && try_parse_range_for(s, line)) {
+                return s;
             } else if (is_decl_start()) {
                 CppStmt *init = new_stmt(CS_DECL, line);
                 parse_declaration_into(init, line); /* consumes ';' */

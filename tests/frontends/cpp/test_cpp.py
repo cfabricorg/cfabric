@@ -105,6 +105,53 @@ CASES = [
      '  std::cout << c.get() << " " << c.twice() << " " << d.a + d.c << std::endl;\n'
      '  return c.get() == 15 && c.twice() == 30 ? 0 : 1; }\n',
      "", "15 30 3\n", 0),
+    ("vector-basic",
+     '#include <iostream>\n#include <vector>\nusing namespace std;\n'
+     'int main() {\n'
+     '  vector<int> v;\n'
+     '  for (int i = 1; i <= 5; i++) v.push_back(i * i);\n'
+     '  int s = 0;\n'
+     '  for (size_t i = 0; i < v.size(); i++) s += v[i];\n'
+     '  cout << s << " " << v.size() << " " << v[2] << endl;\n'
+     '  for (auto x : v) cout << x << " ";\n'
+     '  cout << endl;\n'
+     '  vector<int> w = v;\n'
+     '  w[0] = 100;\n'
+     '  cout << w[0] << " " << v[0] << endl;\n'
+     '  return s == 55 && v[0] == 1 ? 0 : 1; }\n',
+     "", "55 5 9\n1 4 9 16 25 \n100 1\n", 0),
+    ("vector-ops",
+     '#include <iostream>\n#include <vector>\n'
+     'struct P { int x; };\n'
+     'int main() {\n'
+     '  std::vector<int> v(3);\n'
+     '  std::vector<int> u(2, 7);\n'
+     '  for (auto it = v.begin(); it != v.end(); ++it) *it = 4;\n'
+     '  v.insert(v.begin() + 1, 9);\n'
+     '  u.erase(u.begin());\n'
+     '  std::vector<P> ps;\n'
+     '  P p; p.x = 3; ps.push_back(p);\n'
+     '  std::vector<int> d{5, 6};\n'
+     '  std::cout << v.size() << " " << v[1] << " " << u.size() << " " << ps[0].x '
+     '<< " " << d[0] + d[1] << std::endl;\n'
+     '  return v.size() == 4 && v[1] == 9 && ps[0].x == 3 ? 0 : 1; }\n',
+     "", "4 9 1 3 11\n", 0),
+    ("vector-float-loop",
+     '#include <iostream>\n#include <vector>\n'
+     'int main() {\n'
+     '  std::vector<long long> v;\n'
+     '  for (size_t i = 1; i < 5; i++) v.push_back(i);\n'
+     '  long long m = 0;\n'
+     '  float j = 0;\n'
+     '  while (j < v.size()) {\n'
+     '    long long t = v[j];\n'
+     '    m += t;\n'
+     '    ++j;\n'
+     '    if (j > 10) break;\n'
+     '  }\n'
+     '  std::cout << m << " sz=" << v.size() << std::endl;\n'
+     '  return m == 10 && v.size() == 4 ? 0 : 1; }\n',
+     "", "10 sz=4\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

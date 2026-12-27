@@ -41,19 +41,32 @@ member-initializer lists invoked at declaration and `new`, and
 single-level inheritance by field flattening (no virtuals yet).
 `make test-cpp` runs the differential suite (`tests/frontends/cpp/`).
 
+`std::vector<T>` is a builtin synthetic type (data/size/capacity) with
+the common operations — `push_back`, `emplace_back`/`emplace`, `insert`,
+`erase`, `assign`, `resize`, `reserve`, `clear`, `swap`, `size`,
+`capacity`, `data`, `begin`/`end` (iterators are element pointers),
+`operator[]`, `at`, `front`/`back` — plus range-for over vectors and
+arrays. Known optimizer workaround: cores that use vectors are marked
+`label_addresses` (local-rewrites-only) because the `const_and_sr`
+optimizer pass miscompiles the loop-carried pattern our vector lowering
+emits (correct under `CF_NO_OPT=1`; isolated with `CF_SKIP_PASS=const_and_sr`).
+Remove the workaround once that pass is fixed.
+
 Not yet (fail closed, by design): templates, virtual dispatch,
 exceptions, operator overloading, struct by-value parameters/returns,
 function/member pointers, rvalue references, VLAs, non-constant global
 initializers, globals whose type has a constructor, and STL types
-beyond iostream. `cerr` currently shares the `printf` path (the harness
-compares combined stdout+stderr).
+beyond iostream/vector. `cerr` currently shares the `printf` path (the
+harness compares combined stdout+stderr).
 
 Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
 sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
-25% of files): shard `0005` passes 9/52, `0004` 2/23, `0000` 6/192.
-`0001`/`0002` are still 0% — their remaining tests are dominated by
-`std::vector` and member pointers, the next phases above. Shards
-`0009`–`0011` are entirely OpenMP-marked and skipped by the runner.
+25% of files): shard `0000` passes 171/192 and `0002` 8/9 (the one
+`0002` failure depends on iterator-invalidation behaviour across
+`emplace_back`); `0005` passes 9/52, `0004` 2/23. `0001` is still 0% —
+its tests are dominated by member pointers (`&vector<int>::resize`),
+the next phase above. Shards `0009`–`0011` are entirely OpenMP-marked
+and skipped by the runner.
 
 ## Measurement
 
