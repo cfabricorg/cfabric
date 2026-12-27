@@ -228,6 +228,17 @@ header into the bridge. Fixed-signature C declarations following a directive in 
 file can call header functions and macros through compiled C wrappers. The V
 functions still emit native code directly. Declarations marked `@[c_extern]`
 and variadic declarations call separately linked C symbols.
+
+`cbridge_headers.inc` lists standard headers and the names each supplies.
+The same table drives the C preamble and declaration lookup. Add a name to
+its declaring header so modules that omit that header can still emit a
+prototype from V. Project include paths take precedence over table entries.
+The bridge indexes macros and declarations once per module, following nested
+includes and deduplicating files by canonical path. Explicit system headers
+can supply additional platform declarations when the table leaves names
+unresolved. Each wrapper then uses one expected O(1) hash lookup. Building
+the index still takes time proportional to the input it reads.
+
 Missing C function declarations can resolve from the installed
 `vlib/builtin/cfns.c.v`. The lookup selects compile-time branches for the
 target. An explicit declaration takes precedence.
