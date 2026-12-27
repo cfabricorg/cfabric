@@ -79,6 +79,12 @@ void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line) 
 
 /* Top-level code runs on the main thread. Do not silently dispatch a
  * synchronous class access from an unrelated function or actor handler. */
+int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi) {
+    if (!cd->fields[fi].private_set) return 1;
+    SwVar *self = sw_find_var(p, "self");
+    return self && self->type == cd->type_id;
+}
+
 void sw_check_class_isolation(SwiftParser *p, SwClass *cd, int line) {
     if (cd->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "access to @MainActor class '%s' requires main actor isolation", cd->name);
@@ -104,6 +110,12 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         SwTKind kind = p->types[cd->fields[i].type].kind;
+        if (kind == SW_T_STRING) {
+            SwVal str = sw_literal_value(p, &cd->deferred_fields[i].t, line);
+            for (int j = 0; j < str.n; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, str.w[j], (cd->field_off[i] + j) * 8);
+            continue;
+        }
         uint16_t initial;
         if (kind == SW_T_LOCK) initial = sw_alloc_words(p, 1, "NSLock", line);
         else if (kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER)
@@ -3080,7 +3092,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 if (v.n != 1) sw_die(line, "malformed class value");
                 uint16_t obj = v.w[0];
                 v = sw_class_load_field(p, cd, fi, obj, line);
-                v.lv_mem = 1;
+                v.lv_mem = sw_class_setter_visible(p, cd, fi);
                 v.lv_base = obj;
                 v.lv_byte_off = cd->field_off[fi] * 8;
                 continue;

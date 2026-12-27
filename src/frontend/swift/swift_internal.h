@@ -87,6 +87,7 @@ typedef struct {
     char name[48];
     int type;
     int is_let;
+    int private_set;
 } SwField;
 
 
@@ -785,6 +786,7 @@ SwStruct *sw_struct_find(SwiftParser *p, const char *name);
 SwEnum *sw_enum_find(SwiftParser *p, const char *name);
 SwClass *sw_class_find(SwiftParser *p, const char *name);
 SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
+int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi);
 int sw_class_field_index(SwClass *cd, const char *name);
 int sw_class_method_index(SwClass *cd, const char *name);
 SwActor *sw_actor_find(SwiftParser *p, const char *name);

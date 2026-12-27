@@ -1385,6 +1385,22 @@ print(h.store.a, h.store.c, h.marker)
     assert r.returncode == 0 and r.stdout == "2 4 9\n", (r.stdout, r.stderr)
 
 
+def check_class_status():
+    source = """final class Tracker {
+    public private(set) var status = ""
+    let label = "initial"
+    func update() { self.status = "ready" }
+}
+let item = Tracker()
+print(item.status.count, item.label)
+item.update()
+print(item.status)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 initial\nready\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + 'item.status = "outside"')
+    assert r.returncode != 0 and "setter for 'status' is private" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4357,6 +4373,7 @@ def run_fast_tier(s2_cases):
     check_main_actor_class()
     check_native_singletons()
     check_forward_class_field()
+    check_class_status()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -1758,7 +1758,7 @@ void sw_validate_properties(SwiftParser *p, const char *kind, const char *name,
                 sw_die(line,
                        "%s '%s' property '%s' does not match protocol '%s' type",
                        kind, name, req->name, pr->name);
-            if (req->is_settable && fields[fi].is_let)
+            if (req->is_settable && (fields[fi].is_let || fields[fi].private_set))
                 sw_die(line,
                        "%s '%s' property '%s' is read-only but protocol '%s' requires get set",
                        kind, name, req->name, pr->name);

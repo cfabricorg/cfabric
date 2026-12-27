@@ -1133,6 +1133,8 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
             int fi = sw_class_field_index(cd, field);
             if (fi < 0)
                 sw_die(line, "class '%s' has no field '%s'", cd->name, field);
+            if (!sw_class_setter_visible(p, cd, fi))
+                sw_die(line, "setter for '%s' is private", field);
             uint16_t obj = v.w[0];
             v = sw_class_load_field(p, cd, fi, obj, line);
             v.lv_mem = 1;
@@ -1645,6 +1647,9 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "class '%s' has no field '%s'",
                                    cd->name, path[i]);
+                        if (!sw_class_setter_visible(p, cd, fi) &&
+                            (i + 1 == path_n || !sw_is_class(p, cd->fields[fi].type)))
+                            sw_die(path_line, "setter for '%s' is private", path[i]);
                         byte_off += cd->field_off[fi] * 8;
                         cur_type = cd->fields[fi].type;
                         if (i + 1 < path_n && sw_is_class(p, cur_type)) {

@@ -1280,7 +1280,7 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
 
 /* Internal setters are writable throughout the current compilation unit. */
 enum { SW_SET_DEFAULT, SW_SET_PRIVATE, SW_SET_INTERNAL };
-static int sw_struct_access(SwiftParser *p) {
+static int sw_member_access(SwiftParser *p) {
     for (int i = 0; i < 2; i++) {
         if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "private") ||
                                        !strcmp(p->lex.t.text, "internal"))) {
@@ -1397,7 +1397,7 @@ void sw_struct_def(SwiftParser *p) {
     p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        int setter = sw_struct_access(p);
+        int setter = sw_member_access(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_def(p);
             continue;
@@ -2923,7 +2923,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     }
     int inferred;
     int64_t value = 0;
-    if (p->lex.t.kind == SW_INT || p->lex.t.kind == SW_UINT) {
+    if (!ac && p->lex.t.kind == SW_STR && !p->lex.t.interp) {
+        inferred = SW_TYPE_STRING;
+        if (cd) cd->deferred_fields[fi].t = p->lex.t;
+        sw_next(&p->lex);
+    } else if (p->lex.t.kind == SW_INT || p->lex.t.kind == SW_UINT) {
         if (p->lex.t.kind == SW_UINT && (type < 0 || p->types[type].kind != SW_T_UINT64))
             sw_die(p->lex.t.line, "integer literal is too large for Int");
         inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
@@ -2960,9 +2964,9 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     return inferred;
 }
 
-static void sw_class_access(SwiftParser *p, SwClass *cd) {
-    sw_access_modifier(p);
-    if (!cd->main_actor) return;
+static int sw_class_access(SwiftParser *p, SwClass *cd) {
+    int setter = sw_member_access(p);
+    if (!cd->main_actor) return setter;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
         sw_next(&p->lex);
         sw_access_modifier(p);
@@ -2970,6 +2974,7 @@ static void sw_class_access(SwiftParser *p, SwClass *cd) {
             sw_die(p->lex.line, "only nonisolated static members are supported on @MainActor classes");
     } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static"))
         sw_die(p->lex.line, "isolated static members on @MainActor classes are unsupported");
+    return setter;
 }
 
 void sw_class_def(SwiftParser *p) {
@@ -3003,7 +3008,7 @@ void sw_class_def(SwiftParser *p) {
     if (outer) p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_class_access(p, cd);
+        int setter = sw_class_access(p, cd);
         if (sw_static_member(p, cd->type_id, cd->name, 1)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated class '%s'", cd->name);
@@ -3028,6 +3033,7 @@ void sw_class_def(SwiftParser *p) {
                 sw_die(fline, "duplicate field '%s'", fname);
             int ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (cd->nmethods == SW_MAX_METHODS) sw_die(fline, "too many methods in class '%s'", cd->name);
                 SwFunc *getter = &cd->methods[cd->nmethods++];
@@ -3043,6 +3049,7 @@ void sw_class_def(SwiftParser *p) {
             snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
+            cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             cd->deferred_fields[fi].t.line = fline;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
@@ -3292,7 +3299,7 @@ void sw_actor_def(SwiftParser *p) {
         sw_die(p->lex.t.line, "actor inheritance/protocol conformance is not in the S5b subset");
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        int setter = sw_struct_access(p);
+        int setter = sw_member_access(p);
         int shared = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated");
         if (shared) {
             sw_next(&p->lex);
@@ -4282,7 +4289,7 @@ void sw_struct_functions(SwiftParser *p) {
     p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        (void)sw_struct_access(p);
+        (void)sw_member_access(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_functions(p);
             continue;
