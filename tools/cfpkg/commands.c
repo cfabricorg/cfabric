@@ -2799,6 +2799,18 @@ static const CfPkgTarget *resolve_target(const CfPkgManifest *manifest,
     const CfPkgTarget *configured = cfpkg_manifest_find_target(manifest, name);
     if (configured) return configured;
     if (!strcmp(name, "host")) return &k_host_target;
+    /* Native Objective-C packages can target either Mac ABI without an SDK.
+     * Keep explicit manifest targets authoritative, including Clang builds. */
+    if (!strcmp(manifest->language, "objc")) {
+        static char *arm[] = {"--target=arm64-macos", "--objc-compiler=cfabric", "--linker=cfabric"};
+        static char *intel[] = {"--target=x86_64-macos", "--objc-compiler=cfabric", "--linker=cfabric"};
+        static const CfPkgTarget mac[] = {
+            {"arm64-macos", "native", arm, 3, NULL, 0},
+            {"x86_64-macos", "native", intel, 3, NULL, 0},
+        };
+        for (size_t i = 0; i < sizeof(mac) / sizeof(mac[0]); i++)
+            if (!strcmp(name, mac[i].name)) return &mac[i];
+    }
     if (manifest->target_count) {
         size_t used = (size_t)snprintf(error, error_size,
                                        "unknown target '%s' (available: host",

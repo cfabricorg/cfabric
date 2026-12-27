@@ -4362,6 +4362,14 @@ def test_all_frontend_providers():
             made = run(["new", "--lang", language, str(path)])
             assert made.returncode == 0, (language, made.stderr)
             if language == "objc":
+                if sys.platform in ("linux", "darwin"):
+                    for arch, cpu in (("arm64", 12), ("x86_64", 7)):
+                        target = arch + "-macos"
+                        result = run(["build", "--target", target, "--cfabric", str(CFABRIC)], cwd=path)
+                        assert result.returncode == 0, result
+                        image = (path / "target" / target / "dev/bin/objc").read_bytes()
+                        assert image[:8] == bytes([207, 250, 237, 254, cpu, 0, 0, 1])
+                        assert b"Foundation.framework" in image
                 if sys.platform == "darwin":
                     result = run(["run", "--cfabric", str(CFABRIC)], cwd=path)
                     assert result.returncode == 0 and result.stdout == "Hello from CFabric!\n", result

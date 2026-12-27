@@ -77,6 +77,13 @@ byte-identical to its GNU/kernel counterpart on the tested inputs
 
 Use `b` for `build`, `r` for `run`, `c` for `check`, and `t` for `test`.
 `cfpkg new --lang <language>` accepts all 39 compiler frontend IDs and their aliases.
+For a single-source Objective-C app, run `cfpkg build --target arm64-macos`
+or `cfpkg build --target x86_64-macos` on Linux or macOS. These built-in
+targets use CFabric's native frontend and Mach-O linker. A matching
+`[target.NAME]` table overrides the preset. Set `flags = ["-fobjc-arc"]`
+in the chosen profile for automatic reference counting. The executable
+goes under `target/<target>/<profile>/bin/`. Running it requires macOS.
+
 Each package uses its language's source extension and a matching scaffold.
 `build` and `check` delegate target compatibility to CFabric; not all frontends
 support every native architecture or output kind. In particular, `wrenvm` is a
