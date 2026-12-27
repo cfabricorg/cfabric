@@ -147,8 +147,54 @@ void sw_json_date_strategy(SwiftParser *p, SwVal encoder, int line) {
     sw_node(OP_MEM_ST, 0, MEM_I64, encoder.w[0], WIRE_NONE, target, 0);
 }
 
+SwVal sw_base64_string(SwiftParser *p, SwVal bytes, int line) {
+    SwVal alphabet = sw_string_value(p, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 64, line);
+    uint16_t groups = sw_node(OP_UDIV, FLAG_PURE, 0,
+        sw_node(OP_ADD, FLAG_PURE, 0, bytes.w[1], sw_const(2), WIRE_NONE, 0), sw_const(3), WIRE_NONE, 0);
+    uint16_t count = sw_node(OP_MUL, FLAG_PURE, 0, groups, sw_const(4), WIRE_NONE, 0);
+    uint16_t out = sw_field_arena_alloc_words(p, count, line);
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, groups, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t start = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(3), WIRE_NONE, 0);
+    uint16_t remaining = sw_node(OP_SUB, FLAG_PURE, 0, bytes.w[1], start, WIRE_NONE, 0);
+    uint16_t word = sw_const(0), present[3];
+    for (int j = 0; j < 3; j++) {
+        present[j] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, remaining, sw_const(j), WIRE_NONE, 0);
+        /* Clamp absent tail bytes before loading, then zero their bits. */
+        uint16_t at = sw_node(OP_ADD, FLAG_PURE, 0, start, sw_const(j), WIRE_NONE, 0);
+        at = sw_node(OP_MUX, FLAG_PURE, 0, at, start, present[j], 0);
+        uint16_t addr = sw_array_elem_addr(p, bytes.w[0], at, line);
+        uint16_t byte = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        byte = sw_node(OP_MUX, FLAG_PURE, 0, byte, sw_const(0), present[j], 0);
+        word = sw_node(OP_SHL, FLAG_PURE, 0, word, sw_const(8), WIRE_NONE, 0);
+        word = sw_node(OP_OR, FLAG_PURE, 0, word, byte, WIRE_NONE, 0);
+    }
+    uint16_t dst = sw_array_elem_addr(p, out, sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(4), WIRE_NONE, 0), line);
+    for (int j = 0; j < 4; j++) {
+        uint16_t digit = sw_node(OP_UDIV, FLAG_PURE, 0, word, sw_const(1 << (18 - 6*j)), WIRE_NONE, 0);
+        digit = sw_node(OP_AND, FLAG_PURE, 0, digit, sw_const(63), WIRE_NONE, 0);
+        uint16_t addr = sw_array_elem_addr(p, alphabet.w[0], digit, line);
+        uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        if (j >= 2) ch = sw_node(OP_MUX, FLAG_PURE, 0, ch, sw_const('='), present[j-1], 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, ch, j * 8);
+    }
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {out, count}};
+}
+
 static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, uint16_t strategy, int line) {
     SwType t = p->types[v.type];
+    if (t.kind == SW_T_DATA) {
+        json_string(p, data, sw_base64_string(p, v, line), line);
+        return;
+    }
     if (t.kind == SW_T_DATE && strategy != WIRE_NONE) {
         uint32_t standard = cf_new_label(line), done = cf_new_label(line);
         unsigned pos = sw_new_slot(p->core);

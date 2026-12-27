@@ -1015,6 +1015,7 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit
 SwVal sw_new_json_encoder(SwiftParser *p, int line);
 void sw_json_date_strategy(SwiftParser *p, SwVal encoder, int line);
 SwVal sw_single_encode(SwiftParser *p, SwVal container, const char *name, int line);
+SwVal sw_base64_string(SwiftParser *p, SwVal bytes, int line);
 SwVal sw_json_encode(SwiftParser *p, SwVal encoder, int line);
 SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target, const uint16_t *flat,
                      unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);

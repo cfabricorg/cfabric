@@ -4112,6 +4112,12 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "base64EncodedString")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            v = sw_base64_string(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "append")) {
             v = sw_data_append(p, v, line);
             continue;
@@ -5161,7 +5167,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
         (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_OPAQUE_POINTER ||
-         p->types[left.type].kind == SW_T_USER_INFO_KEY ||
+         p->types[left.type].kind == SW_T_DATA || p->types[left.type].kind == SW_T_USER_INFO_KEY ||
          p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
          p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
          p->types[left.type].kind == SW_T_VALUE_ARRAY ||

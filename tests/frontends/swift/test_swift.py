@@ -6776,6 +6776,23 @@ print(data.count, high.count, byte.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_data():
+    source = r"""import Foundation
+struct Record: Codable, Equatable { let blob: Data? }
+let a = Record(blob: Data("test".utf8))
+let b = Record(blob: Data("test".utf8))
+let encoded = try! JSONEncoder().encode(a)
+print(a == b, encoded == Data("{\"blob\":\"dGVzdA==\"}".utf8))
+print(Data("ab".utf8).base64EncodedString(), Data("abc".utf8).base64EncodedString(), Data().base64EncodedString().isEmpty)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\nYWI= YWJj true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10042,6 +10059,7 @@ def run_fast_tier(s2_cases):
     check_guarded_encoder()
     check_custom_decoder_keys()
     check_json_fixed_integers()
+    check_json_data()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
