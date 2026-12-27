@@ -98,6 +98,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"dataWithContentsOfURL:options:error:", "NSData", '@', "@Q@", false},
         {"writeToURL:options:error:", NULL, 'B', "@Q@", false},
         {"createDirectoryAtURL:withIntermediateDirectories:attributes:error:", NULL, 'B', "@B@@", false},
+        {"destinationOfSymbolicLinkAtPath:error:", NULL, '@', "@@", false},
         {"contentsOfDirectoryAtPath:error:", NULL, '@', "@@", false},
         {"attributesOfItemAtPath:error:", NULL, '@', "@@", false},
         {"fileModificationDate", NULL, '@', "", false},

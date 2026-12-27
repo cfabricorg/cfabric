@@ -9410,9 +9410,13 @@ let path = URL(fileURLWithPath: "{link}", isDirectory: true)
 let resolved = path.resolvingSymlinksInPath()
 print(resolved.lastPathComponent)
 print(resolved.hasDirectoryPath)
+let destination = try! FileManager.default.destinationOfSymbolicLink(atPath: "{link}")
+print(destination == "{target}")
+let ordinary = try? FileManager.default.destinationOfSymbolicLink(atPath: "{target}")
+print(ordinary == nil)
 """
         r = compiler("--lang=swift", "-e", source)
-        assert r.returncode == 0 and r.stdout == "target\ntrue\n", (r.stdout, r.stderr)
+        assert r.returncode == 0 and r.stdout == "target\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
         assert built.returncode == 0, built.stderr
