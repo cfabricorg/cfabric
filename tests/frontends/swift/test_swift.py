@@ -6055,6 +6055,26 @@ print(text[cursor])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_accumulation():
+    source = r"""func accumulate(_ lhs: inout Int?, _ rhs: Int?) {
+    if let rhs { lhs = (lhs ?? 0) + rhs }
+}
+var total: Int? = nil
+accumulate(&total, nil)
+print(total == nil)
+accumulate(&total, 10)
+accumulate(&total, nil)
+accumulate(&total, 4)
+print(total!)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n14\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9290,6 +9310,7 @@ def run_fast_tier(s2_cases):
     check_index_writeback()
     check_string_writeback()
     check_form_index()
+    check_optional_accumulation()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
