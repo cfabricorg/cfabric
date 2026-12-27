@@ -3496,7 +3496,7 @@ static int sw_array_operation(const char *name, SwTransform *op) {
 
 /* Direct, nonescaping local calls expand in the enclosing core. Bind
  * arguments before hiding later declarations so captures resolve lexically. */
-static SwVal sw_local_call(SwiftParser *p, SwVar *local, int line) {
+static SwVal sw_local_call(SwiftParser *p, SwVar *local, const SwVal *item, int line) {
     if (local->expanding) sw_die(line, "recursive local functions are unsupported");
     SwLexer call = p->lex;
     p->lex.pos = local->local_function.pos;
@@ -3507,16 +3507,21 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, int line) {
     SwLexer body = p->lex;
     p->lex = call;
     SwVal args[16];
-    sw_expect_sym(p, "(");
-    for (int i = 0; i < fn.nparams; i++) {
-        if (i) sw_expect_sym(p, ",");
-        if (strcmp(fn.labels[i], "_")) {
-            sw_expect_word(p, fn.labels[i]);
-            sw_expect_sym(p, ":");
+    if (item) {
+        if (fn.nparams != 1) sw_die(line, "expected a unary local transform");
+        args[0] = sw_convert(p, *item, fn.ptypes[0], line);
+    } else {
+        sw_expect_sym(p, "(");
+        for (int i = 0; i < fn.nparams; i++) {
+            if (i) sw_expect_sym(p, ",");
+            if (strcmp(fn.labels[i], "_")) {
+                sw_expect_word(p, fn.labels[i]);
+                sw_expect_sym(p, ":");
+            }
+            args[i] = sw_convert(p, sw_typed_expr(p, fn.ptypes[i]), fn.ptypes[i], line);
         }
-        args[i] = sw_convert(p, sw_typed_expr(p, fn.ptypes[i]), fn.ptypes[i], line);
+        sw_expect_sym(p, ")");
     }
-    sw_expect_sym(p, ")");
     call = p->lex;
     p->lex = body;
     local->expanding = 1;
@@ -4583,7 +4588,7 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
-            if (local && local->local_function.line) return sw_local_call(p, local, line);
+            if (local && local->local_function.line) return sw_local_call(p, local, NULL, line);
             if (local && local->type >= 0 && (p->types[local->type].kind == SW_T_CALLBACK ||
                                              p->types[local->type].kind == SW_T_C_CALLBACK ||
                                              p->types[local->type].kind == SW_T_MAIN_CALLBACK ||
@@ -5154,6 +5159,10 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
         }
     }
     SwVar *local = sw_find_var(p, owner.text);
+    if (local && local->local_function.line && !strcmp(look.t.text, ")")) {
+        p->lex = look;
+        return sw_local_call(p, local, &item, line);
+    }
     if (!local && !strcmp(look.t.text, ")")) {
         SwVar *self = sw_find_var(p, "self");
         if (self && sw_is_class(p, self->type)) {
