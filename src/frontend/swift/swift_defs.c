@@ -4205,6 +4205,12 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
         if (f->ptypes[i] == SW_TYPE_INT) continue;
         if (!(g_cf.cli_flags & CLI_VERILOG)) {
             int type = f->ptypes[i];
+            if (f == &ac->init && sw_is_class(p, type)) {
+                SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+                if (!sendable || !sw_type_conforms(p, type, (int)(sendable - p->protocols)))
+                    sw_die(line, "actor initializer class must conform to Sendable");
+                continue;
+            }
             if (f == &ac->init && sw_is_protocol(p, type)) {
                 sw_resolve_parent(p, &p->protocols[p->types[type].ref]);
                 SwProtocol *sendable = sw_protocol_find(p, "Sendable");

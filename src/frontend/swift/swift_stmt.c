@@ -1921,8 +1921,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 if (value.n != vn)
                     sw_die(path_line, "assigned value has the wrong shape");
                 value = sw_copy_aggregate_field(p, value, cur_type, path_line);
-                for (int j = 0; j < vn; j++)
-                    sw_write_slot(v->slots[off + j], value.w[j]);
+                SwVal target = {.type = cur_type, .n = vn, .lv_var = v, .lv_off = off};
+                sw_store_binding(p, target, value, path_line);
                 return;
             }
             if (sw_is_class(p, v->type) && path_n > 0) {

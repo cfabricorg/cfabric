@@ -4141,6 +4141,25 @@ print(await left.next(), await left.next(), await right.next())
     r = compiler("--lang=swift", "-e", source.replace("var count = 0", "var count = 0; deinit { print(count) }"))
     assert r.returncode == 0 and r.stdout == "1 2 1\n2\n1\n", (r.stdout, r.stderr)
 
+def check_actor_sendable_class():
+    source = r"""final class Config: @unchecked Sendable {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print("released") }
+}
+actor Reader {
+    let config: Config
+    init(_ config: Config) { self.config = config }
+    func read() -> Int { config.n }
+}
+let reader = Reader(Config(42))
+print(await reader.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\nreleased\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace(": @unchecked Sendable", ""))
+    assert r.returncode != 0 and "must conform to Sendable" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7268,6 +7287,7 @@ def run_fast_tier(s2_cases):
     check_continuation_array()
     check_actor_optional_url()
     check_isolated_class()
+    check_actor_sendable_class()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
