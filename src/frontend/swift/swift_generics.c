@@ -1602,6 +1602,11 @@ void sw_declare_generic_type(SwiftParser *p, int kind, const char *name,
     const char *kind_name = kind == 1 ? "struct" : kind == 2 ? "enum" : "class";
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, gt->protos, &gt->nproto, kind_name, name, line);
+    for (int i = 0; i < gt->nproto; i++) {
+        const char *proto = p->protocols[gt->protos[i]].name;
+        if (!strcmp(proto, "AsyncSequence") || !strcmp(proto, "AsyncIteratorProtocol"))
+            sw_die(line, "%s requires a concrete struct in this subset", proto);
+    }
     gt->ntypes = tmp.ntypes;
     for (int i = 0; i < tmp.ntypes; i++) {
         snprintf(gt->tnames[i], sizeof(gt->tnames[i]), "%s", tmp.tnames[i]);

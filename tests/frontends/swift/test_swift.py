@@ -4239,6 +4239,45 @@ await run()
         r = compiler("--lang=swift", "-e", source.replace("try? await cursor.next()", call))
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
+def check_async_sequence():
+    source = r"""struct Numbers: AsyncSequence {
+    typealias Element = Int
+    let start: Int
+    func makeAsyncIterator() -> Cursor { Cursor(position: start) }
+}
+struct Cursor: AsyncIteratorProtocol {
+    var position: Int
+    mutating func next() async throws -> Int? {
+        position += 1
+        if position > 2 { return nil }
+        return position
+    }
+}
+func run() async {
+    let source = Numbers(start: 0)
+    var it = source.makeAsyncIterator()
+    while let n = try? await it.next() { print(n) }
+}
+await run()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for old, new, error in [
+        ("Numbers: AsyncSequence", "Numbers<T>: AsyncSequence", "requires a concrete struct"),
+        ("Element = Int", "Element = String", "inconsistent Element"),
+        ("Cursor: AsyncIteratorProtocol", "Cursor", "returning an AsyncIteratorProtocol"),
+        ("func next()", "func step()", "requires next()"),
+        ("throws -> Int?", "throws -> Int", "return an optional"),
+        ("func makeAsyncIterator()", "mutating func makeAsyncIterator()", "nonmutating"),
+    ]:
+        r = compiler("--lang=swift", "-e", source.replace(old, new))
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7371,6 +7410,7 @@ def run_fast_tier(s2_cases):
     check_marker()
     check_decodable()
     check_mutating_async()
+    check_async_sequence()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

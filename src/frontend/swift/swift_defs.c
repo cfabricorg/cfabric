@@ -55,7 +55,10 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         }
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
-        int derived = !strcmp(pname, "Decodable") || !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
+        int async_iteration = !strcmp(pname, "AsyncSequence") || !strcmp(pname, "AsyncIteratorProtocol");
+        if (async_iteration && strcmp(kind, "struct"))
+            sw_die(pline, "%s requires a struct in this subset", pname);
+        int derived = async_iteration || !strcmp(pname, "Decodable") || !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
                       (!strcmp(kind, "struct") && (!strcmp(pname, "ExpressibleByStringLiteral") ||
                        !strcmp(pname, "ExpressibleByIntegerLiteral") || !strcmp(pname, "Comparable") ||
                        !strcmp(pname, "RawRepresentable") || !strcmp(pname, "Hashable") ||
@@ -2448,6 +2451,49 @@ int sw_hashable_field(SwiftParser *p, int type) {
     }
 }
 
+/* Check concrete iteration witnesses after all method result types resolve,
+ * including iterators declared after their sequence. */
+static SwFunc *sw_iteration_method(SwStruct *sd, const char *name) {
+    for (int i = 0; i < sd->nmethods; i++) {
+        SwFunc *m = &sd->methods[i];
+        if (!strcmp(m->name, name) && !m->is_getter && !m->is_generic && !m->nparams && m->has_result)
+            return m;
+    }
+    sw_die(sd->decl_line, "'%s' requires %s()", sd->name, name);
+    return NULL;
+}
+
+static void sw_check_iteration_alias(SwStruct *sd, const char *name, int expected) {
+    for (int i = 0; i < sd->naliases; i++)
+        if (!strcmp(sd->alias_names[i], name) && sd->alias_types[i] != expected)
+            sw_die(sd->decl_line, "'%s' has inconsistent %s type", sd->name, name);
+}
+
+static int sw_iterator_element(SwiftParser *p, SwStruct *sd) {
+    int t = sw_iteration_method(sd, "next")->ret_type;
+    if (p->types[t].kind == SW_T_EFFECT_RESULT) t = p->types[t].inner;
+    if (!sw_is_optional(p, t))
+        sw_die(sd->decl_line, "AsyncIteratorProtocol requires next() to return an optional");
+    int element = p->types[t].inner;
+    sw_check_iteration_alias(sd, "Element", element);
+    return element;
+}
+
+static void sw_check_async_sequence(SwiftParser *p, SwStruct *sd) {
+    SwFunc *make = sw_iteration_method(sd, "makeAsyncIterator");
+    int t = make->ret_type;
+    if (!make->is_mutating && sw_is_struct(p, t)) {
+        SwStruct *it = &p->structs[p->types[t].ref];
+        for (int i = 0; i < it->nproto; i++) {
+            if (strcmp(p->protocols[it->protos[i]].name, "AsyncIteratorProtocol")) continue;
+            sw_check_iteration_alias(sd, "AsyncIterator", t);
+            sw_check_iteration_alias(sd, "Element", sw_iterator_element(p, it));
+            return;
+        }
+    }
+    sw_die(sd->decl_line, "AsyncSequence requires nonmutating makeAsyncIterator() returning an AsyncIteratorProtocol conformer");
+}
+
 void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
     if (sd->encoder_body.line) sw_resolve_encoder(p, sd);
@@ -2463,6 +2509,8 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     }
     for (int i = 0; i < sd->nproto; i++) {
         const char *name = p->protocols[sd->protos[i]].name;
+        if (!strcmp(name, "AsyncIteratorProtocol")) sw_iterator_element(p, sd);
+        if (!strcmp(name, "AsyncSequence")) sw_check_async_sequence(p, sd);
         if (!strcmp(name, "RawRepresentable") || !strcmp(name, "OptionSet")) {
             int raw = sd->nfields == 1 ? sd->fields[0].type : -1;
             if (raw < 0 || strcmp(sd->fields[0].name, "rawValue"))
