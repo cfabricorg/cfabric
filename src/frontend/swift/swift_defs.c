@@ -2104,6 +2104,10 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && (param.kind == SW_T_SET || param.kind == SW_T_DICT)) {
+                sw_expect_sym(p, "[");
+                if (param.kind == SW_T_DICT) sw_expect_sym(p, ":");
+                sw_expect_sym(p, "]");
             } else if (defaults && !is_inout && (param.kind == SW_T_ARRAY || param.kind == SW_T_VALUE_ARRAY)) {
                 /* Zero denotes [], positive indices select a static binding
                  * in the declaration scope, independent of caller locals. */

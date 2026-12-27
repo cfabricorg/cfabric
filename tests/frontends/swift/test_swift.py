@@ -4543,6 +4543,34 @@ print(flag?.enabled ?? false)
     r = compiler("--lang=swift", "-e", source.replace("try container.decode", "container.decode"))
     assert r.returncode != 0 and "requires try" in r.stderr, r.stderr
 
+def check_collection_defaults():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct History {
+    var count: Int
+    mutating func start(keeping keptIDs: Set<UUID> = [], titles: [String: String] = [:]) {
+        count = keptIDs.count + titles.count
+    }
+}
+var history = History(count: 0)
+history.start()
+print(history.count)
+let id = UUID()
+let keep: Set<UUID> = [id]
+history.start(keeping: keep, titles: ["a": "test"])
+print(history.count)
+history.start()
+print(history.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\n2\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7684,6 +7712,7 @@ def run_fast_tier(s2_cases):
     check_date_defaults()
     check_wide_pair()
     check_custom_decoder()
+    check_collection_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
