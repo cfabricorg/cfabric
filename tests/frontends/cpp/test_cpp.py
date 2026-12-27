@@ -467,6 +467,30 @@ CASES = [
      '  std::cout << std::endl;\n'
      '  return 0; }\n',
      "", "3 3 1 4 \n31\n5 6 \n", 0),
+    ("bitset",
+     '#include <iostream>\n'
+     '#include <bitset>\n'
+     'int main() {\n'
+     '  std::bitset<10> b;\n'
+     '  b.set(3); b.set(7); b[1] = true;\n'
+     '  std::cout << b << " " << b.count() << " " << b.size() << std::endl;\n'
+     '  std::cout << b[3] << b[2] << b.test(7) << b.any() << b.all() << b.none() << std::endl;\n'
+     '  b.reset(3);\n'
+     '  std::cout << b.count() << " " << b << std::endl;\n'
+     '  std::bitset<10> c = b;\n'
+     '  c.flip();\n'
+     '  std::cout << c << std::endl;\n'
+     '  std::bitset<70> big(~0ULL);\n'
+     '  std::cout << big.count() << " " << big.to_string().size() << std::endl;\n'
+     '  std::bitset<5> s("10110");\n'
+     '  std::cout << s << " " << s.to_ullong() << std::endl;\n'
+     '  std::bitset<8> x(0x0F), y(0x33);\n'
+     '  std::cout << (x & y) << " " << (x | y) << " " << (x ^ y) << " " << (~x) << std::endl;\n'
+     '  std::cout << (x << 2) << " " << (y >> 4) << " " << (x == y) << std::endl;\n'
+     '  x <<= 3;\n'
+     '  std::cout << x << std::endl;\n'
+     '  return 0; }\n',
+     "", "0010001010 3 10\n101100\n2 0010000010\n1101111101\n64 70\n10110 22\n00000011 00111111 00111100 11110000\n00111100 00000011 0\n01111000\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

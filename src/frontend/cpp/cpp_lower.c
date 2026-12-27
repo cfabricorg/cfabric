@@ -281,6 +281,21 @@ static CppFunction *find_conversion_fn(int sid, const CppType *dst, int depth) {
 
 static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to, int line) {
     if (w == WIRE_NONE || noemit > 0) return w;
+    /* bitset proxy reference -> bool/scalar */
+    if (from->struct_id >= 0 && TU->structs[from->struct_id].is_bitref) {
+        CppType pt2 = cpp_type_scalar(TY_VOID);
+        pt2.ptr = 1;
+        CppType u64t = cpp_type_scalar(TY_U64);
+        uint16_t wp = load_at(w, &pt2, 0);
+        uint16_t mask = load_at(w, &u64t, 8);
+        uint16_t word = load_at(wp, &u64t, 0);
+        uint16_t bw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                           node(OP_AND, FLAG_PURE, 0, word, mask, 0), const_int(0), 0);
+        CppType boolt = cpp_type_scalar(TY_BOOL);
+        if (to->base == TY_BOOL && to->ptr == 0 && to->ndims == 0)
+            return bw;
+        return convert_wire(bw, &boolt, to, line);
+    }
     /* user-defined conversion: class -> non-class via operator T() */
     if (from->struct_id >= 0 && from->ptr == 0 && from->ndims == 0 && !from->is_ref &&
         !(to->struct_id >= 0 && to->ptr == 0 && to->ndims == 0)) {
@@ -363,6 +378,9 @@ static uint16_t vec_load_data(uint16_t addr, const CppType *elem);
 static uint16_t str_ptr_of(CppValue v);
 static void str_assign_cstr(uint16_t addr, uint16_t src, int line);
 static bool type_is_forward_list(const CppType *t);
+static bool type_is_bitset(const CppType *t);
+static uint16_t bitset_to_string_value(int sid, uint16_t addr, int line);
+static bool type_is_bitref(const CppType *t);
 static bool type_is_list(const CppType *t);
 static bool type_is_set(const CppType *t);
 static bool type_is_map(const CppType *t);
@@ -747,6 +765,7 @@ static const KnownExtern known_externs[] = {
     {"malloc", TY_VOID, 1, 1, false}, {"calloc", TY_VOID, 1, 2, false},
     {"realloc", TY_VOID, 1, 2, false}, {"free", TY_VOID, 0, 1, false},
     {"exit", TY_VOID, 0, 1, false}, {"abort", TY_VOID, 0, 0, false},
+    {"__builtin_popcountll", TY_I64, 0, 1, false},
     {"abs", TY_I32, 0, 1, false}, {"labs", TY_I64, 0, 1, false},
     {"atof", TY_F64, 0, 1, false}, {"atoi", TY_I32, 0, 1, false},
     {"atol", TY_I64, 0, 1, false}, {"atoll", TY_I64, 0, 1, false},
@@ -1317,6 +1336,25 @@ static CppValue lower_lvalue(CppExpr *e) {
             base = lower_expr(e->a);
         uint16_t base_addr;
         CppType base_type = base.type;
+        if (type_is_bitset(&base.type)) {
+            uint16_t baddr = base.lvalue ? base.addr : base.wire;
+            CppValue idx = lower_expr(e->b);
+            CppType u64 = cpp_type_scalar(TY_U64);
+            uint16_t iw = convert_wire(rvalue_of(idx), &idx.type, &u64, e->line);
+            uint16_t widx = node(OP_LSR_IMM, FLAG_PURE, 6, iw, WIRE_NONE, 0);
+            uint16_t bidx = node(OP_AND, FLAG_PURE, 0, iw, const_int(63), 0);
+            uint16_t wa = node(OP_ADD, FLAG_PURE, 0, baddr, scale_index(widx, 8), 0);
+            uint16_t mask = node(OP_SHL, FLAG_PURE, 0, const_int(1), bidx, 0);
+            uint32_t soff = stack_alloc(16, 8);
+            uint16_t saddr = stack_addr(soff);
+            CppType pt2 = cpp_type_scalar(TY_VOID);
+            pt2.ptr = 1;
+            store_at(saddr, &pt2, 0, wa);
+            store_at(saddr, &u64, 8, mask);
+            CppType proxy_t = cpp_type_scalar(TY_VOID);
+            proxy_t.struct_id = cpp_bitref_struct_id();
+            return make_lvalue(saddr, proxy_t);
+        }
         if (type_is_vector(&base.type) || type_is_string(&base.type)) {
             cur_core_uses_vector = true;
             CppType *elem = &TU->structs[base.type.struct_id].vec_elem;
@@ -1626,6 +1664,20 @@ static void print_operand(CppExpr *e) {
         cpt.ptr = 1;
         uint16_t fmtw = str_addr("%s", 2);
         uint16_t aws[2] = {fmtw, vec_load_data(w, &chart)};
+        CppType ats[2];
+        ats[0] = cpp_type_scalar(TY_I8);
+        ats[0].ptr = 1;
+        ats[1] = cpt;
+        emit_extern_call("printf", aws, ats, 2, e->line);
+        return;
+    }
+    if (type_is_bitset(&t)) {
+        CppType chart = str_elem_type();
+        CppType cpt = chart;
+        cpt.ptr = 1;
+        uint16_t sa = bitset_to_string_value(t.struct_id, w, e->line);
+        uint16_t fmtw = str_addr("%s", 2);
+        uint16_t aws[2] = {fmtw, vec_load_data(sa, &chart)};
         CppType ats[2];
         ats[0] = cpp_type_scalar(TY_I8);
         ats[0].ptr = 1;
@@ -2957,6 +3009,513 @@ static uint16_t seq_call_cmp2(CppFunction *fn, uint16_t this_addr, uint16_t a_ad
     return out_addr != WIRE_NONE ? out_addr : cw;
 }
 
+
+/* ---- builtin std::bitset<N> ---- */
+static bool type_is_bitset(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           TU->structs[t->struct_id].is_bitset;
+}
+static bool type_is_bitref(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           TU->structs[t->struct_id].is_bitref;
+}
+
+static int bitset_words(int sid) {
+    CppStruct *s = &TU->structs[sid];
+    int w = s->fields[0].type.dims[0];
+    if (w < 0) {
+        int64_t n = s->aux_n;
+        if (n < 0 && s->fields[0].type.size_expr) {
+            int64_t v;
+            if (cpp_const_eval_expr(s->fields[0].type.size_expr, &v)) n = v;
+        }
+        w = (int)((n + 63) / 64);
+        if (w < 1) w = 1;
+        s->fields[0].type.dims[0] = w;
+        if (s->aux_n < 0) s->aux_n = n;
+    }
+    return w;
+}
+
+static uint64_t bitset_lastmask(int sid) {
+    int64_t n = TU->structs[sid].aux_n;
+    if (n < 0) return ~0ULL;
+    if (n == 0) return 0;
+    int r = (int)(n % 64);
+    return r == 0 ? ~0ULL : ((1ULL << r) - 1ULL);
+}
+
+static uint16_t bitset_popcount64(uint16_t x) {
+    CppType u64 = cpp_type_scalar(TY_U64);
+    uint32_t tmp_off = stack_alloc(8, 8), cnt_off = stack_alloc(8, 8),
+             i_off = stack_alloc(8, 8);
+    store_at(stack_addr(tmp_off), &u64, 0, x);
+    store_at(stack_addr(cnt_off), &u64, 0, const_int(0));
+    store_at(stack_addr(i_off), &u64, 0, const_int(0));
+    uint32_t loop_lbl = cf_new_label(0), done_lbl = cf_new_label(0);
+    emit_label(loop_lbl);
+    uint16_t iw = load_at(stack_addr(i_off), &u64, 0);
+    uint16_t cnd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iw, const_int(64), 0);
+    node(OP_BRZ, 0, 0, cnd, WIRE_NONE, (int32_t)done_lbl);
+    uint16_t tmp = load_at(stack_addr(tmp_off), &u64, 0);
+    uint16_t bit = node(OP_AND, FLAG_PURE, 0, tmp, const_int(1), 0);
+    uint16_t cnt = load_at(stack_addr(cnt_off), &u64, 0);
+    store_at(stack_addr(cnt_off), &u64, 0, node(OP_ADD, FLAG_PURE, 0, cnt, bit, 0));
+    store_at(stack_addr(tmp_off), &u64, 0,
+             node(OP_LSR_IMM, FLAG_PURE, 1, tmp, WIRE_NONE, 0));
+    store_at(stack_addr(i_off), &u64, 0, node(OP_ADD, FLAG_PURE, 0, iw, const_int(1), 0));
+    emit_jump(loop_lbl);
+    emit_label(done_lbl);
+    return load_at(stack_addr(cnt_off), &u64, 0);
+}
+
+static uint16_t bitset_word_load(uint16_t addr, int w) {
+    CppType u64 = cpp_type_scalar(TY_U64);
+    return load_at(add_off(addr, w * 8), &u64, 0);
+}
+static void bitset_word_store(uint16_t addr, int w, uint16_t v) {
+    CppType u64 = cpp_type_scalar(TY_U64);
+    store_at(add_off(addr, w * 8), &u64, 0, v);
+}
+
+/* test bit at runtime position posw; returns 0/1 wire */
+static uint16_t bitset_test_bit_w(uint16_t addr, uint16_t posw) {
+    CppType u64 = cpp_type_scalar(TY_U64);
+    uint16_t widx = node(OP_LSR_IMM, FLAG_PURE, 6, posw, WIRE_NONE, 0);
+    uint16_t bidx = node(OP_AND, FLAG_PURE, 0, posw, const_int(63), 0);
+    uint16_t wa = node(OP_ADD, FLAG_PURE, 0, addr, scale_index(widx, 8), 0);
+    uint16_t word = load_at(wa, &u64, 0);
+    uint16_t sh = node(OP_LSR, FLAG_PURE, 0, word, bidx, 0);
+    return node(OP_AND, FLAG_PURE, 0, sh, const_int(1), 0);
+}
+
+/* set/clear bit at runtime position posw by valw (0/1 wire) */
+static void bitset_set_bit_w(uint16_t addr, uint16_t posw, uint16_t valw) {
+    CppType u64 = cpp_type_scalar(TY_U64);
+    uint16_t widx = node(OP_LSR_IMM, FLAG_PURE, 6, posw, WIRE_NONE, 0);
+    uint16_t bidx = node(OP_AND, FLAG_PURE, 0, posw, const_int(63), 0);
+    uint16_t wa = node(OP_ADD, FLAG_PURE, 0, addr, scale_index(widx, 8), 0);
+    uint16_t mask = node(OP_SHL, FLAG_PURE, 0, const_int(1), bidx, 0);
+    uint16_t word = load_at(wa, &u64, 0);
+    uint16_t setv = node(OP_OR, FLAG_PURE, 0, word, mask, 0);
+    uint16_t clrv = node(OP_AND, FLAG_PURE, 0, word,
+                         node(OP_BITNOT, FLAG_PURE, 0, mask, WIRE_NONE, 0), 0);
+    uint16_t nw = node3(OP_MUX, FLAG_PURE, 0, setv, clrv, valw, 0);
+    store_at(wa, &u64, 0, nw);
+}
+
+static uint16_t bitset_to_string_value(int sid, uint16_t addr, int line) {
+    CppType chart = str_elem_type();
+    uint32_t soff = stack_alloc(24, 8);
+    uint16_t saddr = stack_addr(soff);
+    zero_fill(saddr, 24, line);
+    int64_t n = TU->structs[sid].aux_n;
+    CppType i64 = cpp_type_scalar(TY_I64);
+    uint32_t i_off = stack_alloc(8, 8);
+    store_at(stack_addr(i_off), &i64, 0, const_int(n - 1));
+    uint32_t loop_lbl = cf_new_label(line), done_lbl = cf_new_label(line);
+    emit_label(loop_lbl);
+    uint16_t iw = load_at(stack_addr(i_off), &i64, 0);
+    uint16_t cnd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, iw, const_int(0), 0);
+    node(OP_BRZ, 0, 0, cnd, WIRE_NONE, (int32_t)done_lbl);
+    uint16_t bit = bitset_test_bit_w(addr, iw);
+    uint16_t cw = node3(OP_MUX, FLAG_PURE, 0, const_int('1'), const_int('0'), bit, 0);
+    CppValue cv = make_value(cw, chart);
+    vec_push_back(saddr, &chart, &cv, line);
+    store_at(stack_addr(i_off), &i64, 0, node(OP_SUB, FLAG_PURE, 0, iw, const_int(1), 0));
+    emit_jump(loop_lbl);
+    emit_label(done_lbl);
+    return saddr;
+}
+
+static void bitset_construct(uint16_t addr, int sid, CppExpr **args, int nargs, int line) {
+    CppStruct *s = &TU->structs[sid];
+    int W = bitset_words(sid);
+    zero_fill(addr, (uint32_t)s->size, line);
+    if (nargs < 1) return;
+    CppType u64 = cpp_type_scalar(TY_U64);
+    if (args[0]->kind == CE_STR) {
+        const char *str = args[0]->name;
+        int64_t len = (int64_t)args[0]->slen;
+        int64_t n = s->aux_n;
+        int64_t lim = len < n ? len : n;
+        for (int w = 0; w < W; w++) {
+            uint64_t m = 0;
+            for (int64_t pos = (int64_t)w * 64; pos < lim && pos < (int64_t)(w + 1) * 64; pos++)
+                if (str[len - 1 - pos] == '1') m |= 1ULL << (pos % 64);
+            if (m) bitset_word_store(addr, w, const_int((int64_t)m));
+        }
+        return;
+    }
+    noemit++;
+    CppValue probe = lower_expr(args[0]);
+    noemit--;
+    bool isstr = type_is_string(&probe.type) ||
+                 (probe.type.ptr > 0 && probe.type.base == TY_I8) ||
+                 probe.type.ndims > 0;
+    if (!isstr) {
+        CppValue v = lower_expr(args[0]);
+        if (probe.type.struct_id >= 0 && probe.type.ptr == 0) {
+            uint16_t ssrc = v.lvalue ? v.addr : v.wire;
+            node(OP_MEM_BLOCK, 0, 0, addr, ssrc, (int32_t)s->size);
+            return;
+        }
+        store_at(addr, &u64, 0, convert_wire(rvalue_of(v), &v.type, &u64, line));
+        return;
+    }
+    CppValue v = lower_expr(args[0]);
+    uint16_t lenw, dataw;
+    if (type_is_string(&v.type)) {
+        uint16_t sa = v.lvalue ? v.addr : v.wire;
+        CppType chart = str_elem_type();
+        lenw = vec_load_size(sa);
+        dataw = vec_load_data(sa, &chart);
+    } else {
+        CppType cpt = cpp_type_scalar(TY_I8);
+        cpt.ptr = 1;
+        uint16_t vw = rvalue_of(v);
+        uint16_t aws[1] = {vw};
+        CppType ats[1] = {cpt};
+        lenw = emit_extern_call("strlen", aws, ats, 1, line);
+        dataw = vw;
+    }
+    CppType i64 = cpp_type_scalar(TY_I64);
+    uint32_t pos_off = stack_alloc(8, 8);
+    store_at(stack_addr(pos_off), &i64, 0, const_int(0));
+    uint32_t loop_lbl = cf_new_label(line), done_lbl = cf_new_label(line);
+    emit_label(loop_lbl);
+    uint16_t posw = load_at(stack_addr(pos_off), &i64, 0);
+    uint16_t c1 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, posw, const_int(s->aux_n), 0);
+    uint16_t c2 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, posw, lenw, 0);
+    uint16_t both = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                         node(OP_MUL, FLAG_PURE, 0, c1, c2, 0), const_int(0), 0);
+    node(OP_BRZ, 0, 0, both, WIRE_NONE, (int32_t)done_lbl);
+    uint16_t idx = node(OP_SUB, FLAG_PURE, 0, node(OP_SUB, FLAG_PURE, 0, lenw, posw, 0),
+                        const_int(1), 0);
+    CppType chart = cpp_type_scalar(TY_I8);
+    uint16_t caddr = node(OP_ADD, FLAG_PURE, 0, dataw, idx, 0);
+    uint16_t cw = load_at(caddr, &chart, 0);
+    uint16_t isone = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cw, const_int('1'), 0);
+    bitset_set_bit_w(addr, posw, isone);
+    store_at(stack_addr(pos_off), &i64, 0, node(OP_ADD, FLAG_PURE, 0, posw, const_int(1), 0));
+    emit_jump(loop_lbl);
+    emit_label(done_lbl);
+}
+
+/* shift src bitset by posw bits into dst (left when dir>0, right when <0);
+ * dst must not alias src; caller zeroes dst first */
+static void bitset_shift_into(uint16_t dst, uint16_t src, int sid, uint16_t posw,
+                              int dir, int line) {
+    (void)line;
+    CppType u64 = cpp_type_scalar(TY_U64);
+    CppType i64 = cpp_type_scalar(TY_I64);
+    int W = bitset_words(sid);
+    uint32_t ws_off = stack_alloc(8, 8), bs_off = stack_alloc(8, 8),
+             i_off = stack_alloc(8, 8), acc_off = stack_alloc(8, 8);
+    store_at(stack_addr(ws_off), &u64, 0, node(OP_LSR_IMM, FLAG_PURE, 6, posw, WIRE_NONE, 0));
+    store_at(stack_addr(bs_off), &u64, 0, node(OP_AND, FLAG_PURE, 0, posw, const_int(63), 0));
+    store_at(stack_addr(i_off), &u64, 0, const_int(0));
+    uint32_t loop_lbl = cf_new_label(line), done_lbl = cf_new_label(line);
+    emit_label(loop_lbl);
+    uint16_t iw = load_at(stack_addr(i_off), &u64, 0);
+    uint16_t cnd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iw, const_int(W), 0);
+    node(OP_BRZ, 0, 0, cnd, WIRE_NONE, (int32_t)done_lbl);
+    uint16_t ws = load_at(stack_addr(ws_off), &u64, 0);
+    uint16_t bs = load_at(stack_addr(bs_off), &u64, 0);
+    store_at(stack_addr(acc_off), &u64, 0, const_int(0));
+    /* source index for the aligned part */
+    uint16_t sidx = dir > 0 ? node(OP_SUB, FLAG_PURE, 0, iw, ws, 0)
+                            : node(OP_ADD, FLAG_PURE, 0, iw, ws, 0);
+    uint16_t valid = node3(OP_MUX, FLAG_PURE, 0,
+                           node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, sidx, const_int(W), 0),
+                           const_int(0),
+                           node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, sidx, const_int(0), 0), 0);
+    /* sidx is unsigned arithmetic here: negative wraps huge, so the
+     * HS check on the raw wire would pass; use signed compares by
+     * reinterpreting through i64 slots instead */
+    valid = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                 node(OP_MUL, FLAG_PURE, 0,
+                      node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, sidx, const_int(W), 0),
+                      node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, sidx, const_int(0), 0), 0),
+                 const_int(0), 0);
+    uint32_t skip_lbl = cf_new_label(line);
+    node(OP_BRZ, 0, 0, valid, WIRE_NONE, (int32_t)skip_lbl);
+    {
+        uint16_t wa = node(OP_ADD, FLAG_PURE, 0, src, scale_index(sidx, 8), 0);
+        uint16_t word = load_at(wa, &u64, 0);
+        uint16_t sh = dir > 0 ? node(OP_SHL, FLAG_PURE, 0, word, bs, 0)
+                              : node(OP_LSR, FLAG_PURE, 0, word, bs, 0);
+        uint16_t acc = load_at(stack_addr(acc_off), &u64, 0);
+        store_at(stack_addr(acc_off), &u64, 0, node(OP_OR, FLAG_PURE, 0, acc, sh, 0));
+    }
+    emit_label(skip_lbl);
+    /* spill part from neighbour word when bs != 0 */
+    {
+        uint16_t bs_nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, bs, const_int(0), 0);
+        uint32_t skip2 = cf_new_label(line);
+        node(OP_BRZ, 0, 0, bs_nz, WIRE_NONE, (int32_t)skip2);
+        uint16_t sidx2 = dir > 0 ? node(OP_SUB, FLAG_PURE, 0, sidx, const_int(1), 0)
+                                 : node(OP_ADD, FLAG_PURE, 0, sidx, const_int(1), 0);
+        uint16_t valid2 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                               node(OP_MUL, FLAG_PURE, 0,
+                                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, sidx2, const_int(W), 0),
+                                    node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, sidx2, const_int(0), 0), 0),
+                               const_int(0), 0);
+        uint32_t skip3 = cf_new_label(line);
+        node(OP_BRZ, 0, 0, valid2, WIRE_NONE, (int32_t)skip3);
+        uint16_t wa = node(OP_ADD, FLAG_PURE, 0, src, scale_index(sidx2, 8), 0);
+        uint16_t word = load_at(wa, &u64, 0);
+        uint16_t rev = node(OP_SUB, FLAG_PURE, 0, const_int(64), bs, 0);
+        uint16_t sh = dir > 0 ? node(OP_LSR, FLAG_PURE, 0, word, rev, 0)
+                              : node(OP_SHL, FLAG_PURE, 0, word, rev, 0);
+        uint16_t acc = load_at(stack_addr(acc_off), &u64, 0);
+        store_at(stack_addr(acc_off), &u64, 0, node(OP_OR, FLAG_PURE, 0, acc, sh, 0));
+        emit_label(skip3);
+        emit_label(skip2);
+    }
+    store_at(node(OP_ADD, FLAG_PURE, 0, dst, scale_index(iw, 8), 0), &u64, 0,
+             load_at(stack_addr(acc_off), &u64, 0));
+    store_at(stack_addr(i_off), &i64, 0, node(OP_ADD, FLAG_PURE, 0, iw, const_int(1), 0));
+    emit_jump(loop_lbl);
+    emit_label(done_lbl);
+    /* mask excess bits in the last word */
+    if (W > 0) {
+        uint64_t lm = bitset_lastmask(sid);
+        if (lm != ~0ULL) {
+            uint16_t wa = add_off(dst, (W - 1) * 8);
+            uint16_t word = load_at(wa, &u64, 0);
+            store_at(wa, &u64, 0, node(OP_AND, FLAG_PURE, 0, word, const_int((int64_t)lm), 0));
+        }
+    }
+}
+
+
+
+static uint16_t bitset_op_temp(int sid, uint16_t aaddr, uint16_t baddr, int op, int line) {
+    int W = bitset_words(sid);
+    uint32_t tsz = (uint32_t)TU->structs[sid].size;
+    uint32_t toff = stack_alloc(tsz ? tsz : 8, 8);
+    uint16_t taddr = stack_addr(toff);
+    zero_fill(taddr, tsz, line);
+    CppType u64 = cpp_type_scalar(TY_U64);
+    for (int w = 0; w < W; w++) {
+        uint16_t x = bitset_word_load(aaddr, w);
+        uint16_t y = bitset_word_load(baddr, w);
+        uint16_t r = node(op == TOP_AMP ? OP_AND : op == TOP_PIPE ? OP_OR : OP_XOR,
+                          FLAG_PURE, 0, x, y, 0);
+        bitset_word_store(taddr, w, r);
+    }
+    if (W > 0) {
+        uint64_t lm = bitset_lastmask(sid);
+        if (lm != ~0ULL) {
+            uint16_t wa = add_off(taddr, (W - 1) * 8);
+            uint16_t word = load_at(wa, &u64, 0);
+            store_at(wa, &u64, 0, node(OP_AND, FLAG_PURE, 0, word, const_int((int64_t)lm), 0));
+        }
+    }
+    return taddr;
+}
+
+static CppValue lower_bitset_method_call(int sid, uint16_t addr, const char *mname,
+                                         CppExpr **args, int nargs, int line) {
+    CppStruct *cs = &TU->structs[sid];
+    int W = bitset_words(sid);
+    int64_t N = cs->aux_n;
+    CppType u64 = cpp_type_scalar(TY_U64);
+    CppType boolt = cpp_type_scalar(TY_BOOL);
+    if (!strcmp(mname, "size")) return make_value(const_int(N), u64);
+    if (!strcmp(mname, "empty")) return make_value(const_int(N == 0), boolt);
+    if (!strcmp(mname, "count") && nargs == 0) {
+        uint16_t acc = const_int(0);
+        for (int w = 0; w < W; w++) {
+            uint16_t word = bitset_word_load(addr, w);
+            if (w == W - 1) {
+                uint64_t lm = bitset_lastmask(sid);
+                if (lm != ~0ULL)
+                    word = node(OP_AND, FLAG_PURE, 0, word, const_int((int64_t)lm), 0);
+            }
+            uint16_t pc = bitset_popcount64(word);
+            acc = node(OP_ADD, FLAG_PURE, 0, acc, pc, 0);
+        }
+        return make_value(acc, u64);
+    }
+    if ((!strcmp(mname, "all") || !strcmp(mname, "any") || !strcmp(mname, "none")) && nargs == 0) {
+        if (N == 0)
+            return make_value(const_int(!strcmp(mname, "any") ? 0 : 1), boolt);
+        bool is_all = !strcmp(mname, "all");
+        uint16_t res;
+        if (is_all) {
+            uint16_t eq = const_int(1);
+            for (int w = 0; w < W; w++) {
+                uint16_t word = bitset_word_load(addr, w);
+                uint64_t expect = (w == W - 1) ? bitset_lastmask(sid) : ~0ULL;
+                if (w == W - 1 && expect != ~0ULL)
+                    word = node(OP_AND, FLAG_PURE, 0, word, const_int((int64_t)expect), 0);
+                uint16_t cw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, word,
+                                   const_int((int64_t)expect), 0);
+                eq = node(OP_AND, FLAG_PURE, 0, eq, cw, 0);
+            }
+            res = eq;
+        } else {
+            uint16_t acc = const_int(0);
+            for (int w = 0; w < W; w++) {
+                uint16_t word = bitset_word_load(addr, w);
+                if (w == W - 1) {
+                    uint64_t lm = bitset_lastmask(sid);
+                    if (lm != ~0ULL)
+                        word = node(OP_AND, FLAG_PURE, 0, word, const_int((int64_t)lm), 0);
+                }
+                acc = node(OP_OR, FLAG_PURE, 0, acc, word, 0);
+            }
+            res = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, acc, const_int(0), 0);
+        }
+        if (!strcmp(mname, "none"))
+            res = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, res, const_int(0), 0);
+        return make_value(res, boolt);
+    }
+    if (!strcmp(mname, "set") && nargs == 0) {
+        for (int w = 0; w < W; w++) {
+            uint64_t v = (w == W - 1) ? bitset_lastmask(sid) : ~0ULL;
+            bitset_word_store(addr, w, const_int((int64_t)v));
+        }
+        {
+            CppType bt = cpp_type_scalar(TY_VOID);
+            bt.struct_id = sid;
+            return make_value(addr, bt);
+        }
+    }
+    if (!strcmp(mname, "reset") && nargs == 0) {
+        for (int w = 0; w < W; w++) bitset_word_store(addr, w, const_int(0));
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_value(addr, bt);
+    }
+    if (!strcmp(mname, "flip") && nargs == 0) {
+        for (int w = 0; w < W; w++) {
+            uint16_t word = bitset_word_load(addr, w);
+            uint16_t nw = node(OP_BITNOT, FLAG_PURE, 0, word, WIRE_NONE, 0);
+            if (w == W - 1) {
+                uint64_t lm = bitset_lastmask(sid);
+                if (lm != ~0ULL)
+                    nw = node(OP_AND, FLAG_PURE, 0, nw, const_int((int64_t)lm), 0);
+            }
+            bitset_word_store(addr, w, nw);
+        }
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_value(addr, bt);
+    }
+    if ((!strcmp(mname, "set") || !strcmp(mname, "reset") || !strcmp(mname, "flip")) && nargs >= 1) {
+        CppValue pv = lower_expr(args[0]);
+        uint16_t posw = convert_wire(rvalue_of(pv), &pv.type, &u64, line);
+        if (!strcmp(mname, "reset")) {
+            bitset_set_bit_w(addr, posw, const_int(0));
+        } else if (!strcmp(mname, "flip")) {
+            uint16_t cur = bitset_test_bit_w(addr, posw);
+            uint16_t flipped = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cur, const_int(0), 0);
+            bitset_set_bit_w(addr, posw, flipped);
+        } else {
+            uint16_t valw = const_int(1);
+            if (nargs >= 2) {
+                CppValue vv = lower_expr(args[1]);
+                valw = truth_wire(vv, line);
+            }
+            bitset_set_bit_w(addr, posw, valw);
+        }
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_value(addr, bt);
+    }
+    if (!strcmp(mname, "test") && nargs == 1) {
+        CppValue pv = lower_expr(args[0]);
+        uint16_t posw = convert_wire(rvalue_of(pv), &pv.type, &u64, line);
+        uint16_t bit = bitset_test_bit_w(addr, posw);
+        return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, bit, const_int(0), 0), boolt);
+    }
+    if (!strcmp(mname, "to_string") && nargs == 0) {
+        uint16_t sa = bitset_to_string_value(sid, addr, line);
+        CppType st = cpp_type_scalar(TY_VOID);
+        st.struct_id = cpp_make_string_struct_for();
+        return make_value(sa, st);
+    }
+    if ((!strcmp(mname, "to_ullong") || !strcmp(mname, "to_ulong") ||
+         !strcmp(mname, "to_ull") || !strcmp(mname, "to_ustring")) && nargs == 0) {
+        return make_value(bitset_word_load(addr, 0), u64);
+    }
+    if ((!strcmp(mname, "operator&") || !strcmp(mname, "operator|") ||
+         !strcmp(mname, "operator^")) && nargs == 1) {
+        CppValue ov = lower_expr(args[0]);
+        uint16_t oaddr = ov.lvalue ? ov.addr : ov.wire;
+        int op = !strcmp(mname, "operator&") ? TOP_AMP : !strcmp(mname, "operator|") ? TOP_PIPE : TOP_CARET;
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_value(bitset_op_temp(sid, addr, oaddr, op, line), bt);
+    }
+    if ((!strcmp(mname, "operator<<") || !strcmp(mname, "operator>>")) && nargs == 1) {
+        CppValue pv = lower_expr(args[0]);
+        uint16_t posw = convert_wire(rvalue_of(pv), &pv.type, &u64, line);
+        uint32_t tsz = (uint32_t)cs->size;
+        uint32_t toff = stack_alloc(tsz ? tsz : 8, 8);
+        uint16_t taddr = stack_addr(toff);
+        zero_fill(taddr, tsz, line);
+        bitset_shift_into(taddr, addr, sid, posw, !strcmp(mname, "operator<<") ? 1 : -1, line);
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_value(taddr, bt);
+    }
+    if ((!strcmp(mname, "operator&=") || !strcmp(mname, "operator|=") ||
+         !strcmp(mname, "operator^=")) && nargs == 1) {
+        CppValue ov = lower_expr(args[0]);
+        uint16_t oaddr = ov.lvalue ? ov.addr : ov.wire;
+        int op = !strcmp(mname, "operator&=") ? TOP_AMP : !strcmp(mname, "operator|=") ? TOP_PIPE : TOP_CARET;
+        for (int w = 0; w < W; w++) {
+            uint16_t x = bitset_word_load(addr, w);
+            uint16_t y = bitset_word_load(oaddr, w);
+            uint16_t r = node(op == TOP_AMP ? OP_AND : op == TOP_PIPE ? OP_OR : OP_XOR,
+                              FLAG_PURE, 0, x, y, 0);
+            bitset_word_store(addr, w, r);
+        }
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_lvalue(addr, bt);
+    }
+    if ((!strcmp(mname, "operator<<=") || !strcmp(mname, "operator>>=")) && nargs == 1) {
+        CppValue pv = lower_expr(args[0]);
+        uint16_t posw = convert_wire(rvalue_of(pv), &pv.type, &u64, line);
+        uint32_t tsz = (uint32_t)cs->size;
+        uint32_t toff = stack_alloc(tsz ? tsz : 8, 8);
+        uint16_t taddr = stack_addr(toff);
+        zero_fill(taddr, tsz, line);
+        bitset_shift_into(taddr, addr, sid, posw, !strcmp(mname, "operator<<=") ? 1 : -1, line);
+        node(OP_MEM_BLOCK, 0, 0, addr, taddr, (int32_t)tsz);
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_lvalue(addr, bt);
+    }
+    if (!strcmp(mname, "operator~") && nargs == 0) {
+        uint32_t tsz = (uint32_t)cs->size;
+        uint32_t toff = stack_alloc(tsz ? tsz : 8, 8);
+        uint16_t taddr = stack_addr(toff);
+        zero_fill(taddr, tsz, line);
+        for (int w = 0; w < W; w++) {
+            uint16_t word = bitset_word_load(addr, w);
+            uint16_t nw = node(OP_BITNOT, FLAG_PURE, 0, word, WIRE_NONE, 0);
+            if (w == W - 1) {
+                uint64_t lm = bitset_lastmask(sid);
+                if (lm != ~0ULL)
+                    nw = node(OP_AND, FLAG_PURE, 0, nw, const_int((int64_t)lm), 0);
+            }
+            bitset_word_store(taddr, w, nw);
+        }
+        CppType bt = cpp_type_scalar(TY_VOID);
+        bt.struct_id = sid;
+        return make_value(taddr, bt);
+    }
+    cpp_die(line, "unsupported bitset method '%s'", mname);
+    return make_value(const_int(0), u64);
+}
+
+
 static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
                                       CppExpr **args, int nargs, int line) {
     CppStruct *cs = &TU->structs[sid];
@@ -3248,17 +3807,22 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
             uint16_t last = 0;
             uint16_t cnt = vec_load_size(oaddr);
             if (nargs == 3) {
+                /* splice_after(pos, x, it): moves the element after it */
                 CppValue fv = lower_expr(args[2]);
                 first = rvalue_of(fv);
                 cnt = const_int(1);
                 last = node(OP_ADD, FLAG_PURE, 0, first, const_int((int64_t)esz), 0);
+                first = node(OP_ADD, FLAG_PURE, 0, first, const_int((int64_t)esz), 0);
             } else if (nargs == 4) {
+                /* splice_after(pos, x, first, last): moves (first, last) */
                 CppValue fv = lower_expr(args[2]);
                 CppValue lv3 = lower_expr(args[3]);
                 first = rvalue_of(fv);
                 last = rvalue_of(lv3);
                 uint16_t diff = node(OP_SUB, FLAG_PURE, 0, last, first, 0);
                 cnt = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0) : diff;
+                cnt = node(OP_SUB, FLAG_PURE, 0, cnt, const_int(1), 0);
+                first = node(OP_ADD, FLAG_PURE, 0, first, const_int((int64_t)esz), 0);
             }
             (void)last;
             /* copy the moved range to a temp heap buffer */
@@ -4101,14 +4665,16 @@ static CppValue lower_string_method_call(int sid, uint16_t addr, const char *mna
             CppValue sv = lower_expr(args[0]);
             uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
             if (nargs >= 2) {
-                /* append(str, pos, count) */
+                /* append(str, pos) or append(str, pos, count) */
                 CppValue pv = lower_expr(args[1]);
-                CppValue cv = lower_expr(args[2]);
                 uint16_t pos = convert_wire(rvalue_of(pv), &pv.type, &u64t, line);
-                uint16_t cnt = nargs >= 3
-                    ? convert_wire(rvalue_of(cv), &cv.type, &u64t, line) : const_int(0);
                 uint16_t slen = vec_load_size(saddr);
                 uint16_t avail = node(OP_SUB, FLAG_PURE, 0, slen, pos, 0);
+                uint16_t cnt = avail;
+                if (nargs >= 3) {
+                    CppValue cv = lower_expr(args[2]);
+                    cnt = convert_wire(rvalue_of(cv), &cv.type, &u64t, line);
+                }
                 uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, cnt, avail, 0);
                 uint16_t use = node3(OP_MUX, FLAG_PURE, 0, cnt, avail, lt, 0);
                 uint16_t sz = vec_load_size(addr);
@@ -4399,8 +4965,9 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
     CppType r = *t;
     if (r.template_param >= 0) {
         int idx = r.template_param;
-        if (!sb || idx >= sb->tmpl->nparams || !sb->has_type[idx])
+        if (!sb || idx >= sb->tmpl->nparams || !sb->has_type[idx]) {
             cpp_die(0, "cpp: unsubstituted template parameter in type");
+        }
         CppType base = sb->types[idx];
         int32_t save_mc = r.member_class;
         base.ptr += r.ptr;
@@ -4462,6 +5029,14 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
         CppType ne = subst_type(&s->vec_elem, sb);
         return cpp_make_reviter_struct_for(ne);
     }
+    if (s->is_bitset) {
+        int64_t n = s->aux_n;
+        if (n < 0) {
+            if (!eval_subst_expr(s->fields[0].type.size_expr, sb, &n))
+                cpp_die(0, "cpp: bitset size is not a compile-time constant after substitution");
+        }
+        return cpp_make_bitset_struct_for(n);
+    }
     if (s->is_pair) {
         CppType nf = subst_type(&s->vec_elem, sb);
         CppType ns2 = subst_type(&s->vec_elem2, sb);
@@ -4507,6 +5082,11 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
         c->args = cpp_alloc(sizeof(CppExpr *) * (size_t)e->nargs);
         for (int i = 0; i < e->nargs; i++) c->args[i] = clone_expr(e->args[i], sb);
     }
+    if (e->ntpl > 0 && e->tpl_exprs) {
+        c->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)e->ntpl);
+        for (int i = 0; i < e->ntpl; i++)
+            c->tpl_exprs[i] = e->tpl_exprs[i] ? clone_expr(e->tpl_exprs[i], sb) : NULL;
+    }
     if (e->ntpl > 0) {
         c->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)e->ntpl);
         c->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)e->ntpl);
@@ -4519,6 +5099,15 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
         }
     }
     if ((c->kind == CE_SCOPE_IDENT || c->kind == CE_IDENT) && sb && sb->tmpl) {
+        /* value template parameter used as a constant */
+        for (int i = 0; i < sb->tmpl->nparams; i++) {
+            if (sb->has_val[i] && !strcmp(c->name, sb->tmpl->param_names[i])) {
+                c->kind = CE_INT;
+                c->ival = sb->vals[i];
+                c->type = cpp_type_scalar(TY_I64);
+                break;
+            }
+        }
         /* dependent qualified name: Param::member -> Concrete::member */
         const char *nm = c->name;
         if (nm[0] == ':' && nm[1] == ':') nm += 2;
@@ -5218,13 +5807,36 @@ static CppValue lower_call(CppExpr *e) {
             CppType et = elem_type(&pv.type);
             sid = et.struct_id;
             addr = rvalue_of(pv);
-        } else {
+        } else if (callee->a->kind == CE_IDENT || callee->a->kind == CE_SCOPE_IDENT ||
+                   callee->a->kind == CE_INDEX || callee->a->kind == CE_MEMBER ||
+                   callee->a->kind == CE_TERN ||
+                   (callee->a->kind == CE_UN && callee->a->op == TOP_STAR)) {
             CppValue lv = lower_lvalue(callee->a);
             sid = lv.type.struct_id;
             addr = lv.addr;
+        } else {
+            /* prvalue base (e.g. a temporary): its wire is its address */
+            CppValue ev = lower_expr(callee->a);
+            sid = ev.type.struct_id;
+            addr = ev.lvalue ? ev.addr : ev.wire;
         }
         if (sid < 0)
             cpp_die(e->line, "member call on a non-struct value");
+        if (TU->structs[sid].is_bitref) {
+            if (!strcmp(mname, "flip") && e->nargs == 0) {
+                CppType pt2 = cpp_type_scalar(TY_VOID);
+                pt2.ptr = 1;
+                CppType u64t = cpp_type_scalar(TY_U64);
+                uint16_t wp = load_at(addr, &pt2, 0);
+                uint16_t mask = load_at(addr, &u64t, 8);
+                uint16_t word = load_at(wp, &u64t, 0);
+                store_at(wp, &u64t, 0, node(OP_XOR, FLAG_PURE, 0, word, mask, 0));
+                CppType prt = cpp_type_scalar(TY_VOID);
+                prt.struct_id = sid;
+                return make_lvalue(addr, prt);
+            }
+            cpp_die(e->line, "unsupported bitset proxy method '%s'", mname);
+        }
         if (TU->structs[sid].is_string) {
             cur_core_uses_vector = true;
             return lower_string_method_call(sid, addr, mname, e->args, e->nargs, e->line);
@@ -5232,6 +5844,9 @@ static CppValue lower_call(CppExpr *e) {
         if (TU->structs[sid].is_vector) {
             cur_core_uses_vector = true;
             return lower_vector_method_call(sid, addr, mname, e->args, e->nargs, e->line);
+        }
+        if (TU->structs[sid].is_bitset) {
+            return lower_bitset_method_call(sid, addr, mname, e->args, e->nargs, e->line);
         }
         if (TU->structs[sid].is_initializer_list) {
             CppType *elem = &TU->structs[sid].vec_elem;
@@ -5397,7 +6012,7 @@ static CppValue lower_call(CppExpr *e) {
         CppValue cond = lower_expr(e->args[0]);
         uint16_t tw = truth_wire(cond, e->line);
         uint32_t ok = cf_new_label(e->line);
-        node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)ok);
+        node(OP_BRNZ, 0, 0, tw, WIRE_NONE, (int32_t)ok);
         emit_extern_call("abort", NULL, NULL, 0, e->line);
         node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, 0);
         emit_label(ok);
@@ -6065,6 +6680,52 @@ static CppValue lower_expr(CppExpr *e) {
                     return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lp, rp, 0),
                                       cpp_type_scalar(TY_BOOL));
                 }
+                if (type_is_bitset(&lt2) && type_is_bitset(&rt2) &&
+                    lt2.struct_id == rt2.struct_id) {
+                    if (saved_noemit > 0)
+                        return make_value(WIRE_NONE,
+                                          (e->op == TOP_EQ || e->op == TOP_NE)
+                                              ? cpp_type_scalar(TY_BOOL) : lt2);
+                    CppValue vl = lower_expr(e->a);
+                    CppValue vr = lower_expr(e->b);
+                    uint16_t va = vl.lvalue ? vl.addr : vl.wire;
+                    uint16_t vb = vr.lvalue ? vr.addr : vr.wire;
+                    int bsid = lt2.struct_id;
+                    CppType bt0 = cpp_type_scalar(TY_VOID);
+                    bt0.struct_id = bsid;
+                    if (e->op == TOP_EQ || e->op == TOP_NE) {
+                        uint16_t eq = const_int(1);
+                        int W3 = bitset_words(bsid);
+                        for (int w = 0; w < W3; w++) {
+                            uint16_t cw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                               bitset_word_load(va, w), bitset_word_load(vb, w), 0);
+                            eq = node(OP_AND, FLAG_PURE, 0, eq, cw, 0);
+                        }
+                        if (e->op == TOP_NE)
+                            eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, eq, const_int(0), 0);
+                        return make_value(eq, cpp_type_scalar(TY_BOOL));
+                    }
+                    if (e->op == TOP_AMP || e->op == TOP_PIPE || e->op == TOP_CARET) {
+                        return make_value(bitset_op_temp(bsid, va, vb, e->op, e->line), bt0);
+                    }
+                    cpp_die(e->line, "unsupported bitset binary operator");
+                }
+                if (type_is_bitset(&lt2) &&
+                    (e->op == TOP_LSHIFT || e->op == TOP_RSHIFT)) {
+                    if (saved_noemit > 0)
+                        return make_value(WIRE_NONE, lt2);
+                    CppValue vl = lower_expr(e->a);
+                    CppValue rv = lower_expr(e->b);
+                    CppType u64t = cpp_type_scalar(TY_U64);
+                    uint16_t posw = convert_wire(rvalue_of(rv), &rv.type, &u64t, e->line);
+                    uint32_t tsz = (uint32_t)TU->structs[lt2.struct_id].size;
+                    uint32_t toff = stack_alloc(tsz ? tsz : 8, 8);
+                    uint16_t taddr = stack_addr(toff);
+                    zero_fill(taddr, tsz, e->line);
+                    bitset_shift_into(taddr, vl.lvalue ? vl.addr : vl.wire, lt2.struct_id,
+                                      posw, e->op == TOP_LSHIFT ? 1 : -1, e->line);
+                    return make_value(taddr, lt2);
+                }
                 if (type_is_seq(&lt2) && type_is_seq(&rt2) &&
                     lt2.struct_id == rt2.struct_id &&
                     (e->op == TOP_EQ || e->op == TOP_NE)) {
@@ -6165,6 +6826,22 @@ static CppValue lower_expr(CppExpr *e) {
                                    cur, const_int((int64_t)cpp_type_size(elem)), 0);
                 store_at(lv.addr, &pt, 0, nv);
                 return make_lvalue(lv.addr, pv.type);
+            }
+            if ((e->op == TOP_TILDE || e->op == TOP_BANG) && type_is_bitref(&pv.type)) {
+                CppValue lv = lower_lvalue(e->a);
+                CppType boolt = cpp_type_scalar(TY_BOOL);
+                uint16_t bw = convert_wire(lv.addr, &pv.type, &boolt, e->line);
+                if (e->op == TOP_TILDE)
+                    bw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, bw, const_int(0), 0);
+                else
+                    bw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, bw, const_int(0), 0);
+                return make_value(bw, boolt);
+            }
+            if (e->op == TOP_TILDE && type_is_bitset(&pv.type)) {
+                CppValue lv = lower_lvalue(e->a);
+                return lower_bitset_method_call(pv.type.struct_id,
+                                                lv.lvalue ? lv.addr : lv.wire,
+                                                "operator~", NULL, 0, e->line);
             }
             if (type_is_class(&pv.type)) {
                 const char *opname =
@@ -6324,6 +7001,53 @@ static CppValue lower_expr(CppExpr *e) {
                 }
                 return make_value(lv.addr, plv.type);
             }
+            if (type_is_bitref(&plv.type) && e->op == TOP_ASSIGN) {
+                CppValue lv = lower_lvalue(e->a);
+                CppValue rv = lower_expr(e->b);
+                uint16_t tw = truth_wire(rv, e->line);
+                CppType pt2 = cpp_type_scalar(TY_VOID);
+                pt2.ptr = 1;
+                CppType u64t = cpp_type_scalar(TY_U64);
+                uint16_t wp = load_at(lv.addr, &pt2, 0);
+                uint16_t mask = load_at(lv.addr, &u64t, 8);
+                uint16_t word = load_at(wp, &u64t, 0);
+                uint16_t setv = node(OP_OR, FLAG_PURE, 0, word, mask, 0);
+                uint16_t clrv = node(OP_AND, FLAG_PURE, 0, word,
+                                     node(OP_BITNOT, FLAG_PURE, 0, mask, WIRE_NONE, 0), 0);
+                uint16_t nw = node3(OP_MUX, FLAG_PURE, 0, setv, clrv, tw, 0);
+                store_at(wp, &u64t, 0, nw);
+                return lv;
+            }
+            if (type_is_bitset(&plv.type) &&
+                (e->op == TOP_AMPEQ || e->op == TOP_PIPEEQ || e->op == TOP_CARETEQ ||
+                 e->op == TOP_LSHIFTEQ || e->op == TOP_RSHIFTEQ)) {
+                CppValue lv = lower_lvalue(e->a);
+                CppValue rv = lower_expr(e->b);
+                int bsid = plv.type.struct_id;
+                if (e->op == TOP_LSHIFTEQ || e->op == TOP_RSHIFTEQ) {
+                    CppType u64t = cpp_type_scalar(TY_U64);
+                    uint16_t posw = convert_wire(rvalue_of(rv), &rv.type, &u64t, e->line);
+                    uint32_t tsz = (uint32_t)TU->structs[bsid].size;
+                    uint32_t toff = stack_alloc(tsz ? tsz : 8, 8);
+                    uint16_t taddr = stack_addr(toff);
+                    zero_fill(taddr, tsz, e->line);
+                    bitset_shift_into(taddr, lv.addr, bsid, posw,
+                                      e->op == TOP_LSHIFTEQ ? 1 : -1, e->line);
+                    node(OP_MEM_BLOCK, 0, 0, lv.addr, taddr, (int32_t)tsz);
+                } else {
+                    int bop = e->op == TOP_AMPEQ ? TOP_AMP : e->op == TOP_PIPEEQ ? TOP_PIPE : TOP_CARET;
+                    uint16_t oaddr = rv.lvalue ? rv.addr : rv.wire;
+                    int W2 = bitset_words(bsid);
+                    for (int w = 0; w < W2; w++) {
+                        uint16_t x = bitset_word_load(lv.addr, w);
+                        uint16_t y = bitset_word_load(oaddr, w);
+                        uint16_t r = node(bop == TOP_AMP ? OP_AND : bop == TOP_PIPE ? OP_OR : OP_XOR,
+                                          FLAG_PURE, 0, x, y, 0);
+                        bitset_word_store(lv.addr, w, r);
+                    }
+                }
+                return make_value(lv.addr, plv.type);
+            }
             if (type_is_class(&plv.type) && !type_is_vector(&plv.type)) {
                 const char *opname =
                     e->op == TOP_ASSIGN ? "operator=" :
@@ -6476,6 +7200,17 @@ static CppValue lower_expr(CppExpr *e) {
     case CE_INDEX:
     case CE_MEMBER: {
         CppValue lv = lower_lvalue(e);
+        if (type_is_bitref(&lv.type)) {
+            CppType pt2 = cpp_type_scalar(TY_VOID);
+            pt2.ptr = 1;
+            CppType u64 = cpp_type_scalar(TY_U64);
+            uint16_t wp = load_at(lv.addr, &pt2, 0);
+            uint16_t mask = load_at(lv.addr, &u64, 8);
+            uint16_t word = load_at(wp, &u64, 0);
+            uint16_t bw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                               node(OP_AND, FLAG_PURE, 0, word, mask, 0), const_int(0), 0);
+            return make_value(bw, cpp_type_scalar(TY_BOOL));
+        }
         if (lv.type.ndims > 0) return make_value(lv.addr, decay_type(&lv.type));
         if (lv.type.struct_id >= 0 && lv.type.ptr == 0) return make_value(lv.addr, lv.type);
         return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
@@ -6538,6 +7273,10 @@ static CppValue lower_expr(CppExpr *e) {
                 for (int i = 0; i < ncargs && i < ps->nfields; i++)
                     seq_store_field_init(add_off(addr, (int32_t)ps->fields[i].offset),
                                          &ps->fields[i].type, cargs[i], e->line);
+                return make_value(addr, e->type);
+            }
+            if (TU->structs[e->type.struct_id].is_bitset) {
+                bitset_construct(addr, e->type.struct_id, cargs, ncargs, e->line);
                 return make_value(addr, e->type);
             }
             if (e->a->kind == CE_INITLIST) {
@@ -6635,6 +7374,9 @@ static CppValue lower_expr(CppExpr *e) {
             CppFunction *ctor = find_method(et.struct_id, strct->name, argt4, use_n);
             if (ctor && ctor->is_ctor) {
                 (void)call_method_fn(ctor, addr, use_args, use_n, e->line);
+                ctor_handled = true;
+            } else if (TU->structs[et.struct_id].is_bitset) {
+                bitset_construct(addr, et.struct_id, use_args, use_n, e->line);
                 ctor_handled = true;
             } else if (e->a && e->a->kind == CE_INITLIST &&
                        !(e->nargs > 0 && e->args && e->args[0] == e->a)) {
@@ -6844,6 +7586,34 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         return;
     }
     if (type.struct_id >= 0 && type.ptr == 0) {
+        if (TU->structs[type.struct_id].is_bitref) {
+            uint32_t sz = cpp_type_size(&type);
+            uint32_t off = stack_alloc(sz ? sz : 16, cpp_type_align(&type));
+            CppVar *v = var_push(cd->name, type);
+            v->off = off;
+            zero_fill(stack_addr(off), sz, line);
+            if (cd->init) {
+                CppValue iv = lower_lvalue(cd->init);
+                if (!type_is_bitref(&iv.type))
+                    cpp_die(line, "bitset proxy reference must be initialized from a bitset subscript");
+                node(OP_MEM_BLOCK, 0, 0, stack_addr(off), iv.addr, (int32_t)sz);
+            }
+            return;
+        }
+        if (TU->structs[type.struct_id].is_bitset) {
+            uint32_t sz = cpp_type_size(&type);
+            uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&type));
+            CppVar *v = var_push(cd->name, type);
+            v->off = off;
+            zero_fill(stack_addr(off), sz, line);
+            if (cd->nctor_args >= 0) {
+                bitset_construct(stack_addr(off), type.struct_id, cd->ctor_args, cd->nctor_args, line);
+            } else if (cd->init) {
+                CppExpr *one[1] = {cd->init};
+                bitset_construct(stack_addr(off), type.struct_id, one, 1, line);
+            }
+            return;
+        }
         if (TU->structs[type.struct_id].is_initializer_list) {
             uint32_t sz = cpp_type_size(&type);
             uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&type));

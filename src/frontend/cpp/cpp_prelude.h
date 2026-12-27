@@ -24,7 +24,7 @@ static const char cf_prelude_utility[] =
     "#define __CF_PRELUDE_UTILITY 1\n"
     "namespace std {\n"
     "template <typename T> void swap(T &a, T &b) { T t = a; a = b; b = t; }\n"
-    "template <typename T> T move(T &x) { return x; }\n"
+    "template <typename T> T &move(T &x) { return x; }\n"
     "template <typename T> T &&forward(T &x) { return (T &&)x; }\n"
     "template <typename A, typename B> struct pair {\n"
     "  A first; B second;\n"

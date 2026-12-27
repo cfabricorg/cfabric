@@ -885,6 +885,16 @@ static CppExpr *parse_unary_expr(void) {
             e->a = parse_assign_expr();
         return e;
     }
+    if (is_ident("noexcept")) {
+        advance();
+        expect(TOP_LPAREN, "'(' after noexcept");
+        (void)parse_expr(true);
+        expect(TOP_RPAREN, "')' after noexcept operand");
+        CppExpr *e = new_expr(CE_INT, line);
+        e->ival = 1;
+        e->type = cpp_type_scalar(TY_BOOL);
+        return e;
+    }
     if (is_ident("sizeof")) {
         advance();
         CppExpr *e = new_expr(CE_SIZEOF, line);
@@ -1232,12 +1242,15 @@ static void elem_key(const CppType *t, char *out, size_t cap) {
 
 static int make_reviter_struct(CppType elem);
 static int make_vector_struct(CppType elem);
+static int make_bitset_struct(CppType words_field_type, int64_t n, CppExpr *size_expr);
+static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out);
 
 int cpp_make_vector_struct_for(CppType elem) { return make_vector_struct(elem); }
 int cpp_make_reviter_struct_for(CppType elem) { return make_reviter_struct(elem); }
 
 static int tpl_active_count;
 static char tpl_active_names[16][128];
+static bool tpl_active_is_value[16];
 
 int cpp_find_class_template(const char *qname) {
     const char *last = qname;
@@ -1537,6 +1550,38 @@ static CppType parse_seq_type(int kind) {
     return t;
 }
 
+static CppType parse_bitset_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after 'bitset'");
+    tpl_arg_depth++;
+    CppExpr *sz = parse_assign_expr();
+    tpl_arg_depth--;
+    if (!accept_gt()) cpp_die(line, "expected '>' after bitset size");
+    int64_t n = -1;
+    bool have_n = sz && eval_const(sz, &n);
+    if (!have_n) n = -1;
+    CppType t = cpp_type_scalar(TY_VOID);
+    if (have_n) {
+        t.struct_id = cpp_make_bitset_struct_for(n);
+    } else {
+        /* dependent size (inside a template): keep the expression */
+        CppType wt = cpp_type_scalar(TY_U64);
+        wt.ndims = 1;
+        wt.dims[0] = -1;
+        wt.size_expr = sz;
+        t.struct_id = make_bitset_struct(wt, -1, sz);
+    }
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+        CppType out;
+        if (apply_seq_suffix(t, tok_at(1)->text, &out)) {
+            advance();
+            advance();
+            return out;
+        }
+    }
+    return t;
+}
+
 static CppType parse_pair_type(void) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after 'pair'");
@@ -1608,6 +1653,8 @@ static int make_string_struct(void) {
     register_struct_ir(s);
     return id;
 }
+
+int cpp_make_string_struct_for(void) { return make_string_struct(); }
 
 /* std::string type with optional ::size_type/::iterator/etc suffix */
 static CppType parse_string_type(void) {
@@ -1701,6 +1748,70 @@ int cpp_make_array_struct_for(CppType elem, int64_t n) {
 int cpp_make_pair_struct_for(CppType first, CppType second) { return make_pair_struct(first, second); }
 int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : "map", kind); }
 
+static int make_bitset_struct(CppType words_field_type, int64_t n, CppExpr *size_expr) {
+    (void)size_expr; /* carried in words_field_type.size_expr */
+    char name[320];
+    if (n >= 0) snprintf(name, sizeof(name), "__cf_bitset_%lld", (long long)n);
+    else snprintf(name, sizeof(name), "__cf_bitset_dep_%d", P->nstruct);
+    int existing = n >= 0 ? cpp_struct_find(P, name) : -1;
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_bitset = true;
+    s->aux_n = n;
+    CppField *f = &s->fields[0];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", "words");
+    f->type = words_field_type;
+    f->size = cpp_type_size(&words_field_type);
+    f->offset = 0;
+    s->nfields = 1;
+    s->align = 8;
+    s->size = f->size ? f->size : 8;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_bitset_struct_for(int64_t n) {
+    int64_t nw = (n + 63) / 64;
+    if (nw < 1) nw = 1;
+    CppType wt = cpp_type_scalar(TY_U64);
+    wt.ndims = 1;
+    wt.dims[0] = (int32_t)nw;
+    return make_bitset_struct(wt, n, NULL);
+}
+
+static int bitref_struct_id_cached = -1;
+int cpp_bitref_struct_id(void) {
+    if (bitref_struct_id_cached >= 0) return bitref_struct_id_cached;
+    CppStruct *s = struct_new("__cf_bitref", false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_bitref = true;
+    CppType wp = cpp_type_scalar(TY_VOID);
+    wp.ptr = 1;
+    struct { const char *n; CppType t; } fields[2];
+    fields[0].n = "word";
+    fields[0].t = wp;
+    fields[1].n = "mask";
+    fields[1].t = cpp_type_scalar(TY_U64);
+    s->nfields = 2;
+    s->align = 8;
+    for (int i = 0; i < 2; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].n);
+        f->type = fields[i].t;
+        f->size = 8;
+        f->offset = (uint32_t)i * 8;
+    }
+    s->size = 16;
+    register_struct_ir(s);
+    bitref_struct_id_cached = id;
+    return id;
+}
+
 
 /* Parse `<Elem, N>` after a consumed `array` name, plus optional
  * `::value_type`/`::size_type`/`::iterator` suffix. */
@@ -1778,7 +1889,7 @@ static CppType parse_array_type(void) {
 static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
         "vector", "string", "wstring", "map", "set", "unordered_map",
-        "unordered_set", "list", "forward_list", "initializer_list", "deque", "queue", "stack", "pair",
+        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair",
         "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
         "ostream", "istream", "iostream", "stringstream", "fstream",
         "ifstream", "ofstream", "function", "optional", "variant",
@@ -2368,9 +2479,16 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
     for (;;) {
         if (n >= 16) return false;
         int save = tok_pos;
+        bool force_value = false;
+        if (cur()->kind == TOP_IDENT) {
+            for (int pi = 0; pi < tpl_active_count; pi++)
+                if (tpl_active_is_value[pi] &&
+                    !strcmp(cur()->text, tpl_active_names[pi]))
+                    force_value = true;
+        }
         tpl_arg_depth++;
         bool ok = false;
-        CppType tt = parse_type_name(&ok);
+        CppType tt = force_value ? cpp_type_scalar(TY_VOID) : parse_type_name(&ok);
         bool type_ok = ok && (cur()->kind == TOP_COMMA || cur()->kind == TOP_GT ||
                               cur()->kind == TOP_RSHIFT);
         tpl_arg_depth--;
@@ -2408,7 +2526,8 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
     if (base.struct_id < 0 || base.struct_id >= P->nstruct) return false;
     CppStruct *s = &P->structs[base.struct_id];
     bool isseq = s->is_vector || s->is_list || s->is_set || s->is_map ||
-                 s->is_forward_list || s->is_initializer_list || s->is_string || s->is_array;
+                 s->is_forward_list || s->is_initializer_list || s->is_bitset ||
+                 s->is_string || s->is_array;
     if (!isseq) return false;
     CppType elem = s->vec_elem;
     if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator")) {
@@ -2421,6 +2540,16 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
     if (!strcmp(suffix, "value_type")) { *out = elem; return true; }
     if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
         *out = cpp_type_scalar(TY_U64);
+        return true;
+    }
+    if (s->is_bitset && !strcmp(suffix, "reference")) {
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.struct_id = cpp_bitref_struct_id();
+        *out = pt;
+        return true;
+    }
+    if (s->is_bitset && !strcmp(suffix, "const_reference")) {
+        *out = cpp_type_scalar(TY_BOOL);
         return true;
     }
     if (!strcmp(suffix, "reference") || !strcmp(suffix, "const_reference")) {
@@ -2670,6 +2799,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "bitset") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_bitset_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "pair") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_pair_type();
                 seen = true;
@@ -2861,6 +2996,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 int kind = !strcmp(w, "list") ? 0 : !strcmp(w, "set") ? 1
                            : !strcmp(w, "forward_list") ? 3 : !strcmp(w, "initializer_list") ? 4 : 2;
                 t = parse_seq_type(kind);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "bitset") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance(); /* name */
+                t = parse_bitset_type();
                 seen = true;
                 have_type = true;
                 continue;
@@ -3366,7 +3508,8 @@ static bool is_decl_start(void) {
     if (!strcmp(t->text, "array") && tok_at(1)->kind == TOP_LT) return true;
     if ((!strcmp(t->text, "list") || !strcmp(t->text, "set") ||
          !strcmp(t->text, "map") || !strcmp(t->text, "pair") ||
-         !strcmp(t->text, "forward_list") || !strcmp(t->text, "initializer_list")) &&
+         !strcmp(t->text, "forward_list") || !strcmp(t->text, "initializer_list") ||
+         !strcmp(t->text, "bitset")) &&
         tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;
@@ -4347,7 +4490,9 @@ static void parse_tu_items(bool in_block) {
             tmpl.proto_struct = -1;
             int saved_tpl_count = tpl_active_count;
             char saved_tpl_names[16][128];
+            bool saved_tpl_is_value[16];
             memcpy(saved_tpl_names, tpl_active_names, sizeof(saved_tpl_names));
+            memcpy(saved_tpl_is_value, tpl_active_is_value, sizeof(saved_tpl_is_value));
             tpl_active_count = 0;
             if (!accept_gt()) {
                 for (;;) {
@@ -4374,6 +4519,7 @@ static void parse_tu_items(bool in_block) {
                     }
                     snprintf(tpl_active_names[tpl_active_count],
                              sizeof(tpl_active_names[0]), "%s", tmpl.param_names[pi]);
+                    tpl_active_is_value[tpl_active_count] = tmpl.param_is_value[pi] != 0;
                     tpl_active_count++;
                     tmpl.nparams++;
                     if (accept(TOP_ASSIGN)) {
@@ -4538,6 +4684,7 @@ static void parse_tu_items(bool in_block) {
                         member_done:
                             tpl_active_count = saved_tpl_count;
                             memcpy(tpl_active_names, saved_tpl_names, sizeof(saved_tpl_names));
+                            memcpy(tpl_active_is_value, saved_tpl_is_value, sizeof(saved_tpl_is_value));
                             continue;
                         }
                     }
@@ -4591,6 +4738,7 @@ static void parse_tu_items(bool in_block) {
             }
             tpl_active_count = saved_tpl_count;
             memcpy(tpl_active_names, saved_tpl_names, sizeof(saved_tpl_names));
+            memcpy(tpl_active_is_value, saved_tpl_is_value, sizeof(saved_tpl_is_value));
             if (P->ntemplate == P->template_cap) {
                 P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
                 P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
