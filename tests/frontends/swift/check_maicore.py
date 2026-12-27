@@ -290,6 +290,23 @@ print(empty.sum(\ModelUsageTotals.count), empty.sum(\ModelUsageTotals.extra))
     print("ModelUsageTotals key-path sums matched swiftc", flush=True)
 
 
+def compare_effective_window(sources, tmp):
+    usage = (sources / "ContextUsage.swift").read_text()
+    start = usage.index("  public static func effectiveWindow")
+    end = usage.index("\n  }", start) + 4
+    main = tmp / "main.swift"
+    main.write_text("struct Limits {\n" + usage[start:end] + """
+}
+print(Limits.effectiveWindow() ?? -1)
+print(Limits.effectiveWindow(0, nil, -3) ?? -1)
+print(Limits.effectiveWindow(8192, nil, 1024, 4096) ?? -1)
+""")
+    reference, result = compare_output(main, tmp, "context-window")
+    if result != reference or result != ["-1", "-1", "1024"]:
+        raise SystemExit(f"ContextUsage window mismatch: {reference!r} vs {result!r}")
+    print("ContextUsage.effectiveWindow matched swiftc", flush=True)
+
+
 def compare_usage_merge(sources, tmp):
     models = (sources / "AgentModels.swift").read_text()
     budget = (sources / "AgentRunBudget.swift").read_text()
@@ -807,6 +824,7 @@ def main():
         compare_tool_names(core, tmp)
         compare_chat_records(core, tmp)
         compare_usage_merge(core, tmp)
+        compare_effective_window(core, tmp)
         compare_usage_sums(core, tmp)
         compare_message_pinning(core, tmp)
         if sys.platform == "darwin":

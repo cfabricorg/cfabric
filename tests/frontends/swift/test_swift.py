@@ -5614,6 +5614,20 @@ await call(9, announce: show)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_extrema():
+    source = r"""let a = [-1, 4, -7, 2]
+let empty: [Int] = []
+print(a.min() ?? 0, a.max() ?? 0)
+print(empty.min() == nil, empty.max() == nil, [5].max() ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-7 4\ntrue true 5\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8827,6 +8841,7 @@ def run_fast_tier(s2_cases):
     check_variadic()
     check_enum_arg()
     check_named_callback()
+    check_extrema()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

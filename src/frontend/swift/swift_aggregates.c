@@ -523,8 +523,35 @@ SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line) {
 
 
 
+static SwVal sw_int_array_extremum(SwiftParser *p, SwVal v, int maximum, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    SwVal result = sw_array_first_last(p, v, 0, line);
+    unsigned best = sw_new_slot(p->core), index = sw_new_slot(p->core);
+    sw_write_slot(best, result.w[1]);
+    sw_write_slot(index, sw_const(1));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, v.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t addr = sw_array_elem_addr(p, v.w[0], i, line);
+    uint16_t item = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t old = sw_read_slot(best);
+    uint16_t replace = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, maximum ? CC_GT : CC_LT,
+                               item, old, WIRE_NONE, 0);
+    sw_write_slot(best, sw_node(OP_MUX, FLAG_PURE, 0, item, old, replace, 0));
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    result.w[1] = sw_read_slot(best);
+    return result;
+}
+
 SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name,
                                   int line) {
+    if (!strcmp(name, "min") || !strcmp(name, "max"))
+        return sw_int_array_extremum(p, v, !strcmp(name, "max"), line);
     if (!strcmp(name, "append")) return sw_array_append(p, v, line);
     if (!strcmp(name, "removeLast")) return sw_array_remove_last(p, v, line);
     if (!strcmp(name, "insert")) return sw_array_insert(p, v, line);
