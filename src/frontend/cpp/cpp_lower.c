@@ -2023,6 +2023,24 @@ static uint16_t emit_extern_call(const char *name, uint16_t *arg_wires,
 /* User-defined replaceable allocation functions (global operator
  * new/delete[/[]]): find a defined core with the given plain name and
  * parameter count, or NULL. */
+/* two-parameter replaceable allocation functions: the sized form's
+ * second parameter is std::size_t, the aligned form's is
+ * std::align_val_t (a small unsigned enum) */
+static CppFunction *find_alloc_fn2(const char *name, bool want_aligned) {
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *f = &TU->fns[i];
+        if (f->is_method || f->is_ctor || f->is_tpl_prototype) continue;
+        if (!f->defined || f->core < 0 || f->nparams != 2) continue;
+        const char *lc = f->name;
+        for (const char *p = f->name; *p; p++)
+            if (p[0] == ':' && p[1] == ':') lc = p + 2;
+        if (strcmp(lc, name)) continue;
+        bool sized = f->params[1].type.ptr == 0 && f->params[1].type.base == TY_U64;
+        if (sized != want_aligned) return f;
+    }
+    return NULL;
+}
+
 static CppFunction *find_alloc_fn(const char *name, int nparams) {
     for (int i = 0; i < TU->nfn; i++) {
         CppFunction *f = &TU->fns[i];
@@ -18002,8 +18020,14 @@ static CppValue lower_expr(CppExpr *e) {
             if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
         } else {
             /* route through a user-defined operator new/new[] when present */
-            CppFunction *anf = find_alloc_fn(e->b ? "operator new[]" : "operator new", 1);
+            CppFunction *anf = NULL;
+            if (!e->b && cpp_type_align(&et) > 16)
+                anf = find_alloc_fn2("operator new", true);
             if (anf) {
+                uint16_t aw2[2] = {total, const_int((int64_t)cpp_type_align(&et))};
+                addr = call_alloc_fn(anf, aw2, 2, e->line);
+                if (esz > 0) zero_fill(addr, esz, e->line);
+            } else if ((anf = find_alloc_fn(e->b ? "operator new[]" : "operator new", 1)) != NULL) {
                 uint16_t aw1[1] = {total};
                 addr = call_alloc_fn(anf, aw1, 1, e->line);
                 if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
@@ -18114,10 +18138,18 @@ static CppValue lower_expr(CppExpr *e) {
              * Fujitsu suite); fall through to free() */
             if (!(is_array_del && !known_size)) {
                 if (!is_array_del && known_size) {
-                    CppFunction *sdf = find_alloc_fn("operator delete", 2);
+                    CppFunction *sdf = find_alloc_fn2("operator delete", false);
                     if (sdf) {
                         uint16_t aw2[2] = {ptrw_, const_int((int64_t)cpp_type_size(&et2))};
                         call_alloc_fn(sdf, aw2, 2, e->line);
+                        done_del = true;
+                    }
+                }
+                if (!done_del && !is_array_del && cpp_type_align(&et2) > 16) {
+                    CppFunction *adf = find_alloc_fn2("operator delete", true);
+                    if (adf) {
+                        uint16_t aw2[2] = {ptrw_, const_int((int64_t)cpp_type_align(&et2))};
+                        call_alloc_fn(adf, aw2, 2, e->line);
                         done_del = true;
                     }
                 }
