@@ -1681,6 +1681,11 @@ fn recovered() !IError {
 }
 
 fn main() {
+    make_error := error
+    assert make_error('shared') == error('shared')
+    assert make_error('shared') != error('different')
+    assert error_with_code('shared', 7) != make_error('shared')
+    assert error_with_code('shared', 7) == error_with_code('shared', 7)
     assert recovered()!.msg() == 'payload'
     if _ := propagated() { assert false } else { assert err.code() == 7 }
     if _ := rethrown() { assert false } else { assert err.msg() == 'outer' }
