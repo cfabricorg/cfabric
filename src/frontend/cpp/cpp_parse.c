@@ -51,6 +51,7 @@ static CppTok **tok_blocks;
 static int tok_blocks_cap;
 static int tok_count, tok_pos;
 static int pending_gt;
+static bool fold_stop_dotstar; /* inside fold segments: .* / ->* is the fold op */
 static int pending_gt_pos; /* token index of the '>>' that supplied the
                             * oldest unconsumed pending '>' */
 
@@ -182,7 +183,12 @@ uint32_t cpp_type_size(const CppType *t) {
     if (t->ndims > 0) {
         uint64_t n = 1;
         for (int i = 0; i < t->ndims; i++) n *= t->dims[i] > 0 ? (uint32_t)t->dims[i] : 1;
-        return (uint32_t)(n * (t->ptr ? 8 : base_size(t->base)));
+        uint32_t esz;
+        if (t->struct_id >= 0 && t->ptr == 0 && P && t->struct_id < P->nstruct)
+            esz = P->structs[t->struct_id].size;
+        else
+            esz = t->ptr ? 8 : base_size(t->base);
+        return (uint32_t)(n * esz);
     }
     if (t->ptr || t->is_ref) return 8;
     return base_size(t->base);
@@ -833,6 +839,141 @@ static CppExpr *parse_primary(void) {
         return e;
     }
     if (t->kind == TOP_LPAREN) {
+        /* fold expressions: (... op pat), (pat op ...), (a op ... op b) */
+        {
+            bool is_fold_op = false;
+            int fk5 = tok_at(2)->kind;
+            is_fold_op = fk5 == TOP_PLUS || fk5 == TOP_MINUS || fk5 == TOP_STAR ||
+                         fk5 == TOP_SLASH || fk5 == TOP_PERCENT || fk5 == TOP_CARET ||
+                         fk5 == TOP_AMP || fk5 == TOP_PIPE || fk5 == TOP_LAND ||
+                         fk5 == TOP_LOR || fk5 == TOP_LSHIFT || fk5 == TOP_RSHIFT ||
+                         fk5 == TOP_EQ || fk5 == TOP_NE || fk5 == TOP_LT ||
+                         fk5 == TOP_GT || fk5 == TOP_LE || fk5 == TOP_GE ||
+                         fk5 == TOP_COMMA || fk5 == TOP_PLUSEQ || fk5 == TOP_MINUSEQ ||
+                         fk5 == TOP_STAREQ || fk5 == TOP_SLASHEQ ||
+                         fk5 == TOP_PERCENTEQ || fk5 == TOP_AMPEQ ||
+                         fk5 == TOP_PIPEEQ || fk5 == TOP_CARETEQ ||
+                         fk5 == TOP_LSHIFTEQ || fk5 == TOP_RSHIFTEQ;
+            if (tok_at(1)->kind == TOP_ELLIPSIS && is_fold_op) {
+                advance();
+                advance();
+                int fop = cur()->kind;
+                advance();
+                CppExpr *fe = new_expr(CE_FOLD, line);
+                fe->op = fop;
+                fe->extra = 0;
+                fe->a = parse_unary_expr();
+                expect(TOP_RPAREN, "')' after fold expression");
+                return fe;
+            }
+            /* scan for a depth-1 ellipsis */
+            int eoff = -1;
+            if (tok_at(1)->kind != TOP_ELLIPSIS) {
+                int pd = 1, bd = 0, brd = 0;
+                for (int i5 = 1; i5 < 400; i5++) {
+                    int k5 = tok_at(i5)->kind;
+                    if (k5 == TOP_EOF) break;
+                    if (k5 == TOP_LPAREN) pd++;
+                    else if (k5 == TOP_RPAREN) { if (--pd <= 0) break; }
+                    else if (k5 == TOP_LBRACK) bd++;
+                    else if (k5 == TOP_RBRACK) bd--;
+                    else if (k5 == TOP_LBRACE) brd++;
+                    else if (k5 == TOP_RBRACE) brd--;
+                    else if (k5 == TOP_ELLIPSIS && pd == 1 && bd == 0 && brd == 0) { eoff = i5; break; }
+                }
+            }
+            if (eoff > 2 && tok_at(eoff - 1)->kind == TOP_STAR &&
+                (tok_at(eoff - 2)->kind == TOP_DOT || tok_at(eoff - 2)->kind == TOP_ARROW) &&
+                (tok_at(eoff + 1)->kind == TOP_DOT || tok_at(eoff + 1)->kind == TOP_ARROW) &&
+                tok_at(eoff + 2)->kind == TOP_STAR) {
+                /* pointer-to-member fold: (first .* ... .* second) */
+                int fop = tok_at(eoff - 2)->kind;
+                advance();
+                fold_stop_dotstar = true;
+                CppExpr *first5 = parse_unary_expr();
+                fold_stop_dotstar = false;
+                advance();
+                advance();
+                expect(TOP_ELLIPSIS, "'...' in fold expression");
+                advance();
+                advance();
+                fold_stop_dotstar = true;
+                CppExpr *second5 = parse_unary_expr();
+                fold_stop_dotstar = false;
+                expect(TOP_RPAREN, "')' after fold expression");
+                CppExpr *fe = new_expr(CE_FOLD, line);
+                fe->op = fop;
+                fe->extra = 2;
+                fe->a = first5;
+                fe->b = second5;
+                return fe;
+            }
+            if (eoff > 1) {
+                int prevk = tok_at(eoff - 1)->kind;
+                bool prev_op = prevk == TOP_PLUS || prevk == TOP_MINUS ||
+                               prevk == TOP_STAR || prevk == TOP_SLASH ||
+                               prevk == TOP_PERCENT || prevk == TOP_CARET ||
+                               prevk == TOP_AMP || prevk == TOP_PIPE ||
+                               prevk == TOP_LAND || prevk == TOP_LOR ||
+                               prevk == TOP_LSHIFT || prevk == TOP_RSHIFT ||
+                               prevk == TOP_EQ || prevk == TOP_NE ||
+                               prevk == TOP_LT || prevk == TOP_GT ||
+                               prevk == TOP_LE || prevk == TOP_GE ||
+                               prevk == TOP_COMMA || prevk == TOP_PLUSEQ ||
+                               prevk == TOP_MINUSEQ || prevk == TOP_STAREQ ||
+                               prevk == TOP_SLASHEQ || prevk == TOP_PERCENTEQ ||
+                               prevk == TOP_AMPEQ || prevk == TOP_PIPEEQ ||
+                               prevk == TOP_CARETEQ || prevk == TOP_LSHIFTEQ ||
+                               prevk == TOP_RSHIFTEQ || prevk == TOP_ASSIGN;
+                int nextk = tok_at(eoff + 1)->kind;
+                bool next_op = nextk == TOP_PLUS || nextk == TOP_MINUS ||
+                               nextk == TOP_STAR || nextk == TOP_SLASH ||
+                               nextk == TOP_PERCENT || nextk == TOP_CARET ||
+                               nextk == TOP_AMP || nextk == TOP_PIPE ||
+                               nextk == TOP_LAND || nextk == TOP_LOR ||
+                               nextk == TOP_LSHIFT || nextk == TOP_RSHIFT ||
+                               nextk == TOP_EQ || nextk == TOP_NE ||
+                               nextk == TOP_LT || nextk == TOP_GT ||
+                               nextk == TOP_LE || nextk == TOP_GE ||
+                               nextk == TOP_COMMA || nextk == TOP_PLUSEQ ||
+                               nextk == TOP_MINUSEQ || nextk == TOP_STAREQ ||
+                               nextk == TOP_SLASHEQ || nextk == TOP_PERCENTEQ ||
+                               nextk == TOP_AMPEQ || nextk == TOP_PIPEEQ ||
+                               nextk == TOP_CARETEQ || nextk == TOP_LSHIFTEQ ||
+                               nextk == TOP_RSHIFTEQ || nextk == TOP_ASSIGN;
+                if (prev_op && nextk == TOP_RPAREN) {
+                    /* unary left fold: (pattern op ...) */
+                    advance();
+                    CppExpr *pat = parse_unary_expr();
+                    int fop = cur()->kind;
+                    advance();
+                    expect(TOP_ELLIPSIS, "'...' in fold expression");
+                    expect(TOP_RPAREN, "')' after fold expression");
+                    CppExpr *fe = new_expr(CE_FOLD, line);
+                    fe->op = fop;
+                    fe->extra = 1;
+                    fe->a = pat;
+                    return fe;
+                }
+                if (prev_op && next_op) {
+                    /* binary fold: (first op ... op second) */
+                    advance();
+                    CppExpr *first5 = parse_unary_expr();
+                    int fop = cur()->kind;
+                    advance();
+                    expect(TOP_ELLIPSIS, "'...' in fold expression");
+                    advance(); /* second op */
+                    CppExpr *second5 = parse_unary_expr();
+                    expect(TOP_RPAREN, "')' after fold expression");
+                    CppExpr *fe = new_expr(CE_FOLD, line);
+                    fe->op = fop;
+                    fe->extra = 2;
+                    fe->a = first5;
+                    fe->b = second5;
+                    return fe;
+                }
+            }
+        }
         if (tok_at(1)->kind == TOP_LBRACE) {
             /* GNU statement expression ({ stmts; expr; }) */
             advance();
@@ -852,7 +993,10 @@ static CppExpr *parse_primary(void) {
         }
         advance();
         expr_paren_depth++;
+        bool saved_fsd = fold_stop_dotstar;
+        fold_stop_dotstar = false;
         CppExpr *inner = parse_expr(true);
+        fold_stop_dotstar = saved_fsd;
         expr_paren_depth--;
         expect(TOP_RPAREN, "')' in expression");
         if (inner) inner->parenthesized = true;
@@ -1360,7 +1504,8 @@ static CppExpr *parse_postfix(void) {
             idx->b = parse_expr(true);
             expect(TOP_RBRACK, "']' in subscript");
             e = idx;
-        } else if ((cur()->kind == TOP_DOT || cur()->kind == TOP_ARROW) &&
+        } else if (!fold_stop_dotstar &&
+                   (cur()->kind == TOP_DOT || cur()->kind == TOP_ARROW) &&
                    tok_at(1)->kind == TOP_STAR) {
             bool arrow = cur()->kind == TOP_ARROW;
             advance();
@@ -1370,6 +1515,10 @@ static CppExpr *parse_postfix(void) {
             snprintf(mp->name, sizeof(mp->name), "%s", arrow ? "->*" : ".*");
             mp->b = parse_unary_expr();
             e = mp;
+        } else if (fold_stop_dotstar &&
+                   (cur()->kind == TOP_DOT || cur()->kind == TOP_ARROW) &&
+                   tok_at(1)->kind == TOP_STAR) {
+            break; /* fold operator: segment ends here */
         } else if (cur()->kind == TOP_DOT || cur()->kind == TOP_ARROW) {
             bool arrow = cur()->kind == TOP_ARROW;
             advance();
@@ -1420,6 +1569,47 @@ static CppExpr *parse_postfix(void) {
         } else break;
     }
     return e;
+}
+
+static bool fold_op_token(int kind) {
+    return kind == TOP_PLUS || kind == TOP_MINUS || kind == TOP_STAR ||
+           kind == TOP_SLASH || kind == TOP_PERCENT || kind == TOP_CARET ||
+           kind == TOP_AMP || kind == TOP_PIPE || kind == TOP_LAND ||
+           kind == TOP_LOR || kind == TOP_LSHIFT || kind == TOP_RSHIFT ||
+           kind == TOP_EQ || kind == TOP_NE || kind == TOP_LT ||
+           kind == TOP_GT || kind == TOP_LE || kind == TOP_GE ||
+           kind == TOP_COMMA || kind == TOP_PLUSEQ || kind == TOP_MINUSEQ ||
+           kind == TOP_STAREQ || kind == TOP_SLASHEQ || kind == TOP_PERCENTEQ ||
+           kind == TOP_AMPEQ || kind == TOP_PIPEEQ || kind == TOP_CARETEQ ||
+           kind == TOP_LSHIFTEQ || kind == TOP_RSHIFTEQ || kind == TOP_ASSIGN;
+}
+
+/* cursor at '(': does this parenthesised expression look like a fold? */
+static bool lparen_looks_like_fold(void) {
+    if (tok_at(1)->kind == TOP_ELLIPSIS)
+        return fold_op_token(tok_at(2)->kind);
+    int pd = 1, bd = 0, brd = 0;
+    for (int i = 1; i < 400; i++) {
+        int k = tok_at(i)->kind;
+        if (k == TOP_EOF) return false;
+        if (k == TOP_LPAREN) pd++;
+        else if (k == TOP_RPAREN) { if (--pd <= 0) return false; }
+        else if (k == TOP_LBRACK) bd++;
+        else if (k == TOP_RBRACK) bd--;
+        else if (k == TOP_LBRACE) brd++;
+        else if (k == TOP_RBRACE) brd--;
+        else if (k == TOP_ELLIPSIS && pd == 1 && bd == 0 && brd == 0) {
+            if (i >= 2 && tok_at(i - 1)->kind == TOP_STAR &&
+                (tok_at(i - 2)->kind == TOP_DOT || tok_at(i - 2)->kind == TOP_ARROW) &&
+                (tok_at(i + 1)->kind == TOP_DOT || tok_at(i + 1)->kind == TOP_ARROW) &&
+                tok_at(i + 2)->kind == TOP_STAR)
+                return true;
+            return fold_op_token(tok_at(i - 1)->kind) &&
+                   (tok_at(i + 1)->kind == TOP_RPAREN ||
+                    fold_op_token(tok_at(i + 1)->kind));
+        }
+    }
+    return false;
 }
 
 static CppExpr *parse_unary_expr(void) {
@@ -1564,7 +1754,7 @@ static CppExpr *parse_unary_expr(void) {
         e->a = parse_unary_expr();
         return e;
     }
-    if (t->kind == TOP_LPAREN) {
+    if (t->kind == TOP_LPAREN && !lparen_looks_like_fold()) {
         /* C-style cast (Type)unary, only if a type parses and ')' follows */
         int save = tok_pos;
         advance();
@@ -5106,6 +5296,29 @@ static void parse_aggregate_members(int sidx) {
             memcpy(tpl_active_is_value, saved_mval, sizeof(saved_mval));
             continue;
         }
+        if (is_ident("using") && tok_at(1)->kind == TOP_IDENT &&
+            tok_at(2)->kind == TOP_ASSIGN) {
+            advance(); /* using */
+            char aname[128];
+            snprintf(aname, sizeof(aname), "%s", cur()->text);
+            advance();
+            advance(); /* = */
+            SpecFlags afl9;
+            memset(&afl9, 0, sizeof(afl9));
+            bool adef9 = false;
+            CppType at9 = parse_decl_type(&afl9, &adef9);
+            while (accept(TOP_STAR)) { at9.ptr++; accept_ident("const"); }
+            if (accept(TOP_LAND)) { at9.is_ref = 1; at9.ref_kind = 2; }
+            else if (accept(TOP_AMP)) { at9.is_ref = 1; at9.ref_kind = 1; }
+            expect(TOP_SEMI, "';' after member alias");
+            typedef_add(aname, at9);
+            if (parsing_struct_id >= 0) {
+                char qtd9[384];
+                snprintf(qtd9, sizeof(qtd9), "%s::%s", P->structs[parsing_struct_id].name, aname);
+                typedef_add(qtd9, at9);
+            }
+            continue;
+        }
         if (is_ident("using")) {
             {
                 char qname[256] = "";
@@ -5691,6 +5904,7 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
     }
     for (;;) {
         if (n >= 16) return false;
+        if (cur()->kind == TOP_ELLIPSIS) return false;
         int save = tok_pos;
         bool force_value = false;
         if (cur()->kind == TOP_IDENT) {
@@ -8458,6 +8672,10 @@ static void parse_declarator(Declarator *d, bool allow_function) {
 suffixes:
     /* suffixes: arrays and (for functions) parameter lists */
     for (;;) {
+        if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
+            skip_attribute_spec();
+            continue;
+        }
         if (is_ident("alignas") && tok_at(1)->kind == TOP_LPAREN) {
             advance();
             skip_balanced(TOP_LPAREN, TOP_RPAREN);
@@ -9035,6 +9253,25 @@ static bool parse_condition_decl(CppStmt **decl_out, CppExpr **cond_out, int lin
     return true;
 }
 
+/* cursor is just past '(' of an if/switch condition: is there a
+ * top-level ';' (an init-statement) before the matching ')'? */
+static bool cond_has_init_semi(void) {
+    int paren = 1, brack = 0, brace = 0;
+    for (int i = 0;; i++) {
+        const CppTok *tk = tok_at(i);
+        if (tk->kind == TOP_EOF) return false;
+        if (tk->kind == TOP_LPAREN) paren++;
+        else if (tk->kind == TOP_RPAREN) { if (--paren <= 0) return false; }
+        else if (tk->kind == TOP_LBRACK) brack++;
+        else if (tk->kind == TOP_RBRACK) brack--;
+        else if (tk->kind == TOP_LBRACE) brace++;
+        else if (tk->kind == TOP_RBRACE) brace--;
+        else if (tk->kind == TOP_SEMI && paren == 1 && brack == 0 && brace == 0)
+            return true;
+        if (i > 2000) return false;
+    }
+}
+
 static CppStmt *parse_stmt(void) {
     const CppTok *t = cur();
     int line = t->line;
@@ -9050,6 +9287,14 @@ static CppStmt *parse_stmt(void) {
         advance();
         return new_stmt(CS_EMPTY, line);
     }
+    if (t->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
+        skip_attribute_spec();
+        if (cur()->kind == TOP_SEMI) {
+            advance();
+            return new_stmt(CS_EMPTY, line);
+        }
+        t = cur();
+    }
     if (is_ident("static_assert") || is_ident("_Static_assert")) {
         advance();
         CppStmt *s = new_stmt(CS_STATIC_ASSERT, line);
@@ -9061,14 +9306,31 @@ static CppStmt *parse_stmt(void) {
         if (!strcmp(w, "if")) {
             advance();
             accept_ident("constexpr");
-            CppStmt *s = new_stmt(CS_IF, line);
             expect(TOP_LPAREN, "'(' after if");
-            if (!parse_condition_decl(&s->s3, &s->expr, line))
-                s->expr = parse_expr(true);
-            expect(TOP_RPAREN, "')' after if condition");
-            s->s1 = parse_stmt();
-            if (accept_ident("else")) s->s2 = parse_stmt();
-            return s;
+            if (cond_has_init_semi()) {
+                CppStmt *init9 = parse_stmt();
+                CppStmt *s = new_stmt(CS_IF, line);
+                if (!parse_condition_decl(&s->s3, &s->expr, line))
+                    s->expr = parse_expr(true);
+                expect(TOP_RPAREN, "')' after if condition");
+                s->s1 = parse_stmt();
+                if (accept_ident("else")) s->s2 = parse_stmt();
+                CppStmt *blk9 = new_stmt(CS_BLOCK, line);
+                blk9->body = cpp_alloc(sizeof(CppStmt *) * 2);
+                blk9->body[0] = init9;
+                blk9->body[1] = s;
+                blk9->nbody = 2;
+                return blk9;
+            }
+            {
+                CppStmt *s = new_stmt(CS_IF, line);
+                if (!parse_condition_decl(&s->s3, &s->expr, line))
+                    s->expr = parse_expr(true);
+                expect(TOP_RPAREN, "')' after if condition");
+                s->s1 = parse_stmt();
+                if (accept_ident("else")) s->s2 = parse_stmt();
+                return s;
+            }
         }
         if (!strcmp(w, "while")) {
             advance();
@@ -9126,13 +9388,30 @@ static CppStmt *parse_stmt(void) {
         }
         if (!strcmp(w, "switch")) {
             advance();
-            CppStmt *s = new_stmt(CS_SWITCH, line);
+            accept_ident("constexpr");
             expect(TOP_LPAREN, "'(' after switch");
-            if (!parse_condition_decl(&s->s3, &s->expr, line))
-                s->expr = parse_expr(true);
-            expect(TOP_RPAREN, "')' after switch value");
-            s->s1 = parse_stmt();
-            return s;
+            if (cond_has_init_semi()) {
+                CppStmt *init9 = parse_stmt();
+                CppStmt *s = new_stmt(CS_SWITCH, line);
+                if (!parse_condition_decl(&s->s3, &s->expr, line))
+                    s->expr = parse_expr(true);
+                expect(TOP_RPAREN, "')' after switch value");
+                s->s1 = parse_stmt();
+                CppStmt *blk9 = new_stmt(CS_BLOCK, line);
+                blk9->body = cpp_alloc(sizeof(CppStmt *) * 2);
+                blk9->body[0] = init9;
+                blk9->body[1] = s;
+                blk9->nbody = 2;
+                return blk9;
+            }
+            {
+                CppStmt *s = new_stmt(CS_SWITCH, line);
+                if (!parse_condition_decl(&s->s3, &s->expr, line))
+                    s->expr = parse_expr(true);
+                expect(TOP_RPAREN, "')' after switch value");
+                s->s1 = parse_stmt();
+                return s;
+            }
         }
         if (!strcmp(w, "case")) {
             advance();
@@ -10842,6 +11121,8 @@ static void parse_tu_items(bool in_block) {
         if (is_ident("namespace") || (is_ident("inline") && peek_is_namespace())) {
             bool is_inline = accept_ident("inline");
             advance(); /* namespace */
+            while (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                skip_attribute_spec();
             int saved_ns = P->parse_cur_ns;
             if (cur()->kind == TOP_LBRACE) {
                 /* anonymous namespace */
@@ -10881,6 +11162,8 @@ static void parse_tu_items(bool in_block) {
                 expect(TOP_SEMI, "';' after namespace alias");
                 continue;
             }
+            while (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                skip_attribute_spec();
             expect(TOP_LBRACE, "'{' after namespace name");
             int inner = saved_ns;
             for (int i = 0; i < nseg; i++) {

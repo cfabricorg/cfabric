@@ -2119,8 +2119,41 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
         store_init(addr, &sub, init, line);
         return;
     }
-    if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0)
+    if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
+        /* struct from a non-braced expression: same-type copy, converting
+         * constructor, or aggregate first-field from a scalar (brace
+         * elision in arrays of aggregates) */
+        int sn9 = noemit;
+        noemit++;
+        CppValue pv9 = lower_expr(init);
+        noemit = sn9;
+        if (pv9.type.struct_id == type->struct_id && pv9.type.ptr == 0) {
+            CppValue fv9 = lower_expr(init);
+            uint16_t ssrc9 = fv9.lvalue ? fv9.addr : fv9.wire;
+            node(OP_MEM_BLOCK, 0, 0, addr, ssrc9, (int32_t)cpp_type_size(type));
+            return;
+        }
+        {
+            CppType at9 = pv9.type;
+            CppFunction *ctor9 = resolve_ctor(type->struct_id, &at9, 1, &init, line);
+            if (ctor9 && ctor9->defined && !ctor9->defaulted &&
+                ctor9->nparams >= 2) {
+                (void)call_method_fn(ctor9, addr, &init, 1, line);
+                return;
+            }
+        }
+        {
+            CppStruct *s9 = &TU->structs[type->struct_id];
+            if (s9->nfields > 0) {
+                uint32_t sz9 = cpp_type_size(type);
+                zero_fill(addr, sz9, line);
+                CppField *f0 = &s9->fields[0];
+                store_init(add_off(addr, (int32_t)f0->offset), &f0->type, init, line);
+                return;
+            }
+        }
         cpp_die(line, "struct initializer must be braced");
+    }
     CppValue v = lower_expr(init);
     uint16_t w = rvalue_of(v);
     w = convert_wire(w, &v.type, type, line);
@@ -2956,6 +2989,9 @@ static CppValue lower_lvalue(CppExpr *e) {
         (void)cv;
         return make_lvalue(load_at(stack_addr(tmp_off), &pt, 0), rt);
     }
+    case CE_FOLD:
+        cpp_die(e->line, "fold expression outside a parameter-pack expansion");
+        return make_value(WIRE_NONE, cpp_type_scalar(TY_VOID));
     case CE_CALL: {
         /* calls returning lvalues (std::get<I>, operator[], ...) */
         CppValue v = lower_call(e);
@@ -10525,6 +10561,76 @@ static bool type_has_unbound_param(const CppType *t, const Subst *sb) {
     return false;
 }
 
+static bool expr_contains_named_ident(CppExpr *e, const char *name) {
+    if (!e) return false;
+    if ((e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) && !strcmp(e->name, name))
+        return true;
+    if (expr_contains_named_ident(e->a, name)) return true;
+    if (expr_contains_named_ident(e->b, name)) return true;
+    if (expr_contains_named_ident(e->c, name)) return true;
+    for (int i = 0; i < e->nargs; i++)
+        if (expr_contains_named_ident(e->args[i], name)) return true;
+    for (int i = 0; i < e->ntpl; i++)
+        if (e->tpl_exprs && expr_contains_named_ident(e->tpl_exprs[i], name)) return true;
+    return false;
+}
+
+static void rename_named_ident(CppExpr *e, const char *from, const char *to) {
+    if (!e) return;
+    if ((e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) && !strcmp(e->name, from)) {
+        snprintf(e->name, sizeof(e->name), "%s", to);
+        return;
+    }
+    rename_named_ident(e->a, from, to);
+    rename_named_ident(e->b, from, to);
+    rename_named_ident(e->c, from, to);
+    for (int i = 0; i < e->nargs; i++) rename_named_ident(e->args[i], from, to);
+    for (int i = 0; i < e->ntpl; i++)
+        if (e->tpl_exprs) rename_named_ident(e->tpl_exprs[i], from, to);
+}
+
+static CppExpr *fold_make_binop(int op, CppExpr *a, CppExpr *b, int line) {
+    CppExpr *e = cpp_alloc(sizeof(CppExpr));
+    memset(e, 0, sizeof(*e));
+    if (op == TOP_DOT || op == TOP_ARROW) {
+        e->kind = CE_MEMBERPTR;
+        e->op = op;
+        e->line = line;
+        e->a = a;
+        e->b = b;
+        snprintf(e->name, sizeof(e->name), "%s", op == TOP_DOT ? ".*" : "->*");
+        e->type.template_param = -1;
+        return e;
+    }
+    e->kind = (op == TOP_PLUSEQ || op == TOP_MINUSEQ || op == TOP_STAREQ ||
+               op == TOP_SLASHEQ || op == TOP_PERCENTEQ || op == TOP_AMPEQ ||
+               op == TOP_PIPEEQ || op == TOP_CARETEQ || op == TOP_LSHIFTEQ ||
+               op == TOP_RSHIFTEQ || op == TOP_ASSIGN)
+                  ? CE_ASSIGN
+                  : CE_BIN;
+    e->op = op;
+    e->line = line;
+    e->a = a;
+    e->b = b;
+    e->type.template_param = -1;
+    return e;
+}
+
+static CppExpr *fold_identity(int op, int line) {
+    CppExpr *e = cpp_alloc(sizeof(CppExpr));
+    memset(e, 0, sizeof(*e));
+    e->kind = CE_INT;
+    e->line = line;
+    e->type = cpp_type_scalar(TY_I64);
+    switch (op) {
+    case TOP_LAND: e->ival = 1; break;
+    case TOP_STAR: e->ival = 1; break;
+    case TOP_AMP: e->ival = -1; break;
+    default: e->ival = 0; break;
+    }
+    return e;
+}
+
 static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
     if (!e) return NULL;
     CppExpr *c = cpp_alloc(sizeof(*c));
@@ -10621,6 +10727,69 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
             }
         }
     }
+        /* fold expression expansion over the function parameter pack */
+        if (c->kind == CE_FOLD && sb && sb->pack_fn_name[0] && sb->pack_types) {
+            int fkind = (int)c->extra;
+            CppExpr *pat_orig = e->a;
+            CppExpr *init_orig = NULL;
+            bool binary_left = false;
+            if (fkind == 2) {
+                if (expr_contains_named_ident(e->a, sb->pack_fn_name)) {
+                    pat_orig = e->a;
+                    init_orig = e->b;
+                    binary_left = true;
+                } else {
+                    pat_orig = e->b;
+                    init_orig = e->a;
+                }
+            }
+            int np9 = sb->pack_n;
+            CppExpr *elems9[64];
+            for (int j9 = 0; j9 < np9 && j9 < 64; j9++) {
+                CppExpr *pe9 = clone_expr(pat_orig, sb);
+                char en9[160];
+                if (j9 == 0)
+                    snprintf(en9, sizeof(en9), "%s", sb->pack_fn_name);
+                else
+                    snprintf(en9, sizeof(en9), "%s__pack_%d", sb->pack_fn_name, j9);
+                rename_named_ident(pe9, sb->pack_fn_name, en9);
+                elems9[j9] = pe9;
+            }
+            /* associativity by the position of ... (host-verified):
+             * (... op pat) and (init op ... op pat) expand left-to-right;
+             * (pat op ...) and (pat op ... op init) expand right-to-left */
+            if (fkind == 0) {
+                if (np9 == 0) return fold_identity(c->op, e->line);
+                CppExpr *acc9 = elems9[0];
+                for (int j9 = 1; j9 < np9; j9++)
+                    acc9 = fold_make_binop(c->op, acc9, elems9[j9], e->line);
+                return acc9;
+            }
+            if (fkind == 1) {
+                if (np9 == 0) return fold_identity(c->op, e->line);
+                CppExpr *acc9 = elems9[np9 - 1];
+                for (int j9 = np9 - 2; j9 >= 0; j9--)
+                    acc9 = fold_make_binop(c->op, elems9[j9], acc9, e->line);
+                return acc9;
+            }
+            {
+                CppExpr *init9 = clone_expr(init_orig, sb);
+                if (np9 == 0) return init9;
+                CppExpr *acc9;
+                if (binary_left) {
+                    /* (pat op ... op init): right-associative ending in init */
+                    acc9 = init9;
+                    for (int j9 = np9 - 1; j9 >= 0; j9--)
+                        acc9 = fold_make_binop(c->op, elems9[j9], acc9, e->line);
+                    return acc9;
+                }
+                /* (init op ... op pat): left-associative starting from init */
+                acc9 = init9;
+                for (int j9 = 0; j9 < np9; j9++)
+                    acc9 = fold_make_binop(c->op, acc9, elems9[j9], e->line);
+                return acc9;
+            }
+        }
     return c;
 }
 
@@ -11481,11 +11650,19 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
     return new_id;
 }
 
-int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs) {
+int cpp_instantiate_function_template_ex(int tmpl_idx, CppType *args, int64_t *vals, int nargs,
+                                         CppType *pack_types, int pack_idx, int pack_n,
+                                         const char *pack_fn_name) {
     const CppTemplate *tmpl = &TU->templates[tmpl_idx];
     Subst sb;
     memset(&sb, 0, sizeof(sb));
     sb.tmpl = tmpl;
+    if (pack_types && pack_idx >= 0) {
+        sb.pack_types = pack_types;
+        sb.pack_n = pack_n;
+        sb.pack_idx = pack_idx;
+        snprintf(sb.pack_fn_name, sizeof(sb.pack_fn_name), "%s", pack_fn_name ? pack_fn_name : "");
+    }
     for (int i = 0; i < nargs && i < tmpl->nparams; i++) {
         if (tmpl->param_is_value[i]) {
             sb.vals[i] = vals ? vals[i] : 0;
@@ -11510,17 +11687,26 @@ int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals
         if (!tmpl->param_is_value[i] && !tmpl->param_is_pack[i] && !sb.has_type[i])
             cpp_die(0, "cpp: missing template argument for '%s'", tmpl->name);
     /* dedup among concrete instantiations */
-    for (int i = 0; i < TU->nfn; i++) {
-        CppFunction *f = &TU->fns[i];
-        if (f->tpl_template != tmpl_idx || f->is_tpl_prototype) continue;
-        if (f->ntpl_args != tmpl->nparams) continue;
-        bool same = true;
-        for (int k = 0; k < tmpl->nparams; k++) {
-            if (tmpl->param_is_value[k]) {
-                if (f->tpl_vals[k] != sb.vals[k]) same = false;
-            } else if (!type_same_key(&f->tpl_args[k], &sb.types[k])) same = false;
+    {
+        int expect_ntpl = tmpl->nparams + (pack_types && pack_n > 1 ? pack_n - 1 : 0);
+        for (int i = 0; i < TU->nfn; i++) {
+            CppFunction *f = &TU->fns[i];
+            if (f->tpl_template != tmpl_idx || f->is_tpl_prototype) continue;
+            if (f->ntpl_args != expect_ntpl) continue;
+            bool same = true;
+            for (int k = 0; k < tmpl->nparams; k++) {
+                if (tmpl->param_is_value[k]) {
+                    if (f->tpl_vals[k] != sb.vals[k]) same = false;
+                } else if (!type_same_key(&f->tpl_args[k], &sb.types[k])) same = false;
+            }
+            if (same && pack_types && pack_n > 1)
+                for (int j9 = 1; j9 < pack_n; j9++) {
+                    int slot9 = tmpl->nparams + j9 - 1;
+                    if (slot9 >= 16 || !type_same_key(&f->tpl_args[slot9], &pack_types[j9]))
+                        same = false;
+                }
+            if (same) return i;
         }
-        if (same) return i;
     }
     CppFunction proto_fn = tmpl->proto_fn;
     if (TU->nfn == TU->fn_cap) {
@@ -11534,15 +11720,49 @@ int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals
     nf->extern_id = -1;
     nf->is_tpl_prototype = false;
     nf->tpl_template = tmpl_idx;
-    nf->ntpl_args = tmpl->nparams;
+    nf->ntpl_args = tmpl->nparams + (pack_types && pack_n > 1 ? pack_n - 1 : 0);
     for (int i = 0; i < tmpl->nparams && i < 16; i++) {
         nf->tpl_args[i] = sb.types[i];
         nf->tpl_vals[i] = sb.vals[i];
     }
+    if (pack_types && pack_n > 1)
+        for (int j9 = 1; j9 < pack_n; j9++) {
+            int slot9 = tmpl->nparams + j9 - 1;
+            if (slot9 < 16) nf->tpl_args[slot9] = pack_types[j9];
+        }
     nf->ret = subst_type(&proto_fn.ret, &sb);
-    for (int pi = 0; pi < proto_fn.nparams; pi++) {
-        nf->params[pi].type = subst_type(&proto_fn.params[pi].type, &sb);
-        nf->params[pi].deflt = clone_expr(proto_fn.params[pi].deflt, &sb);
+    if (pack_types && pack_idx >= 0) {
+        int out9 = 0;
+        nf->variadic = false;
+        for (int pi = 0; pi < proto_fn.nparams; pi++) {
+            CppParam *pp9 = &proto_fn.params[pi];
+            if (pp9->type.template_param == pack_idx &&
+                !strcmp(pp9->name, sb.pack_fn_name)) {
+                for (int pj9 = 0; pj9 < pack_n; pj9++) {
+                    Subst tb9 = sb;
+                    tb9.types[pack_idx] = pack_types[pj9];
+                    tb9.has_type[pack_idx] = true;
+                    nf->params[out9].type = subst_type(&pp9->type, &tb9);
+                    if (pj9 == 0)
+                        snprintf(nf->params[out9].name, sizeof(nf->params[out9].name), "%s", pp9->name);
+                    else
+                        snprintf(nf->params[out9].name, sizeof(nf->params[out9].name), "%s__pack_%d", pp9->name, pj9);
+                    nf->params[out9].deflt = NULL;
+                    out9++;
+                }
+            } else {
+                nf->params[out9].type = subst_type(&pp9->type, &sb);
+                snprintf(nf->params[out9].name, sizeof(nf->params[out9].name), "%s", pp9->name);
+                nf->params[out9].deflt = clone_expr(pp9->deflt, &sb);
+                out9++;
+            }
+        }
+        nf->nparams = out9;
+    } else {
+        for (int pi = 0; pi < proto_fn.nparams; pi++) {
+            nf->params[pi].type = subst_type(&proto_fn.params[pi].type, &sb);
+            nf->params[pi].deflt = clone_expr(proto_fn.params[pi].deflt, &sb);
+        }
     }
     nf->body = clone_stmt(proto_fn.body, &sb);
     nf = &TU->fns[new_idx];
@@ -11552,6 +11772,10 @@ int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals
 }
 
 
+
+int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs) {
+    return cpp_instantiate_function_template_ex(tmpl_idx, args, vals, nargs, NULL, -1, -1, NULL);
+}
 
 /* ---- function-template call support ---- */
 static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
@@ -14439,6 +14663,10 @@ static CppValue lower_call(CppExpr *e) {
          * all type params must bind, and (when a concrete overload
          * exists) the deduction must be exact for every argument */
         int best_tidx = -1;
+        int best_pack_idx = -1;
+        int best_pack_n = -1;
+        CppType *best_pack_types = NULL;
+        char best_pack_name[128] = "";
         int best_tscore = 1 << 28;
         CppType best_bound[CPP_MAX_TPL_PARAMS];
         int64_t best_bvals[CPP_MAX_TPL_PARAMS];
@@ -14477,7 +14705,7 @@ static CppValue lower_call(CppExpr *e) {
             }
             if (!ok) continue;
             for (int pi = 0; pi < tmpl->nparams && ok; pi++) {
-                if (!tmpl->param_is_value[pi] && !has[pi] && !tmpl->has_param_default[pi])
+                if (!tmpl->param_is_value[pi] && !tmpl->param_is_pack[pi] && !has[pi] && !tmpl->has_param_default[pi])
                     ok = false;
             }
             if (!ok) continue;
@@ -14519,12 +14747,38 @@ static CppValue lower_call(CppExpr *e) {
                 memcpy(best_bound, bound, sizeof(bound));
                 memcpy(best_bvals, bvals, sizeof(bvals));
                 memcpy(best_bound_val, bound_val, sizeof(bound_val));
+                best_pack_idx = -1;
+                best_pack_n = -1;
+                best_pack_types = NULL;
+                best_pack_name[0] = '\0';
+                for (int pi9 = 0; pi9 < tmpl->nparams; pi9++) {
+                    if (!tmpl->param_is_pack[pi9]) continue;
+                    int pp9 = -1;
+                    for (int i9 = 0; i9 < proto->nparams; i9++)
+                        if (proto->params[i9].type.template_param == pi9) { pp9 = i9; break; }
+                    if (pp9 < 0) continue;
+                    int pn9 = e->nargs - pp9;
+                    if (pn9 < 0) pn9 = 0;
+                    CppType *pb9 = cpp_alloc(sizeof(CppType) * (size_t)(pn9 ? pn9 : 1));
+                    for (int ai9 = 0; ai9 < pn9; ai9++) pb9[ai9] = argt[pp9 + ai9];
+                    best_pack_idx = pi9;
+                    best_pack_n = pn9;
+                    best_pack_types = pb9;
+                    snprintf(best_pack_name, sizeof(best_pack_name), "%s",
+                             proto->params[pp9].name);
+                    break;
+                }
             }
         }
         if (best_tidx >= 0 && !(best && best->is_explicit_spec) &&
             (!best || best->is_tpl_prototype || best_tscore < best_score)) {
-            int fidx = cpp_instantiate_function_template(best_tidx, best_bound,
-                                                         best_bvals, best_lead);
+            int fidx = best_pack_idx >= 0
+                ? cpp_instantiate_function_template_ex(best_tidx, best_bound, best_bvals,
+                                                       best_lead, best_pack_types,
+                                                       best_pack_idx, best_pack_n,
+                                                       best_pack_name)
+                : cpp_instantiate_function_template(best_tidx, best_bound,
+                                                    best_bvals, best_lead);
             uint16_t w = invoke_free_exprs(&TU->fns[fidx], e->args, e->nargs, 0, false, e->line);
             return wrap_call_result(&TU->fns[fidx], w, e->line);
         }
