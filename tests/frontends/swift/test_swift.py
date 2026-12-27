@@ -9236,6 +9236,23 @@ for i in 0...6 {
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_reverse_array():
+    source = r"""let cells = ["first","middle","last"]
+for word in cells[1...].reversed() { print(word) }
+for i in [1,2,3].reversed() {
+    if i == 2 { continue }
+    print(i)
+}
+print(Array(cells.reversed()).joined(separator: "/"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "last\nmiddle\n3\n1\nlast/middle/first\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12653,6 +12670,7 @@ def run_fast_tier(s2_cases):
     check_contextual_array_chain()
     check_slice_transform()
     check_utf8_prefix()
+    check_reverse_array()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -3108,6 +3108,27 @@ static SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line) {
 
 static SwVal sw_decode_utf8_view(SwiftParser *p, int line);
 
+static SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {
+    SwType type = p->types[view.type];
+    int width = sw_type_nvals(p, type.inner);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, view.w[1], sw_const(width), WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0), line);
+    unsigned offset = sw_new_slot(p->core);
+    sw_write_slot(offset, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t pos = sw_read_slot(offset);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, words), WIRE_NONE, WIRE_NONE, done);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(width), WIRE_NONE, 0);
+    uint16_t from = sw_node(OP_SUB, FLAG_PURE, 0, words, next, WIRE_NONE, 0);
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, pos, line),
+                          sw_array_elem_addr(p, view.w[0], from, line), sw_const(width), line);
+    sw_write_slot(offset, next);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = type.ref, .n = 2, .w = {base, view.w[1]}};
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3386,6 +3407,8 @@ SwVal sw_primary(SwiftParser *p) {
             if (values.type >= 0 && p->types[values.type].kind == SW_T_SCALAR_VIEW)
                 return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0),
                                .n = 2, .w = {values.w[0], values.w[1]}};
+            if (values.type >= 0 && p->types[values.type].kind == SW_T_REVERSED_ARRAY)
+                return sw_collect_reversed(p, values, line);
             if (values.type >= 0 && p->types[values.type].kind == SW_T_VALUE_SLICE)
                 return sw_rebase_slice(p, values, line);
             if (values.type >= 0 && (sw_is_array(p, values.type) || p->types[values.type].kind == SW_T_VALUE_ARRAY))
@@ -4967,6 +4990,17 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (sw_is_range(p, v.type) && (!strcmp(field, "first") || !strcmp(field, "last"))) {
             v = sw_array_transform(p, v, field[0] == 'l' ? SW_LAST_INDEX : SW_FIRST_INDEX, line);
+            continue;
+        }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_VALUE_SLICE) && !strcmp(field, "reversed")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            if (v.n == 3) v = sw_rebase_slice(p, v, line);
+            if (sw_is_array(p, v.type)) v = sw_copy_aggregate_field(p, v, v.type, line);
+            int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+            v = (SwVal){.type = sw_type_intern(p, SW_T_REVERSED_ARRAY, v.type, elem),
+                        .n = 2, .w = {v.w[0], v.w[1]}};
             continue;
         }
         if (sw_is_range(p, v.type) && !strcmp(field, "reversed")) {
