@@ -3052,6 +3052,31 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, int line) {
     return result;
 }
 
+static void sw_index_check(uint16_t valid, int line);
+
+static SwVal sw_string_repeat(SwiftParser *p, SwVal text, SwVal count, int line) {
+    if (text.type < 0 || (!sw_is_string(p, text.type) && p->types[text.type].kind != SW_T_CHARACTER))
+        sw_die(line, "String(repeating:count:) requires a String or Character");
+    uint16_t n = sw_int_wire(p, count, "repeat count", line);
+    sw_index_check(sw_compare(CC_GE, n, sw_const(0)), line);
+    n = sw_node(OP_MUX, FLAG_PURE, 0, n, sw_const(0), text.w[1], 0);
+    sw_index_check(sw_compare(CC_LS, n, sw_const(SW_FIELD_ARENA_WORDS)), line);
+    uint16_t size = sw_node(OP_MUL, FLAG_PURE, 0, n, text.w[1], WIRE_NONE, 0);
+    uint32_t site = sw_string_alloc_site(p, p->string_limit, "repeated string", line);
+    uint16_t base = sw_string_buffer(p, sw_glob_addr(site), size, line);
+    unsigned offset = sw_new_slot(p->core);
+    sw_write_slot(offset, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t pos = sw_read_slot(offset);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, size), WIRE_NONE, WIRE_NONE, done);
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, pos, line), text.w[0], text.w[1], line);
+    sw_write_slot(offset, sw_node(OP_ADD, FLAG_PURE, 0, pos, text.w[1], WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {base, size}};
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3350,7 +3375,10 @@ SwVal sw_primary(SwiftParser *p) {
             int sline = p->lex.t.line;
             SwVal args[64];
             unsigned nargs = 0;
-            sw_parse_call_args(p, args, &nargs, sline);
+            char labels[16][48];
+            sw_labeled_args(p, args, &nargs, sline, labels);
+            if (nargs == 2 && !strcmp(labels[0], "repeating") && !strcmp(labels[1], "count"))
+                return sw_string_repeat(p, args[0], args[1], sline);
             if (nargs != 1)
                 sw_die(sline, "String(...) expects 1 argument, got %u", nargs);
             if (args[0].type >= 0 && (args[0].type == SW_TYPE_STRING ||
