@@ -1942,12 +1942,13 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
 
 /* Sets and dictionaries use equality-based linear lookup. Reject fields
  * whose equality alone would not satisfy Swift's Hashable requirement. */
-static int sw_hashable_field(SwiftParser *p, int type) {
+int sw_hashable_field(SwiftParser *p, int type) {
     SwType t = p->types[type];
     switch (t.kind) {
     case SW_T_OPTIONAL: case SW_T_VALUE_ARRAY: case SW_T_SET:
         return sw_hashable_field(p, t.inner);
     case SW_T_DICT: return sw_hashable_field(p, t.inner);
+    case SW_T_UINT32: return 1;
     case SW_T_STRUCT: return p->structs[t.ref].hashable;
     case SW_T_ENUM: return !p->enums[t.ref].has_payload;
     default: return sw_derivable_field(p, type, 0);

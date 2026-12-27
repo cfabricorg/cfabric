@@ -988,6 +988,7 @@ void sw_declare_generic_protocol_requirement( SwiftParser *p, SwProtocol *pr, Sw
 int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int line);
 void sw_protocol_def(SwiftParser *p);
 void sw_derive_struct(SwiftParser *p, SwStruct *sd);
+int sw_hashable_field(SwiftParser *p, int type);
 int sw_derivable_field(SwiftParser *p, int type, int coding);
 void sw_resolve_reference_fields(SwiftParser *p);
 void sw_resolve_protocols(SwiftParser *p);

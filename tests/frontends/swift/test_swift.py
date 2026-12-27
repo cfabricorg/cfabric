@@ -1527,8 +1527,10 @@ print(identity(Row(id: "first")), identity(Index(id: 7)))
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "first 7\n", (r.stdout, r.stderr)
-    for field in ("let name: String", "let id: [Int: String]"):
-        r = compiler("--lang=swift", "-e", "struct Missing: Identifiable { " + field + " }")
+    r = compiler("--lang=swift", "-e", "struct Row: Identifiable { let id: [Int: String] }")
+    assert r.returncode == 0, r.stderr
+    for field in ("let name: String", "let id: Plain"):
+        r = compiler("--lang=swift", "-e", "struct Plain { let x: Int }; struct Missing: Identifiable { " + field + " }")
         assert r.returncode != 0 and "Identifiable" in r.stderr, r.stderr
 
 def check_actor_clock():

@@ -1674,14 +1674,9 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                 sw_die(line,
                        "%s '%s' does not implement protocol '%s' associated type '%s'",
                        kind, name, pr->name, pr->assoc_names[ai]);
-            if (!strcmp(pr->name, "Identifiable") && !strcmp(pr->assoc_names[ai], "ID")) {
-                SwType id = p->types[alias_types[found]];
-                if (id.kind != SW_T_INT && id.kind != SW_T_UINT64 && id.kind != SW_T_UINT32 &&
-                    id.kind != SW_T_BOOL && id.kind != SW_T_DOUBLE && id.kind != SW_T_STRING &&
-                    id.kind != SW_T_UUID && id.kind != SW_T_DATE && id.kind != SW_T_URL &&
-                    !(id.kind == SW_T_STRUCT && p->structs[id.ref].hashable))
-                    sw_die(line, "Identifiable requires a supported Hashable ID");
-            }
+            if (!strcmp(pr->name, "Identifiable") && !strcmp(pr->assoc_names[ai], "ID") &&
+                !sw_hashable_field(p, alias_types[found]))
+                sw_die(line, "Identifiable requires a supported Hashable ID");
             if (pr->assoc_proto[ai] >= 0 &&
                 !sw_type_conforms(p, alias_types[found], pr->assoc_proto[ai]))
                 sw_die(line,
