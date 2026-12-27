@@ -7932,6 +7932,9 @@ static CppValue lower_bitset_method_call(int sid, uint16_t addr, const char *mna
 
 
 
+static CppType narrow_literal_type(CppType t, CppExpr *rex);
+static CppType lambda_strip_ref_type(CppType t);
+
 /* ---- member template instantiation ---- */
 static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb,
                                                 const CppTemplate *synth) {
@@ -8083,6 +8086,46 @@ static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb
     nf->this_struct = sid;
     nf->body = clone_stmt(proto.body, sb);
     nf = &TU->fns[new_idx];
+    if (proto.is_lambda_op &&
+        (proto.ret.template_param >= 0 || proto.ret.is_auto)) {
+        /* generic lambda: deduce the return type from the cloned body
+         * (the prototype ret is a placeholder parameter type) */
+        CppExpr *rex9 = lambda_first_return_expr(nf->body);
+        if (rex9) {
+            int saved_nv9 = nvars;
+            int saved_ts9 = cur_this_struct;
+            cur_this_struct = sid;
+            for (int pi9 = 0; pi9 < nf->nparams; pi9++) {
+                if (!nf->params[pi9].name[0]) continue;
+                CppVar *dv9 = var_push(nf->params[pi9].name, nf->params[pi9].type);
+                dv9->off = 0;
+            }
+            if (nf->lam_caps) {
+                for (int c9 = 0; c9 < nf->nlam_caps; c9++) {
+                    CppLambdaCapture *cap9 = &nf->lam_caps[c9];
+                    if (cap9->mode != 1) continue;
+                    CppField *f9 = lookup_field(sid, cap9->name, NULL, NULL, 0);
+                    if (!f9) continue;
+                    CppType rt9 = f9->type;
+                    rt9.ptr--;
+                    rt9.is_ref = 1;
+                    rt9.ref_kind = 1;
+                    CppVar *v9 = var_push(cap9->name, rt9);
+                    v9->off = 0;
+                }
+            }
+            int sn9 = noemit;
+            noemit++;
+            CppValue pv9 = lower_expr(rex9);
+            noemit = sn9;
+            nvars = saved_nv9;
+            cur_this_struct = saved_ts9;
+            nf = &TU->fns[new_idx];
+            CppType drt9 = narrow_literal_type(lambda_strip_ref_type(pv9.type), rex9);
+            if (drt9.ndims > 0) drt9 = decay_type(&drt9);
+            nf->ret = drt9;
+        }
+    }
     for (int ci = 0; ci < proto.nctor_inits; ci++) {
         nf->ctor_inits[ci] = proto.ctor_inits[ci];
         nf->ctor_inits[ci].expr = clone_expr(proto.ctor_inits[ci].expr, sb);
