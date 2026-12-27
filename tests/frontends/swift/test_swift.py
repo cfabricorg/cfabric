@@ -1984,6 +1984,26 @@ for item in Status.allCases { print(item.rawValue) }
     r = compiler("--lang=swift", "-e", "enum Bad: CaseIterable { case a(Int) }")
     assert r.returncode != 0 and "cannot synthesize CaseIterable" in r.stderr, r.stderr
 
+def check_actor_extension():
+    source = r"""extension Counter {
+    func add(_ n: Int) -> Int { self.count = self.count + n; return self.count }
+}
+actor Counter { var count: Int = 0 }
+extension Counter {
+    var doubled: Int { self.count * 2 }
+    static func step() -> Int { 3 }
+}
+let left = Counter()
+let right = Counter()
+print(await left.add(Counter.step()))
+print(await right.add(7))
+print(await left.doubled)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n7\n6\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "actor Bad {}; extension Bad { var data: Int = 1 }")
+    assert r.returncode != 0 and "stored properties" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4991,6 +5011,7 @@ def run_fast_tier(s2_cases):
     check_string_join()
     check_wide_string()
     check_enum_all_cases()
+    check_actor_extension()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

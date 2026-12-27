@@ -2689,6 +2689,8 @@ void sw_extension_def(SwiftParser *p) {
     sw_skip_definition(p);
 }
 
+static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extension);
+
 static void sw_declare_extension(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
@@ -2717,10 +2719,15 @@ static void sw_declare_extension(SwiftParser *p) {
         p->type_scope = outer;
         return;
     }
+    SwActor *ac = sw_actor_find(p, pname);
+    if (ac) {
+        sw_actor_members(p, ac, line, 1);
+        return;
+    }
     SwProtocol *pr = sw_protocol_find(p, pname);
     if (!pr) {
-        if (sw_class_find(p, pname) || sw_actor_find(p, pname))
-            sw_die(line, "class and actor extensions are unsupported");
+        if (sw_class_find(p, pname))
+            sw_die(line, "class extensions are unsupported");
         sw_die(line, "unknown protocol '%s' in extension", pname);
     }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
@@ -3448,40 +3455,9 @@ void sw_emit_actor_members(SwiftParser *p, SwActor *ac) {
     p->type_scope = outer;
 }
 
-void sw_actor_def(SwiftParser *p) {
-    int line = p->lex.t.line;
-    if (!(g_cf.cli_flags & CLI_VERILOG) &&
-        (g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS))
-        sw_die(line, "actors are only supported for native host and --verilog targets in S5b");
-    sw_next(&p->lex);                       /* actor */
-    if (p->lex.t.kind != SW_ID) sw_die(line, "expected an actor name");
-    if (p->actor_count == SW_MAX_ACTORS)
-        sw_die(line, "at most %d actors are supported", SW_MAX_ACTORS);
-    char aname[48];
-    snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
-    if (sw_actor_find(p, aname) || sw_struct_find(p, aname) ||
-        sw_enum_find(p, aname) || sw_class_find(p, aname) ||
-        sw_protocol_find(p, aname))
-        sw_die(line, "duplicate type '%s'", aname);
-    if (p->actor_count == 0) {
-        if (g_cf.core_count >= MAX_CORES)
-            sw_die(line, "too many functions for actor dispatch");
-        p->actor_dispatch_core = (int)g_cf.core_count++;
-        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply", SW_REPLY_DEPTH);
-        p->actor_reply_ready = 1;
-    }
-    int idx = p->actor_count;
-    SwActor *ac = &p->actors[idx];
-    memset(ac, 0, sizeof(*ac));
-    snprintf(ac->name, sizeof(ac->name), "%s", aname);
-    ac->type_id = sw_type_intern(p, SW_T_ACTOR, idx, 0);
-    p->actor_count++;
+static void sw_actor_members(SwiftParser *p, SwActor *ac, int line, int extension) {
     int outer = p->type_scope;
     p->type_scope = ac->type_id;
-    sw_next(&p->lex);
-    sw_reject_generic_suffix(p, "types", p->lex.t.line);
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
-        sw_die(p->lex.t.line, "actor inheritance/protocol conformance is not in the S5b subset");
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int setter = sw_member_access(p);
@@ -3605,6 +3581,7 @@ void sw_actor_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
+            if (extension) sw_die(fline, "stored properties are not allowed in actor extensions");
             if (sw_is_array(p, ftype))
                 sw_die(fline, "array fields are not in the S6a subset");
             if (sw_is_string(p, ftype))
@@ -3617,6 +3594,7 @@ void sw_actor_def(SwiftParser *p) {
             ac->fields[fi].is_let = is_let;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            if (extension) sw_die(line, "actor initializers in extensions are unsupported");
             int iline = p->lex.t.line;
             if (ac->has_init)
                 sw_die(iline, "duplicate init in actor '%s'", ac->name);
@@ -3675,6 +3653,41 @@ void sw_actor_def(SwiftParser *p) {
     p->type_scope = outer;
     /* Static handles occupy the prefix before ordinary construction sites. */
     ac->next_construct = ac->ninstances;
+}
+
+void sw_actor_def(SwiftParser *p) {
+    int line = p->lex.t.line;
+    if (!(g_cf.cli_flags & CLI_VERILOG) &&
+        (g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS))
+        sw_die(line, "actors are only supported for native host and --verilog targets in S5b");
+    sw_next(&p->lex);                       /* actor */
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected an actor name");
+    if (p->actor_count == SW_MAX_ACTORS)
+        sw_die(line, "at most %d actors are supported", SW_MAX_ACTORS);
+    char aname[48];
+    snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
+    if (sw_actor_find(p, aname) || sw_struct_find(p, aname) ||
+        sw_enum_find(p, aname) || sw_class_find(p, aname) ||
+        sw_protocol_find(p, aname))
+        sw_die(line, "duplicate type '%s'", aname);
+    if (p->actor_count == 0) {
+        if (g_cf.core_count >= MAX_CORES)
+            sw_die(line, "too many functions for actor dispatch");
+        p->actor_dispatch_core = (int)g_cf.core_count++;
+        p->actor_reply_off = sw_actor_mailbox_alloc(p, "reply", SW_REPLY_DEPTH);
+        p->actor_reply_ready = 1;
+    }
+    int idx = p->actor_count;
+    SwActor *ac = &p->actors[idx];
+    memset(ac, 0, sizeof(*ac));
+    snprintf(ac->name, sizeof(ac->name), "%s", aname);
+    ac->type_id = sw_type_intern(p, SW_T_ACTOR, idx, 0);
+    p->actor_count++;
+    sw_next(&p->lex);
+    sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
+        sw_die(p->lex.t.line, "actor inheritance/protocol conformance is not in the S5b subset");
+    sw_actor_members(p, ac, line, 0);
     for (int i = 0; !ac->has_init && i < ac->nfields; i++)
         if (!ac->has_default[i])
             sw_die(line, "actor '%s' requires an explicit init", ac->name);
@@ -4138,6 +4151,11 @@ void sw_extension_functions(SwiftParser *p) {
         sw_struct_functions(p);
         return;
     }
+    if (look.t.kind == SW_ID && sw_actor_find(p, look.t.text)) {
+        /* The actor dispatcher emits the collected extension members. */
+        sw_skip_definition(p);
+        return;
+    }
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
     if (p->lex.t.kind != SW_ID)
@@ -4147,8 +4165,8 @@ void sw_extension_functions(SwiftParser *p) {
     sw_next(&p->lex);
     SwProtocol *pr = sw_protocol_find(p, pname);
     if (!pr) {
-        if (sw_class_find(p, pname) || sw_actor_find(p, pname))
-            sw_die(line, "class and actor extensions are unsupported");
+        if (sw_class_find(p, pname))
+            sw_die(line, "class extensions are unsupported");
         sw_die(line, "unknown protocol '%s' in extension", pname);
     }
     sw_expect_sym(p, "{");
