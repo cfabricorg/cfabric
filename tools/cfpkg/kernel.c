@@ -7818,15 +7818,23 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
             return -1;
         }
     }
-    /* assembler vDSO objects */
+    /* assembler vDSO objects: preprocess with cfabric -E, then assemble
+     * the resulting .s with cfabric's standalone x86 assembler */
     for (size_t v = 0; v < sizeof(vobjs_s) / sizeof(vobjs_s[0]); v++) {
-        char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX];
+        char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX], tmps[CFPKG_PATH_MAX];
         char define[CFPKG_PATH_MAX];
         snprintf(src, sizeof(src), "%s/%s.S", dir, vobjs_s[v]);
         snprintf(obj, sizeof(obj), "%s/%s.o", dir, vobjs_s[v]);
-        char *argv[48];
+        snprintf(tmps, sizeof(tmps), "%s/.cfpkg-%s.s", dir, vobjs_s[v]);
+        char *argv[64];
         int argc = 0;
-        argv[argc++] = "gcc";
+        argv[argc++] = (char *)cfabric_path;
+        argv[argc++] = "--grow-buffers";
+        argv[argc++] = "-E";
+        argv[argc++] = "-P";
+        argv[argc++] = "-D__GNUC__=14";
+        argv[argc++] = "-D__GNUC_MINOR__=2";
+        argv[argc++] = "-D__GNUC_PATCHLEVEL__=0";
         for (size_t i = 0; i < X86_ASM_BASE_FLAGS_COUNT; i++)
             argv[argc++] = (char *)g_x86_asm_base_flags[i];
         argv[argc++] = "-DBUILD_VDSO";
@@ -7838,8 +7846,19 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
         snprintf(define, sizeof(define), "-D__KBUILD_MODNAME=kmod_%s", san);
         argv[argc++] = xstrdup(define);
         free(san);
-        argv[argc++] = "-c";
         argv[argc++] = src;
+        argv[argc] = NULL;
+        if (run_in_dir_capture(argv, srcdir, tmps) != 0) {
+            fprintf(stderr, "cfpkg kernel: preprocessing %s failed\n", src);
+            return -1;
+        }
+        argc = 0;
+        argv[argc++] = (char *)cfabric_path;
+        argv[argc++] = "--arch=x64";
+        argv[argc++] = "--target=x86_64-linux";
+        argv[argc++] = "--grow-buffers";
+        argv[argc++] = "-c";
+        argv[argc++] = tmps;
         argv[argc++] = "-o";
         argv[argc++] = obj;
         argv[argc] = NULL;
@@ -7847,6 +7866,7 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
             fprintf(stderr, "cfpkg kernel: assembling %s failed\n", src);
             return -1;
         }
+        remove(tmps);
     }
     /* link vdso64.so.dbg */
     {

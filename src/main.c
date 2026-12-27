@@ -1925,6 +1925,9 @@ static int write_arm32_object(const char *path) {
 }
 
 static int write_hosted_object(const char *path) {
+    /* Standalone asm already wrote its ELF directly to this path. */
+    if (g_cf.asm_object_done && g_cf.asm_out_path && !strcmp(path, g_cf.asm_out_path))
+        return 0;
     /* Named sections are emitted only by the x86-64 ELF writer today;
      * refuse rather than silently flatten them on other targets. */
     if (!(g_cf.target_arch == ARCH_X64 && !uses_macho_objects())) {
@@ -1956,6 +1959,26 @@ static int write_hosted_object(const char *path) {
 }
 
 static int write_standalone_object(const char *path) {
+    /* Standalone asm already wrote its ELF directly: deliver those bytes
+     * to whatever (possibly staged) path the caller asked for. */
+    if (g_cf.asm_object_done && g_cf.asm_out_path && strcmp(path, g_cf.asm_out_path)) {
+        unsigned char *data = NULL;
+        size_t len = 0;
+        FILE *f = fopen(g_cf.asm_out_path, "rb");
+        if (!f) return 1;
+        if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 1; }
+        long sz = ftell(f);
+        if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 1; }
+        data = malloc((size_t)sz ? (size_t)sz : 1);
+        len = data ? fread(data, 1, (size_t)sz, f) : 0;
+        fclose(f);
+        if (!data || len != (size_t)sz) { free(data); return 1; }
+        int rc = cf_write_file(path, (const char *)data, len) ? 0 : 1;
+        free(data);
+        return rc;
+    }
+    if (g_cf.asm_object_done && g_cf.asm_out_path)
+        return 0;
     int result = write_hosted_object(path);
 #if CF_FRONTEND_V
     size_t bridges = v_header_bridge_units();
@@ -5145,6 +5168,7 @@ static int run_cli(int argc, char **argv) {
             strcat(joined, pp_source);
             pp_source = joined;
         }
+        g_cf.pp_only_no_tokens = true;
         cf_lex_and_preprocess(pp_source, true);
         const char *text = g_cf.pp_buf ? g_cf.pp_buf : "";
         if (out_path) {
@@ -5762,6 +5786,7 @@ static int run_cli(int argc, char **argv) {
     if (preprocess_only) {
         if (!source || link_mode || group_count)
             cf_die(0, "--preprocess-only expects a single input file");
+        g_cf.pp_only_no_tokens = true;
         cf_lex_and_preprocess(source, true);
         const char *text = g_cf.pp_buf ? g_cf.pp_buf : "";
         if (out_path) {
@@ -5884,6 +5909,8 @@ static int run_cli(int argc, char **argv) {
         python_set_pkg_graph_path(g_py_pkg_graph);
         python_set_test_mode(g_py_test_mode);
 #endif
+        g_cf.asm_out_path = object ? out_path : NULL;
+        g_cf.asm_object_done = false;
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);
     }

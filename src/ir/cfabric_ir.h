@@ -207,8 +207,9 @@
 /* Lazy-paged global/static data arena (address space only: untouched
  * pages are never faulted in, and it is zero-filled by mmap).  The Swift
  * frontend's static tables alone exceed 128 MiB when compiling the
- * compiler itself; linking CFabric needs ~200 MB in total. */
-#define DATA_ARENA_SIZE   1073741824
+ * compiler itself; linking CFabric needs ~1 GiB in total.  Kept under
+ * 4 GiB so 32-bit data offsets cannot wrap. */
+#define DATA_ARENA_SIZE   3221225472u
 
 #define WIRE_NONE         0xFFFFu
 #define REG_NONE          0xFFu
@@ -1300,6 +1301,9 @@ typedef struct {
     bool      no_sse;          /* -mno-sse/-mno-avx...: FP/vector codegen must not use XMM */
     int       regparm;         /* -mregparm=N: first N integer args in eax/edx/ecx (i386) */
     bool      code16gcc;       /* -m16: i386 .code16gcc mode (kernel setup/realmode C) */
+    const char *asm_out_path;  /* standalone asm object output path (-c builds) */
+    bool      pp_only_no_tokens; /* --preprocess-only: skip tokenization */
+    bool      asm_object_done; /* standalone asm already wrote the ELF object */
     bool      no_opt;          /* skip optimization passes for the current input */
     bool      batch_child;     /* template-batch child: append tokens, keep registries */
     uint32_t  batch_tok_start, batch_pp_start, batch_pp_lines, batch_map_start;

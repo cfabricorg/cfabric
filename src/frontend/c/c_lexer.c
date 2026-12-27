@@ -3693,6 +3693,10 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
             if (!asm_mode) cf_die((int)line, "unexpected character '`'");
             emit_tok(TOK_CARET, 1, line, 0);
             break;
+        case '\\':
+            if (!asm_mode) cf_die((int)line, "unexpected character '\\'");
+            emit_tok(TOK_CARET, 1, line, 0);
+            break;
         case '[': emit_tok(TOK_LBRACK,  1, line, 0); break;
         case ']': emit_tok(TOK_RBRACK,  1, line, 0); break;
         case ';': emit_tok(TOK_SEMI,    1, line, 0); break;
@@ -3809,6 +3813,14 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
         if (estimated_tokens > TOKEN_RESERVE_LIMIT) estimated_tokens = TOKEN_RESERVE_LIMIT;
         if (estimated_tokens >= TOKEN_INITIAL_CAPACITY && estimated_tokens > s_token_capacity)
             try_reserve_tokens(estimated_tokens);
+    }
+    if (g_cf.pp_only_no_tokens) {
+        /* --preprocess-only consumes pp_buf text only; tokenizing (and
+         * validating) it is wasted work that also dies on GAS syntax in
+         * .S inputs and overflows on very large preprocessed outputs. */
+        g_cf.tok_count = 0;
+        emit_tok(TOK_EOF, 0, cursor.line, 0);
+        return;
     }
     cursor = tokenize_text(base, base + start, base + s_pp_output.len, cursor);
     concat_string_tokens();

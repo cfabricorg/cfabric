@@ -26,6 +26,7 @@ typedef struct {
     int64_t imm64;     /* full IMM value (movabs) */
     bool    cr;        /* `%cr0`..`%cr4` control register */
     uint8_t crno;
+    bool    xmm;       /* %xmm0..%xmm15 register operand */
     bool    dr;        /* `%dr0`..`%dr7` debug register */
     uint8_t drno;
     uint8_t seg;       /* segment prefix byte (0x64 fs, 0x65 gs, ...), or 0 */
