@@ -84,6 +84,11 @@ typedef struct CppStruct {
     int nbases;
     int dtor_fn;          /* destructor function index or -1 */
     bool has_virtual;     /* any virtual member (vptr needed at layout) */
+    int vtable_off;       /* generated vtable global data offset or -1 */
+    int vtable_gv;        /* GlobalVar index of the vtable or -1 */
+    int vslot_fn[64];     /* resolved virtual slots: fn indices */
+    int nvslot;
+    bool vslots_done;
     char friends[16][128];
     int nfriends;
 } CppStruct;

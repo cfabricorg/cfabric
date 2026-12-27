@@ -1128,6 +1128,8 @@ static CppStruct *struct_new(const char *name, bool is_union) {
     s->is_union = is_union;
     s->ns_id = P->parse_cur_ns;
     s->dtor_fn = -1;
+    s->vtable_off = -1;
+    s->vtable_gv = -1;
     s->tpl_template = -1;
     s->align = 1;
     s->ir_id = (int)g_cf.struct_count++;
@@ -2086,7 +2088,7 @@ static void parse_aggregate_members(CppStruct *s) {
     {
         bool polymorphic = s->has_virtual;
         for (int bi = 0; bi < s->nbases; bi++)
-            if (P->structs[s->bases[bi].struct_id].has_virtual) polymorphic = true;
+            if (P->structs[s->bases[bi].struct_id].has_virtual) polymorphic = false;
         if (polymorphic && !s->is_union && s->nfields < CPP_MAX_FIELDS) {
             memmove(&s->fields[1], &s->fields[0], (size_t)s->nfields * sizeof(CppField));
             CppField *vp = &s->fields[0];

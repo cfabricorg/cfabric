@@ -38,7 +38,10 @@ library calls (`printf`, `strlen`, `malloc`, …) by name. Basic class
 support follows the same data model: member functions (in-class and
 out-of-line, `this`, unqualified member access), constructors with
 member-initializer lists invoked at declaration and `new`, and
-single-level inheritance by field flattening (no virtuals yet).
+single-level inheritance by field flattening, vtables with virtual
+dispatch (including virtual destructors and `delete` through a base
+pointer; secondary bases of multiple inheritance call directly), and
+exceptions.
 `make test-cpp` runs the differential suite (`tests/frontends/cpp/`).
 
 `std::vector<T>` is a builtin synthetic type (data/size/capacity) with
@@ -59,8 +62,9 @@ The class data model already records access specifiers, base-class
 graph, friends, virtual/static/operator member functions, and
 destructor/bit flags for the phases that will enforce them.
 
-Not yet (fail closed, by design): templates, virtual dispatch,
-exceptions, member pointers to runtime-valued targets (compile-time
+Not yet (fail closed, by design): RTTI (`typeid`/`dynamic_cast`),
+virtual dispatch through secondary bases of multiple inheritance,
+member pointers to runtime-valued targets (compile-time
 member-pointer values — the common `&Class::member` forms — work,
 including builtin vector/array methods), struct by-value parameters/returns across the external
 (host) ABI (internally they use a hidden out-slot/copy-in convention

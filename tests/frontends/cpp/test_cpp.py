@@ -326,6 +326,44 @@ CASES = [
      '  std::cout << "done " << T::get() << std::endl;\n'
      '  return 0; }\n',
      "", "caught 7 alive=0\nint 42\ndone 0\n", 0),
+    ("virtual",
+     '#include <iostream>\n'
+     'struct Animal {\n'
+     '  virtual int legs() { return 4; }\n'
+     '  virtual int sound() { return 1; }\n'
+     '  int describe() { return legs() * 10 + sound(); }\n'
+     '};\n'
+     'struct Spider : Animal { int legs() { return 8; } int sound() { return 2; } };\n'
+     'struct Puppy : Animal { int legs() { return 4; } };\n'
+     'int main() {\n'
+     '  Animal a; Spider s; Puppy p;\n'
+     '  Animal *pa = &a; Animal *ps = &s; Animal *pp = &p;\n'
+     '  std::cout << pa->legs() << " " << pa->sound() << " " << pa->describe() << std::endl;\n'
+     '  std::cout << ps->legs() << " " << ps->sound() << " " << ps->describe() << std::endl;\n'
+     '  std::cout << pp->legs() << " " << pp->sound() << " " << pp->describe() << std::endl;\n'
+     '  std::cout << s.describe() << std::endl;\n'
+     '  return 0; }\n',
+     "", "4 1 41\n8 2 82\n4 1 41\n82\n", 0),
+    ("virtual-dtor",
+     '#include <iostream>\n'
+     'struct Base {\n'
+     '  virtual ~Base() { std::cout << "Base dtor" << std::endl; }\n'
+     '  virtual int val() = 0;\n'
+     '  virtual double scale(double x) { return x * 2; }\n'
+     '};\n'
+     'struct Derived : Base {\n'
+     '  int tag;\n'
+     '  Derived(int t) : tag(t) {}\n'
+     '  ~Derived() { std::cout << "Derived dtor tag=" << tag << std::endl; }\n'
+     '  int val() { return tag; }\n'
+     '  double scale(double x) { return x * 3; }\n'
+     '};\n'
+     'int main() {\n'
+     '  Base *p = new Derived(9);\n'
+     '  std::cout << p->val() << " " << p->scale(2.5) << std::endl;\n'
+     '  delete p;\n'
+     '  return 0; }\n',
+     "", "9 7.5\nDerived dtor tag=9\nBase dtor\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
