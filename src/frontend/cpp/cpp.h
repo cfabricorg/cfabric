@@ -217,6 +217,7 @@ typedef struct CppFunction {
     uint8_t access;       /* enum CppAccess for members */
     bool is_virtual;
     bool is_static_member;
+    bool is_conversion;   /* operator T() */
     uint8_t linkage;      /* 0 external, 1 internal (static/anon-ns), 2 inline */
     CppType ret;
     CppParam params[CPP_MAX_PARAMS];

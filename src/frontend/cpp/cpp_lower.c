@@ -252,8 +252,52 @@ static CType abi_type(const CppType *t) {
     return c;
 }
 
+static uint16_t rvalue_of(CppValue v);
+static bool type_same_key(const CppType *a, const CppType *b);
+static int arg_type_score(const CppType *param, const CppType *arg);
+static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
+                                   CppExpr **args, int nargs, int line, int static_sid);
+static CppValue wrap_call_result(CppFunction *fn, uint16_t w, int line);
+
+static CppFunction *find_conversion_fn(int sid, const CppType *dst, int depth) {
+    if (sid < 0 || sid >= TU->nstruct || depth > 8) return NULL;
+    CppStruct *s = &TU->structs[sid];
+    CppFunction *best = NULL;
+    int bestscore = 1000;
+    for (int i = 0; i < s->nmethods; i++) {
+        CppFunction *fn = &TU->fns[s->method_ids[i]];
+        if (!fn->is_conversion) continue;
+        if (type_same_key(&fn->ret, dst)) return fn;
+        int sc = arg_type_score(&fn->ret, dst);
+        if (sc < bestscore) { bestscore = sc; best = fn; }
+    }
+    if (best && bestscore < 100) return best;
+    for (int i = 0; i < s->nbases; i++) {
+        CppFunction *r = find_conversion_fn(s->bases[i].struct_id, dst, depth + 1);
+        if (r) return r;
+    }
+    return NULL;
+}
+
 static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to, int line) {
     if (w == WIRE_NONE || noemit > 0) return w;
+    /* user-defined conversion: class -> non-class via operator T() */
+    if (from->struct_id >= 0 && from->ptr == 0 && from->ndims == 0 && !from->is_ref &&
+        !(to->struct_id >= 0 && to->ptr == 0 && to->ndims == 0)) {
+        CppFunction *cfn = find_conversion_fn(from->struct_id, to, 0);
+        if (cfn) {
+            static int conv_depth;
+            if (conv_depth < 8) {
+                conv_depth++;
+                uint16_t cw = call_method_fn_sid(cfn, w, NULL, 0, line, from->struct_id);
+                CppValue cv = wrap_call_result(cfn, cw, line);
+                uint16_t rw = rvalue_of(cv);
+                uint16_t out = convert_wire(rw, &cfn->ret, to, line);
+                conv_depth--;
+                return out;
+            }
+        }
+    }
     bool from_float = type_is_float(from);
     bool to_float = type_is_float(to);
     bool to_ptr = to->ptr > 0 || to->is_ref || to->ndims > 0;
@@ -1080,6 +1124,21 @@ static uint16_t binop_wire(int op, uint16_t lw, const CppType *lt,
                            uint16_t rw, const CppType *rt,
                            CppType *result_type, int line) {
     CppType res = *lt;
+    /* user-defined conversion of a class operand to the other's type */
+    {
+        bool lclass = lt->struct_id >= 0 && lt->ptr == 0 && lt->ndims == 0 && !lt->is_ref;
+        bool rclass = rt->struct_id >= 0 && rt->ptr == 0 && rt->ndims == 0 && !rt->is_ref;
+        if (lclass != rclass && noemit == 0) {
+            if (lclass && find_conversion_fn(lt->struct_id, rt, 0)) {
+                lw = convert_wire(lw, lt, rt, line);
+                lt = rt;
+            } else if (rclass && find_conversion_fn(rt->struct_id, lt, 0)) {
+                rw = convert_wire(rw, rt, lt, line);
+                rt = lt;
+            }
+            res = *lt;
+        }
+    }
     bool lptr = lt->ptr > 0 || lt->ndims > 0;
     bool rptr = rt->ptr > 0 || rt->ndims > 0;
     if (op == TOP_PLUS || op == TOP_MINUS) {
@@ -5460,6 +5519,18 @@ static CppValue lower_expr(CppExpr *e) {
         }
         CppValue l = lower_expr(e->a);
         CppValue r = lower_expr(e->b);
+        /* user-defined conversion of a lone class operand */
+        {
+            bool lc = l.type.struct_id >= 0 && l.type.ptr == 0 && l.type.ndims == 0 && !l.type.is_ref;
+            bool rc = r.type.struct_id >= 0 && r.type.ptr == 0 && r.type.ndims == 0 && !r.type.is_ref;
+            if (lc && !rc && find_conversion_fn(l.type.struct_id, &r.type, 0)) {
+                uint16_t cw = convert_wire(rvalue_of(l), &l.type, &r.type, e->line);
+                l = make_value(cw, r.type);
+            } else if (rc && !lc && find_conversion_fn(r.type.struct_id, &l.type, 0)) {
+                uint16_t cw = convert_wire(rvalue_of(r), &r.type, &l.type, e->line);
+                r = make_value(cw, l.type);
+            }
+        }
         if ((l.type.struct_id >= 0 && l.type.ptr == 0) ||
             (r.type.struct_id >= 0 && r.type.ptr == 0)) {
             if (noemit > 0)

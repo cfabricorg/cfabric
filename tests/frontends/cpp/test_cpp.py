@@ -390,6 +390,25 @@ CASES = [
      '  std::cout << "map " << s << " " << m.size() << " " << m[1] << m[2] << m[3] << std::endl;\n'
      '  return 0; }\n',
      "", "list 312 3\nset 123 3 10\nmap 123 3 abc\n", 0),
+    ("conversion-ops",
+     '#include <iostream>\n'
+     'struct A {\n'
+     '  int v;\n'
+     '  A(int x = 0) : v(x) {}\n'
+     '  operator int() const;\n'
+     '  explicit operator bool() const { return v != 0; }\n'
+     '};\n'
+     'A::operator int() const { return v * 3; }\n'
+     'struct D : A { D(int x) : A(x) {} };\n'
+     'int takeInt(int x) { return x + 2; }\n'
+     'int main() {\n'
+     '  D d(14);\n'
+     '  int x = d;\n'
+     '  A a(5);\n'
+     '  std::cout << x << " " << takeInt(a) << " " << (a + 1) << " " << (a == 15) << std::endl;\n'
+     '  if (d) std::cout << "T" << std::endl;\n'
+     '  return 0; }\n',
+     "", "42 17 16 1\nT\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

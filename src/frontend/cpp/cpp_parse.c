@@ -522,6 +522,7 @@ static CppExpr *parse_expr(bool allow_comma);
 static CppExpr *parse_assign_expr(void);
 static CppStmt *parse_stmt(void);
 static CppExpr *parse_static_assert_tail(int line, char *msg, size_t msgcap);
+static bool try_parse_conversion_type(CppType *out);
 static void check_static_assert_now(CppExpr *cond, const char *msg, int line);
 static CppStmt *new_stmt(int kind, int line);
 static void stmt_push(CppStmt *parent, CppStmt *child);
@@ -1101,7 +1102,7 @@ static bool is_type_start_word(const char *s) {
         "void", "bool", "char", "short", "int", "long", "float", "double",
         "signed", "unsigned", "wchar_t", "char8_t", "char16_t", "char32_t",
         "const", "constexpr", "static", "typedef", "extern", "inline",
-        "virtual", "friend", "mutable", "volatile", "register", "auto",
+        "virtual", "friend", "mutable", "volatile", "register", "auto", "explicit",
         "struct", "union", "enum", "class", "typename", NULL
     };
     for (int i = 0; words[i]; i++)
@@ -2126,8 +2127,19 @@ static void parse_aggregate_members(CppStruct *s) {
         char mname[256];
         snprintf(mname, sizeof(mname), "%s", cur()->text);
         advance();
-        if (!strcmp(mname, "operator"))
-            append_operator_name(mname, sizeof(mname));
+        bool is_conv_member = false;
+        if (!strcmp(mname, "operator")) {
+            CppType ct;
+            if (try_parse_conversion_type(&ct)) {
+                char key[128];
+                elem_key(&ct, key, sizeof(key));
+                snprintf(mname, sizeof(mname), "operator#%s", key);
+                type = ct;
+                is_conv_member = true;
+            } else {
+                append_operator_name(mname, sizeof(mname));
+            }
+        }
         if (flags.is_typedef) {
             if (cur()->kind == TOP_LPAREN)
                 cpp_die(cur()->line, "function-type typedef members are not supported yet");
@@ -2166,23 +2178,32 @@ static void parse_aggregate_members(CppStruct *s) {
             if (accept(TOP_ASSIGN)) {
                 advance(); /* 0 / default / delete */
                 expect(TOP_SEMI, "';' after member function declaration");
-                register_member_function(s, type, mname, false, params, np, var,
+                {
+                    CppFunction *rfn = register_member_function(s, type, mname, false, params, np, var,
                                          NULL, false, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
+                    if (is_conv_member) rfn->is_conversion = true;
+                }
                 continue;
             }
             if (cur()->kind == TOP_SEMI) {
                 advance();
-                register_member_function(s, type, mname, false, params, np, var,
+                {
+                    CppFunction *rfn = register_member_function(s, type, mname, false, params, np, var,
                                          NULL, false, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
+                    if (is_conv_member) rfn->is_conversion = true;
+                }
                 continue;
             }
             if (cur()->kind == TOP_LBRACE) {
                 CppStmt *body = parse_stmt();
-                register_member_function(s, type, mname, false, params, np, var,
+                {
+                    CppFunction *rfn = register_member_function(s, type, mname, false, params, np, var,
                                          body, true, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
+                    if (is_conv_member) rfn->is_conversion = true;
+                }
                 continue;
             }
             cpp_die(cur()->line, "expected member function body or ';'");
@@ -2393,6 +2414,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             continue;
         }
         if (!strcmp(w, "static")) { flags->is_static = true; advance(); seen = true; continue; }
+        if (!strcmp(w, "explicit")) { advance(); seen = true; continue; }
         if (!strcmp(w, "typedef")) { flags->is_typedef = true; advance(); seen = true; continue; }
         if (!strcmp(w, "virtual")) {
             flags->is_virtual = true;
@@ -3038,7 +3060,33 @@ typedef struct {
     bool variadic;
     CppExpr *size_exprs[CPP_MAX_DIMS];
     int nsize;
+    bool is_conv;
+    CppType conv_type;
 } Declarator;
+
+/* Speculatively parse a conversion-operator target type at the cursor
+ * (just after `operator`). On success the cursor sits at '(' and *out
+ * holds the target type; on failure the cursor is restored. */
+static bool try_parse_conversion_type(CppType *out) {
+    int save = tok_pos;
+    SpecFlags fl;
+    memset(&fl, 0, sizeof(fl));
+    bool defined = false;
+    CppType t = parse_decl_type(&fl, &defined);
+    while (accept(TOP_STAR)) { t.ptr++; accept_ident("const"); }
+    if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; }
+    else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
+    if (tok_pos == save ||
+        (t.struct_id < 0 && t.base == TY_VOID && t.ptr == 0 && !t.is_ref)) {
+        tok_pos = save;
+        return false;
+    }
+    /* a lone identifier that is not a type name consumed nothing */
+    if (!defined && tok_pos == save) { tok_pos = save; return false; }
+    if (cur()->kind != TOP_LPAREN) { tok_pos = save; return false; }
+    *out = t;
+    return true;
+}
 
 static void parse_declarator(Declarator *d, bool allow_function) {
     memset(d, 0, sizeof(*d));
@@ -3115,14 +3163,40 @@ static void parse_declarator(Declarator *d, bool allow_function) {
             cpp_die(cur()->line, "expected declarator name");
         snprintf(d->name, sizeof(d->name), "%s", cur()->text);
         advance();
-        if (!strcmp(d->name, "operator"))
-            append_operator_name(d->name, sizeof(d->name));
+        if (!strcmp(d->name, "operator")) {
+            CppType ct;
+            if (try_parse_conversion_type(&ct)) {
+                char key[128];
+                elem_key(&ct, key, sizeof(key));
+                snprintf(d->name, sizeof(d->name), "operator#%s", key);
+                d->is_conv = true;
+                d->conv_type = ct;
+            } else {
+                append_operator_name(d->name, sizeof(d->name));
+            }
+        }
         while (cur()->kind == TOP_COLONCOLON) {
             advance();
             if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected name after '::'");
+            bool seg_is_operator = !strcmp(cur()->text, "operator");
             strncat(d->name, "::", sizeof(d->name) - strlen(d->name) - 1);
             strncat(d->name, cur()->text, sizeof(d->name) - strlen(d->name) - 1);
             advance();
+            if (seg_is_operator) {
+                CppType ct;
+                if (try_parse_conversion_type(&ct)) {
+                    char key[128];
+                    elem_key(&ct, key, sizeof(key));
+                    strncat(d->name, "#", sizeof(d->name) - strlen(d->name) - 1);
+                    strncat(d->name, key, sizeof(d->name) - strlen(d->name) - 1);
+                    d->is_conv = true;
+                    d->conv_type = ct;
+                    break;
+                }
+                append_operator_name(d->name, sizeof(d->name));
+                /* append_operator_name appended after "operator" text
+                 * already present; symbolic ops need no break */
+            }
         }
     }
 suffixes:
@@ -3952,6 +4026,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     ret.ptr += d->type.ptr;
     ret.is_ref = d->type.is_ref;
     ret.ndims = 0;
+    if (d->is_conv) ret = d->conv_type;
     if (is_ctor) ret = cpp_type_scalar(TY_VOID);
     /* find or create (methods carry an implicit this parameter in the
      * signature so in-class and out-of-line declarations mangle alike) */
@@ -3999,6 +4074,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
                 existing->defaulted = true;
                 existing->defined = true;
             }
+            if (d->is_conv) existing->is_conversion = true;
             return;
         }
     }
@@ -4020,6 +4096,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
         snprintf(fn->params[0].name, sizeof(fn->params[0].name), "this");
     }
     fn->variadic = d->variadic;
+    fn->is_conversion = d->is_conv;
     for (int i = 0; i < d->nparams; i++) fn->params[i + this_off] = d->params[i];
     fn->body = body;
     fn->defined = has_body || (pure_or_defaulted && is_ctor);
@@ -4048,6 +4125,33 @@ static void parse_general_decl(void) {
     CppType base = parse_decl_type(&flags, &defined);
     if (tok_pos == save) cpp_die(cur()->line, "expected declaration");
     if (accept(TOP_SEMI)) return; /* standalone type definition */
+    /* out-of-line conversion operator: S::operator T(params) ... */
+    if (base.struct_id >= 0 && cur()->kind == TOP_COLONCOLON &&
+        tok_at(1)->kind == TOP_IDENT &&
+        !strcmp(tok_at(1)->text, "operator")) {
+        int savep = tok_pos;
+        advance(); /* :: */
+        advance(); /* operator */
+        CppType ct;
+        if (!try_parse_conversion_type(&ct)) {
+            tok_pos = savep;
+        } else {
+            Declarator d;
+            memset(&d, 0, sizeof(d));
+            char key[128];
+            elem_key(&ct, key, sizeof(key));
+            snprintf(d.name, sizeof(d.name), "%s::operator#%s",
+                     P->structs[base.struct_id].name, key);
+            d.type = cpp_type_scalar(TY_VOID);
+            d.is_function = true;
+            d.is_conv = true;
+            d.conv_type = ct;
+            parse_params(d.params, &d.nparams, &d.variadic);
+            accept_ident("const");
+            register_function_from(&d, base, &flags);
+            return;
+        }
+    }
     /* out-of-line constructor with no return type: S::S(params) ... */
     if (base.struct_id >= 0 && cur()->kind == TOP_COLONCOLON &&
         tok_at(1)->kind == TOP_IDENT &&
