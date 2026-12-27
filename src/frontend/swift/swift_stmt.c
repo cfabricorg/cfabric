@@ -33,7 +33,7 @@ static int sw_managed_case(SwiftParser *p, const SwEnumCase *ec) {
 int sw_managed_type(SwiftParser *p, int type) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
-    if (t.kind == SW_T_ENUMERATED) return sw_managed_type(p, t.ref);
+    if (t.kind == SW_T_ENUMERATED || t.kind == SW_T_LAZY_COMPACT) return sw_managed_type(p, t.ref);
     if (sw_objc_kind(t.kind)) return 1;
     if (t.kind == SW_T_VALUE_ARRAY) {
         if (p->checking_refs[type]) return 0;
@@ -83,7 +83,7 @@ static void sw_array_refs(SwiftParser *p, int type, const uint16_t *words, int r
 static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwnership op, int line) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
-    if (t.kind == SW_T_ENUMERATED) return sw_refs(p, t.ref, words, op, line);
+    if (t.kind == SW_T_ENUMERATED || t.kind == SW_T_LAZY_COMPACT) return sw_refs(p, t.ref, words, op, line);
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT) {
         /* Absent optionals carry a zero-filled payload. */
         return sw_refs(p, t.inner, words + 1, op, line);

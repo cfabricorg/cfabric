@@ -4647,6 +4647,11 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
         }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_LAZY_COMPACT ||
+            (!strcmp(field, "lazy") && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY)))) {
+            v = sw_lazy_member(p, v, field, line);
+            continue;
+        }
         if (sw_is_optional(p, v.type) && (!strcmp(field, "map") || !strcmp(field, "flatMap"))) {
             v = sw_optional_transform(p, v, field[0] == 'f', line);
             continue;

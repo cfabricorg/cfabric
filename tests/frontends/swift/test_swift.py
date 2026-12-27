@@ -8762,6 +8762,24 @@ print(row.parts.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_lazy_first():
+    source = r"""func visit(_ n: Int) -> Int? {
+    print(n)
+    return n == 1 ? nil : n
+}
+let values = [1,2,3,4]
+let view = values.lazy.compactMap { n -> Int? in visit(n) }
+print(0)
+print(view.first(where: { $0 == 3 }) ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\n1\n2\n3\n3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12151,6 +12169,7 @@ def run_fast_tier(s2_cases):
     check_getter_switch()
     check_static_self_call()
     check_remove_where()
+    check_lazy_first()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

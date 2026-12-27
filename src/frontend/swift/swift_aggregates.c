@@ -1868,10 +1868,11 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     return out;
 }
 
-SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) {
-    int reverse = op == SW_LAST_INDEX;
+static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int line,
+                               SwLexer *first, int backwards, unsigned visible) {
+    int reverse = op == SW_LAST_INDEX || backwards;
     int all = op == SW_ALL_SATISFY;
-    int search = reverse || op == SW_FIRST_INDEX || all;
+    int search = op == SW_LAST_INDEX || op == SW_FIRST_INDEX || all;
     int accumulator = SW_TYPE_INVALID;
     unsigned result = 0;
     if (op == SW_REDUCE) {
@@ -1948,6 +1949,11 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
             item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
     }
     unsigned saved = p->var_count;
+    char hidden[SW_MAX_VARS];
+    for (unsigned k = visible; k < saved; k++) {
+        hidden[k] = p->vars[k].name[0];
+        p->vars[k].name[0] = 0;
+    }
     SwCleanup scope;
     sw_cleanup_begin(p, &scope);
     uint32_t rejected = UINT32_MAX;
@@ -1995,6 +2001,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         if (declared >= 0) value = sw_convert(p, value, declared, line);
         sw_expect_sym(p, "}");
     }
+    for (unsigned k = visible; k < saved; k++) p->vars[k].name[0] = hidden[k];
     if (parens) sw_expect_sym(p, ")");
     if (search || op == SW_REDUCE) {
         if (op == SW_REDUCE) {
@@ -2047,12 +2054,33 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         value.n--;
         memmove(value.w, value.w + 1, value.n * sizeof(value.w[0]));
     }
+    if (first) {
+        p->lex = *first;
+        int wrapped = sw_accept_sym(p, "(");
+        if (wrapped) {
+            sw_expect_word(p, "where");
+            sw_expect_sym(p, ":");
+        }
+        if (wrapped || !strcmp(p->lex.t.text, "{")) {
+            sw_expect_sym(p, "{");
+            char param[48] = "$0";
+            (void)sw_transform_parameter(p, param);
+            for (unsigned k = saved; k < p->var_count; k++) p->vars[k].name[0] = 0;
+            sw_transform_binding(p, param, value, line);
+            SwVal predicate = sw_transform_body(p, SW_TYPE_BOOL, value.type, line);
+            sw_expect_sym(p, "}");
+            if (wrapped) sw_expect_sym(p, ")");
+            uint16_t match = sw_bool_wire(p, predicate, "first predicate", line);
+            sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+        }
+        *first = p->lex;
+    }
     int type = dict && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
     if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
     value = sw_copy_aggregate_field(p, value, value.type, line);
     uint16_t n = sw_read_slot(count);
     sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, store);
-    sw_write_slot(base, sw_field_arena_alloc_words(p, sw_element_offset(input.w[1], value.n), line));
+    sw_write_slot(base, sw_field_arena_alloc_words(p, first ? sw_const(value.n) : sw_element_offset(input.w[1], value.n), line));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, store);
     uint16_t dest = sw_array_elem_addr(p, sw_read_slot(base), sw_element_offset(n, value.n), line);
     for (int j = 0; j < value.n; j++)
@@ -2063,7 +2091,8 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     p->var_count = saved;
     if (rejected != UINT32_MAX) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, rejected);
     sw_cleanup_end(p, &scope, line);
-    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    if (first) sw_node(OP_BRNZ, 0, 0, sw_read_slot(count), WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(index, sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     SwVal out = {.type = type, .n = 2, .w = {sw_read_slot(base), sw_read_slot(count)}};
@@ -2071,6 +2100,46 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     return out;
 }
 
+
+SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) {
+    return sw_transform_loop(p, input, op, line, NULL, 0, p->var_count);
+}
+
+/* Delay lowering until a consumer supplies traversal order and a stopping
+ * condition. The view owns the original array and borrows lexical bindings. */
+SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
+    if (!strcmp(field, "lazy")) {
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "compactMap");
+        if (p->lazy_count == SW_MAX_FUNCS) sw_die(line, "too many lazy transforms");
+        int site = p->lazy_count++;
+        p->lazy[site].body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        p->lazy[site].core = p->core;
+        p->lazy[site].scope = p->var_count;
+        sw_skip_block(p);
+        input.type = sw_type_intern(p, SW_T_LAZY_COMPACT, input.type, site);
+        return input;
+    }
+    int reverse = !strcmp(field, "reversed");
+    if (reverse) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+    } else if (strcmp(field, "first")) sw_die(line, "unsupported lazy compactMap consumer '%s'", field);
+    SwType view = p->types[input.type];
+    int site = view.inner;
+    unsigned outer = p->lazy[site].scope;
+    if (p->lazy[site].core != p->core || outer > p->var_count)
+        sw_die(line, "lazy compactMap escaped its defining scope");
+    SwLexer consumer = p->lex;
+    SwSave body = p->lazy[site].body;
+    p->lex.pos = body.pos;
+    p->lex.t = body.t;
+    p->lex.line = body.line;
+    input.type = view.ref;
+    SwVal items = sw_transform_loop(p, input, SW_COMPACT_MAP, line, reverse ? NULL : &consumer, reverse, outer);
+    p->lex = consumer;
+    return reverse ? items : sw_array_first_last(p, items, 0, 0, line);
+}
 
 static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, uint16_t *position, int line) {
     SwType type = p->types[dict.type];
