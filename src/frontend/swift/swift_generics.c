@@ -734,6 +734,7 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
     f->ret_type = sw_subst_type(p, g->ret_type, types, g->ntypes);
     if (plain >= 0) f->ret_type = p->types[f->ret_type].inner;
     f->flat_arity = flat;
+    f->has_result = g->has_result;
     f->inout_mask = g->inout_mask;
     f->is_mutating = g->is_mutating;
     if (flat > MAX_CALL_ARGS)

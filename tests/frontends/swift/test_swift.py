@@ -3225,6 +3225,17 @@ print(settings.enabled, counter.value)
             r = compiler(first, second)
             assert r.returncode != 0 and "private" in r.stderr, r.stderr
 
+def check_implicit_generic():
+    source = r"""struct Store {
+    func copy<T>(_ value: T) -> T { value }
+}
+print(Store().copy(42))
+print(Store().copy("saved"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\nsaved\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6307,6 +6318,7 @@ def run_fast_tier(s2_cases):
     check_case_names()
     check_enum_methods()
     check_filesetter()
+    check_implicit_generic()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
