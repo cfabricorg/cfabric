@@ -828,6 +828,13 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
             return comptime_scalar_condition(p, comptime_binding_name(binding, subject.line));
         }
     }
+    if (!binding && kind(p) == '.' && p->core) {
+        int id = find_local(p, subject.text);
+        if (id >= 0 && p->locals[id].literal_path) {
+            VStaticValue text = {.type = VT_STRING, .value.string = p->locals[id].literal_path - 1};
+            if (fold_string_chain(p, &text)) return comptime_scalar_condition(p, text);
+        }
+    }
     if (!binding && kind(p) == '.' && (!p->core || find_local(p, subject.text) < 0)) {
         const VConstant *constant = find_constant(current_module(p), subject.text);
         if (constant && constant->type == VT_STRING && !runtime_constant(constant))
@@ -1034,13 +1041,85 @@ static bool comptime_match(VParser *p, VJoin *join, bool file_scope) {
     return terminates;
 }
 
+/* Re-read pool offsets after lowering each iteration: both the literal
+ * store and the body may move the pool. */
+static bool comptime_string_loop(VParser *p, VToken name, uint32_t source) {
+    v_advance(&p->lex);
+    expect(p, '.', "'.' before string collection");
+    VToken method = expect(p, V_NAME, "a string collection");
+    bool words = cf_str_eq(method.text, CF_STR_LIT("fields"));
+    bool any = cf_str_eq(method.text, CF_STR_LIT("split_any"));
+    if (!words && !any && !cf_str_eq(method.text, CF_STR_LIT("split")))
+        cf_die(method.line, "V: expected fields, split or split_any");
+    expect(p, '(', "'(' after string collection");
+    VStaticValue sep = words ? comptime_text(CF_STR_LIT(" \t\n\v\f\r"), method.line) : comptime_scalar(p);
+    expect(p, ')', "')' after separator");
+    if (sep.type != VT_STRING || binary_literal_size(source) || binary_literal_size(sep.value.string))
+        cf_die(method.line, "V: expected compile-time text for splitting");
+    VLexer body = p->lex, after = body;
+    skip_block(&after);
+    size_t n = strlen(g_cf.str_pool + source), step = strlen(g_cf.str_pool + sep.value.string);
+    if (!step) cf_die(method.line, "V: empty compile-time separator");
+    bool terminated = false;
+    for (size_t pos = 0; pos <= n && !terminated;) {
+        const char *s = g_cf.str_pool + source, *set = g_cf.str_pool + sep.value.string;
+        if (words) {
+            pos += strspn(s + pos, set);
+            if (pos == n) break;
+        }
+        const char *end = words || any ? strpbrk(s + pos, set) : strstr(s + pos, set);
+        size_t stop = end ? (size_t)(end - s) : n;
+        uint32_t part = cf_reserve_literal(stop - pos + 1);
+        memcpy(g_cf.str_pool + part, g_cf.str_pool + source + pos, stop - pos);
+        g_cf.str_pool[part + stop - pos] = 0;
+        int outer = p->local;
+        p->block_depth++;
+        store_local(p, name, false, literal(p, part));
+        p->block_depth--;
+        p->lex = body;
+        terminated = block(p, NULL);
+        p->local = outer;
+        pos = stop + (words || any ? 1 : step);
+    }
+    p->lex = after;
+    return terminated;
+}
+
 static bool comptime_field_loop(VParser *p) {
     VToken name = expect(p, V_NAME, "a compile-time loop variable");
     expect(p, V_IN, "'in' after compile-time loop variable");
     const VComptimeField *parent = kind(p) == V_NAME ? find_comptime_binding(p, token(p).text) : NULL;
     VType type = VT_VOID;
     int local = kind(p) == V_NAME && peek(p) == '.' ? find_local(p, token(p).text) : -1;
-    if (parent) v_advance(&p->lex);
+    if (kind(p) == V_STRING || kind(p) == V_RAWSTRING)
+        return comptime_string_loop(p, name, store_v_literal(token(p)));
+    if (local >= 0 && p->locals[local].literal_path && peek(p) == '.') {
+        VLexer method = p->lex;
+        v_advance(&method);
+        v_advance(&method);
+        v_advance(&method);
+        if (method.token.kind == '(')
+            return comptime_string_loop(p, name, p->locals[local].literal_path - 1);
+    }
+    if (!parent && local < 0 && kind(p) == V_NAME && peek(p) == '.') {
+        const VConstant *source = find_constant(current_module(p), token(p).text);
+        if (source && source->type == VT_STRING && !runtime_constant(source))
+            return comptime_string_loop(p, name, source->value.string);
+    }
+    const VFunction *function = NULL;
+    if (!parent && local < 0 && kind(p) == V_NAME && peek(p) == '.') {
+        CfStr subject = token(p).text;
+        int id = -1;
+        if (p->bindings && callback_type(bound_type(p, subject))) {
+            const VTypeBindings *bindings = &type_bindings.data[p->bindings - 1];
+            for (unsigned i = 0; i < bindings->params.count; i++)
+                if (cf_str_eq(subject, bindings->params.names[i])) id = (int)bindings->callback_sources[i] - 1;
+        } else if (!bound_type(p, subject)) {
+            id = find_function(p, current_module(p), subject, VT_VOID);
+        }
+        if (id >= 0) function = &functions[id];
+    }
+    if (parent || function) v_advance(&p->lex);
     else if (local >= 0) {
         type = method_receiver_type(p->locals[local].type);
         v_advance(&p->lex);
@@ -1056,7 +1135,8 @@ static bool comptime_field_loop(VParser *p) {
             member = expect(p, V_NAME, "a compile-time collection");
         }
     }
-    bool parameters = parent && parent->method && parameter_collection(member.text);
+    const VFunction *signature = parent ? parent->method : function;
+    bool parameters = signature && parameter_collection(member.text);
     bool methods = cf_str_eq(member.text, CF_STR_LIT("methods"));
     if (!methods) type = comptime_base_type(type);
     bool values = cf_str_eq(member.text, CF_STR_LIT("values"));
@@ -1072,7 +1152,11 @@ static bool comptime_field_loop(VParser *p) {
     const VNamedType *enumeration = values || attributes ? enum_definition(type) : NULL;
     size_t first = 0, count = record ? record->field_count : 0;
     if (parameters) {
-        count = parent->method->param_count - 1;
+        first = signature->receiver != VT_VOID;
+        count = signature->param_count - first;
+    } else if (function && attributes) {
+        first = function->attributes.start;
+        count = function->attributes.count;
     } else if (parent) {
         if (!attributes || (!parent->field && !parent->enum_type && !parent->method))
             cf_die(member.line, "V: expected field, method or enum value attributes");
@@ -1102,7 +1186,7 @@ static bool comptime_field_loop(VParser *p) {
     for (size_t i = 0; i < count && !terminates; i++) {
         VField parameter;
         if (parameters) {
-            parameter = reflected_parameter(parent->method, (unsigned)i + 1);
+            parameter = reflected_parameter(signature, (unsigned)(first + i));
             binding.parameter = true;
             binding.field = &parameter;
         } else if (methods) {

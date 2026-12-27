@@ -1604,6 +1604,11 @@ static void register_constant(VParser *p, bool public, bool markused) {
                 skip_initializer_suffix(p, name.line);
             }
         }
+    } else if (kind(p) == V_FN || (kind(p) == '[' && peek(p) == ']')) {
+        entry.expression = expression;
+        skip_alias_target(p);
+        skip_block(&p->lex);
+        skip_initializer_suffix(p, name.line);
     } else if (kind(p) == '?' && peek(p) == V_NAME) {
         entry.expression = expression;
         v_advance(&p->lex);
@@ -1672,7 +1677,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
             member = expect_member_name(p, "a static method name");
         }
         bool generic = type_application_followed_by(p->lex, '(');
-        if (generic) v_skip_group(&p->lex, '[');
+        if (generic || type_application_followed_by(p->lex, '{')) v_skip_group(&p->lex, '[');
         if (take(p, '(')) {
             bool parameterless = !generic && kind(p) == ')';
             skip_constant_args(p);

@@ -18,6 +18,8 @@ typedef struct {
     uint16_t file, module;
     uint8_t explicit_count, explicit_slots[V_MAX_TYPE_PARAMS];
     uint8_t receiver_params, receiver_slots[V_MAX_TYPE_PARAMS];
+    enum { V_DIRECT_ARG, V_ARRAY_ITEM, V_MAP_KEY, V_MAP_VALUE } component[V_MAX_TYPE_PARAMS];
+    VType exact_receiver;
     bool public;
 } VGenericFunction;
 
@@ -640,19 +642,27 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
         int record = find_generic_record(generic->module, generic->receiver);
         const VTypeParams *params = record < 0 ? NULL : &generic_records.data[record].type_params;
         unsigned bracket_depth = 1, slot = 0;
-        bool first_token = true;
+        bool first_token = true, array = false, map = false;
         while (bracket_depth && kind(p)) {
             VToken arg = token(p);
             /* A repeated receiver parameter shadows an unrelated module type. */
             bool declared = params && slot < params->count && cf_str_eq(params->names[slot], arg.text);
-            if (bracket_depth == 1 && first_token && arg.kind == V_NAME && isupper((unsigned char)arg.text.ptr[0]) &&
+            if (first_token) {
+                array = arg.kind == '[' && peek(p) == ']';
+                map = arg.kind == V_NAME && cf_str_eq(arg.text, CF_STR_LIT("map")) && peek(p) == '[';
+            }
+            if (((bracket_depth == 1 && (first_token || array || map)) || (bracket_depth == 2 && map)) &&
+                arg.kind == V_NAME && isupper((unsigned char)arg.text.ptr[0]) &&
                 (peek(p) == ',' || peek(p) == ']') &&
                 (declared || (!builtin_type(arg) && !find_alias(V_BUILTIN_NAMESPACE, arg.text) &&
                     !find_alias(generic->module, arg.text) && !find_record(generic->module, arg.text) &&
                     find_generic_record(generic->module, arg.text) < 0 &&
                     v_find_import(&p->program->files[p->file], arg.text, true) < 0)) &&
                 parameter_index(&generic->type_params, arg.text) < 0) {
-                if (slot >= V_MAX_TYPE_PARAMS) cf_die(arg.line, "V: too many generic receiver parameters");
+                if (slot >= V_MAX_TYPE_PARAMS || generic->type_params.count == V_MAX_TYPE_PARAMS)
+                    cf_die(arg.line, "V: too many generic receiver parameters");
+                generic->component[generic->type_params.count] = array ? V_ARRAY_ITEM :
+                    map ? (bracket_depth == 2 ? V_MAP_KEY : V_MAP_VALUE) : V_DIRECT_ARG;
                 generic->receiver_slots[generic->type_params.count] = (uint8_t)slot;
                 generic->type_params.names[generic->type_params.count++] = arg.text;
             }
@@ -715,6 +725,18 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
         p->lex = generic.declaration;
         return false;
     }
+    if (has_receiver && !generic.receiver_params && !generic.collection_receiver) {
+        VLexer saved = p->lex;
+        p->lex = generic.declaration;
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        if (shared_modifier(p)) v_advance(&p->lex);
+        else take(p, V_MUT);
+        v_advance(&p->lex);
+        take(p, '&');
+        if (peek(p) == '[') generic.exact_receiver = parse_type(p);
+        p->lex = saved;
+    }
     generic.parameters = p->lex;
     if (attrs.export_name.len || (!has_receiver && !generic.owner.len &&
         (cf_str_eq(name.text, CF_STR_LIT("main")) || cf_str_eq(name.text, CF_STR_LIT("init")))))
@@ -723,7 +745,8 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
     for (; i < generic_functions.count; i++) {
         const VGenericFunction *other = &generic_functions.data[i];
         if (other->module == generic.module && cf_str_eq(other->name, generic.name) &&
-            other->collection_receiver == generic.collection_receiver &&
+            other->collection_receiver == generic.collection_receiver && other->exact_receiver == generic.exact_receiver &&
+            !memcmp(other->component, generic.component, sizeof(generic.component)) &&
             cf_str_eq(other->receiver, generic.receiver) && cf_str_eq(other->owner, generic.owner)) {
             if (!v_source_override(p->program->files[other->file].path, p->program->files[p->file].path))
                 cf_die(name.line, "V: duplicate generic function '%.*s'", CF_STR_FMT(generic.name));
@@ -812,6 +835,9 @@ static VType inference_array_call(VParser *p, VType type, VToken member, VLexer 
 
 static VType inference_scalar_method(VParser *p, VType type, VToken member) {
     if (underlying(type) == VT_STRING) {
+        VStringSearch search = string_search_method(member.text);
+        if (search == V_STRING_PREFIX || search == V_STRING_SUFFIX || search == V_STRING_CONTAINS ||
+            search == V_STRING_CONTAINS_BYTE) return VT_BOOL;
         if (cf_str_eq(member.text, CF_STR_LIT("count"))) return VT_INT;
         if (string_trim_method(member.text) || cf_str_eq(member.text, CF_STR_LIT("replace_once")) ||
             cf_str_eq(member.text, CF_STR_LIT("replace")) || cf_str_eq(member.text, CF_STR_LIT("all_before")) ||
@@ -1707,6 +1733,12 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                     if (!literal_types[index] || actual.type == VT_F64) literal_types[index] = actual.type;
                 } else if (infer_value && !bindings->types[index]) {
                     bindings->types[index] = actual.type;
+                    if (!evaluated && callback_type(actual.type) && argument.token.kind == V_NAME &&
+                        (next.token.kind == ',' || next.token.kind == ')') &&
+                        (!p->core || find_local(p, argument.token.text) < 0)) {
+                        int id = find_function(p, current_module(p), argument.token.text, VT_VOID);
+                        if (id >= 0) bindings->callback_sources[index] = (uint16_t)(id + 1);
+                    }
                 }
             }
             while (argument.token.kind && argument.token.kind != ',' && argument.token.kind != ')') {
@@ -1760,6 +1792,8 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
 
 #include "comptime_types.inc"
 
+static bool bind_receiver_types(VType receiver, const VGenericFunction *generic, VTypeBindings *bindings);
+
 static int find_generic_function(uint16_t module, CfStr name, VType receiver, CfStr owner) {
     CfStr receiver_name = {0};
     const VRecord *record = record_type(receiver) ? record_of(receiver) : NULL;
@@ -1771,13 +1805,24 @@ static int find_generic_function(uint16_t module, CfStr name, VType receiver, Cf
     else if (array_type(receiver) || map_type(receiver)) collection = receiver;
     else if (record) receiver_name = record->generic
         ? generic_records.data[record->generic - 1].name : cf_str_cstr(record->name);
+    int match = -1;
     for (size_t index = 0; index < generic_functions.count; index++) {
         const VGenericFunction *candidate = &generic_functions.data[index];
         if (candidate->module == module && cf_str_eq(candidate->name, name) &&
             candidate->collection_receiver == collection &&
-            cf_str_eq(candidate->receiver, receiver_name) && cf_str_eq(candidate->owner, owner)) return (int)index;
+            cf_str_eq(candidate->receiver, receiver_name) && cf_str_eq(candidate->owner, owner)) {
+            if (candidate->exact_receiver) {
+                if (candidate->exact_receiver == receiver) return (int)index;
+                continue;
+            }
+            VTypeBindings bindings = {.params = candidate->type_params};
+            if (!bind_receiver_types(receiver, candidate, &bindings)) continue;
+            if (match < 0) match = (int)index;
+            for (unsigned j = 0; j < candidate->receiver_params; j++)
+                if (candidate->component[j] != V_DIRECT_ARG) match = (int)index;
+        }
     }
-    return -1;
+    return match;
 }
 
 static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, VType receiver) {
@@ -1810,7 +1855,15 @@ static bool bind_receiver_types(VType receiver, const VGenericFunction *generic,
     for (uint8_t i = 0; i < generic->receiver_params; i++) {
         uint8_t slot = generic->receiver_slots[i];
         if (slot >= source->params.count) return false;
-        bindings->types[i] = source->types[slot];
+        VType actual = source->types[slot];
+        if (generic->component[i] == V_ARRAY_ITEM) {
+            if (!array_type(actual) || array_of(actual).length) return false;
+            actual = array_of(actual).element;
+        } else if (generic->component[i] == V_MAP_KEY || generic->component[i] == V_MAP_VALUE) {
+            if (!map_type(actual)) return false;
+            actual = array_of(record_of(actual)->fields[generic->component[i] == V_MAP_VALUE].type).element;
+        }
+        bindings->types[i] = actual;
     }
     return true;
 }
@@ -1898,7 +1951,9 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
         const VFunction *function = &functions[i];
         if (function->generic == index + 1 && function->receiver == receiver &&
             !memcmp(type_bindings.data[function->bindings - 1].types, bindings.types,
-                    bindings.params.count * sizeof(*bindings.types))) return (int)i;
+                    bindings.params.count * sizeof(*bindings.types)) &&
+            !memcmp(type_bindings.data[function->bindings - 1].callback_sources, bindings.callback_sources,
+                    bindings.params.count * sizeof(*bindings.callback_sources))) return (int)i;
     }
     VLexer after = p->lex;
     uint16_t file = p->file, caller_bindings = p->bindings;

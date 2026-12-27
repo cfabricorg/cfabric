@@ -86,6 +86,8 @@ typedef struct {
 typedef struct {
     VTypeParams params;
     VType types[V_MAX_TYPE_PARAMS];
+    /* A callback signature alone does not carry parameter names. */
+    uint16_t callback_sources[V_MAX_TYPE_PARAMS];
 } VTypeBindings;
 
 typedef struct {
@@ -10874,12 +10876,22 @@ static void release_record_fields(VParser *p, VValue value, VToken name) {
     p->depth--;
 }
 
+static bool fold_string_chain(VParser *p, VStaticValue *value);
+
 static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool receiving) {
     while (kind(p) == '.' || kind(p) == '[' || (kind(p) == '#' && peek(p) == '[') ||
            kind(p) == '(' || kind(p) == V_AS ||
            (!receiving && kind(p) == V_OR_BLOCK) || (kind(p) == '?' && option_type(value.type)) ||
            (kind(p) == '!' && result_type(value.type))) {
         if (token(p).text.ptr == p->assignment_selector) return value;
+        if (kind(p) == '.' && !p->lex.newline_before && value.type == VT_STRING && value.string_binding &&
+            value.string_binding != V_STRING_MEMBER && p->locals[value.string_binding - 1].literal_path) {
+            VStaticValue text = {.type = VT_STRING, .value.string = p->locals[value.string_binding - 1].literal_path - 1};
+            if (fold_string_chain(p, &text)) {
+                value = lower_static_value(p, text);
+                continue;
+            }
+        }
         if (word_token(token(p)) && peek(p) == ':') break;
         /* A shorthand enum key or element can follow a value without a comma. */
         if (kind(p) == '.' && (p->lex.newline_before ||
@@ -17473,7 +17485,9 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
             bool mutable = take(p, V_MUT);
             if (names) {
                 names[signature.count] = expect(p, V_NAME, "a callback parameter name").text;
-            } else if (kind(p) == V_NAME && (type_starts(peek(p)) || peek(p) == V_INCLUSIVE)) {
+            } else if (kind(p) == V_NAME && (type_starts(peek(p)) || peek(p) == V_INCLUSIVE) &&
+                       !(peek(p) == '[' && (cf_str_eq(token(p).text, CF_STR_LIT("map")) ||
+                                             find_generic_record(current_module(p), token(p).text) >= 0))) {
                 v_advance(&p->lex);
             }
             if (references && kind(p) == '&') set_parameter_bit(references, signature.count);
@@ -19839,7 +19853,8 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
     g_cf.diagnostic_file = scope->path;
     VType type;
     if (kind(p) == '&' || kind(p) == V_UNSAFE || kind(p) == '[' || kind(p) == '{' ||
-        kind(p) == '(' || kind(p) == V_IF) {
+        kind(p) == '(' || kind(p) == V_IF || kind(p) == V_FN || kind(p) == V_STRING ||
+        kind(p) == V_RAWSTRING || kind(p) == '?' || (kind(p) == V_NAME && peek(p) == '[')) {
         VLexer operand = p->lex;
         type = inference_expression(p, &operand, 1, 0).type;
         if (!type) cf_die(line(p), "V: cannot infer constant initializer type");
@@ -19951,6 +19966,12 @@ suffix:
         v_advance(&p->lex);
         VToken member = expect(p, V_NAME, "a constant field name");
         if (take(p, '(')) {
+            VType builtin = inference_scalar_method(p, type, member);
+            if (builtin) {
+                type = builtin;
+                skip_constant_args(p);
+                continue;
+            }
             int method = find_method(p, (VValue){.type = type}, member, true);
             if (method < 0) cf_die(member.line, "V: unknown constant initializer method '%.*s'", CF_STR_FMT(member.text));
             type = functions[method].result;

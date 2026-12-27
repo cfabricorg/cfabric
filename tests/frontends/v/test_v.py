@@ -1292,6 +1292,36 @@ pub fn selected() string { return 'c-choice' }
         )
 
 
+def test_generic_receiver_and_comptime_iteration():
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp) / "main.v"
+        main.write_text("""module main
+struct Box[T] {
+    value T
+}
+fn (b Box[[]T]) first() T {
+    return b.value[0]
+}
+fn sample(a int, b string) {}
+fn main() {
+    b := Box[[]int]{value: [7, 9]}
+    assert b.first() == 7
+    mut names := []string{}
+    $for param in sample.params {
+        names << param.name
+    }
+    assert names == ['a', 'b']
+    source := '  a b  '
+    mut words := []string{}
+    $for word in source.fields() {
+        words << word
+    }
+    assert words == names
+}
+""")
+        run(CFABRIC, main)
+
+
 def test_constant_strings_and_method_attributes():
     with tempfile.TemporaryDirectory() as tmp:
         main = Path(tmp) / "main.v"
@@ -7925,6 +7955,7 @@ def main():
     test_arch_source_overrides()
     test_reachable_imports()
     test_platform_conditions()
+    test_generic_receiver_and_comptime_iteration()
     test_constant_strings_and_method_attributes()
     test_source_location_literals()
     test_template_and_embedded_file()
