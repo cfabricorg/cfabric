@@ -2223,6 +2223,22 @@ print(min(a,b).label, max(a,b).label)
     r = compiler("--lang=swift", "-e", "print(min(1))")
     assert r.returncode != 0 and "at least two" in r.stderr, r.stderr
 
+def check_qualified_error():
+    source = r"""import Foundation
+struct Store {
+    struct Error: Swift.Error, LocalizedError, Sendable {
+        let errorDescription: String?
+        init(_ text: String) { self.errorDescription = text }
+    }
+}
+func status(_ error: any Swift.Error) -> Int { 42 }
+let failure = Store.Error("missing")
+print(status(failure), failure.errorDescription ?? "")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42 missing\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5240,6 +5256,7 @@ def run_fast_tier(s2_cases):
     check_class_array_defaults()
     check_data_append()
     check_minimum_maximum()
+    check_qualified_error()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

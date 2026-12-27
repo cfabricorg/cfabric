@@ -11,16 +11,18 @@ static int sw_encoding_protocol(const char *name) {
 SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) {
     SwProtocol *pr = sw_protocol_find(p, name);
     int localized = p->imports_foundation && !strcmp(name, "LocalizedError");
-    if (pr || (!localized && strcmp(name, "Identifiable"))) return pr;
+    int error = !strcmp(name, "Error");
+    if (pr || (!error && !localized && strcmp(name, "Identifiable"))) return pr;
     if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
     int idx = p->protocol_count++;
     pr = &p->protocols[idx];
     strcpy(pr->name, name);
     pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
     pr->decl_line = line;
+    if (error) return pr;
     if (localized) {
-        int error = sw_named_type(p, "Error");
-        pr->parents[pr->nparents++] = p->types[error].ref;
+        SwProtocol *parent = sw_protocol_requirement(p, "Error", line);
+        pr->parents[pr->nparents++] = (int)(parent - p->protocols);
         static const char *names[] = {"errorDescription", "failureReason", "recoverySuggestion", "helpAnchor"};
         for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
             SwProtoProp *prop = &pr->props[pr->nprops++];
@@ -49,6 +51,10 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         int pline = p->lex.t.line;
         snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (!strcmp(pname, "Swift") && sw_accept_sym(p, ".")) {
+            sw_expect_word(p, "Error");
+            strcpy(pname, "Error");
+        }
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
         int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||

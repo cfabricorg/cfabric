@@ -109,14 +109,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         if (!strcmp(p->protocols[i].name, name)) return p->protocols[i].type_id;
     if (p->imports_foundation && !strcmp(name, "LocalizedError"))
         return sw_protocol_requirement(p, name, p->lex.line)->type_id;
-    if (!strcmp(name, "Error")) {
-        if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(p->lex.line, "too many protocols");
-        int idx = p->protocol_count++;
-        SwProtocol *pr = &p->protocols[idx];
-        strcpy(pr->name, name);
-        pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
-        return pr->type_id;
-    }
+    if (!strcmp(name, "Error")) return sw_protocol_requirement(p, name, p->lex.line)->type_id;
     for (int i = 0; i < p->actor_count; i++)
         if (!strcmp(p->actors[i].name, name)) return p->actors[i].type_id;
     for (int i = 0; i < p->module_alias_count; i++)
@@ -1154,6 +1147,17 @@ int sw_parse_type(SwiftParser *p) {
     int existential = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any");
     if (existential) {
         sw_next(&p->lex);
+    }
+    SwLexer qualified = p->lex;
+    int swift_error = 0;
+    if (qualified.t.kind == SW_ID && !strcmp(qualified.t.text, "Swift")) {
+        sw_next(&qualified);
+        if (qualified.t.kind == SW_SYM && !strcmp(qualified.t.text, ".")) {
+            sw_next(&qualified);
+            swift_error = qualified.t.kind == SW_ID && !strcmp(qualified.t.text, "Error");
+        }
+    }
+    if (existential && !swift_error) {
         /* Explicit any identifies a protocol even when its declaration
          * follows a stored property that uses it. */
         if (p->collecting_declarations && p->lex.t.kind == SW_ID &&
@@ -1167,7 +1171,12 @@ int sw_parse_type(SwiftParser *p) {
             pr->unresolved_line = line;
         }
     }
-    int t = sw_parse_base_type(p);
+    int t;
+    if (swift_error) {
+        p->lex = qualified;
+        sw_next(&p->lex);
+        t = sw_protocol_requirement(p, "Error", line)->type_id;
+    } else t = sw_parse_base_type(p);
     if (existential && !sw_is_protocol(p, t))
         sw_die(line, "'any' requires a protocol type");
     if (existential) p->protocols[p->types[t].ref].existential_line = line;
