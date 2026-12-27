@@ -447,7 +447,7 @@ static int sw_init_argument(SwLexer *lex, const char *label) {
     return !strcmp(label, "_");
 }
 
-static unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int indirect, int line) {
+unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int indirect, int line) {
     if (indirect) {
         uint16_t address = sw_stack_buffer(p, value->n * 8);
         for (int i = 0; i < value->n; i++)

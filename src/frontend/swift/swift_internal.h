@@ -284,7 +284,6 @@ typedef struct {
     SwInitializer *initializers, *string_literal_init;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
-    int emitting_json;
     SwSave encoder_body;
     char encoder_name[48];
     int encode_nil[SW_MAX_STRUCT_FIELDS];
@@ -340,7 +339,6 @@ typedef struct {
     int string_raw, integer_raw, case_iterable, coding_key, codable, decodable, equatable, hashable, decl_line;
     int emitting_print;
     SwFunc *encoder;
-    unsigned json_core;
     SwInitializer *initializers;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
     int nmethods;
@@ -609,6 +607,7 @@ typedef struct {
     char entry_name[SW_FUNCTION_NAME_SIZE];
     int type_count;
     int pending_dict_line[SW_MAX_TYPES];
+    unsigned json_core[SW_MAX_TYPES];
     unsigned decode_core[SW_MAX_TYPES];
     unsigned array_refs[2][SW_MAX_TYPES];
     unsigned char checking_refs[SW_MAX_TYPES];
@@ -1055,6 +1054,7 @@ static inline int sw_value_arg_count(int words) {
     return sw_indirect_value(words) ? 1 : words;
 }
 
+unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int indirect, int line);
 unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int line);
 uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);

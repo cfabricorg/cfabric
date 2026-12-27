@@ -7492,6 +7492,24 @@ print(b.names == a.names, b.names.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_recursive_json_struct():
+    source = r"""import Foundation
+struct Tree: Codable {
+    let name: String
+    let children: [Tree]
+}
+let leaf = Tree(name: "a", children: [])
+let tree = Tree(name: "b", children: [leaf, leaf])
+print(try JSONEncoder().encode(tree).count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "79\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10808,6 +10826,7 @@ def run_fast_tier(s2_cases):
     check_local_observer_copy()
     check_json_object()
     check_json_sets()
+    check_recursive_json_struct()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -218,6 +218,21 @@ static void json_method_field(SwiftParser *p, SwStruct *sd, int i, SwVal value,
     for (int j = 0; j < field->n; j++) field->w[j] = sw_read_slot(slots[j]);
 }
 
+static void json_call_encoder(SwiftParser *p, SwVal *data, SwVal v, unsigned success, uint16_t strategy, int line) {
+    int header = p->json_date_strategy ? 3 : 2;
+    if (!p->json_core[v.type]) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many encoding functions");
+        p->json_core[v.type] = g_cf.core_count++;
+    }
+    uint16_t args[MAX_CALL_ARGS] = {data->w[0], data->w[1]};
+    if (p->json_date_strategy) args[2] = strategy == WIRE_NONE ? sw_const(0) : strategy;
+    unsigned count = sw_pack_value(p, &v, args + header, v.n + header > MAX_CALL_ARGS, line);
+    uint16_t end = sw_call_flat(p, p->json_core[v.type], args, count + header, SW_TYPE_INT, NULL, 0, line).w[0];
+    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, end, sw_const(0), WIRE_NONE, 0);
+    sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
+    data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, end, data->w[1], valid, 0);
+}
+
 static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, uint16_t strategy, int line) {
     SwType t = p->types[v.type];
     if (t.kind == SW_T_URL) {
@@ -317,97 +332,8 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
         return;
     }
     if (t.kind == SW_T_STRUCT) {
-        SwStruct *sd = &p->structs[t.ref];
-        if (!sd->codable) sw_die(line, "JSONEncoder requires a Codable struct");
-        if (sd->emitting_json) sw_die(line, "recursive struct encoding is unsupported");
-        sd->emitting_json = 1;
-        if (sd->raw_init && !sd->encoder_body.line) {
-            json_write(p, data, sw_struct_field(p, v, 0), success, strategy, line);
-            sd->emitting_json = 0;
-            return;
-        }
-        unsigned before = 0;
-        uint32_t rejected = 0;
-        if (sd->encode_guard) {
-            before = sw_new_slot(p->core);
-            sw_write_slot(before, data->w[1]);
-            rejected = cf_new_label(line);
-            uint16_t tag = v.w[sd->field_off[sd->encode_guard - 1]];
-            uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(0), WIRE_NONE, 0);
-            sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
-            sw_node(OP_BRZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, rejected);
-        }
-        if (sd->encode_getter) {
-            SwVal payload = sw_value_call_method(p, v.type, sd->name, sd->encode_getter, v, line);
-            json_write(p, data, payload, success, strategy, line);
-        } else if (sd->encode_single) {
-            json_write(p, data, sw_struct_field(p, v, sd->encode_single - 1), success, strategy, line);
-        } else {
-            json_text(p, data, "{", line);
-            uint16_t start = data->w[1];
-            int emitted = 0, definite = 0;
-            int count = sd->encoder_body.line ? sd->encode_count : sd->nfields;
-            for (int write = 0; write < count; write++) {
-                int i = sd->encoder_body.line ? sd->encode_order[write] : write;
-                int key_index = i < 0 ? -i - 1 : sd->key_index[i];
-                if (sd->coding_keys && key_index < 0) continue;
-                int ft = i < 0 ? SW_TYPE_INT : sd->fields[i].type;
-                int offset = i < 0 ? 0 : sd->field_off[i];
-                int condition = i < 0 ? SW_ENCODE_ALWAYS : sd->encode_if[i];
-                int omit_nil = sw_is_optional(p, ft) && !sd->encode_nil[i];
-                unsigned pos = 0;
-                uint32_t skip = 0;
-                if (omit_nil || condition) {
-                    pos = sw_new_slot(p->core);
-                    skip = cf_new_label(line);
-                    sw_write_slot(pos, data->w[1]);
-                    sw_node(OP_BRZ, 0, 0, v.w[offset + (condition == SW_ENCODE_NONEMPTY)], WIRE_NONE, WIRE_NONE, skip);
-                }
-                if (omit_nil) {
-                    ft = p->types[ft].inner;
-                    offset++;
-                }
-                if (definite) json_text(p, data, ",", line);
-                else if (emitted) {
-                    /* Until a required field is written the object may still be empty. */
-                    uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                                             data->w[1], start, WIRE_NONE, 0);
-                    json_text(p, data, ",", line);
-                    data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, start, data->w[1], empty, 0);
-                }
-                emitted++;
-                if (!omit_nil && !condition) definite = 1;
-                if (sd->coding_keys) {
-                    SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
-                    SwEnumCase *key = &keys->cases[key_index];
-                    json_string(p, data, sw_string_value(p, key->raw, key->raw_len, line), line);
-                    json_text(p, data, ":", line);
-                } else {
-                    char key[64];
-                    snprintf(key, sizeof(key), "\"%s\":", sd->fields[i].name);
-                    json_text(p, data, key, line);
-                }
-                SwVal field = {.type = ft, .n = sw_type_nvals(p, ft)};
-                if (i < 0) field.w[0] = sw_const(sd->encode_integer[key_index]);
-                else {
-                    for (int j = 0; j < field.n; j++) field.w[j] = v.w[offset + j];
-                    if (sd->encode_method[i]) json_method_field(p, sd, i, v, &field, success, line);
-                }
-                json_write(p, data, field, success, strategy, line);
-                if (omit_nil || condition) {
-                    sw_write_slot(pos, data->w[1]);
-                    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
-                    data->w[1] = sw_read_slot(pos);
-                }
-            }
-            json_text(p, data, "}", line);
-        }
-        if (sd->encode_guard) {
-            sw_write_slot(before, data->w[1]);
-            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, rejected);
-            data->w[1] = sw_read_slot(before);
-        }
-        sd->emitting_json = 0;
+        if (!p->structs[t.ref].codable) sw_die(line, "JSONEncoder requires a Codable struct");
+        json_call_encoder(p, data, v, success, strategy, line);
         return;
     }
     if (t.kind == SW_T_ENUM) {
@@ -434,19 +360,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
             return;
         }
         if (!en->string_raw) {
-            int header = p->json_date_strategy ? 3 : 2;
-            if (v.n + header > MAX_CALL_ARGS) sw_die(line, "too many enum encoding arguments");
-            if (!en->json_core) {
-                if (g_cf.core_count == MAX_CORES) sw_die(line, "too many encoding functions");
-                en->json_core = g_cf.core_count++;
-            }
-            uint16_t args[SW_MAX_WIRES + 3] = {data->w[0], data->w[1]};
-            if (p->json_date_strategy) args[2] = strategy == WIRE_NONE ? sw_const(0) : strategy;
-            for (int j = 0; j < v.n; j++) args[j + header] = v.w[j];
-            uint16_t end = sw_call_flat(p, en->json_core, args, v.n + header, SW_TYPE_INT, NULL, 0, line).w[0];
-            uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, end, sw_const(0), WIRE_NONE, 0);
-            sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
-            data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, end, data->w[1], valid, 0);
+            json_call_encoder(p, data, v, success, strategy, line);
             return;
         }
         json_string(p, data, sw_enum_raw_string(p, v, line), line);
@@ -534,25 +448,117 @@ SwVal sw_json_encode(SwiftParser *p, SwVal encoder, int line) {
     return sw_effect_result(p, out, p->try_mode, line);
 }
 
+static void json_write_struct(SwiftParser *p, SwVal *data, SwVal v, unsigned success, uint16_t strategy, int line) {
+    SwStruct *sd = &p->structs[p->types[v.type].ref];
+    if (sd->raw_init && !sd->encoder_body.line) {
+        json_write(p, data, sw_struct_field(p, v, 0), success, strategy, line);
+        return;
+    }
+    unsigned before = 0;
+    uint32_t rejected = 0;
+    if (sd->encode_guard) {
+        before = sw_new_slot(p->core);
+        sw_write_slot(before, data->w[1]);
+        rejected = cf_new_label(line);
+        uint16_t tag = v.w[sd->field_off[sd->encode_guard - 1]];
+        uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(0), WIRE_NONE, 0);
+        sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
+        sw_node(OP_BRZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, rejected);
+    }
+    if (sd->encode_getter) {
+        SwVal payload = sw_value_call_method(p, v.type, sd->name, sd->encode_getter, v, line);
+        json_write(p, data, payload, success, strategy, line);
+    } else if (sd->encode_single) {
+        json_write(p, data, sw_struct_field(p, v, sd->encode_single - 1), success, strategy, line);
+    } else {
+        json_text(p, data, "{", line);
+        uint16_t start = data->w[1];
+        int emitted = 0, definite = 0;
+        int count = sd->encoder_body.line ? sd->encode_count : sd->nfields;
+        for (int write = 0; write < count; write++) {
+            int i = sd->encoder_body.line ? sd->encode_order[write] : write;
+            int key_index = i < 0 ? -i - 1 : sd->key_index[i];
+            if (sd->coding_keys && key_index < 0) continue;
+            int ft = i < 0 ? SW_TYPE_INT : sd->fields[i].type;
+            int offset = i < 0 ? 0 : sd->field_off[i];
+            int condition = i < 0 ? SW_ENCODE_ALWAYS : sd->encode_if[i];
+            int omit_nil = sw_is_optional(p, ft) && !sd->encode_nil[i];
+            unsigned pos = 0;
+            uint32_t skip = 0;
+            if (omit_nil || condition) {
+                pos = sw_new_slot(p->core);
+                skip = cf_new_label(line);
+                sw_write_slot(pos, data->w[1]);
+                sw_node(OP_BRZ, 0, 0, v.w[offset + (condition == SW_ENCODE_NONEMPTY)], WIRE_NONE, WIRE_NONE, skip);
+            }
+            if (omit_nil) {
+                ft = p->types[ft].inner;
+                offset++;
+            }
+            if (definite) json_text(p, data, ",", line);
+            else if (emitted) {
+                /* Until a required field is written the object may still be empty. */
+                uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                         data->w[1], start, WIRE_NONE, 0);
+                json_text(p, data, ",", line);
+                data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, start, data->w[1], empty, 0);
+            }
+            emitted++;
+            if (!omit_nil && !condition) definite = 1;
+            if (sd->coding_keys) {
+                SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
+                SwEnumCase *key = &keys->cases[key_index];
+                json_string(p, data, sw_string_value(p, key->raw, key->raw_len, line), line);
+                json_text(p, data, ":", line);
+            } else {
+                char key[64];
+                snprintf(key, sizeof(key), "\"%s\":", sd->fields[i].name);
+                json_text(p, data, key, line);
+            }
+            SwVal field = {.type = ft, .n = sw_type_nvals(p, ft)};
+            if (i < 0) field.w[0] = sw_const(sd->encode_integer[key_index]);
+            else {
+                for (int j = 0; j < field.n; j++) field.w[j] = v.w[offset + j];
+                if (sd->encode_method[i]) json_method_field(p, sd, i, v, &field, success, line);
+            }
+            json_write(p, data, field, success, strategy, line);
+            if (omit_nil || condition) {
+                sw_write_slot(pos, data->w[1]);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+                data->w[1] = sw_read_slot(pos);
+            }
+        }
+        json_text(p, data, "}", line);
+    }
+    if (sd->encode_guard) {
+        sw_write_slot(before, data->w[1]);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, rejected);
+        data->w[1] = sw_read_slot(before);
+    }
+}
+
 /* Pass buffer and position down the tree. Each recursive call returns the
- * next position or -1 on encoding failure. A case may enqueue another enum. */
+ * next position or -1 on encoding failure. Fields can enqueue further types. */
 void sw_emit_json_encoders(SwiftParser *p) {
     IPCore *saved = p->core;
-    int emitted[SW_MAX_ENUMS] = {0};
+    int emitted[SW_MAX_TYPES] = {0};
     for (;;) {
         int i = 0;
-        while (i < p->enum_count && (!p->enums[i].json_core || emitted[i])) i++;
-        if (i == p->enum_count) break;
+        while (i < p->type_count && (!p->json_core[i] || emitted[i])) i++;
+        if (i == p->type_count) break;
         emitted[i] = 1;
-        SwEnum *en = &p->enums[i];
-        int line = en->decl_line;
-        IPCore *core = &g_cf.cores[en->json_core];
+        SwType t = p->types[i];
+        SwEnum *en = t.kind == SW_T_ENUM ? &p->enums[t.ref] : NULL;
+        int line = en ? en->decl_line : p->structs[t.ref].decl_line;
+        IPCore *core = &g_cf.cores[p->json_core[i]];
         cf_reset_core(core);
         snprintf(core->name, sizeof(core->name), "__swift_json_%d", i);
         core->is_static = core->is_defined = true;
         core->ret_type = (CType){.base = TY_I64};
         int header = p->json_date_strategy ? 3 : 2;
-        core->num_params = sw_type_nvals(p, en->type_id) + header;
+        SwVal v = {.type = i, .n = sw_type_nvals(p, i)};
+        int indirect = v.n + header > MAX_CALL_ARGS;
+        core->num_params = (indirect ? 1 : v.n) + header;
         core->param_offset = cf_reserve_param_types(core->num_params);
         for (int j = 0; j < core->num_params; j++) {
             g_cf.param_types[core->param_offset + j] = (CType){.base = TY_I64};
@@ -562,54 +568,65 @@ void sw_emit_json_encoders(SwiftParser *p) {
         core->start_node = g_cf.node_count;
         unsigned success = sw_new_slot(core);
         sw_write_slot(success, sw_const(1));
-        uint16_t tag = sw_read_slot(header);
-        for (int j = 0; j < en->ncases; j++) {
-            SwEnumCase *ec = &en->cases[j];
-            uint32_t next = cf_new_label(line);
-            uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(j), WIRE_NONE, 0);
-            sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+        uint16_t base = indirect ? sw_read_slot(header) : WIRE_NONE;
+        for (int j = 0; j < v.n; j++)
+            v.w[j] = indirect ? sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, j * 8)
+                              : sw_read_slot(header + j);
+        if (!en) {
             SwVal data = {.n = 2, .w = {sw_read_slot(0), sw_read_slot(1)}};
-            char key[64];
-            snprintf(key, sizeof(key), "{\"%s\":{", ec->name);
-            json_text(p, &data, key, line);
-            uint16_t start = data.w[1];
-            for (int k = 0; k < ec->nfields; k++) {
-                int type = ec->field_types[k];
-                int at = header + 1 + ec->field_off[k];
-                int optional = sw_is_optional(p, type);
-                unsigned pos = 0;
-                uint32_t skip = 0;
-                if (optional) {
-                    pos = sw_new_slot(core);
-                    skip = cf_new_label(line);
-                    sw_write_slot(pos, data.w[1]);
-                    sw_node(OP_BRZ, 0, 0, sw_read_slot(at++), WIRE_NONE, WIRE_NONE, skip);
-                    type = p->types[type].inner;
-                }
-                if (k) {
-                    uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, data.w[1], start, WIRE_NONE, 0);
-                    json_text(p, &data, ",", line);
-                    data.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, start, data.w[1], empty, 0);
-                }
-                if (ec->field_names[k][0])
-                    snprintf(key, sizeof(key), "\"%s\":", ec->field_names[k]);
-                else snprintf(key, sizeof(key), "\"_%d\":", k);
-                json_text(p, &data, key, line);
-                SwVal value = {.type = type, .n = sw_type_nvals(p, type)};
-                for (int n = 0; n < value.n; n++) value.w[n] = sw_read_slot(at + n);
-                json_write(p, &data, value, success, p->json_date_strategy ? sw_read_slot(2) : WIRE_NONE, line);
-                if (optional) {
-                    sw_write_slot(pos, data.w[1]);
-                    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
-                    data.w[1] = sw_read_slot(pos);
-                }
-            }
-            json_text(p, &data, "}}", line);
+            json_write_struct(p, &data, v, success, p->json_date_strategy ? sw_read_slot(2) : WIRE_NONE, line);
             uint16_t end = sw_node(OP_MUX, FLAG_PURE, 0, data.w[1], sw_const(-1), sw_read_slot(success), 0);
             sw_node(OP_RET, 0, 0, end, WIRE_NONE, WIRE_NONE, 0);
-            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        } else {
+            uint16_t tag = v.w[0];
+            for (int j = 0; j < en->ncases; j++) {
+                SwEnumCase *ec = &en->cases[j];
+                uint32_t next = cf_new_label(line);
+                uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(j), WIRE_NONE, 0);
+                sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+                SwVal data = {.n = 2, .w = {sw_read_slot(0), sw_read_slot(1)}};
+                char key[64];
+                snprintf(key, sizeof(key), "{\"%s\":{", ec->name);
+                json_text(p, &data, key, line);
+                uint16_t start = data.w[1];
+                for (int k = 0; k < ec->nfields; k++) {
+                    int type = ec->field_types[k];
+                    int at = 1 + ec->field_off[k];
+                    int optional = sw_is_optional(p, type);
+                    unsigned pos = 0;
+                    uint32_t skip = 0;
+                    if (optional) {
+                        pos = sw_new_slot(core);
+                        skip = cf_new_label(line);
+                        sw_write_slot(pos, data.w[1]);
+                        sw_node(OP_BRZ, 0, 0, v.w[at++], WIRE_NONE, WIRE_NONE, skip);
+                        type = p->types[type].inner;
+                    }
+                    if (k) {
+                        uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, data.w[1], start, WIRE_NONE, 0);
+                        json_text(p, &data, ",", line);
+                        data.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, start, data.w[1], empty, 0);
+                    }
+                    if (ec->field_names[k][0])
+                        snprintf(key, sizeof(key), "\"%s\":", ec->field_names[k]);
+                    else snprintf(key, sizeof(key), "\"_%d\":", k);
+                    json_text(p, &data, key, line);
+                    SwVal value = {.type = type, .n = sw_type_nvals(p, type)};
+                    for (int n = 0; n < value.n; n++) value.w[n] = v.w[at + n];
+                    json_write(p, &data, value, success, p->json_date_strategy ? sw_read_slot(2) : WIRE_NONE, line);
+                    if (optional) {
+                        sw_write_slot(pos, data.w[1]);
+                        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+                        data.w[1] = sw_read_slot(pos);
+                    }
+                }
+                json_text(p, &data, "}}", line);
+                uint16_t end = sw_node(OP_MUX, FLAG_PURE, 0, data.w[1], sw_const(-1), sw_read_slot(success), 0);
+                sw_node(OP_RET, 0, 0, end, WIRE_NONE, WIRE_NONE, 0);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+            }
+            sw_node(OP_RET, 0, 0, sw_const(-1), WIRE_NONE, WIRE_NONE, 0);
         }
-        sw_node(OP_RET, 0, 0, sw_const(-1), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
         sw_batch_boundary();
     }
