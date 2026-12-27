@@ -1081,7 +1081,7 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
     }
 }
 
-static int actor_value_type(SwiftParser *p, int type) {
+int sw_actor_value_type(SwiftParser *p, int type) {
     unsigned char seen[SW_MAX_TYPES] = {0};
     return sw_actor_payload(p, type, seen);
 }
@@ -1092,7 +1092,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
     if (m->is_getter) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
             sw_die(line, "computed property '%s' is not callable", m->name);
-        if (!actor_value_type(p, m->ret_type) || sw_type_nvals(p, m->ret_type) > SW_MAX_WIRES ||
+        if (!sw_actor_value_type(p, m->ret_type) || sw_type_nvals(p, m->ret_type) > SW_MAX_WIRES ||
             ((g_cf.cli_flags & CLI_VERILOG) && m->ret_type != SW_TYPE_INT))
             sw_die(line, "unsupported actor getter result for '%s'", m->name);
         *nargs = 0;
@@ -1140,7 +1140,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
         sw_die(line, "generic actor method result must be Int");
     for (int i = 0; i < f->nparams; i++) {
         int type = sw_subst_type(p, g->ptypes[i], types, g->ntypes);
-        if (!actor_value_type(p, type)) sw_die(line, "unsupported generic actor argument type");
+        if (!sw_actor_value_type(p, type)) sw_die(line, "unsupported generic actor argument type");
         f->ptypes[i] = type;
     }
     return id;
@@ -1156,10 +1156,10 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                ac->name, expected, nargs);
     unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
-        if (p->types[f->ptypes[i]].kind == SW_T_VALUE_ARRAY && !actor_value_type(p, f->ptypes[i]))
+        if (p->types[f->ptypes[i]].kind == SW_T_VALUE_ARRAY && !sw_actor_value_type(p, f->ptypes[i]))
             sw_die(line, "unsupported actor array argument payload");
         if ((sw_is_struct(p, f->ptypes[i]) || sw_is_enum(p, f->ptypes[i])) &&
-            !actor_value_type(p, f->ptypes[i]))
+            !sw_actor_value_type(p, f->ptypes[i]))
             sw_die(line, "unsupported actor %s argument payload", sw_is_enum(p, f->ptypes[i]) ? "enum" : "struct");
         SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
         /* A queued call can outlive a mutable String's current contents. */

@@ -1576,7 +1576,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     if (p->sig_has_result) ret_type = sw_parse_type(p);
     else if (effects) ret_type = sw_type_intern(p, SW_T_UNIT, 0, 0);
     if (effects) {
-        if (sw_type_nvals(p, ret_type) >= SW_MAX_WIRES)
+        if (!sw_is_actor(p, p->type_scope) && sw_type_nvals(p, ret_type) >= SW_MAX_WIRES)
             sw_die(line, "async or throwing return exceeds the wire limit");
         ret_type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, ret_type);
     }
@@ -2107,6 +2107,8 @@ static int sw_static_type(SwiftParser *p, SwStaticLet *item) {
     return item->type;
 }
 
+static void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int line);
+
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->nstatic_lets; i++)
         if (p->static_lets[i].init_core) sw_static_type(p, &p->static_lets[i]);
@@ -2207,7 +2209,10 @@ void sw_resolve_protocols(SwiftParser *p) {
         SwActor *ac = &p->actors[ai];
         for (int mi = 0; mi < ac->nmethods; mi++) {
             SwFunc *m = &ac->methods[mi];
-            if (!m->is_generic) continue;
+            if (!m->is_generic) {
+                if (!m->is_getter) sw_actor_check_result(p, ac, m, m->body_line);
+                continue;
+            }
             p->lex.pos = m->body_pos;
             p->lex.line = m->body_line;
             p->lex.t = m->body_tok;
@@ -2918,14 +2923,19 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
         }
         sw_die(line, "actor '%s' %s parameters must be Int or native structs, enums, URLs, strings or callbacks", ac->name, kind);
     }
-    if (f == &ac->init || f->ret_type == SW_TYPE_INT) return;
+}
+
+static void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int line) {
+    if (f->ret_type == SW_TYPE_INT) return;
     if (!(g_cf.cli_flags & CLI_VERILOG)) {
         int type = f->ret_type;
         if (p->types[type].kind == SW_T_EFFECT_RESULT) type = p->types[type].inner;
         if (type == SW_TYPE_STRING || p->types[type].kind == SW_T_UNIT ||
-            (sw_type_nvals(p, f->ret_type) <= SW_MAX_WIRES && sw_actor_value_result(p, type))) return;
+            (sw_type_nvals(p, f->ret_type) <= SW_MAX_WIRES &&
+             (sw_actor_value_result(p, type) ||
+              (sw_is_struct(p, type) && sw_actor_value_type(p, type))))) return;
     }
-    sw_die(line, "actor '%s' %s return type must be Int or a supported native value", ac->name, kind);
+    sw_die(line, "actor '%s' method return type must be Int or a supported native value", ac->name);
 }
 
 

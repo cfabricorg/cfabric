@@ -1094,6 +1094,20 @@ print(await r.count([]))
     assert r.returncode == 0 and r.stdout == "2 hello\n0\n", (r.stdout, r.stderr)
 
 
+def check_actor_late_result():
+    source = """struct Result: Sendable { let model: Model }
+actor Runtime {
+    func run() async -> Result { Result(model: Model(id: 7)) }
+}
+struct Model: Sendable { let id: Int }
+let r = Runtime()
+let result = await r.run()
+print(result.model.id)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4049,6 +4063,7 @@ def run_fast_tier(s2_cases):
     check_shared_capacity()
     check_actor_noop()
     check_actor_messages()
+    check_actor_late_result()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
