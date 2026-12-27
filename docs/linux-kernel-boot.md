@@ -462,7 +462,12 @@ are load-bearing — skipped folds leave calls to header-defined
 THP helpers whose definitions are never emitted
 (`undefined reference to copy_huge_pud` etc.), the same failure
 mode as the earlier reverted worklist attempt. `CF_FLOP_TRACE=1`
-prints per-core flop costs (>2 ms) for further work. A
+prints per-core flop costs (>2 ms) for further work. Process
+startup measured at ~0.5 ms (`cfabric --version`, exec+ld+init;
+~1.2 ms for a trivial `-c` compile), i.e. ~0.35 s over 700 TUs
+serially — fork-based workers to save startup alone are not
+worthwhile; batch workers only pay if they share parsed header
+state. A
 preprocessed-include cache (per-file pp text + macro-delta replay,
 consulted-set agreement, on-disk) was implemented and reverted:
 exact-state entries almost never re-hit across TUs because entry
