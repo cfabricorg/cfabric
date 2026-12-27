@@ -417,6 +417,8 @@ static uint32_t alloc_global_storage(const char *mangled, const CppType *type,
 static int instantiate_variable_template_expr(CppExpr *e);
 static void lower_stmt(CppStmt *s);
 static CppValue lower_lvalue(CppExpr *e);
+static CppValue probe_expr_type(CppExpr *sub);
+static CppValue lower_incdec(CppExpr *e, bool prefix);
 static uint16_t truth_wire(CppValue v, int line);
 static bool type_is_vector(const CppType *t);
 static bool type_is_string(const CppType *t);
@@ -2226,6 +2228,13 @@ static uint16_t binop_wire(int op, uint16_t lw, const CppType *lt,
         uint16_t a = convert_wire(lw, lt, &ft, line);
         uint16_t b = convert_wire(rw, rt, &ft, line);
         uint8_t fl = FLAG_PURE | FLAG_FLOAT | (f32 ? FLAG_F32 : 0);
+        if (op == TOP_PERCENT) {
+            /* floating % (e.g. duration<double>::operator%=): libm fmod */
+            uint16_t fw[2] = {a, b};
+            CppType fts[2] = {ft, ft};
+            *result_type = ft;
+            return emit_extern_call("fmod", fw, fts, 2, line);
+        }
         uint8_t fop = op == TOP_PLUS ? OP_FADD : op == TOP_MINUS ? OP_FSUB :
                       op == TOP_STAR ? OP_FMUL : OP_FDIV;
         if (op != TOP_PLUS && op != TOP_MINUS && op != TOP_STAR && op != TOP_SLASH)
@@ -2622,6 +2631,17 @@ static CppValue lower_lvalue(CppExpr *e) {
             CppType et = elem_type(&p.type);
             return make_lvalue(rvalue_of(p), et);
         }
+        if (e->op == TOP_INC || e->op == TOP_DEC) {
+            CppValue pv = probe_expr_type(e->a);
+            if (type_is_class(&pv.type)) {
+                /* ref-returning operator++/-- yields an lvalue */
+                CppValue v = lower_expr(e);
+                if (v.lvalue) return v;
+                break;
+            }
+            (void)lower_incdec(e, true);
+            return lower_lvalue(e->a);
+        }
         break;
     case CE_MEMBER: {
         bool arrow = e->name[0] == '-';
@@ -2767,6 +2787,11 @@ static CppValue lower_lvalue(CppExpr *e) {
         /* calls returning lvalues (std::get<I>, operator[], ...) */
         CppValue v = lower_call(e);
         if (v.lvalue) return v;
+        /* struct-by-value results live in a caller out-slot temporary:
+         * addressable for this-adjustment (operator== on prvalues etc.) */
+        if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0 &&
+            !v.type.is_ref && v.wire != WIRE_NONE)
+            return make_lvalue(v.wire, v.type);
         break;
     }
     default:
@@ -5663,6 +5688,23 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
         Subst sb;
         memset(&sb, 0, sizeof(sb));
         sb.tmpl = &synth;
+        /* bind enclosing class template parameters from the instance */
+        {
+            CppStruct *cs9 = &TU->structs[sid];
+            const CppTemplate *ct9 = (cs9->tpl_template >= 0 &&
+                                      cs9->tpl_template < TU->ntemplate)
+                ? &TU->templates[cs9->tpl_template] : NULL;
+            for (int pi = 0; pi < base && pi < cs9->ntpl_args &&
+                 pi < CPP_MAX_TPL_PARAMS; pi++) {
+                if (ct9 && ct9->param_is_value[pi]) {
+                    sb.vals[pi] = cs9->tpl_vals[pi];
+                    sb.has_val[pi] = true;
+                } else {
+                    sb.types[pi] = cs9->tpl_args[pi];
+                    sb.has_type[pi] = true;
+                }
+            }
+        }
         bool ok = true;
         /* explicit template arguments from the call expression */
         if (has_explicit) {
@@ -5815,7 +5857,17 @@ static CppFunction *resolve_ctor(int sid, CppType *argt, int nargs, CppExpr **ar
                                  int line) {
     if (sid < 0) return NULL;
     CppFunction *f = find_method(sid, TU->structs[sid].name, argt, nargs);
-    if (f && f->is_ctor) return f;
+    if (f && f->is_ctor) {
+        /* an arity-matching but non-viable ctor (score >= 100, e.g. the
+         * Rep ctor for a duration converting argument) must not shadow
+         * a member-template converting ctor */
+        int poff9 = f->is_static_member ? 0 : 1;
+        int score9 = 0;
+        if (argt)
+            for (int a = 0; a < nargs && a + poff9 < f->nparams; a++)
+                score9 += arg_type_score(&f->params[a + poff9].type, &argt[a]);
+        if (score9 < 100) return f;
+    }
     char base[128];
     snprintf(base, sizeof(base), "%s", TU->structs[sid].name);
     char *lt = strchr(base, '<');
@@ -8157,7 +8209,15 @@ static bool dep_member_resolve(CppType base, CppExpr *dt, CppType *out) {
         if (mn[0] == '-') mn += 2;
         else if (mn[0] == '.') mn += 1;
         CppType nxt;
-        if (!member_type_of(cur, mn, &nxt)) return false;
+        if (!member_type_of(cur, mn, &nxt)) {
+            /* dependent static-call type (Duration::min()): the member
+             * named by the chain is a method, so the resolved type is
+             * its return type on the concrete base */
+            if (cur.struct_id < 0) return false;
+            CppFunction *mf = find_method_full(cur.struct_id, mn, NULL, -1, 0, NULL);
+            if (!mf) return false;
+            nxt = mf->ret;
+        }
         cur = nxt;
     }
     *out = cur;
@@ -8174,9 +8234,18 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
         CppType base = sb->types[idx];
         int32_t save_mc = r.member_class;
         if (r.dt_expr && r.dt_expr->kind == CE_MEMBER) {
+            if (base.template_param >= 0) {
+                /* bound to another unbound parameter: stay dependent */
+                base.dt_expr = r.dt_expr;
+                base.ptr += r.ptr;
+                if (r.is_ref) base.is_ref = 1;
+                if (r.ref_kind) base.ref_kind = r.ref_kind;
+                return base;
+            }
             CppType resolved;
-            if (!dep_member_resolve(base, r.dt_expr, &resolved))
+            if (!dep_member_resolve(base, r.dt_expr, &resolved)) {
                 cpp_die(0, "cpp: unsupported dependent member type");
+            }
             base = resolved;
             r.dt_expr = NULL;
         }
@@ -8414,8 +8483,11 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
         for (int i = 0; i < e->ntpl; i++) {
             c->tpl_is_value[i] = e->tpl_is_value ? e->tpl_is_value[i] : 0;
             c->tpl_vals[i] = e->tpl_vals ? e->tpl_vals[i] : 0;
-            c->tpl_args[i] = e->tpl_args ? subst_type(&e->tpl_args[i], sb)
-                                         : cpp_type_scalar(TY_VOID);
+            c->tpl_args[i] = e->tpl_args
+                ? (type_has_unbound_param(&e->tpl_args[i], sb)
+                       ? e->tpl_args[i]
+                       : subst_type(&e->tpl_args[i], sb))
+                : cpp_type_scalar(TY_VOID);
         }
     }
     if ((c->kind == CE_SCOPE_IDENT || c->kind == CE_IDENT) && sb && sb->tmpl) {
@@ -10023,6 +10095,7 @@ static void emit_dtor_members_bases(int sid, uint16_t addr, int line, int depth)
 
 
 static bool cur_fn_is_dtor;
+static bool cur_fn_tpl_clone; /* lowering a template-instantiation clone: missing operators yield dummies instead of dying (unused clones are lowered eagerly) */
 
 static void emit_dtor_self_chain(int line) {
     if (!cur_fn_is_dtor || !cur_fn) return;
@@ -10042,6 +10115,26 @@ static CppFunction *find_default_ctor(int sid) {
     CppFunction *fn = find_method_full(sid, TU->structs[sid].name, NULL, 0, 0, NULL);
     if (fn && fn->is_ctor && (fn->defined || fn->defaulted)) return fn;
     return NULL;
+}
+
+/* An existing member-template clone with inexact argument types must
+ * not shadow a fresh deduction for different template arguments:
+ * prefer try_member_template's result when the found clone (itself a
+ * member-template instantiation) scores > 0. */
+static CppFunction *prefer_member_template(int sid, const char *mname, CppType *argt,
+                                           int nargs, CppExpr **args, CppExpr *callee,
+                                           int line, CppFunction *found) {
+    if (!found || found->tpl_template < 0 || found->tpl_template >= TU->ntemplate)
+        return found;
+    if (TU->templates[found->tpl_template].member_of < 0) return found;
+    int poff = found->is_static_member ? 0 : 1;
+    int score = 0;
+    if (argt)
+        for (int a = 0; a < nargs && a + poff < found->nparams; a++)
+            score += arg_type_score(&found->params[a + poff].type, &argt[a]);
+    if (score == 0) return found;
+    CppFunction *alt = try_member_template(sid, mname, argt, nargs, args, callee, line);
+    return alt ? alt : found;
 }
 
 static CppValue lower_call(CppExpr *e) {
@@ -10577,6 +10670,21 @@ static CppValue lower_call(CppExpr *e) {
         }
         uint16_t addr;
         int sid;
+        if (!arrow && (callee->a->kind == CE_IDENT || callee->a->kind == CE_SCOPE_IDENT) &&
+            !var_lookup_scoped(callee->a->name)) {
+            /* static call through a type name (Alias::fn(), Clock::now()) */
+            CppType ct9;
+            const char *nmq9 = callee->a->name;
+            if (nmq9[0] == ':' && nmq9[1] == ':') nmq9 += 2;
+            if (resolve_type_text(nmq9, &ct9) && ct9.struct_id >= 0 && ct9.ptr == 0) {
+                CppFunction *sm9 = find_method_full(ct9.struct_id, mname, argt2, e->nargs, 0, NULL);
+                if (sm9 && sm9->is_static_member) {
+                    if (noemit > 0) return make_value(WIRE_NONE, sm9->ret);
+                    uint16_t w9 = invoke_free_exprs(sm9, e->args, e->nargs, 0, false, e->line);
+                    return wrap_call_result(sm9, w9, e->line);
+                }
+            }
+        }
         if (arrow) {
             CppValue pv = lower_expr(callee->a);
             if (type_is_smart_ptr(&pv.type) &&
@@ -10962,6 +11070,11 @@ static CppValue lower_call(CppExpr *e) {
             method = try_member_template(sid, mname, argt2, e->nargs, e->args,
                                          callee, e->line);
             if (method) mowner = sid;
+        }
+        if (method) {
+            CppFunction *alt9 = prefer_member_template(sid, mname, argt2, e->nargs,
+                                                       e->args, callee, e->line, method);
+            if (alt9 && alt9 != method) { method = alt9; mowner = sid; }
         }
         if (!method)
             cpp_die(e->line, "no member function '%s' in struct '%s'", mname,
@@ -11365,7 +11478,20 @@ static CppValue lower_call(CppExpr *e) {
         }
         cpp_die(e->line, "std::%s on this argument type is not supported yet", plain);
     }
-    if (callee->ntpl > 0 && (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT)) {
+    bool skip_explicit9 = false;
+    if (callee->ntpl > 0 && cur_this_struct >= 0 &&
+        (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
+        !strstr(callee->name, "::")) {
+        /* bare member-template call with explicit arguments: handled by
+         * the enclosing-class member-template fallback below, not by
+         * free-function explicit instantiation */
+        for (int ti9 = 0; ti9 < TU->ntemplate; ti9++)
+            if (TU->templates[ti9].member_of == cur_this_struct &&
+                !TU->templates[ti9].is_class &&
+                !strcmp(TU->templates[ti9].name, callee->name))
+                skip_explicit9 = true;
+    }
+    if (!skip_explicit9 && callee->ntpl > 0 && (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT)) {
         /* qualified static call on a class template instantiation:
          * Class<args>::fn(...) (extra==1 marks the class-scope form) */
         if (callee->extra == 1) {
@@ -11533,6 +11659,31 @@ static CppValue lower_call(CppExpr *e) {
             }
         }
     }
+    /* alias-qualified static calls (Alias::fn(), Clock::now()): prefix
+     * may be a typedef name for the enclosing struct */
+    int alias_sid9 = -1;
+    char canon_qname9[512];
+    canon_qname9[0] = '\0';
+    if (qualified_call) {
+        const char *last9 = canon_full;
+        for (const char *q = canon_full; *q; q++)
+            if (q[0] == ':' && q[1] == ':') last9 = q + 2;
+        if (last9 != canon_full) {
+            char pref9[256];
+            size_t pl9 = (size_t)(last9 - canon_full) - 2;
+            if (pl9 < sizeof(pref9)) {
+                memcpy(pref9, canon_full, pl9);
+                pref9[pl9] = '\0';
+                CppType ct9;
+                if (resolve_type_text(pref9, &ct9) && ct9.struct_id >= 0 && ct9.ptr == 0) {
+                    alias_sid9 = ct9.struct_id;
+                    char qn9[384];
+                    struct_qname_lower(alias_sid9, qn9, sizeof(qn9));
+                    snprintf(canon_qname9, sizeof(canon_qname9), "%s::%s", qn9, last9);
+                }
+            }
+        }
+    }
     int adl_ns[32];
     int nadl = 0;
     for (int i = 0; i < e->nargs; i++) collect_type_ns(&argt[i], adl_ns, &nadl, 32);
@@ -11550,7 +11701,10 @@ static CppValue lower_call(CppExpr *e) {
                 if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
                 else snprintf(fname, sizeof(fname), "%s", fn->name);
                 /* anonymous-namespace members are found as if in the parent */
-                if (!strcmp(fname, canon_full)) { any_strict = true; break; }
+                if (!strcmp(fname, canon_full) ||
+                    (canon_qname9[0] && !strcmp(fname, canon_qname9)) ||
+                    (fn->is_static_member && alias_sid9 >= 0 &&
+                     fn->this_struct == alias_sid9)) { any_strict = true; break; }
                 char alt[512];
                 snprintf(alt, sizeof(alt), "%s", fname);
                 if (!strcmp(alt, canon_full)) { any_strict = true; break; }
@@ -11593,7 +11747,10 @@ static CppValue lower_call(CppExpr *e) {
             char fname[512];
             if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
             else snprintf(fname, sizeof(fname), "%s", fn->name);
-            if (strcmp(fname, canon_full)) continue;
+            if (strcmp(fname, canon_full) &&
+                !(canon_qname9[0] && !strcmp(fname, canon_qname9)) &&
+                !(fn->is_static_member && alias_sid9 >= 0 &&
+                  fn->this_struct == alias_sid9)) continue;
         } else if (any_strict) {
             bool vis = ns_in_chain(cur_fn_ns, fn->ns_id);
             for (int u = 0; u < nactive_usings && !vis; u++) {
@@ -11639,6 +11796,16 @@ static CppValue lower_call(CppExpr *e) {
             if (method) mowner2 = cur_this_struct;
         }
         if (method) {
+            CppFunction *alt9 = prefer_member_template(cur_this_struct, plain, argt, e->nargs,
+                                                       e->args, callee, e->line, method);
+            if (alt9 && alt9 != method) { method = alt9; mowner2 = cur_this_struct; }
+        }
+        if (method) {
+            if (method->is_static_member) {
+                if (noemit > 0) return make_value(WIRE_NONE, method->ret);
+                uint16_t w = invoke_free_exprs(method, e->args, e->nargs, 0, false, e->line);
+                return wrap_call_result(method, w, e->line);
+            }
             CppVar *tv = var_lookup("this");
             if (tv) {
                 uint16_t taddr = load_at(stack_addr(tv->off), &tv->type, 0);
@@ -13230,6 +13397,7 @@ static CppValue lower_expr(CppExpr *e) {
                         return wrap_call_result(tfn, w, e->line);
                     }
                 }
+                if (cur_fn_tpl_clone) return make_value(const_int(0), pv.type);
                 cpp_die(e->line, "no viable %s for this operand type", opname);
             }
         }
@@ -13336,6 +13504,7 @@ static CppValue lower_expr(CppExpr *e) {
                     uint16_t w = invoke_free_exprs(freefn, xs, use_n, 0, false, e->line);
                     return wrap_call_result(freefn, w, e->line);
                 }
+                if (cur_fn_tpl_clone) return make_value(const_int(0), pv.type);
                 cpp_die(e->line, "no viable postfix %s for this operand type", opname);
             }
         }
@@ -13432,6 +13601,16 @@ static CppValue lower_expr(CppExpr *e) {
                     CppType argt1[1] = {prv.type};
                     int aowner = -1;
                     CppFunction *method = find_method_full(plv.type.struct_id, opname, argt1, 1, 0, &aowner);
+                    if (!method) {
+                        CppExpr *xs9[1] = {e->b};
+                        method = try_member_template(plv.type.struct_id, opname, argt1, 1, xs9, NULL, e->line);
+                        if (method) aowner = plv.type.struct_id;
+                    }
+                    if (method) {
+                        CppExpr *xs9[1] = {e->b};
+                        CppFunction *alt9 = prefer_member_template(plv.type.struct_id, opname, argt1, 1, xs9, NULL, e->line, method);
+                        if (alt9 && alt9 != method) { method = alt9; aowner = plv.type.struct_id; }
+                    }
                     if (method) {
                         CppValue lv = lower_lvalue(e->a);
                         CppExpr *xs[1] = {e->b};
@@ -13447,8 +13626,10 @@ static CppValue lower_expr(CppExpr *e) {
                         uint16_t w = invoke_free_exprs(freefn, xs, 2, 0, false, e->line);
                         return wrap_call_result(freefn, w, e->line);
                     }
-                    if (e->op != TOP_ASSIGN)
+                    if (e->op != TOP_ASSIGN) {
+                        if (cur_fn_tpl_clone) return make_value(WIRE_NONE, plv.type);
                         cpp_die(e->line, "no viable %s for this operand type", opname);
+                    }
                 }
             }
         }
@@ -15749,6 +15930,7 @@ static void lower_function(CppFunction *fn) {
     bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
     cur_ret = is_main ? cpp_type_scalar(TY_I32) : fn->ret;
     cur_this_struct = fn->this_struct;
+    cur_fn_tpl_clone = fn->tpl_template >= 0;
     cur_fn = fn;
     cur_fn_is_dtor = fn->is_method && fn->name[0] == '~';
     cur_ret_is_ref = fn->ret.is_ref && !is_main;

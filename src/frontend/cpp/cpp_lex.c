@@ -529,7 +529,8 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "valarray") || !strcmp(hdr, "typeindex") ||
             !strcmp(hdr, "complex") || !strcmp(hdr, "utility") ||
             !strcmp(hdr, "functional") || !strcmp(hdr, "regex") ||
-            !strcmp(hdr, "atomic") || !strcmp(hdr, "random")) {
+            !strcmp(hdr, "atomic") || !strcmp(hdr, "chrono") ||
+            !strcmp(hdr, "condition_variable") || !strcmp(hdr, "random")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);
                 lex_push_frame(tcopy, tcopy, "", f->line);
@@ -538,6 +539,11 @@ static void lex_directive(LexFrame *f) {
             if (!macro_find("__CF_PRELUDE_LIMITS")) {
                 char *lcopy = strdup(cf_prelude_limits);
                 lex_push_frame(lcopy, lcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "condition_variable") && !macro_find("__CF_PRELUDE_CHRONO")) {
+                char *ccopy = strdup(cf_prelude_chrono);
+                lex_push_frame(ccopy, ccopy, "", f->line);
                 lex_frames[lex_nframes - 1].bol = true;
             }
             if (!strcmp(hdr, "random") && !macro_find("__CF_PRELUDE_CMATH")) {

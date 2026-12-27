@@ -5940,7 +5940,18 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (!strcmp(w, "typename")) { advance(); seen = true; continue; }
         }
+        bool chrono_prelude9 = false;
         if (!strcmp(w, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
+            tok_at(2)->kind == TOP_IDENT && !strcmp(tok_at(2)->text, "chrono") &&
+            tok_at(3)->kind == TOP_COLONCOLON && tok_at(4)->kind == TOP_IDENT) {
+            char qn9[300];
+            snprintf(qn9, sizeof(qn9), "std::chrono::%s", tok_at(4)->text);
+            chrono_prelude9 = cpp_find_class_template(qn9) >= 0 ||
+                              cpp_find_function_template(tok_at(4)->text) >= 0 ||
+                              typedef_find_scoped(tok_at(4)->text) != NULL ||
+                              struct_find_qname(qn9) >= 0;
+        }
+        if (!chrono_prelude9 && !strcmp(w, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
             tok_at(2)->kind == TOP_IDENT) {
             char sub[128];
             snprintf(sub, sizeof(sub), "%s", tok_at(2)->text);
@@ -5954,6 +5965,31 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
             if (td) { t = td->type; seen = true; continue; }
+            {
+                char sqn9[256];
+                snprintf(sqn9, sizeof(sqn9), "std::%s", sub);
+                int ssid9 = struct_find_qname(sqn9);
+                if (ssid9 >= 0 && cur()->kind == TOP_COLONCOLON &&
+                    tok_at(1)->kind == TOP_IDENT && !have_type) {
+                    /* std::Class::nested-type: only when the nested name
+                     * actually resolves to a type of the class */
+                    char qn9[300];
+                    snprintf(qn9, sizeof(qn9), "%s::%s", sub, tok_at(1)->text);
+                    bool nested_type9 = find_child_struct(ssid9, tok_at(1)->text) >= 0;
+                    if (!nested_type9) {
+                        for (int ti9 = 0; ti9 < P->ntypedef; ti9++)
+                            if (!strcmp(P->typedefs[ti9].name, qn9)) { nested_type9 = true; break; }
+                    }
+                    if (nested_type9) {
+                        t = cpp_type_scalar(TY_VOID);
+                        t.struct_id = ssid9;
+                        t.template_param = -1;
+                        seen = true;
+                        have_type = true;
+                        continue;
+                    }
+                }
+            }
             if (!strcmp(sub, "vector") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_vector_type();
                 seen = true;
@@ -6406,6 +6442,44 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             int qsid = struct_find_qname(qq);
             CppTypedef *qtd = qsid < 0 ? typedef_find_qname(qq) : NULL;
+            if (qsid < 0 && !qtd) {
+                /* ns::Class::NestedType: prefix resolves to a struct and
+                 * the final segment is a nested type of it */
+                const char *lsep9 = NULL;
+                for (const char *q9 = qq; q9[0] && q9[1]; q9++)
+                    if (q9[0] == ':' && q9[1] == ':') lsep9 = q9;
+                if (lsep9) {
+                    char pref9[256];
+                    size_t pl9 = (size_t)(lsep9 - qq);
+                    if (pl9 < sizeof(pref9)) {
+                        memcpy(pref9, qq, pl9);
+                        pref9[pl9] = '\0';
+                        const char *member9 = lsep9 + 2;
+                        int psid9 = struct_find_qname(pref9);
+                        if (psid9 >= 0) {
+                            bool nested9 = find_child_struct(psid9, member9) >= 0;
+                            if (!nested9) {
+                                char qn9[300];
+                                snprintf(qn9, sizeof(qn9), "%s::%s", P->structs[psid9].name, member9);
+                                for (int ti9 = 0; ti9 < P->ntypedef; ti9++)
+                                    if (!strcmp(P->typedefs[ti9].name, qn9)) { nested9 = true; break; }
+                            }
+                            if (nested9) {
+                                int adv9 = 1;
+                                for (const char *q9 = pref9; *q9; q9++)
+                                    if (q9[0] == ':' && q9[1] == ':') adv9 += 2;
+                                for (int k9 = 0; k9 < adv9; k9++) advance();
+                                t = cpp_type_scalar(TY_VOID);
+                                t.struct_id = psid9;
+                                t.template_param = -1;
+                                seen = true;
+                                have_type = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             if (qsid >= 0 || qtd) {
                 if (qsid >= 0) {
                     t = cpp_type_scalar(TY_VOID);
@@ -7408,9 +7482,12 @@ static bool is_decl_start(void) {
                 }
             }
         }
-        if (tok_at(off)->kind == TOP_LPAREN || tok_at(off)->kind == TOP_DOT ||
-            tok_at(off)->kind == TOP_ARROW)
-            return false;
+        {
+            int tk9 = tok_at(off)->kind;
+            if (tk9 != TOP_IDENT && tk9 != TOP_STAR && tk9 != TOP_AMP &&
+                tk9 != TOP_LAND && tk9 != TOP_LPAREN)
+                return false; /* A::x = ..., A::x; -- expression */
+        }
     }
     if (tok_at(1)->kind == TOP_LT && cpp_find_class_template(t->text) >= 0) {
         /* `X<...>::member<...>.foo()` is a qualified access expression,
