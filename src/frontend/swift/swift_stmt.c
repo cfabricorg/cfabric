@@ -2444,6 +2444,10 @@ assigned:
                 int sline = p->lex.t.line;
                 sw_next(&p->lex);
                 SwVal index = sw_expr(p, 1);
+                if (p->types[av->type].kind == SW_T_DICT && sw_accept_sym(p, ",")) {
+                    sw_dict_default_append(p, sw_read_var(p, av), index, sline);
+                    return;
+                }
                 sw_expect_sym(p, "]");
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
                     sw_next(&p->lex);

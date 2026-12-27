@@ -4872,6 +4872,7 @@ SwVal sw_postfix(SwiftParser *p) {
             if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
                 sw_next(&p->lex);
                 SwVal key = sw_expr(p, 1);
+                if (sw_accept_sym(p, ",")) return sw_dict_default_append(p, v, key, line);
                 sw_expect_sym(p, "]");
                 v = sw_dict_access(p, v, key, NULL, line);
                 continue;
