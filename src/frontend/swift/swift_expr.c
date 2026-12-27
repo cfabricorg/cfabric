@@ -934,6 +934,14 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
             if (c->protos[k] == pr_idx) { conforms = true; break; }
         if (!conforms) continue;
         int fi = sw_class_field_index(c, prop->name);
+        SwFunc *getter = sw_find_getter(c->methods, c->nmethods, prop->name);
+        if (getter) {
+            sw_check_class_isolation(p, c, line);
+            sw_proto_case(p, tag_wire, SW_TAG_CLASS_BASE + ci, getter, prop->type,
+                          ptr, -1, NULL, 0, result_slots, n, end, line);
+            found++;
+            continue;
+        }
         if (fi < 0)
             sw_die(line, "class '%s' does not implement '%s.%s'",
                    c->name, pr->name, prop->name);
@@ -959,6 +967,13 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         int fi = -1;
         for (int k = 0; k < sd->nfields; k++)
             if (!strcmp(sd->fields[k].name, prop->name)) { fi = k; break; }
+        SwFunc *getter = sw_find_getter(sd->methods, sd->nmethods, prop->name);
+        if (getter) {
+            sw_proto_case(p, tag_wire, SW_TAG_STRUCT_BASE + si, getter, prop->type,
+                          ptr, sd->total_nvals, NULL, 0, result_slots, n, end, line);
+            found++;
+            continue;
+        }
         if (fi < 0)
             sw_die(line, "struct '%s' does not implement '%s.%s'",
                    sd->name, pr->name, prop->name);
@@ -976,6 +991,15 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
         }
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
+        found++;
+    }
+    for (int ei = 0; ei < p->enum_count; ei++) {
+        SwEnum *en = &p->enums[ei];
+        if (!sw_type_conforms(p, en->type_id, pr_idx)) continue;
+        SwFunc *getter = sw_find_getter(en->methods, en->nmethods, prop->name);
+        if (!getter) continue;
+        sw_proto_case(p, tag_wire, SW_TAG_ENUM_BASE + ei, getter, prop->type, ptr,
+                      sw_type_nvals(p, en->type_id), NULL, 0, result_slots, n, end, line);
         found++;
     }
     if (!found)

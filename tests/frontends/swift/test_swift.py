@@ -1889,6 +1889,28 @@ print(w == Window(range: 2..<4, totalCount: 6), full.upperBound, full == (2...5)
     assert r.returncode == 0 and r.stdout == "true true false true\nfalse 5 true\n", (r.stdout, r.stderr)
 
 
+def check_protocol_getters():
+    source = """protocol Label { var title: String { get } }
+struct Row: Label, Identifiable {
+    let name: String
+    var id: String { name }
+    var title: String { name + "!" }
+}
+enum Status: Label { case ready; var title: String { "ok" } }
+final class Header: Label { var title: String { "head" } }
+func show(_ label: any Label) { print(label.title) }
+func key<T: Identifiable>(_ row: T) -> T.ID { row.id }
+let row = Row(name: "entry")
+show(row)
+show(Status.ready)
+show(Header())
+print(key(row))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "entry!\nok\nhead\nentry\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("{ get }", "{ get set }"))
+    assert r.returncode != 0 and "read-only" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4890,6 +4912,7 @@ def run_fast_tier(s2_cases):
     check_recursive_access()
     check_rethrow_factory()
     check_range_window()
+    check_protocol_getters()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

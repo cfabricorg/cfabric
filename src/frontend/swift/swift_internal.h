@@ -973,6 +973,7 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon, int constraints[SW
 void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g, const char *name, int line);
 void sw_declare_generic_method(SwiftParser *p, SwFunc *m, const char *name, int owner_kind, int owner_index, int method_index, int is_mutating, int line);
 void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto, const char *kind, const char *name, int line);
+SwFunc *sw_find_getter(SwFunc *methods, int count, const char *name);
 int sw_methods_find(SwFunc *methods, int nmethods, const char *name);
 void sw_parse_typealias(SwiftParser *p, int *naliases, char names[][48], int *types, int limit);
 void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm, const char *mname, int is_mutating, int line);
@@ -986,7 +987,6 @@ int sw_generic_constraints_equal(const SwGeneric *a, const SwGeneric *b, int k);
 int sw_generic_templates_equal(const SwGeneric *a, const SwGeneric *b);
 int sw_generic_requirement_matches(SwiftParser *p, const SwGeneric *req, const SwGeneric *got, int naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
 void sw_validate_conformance(SwiftParser *p, const char *kind, const char *name, SwFunc *methods, int nmethods, int *protos, int nproto, int naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
-void sw_validate_properties(SwiftParser *p, const char *kind, const char *name, SwField *fields, int nfields, int *protos, int nproto, int naliases, char alias_names[SW_MAX_TYPEALIASES][48], int *alias_types, int line);
 void sw_validate_all_conformers(SwiftParser *p);
 void sw_enum_def(SwiftParser *p);
 void sw_struct_def(SwiftParser *p);

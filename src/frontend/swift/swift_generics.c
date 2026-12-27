@@ -1595,6 +1595,12 @@ int sw_assoc_pattern_candidate(SwiftParser *p, int pat, int proto,
 
 /* S11b: infer missing associatedtype aliases for a conformer from protocol
  * property and method requirement signatures before conformance validation. */
+SwFunc *sw_find_getter(SwFunc *methods, int count, const char *name) {
+    for (int i = 0; i < count; i++)
+        if (methods[i].is_getter && !strcmp(methods[i].name, name)) return &methods[i];
+    return NULL;
+}
+
 void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
                                             const char *name, SwFunc *methods,
                                             int nmethods, SwField *fields,
@@ -1645,10 +1651,11 @@ void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
                 int fi = -1;
                 for (int k = 0; k < nfields; k++)
                     if (!strcmp(fields[k].name, req->name)) { fi = k; break; }
-                if (fi < 0) continue;
+                SwFunc *getter = sw_find_getter(methods, nmethods, req->name);
+                if (fi < 0 && !getter) continue;
+                int witness = fi >= 0 ? fields[fi].type : getter->ret_type;
                 int cand;
-                if (sw_assoc_pattern_candidate(p, req->type, proto, ai,
-                                               fields[fi].type, &cand)) {
+                if (sw_assoc_pattern_candidate(p, req->type, proto, ai, witness, &cand)) {
                     if (inferred >= 0 && inferred != cand)
                         sw_die(line,
                                "associated type '%s' is inferred inconsistently for %s '%s'",
@@ -1822,7 +1829,8 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
 
 
 
-void sw_validate_properties(SwiftParser *p, const char *kind, const char *name,
+static void sw_validate_properties(SwiftParser *p, const char *kind, const char *name,
+                                   SwFunc *methods, int nmethods,
                                    SwField *fields, int nfields,
                                    int *protos, int nproto, int naliases,
                                    char alias_names[SW_MAX_TYPEALIASES][48],
@@ -1834,17 +1842,18 @@ void sw_validate_properties(SwiftParser *p, const char *kind, const char *name,
             int fi = -1;
             for (int k = 0; k < nfields; k++)
                 if (!strcmp(fields[k].name, req->name)) { fi = k; break; }
-            if (fi < 0)
+            SwFunc *getter = sw_find_getter(methods, nmethods, req->name);
+            if (fi < 0 && !getter)
                 sw_die(line,
                        "%s '%s' does not implement protocol '%s' property '%s'",
                        kind, name, pr->name, req->name);
             int req_type = sw_subst_protocol_type(p, req->type, naliases,
                                                   alias_names, alias_types, line);
-            if (fields[fi].type != req_type)
+            if ((fi >= 0 ? fields[fi].type : getter->ret_type) != req_type)
                 sw_die(line,
                        "%s '%s' property '%s' does not match protocol '%s' type",
                        kind, name, req->name, pr->name);
-            if (req->is_settable && (fields[fi].is_let || fields[fi].private_set))
+            if (req->is_settable && (fi < 0 || fields[fi].is_let || fields[fi].private_set))
                 sw_die(line,
                        "%s '%s' property '%s' is read-only but protocol '%s' requires get set",
                        kind, name, req->name, pr->name);
@@ -1864,7 +1873,7 @@ void sw_validate_all_conformers(SwiftParser *p) {
         sw_validate_conformance(p, "enum", en->name, en->methods, en->nmethods,
                                 en->protos, en->nproto, en->naliases,
                                 en->alias_names, en->alias_types, 0);
-        sw_validate_properties(p, "enum", en->name, NULL, 0,
+        sw_validate_properties(p, "enum", en->name, en->methods, en->nmethods, NULL, 0,
                                en->protos, en->nproto, en->naliases,
                                en->alias_names, en->alias_types, 0);
     }
@@ -1878,7 +1887,7 @@ void sw_validate_all_conformers(SwiftParser *p) {
         sw_validate_conformance(p, "struct", sd->name, sd->methods, sd->nmethods,
                                 sd->protos, sd->nproto, sd->naliases,
                                 sd->alias_names, sd->alias_types, 0);
-        sw_validate_properties(p, "struct", sd->name, sd->fields, sd->nfields,
+        sw_validate_properties(p, "struct", sd->name, sd->methods, sd->nmethods, sd->fields, sd->nfields,
                                sd->protos, sd->nproto, sd->naliases,
                                sd->alias_names, sd->alias_types, 0);
     }
@@ -1891,7 +1900,7 @@ void sw_validate_all_conformers(SwiftParser *p) {
         sw_validate_conformance(p, "class", cd->name, cd->methods, cd->nmethods,
                                 cd->protos, cd->nproto, cd->naliases,
                                 cd->alias_names, cd->alias_types, 0);
-        sw_validate_properties(p, "class", cd->name, cd->fields, cd->nfields,
+        sw_validate_properties(p, "class", cd->name, cd->methods, cd->nmethods, cd->fields, cd->nfields,
                                cd->protos, cd->nproto, cd->naliases,
                                cd->alias_names, cd->alias_types, 0);
     }
