@@ -21,4 +21,19 @@ extern float cf_cuda_exp2(float value);
 extern float cf_cuda_log2(float value);
 extern float cf_cuda_atomic_add(float *address, float value);
 
+/* Storage is raw IEEE half or bfloat16. Pack puts lo in bits 0..15. */
+extern unsigned short cf_cuda_to_f16(float x);
+extern unsigned short cf_cuda_to_bf16(float x);
+extern float cf_cuda_from_f16(unsigned short x);
+extern float cf_cuda_from_bf16(unsigned short x);
+extern unsigned cf_cuda_pack_f16(float lo, float hi);
+extern unsigned cf_cuda_pack_bf16(float lo, float hi);
+
+/* Warp-wide m16n8k16 row.col. Each lane owns four 16-byte-aligned
+ * accumulator elements and supplies A and B pairs in PTX fragment order. */
+extern void cf_cuda_mma_f16(float *acc, unsigned long long a01,
+                            unsigned long long a23, unsigned long long b01);
+extern void cf_cuda_mma_bf16(float *acc, unsigned long long a01,
+                             unsigned long long a23, unsigned long long b01);
+
 #endif

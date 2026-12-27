@@ -41,6 +41,18 @@ cases = {
 }
 
 
+for kind in ("f16", "bf16"):
+    cases[kind] = (f"""#include "cf_cuda.h"
+        void f(unsigned short *o, unsigned *packed, float x, float y) {{
+            o[0] = cf_cuda_to_{kind}(x);
+            packed[0] = cf_cuda_pack_{kind}(cf_cuda_from_{kind}(o[1]), y);
+        }}""", [f"cvt.rn.{kind}.f32", f"cvt.rn.{kind}x2.f32", "st.global.u16"])
+    cases["mma_" + kind] = (f"""#include "cf_cuda.h"
+        void f(float *acc, unsigned long long a, unsigned long long b, unsigned long long c) {{
+            cf_cuda_mma_{kind}(acc + 4 * __cf_tid(), a, b, c);
+        }}""", ["sm_80", f"mma.sync.aligned.m16n8k16.row.col.f32.{kind}.{kind}.f32"])
+
+
 def test_ptx():
     with tempfile.TemporaryDirectory() as temp:
         for name, (source, expected) in cases.items():

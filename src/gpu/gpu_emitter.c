@@ -1774,6 +1774,7 @@ void cf_gpu_emit_source(void) {
     s_hip = (g_cf.target_arch == ARCH_HIP);
     select_entry_core();
     if (s_ptx) {
+        unsigned sm = 70;
         s_ptx_shared = false;
         const IPCore *entry = &g_cf.cores[s_entry_core];
         for (uint32_t i = entry->start_node; i < entry->end_node; i++) {
@@ -1781,9 +1782,11 @@ void cf_gpu_emit_source(void) {
             if (n->op != OP_EXTERN_CALL || (n->flags & FLAG_DEAD)) continue;
             const char *name = g_cf.externs[n->imm].name;
             if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;
+            if (!strncmp(name, "cf_cuda_mma_", 12) || !strcmp(name, "cf_cuda_to_bf16") ||
+                !strcmp(name, "cf_cuda_pack_bf16") || !strcmp(name, "cf_cuda_pack_f16")) sm = 80;
         }
         gpu_printf("// CFabric PTX - generated, do not edit\n");
-        gpu_printf(".version 7.0\n.target sm_70\n.address_size 64\n\n");
+        gpu_printf(".version 7.0\n.target sm_%u\n.address_size 64\n\n", sm);
         if (g_cf.str_used) {
             gpu_printf(".global .align 8 .b8 cf_strings[%u] = {\n", g_cf.str_used);
             for (uint32_t i = 0; i < g_cf.str_used; i++) {

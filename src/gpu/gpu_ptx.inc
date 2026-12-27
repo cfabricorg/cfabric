@@ -189,7 +189,36 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
         else return false;
         return true;
     }
-    if (count == 2 && !strcmp(name, "atomic_add")) {
+    if (count == 4 && (!strcmp(name, "mma_f16") || !strcmp(name, "mma_bf16"))) {
+        const char *type = !strcmp(name, "mma_f16") ? "f16" : "bf16";
+        /* Each lane supplies four packed A pairs and two B pairs. Reuse
+         * the four accumulator registers as the instruction destinations. */
+        gpu_printf("  {\n    .reg .b32 a<4>, b<2>;\n    .reg .f32 acc<4>;\n"
+                   "    mov.b64 {a0,a1}, %%r%u;\n    mov.b64 {a2,a3}, %%r%u;\n"
+                   "    mov.b64 {b0,b1}, %%r%u;\n"
+                   "    ld.v4.f32 {acc0,acc1,acc2,acc3}, [%%r%u];\n"
+                   "    mma.sync.aligned.m16n8k16.row.col.f32.%s.%s.f32\n"
+                   "      {acc0,acc1,acc2,acc3}, {a0,a1,a2,a3}, {b0,b1}, {acc0,acc1,acc2,acc3};\n"
+                   "    st.v4.f32 [%%r%u], {acc0,acc1,acc2,acc3};\n  }\n",
+                   args[1], args[2], args[3], args[0], type, type, args[0]);
+        return true;
+    }
+    if (count == 1 && (!strcmp(name, "to_f16") || !strcmp(name, "to_bf16"))) {
+        gpu_printf("  {\n    .reg .b16 h;\n    cvt.u32.u64 %%t0, %%r%u;\n"
+                   "    cvt.rn.%s.f32 h, %%t0;\n    cvt.u64.u16 %%r%u, h;\n  }\n",
+                   args[0], name + 3, idx);
+        return true;
+    }
+    if (count == 1 && !strcmp(name, "from_bf16")) {
+        /* BF16 shares its exponent and high significand bits with FP32. */
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  shl.b32 %%t0, %%t0, 16;\n", args[0]);
+    } else if (count == 1 && !strcmp(name, "from_f16")) {
+        gpu_printf("  {\n    .reg .b16 h;\n    cvt.u16.u64 h, %%r%u;\n"
+                   "    cvt.f32.f16 %%t0, h;\n  }\n", args[0]);
+    } else if (count == 2 && (!strcmp(name, "pack_f16") || !strcmp(name, "pack_bf16"))) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  cvt.u32.u64 %%t1, %%r%u;\n"
+                   "  cvt.rn.%sx2.f32 %%t0, %%t1, %%t0;\n", args[0], args[1], name + 5);
+    } else if (count == 2 && !strcmp(name, "atomic_add")) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  atom.add.f32 %%t0, [%%r%u], %%t0;\n",
                    args[1], args[0]);
     } else if (count == 2 && (!strcmp(name, "shuffle_down") || !strcmp(name, "shuffle_xor"))) {
