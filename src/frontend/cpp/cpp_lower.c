@@ -3135,6 +3135,71 @@ static bool stream_last(const char *name, const char *want) {
 
 static const char *io_format_for(const CppType *t, bool is_input, CppType *promoted);
 
+/* std::cout/cerr/cin streambuf slots for rdbuf() swap semantics: output
+ * chains redirect into the buffer at io_redir_buf when it is set to a
+ * non-default streambuf by rdbuf(other) */
+static void str_append_cstr(uint16_t addr, uint16_t cstr, int line);
+static int32_t io_slot_off[3] = {-1, -1, -1}; /* cout, cerr/clog, cin */
+static int32_t io_defbuf_off = -1;
+static uint16_t io_redir_buf;
+static bool io_redir_active;
+
+static uint16_t io_default_buf_addr(int line) {
+    if (io_defbuf_off < 0) {
+        extern int cpp_make_streambuf_struct_for(CppType elem);
+        int sid9 = cpp_make_streambuf_struct_for(cpp_type_scalar(TY_I8));
+        CppType st9 = cpp_type_scalar(TY_VOID);
+        st9.struct_id = sid9;
+        st9.template_param = -1;
+        io_defbuf_off = (int32_t)alloc_global_storage("__cf_std_streambuf", &st9, NULL, line, false);
+    }
+    return glob_addr((uint32_t)io_defbuf_off);
+}
+
+static uint16_t io_rdbuf_slot_addr(const char *sname, int line) {
+    int idx9 = !strcmp(sname, "cin") ? 2 : (!strcmp(sname, "cout") ? 0 : 1);
+    if (io_slot_off[idx9] < 0) {
+        CppType pt9 = cpp_type_scalar(TY_VOID);
+        pt9.ptr = 1;
+        char nm9[64];
+        snprintf(nm9, sizeof(nm9), "__cf_%s_rdbuf", idx9 == 0 ? "cout" : idx9 == 2 ? "cin" : "cerr");
+        io_slot_off[idx9] = (int32_t)alloc_global_storage(nm9, &pt9, NULL, line, false);
+    }
+    return glob_addr((uint32_t)io_slot_off[idx9]);
+}
+
+static void io_printf(uint16_t *aws, CppType *ats, int n, int line) {
+    if (!io_redir_active) {
+        emit_extern_call("printf", aws, ats, n, line);
+        return;
+    }
+    uint32_t done_lbl = cf_new_label(line);
+    uint32_t tf_lbl = cf_new_label(line);
+    uint16_t nz9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, io_redir_buf, const_int(0), 0);
+    node(OP_BRZ, 0, 0, nz9, WIRE_NONE, (int32_t)tf_lbl);
+    {
+        CppType cpt9 = cpp_type_scalar(TY_I8);
+        cpt9.ptr = 1;
+        CppType u64z9 = cpp_type_scalar(TY_U64);
+        uint32_t off9 = stack_alloc(1024, 1);
+        uint16_t tmp9 = stack_addr(off9);
+        uint16_t wires[132];
+        CppType types[132];
+        wires[0] = tmp9; types[0] = cpt9;
+        wires[1] = const_int(1024); types[1] = u64z9;
+        for (int i9 = 0; i9 < n && i9 + 2 < 132; i9++) {
+            wires[i9 + 2] = aws[i9];
+            types[i9 + 2] = ats[i9];
+        }
+        emit_extern_call("snprintf", wires, types, n + 2, line);
+        str_append_cstr(io_redir_buf, tmp9, line);
+    }
+    emit_jump(done_lbl);
+    emit_label(tf_lbl);
+    emit_extern_call("printf", aws, ats, n, line);
+    emit_label(done_lbl);
+}
+
 static void print_operand(CppExpr *e) {
     if ((e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) && stream_last(e->name, "endl")) {
         uint16_t fmt = str_addr("\n", 1);
@@ -3142,7 +3207,7 @@ static void print_operand(CppExpr *e) {
         CppType ats[1];
         ats[0] = cpp_type_scalar(TY_I8);
         ats[0].ptr = 1;
-        emit_extern_call("printf", aws, ats, 1, e->line);
+        io_printf(aws, ats, 1, e->line);
         return;
     }
     CppValue v = lower_expr(e);
@@ -3158,7 +3223,7 @@ static void print_operand(CppExpr *e) {
         ats[0] = cpp_type_scalar(TY_I8);
         ats[0].ptr = 1;
         ats[1] = cpt;
-        emit_extern_call("printf", aws, ats, 2, e->line);
+        io_printf(aws, ats, 2, e->line);
         return;
     }
     if (type_is_bitset(&t)) {
@@ -3172,7 +3237,7 @@ static void print_operand(CppExpr *e) {
         ats[0] = cpp_type_scalar(TY_I8);
         ats[0].ptr = 1;
         ats[1] = cpt;
-        emit_extern_call("printf", aws, ats, 2, e->line);
+        io_printf(aws, ats, 2, e->line);
         return;
     }
     if (e->kind == CE_STR) t = e->type;
@@ -3218,7 +3283,7 @@ static void print_operand(CppExpr *e) {
     ats[0] = cpp_type_scalar(TY_I8);
     ats[0].ptr = 1;
     ats[1] = promoted;
-    emit_extern_call("printf", aws, ats, 2, e->line);
+    io_printf(aws, ats, 2, e->line);
 }
 
 static const char *io_format_for(const CppType *t, bool is_input, CppType *promoted) {
@@ -3395,9 +3460,30 @@ static bool lower_io_chain(CppExpr *e) {
         chain[n++] = c->b;
         c = c->a;
     }
-    for (int i = n - 1; i >= 0; i--) {
-        if (out) print_operand(chain[i]);
-        else scan_operand(chain[i]);
+    {
+        uint16_t saved_redir9 = io_redir_buf;
+        bool saved_active9 = io_redir_active;
+        io_redir_buf = WIRE_NONE;
+        io_redir_active = false;
+        if (out && noemit == 0 &&
+            (!strcmp(lname, "cout") || !strcmp(lname, "cerr") || !strcmp(lname, "clog"))) {
+            uint16_t slot9 = io_rdbuf_slot_addr(lname, e->line);
+            CppType pt9 = cpp_type_scalar(TY_VOID);
+            pt9.ptr = 1;
+            uint16_t cur9 = load_at(slot9, &pt9, 0);
+            uint16_t def9 = io_default_buf_addr(e->line);
+            uint16_t eq0 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cur9, const_int(0), 0);
+            uint16_t eqd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cur9, def9, 0);
+            uint16_t isdef9 = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, eq0, eqd, 0);
+            io_redir_buf = node3(OP_MUX, FLAG_PURE, 0, const_int(0), cur9, isdef9, 0);
+            io_redir_active = true;
+        }
+        for (int i = n - 1; i >= 0; i--) {
+            if (out) print_operand(chain[i]);
+            else scan_operand(chain[i]);
+        }
+        io_redir_buf = saved_redir9;
+        io_redir_active = saved_active9;
     }
     return true;
 }
@@ -13447,6 +13533,35 @@ static CppValue lower_call(CppExpr *e) {
                 }
             }
         }
+        if (!arrow && (callee->a->kind == CE_IDENT || callee->a->kind == CE_SCOPE_IDENT)) {
+            const char *bn9 = last_component(callee->a->name);
+            if ((!strcmp(bn9, "cout") || !strcmp(bn9, "cerr") ||
+                 !strcmp(bn9, "clog") || !strcmp(bn9, "cin")) &&
+                !var_lookup_scoped(callee->a->name)) {
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                if (!strcmp(mname, "rdbuf")) {
+                    if (noemit > 0) return make_value(WIRE_NONE, pt9);
+                    uint16_t slot9 = io_rdbuf_slot_addr(bn9, e->line);
+                    uint16_t cur9 = load_at(slot9, &pt9, 0);
+                    uint16_t def9 = io_default_buf_addr(e->line);
+                    uint16_t is0 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cur9, const_int(0), 0);
+                    uint16_t old9 = node3(OP_MUX, FLAG_PURE, 0, def9, cur9, is0, 0);
+                    if (e->nargs == 1) {
+                        CppValue av9 = lower_expr(e->args[0]);
+                        store_at(slot9, &pt9, 0, rvalue_of(av9));
+                    }
+                    return make_value(old9, pt9);
+                }
+                if (!strcmp(mname, "flush") && e->nargs == 0) {
+                    if (noemit > 0) return make_value(WIRE_NONE, pt9);
+                    uint16_t aws9[1] = {const_int(0)};
+                    CppType ats9[1] = {pt9};
+                    emit_extern_call("fflush", aws9, ats9, 1, e->line);
+                    return make_value(io_default_buf_addr(e->line), pt9);
+                }
+            }
+        }
         if (arrow) {
             CppValue pv = lower_expr(callee->a);
             if (type_is_smart_ptr(&pv.type) &&
@@ -20320,6 +20435,10 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
     (void)path;
     TU = tu;
     n_typeinfo_cache = 0;
+    io_slot_off[0] = io_slot_off[1] = io_slot_off[2] = -1;
+    io_defbuf_off = -1;
+    io_redir_buf = WIRE_NONE;
+    io_redir_active = false;
     n_fn_destroy = 0;
     n_fn_copy = 0;
     {
