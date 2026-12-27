@@ -1,6 +1,5 @@
 /* C++ lowering: CppTU AST -> netlist IR (direct, per docs/cpp.md). */
 #include "cpp.h"
-#include <execinfo.h>
 #include "frontend/diag.h"
 
 #include <stdarg.h>
@@ -11475,6 +11474,11 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
                 if (r.is_ref) base.is_ref = 1;
                 if (r.ref_kind) base.ref_kind = r.ref_kind;
                 return base;
+            }
+            if (base.struct_id < 0 && base.template_param < 0 && base.ptr == 0) {
+                /* placeholder binding from a registration/deduction probe:
+                 * stay dependent instead of failing resolution */
+                return r;
             }
             CppType resolved;
             if (!dep_member_resolve(base, r.dt_expr, &resolved)) {
