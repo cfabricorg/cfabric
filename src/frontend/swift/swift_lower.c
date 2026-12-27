@@ -1119,6 +1119,7 @@ SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
     } else if (v->type != type || !v->is_var) {
         sw_die(line, "inout %s requires a mutable variable of the exact parameter type",
                type == SW_TYPE_INT ? "Int" : type == SW_TYPE_STRING ? "String" :
+               p->types[type].kind == SW_T_SET ? "Set" :
                p->types[type].kind == SW_T_OPTIONAL ? "Int?" :
                p->types[type].kind == SW_T_STRING_INDEX ? "String.Index" :
                p->types[type].kind == SW_T_VALUE_ARRAY ? "array" : "struct");

@@ -6115,6 +6115,27 @@ print(response.value(forHTTPHeaderField: "Missing") == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_set_writeback():
+    source = r"""func mark(_ name: String, used: inout Set<String>) -> Bool {
+    if used.contains(name) { return false }
+    used.insert(name)
+    return true
+}
+var used = Set<String>()
+print(mark("a", used: &used))
+let previous = used
+print(mark("b", used: &used))
+print(mark("a", used: &used))
+print(used.count, previous.count, previous.contains("b"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\nfalse\n2 1 false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9353,6 +9374,7 @@ def run_fast_tier(s2_cases):
     check_optional_accumulation()
     check_http_status()
     check_http_headers()
+    check_set_writeback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
