@@ -23,7 +23,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | SPARC32 / SPARC64 | - | not started |
 | LoongArch | - | not started |
 | OpenRISC | **OpenRISC 1000 (or1k)** | experimental - bare-metal, FP, object output, atomics (see [`or1k-target.md`](or1k-target.md)) |
-| AVR | - | not started |
+| AVR | **AVR5 (ATmega328P)** | [Raw flash and Intel HEX firmware](avr-target.md), tested on QEMU |
 | RX | - | not started |
 | Hexagon | - | not started |
 | legacy (Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4, TriCore) | - | not started |
@@ -176,7 +176,7 @@ reports.
    output, atomics); **s390x** - done for the first pass (Linux/z/OS ELF64
    images and objects, EBCDIC literals); next **MIPS64, PPC64, SPARC32/64,
    LoongArch64**.
-4. **AVR, SH4** and the legacy targets only when a concrete use case appears.
+5. **SH4** and the legacy targets only when a concrete use case appears.
 
 ## Adding a target - the checklist
 
