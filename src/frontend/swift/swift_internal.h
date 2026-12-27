@@ -577,7 +577,7 @@ typedef struct {
     } protocol_statics[SW_MAX_FUNCS];
     unsigned char pending_protocol_static[SW_MAX_FUNCS];
     unsigned empty_callback_core[MAX_CALL_ARGS + 1];
-    unsigned method_thunks[MAX_CALL_ARGS];
+    unsigned method_thunks[MAX_CALL_ARGS], main_thunks[MAX_CALL_ARGS];
     struct { SwFunc *target; int callback, line, projection; } callback_defaults[SW_MAX_FUNCS];
     int callback_default_count;
     struct {
@@ -820,6 +820,7 @@ void sw_array_check_index(SwiftParser *p, int capacity, SwVal index, int line);
 uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
                        SwVar **borrowed, unsigned *nborrow, int line);
+SwVal sw_main_callback(SwiftParser *p, uint16_t callback, SwVal args, int line);
 SwVal sw_call_callback_raw(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native);
 SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native);
 SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);

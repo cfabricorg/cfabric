@@ -274,7 +274,65 @@ static void emit_directory_error(SwiftParser *p) {
     p->core = saved;
 }
 
+/* Keep the argument packet alive until the main queue has consumed it.
+ * A synchronous dispatch to our own main thread would deadlock. */
+SwVal sw_main_callback(SwiftParser *p, uint16_t callback, SwVal args, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) || args.n >= MAX_CALL_ARGS)
+        sw_die(line, "main actor callback requires native macOS");
+    unsigned *id = &p->main_thunks[args.n];
+    if (!*id) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many main actor callbacks");
+        *id = g_cf.core_count++;
+    }
+    uint16_t packet = sw_stack_buffer(p, 8 * (1 + args.n));
+    store_word(packet, 0, callback);
+    for (int j = 0; j < args.n; j++) store_word(packet, 8 * (1 + j), args.w[j]);
+    uint32_t dispatch = cf_new_label(line), done = cf_new_label(line);
+    uint16_t main = sw_extern_call(p, "pthread_main_np", (CType){.base = TY_I32}, NULL, 0, NULL, line);
+    sw_node(OP_BRZ, 0, 0, main, WIRE_NONE, WIRE_NONE, dispatch);
+    sw_call_raw(p, *id, &packet, 1, line);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, dispatch);
+    static const char symbol[] = "_dispatch_main_q";
+    uint32_t name = cf_store_literal(symbol, sizeof(symbol));
+    uint16_t lookup[] = {sw_const(-2), sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, name)};
+    CType params[] = {ptr, ptr, ptr};
+    uint16_t queue = sw_extern_call(p, "dlsym", ptr, lookup, 2, params, line);
+    require_wire(queue, line);
+    uint16_t call[] = {queue, packet, sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *id)};
+    sw_extern_call(p, "dispatch_sync_f", unit, call, 3, params, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_void_value();
+}
+
+static void emit_main_callbacks(SwiftParser *p) {
+    IPCore *saved = p->core;
+    for (int n = 0; n < MAX_CALL_ARGS; n++) {
+        if (!p->main_thunks[n]) continue;
+        IPCore *core = &g_cf.cores[p->main_thunks[n]];
+        cf_reset_core(core);
+        snprintf(core->name, sizeof(core->name), "__swift_main_callback_%d", n);
+        core->is_static = core->is_defined = true;
+        core->ret_type = unit;
+        core->num_params = 1;
+        core->param_offset = cf_reserve_param_types(1);
+        g_cf.param_types[core->param_offset] = ptr;
+        (void)sw_new_slot(core);
+        p->core = core;
+        core->start_node = g_cf.node_count;
+        uint16_t packet = sw_read_slot(0);
+        SwVal args = {.n = n};
+        for (int j = 0; j < n; j++) args.w[j] = load_word(packet, 8 * (1 + j));
+        sw_call_callback_raw(p, load_word(packet, 0), args, sw_type_intern(p, SW_T_UNIT, 0, 0), 0, 1);
+        sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+        core->end_node = g_cf.node_count;
+        sw_batch_boundary();
+    }
+    p->core = saved;
+}
+
 void sw_emit_completion_callbacks(SwiftParser *p) {
+    emit_main_callbacks(p);
     emit_directory_error(p);
     emit_completion(p, p->authorization_core, 0);
     emit_completion(p, p->object_completion_core, 1);

@@ -4997,8 +4997,8 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
     if (optional) sw_expect_sym(p, "?");
     sw_expect_sym(p, "(");
     int type = optional ? p->types[value.type].inner : value.type;
-    if (p->types[type].kind == SW_T_MAIN_CALLBACK && !p->in_top_level && !p->in_main_actor)
-        sw_die(line, "calling a @MainActor callback requires main actor isolation");
+    int hop = p->types[type].kind == SW_T_MAIN_CALLBACK && !p->in_top_level && !p->in_main_actor;
+    if (hop && !p->awaiting) sw_die(line, "calling a @MainActor callback requires main actor isolation");
     int result = p->types[type].inner;
     if (sw_type_nvals(p, result) > SW_MAX_WIRES)
         sw_die(line, "callback result exceeds the wire limit");
@@ -5034,6 +5034,12 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
         }
     }
     sw_expect_sym(p, ")");
+    if (hop) {
+        if (p->types[result].kind != SW_T_UNIT) sw_die(line, "awaited main actor callback must return Void");
+        SwVal call = sw_main_callback(p, value.w[optional], arg, line);
+        if (optional) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return call;
+    }
     SwVal call = sw_call_callback(p, value.w[optional], arg, result, line, p->types[type].kind != SW_T_C_CALLBACK);
     if (!optional) return call;
     if (call.type == SW_TYPE_VOID || call.n != 1)
