@@ -540,7 +540,44 @@ void sw_emit_json_encoders(SwiftParser *p) {
             uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(j), WIRE_NONE, 0);
             sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
             SwVal data = {.n = 2, .w = {sw_read_slot(0), sw_read_slot(1)}};
-            if (ec->nfields) {
+            if (!en->encoder_body.line) {
+                char key[64];
+                snprintf(key, sizeof(key), "{\"%s\":{", ec->name);
+                json_text(p, &data, key, line);
+                uint16_t start = data.w[1];
+                for (int k = 0; k < ec->nfields; k++) {
+                    int type = ec->field_types[k];
+                    int at = header + 1 + ec->field_off[k];
+                    int optional = sw_is_optional(p, type);
+                    unsigned pos = 0;
+                    uint32_t skip = 0;
+                    if (optional) {
+                        pos = sw_new_slot(core);
+                        skip = cf_new_label(line);
+                        sw_write_slot(pos, data.w[1]);
+                        sw_node(OP_BRZ, 0, 0, sw_read_slot(at++), WIRE_NONE, WIRE_NONE, skip);
+                        type = p->types[type].inner;
+                    }
+                    if (k) {
+                        uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, data.w[1], start, WIRE_NONE, 0);
+                        json_text(p, &data, ",", line);
+                        data.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, start, data.w[1], empty, 0);
+                    }
+                    if (ec->field_names[k][0])
+                        snprintf(key, sizeof(key), "\"%s\":", ec->field_names[k]);
+                    else snprintf(key, sizeof(key), "\"_%d\":", k);
+                    json_text(p, &data, key, line);
+                    SwVal value = {.type = type, .n = sw_type_nvals(p, type)};
+                    for (int n = 0; n < value.n; n++) value.w[n] = sw_read_slot(at + n);
+                    json_write(p, &data, value, success, p->json_date_strategy ? sw_read_slot(2) : WIRE_NONE, line);
+                    if (optional) {
+                        sw_write_slot(pos, data.w[1]);
+                        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+                        data.w[1] = sw_read_slot(pos);
+                    }
+                }
+                json_text(p, &data, "}}", line);
+            } else if (ec->nfields) {
                 int type = ec->field_types[0];
                 SwVal value = {.type = type, .n = sw_type_nvals(p, type)};
                 for (int k = 0; k < value.n; k++) value.w[k] = sw_read_slot(k + header + 1);

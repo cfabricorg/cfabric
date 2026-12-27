@@ -2825,7 +2825,15 @@ static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_str
  * for a case without a payload. Validate every branch before lowering. */
 static void sw_resolve_enum_encoder(SwiftParser *p, SwEnum *en) {
     SwSave body = en->encoder_body;
-    if (!body.line) sw_die(en->decl_line, "enum '%s' requires encode(to:)", en->name);
+    if (!body.line) {
+        for (int j = 0; j < en->ncases; j++) {
+            SwEnumCase *ec = &en->cases[j];
+            for (int k = 0; k < ec->nfields; k++)
+                if (!sw_derivable_field(p, ec->field_types[k], SW_DERIVE_ENCODE))
+                    sw_die(en->decl_line, "cannot synthesize Encodable for case '%s'", ec->name);
+        }
+        return;
+    }
     SwLexer saved = p->lex;
     p->lex.pos = body.pos;
     p->lex.line = body.line;

@@ -6963,6 +6963,29 @@ print(data == Data("{\"version\":1}".utf8))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_enum_payload():
+    source = r"""import Foundation
+enum Source: Codable {
+    case empty
+    case bytes(Data)
+    case item(Int?, name: String)
+}
+let empty = try! JSONEncoder().encode(Source.empty)
+let bytes = try! JSONEncoder().encode(Source.bytes(Data("ab".utf8)))
+let named = try! JSONEncoder().encode(Source.item(nil, name: "x"))
+let both = try! JSONEncoder().encode(Source.item(5, name: "x"))
+print(empty == Data("{\"empty\":{}}".utf8))
+print(bytes == Data("{\"bytes\":{\"_0\":\"YWI=\"}}".utf8))
+print(named == Data("{\"item\":{\"name\":\"x\"}}".utf8), both.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue 28\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10238,6 +10261,7 @@ def run_fast_tier(s2_cases):
     check_raw_failable()
     check_json_float_array()
     check_json_constant_key()
+    check_json_enum_payload()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
