@@ -6750,6 +6750,15 @@ SwVal sw_postfix(SwiftParser *p) {
                         .w = {sw_compare(CC_NE, obj, sw_const(0)), sw_const(0), obj}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SESSION_CONFIGURATION) {
+            int cookies = !strcmp(field, "httpShouldSetCookies");
+            if (!cookies && strcmp(field, "timeoutIntervalForRequest") && strcmp(field, "timeoutIntervalForResource"))
+                sw_die(line, "unsupported URLSessionConfiguration member '%s'", field);
+            uint16_t raw = sw_objc_send(p, NULL, cookies ? "HTTPShouldSetCookies" : field, v.w[0], NULL, 0);
+            v = (SwVal){.type = cookies ? SW_TYPE_BOOL : SW_TYPE_DOUBLE, .n = 1,
+                        .w = {cookies ? sw_actor_norm(raw, 1, true) : sw_double_bits(p, raw, 0)}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION && !strcmp(field, "configuration")) {
             v = (SwVal){.type = sw_type_intern(p, SW_T_SESSION_CONFIGURATION, 0, 0), .n = 1,
                         .w = {sw_objc_send(p, NULL, field, v.w[0], NULL, 0)}};

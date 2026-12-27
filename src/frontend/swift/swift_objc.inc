@@ -2131,6 +2131,44 @@ static SwVal sw_http_response(SwiftParser *p, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {valid, obj}};
 }
 
+void sw_session_config_set(SwiftParser *p, SwVal config, const char *field, int line) {
+    const char *selector = NULL;
+    uint16_t arg;
+    if (!strcmp(field, "timeoutIntervalForRequest") || !strcmp(field, "timeoutIntervalForResource")) {
+        selector = !strcmp(field, "timeoutIntervalForRequest") ? "setTimeoutIntervalForRequest:" : "setTimeoutIntervalForResource:";
+        SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_DOUBLE, line);
+        arg = sw_double_bits(p, value.w[0], 1);
+    } else if (!strcmp(field, "httpShouldSetCookies")) {
+        selector = "setHTTPShouldSetCookies:";
+        arg = sw_bool_wire(p, sw_expr(p, 1), field, line);
+    } else if (!strcmp(field, "requestCachePolicy")) {
+        selector = "setRequestCachePolicy:";
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "reloadIgnoringLocalCacheData");
+        arg = sw_const(1);
+    } else if (!strcmp(field, "connectionProxyDictionary")) {
+        selector = "setConnectionProxyDictionary:";
+        SwVal dict = sw_expr(p, 1);
+        if (dict.type == SW_TYPE_NIL) arg = sw_const(0);
+        else {
+            if (dict.type < 0 || p->types[dict.type].kind != SW_T_DICT || p->types[dict.type].ref != SW_TYPE_STRING)
+                sw_die(line, "expected a String-keyed configuration dictionary");
+            int elem = p->types[dict.type].inner;
+            if (elem != SW_TYPE_INT && elem != SW_TYPE_BOOL && elem != SW_TYPE_STRING && elem != SW_TYPE_DOUBLE)
+                sw_die(line, "unsupported configuration dictionary element");
+            arg = sw_property_dictionary(p, dict, line);
+        }
+    } else {
+        if (!strcmp(field, "urlCredentialStorage")) selector = "setURLCredentialStorage:";
+        else if (!strcmp(field, "urlCache")) selector = "setURLCache:";
+        else if (!strcmp(field, "httpCookieStorage")) selector = "setHTTPCookieStorage:";
+        else sw_die(line, "unsupported URLSessionConfiguration property '%s'", field);
+        sw_expect_word(p, "nil");
+        arg = sw_const(0);
+    }
+    sw_objc_send(p, NULL, selector, config.w[0], &arg, 1);
+}
+
 static SwVal sw_session_init(SwiftParser *p, int line) {
     sw_foundation_label(p, "configuration");
     SwVal config = sw_expr(p, 1);
