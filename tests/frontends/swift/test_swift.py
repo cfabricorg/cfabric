@@ -2239,6 +2239,21 @@ print(status(failure), failure.errorDescription ?? "")
     assert r.returncode == 0 and r.stdout == "42 missing\n", (r.stdout, r.stderr)
 
 
+def check_static_alias():
+    source = r"""struct Kind: ExpressibleByStringLiteral {
+    let name: String
+    init(stringLiteral value: String) { self.name = value }
+    static let legacy = primary
+    static let primary: Kind = "open"
+    static let another = legacy
+}
+print(Kind.legacy.name, Kind.another.name)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "open open\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "struct X { static let a = b; static let b = a }")
+    assert r.returncode != 0 and "cyclic static" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5257,6 +5272,7 @@ def run_fast_tier(s2_cases):
     check_data_append()
     check_minimum_maximum()
     check_qualified_error()
+    check_static_alias()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

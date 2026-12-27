@@ -472,7 +472,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     if (!map_source[0] && literal.kind == SW_ID && !minus && !deferred.line) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+        /* A bare sibling reference uses the same deferred type lookup as
+         * Owner.member, including forward references and cycle detection. */
+        if ((look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
+             (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}")))) &&
+            strcmp(literal.text, "true") && strcmp(literal.text, "false")) {
+            if (strlen(literal.text) >= sizeof(inferred_member)) sw_die(member.line, "static name too long");
+            strcpy(inferred_member, literal.text);
+            snprintf(literal.text, sizeof(literal.text), "%s", name);
+        } else if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
             sw_next(&look);
             if (look.t.kind == SW_ID) {
                 SwLexer after = look;
