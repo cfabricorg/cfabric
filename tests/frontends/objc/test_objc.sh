@@ -137,3 +137,20 @@ for compiler in clang cfabric; do
     "$cf" --objc-compiler="$compiler" -o "$dir/values" "$dir/values.swift" "$dir/values.m"
     [ "$("$dir/values")" = "$(printf '4\n7\nA😀é\n3')" ]
 done
+
+
+cat > "$dir/interface.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+@interface NSProcessInfo : NSObject
++ (NSProcessInfo *)processInfo;
+- (int)processIdentifier;
+@end
+int main(void) {
+    @autoreleasepool { return [[NSProcessInfo processInfo] processIdentifier] <= 0; }
+}
+OBJC
+"$cf" --objc-compiler=cfabric "$dir/interface.m"
+"$cf" --objc-compiler=cfabric -o "$dir/interface" "$dir/interface.m"
+"$dir/interface"
+echo '@interface Bad - (double)length; @end' > "$dir/bad.m"
+if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi

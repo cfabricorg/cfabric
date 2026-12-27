@@ -61,7 +61,12 @@ continue. Labels and goto inside pools are rejected.
 
 The Foundation import uses built-in declarations. The shared
 [method table](../src/frontend/objc/abi.h) supplies the ABI for each
-supported selector. The compiler rejects unknown selectors. It does not
+built-in selector. Declare additional class and instance methods with
+`@interface Name : NSObject ... @end`. These declarations describe an existing
+runtime class. They do not implement it. Pointer arguments and results, int,
+long, their unsigned variants, float, double and void results are supported.
+Instance methods sharing a selector must agree on their signature.
+The compiler rejects unknown selectors. It does not
 check the dynamic class of an instance receiver.
 
 | Receiver | Supported messages |
@@ -73,7 +78,7 @@ check the dynamic class of an instance receiver.
 | Objects | `description`, `retain`, `release`, `autorelease` |
 
 Native string literals create autoreleased strings. Use a pool and avoid
-embedded NULs in these literals. Use Clang for full headers, custom classes,
+embedded NULs in these literals. Use Clang for full headers, class implementations,
 protocols, properties, blocks, ARC and arbitrary message signatures.
 
 ## Use NSString in Swift

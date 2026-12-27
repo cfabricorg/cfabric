@@ -4981,7 +4981,12 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
     (void)cf_const_expr_in_array_bound(false);
 
     /* ---- Pass A: Top-level declarations (types, globals, externs, func headers) ---- */
+    if (g_cf.objc_mode) objc_class_count = objc_method_count = 0;
     while (peek_kind() != TOK_EOF) {
+        if (g_cf.objc_mode && peek_kind() == TOK_OBJC_AT) {
+            objc_interface();
+            continue;
+        }
         if (peek_kind() == TOK_SEMI) { cf_token_pos++; continue; }
         if (cf_is_static_assert()) { cf_parse_static_assert(); continue; }
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("asm")) ||

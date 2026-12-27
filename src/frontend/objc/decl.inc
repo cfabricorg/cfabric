@@ -1,0 +1,96 @@
+/* Object pointers are erased in C IR, so instance selectors must agree on
+ * their ABI across interfaces. Class methods are keyed by class as well. */
+static char objc_classes[128][64];
+static struct {
+    CfObjcMethod method;
+    char selector[128], arguments[MAX_CALL_ARGS + 1];
+} objc_methods[512];
+static unsigned objc_class_count, objc_method_count;
+
+static bool objc_class(Token *token) {
+    if (token->kind != TOK_IDENT) return false;
+    CfStr name = tok_name(token);
+    if (cf_str_eq(name, CF_STR_LIT("NSString")) || cf_str_eq(name, CF_STR_LIT("NSNumber")) || cf_str_eq(name, CF_STR_LIT("NSObject"))) return true;
+    for (unsigned i = 0; i < objc_class_count; i++)
+        if (cf_str_eq(name, cf_str_cstr(objc_classes[i]))) return true;
+    return false;
+}
+
+static const CfObjcMethod *objc_method(const char *selector, const char *cls) {
+    const CfObjcMethod *builtin = cf_objc_method(selector, cls);
+    if (builtin) return builtin;
+    for (unsigned i = 0; i < objc_method_count; i++) {
+        const CfObjcMethod *m = &objc_methods[i].method;
+        if (strcmp(selector, m->selector)) continue;
+        if (cls ? m->class_name && !strcmp(cls, m->class_name) : !m->class_name) return m;
+    }
+    return NULL;
+}
+
+static char objc_decl_type(void) {
+    expect_tok(TOK_LPAREN, "'(' before Objective-C type");
+    CType t = cf_parse_type_name();
+    expect_tok(TOK_RPAREN, "')' after Objective-C type");
+    if (t.ptr_depth) return '@';
+    switch (t.base) {
+    case TY_VOID: return 'v';
+    case TY_I64: return 'q';
+    case TY_U64: return 'Q';
+    case TY_I32: return 'i';
+    case TY_U32: return 'I';
+    case TY_F64: return 'd';
+    case TY_F32: return 'f';
+    default: cf_die(cur_line(), "unsupported Objective-C method type");
+    }
+    return 0;
+}
+
+static void objc_interface(void) {
+    cf_token_pos++;
+    if (!tok_is_ident_eq(cur_tok(), CF_STR_LIT("interface")))
+        cf_die(cur_line(), "expected @interface");
+    cf_token_pos++;
+    if (objc_class_count == 128) cf_die(cur_line(), "too many Objective-C interfaces");
+    char *cls = objc_classes[objc_class_count++];
+    objc_identifier(cls, 64);
+    cf_declare_objc_class(cf_str_cstr(cls));
+    if (peek_kind() == TOK_COLON) {
+        cf_token_pos++;
+        if (!objc_class(cur_tok())) cf_die(cur_line(), "unknown Objective-C superclass");
+        cf_token_pos++;
+    }
+    while (peek_kind() == TOK_PLUS || peek_kind() == TOK_MINUS) {
+        if (objc_method_count == 512) cf_die(cur_line(), "too many Objective-C methods");
+        const char *receiver = peek_kind() == TOK_PLUS ? cls : NULL;
+        cf_token_pos++;
+        char result = objc_decl_type();
+        char *sel = objc_methods[objc_method_count].selector;
+        char *args = objc_methods[objc_method_count].arguments;
+        unsigned n = 0;
+        size_t used = 0;
+        do {
+            objc_identifier(sel + used, 128 - used);
+            if (peek_kind() != TOK_COLON) {
+                if (n) cf_die(cur_line(), "expected ':' in Objective-C method");
+                break;
+            }
+            cf_token_pos++;
+            used = strlen(sel);
+            if (used >= 127 || n >= MAX_CALL_ARGS - 2) cf_die(cur_line(), "Objective-C method too long");
+            sel[used++] = ':';
+            sel[used] = 0;
+            args[n++] = objc_decl_type();
+            if (args[n - 1] == 'v') cf_die(cur_line(), "void Objective-C argument");
+            expect_tok(TOK_IDENT, "Objective-C parameter name");
+        } while (peek_kind() == TOK_IDENT);
+        args[n] = 0;
+        expect_tok(TOK_SEMI, "';' after Objective-C method");
+        const CfObjcMethod *prior = objc_method(sel, receiver);
+        if (prior && (prior->result != result || strcmp(prior->arguments, args)))
+            cf_die(cur_line(), "conflicting Objective-C signature for '%s'", sel);
+        objc_methods[objc_method_count++].method = (CfObjcMethod){sel, receiver, result, args};
+    }
+    expect_tok(TOK_OBJC_AT, "@end after Objective-C methods");
+    if (!tok_is_ident_eq(cur_tok(), CF_STR_LIT("end"))) cf_die(cur_line(), "expected @end");
+    cf_token_pos++;
+}

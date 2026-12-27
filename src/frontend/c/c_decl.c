@@ -227,6 +227,12 @@ static void add_typedef(CfStr name, CType t) {
     s_typedefs[idx] = t;
 }
 
+void cf_declare_objc_class(CfStr name) {
+    if (s_typedef_count && cf_synth_find_symbol(SYM_TYPEDEF, name) >= 0)
+        cf_die(cur_line(), "duplicate Objective-C class name");
+    add_typedef(name, (CType){.base = TY_VOID});
+}
+
 /* Only a block-scope automatic object may take a run-time bound; every other
  * declarator context (parameters, members, typedefs, globals, static storage)
  * still requires a constant expression. */

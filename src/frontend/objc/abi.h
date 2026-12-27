@@ -53,6 +53,9 @@ static inline CType cf_objc_type(char code) {
     case '@': return (CType){.base = TY_VOID, .ptr_depth = 1};
     case '*': return (CType){.base = TY_I8, .ptr_depth = 1};
     case 'B': return (CType){.base = TY_U8};
+    case 'i': return (CType){.base = TY_I32};
+    case 'I': return (CType){.base = TY_U32};
+    case 'f': return (CType){.base = TY_F32};
     case 'q': return (CType){.base = TY_I64};
     case 'Q': return (CType){.base = TY_U64};
     case 'd': return (CType){.base = TY_F64};
