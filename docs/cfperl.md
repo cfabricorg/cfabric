@@ -413,7 +413,7 @@ both CFabric and stock Perl.
 ### Local modules
 
 A top-level `use Local::Log;` or `require Local::Log;` looks for `Local/Log.pm` in the directories
-added by `use lib`, then beside the entry script. For example,
+added by `use lib`, then `-I` directories in command-line order, then beside the entry script. For example,
 `use lib qw(lib vendor);` searches `lib` before `vendor`. Later directives
 prepend their directories. Paths must be literal and relative paths start
 at the compiler's working directory. A quoted `require "./Value.pm";` still
@@ -458,7 +458,35 @@ calls. Missing exports and conflicting imports are compile-time errors.
 The static `Exporter` subset accepts literal function lists and the older
 `our @ISA = qw(Exporter);` form. Export tags, variable exports, custom
 import methods, circular dependencies, dynamic require, runtime `@INC`
-changes and CPAN loading are unsupported.
+changes and XS are unsupported.
+
+### Reusing CPAN source
+
+Point `-I` at a distribution's unpacked `lib` directory or an installed
+Perl library directory. CFPerl parses the module and its dependencies as
+source. Bare `use strict;` and `use warnings;` are accepted without
+enabling Perl's checks. CFPerl does not consult the host Perl's `@INC`,
+run installers or load Perl binaries.
+
+For example, with Term::Table::Spacer installed for the local Perl,
+[spacer.pl](../examples/cfperl/spacer.pl) uses its original constructor
+and width method.
+
+```sh
+lib=$(perl -MTerm::Table::Spacer -e '($p = $INC{"Term/Table/Spacer.pm"}) =~ s{Term/Table/Spacer.pm$}{}; print $p')
+./cfabric -I"$lib" examples/cfperl/spacer.pl
+# Term::Table::Spacer width 1
+```
+
+For a `cfpkg` project, unpack the dependency under `vendor` and set
+the search path in `cfabric.toml`. Run `cfpkg run` from the project root.
+CFPerl packages rebuild on each invocation because imported files can
+change independently of the entry script.
+
+```toml
+[profile.dev]
+flags = ["-Ivendor/Term-Table/lib"]
+```
 
 ### Calling C
 

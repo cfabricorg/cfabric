@@ -1381,6 +1381,14 @@ static MplExpr *mpl_literals(MplLex *lex) {
     return list;
 }
 
+static void mpl_prepend_lib(MplModules *modules, CfStr dir) {
+    MplLib *lib = mpl_alloc(sizeof(*lib) + dir.len + 2);
+    memcpy(lib->dir, dir.ptr, dir.len);
+    lib->dir[dir.len] = '/'; /* cf_module_path_join takes an importer path */
+    lib->next = modules->libs;
+    modules->libs = lib;
+}
+
 static void mpl_use_lib(MplLex *lex, MplModules *modules) {
     mpl_next(lex);
     MplExpr *dirs = mpl_literals(lex);
@@ -1389,11 +1397,7 @@ static void mpl_use_lib(MplLex *lex, MplModules *modules) {
     for (unsigned i = dirs->nargs; i; i--) {
         CfStr dir = dirs->args[i-1]->text;
         if (!dir.len || memchr(dir.ptr, 0, dir.len)) mpl_die(dirs->line, "invalid library path");
-        MplLib *lib = mpl_alloc(sizeof(*lib) + dir.len + 2);
-        memcpy(lib->dir, dir.ptr, dir.len);
-        lib->dir[dir.len] = '/'; /* cf_module_path_join takes an importer path */
-        lib->next = modules->libs;
-        modules->libs = lib;
+        mpl_prepend_lib(modules, dir);
     }
 }
 
@@ -1585,6 +1589,11 @@ static void mpl_directive(MplLex *lex, MplProgram *out, MplModules *modules,
                    memchr(token.text.ptr, 0, token.text.len)))
         mpl_die(token.line, "require expects a module name or constant file path");
     mpl_next(lex);
+    /* Accept common module boilerplate without loading Perl pragmas. */
+    if (use && (MPL_IS(token.text, "strict") || MPL_IS(token.text, "warnings"))) {
+        mpl_expect_sym(lex, ";");
+        return;
+    }
     if (use && (MPL_IS(token.text, "threads") || MPL_IS(token.text, "Thread::Queue"))) {
         if (MPL_IS(token.text, "Thread::Queue")) out->queues = true;
         mpl_expect_sym(lex, ";");
@@ -1702,6 +1711,8 @@ void mpl_parse(CfStr source, const char *path, MplProgram *out) {
     *out = (MplProgram){0};
     MplModule entry = {.path = path ? path : ".", .loading = true};
     MplModules modules = {.files = {&entry}, .count = 1};
+    for (unsigned i = g_cf.inc_dir_count; i; i--)
+        mpl_prepend_lib(&modules, cf_str_cstr(g_cf.inc_dirs[i-1]));
     mpl_parse_file(source, out, &modules, 0, 0);
     if (entry.nloads) mpl_emit_module(&entry, out);
     else {

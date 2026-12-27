@@ -60,6 +60,21 @@ def copy_example(name, dest, ignore_generated_manifests=False):
     )
 
 
+def test_cfperl_modules():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_project(root, '[package]\nname = "demo"\nversion = "0.1.0"\nlanguage = "cfperl"\n'
+                      '[profile.dev]\nflags = ["-Ivendor/lib"]\n', None)
+        (root / "src/main.pl").write_text('use Example; print Example::value();')
+        lib = root / "vendor/lib"
+        lib.mkdir(parents=True)
+        for value in ("one", "two"):
+            (lib / "Example.pm").write_text(
+                f'package Example; use strict; use warnings; sub value {{ "{value}" }} 1;')
+            result = run(["run"], cwd=root)
+            assert result.returncode == 0 and result.stdout == value, result
+
+
 def test_version():
     for flag in ("--version", "-V", "version"):
         res = run([flag])
@@ -4928,6 +4943,7 @@ def main():
         test_examples_cargo_import_demo,
         test_profile_options,
         test_all_frontend_providers,
+        test_cfperl_modules,
         test_pkg_config,
         test_polyglot_native_package,
         test_cfabric_override_and_run_args,

@@ -5085,8 +5085,13 @@ static int do_build(const CfPkgManifest *manifest,
         free(target_dir);
         return 1;
     }
+    /* The compiler resolves .pc files, Perl modules and Rust sysroots
+     * outside the source fingerprint. Rebuild until we track those inputs. */
+    const char *rust_src = getenv("CFABRIC_RUST_SRC");
+    int external_inputs = pkg_count || !strcmp(manifest->language, "cfperl") ||
+                          (rust_src && *rust_src && !strcmp(manifest->language, "rust"));
     char fingerprint[65];
-    if (!pkg_count && compute_build_fingerprint(manifest, profile, graph, target,
+    if (!external_inputs && compute_build_fingerprint(manifest, profile, graph, target,
                                   &effective_features, spec, &build_cfgs,
                                   &build_envs, cfabric_path, target_dir, check_only,
                                   test_mode, fingerprint, error,
@@ -5156,10 +5161,6 @@ static int do_build(const CfPkgManifest *manifest,
     }
     snprintf(fp_path, fp_path_len, "%s/cfg/fingerprints/%s__%s__%s%s.fp",
              target_dir, target->name, profile->name, base_name, fp_key_mode);
-    /* The compiler resolves .pc files and their transitive requirements.
-     * Their contents and search paths are outside the source fingerprint. */
-    const char *rust_src = getenv("CFABRIC_RUST_SRC");
-    int external_inputs = pkg_count || (rust_src && *rust_src && !strcmp(manifest->language, "rust"));
     int cache_hit = !external_inputs && fingerprint_file_matches(fp_path, fingerprint);
     if (cache_hit && !check_only && !cfpkg_is_regular_file(artifact))
         cache_hit = 0;
