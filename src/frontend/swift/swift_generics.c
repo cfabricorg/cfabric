@@ -147,6 +147,10 @@ int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
             sw_die(0, "type does not provide associated type '%s'", aname);
         return at;
     }
+    if (p->types[t].kind == SW_T_VALUE_ARRAY && sw_is_param(p, p->types[t].inner)) {
+        int elem = sw_subst_type(p, p->types[t].inner, args, nargs);
+        return sw_array_type(p, elem, 0);
+    }
     if (p->types[t].kind == SW_T_CALLBACK || p->types[t].kind == SW_T_INOUT_CALLBACK ||
         p->types[t].kind == SW_T_EFFECT_RESULT) {
         SwType pattern = p->types[t];

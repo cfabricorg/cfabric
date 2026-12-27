@@ -1702,6 +1702,21 @@ print(try! s.save(true, callback: observe))
     assert r.returncode == 0 and r.stdout == "false\n7\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_template_arrays():
+    source = """struct Store<T> {
+    let item: T
+    func load() throws -> [T] { [item] }
+}
+struct Chat { let id: Int; let title: String }
+let store = Store(item: Chat(id: 1, title: "chat"))
+let chats = try! store.load()
+let ints = try! Store(item: 8).load()
+print(chats[0].title, ints[0])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "chat 8\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4693,6 +4708,7 @@ def run_fast_tier(s2_cases):
     check_throwing_store()
     check_grouped_callback()
     check_generic_defaults()
+    check_template_arrays()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
