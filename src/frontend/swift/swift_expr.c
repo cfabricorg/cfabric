@@ -2874,16 +2874,28 @@ static SwVal sw_contextual_literal(SwiftParser *p, int type) {
     return value;
 }
 
-static int sw_transformed_literal(SwLexer look) {
+static SwLexer sw_after_brackets(SwLexer look) {
     int depth = 1;
     while (depth) {
         sw_next(&look);
-        if (look.t.kind == SW_EOF) return 0;
+        if (look.t.kind == SW_EOF) return look;
         if (look.t.kind != SW_SYM) continue;
         if (!strcmp(look.t.text, "[")) depth++;
         if (!strcmp(look.t.text, "]")) depth--;
     }
     sw_next(&look);
+    return look;
+}
+
+static int sw_collection_constructor(SwLexer look) {
+    look = sw_after_brackets(look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return 0;
+    sw_next(&look);
+    return look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
+}
+
+static int sw_transformed_literal(SwLexer look) {
+    look = sw_after_brackets(look);
     if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
     sw_next(&look);
     return look.t.kind == SW_ID && (!strcmp(look.t.text, "compactMap") ||
@@ -2936,6 +2948,8 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         int ci = sw_enum_case_index(p, en, member.text, member.line);
         return sw_enum_value(p, en, ci, member.line);
     }
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") && sw_collection_constructor(p->lex))
+        return sw_expr_expected(p, 1, type);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && sw_transformed_literal(p->lex))
         return sw_expr_expected(p, 1, type);
@@ -3319,8 +3333,17 @@ SwVal sw_primary(SwiftParser *p) {
         v.w[0] = sw_const(tok.value);
         return v;
     }
-    if (tok.kind == SW_SYM && !strcmp(tok.text, "["))
+    if (tok.kind == SW_SYM && !strcmp(tok.text, "[")) {
+        if (sw_collection_constructor(p->lex)) {
+            int type = sw_parse_type(p);
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            SwVal empty = {.type = p->types[type].kind == SW_T_DICT ? SW_TYPE_EMPTY_DICT : SW_TYPE_EMPTY_ARRAY,
+                           .n = 2, .w = {sw_const(0), sw_const(0)}};
+            return sw_convert(p, empty, type, line);
+        }
         return sw_array_literal(p, -1);
+    }
     if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
         sw_next(&p->lex);
         char labels[SW_MAX_FIELDS][48];

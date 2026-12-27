@@ -10661,6 +10661,22 @@ print(Entry(id: .fixed()).id.uuidString)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_empty_constructor():
+    source = r"""let names = [String: String]()
+print(names.isEmpty)
+var words = [String]()
+words.append("hi")
+print(words.count)
+print([Int: [Int]]().keys.contains(1))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n1\nfalse\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14154,6 +14170,7 @@ def run_fast_tier(s2_cases):
     check_uuid_tuple()
     check_collection_keys()
     check_contextual_uuid()
+    check_empty_constructor()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
