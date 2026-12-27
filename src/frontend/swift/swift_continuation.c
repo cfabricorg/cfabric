@@ -255,16 +255,20 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
         sw_die(line, "checked continuations require native macOS");
     expect(p, mode ? "withCheckedThrowingContinuation" : "withCheckedContinuation");
     sw_expect_sym(p, "{");
-    sw_expect_sym(p, "(");
+    int parens = sw_accept_sym(p, "(");
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected continuation parameter");
     SwToken name = p->lex.t;
     sw_next(&p->lex);
-    sw_expect_sym(p, ":");
-    int id = sw_parse_type(p);
+    int id;
+    if (parens && sw_accept_sym(p, ":")) id = sw_parse_type(p);
+    else {
+        int unit_type = sw_type_intern(p, SW_T_UNIT, 0, 0);
+        id = sw_type_intern(p, SW_T_CONTINUATION, mode != 0, unit_type);
+    }
     SwType type = p->types[id];
     if (type.kind != SW_T_CONTINUATION || type.ref != (mode != 0))
         sw_die(line, "continuation failure type does not match the registration");
-    sw_expect_sym(p, ")");
+    if (parens) sw_expect_sym(p, ")");
     expect(p, "in");
 
     int n = sw_type_nvals(p, type.inner);
