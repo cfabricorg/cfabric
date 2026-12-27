@@ -20298,6 +20298,11 @@ static void lower_stmt(CppStmt *s) {
                                                       cpp_type_align(&elem));
             CppVar *var = var_push(cd->name, vt);
             var->off = varoff;
+            if (s->ndecls > 1 && s->decls[1].sb_temp[0]) {
+                /* structured bindings over the loop-variable temporary */
+                for (int bi9 = 1; bi9 < s->ndecls; bi9++)
+                    lower_one_decl(&s->decls[bi9], s->line);
+            }
             uint32_t curoff = stack_alloc(8, 8);
             CppType pt = vec_data_type(&elem);
             store_at(stack_addr(curoff), &pt, 0, beginw);
@@ -20481,6 +20486,21 @@ static void lower_stmt(CppStmt *s) {
         }
         if (cur_has_out) {
             CppVar *ov = var_lookup_exact("__cf_ret_out");
+            if (s->expr->kind == CE_INITLIST) {
+                /* braced return for a struct-by-value result */
+                CppType ot9 = cpp_type_scalar(TY_VOID);
+                ot9.ptr = 1;
+                uint16_t dest9 = load_at(stack_addr(ov->off), &ot9, 0);
+                uint32_t rsz9 = cpp_type_size(&cur_ret);
+                uint32_t roff9 = stack_alloc(rsz9 ? rsz9 : 8, cpp_type_align(&cur_ret));
+                uint16_t taddr9 = stack_addr(roff9);
+                zero_fill(taddr9, rsz9 ? rsz9 : 8, s->line);
+                store_init(taddr9, &cur_ret, s->expr, s->line);
+                node(OP_MEM_BLOCK, 0, 0, dest9, taddr9, (int32_t)rsz9);
+                emit_return_dtors(s->line);
+                node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+                return;
+            }
             CppValue v = lower_expr(s->expr);
             uint16_t src = v.lvalue ? v.addr : v.wire;
             CppType ot = cpp_type_scalar(TY_VOID);

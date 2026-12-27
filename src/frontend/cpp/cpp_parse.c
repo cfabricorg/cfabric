@@ -10393,6 +10393,54 @@ static bool try_parse_range_for(CppStmt *s, int line) {
     }
     if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; } else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
     accept(TOP_AMP);
+    if (cur()->kind == TOP_LBRACK && tok_at(1)->kind != TOP_LBRACK) {
+        /* structured binding range-for: for (auto&& [k, v] : container) */
+        advance();
+        char sbnames9[64][128];
+        int nn9 = 0;
+        for (;;) {
+            if (cur()->kind != TOP_IDENT) { tok_seek(save); return false; }
+            if (nn9 >= 64) cpp_die(line, "too many structured bindings");
+            snprintf(sbnames9[nn9], sizeof(sbnames9[0]), "%s", cur()->text);
+            nn9++;
+            advance();
+            if (!accept(TOP_COMMA)) break;
+        }
+        if (cur()->kind != TOP_RBRACK) { tok_seek(save); return false; }
+        advance();
+        if (cur()->kind != TOP_COLON) { tok_seek(save); return false; }
+        advance();
+        if (flags.is_auto) type.is_auto = 1;
+        s->is_range_for = true;
+        CppStmt *decl = new_stmt(CS_DECL, line);
+        decl->decls = cpp_alloc(sizeof(CppDeclarator) * (size_t)(nn9 + 1));
+        char tname9[128];
+        snprintf(tname9, sizeof(tname9), "__cf_sb_%d", ++P->anon_counter);
+        CppDeclarator *cd0 = &decl->decls[0];
+        memset(cd0, 0, sizeof(*cd0));
+        snprintf(cd0->name, sizeof(cd0->name), "%s", tname9);
+        cd0->type = type;
+        cd0->is_ref = type.is_ref;
+        cd0->nctor_args = -1;
+        for (int bi9 = 0; bi9 < nn9; bi9++) {
+            CppDeclarator *cd9 = &decl->decls[1 + bi9];
+            memset(cd9, 0, sizeof(*cd9));
+            snprintf(cd9->name, sizeof(cd9->name), "%s", sbnames9[bi9]);
+            cd9->type = type;
+            cd9->is_ref = type.is_ref;
+            cd9->nctor_args = -1;
+            snprintf(cd9->sb_temp, sizeof(cd9->sb_temp), "%s", tname9);
+            cd9->sb_index = bi9;
+        }
+        decl->ndecls = nn9 + 1;
+        s->s3 = decl;
+        s->decls = decl->decls;
+        s->ndecls = nn9 + 1;
+        s->expr2 = parse_assign_expr();
+        expect(TOP_RPAREN, "')' after range-for container");
+        s->s1 = parse_stmt();
+        return true;
+    }
     if (cur()->kind != TOP_IDENT) { tok_seek(save); return false; }
     char name[256];
     snprintf(name, sizeof(name), "%s", cur()->text);
