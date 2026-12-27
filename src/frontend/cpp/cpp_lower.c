@@ -652,7 +652,19 @@ static uint16_t ref_arg_addr(const CppType *param, CppExpr *arg, int line) {
          * that diagnostic is accurate enough. (Function designators are
          * prvalues: decay to a pointer temporary below.) */
         CppValue lv = lower_lvalue(arg);
-        return lv.addr;
+        {
+            CppType rt9 = *param;
+            rt9.is_ref = 0;
+            rt9.ref_kind = 0;
+            if (lv.type.struct_id < 0 && rt9.struct_id < 0 &&
+                !type_same_key(&lv.type, &rt9)) {
+                /* mismatched scalar referent (e.g. double passed to a
+                 * float& parameter): materialize a converted temporary
+                 * below instead of binding the wrong-typed address */
+            } else {
+                return lv.addr;
+            }
+        }
     }
     CppType rt = *param;
     rt.is_ref = 0;
@@ -7256,6 +7268,25 @@ static void tuple_elementwise_init(uint16_t dst, const CppType *dt,
 }
 
 static void seq_store_field_init(uint16_t dest, const CppType *ft, CppExpr *expr, int line) {
+    if (ft->is_ref && ft->struct_id < 0 && ft->ptr == 0 && ft->ndims == 0) {
+        /* scalar reference field (pair/tuple of refs): store the value
+         * with the referent type so FP stores carry the right flags */
+        CppType et = *ft;
+        et.is_ref = 0;
+        et.ref_kind = 0;
+        CppValue fv = lower_expr(expr);
+        if (fv.lvalue && fv.type.is_ref) {
+            CppType pt9 = fv.type;
+            pt9.is_ref = 0;
+            pt9.ref_kind = 0;
+            pt9.ptr++;
+            uint16_t rp9 = load_at(fv.addr, &pt9, 0);
+            store_at(dest, &et, 0, convert_wire(load_at(rp9, &et, 0), &et, &et, line));
+        } else {
+            store_at(dest, &et, 0, convert_wire(rvalue_of(fv), &fv.type, &et, line));
+        }
+        return;
+    }
     if (ft->struct_id >= 0 && ft->ptr == 0 && ft->ndims == 0 &&
         TU->structs[ft->struct_id].is_string) {
         CppValue fv = lower_expr(expr);
