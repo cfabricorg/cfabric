@@ -8279,6 +8279,20 @@ for i in (1..<1).reversed() { print(99) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_range_search():
+    source = r"""let a = ["a","b","a"]
+print(a.indices.last(where: { a[$0] == "a" }) ?? -1)
+print((4..<9).first { $0 > 5 } ?? -1)
+print((4..<4).last { $0 > 1 } == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n6\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11641,6 +11655,7 @@ def run_fast_tier(s2_cases):
     check_rebase_slice()
     check_reverse_search()
     check_reversed_range()
+    check_range_search()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

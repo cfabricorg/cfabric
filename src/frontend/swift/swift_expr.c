@@ -4563,6 +4563,10 @@ SwVal sw_postfix(SwiftParser *p) {
                         .w = {v.n == 3 ? v.w[2] : sw_const(0), v.w[1]}};
             continue;
         }
+        if (sw_is_range(p, v.type) && (!strcmp(field, "first") || !strcmp(field, "last"))) {
+            v = sw_array_transform(p, v, field[0] == 'l' ? SW_LAST_INDEX : SW_FIRST_INDEX, line);
+            continue;
+        }
         if (sw_is_range(p, v.type) && !strcmp(field, "reversed")) {
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");

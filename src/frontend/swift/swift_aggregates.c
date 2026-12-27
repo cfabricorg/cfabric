@@ -1855,8 +1855,14 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     char name[48] = "$0";
     int declared = sw_transform_parameter(p, name);
     SwType source = p->types[input.type];
+    int range = source.kind == SW_T_RANGE;
+    if (range) {
+        if (source.ref != SW_TYPE_INT || source.inner || !search)
+            sw_die(line, "expected a half-open Int range for predicate search");
+        input.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, input.w[1], input.w[0], WIRE_NONE, 0);
+    }
     int dict = source.kind == SW_T_DICT;
-    int elem = sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
+    int elem = range || sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
     if (dict) {
         int types[] = {source.ref, source.inner};
         char labels[][48] = {"key", "value"};
@@ -1879,9 +1885,12 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
     SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
-    uint16_t src = sw_sequence_address(p, input, i, item.n, line);
-    for (int j = 0; j < item.n; j++)
-        item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    if (range) item.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, input.w[0], i, WIRE_NONE, 0);
+    else {
+        uint16_t src = sw_sequence_address(p, input, i, item.n, line);
+        for (int j = 0; j < item.n; j++)
+            item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    }
     unsigned saved = p->var_count;
     SwCleanup scope;
     sw_cleanup_begin(p, &scope);
@@ -1946,6 +1955,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
             return (SwVal){.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
         uint16_t pos = sw_read_slot(index);
         uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, pos, input.w[1], WIRE_NONE, 0);
+        if (range) pos = sw_node(OP_ADD, FLAG_PURE, 0, input.w[0], pos, WIRE_NONE, 0);
         pos = sw_node(OP_MUX, FLAG_PURE, 0, pos, sw_const(0), found, 0);
         return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
                        .w = {found, pos}};
