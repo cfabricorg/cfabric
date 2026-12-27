@@ -3840,16 +3840,40 @@ static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
     return sw_materialize_field_payload(p, view, type, line);
 }
 
-static SwVal sw_string_drop(SwiftParser *p, SwVal s, int back, int line) {
+static uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
     sw_expect_sym(p, "(");
     uint16_t count = sw_const(1);
-    if (!sw_accept_sym(p, ")")) {
+    if (!drop || !sw_accept_sym(p, ")")) {
         SwVal n = sw_expr(p, 1);
         sw_expect_sym(p, ")");
-        if (n.type != SW_TYPE_INT) sw_die(line, "expected Int drop count");
+        if (n.type != SW_TYPE_INT) sw_die(line, "expected Int slice count");
         count = n.w[0];
         sw_index_check(sw_compare(CC_GE, count, sw_const(0)), line);
     }
+    return count;
+}
+
+static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int line) {
+    int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+    if (sw_managed_type(p, elem)) sw_die(line, "managed slice elements are unsupported");
+    int drop = field[0] == 'd';
+    uint16_t count = sw_slice_count(p, drop, line);
+    uint16_t start = v.n == 3 ? v.w[2] : sw_const(0), end = v.w[1];
+    uint16_t length = sw_node(OP_SUB, FLAG_PURE, 0, end, start, WIRE_NONE, 0);
+    count = sw_node(OP_MUX, FLAG_PURE, 0, count, length, sw_compare(CC_LO, count, length), 0);
+    if (!strcmp(field, "dropFirst"))
+        start = sw_node(OP_ADD, FLAG_PURE, 0, start, count, WIRE_NONE, 0);
+    else if (!strcmp(field, "dropLast"))
+        end = sw_node(OP_SUB, FLAG_PURE, 0, end, count, WIRE_NONE, 0);
+    else if (!strcmp(field, "prefix"))
+        end = sw_node(OP_ADD, FLAG_PURE, 0, start, count, WIRE_NONE, 0);
+    else start = sw_node(OP_SUB, FLAG_PURE, 0, end, count, WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_VALUE_SLICE, 0, elem), .n = 3,
+                   .w = {v.w[0], end, start}};
+}
+
+static SwVal sw_string_drop(SwiftParser *p, SwVal s, int back, int line) {
+    uint16_t count = sw_slice_count(p, 1, line);
     unsigned cursor = sw_new_slot(p->core), remaining = sw_new_slot(p->core);
     sw_write_slot(cursor, back ? s.w[1] : sw_const(0));
     sw_write_slot(remaining, count);
@@ -4170,6 +4194,13 @@ SwVal sw_postfix(SwiftParser *p) {
                 sw_expect_sym(p, ")");
             }
             v = sw_string_join(p, v, sep, line);
+            continue;
+        }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_VALUE_SLICE) &&
+            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast") ||
+             !strcmp(field, "prefix") || !strcmp(field, "suffix"))) {
+            v = sw_array_window(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY ||

@@ -7546,6 +7546,21 @@ print(fragment == Data("true".utf8))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_array_windows():
+    source = r"""let s = ["a","b","c","d"].dropFirst().dropLast()
+print(s.startIndex, s.endIndex, s.count)
+for x in s.suffix(1) { print(x) }
+print(s.dropFirst(99).isEmpty)
+for n in [2,3,4].prefix(2) { print(n) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 3 2\nc\ntrue\n2\n3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10865,6 +10880,7 @@ def run_fast_tier(s2_cases):
     check_recursive_json_struct()
     check_enum_comparison_context()
     check_json_writing()
+    check_array_windows()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
