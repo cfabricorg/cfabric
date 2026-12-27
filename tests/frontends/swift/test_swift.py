@@ -4571,6 +4571,29 @@ print(history.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_process_environment():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+func read(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    environment["CFABRIC_TEST"] ?? "missing"
+}
+let snapshot = ProcessInfo.processInfo.environment
+print(read(), read(environment: [:]), snapshot["CFABRIC_ALT"] ?? "missing")
+print(snapshot["CFABRIC_EMPTY"] == "")
+"""
+    env = {"CFABRIC_TEST": "café=tea", "CFABRIC_ALT": "other", "CFABRIC_EMPTY": ""}
+    expected = "café=tea missing other\ntrue\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "environment"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], env=env, text=True, timeout=10) == expected
+        r = subprocess.run([str(CFABRIC), "--lang=swift", "-e", source], env=env,
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7713,6 +7736,7 @@ def run_fast_tier(s2_cases):
     check_wide_pair()
     check_custom_decoder()
     check_collection_defaults()
+    check_process_environment()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

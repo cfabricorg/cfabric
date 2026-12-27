@@ -4,6 +4,17 @@
 
 
 static void sw_expect_word(SwiftParser *p, const char *word);
+int sw_environment_expr(SwiftParser *p) {
+    if (!p->imports_foundation || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
+        p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "ProcessInfo")) return 0;
+    sw_next(&p->lex);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "processInfo");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "environment");
+    return 1;
+}
+
 static void sw_skip_parameters(SwiftParser *p);
 
 static int sw_encoding_protocol(const char *name) {
@@ -2104,6 +2115,9 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_DICT &&
+                       param.ref == SW_TYPE_STRING && param.inner == SW_TYPE_STRING && sw_environment_expr(p)) {
+                defaults->default_int[nparams] = 1;
             } else if (defaults && !is_inout && (param.kind == SW_T_SET || param.kind == SW_T_DICT)) {
                 sw_expect_sym(p, "[");
                 if (param.kind == SW_T_DICT) sw_expect_sym(p, ":");

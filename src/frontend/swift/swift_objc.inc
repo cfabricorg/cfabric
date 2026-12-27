@@ -180,6 +180,47 @@ static void sw_require_objc(uint16_t value, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
 }
 
+/* Copy both strings of each entry before draining the pool. Reusing the
+ * ordinary NSString result buffer would alias every iteration. */
+SwVal sw_process_environment(SwiftParser *p, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSProcessInfo");
+    uint16_t info = sw_objc_send(p, "NSProcessInfo", "processInfo", cls, NULL, 0);
+    uint16_t env = sw_objc_send(p, NULL, "environment", info, NULL, 0);
+    uint16_t keys = sw_objc_send(p, NULL, "allKeys", env, NULL, 0);
+    uint16_t count = sw_objc_send(p, NULL, "count", keys, NULL, 0);
+    uint16_t words = sw_node(OP_SHL_IMM, FLAG_PURE, 2, count, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_ADD, FLAG_PURE, 0, words, sw_const(1), WIRE_NONE, 0), line);
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, count, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t offset = sw_node(OP_SHL_IMM, FLAG_PURE, 2, i, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t entry = sw_array_elem_addr(p, base, offset, line);
+    uint16_t key = sw_objc_send(p, NULL, "objectAtIndex:", keys, &i, 1);
+    uint16_t value = sw_objc_send(p, NULL, "objectForKey:", env, &key, 1);
+    for (int j = 0; j < 2; j++) {
+        uint16_t str = j ? value : key, encoding = sw_const(4);
+        uint16_t len = sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", str, &encoding, 1);
+        uint16_t bytes = sw_objc_send(p, NULL, "UTF8String", str, NULL, 0);
+        sw_require_objc(bytes, line);
+        uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, len, sw_const(1), WIRE_NONE, 0);
+        uint16_t dst = sw_field_arena_alloc_words(p, capacity, line);
+        sw_unpack_bytes(p, dst, bytes, len, line);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), entry, WIRE_NONE, dst, 16*j);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), entry, WIRE_NONE, len, 16*j + 8);
+    }
+    sw_write_slot(slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = sw_dict_type(p, SW_TYPE_STRING, SW_TYPE_STRING, line),
+                   .n = 2, .w = {base, count}};
+}
+
 /* No Objective-C ivars or overrides. class_createInstance zeroes the extra
  * storage after NSObject for the Swift fields and their ownership count. */
 uint16_t sw_objc_instance(SwiftParser *p, SwClass *cd, int line) {

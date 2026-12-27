@@ -2643,6 +2643,8 @@ SwVal sw_primary(SwiftParser *p) {
         return sw_enum_value(p, &p->enums[found], found_ci, ln);
     }
     if (tok.kind == SW_ID) {
+        if (!sw_find_var(p, tok.text) && sw_environment_expr(p))
+            return sw_process_environment(p, line);
         if (sw_locale_identifier_expr(p)) {
             uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
             uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSLocale");
