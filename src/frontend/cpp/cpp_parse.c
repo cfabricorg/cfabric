@@ -10602,6 +10602,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         apply_fn_sig_ret(d.fn_sig, base, d.fn_ret_ptr, d.fn_ret_ref);
         type.dt_expr = base.dt_expr;
         if (base.is_decltype_auto) type.is_decltype_auto = 1;
+        if (base.is_ref) { type.is_ref = 1; type.ref_kind = base.ref_kind; }
         if (base.is_auto) type.is_auto = 1;
         if (base.is_const) type.is_const = 1;
         if (base.is_volatile) type.is_volatile = 1;
