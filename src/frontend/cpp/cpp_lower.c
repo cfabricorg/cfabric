@@ -1706,6 +1706,20 @@ static CppGlobal *find_static_global(int sid, const char *name, int depth) {
     return NULL;
 }
 
+/* Inside a lambda with a this-capture, unqualified member names resolve
+ * through the captured enclosing object (__this field of the closure). */
+static CppField *lambda_this_field(const char *name, int *owner_out, uint32_t *off_out) {
+    if (cur_this_struct < 0) return NULL;
+    CppStruct *cs = &TU->structs[cur_this_struct];
+    for (int i = 0; i < cs->nfields; i++) {
+        if (strcmp(cs->fields[i].name, "__this")) continue;
+        int esid = cs->fields[i].type.struct_id;
+        if (esid < 0) return NULL;
+        return lookup_field(esid, name, owner_out, off_out, 0);
+    }
+    return NULL;
+}
+
 static CppValue lower_lvalue(CppExpr *e) {
     switch (e->kind) {
     case CE_IDENT:
@@ -1746,6 +1760,7 @@ static CppValue lower_lvalue(CppExpr *e) {
             int fowner = -1;
             uint32_t foff = 0;
             CppField *field = lookup_field(cur_this_struct, e->name, &fowner, &foff, 0);
+            if (!field) field = lambda_this_field(e->name, &fowner, &foff);
             if (field) {
                 if (!access_allowed(fowner, field->access))
                     access_die(e->line, e->name, fowner, field->access);
@@ -8664,6 +8679,17 @@ static CppType lambda_strip_ref_type(CppType t) {
 static void lambda_collect_captures(CppExpr *e, int line) {
     (void)line;
     if (e->lam_default == 0) return;
+    if (cur_this_struct >= 0) {
+        bool has_this = false;
+        for (int c = 0; c < e->nlam_caps; c++)
+            if (!strcmp(e->lam_caps[c].name, "this")) has_this = true;
+        if (!has_this && e->nlam_caps < 64) {
+            CppLambdaCapture *cap = &e->lam_caps[e->nlam_caps++];
+            memset(cap, 0, sizeof(*cap));
+            snprintf(cap->name, sizeof(cap->name), "%s", "this");
+            cap->mode = 2;
+        }
+    }
     int mode = e->lam_default == 2 ? 1 : 0;
     for (int i = cur_local_base; i < nvars; i++) {
         CppVar *v = &vars[i];
@@ -8696,6 +8722,7 @@ static int lambda_closure_struct(CppExpr *e, int line) {
             snprintf(lf->name, sizeof(lf->name), "%s", "__this");
             lf->type = cpp_type_scalar(TY_VOID);
             lf->type.ptr = 1;
+            if (cur_this_struct >= 0) lf->type.struct_id = cur_this_struct;
             continue;
         }
         snprintf(lf->name, sizeof(lf->name), "%s", cap->name);
@@ -8926,17 +8953,26 @@ static void lambda_ensure_operator(CppExpr *e, int line) {
     e->lam_fn = fidx;
 }
 
+static void lambda_construct_into(CppExpr *e, uint16_t addr);
+
 static CppValue lower_lambda(CppExpr *e) {
     int line = e->line;
     int sid = lambda_closure_struct(e, line);
     lambda_ensure_operator(e, line);
-    CppStruct *cs = &TU->structs[sid];
     CppType ct = cpp_type_scalar(TY_VOID);
     ct.struct_id = sid;
     uint32_t sz = cpp_type_size(&ct);
     uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&ct));
     uint16_t addr = stack_addr(off);
     zero_fill(addr, sz, line);
+    lambda_construct_into(e, addr);
+    return make_value(addr, ct);
+}
+
+static void lambda_construct_into(CppExpr *e, uint16_t addr) {
+    int line = e->line;
+    int sid = e->lam_sid;
+    CppStruct *cs = &TU->structs[sid];
     for (int c = 0; c < e->nlam_caps; c++) {
         CppLambdaCapture *cap = &e->lam_caps[c];
         const char *fname = (cap->mode >= 2) ? "__this" : cap->name;
@@ -8992,7 +9028,6 @@ static CppValue lower_lambda(CppExpr *e) {
                      convert_wire(load_at(lv.addr, &lv.type, 0), &lv.type, &f->type, line));
         }
     }
-    return make_value(addr, ct);
 }
 
 static CppValue probe_expr_type(CppExpr *sub) {
@@ -9056,7 +9091,8 @@ static CppValue lower_expr(CppExpr *e) {
         if (found) return make_value(const_int(cv), cpp_type_scalar(TY_I32));
         if (cur_this_struct >= 0 && !strstr(e->name, "::")) {
             /* unqualified member field of the enclosing struct */
-            if (lookup_field(cur_this_struct, e->name, NULL, NULL, 0)) {
+            if (lookup_field(cur_this_struct, e->name, NULL, NULL, 0) ||
+                lambda_this_field(e->name, NULL, NULL)) {
                 CppValue lv = lower_lvalue(e);
                 return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
             }
@@ -11490,6 +11526,17 @@ static void lower_function(CppFunction *fn) {
         CppVar *tvv = var_lookup("this");
         if (tvv) {
             uint16_t tbase = load_at(stack_addr(tvv->off), &tvv->type, 0);
+            /* shadow `this` with the captured enclosing-object pointer */
+            for (int i = 0; i < TU->structs[fn->this_struct].nfields; i++) {
+                CppField *tf2 = &TU->structs[fn->this_struct].fields[i];
+                if (strcmp(tf2->name, "__this")) continue;
+                uint16_t pv3 = load_at(add_off(tbase, (int32_t)tf2->offset), &tf2->type, 0);
+                uint32_t slot3 = stack_alloc(8, 8);
+                CppVar *sv = var_push("this", tf2->type);
+                sv->off = slot3;
+                store_at(stack_addr(slot3), &tf2->type, 0, pv3);
+                break;
+            }
             for (int c = 0; c < fn->nlam_caps; c++) {
                 CppLambdaCapture *cap = &fn->lam_caps[c];
                 if (cap->mode != 1) continue;
@@ -11669,6 +11716,12 @@ static void emit_init_globals_core(void) {
     }
     /* globals with a defined default constructor (and no initializer,
      * which the store path handles instead) get a construction call */
+    bool need_lambda = false;
+    for (int i = 0; i < TU->nglobal && !need_lambda; i++)
+        if (TU->globals[i].init && TU->globals[i].init->kind == CE_LAMBDA)
+            need_lambda = true;
+    if (need_lambda && (g_cf.cli_flags & CLI_HOSTED_OBJ))
+        cpp_die(0, "cpp: globals initialized with lambdas are not supported in object output yet");
     bool need_ctors = false;
     for (int i = 0; i < TU->nglobal && !need_ctors; i++) {
         CppGlobal *g = &TU->globals[i];
@@ -11679,7 +11732,7 @@ static void emit_init_globals_core(void) {
     }
     if (need_ctors && (g_cf.cli_flags & CLI_HOSTED_OBJ))
         cpp_die(0, "cpp: globals with constructors are not supported in object output yet");
-    if ((dynamic_inits == 0 && !need_ctors) || (g_cf.cli_flags & CLI_HOSTED_OBJ) ||
+    if ((dynamic_inits == 0 && !need_ctors && !need_lambda) || (g_cf.cli_flags & CLI_HOSTED_OBJ) ||
         g_cf.init_core_id >= 0)
         return;
     if (g_cf.core_count >= MAX_CORES) cpp_die(0, "cpp: too many functions");
@@ -11742,6 +11795,13 @@ static void emit_init_globals_core(void) {
             vw = node(OP_ADD, FLAG_PURE, 0, vw, const_int(init->val), 0);
         node3(OP_MEM_ST, fl, MEM_AUX(init->mem_kind, 0), ga, WIRE_NONE, vw, 0);
     }
+    if (need_lambda) {
+        for (int i = 0; i < TU->nglobal; i++) {
+            CppGlobal *g = &TU->globals[i];
+            if (g->init && g->init->kind == CE_LAMBDA)
+                lambda_construct_into(g->init, glob_addr(g->off));
+        }
+    }
     if (need_ctors) {
         for (int i = 0; i < TU->nglobal; i++) {
             CppGlobal *g = &TU->globals[i];
@@ -11801,10 +11861,23 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
             }
         }
         if (type->is_auto) {
-            if (!g->init || !cpp_const_eval_expr(g->init, &(int64_t){0}))
+            if (g->init && g->init->kind == CE_LAMBDA) {
+                /* global lambda: deduce the closure type now; the value
+                 * is constructed in emit_init_globals_core */
+                int saved_ns = cur_fn_ns;
+                cur_fn_ns = g->ns_id;
+                int lsid = lambda_closure_struct(g->init, 0);
+                lambda_ensure_operator(g->init, 0);
+                cur_fn_ns = saved_ns;
+                type->struct_id = lsid;
+                type->base = TY_VOID;
+                type->is_auto = 0;
+            } else if (!g->init || !cpp_const_eval_expr(g->init, &(int64_t){0})) {
                 cpp_die(0, "global 'auto' deduction requires a constant initializer");
-            type->base = TY_I64;
-            type->is_auto = 0;
+            } else {
+                type->base = TY_I64;
+                type->is_auto = 0;
+            }
         }
         char mangled[256];
         cpp_mangle_global(g, mangled, sizeof(mangled));
@@ -11818,7 +11891,9 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
              * like integral_constant::value = V) is never allocated */
             g->off = 0;
         } else if (!g->allocated) {
-            g->off = alloc_global_storage(mangled, type, g->init, 0, exported);
+            g->off = alloc_global_storage(mangled, type,
+                                          (g->init && g->init->kind == CE_LAMBDA) ? NULL : g->init,
+                                          0, exported);
         }
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             int voff = vptr_field_offset(type->struct_id);
