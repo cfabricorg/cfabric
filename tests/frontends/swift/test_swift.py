@@ -8224,6 +8224,19 @@ print(label(.number(2)), label(.number(-4)), label(.empty))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_substring_binary():
+    source = r"""let s = "hello"
+print(s.prefix(2) + "..." + s.suffix(2))
+print(s.prefix(2) == "he", "lo" == s.suffix(2))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "he...lo\ntrue true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11582,6 +11595,7 @@ def run_fast_tier(s2_cases):
     check_exact_integer()
     check_compact_guard()
     check_switch_expression()
+    check_substring_binary()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

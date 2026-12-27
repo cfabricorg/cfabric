@@ -5507,6 +5507,12 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         right = sw_convert(p, right, type, line);
         return sw_string_compare(p, left, right, op, line);
     }
+    /* Both views carry a UTF-8 address and byte count. Concatenation
+     * materializes its own String, comparisons borrow the original views. */
+    if (!has_opt_operand && left.type >= 0 && right.type >= 0) {
+        if (p->types[left.type].kind == SW_T_SUBSTRING) left.type = SW_TYPE_STRING;
+        if (p->types[right.type].kind == SW_T_SUBSTRING) right.type = SW_TYPE_STRING;
+    }
     if (!has_opt_operand &&
         (sw_is_string(p, left.type) || sw_is_string(p, right.type))) {
         if (!sw_is_string(p, left.type) || !sw_is_string(p, right.type))
