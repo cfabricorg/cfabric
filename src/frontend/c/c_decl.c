@@ -484,6 +484,8 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                 attrs->cleanup_fn = cf_store_literal(tmp, cfn.len + 1) + 1;
             } else if (cf_str_eq(name, CF_STR_LIT("aligned")) && attrs) {
                 parse_alignment_spec(attrs, false);
+            } else if (cf_str_eq(name, CF_STR_LIT("transparent_union")) && attrs) {
+                attrs->transparent_union = true;
             } else if (cf_str_eq(name, CF_STR_LIT("packed")) && attrs) {
                 attrs->packed = true;
             } else if (cf_str_eq(name, CF_STR_LIT("visibility")) && attrs) {
@@ -1459,6 +1461,8 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             }
             if (definition) {
                 parse_struct_body(sid, is_union, record);
+                if (record.transparent_union)
+                    g_cf.structs[sid].transparent_union = true;
             }
             res = make_type((uint16_t)(TY_STRUCT_BASE + sid));
             named_type = true;
@@ -1623,6 +1627,8 @@ void cf_parse_typedef_decl(void) {
             cf_parse_array_dimensions(&base, false);
         }
         parse_attributes(&attrs);
+        if (attrs.transparent_union && ty_is_struct(base))
+            g_cf.structs[base.base - TY_STRUCT_BASE].transparent_union = true;
         if (attrs.packed)
             cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
         if (attrs.alignment) {

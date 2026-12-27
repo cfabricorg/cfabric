@@ -1957,6 +1957,49 @@ suffix %s %c\n", TEXT, symbol);
         }
     """
 
+    # Branching ternary: the false arm must be coerced to the COMMON type,
+    # not the true arm's type.  With a 32-bit true arm (memory-load based
+    # IA32_PAGE_OFFSET shape) and a 64-bit false arm, the false arm was
+    # truncated to 32 bits (DEFAULT_MAP_WINDOW lost its high bits, which
+    # put the exec stack at 0xfffff000 instead of 0x7ffffffff000).
+    out["ternary_common_type"] = r"""
+        #include <stdio.h>
+        struct task { unsigned int flags; unsigned int personality; };
+        static struct task cur;
+        static int testf(int bit) { return (cur.flags >> bit) & 1; }
+        #define TASK_SIZE_LOW (testf(29) ? ((cur.personality & 0x08000000) ? 0xc0000000 : 0xFFFFe000) : ((1UL << 47) - 4096UL))
+        int main(void) {
+            cur.flags = 0; cur.personality = 0;
+            printf("%lu ", TASK_SIZE_LOW);
+            cur.flags = (1u << 29);
+            printf("%lu ", TASK_SIZE_LOW);
+            cur.personality = 0x08000000;
+            printf("%lu", TASK_SIZE_LOW);
+            return 0;
+        }
+    """
+
+    # __transparent_union__ parameters are passed as the member value
+    # (SysV), not by reference: the callee must not dereference the
+    # incoming register as a copy.  release_pages_arg is the kernel's
+    # transparent union; dereferencing it indexed the page array from
+    # its first element's value.
+    out["transparent_union_param"] = r"""
+        #include <stdio.h>
+        typedef union { int **pages; int *raw; } iarg __attribute__((__transparent_union__));
+        static int total(iarg a, int n) {
+            int s = 0;
+            for (int i = 0; i < n; i++) s += *a.pages[i];
+            return s;
+        }
+        int main(void) {
+            int x = 10, y = 20, z = 30;
+            int *arr[3] = {&x, &y, &z};
+            printf("%d", total(arr, 3));
+            return 0;
+        }
+    """
+
     # __cleanup__ on a for-init variable (the scoped_guard shape) must run
     # on loop fallthrough exit, not only on return: device_links_check_
     # suppliers leaked fwnode_link_lock on the fallthrough path and the

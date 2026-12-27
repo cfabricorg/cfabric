@@ -27,7 +27,12 @@ typedef struct {
     uint32_t alias_target; /* __attribute__((alias("..."))): target name offset + 1, or 0 */
     int32_t  asm_reg;   /* register asm("...") label: physical register + 1, or 0 */
     uint32_t cleanup_fn; /* __cleanup__(fn): string-pool offset + 1, or 0 */
+    bool transparent_union; /* __transparent_union__ on a union typedef */
 } DeclAttributes;
+
+static inline bool type_is_transparent_union(CType t) {
+    return ty_is_struct(t) && g_cf.structs[t.base - TY_STRUCT_BASE].transparent_union;
+}
 
 /* Interfaces shared by the declaration parser and expression/body lowering. */
 extern uint32_t cf_token_pos;

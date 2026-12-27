@@ -3113,7 +3113,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
                                         0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)slot);
                 uint16_t sa = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
                                         WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lv->stack_off);
-                if (ty_is_struct(pty)) {
+                if (ty_is_struct(pty) && !type_is_transparent_union(pty)) {
                     emit_object_copy(sa, pw, sz, volatile_mem_aux(pty), 0);
                     if (!cf_volatile_qualified(pty) && demote_n < MAX_CALL_ARGS) {
                         demote_off[demote_n]  = lv->stack_off;

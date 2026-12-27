@@ -858,6 +858,7 @@ typedef struct {
     uint16_t    defined;
     uint16_t    field_capacity;
     bool        is_union;
+    bool        transparent_union; /* __transparent_union__: passed as a member value */
     /* Base type of a `_Complex T` record's element (TY_F32/TY_F64/TY_F128),
      * or zero for an ordinary struct or union.  Complex values are ordinary
      * two-field records otherwise, so storage, initialization and the

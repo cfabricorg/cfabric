@@ -3,10 +3,13 @@
 Status as of the December 2026 session: a purely CFabric-compiled
 `allnoconfig` x86-64 bzImage (hybrid build, see below) boots all the way
 to `VFS: Unable to mount root fs` (the expected endpoint without an
-initrd) with a CFabric banner. With an initramfs it reaches
-`Run /init as init process` and then fails execve with `-EFAULT` in the
-copy_strings/get_arg_page area — the current open bug (the GCC oracle
-build with the same initrd prints the init's `CFABRIC BOOT OK`).
+initrd) with a CFabric banner. With an initramfs, `/init` execs, runs,
+and powers off the machine (QEMU exits cleanly) — but its
+`CFABRIC BOOT OK` print is lost because `console_on_rootfs()` fails to
+open `/dev/console` with `-ENODEV`: the serial8250 console is missing
+from `console_list` (only the earlyser console is linked), so
+`console_device()` returns NULL. That list corruption is the current
+open bug.
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -128,10 +131,11 @@ Bugs found in the follow-up session (boot now reaches the VFS panic):
   GAS's choice rule. Details in the commit message.
 
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
-(252 checks), including object-level checks for the `%c[func]` direct
+(254 checks), including object-level checks for the `%c[func]` direct
 call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
 `__aligned(256)` sizing, `__cleanup__` exit paths, `CONST - 0` folds,
-for-loop cleanup fallthrough, and the asm encodings above.
+for-loop cleanup fallthrough, the branching-ternary common-type rule,
+transparent-union parameters, and the asm encodings above.
 
 ## Debugging techniques that worked
 
@@ -152,13 +156,20 @@ for-loop cleanup fallthrough, and the asm encodings above.
 
 ## Open issues
 
-* With an initramfs, boot reaches `Run /init as init process` and execve
-  fails with `-EFAULT` (no ELF-loader error marker fires; the fault is
-  in the copy_strings/get_arg_page area of `fs/exec.c`, and perturbed
-  builds instead crash in the exec error cleanup or hang around
-  `mark_readonly`). The GCC oracle kernel with the same initrd runs
-  `/init` fine. Next step: instrument `get_arg_page`'s
-  `expand_downwards`/`get_user_pages_remote` results in a clean build.
+* `/dev/console` open fails `-ENODEV`: `console_list` contains only the
+  earlyser console (with `head.prev == NULL`) when
+  `console_on_rootfs()` runs — the serial8250 console registered by
+  `register_console()` is missing, so `tty_lookup_driver(5, 1)` gets
+  NULL from `console_device()`. `/init` still runs and powers off, but
+  its output is lost. Next step: trace `register_console`'s
+  `list_add_tail` for the 8250 console (or its early-console removal).
+* Two further cf bugs fixed on the way to a working exec: the branching
+  ternary coerced the false arm to the true arm's type (truncating
+  `DEFAULT_MAP_WINDOW` in `TASK_SIZE_LOW` to 0xfffff000, which sent the
+  exec stack to a bogus address and failed with `-EFAULT`), and
+  `__transparent_union__` was ignored entirely (callee dereferenced the
+  by-value `release_pages_arg` as if passed by reference, corrupting
+  page-array indexing in `release_pages`).
 * Several initcalls return with interrupts disabled (the
   `do_one_initcall` WARNING) — the `irqs_disabled()` checks via
   pushf/popf inline asm are suspect, but boots proceed regardless.

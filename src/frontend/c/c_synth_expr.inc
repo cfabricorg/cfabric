@@ -5251,12 +5251,12 @@ static ExprVal synth_cond_tail(ExprVal first) {
         : (ty_is_ptr_or_arr(tv.type) || ty_is_struct(tv.type) || tv.type.base == TY_VOID)
             ? merge_volatile_pointee(tv.type, fv.type)
             : usual_arith_type(tv.type, fv.type);
-    uint16_t fw = fv_is_ptr ? fv.wire : coerce_wire(fv.wire, fv.type, tv.type);
-    emit_node(OP_FFLOP_WR, type_wire_flags(fv_is_ptr ? fv.type : tv.type), 0, fw, WIRE_NONE, WIRE_NONE, tmp_slot);
+    uint16_t fw = fv_is_ptr ? fv.wire : coerce_wire(fv.wire, fv.type, rt);
+    emit_node(OP_FFLOP_WR, type_wire_flags(fv_is_ptr ? fv.type : rt), 0, fw, WIRE_NONE, WIRE_NONE, tmp_slot);
     emit_block_label(lbl_end);
-    uint16_t rw = emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(fv_is_ptr ? fv.type : tv.type), 0,
+    uint16_t rw = emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(fv_is_ptr ? fv.type : rt), 0,
                             WIRE_NONE, WIRE_NONE, WIRE_NONE, tmp_slot);
-    if (!fv_is_ptr) rw = coerce_wire(rw, tv.type, rt);
+    if (!fv_is_ptr) rw = coerce_wire(rw, rt, rt);
     ExprVal r = { rw, rt };
     return r;
 }

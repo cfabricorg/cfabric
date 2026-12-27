@@ -623,9 +623,10 @@ All notable changes to CFabric are recorded here. The format follows
 
 - **x86-64 Linux kernel bring-up** (see [docs/linux-kernel-boot.md](docs/linux-kernel-boot.md)):
   a purely CFabric-compiled `allnoconfig` bzImage now boots through all
-  initcalls to the expected `VFS: Unable to mount root fs` panic (with
-  an initramfs it reaches `Run /init` and fails execve with `-EFAULT`,
-  the current open issue). Fixes along the way:
+  initcalls to the expected `VFS: Unable to mount root fs` panic; with
+  an initramfs, `/init` execs, runs and powers off (its print is lost
+  because `/dev/console` open fails — the serial8250 console is missing
+  from `console_list`, the current open issue). Fixes along the way:
   PC32 asm branch/call relocs carrying the −4 addend; `_Generic`
   controlling-expression rollback of the full synth state (stale
   `s_var_wire` aliased discarded node ids); `__aligned(N)` no longer
@@ -654,7 +655,14 @@ All notable changes to CFabric are recorded here. The format follows
   sizes clobbered by mnemonic suffixes, `cmovb` hardcoded 32-bit,
   missing `0x67` address-size prefix, baseless SIB forms, moffs
   selection, and loud range checks instead of silent imm truncation).
-  Regression coverage in `tests/core/test_correctness_fixes.py` (252 checks).
+  Two more on the exec path: the branching ternary coerced its false
+  arm to the true arm's type instead of the common type (truncating
+  `DEFAULT_MAP_WINDOW` in `TASK_SIZE_LOW` and failing execve with
+  `-EFAULT`), and `__transparent_union__` was ignored entirely, so
+  `release_pages` dereferenced its by-value union argument as if
+  passed by reference and indexed the page array from its first
+  element's value.
+  Regression coverage in `tests/core/test_correctness_fixes.py` (254 checks).
 
 - **C compatibility from Fujitsu compiler-test-suite**: fixed static-local
   induction-variable miscompilation, mixed-type SIMD copy vectorization, and
