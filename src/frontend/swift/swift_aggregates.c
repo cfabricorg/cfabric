@@ -2381,7 +2381,20 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     dict_mutable(p, dict, line);
     SwVal next = {.type = dict.type, .n = 2};
     uint16_t words = sw_element_offset(dict.w[1], stride);
-    if (update->type == SW_TYPE_NIL) {
+    /* Assigning Optional<Value> removes on nil and replaces on some.
+     * Both paths share the search and only the taken path copies storage. */
+    int conditional = type.kind == SW_T_DICT && update->type == result;
+    uint32_t replace = 0, finished = 0;
+    SwVal payload_value;
+    if (conditional) {
+        replace = cf_new_label(line);
+        finished = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, update->w[0], WIRE_NONE, WIRE_NONE, replace);
+        payload_value = (SwVal){.type = type.inner, .n = nv};
+        memcpy(payload_value.w, update->w + 1, nv * sizeof(uint16_t));
+        update = &payload_value;
+    }
+    if (conditional || update->type == SW_TYPE_NIL) {
         uint32_t skip = cf_new_label(line);
         sw_node(OP_BRZ, 0, 0, old.w[0], WIRE_NONE, WIRE_NONE, skip);
         next.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, dict.w[1], sw_const(1), WIRE_NONE, 0);
@@ -2393,7 +2406,11 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
         sw_array_copy_dynamic(p, hole, last, sw_const(stride), line);
         sw_lv_store_value(p, dict, next, line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
-    } else {
+        if (!conditional) return old;
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, finished);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, replace);
+    }
+    {
         uint16_t add = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, old.w[0], WIRE_NONE, WIRE_NONE, 0);
         uint32_t done = insert ? cf_new_label(line) : 0;
         if (insert) sw_node(OP_BRZ, 0, 0, add, WIRE_NONE, WIRE_NONE, done);
@@ -2420,6 +2437,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
             for (int j = 0; j < nk; j++) old.w[j+1] = sw_read_slot(payload[j]);
         }
     }
+    if (conditional) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, finished);
     return old;
 }
 

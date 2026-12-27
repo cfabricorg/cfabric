@@ -11207,6 +11207,32 @@ print(Stage.final.rawValue)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_dict_write():
+    source = r"""struct Policy {
+    var modes: [String: String]
+    mutating func set(_ mode: String?, _ key: String) {
+        modes[key] = mode
+    }
+}
+var p = Policy(modes: ["a": "original"])
+let original = p
+p.set("changed", "a")
+p.set("new", "b")
+print(p.modes["a"] ?? "missing")
+p.set(nil, "a")
+p.set(nil, "unknown")
+print(p.modes.count)
+print(p.modes["b"] ?? "missing")
+print(original.modes["a"] ?? "missing")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "changed\n1\nnew\noriginal\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14727,6 +14753,7 @@ def run_fast_tier(s2_cases):
     check_range_bounds()
     check_nested_field_append()
     check_contextual_case()
+    check_optional_dict_write()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
