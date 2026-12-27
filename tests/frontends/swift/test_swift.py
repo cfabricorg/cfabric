@@ -920,6 +920,26 @@ print(await x.tick(), await y.tick(), await s.tick())
         r = compiler("--lang=swift", "-e", source.replace("self.supervisor = supervisor", assignment))
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
+def check_late_supervisor():
+    source = """actor Runtime {
+    nonisolated let supervisor: Supervisor
+    init(supervisor: Supervisor) { self.supervisor = supervisor }
+}
+actor Supervisor {
+    var count = 0
+    func tick() -> Int { self.count = count + 1; return count }
+}
+let s = Supervisor()
+let a = Runtime(supervisor: s)
+let b = Runtime(supervisor: s)
+let x = a.supervisor
+let y = b.supervisor
+print(await x.tick(), await y.tick(), await s.tick())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 2 3\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3867,6 +3887,7 @@ def run_fast_tier(s2_cases):
     check_late_signal()
     check_actor_inputs()
     check_shared_handle()
+    check_late_supervisor()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

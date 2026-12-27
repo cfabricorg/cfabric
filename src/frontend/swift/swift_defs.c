@@ -2604,6 +2604,8 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
     }
 }
 
+static void sw_resolve_actor_init(SwiftParser *p, SwActor *ac);
+
 void sw_resolve_reference_fields(SwiftParser *p) {
     SwLexer saved = p->lex;
     int outer = p->type_scope;
@@ -2613,6 +2615,7 @@ void sw_resolve_reference_fields(SwiftParser *p) {
     }
     for (int i = 0; i < p->actor_count; i++) {
         SwActor *ac = &p->actors[i];
+        sw_resolve_actor_init(p, ac);
         sw_resolve_saved_fields(p, ac->type_id, ac->fields, ac->deferred_fields, ac->nfields);
     }
     p->type_scope = outer;
@@ -2881,6 +2884,51 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
 
 
 
+/* Keep closure defaults inside the parameter list when locating the body. */
+static void sw_skip_actor_signature(SwiftParser *p) {
+    sw_expect_sym(p, "(");
+    int depth = 1;
+    while (depth) {
+        if (p->lex.t.kind == SW_EOF) sw_die(p->lex.line, "unterminated actor signature");
+        if (sw_accept_sym(p, "(")) depth++;
+        else if (sw_accept_sym(p, ")")) depth--;
+        else sw_next(&p->lex);
+    }
+    while (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "async") || !strcmp(p->lex.t.text, "throws")))
+        sw_next(&p->lex);
+    if (sw_accept_sym(p, "->")) sw_die(p->lex.t.line, "actor init cannot declare a return type");
+}
+
+static void sw_resolve_actor_init(SwiftParser *p, SwActor *ac) {
+    if (!ac->has_init) return;
+    p->type_scope = ac->type_id;
+    p->lex.pos = ac->init.body_pos;
+    p->lex.line = ac->init.body_line;
+    p->lex.t = ac->init.body_tok;
+    int iline = p->lex.t.line;
+    unsigned nparams = 0;
+    SwFunc *init = &ac->init;
+    strcpy(init->name, "init");
+    init->flat_arity = sw_signature(p, init->pnames, init->ptypes, &nparams,
+                                    &init->ret_type, iline, init, NULL, 1);
+    init->nparams = (int)nparams;
+    int ret_type = init->ret_type;
+    if (p->sig_has_result)
+        sw_die(iline, "actor init cannot declare a return type");
+    if (p->types[ret_type].kind == SW_T_EFFECT_RESULT &&
+        (p->types[ret_type].ref & SW_ASYNC))
+        sw_die(iline, "async actor initializers are unsupported");
+    sw_actor_check_sig(p, ac, "init", &ac->init, iline);
+    SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+    ac->init.body_pos = body.pos;
+    ac->init.body_line = body.line;
+    ac->init.body_tok = body.t;
+    if (ac->ninstances && ac->has_init &&
+        (ac->init.default_mask != (1u << ac->init.nparams) - 1 ||
+         p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
+        sw_die(iline, "static actor instances require a nonthrowing zero-argument init");
+}
+
 /* Defer zero-argument constructors until all type names are known. */
 static int sw_actor_empty_constructor(SwLexer look) {
     if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
@@ -3072,24 +3120,11 @@ void sw_actor_def(SwiftParser *p) {
             if (ac->has_init)
                 sw_die(iline, "duplicate init in actor '%s'", ac->name);
             sw_next(&p->lex);
-            unsigned nparams = 0;
-            SwFunc *init = &ac->init;
-            strcpy(init->name, "init");
-            init->flat_arity = sw_signature(p, init->pnames, init->ptypes, &nparams,
-                                            &init->ret_type, iline, init, NULL, 1);
-            init->nparams = (int)nparams;
-            int ret_type = init->ret_type;
-            if (p->sig_has_result)
-                sw_die(iline, "actor init cannot declare a return type");
-            if (p->types[ret_type].kind == SW_T_EFFECT_RESULT &&
-                (p->types[ret_type].ref & SW_ASYNC))
-                sw_die(iline, "async actor initializers are unsupported");
             ac->has_init = 1;
-            sw_actor_check_sig(p, ac, "init", &ac->init, iline);
-            SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
-            ac->init.body_pos = body.pos;
-            ac->init.body_line = body.line;
-            ac->init.body_tok = body.t;
+            ac->init.body_pos = p->lex.pos;
+            ac->init.body_line = p->lex.line;
+            ac->init.body_tok = p->lex.t;
+            sw_skip_actor_signature(p);
             sw_skip_block(p);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
@@ -3144,10 +3179,6 @@ void sw_actor_def(SwiftParser *p) {
     p->type_scope = outer;
     /* Static handles occupy the prefix before ordinary construction sites. */
     ac->next_construct = ac->ninstances;
-    if (ac->ninstances && ac->has_init &&
-        (ac->init.default_mask != (1u << ac->init.nparams) - 1 ||
-         p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
-        sw_die(line, "static actor instances require a nonthrowing zero-argument init");
     for (int i = 0; !ac->has_init && i < ac->nfields; i++)
         if (!ac->has_default[i])
             sw_die(line, "actor '%s' requires an explicit init", ac->name);
