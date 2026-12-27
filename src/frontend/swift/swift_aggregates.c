@@ -1907,8 +1907,37 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     return out;
 }
 
+static SwVal sw_project_member(SwiftParser *p, SwVal item, int line) {
+    int elem = item.type;
+    SwVal value;
+    sw_expect_sym(p, ".");
+    SwToken member = p->lex.t;
+    sw_next(&p->lex);
+    if ((sw_is_string(p, elem) || p->types[elem].kind == SW_T_SUBSTRING) &&
+        !strcmp(member.text, "count")) {
+        value = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, item, 0, line)}};
+    } else if (sw_is_enum(p, elem)) {
+        SwEnum *en = &p->enums[p->types[elem].ref];
+        int mi = sw_enum_method_index(en, member.text);
+        if (mi < 0 || !en->methods[mi].is_getter) sw_die(line, "unknown enum key path");
+        value = sw_value_call_method(p, elem, en->name, &en->methods[mi], item, line);
+    } else {
+        if (!sw_is_struct(p, elem)) sw_die(line, "collection key path requires a struct or enum");
+        SwStruct *sd = &p->structs[p->types[elem].ref];
+        int fi = sw_struct_field_index(sd, member.text);
+        int mi = fi < 0 ? sw_struct_method_index(sd, member.text) : -1;
+        if (fi >= 0) value = sw_struct_field(p, item, fi);
+        else if (mi >= 0 && sd->methods[mi].is_getter)
+            value = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], item, line);
+        else sw_die(line, "unknown collection key path");
+    }
+    return value;
+}
+
 static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int line,
                                SwLexer *first, int backwards, unsigned visible) {
+    int lazy_filter = op == SW_LAZY_FILTER;
+    if (lazy_filter) op = SW_FILTER;
     int map_values = op == SW_MAP_VALUES;
     if (map_values) op = SW_MAP;
     int reverse = op == SW_LAST_INDEX || backwards;
@@ -2031,27 +2060,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         if (op == SW_REDUCE) sw_die(line, "expected a reduce closure");
         value = sw_unary_transform(p, item, line);
     } else if (path) {
-        sw_expect_sym(p, ".");
-        SwToken member = p->lex.t;
-        sw_next(&p->lex);
-        if ((sw_is_string(p, elem) || p->types[elem].kind == SW_T_SUBSTRING) &&
-            !strcmp(member.text, "count")) {
-            value = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, item, 0, line)}};
-        } else if (sw_is_enum(p, elem)) {
-            SwEnum *en = &p->enums[p->types[elem].ref];
-            int mi = sw_enum_method_index(en, member.text);
-            if (mi < 0 || !en->methods[mi].is_getter) sw_die(line, "unknown enum key path");
-            value = sw_value_call_method(p, elem, en->name, &en->methods[mi], item, line);
-        } else {
-            if (!sw_is_struct(p, elem)) sw_die(line, "collection key path requires a struct or enum");
-            SwStruct *sd = &p->structs[p->types[elem].ref];
-            int fi = sw_struct_field_index(sd, member.text);
-            int mi = fi < 0 ? sw_struct_method_index(sd, member.text) : -1;
-            if (fi >= 0) value = sw_struct_field(p, item, fi);
-            else if (mi >= 0 && sd->methods[mi].is_getter)
-                value = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], item, line);
-            else sw_die(line, "unknown collection key path");
-        }
+        value = sw_project_member(p, item, line);
     } else {
         if (op == SW_REDUCE) {
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
@@ -2128,7 +2137,21 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     if (op == SW_FILTER || op == SW_REMOVE_WHERE) {
         uint16_t keep = sw_bool_wire(p, value, "filter predicate", line);
         sw_node(op == SW_FILTER ? OP_BRZ : OP_BRNZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, next);
-        value = item;
+        /* A key path applied to a lazy filter needs no intermediate
+         * buffer of (possibly wide) source elements. */
+        if (lazy_filter && !strcmp(p->lex.t.text, ".")) {
+            SwLexer saved_lex = p->lex;
+            sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "map")) {
+                sw_next(&p->lex);
+                if (sw_accept_sym(p, "(") && sw_accept_sym(p, "\\")) {
+                    value = sw_project_member(p, item, line);
+                    sw_expect_sym(p, ")");
+                    op = SW_MAP;
+                } else p->lex = saved_lex;
+            } else p->lex = saved_lex;
+        }
+        if (op != SW_MAP) value = item;
     } else if (op == SW_COMPACT_MAP && sw_is_optional(p, value.type)) {
         sw_node(OP_BRZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, next);
         value.type = p->types[value.type].inner;
@@ -2230,6 +2253,10 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
 SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
     if (!strcmp(field, "lazy")) {
         sw_expect_sym(p, ".");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "filter")) {
+            sw_next(&p->lex);
+            return sw_array_transform(p, input, SW_LAZY_FILTER, line);
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "flatMap")) {
             sw_next(&p->lex);
             return sw_array_transform(p, input, SW_FLAT_MAP, line);

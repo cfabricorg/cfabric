@@ -10677,6 +10677,20 @@ print([Int: [Int]]().keys.contains(1))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_lazy_filter_path():
+    source = r"""struct Entry { let id: String; let keep: Bool }
+let rows = [Entry(id: "a", keep: false), Entry(id: "b", keep: true)]
+let names = Set(rows.lazy.filter { $0.keep }.map(\.id))
+print(names.count, names.contains("b"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14171,6 +14185,7 @@ def run_fast_tier(s2_cases):
     check_collection_keys()
     check_contextual_uuid()
     check_empty_constructor()
+    check_lazy_filter_path()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
