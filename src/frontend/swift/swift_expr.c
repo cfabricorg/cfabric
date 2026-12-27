@@ -3996,6 +3996,51 @@ static uint16_t sw_index_step(SwiftParser *p, SwVal s, uint16_t index, int back,
     return sw_read_slot(slot);
 }
 
+/* Indices are byte offsets. Count scalar boundaries in either direction
+ * and test a directional limit before stepping beyond it. */
+static SwVal sw_string_walk(SwiftParser *p, SwVal text, int distance, int line) {
+    int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+    if (distance) {
+        sw_expect_word(p, "from");
+        sw_expect_sym(p, ":");
+    }
+    SwVal start = sw_convert(p, sw_expr(p, 1), index, line);
+    sw_expect_sym(p, ",");
+    sw_expect_word(p, distance ? "to" : "offsetBy");
+    sw_expect_sym(p, ":");
+    SwVal target = sw_convert(p, sw_expr(p, 1), distance ? index : SW_TYPE_INT, line);
+    int limited = !distance && sw_accept_sym(p, ",");
+    uint16_t limit = WIRE_NONE;
+    if (limited) {
+        sw_expect_word(p, "limitedBy");
+        sw_expect_sym(p, ":");
+        limit = sw_convert(p, sw_expr(p, 1), index, line).w[0];
+    }
+    sw_expect_sym(p, ")");
+    unsigned position = sw_new_slot(p->core), steps = sw_new_slot(p->core);
+    sw_write_slot(position, start.w[0]);
+    sw_write_slot(steps, sw_const(0));
+    uint16_t back = sw_compare(CC_LT, target.w[0], distance ? start.w[0] : sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line), forward = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t pos = sw_read_slot(position), n = sw_read_slot(steps);
+    uint16_t reached = sw_compare(CC_EQ, distance ? pos : n, target.w[0]);
+    sw_node(OP_BRNZ, 0, 0, reached, WIRE_NONE, WIRE_NONE, done);
+    if (limited) sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, pos, limit), WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_BRZ, 0, 0, back, WIRE_NONE, WIRE_NONE, forward);
+    sw_write_slot(position, sw_index_step(p, text, pos, 1, line));
+    sw_write_slot(steps, sw_node(OP_SUB, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, forward);
+    sw_write_slot(position, sw_index_step(p, text, pos, 0, line));
+    sw_write_slot(steps, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    if (limited) return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, index), .n = 2,
+                                .w = {reached, sw_node(OP_MUX, FLAG_PURE, 0, pos, sw_const(0), reached, 0)}};
+    return (SwVal){.type = distance ? SW_TYPE_INT : index, .n = 1, .w = {distance ? n : pos}};
+}
+
 static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
                             SwTKind kind, int line) {
     int type = sw_type_intern(p, kind, 0, 0);
@@ -5045,9 +5090,18 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = (SwVal){.type = type, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
                 continue;
             }
+            if (!strcmp(field, "distance")) {
+                sw_expect_sym(p, "(");
+                v = sw_string_walk(p, v, 1, line);
+                continue;
+            }
             if (!strcmp(field, "index") || !strcmp(field, "formIndex")) {
                 int mutate = !strcmp(field, "formIndex");
                 sw_expect_sym(p, "(");
+                if (!mutate && strcmp(p->lex.t.text, "before") && strcmp(p->lex.t.text, "after")) {
+                    v = sw_string_walk(p, v, 0, line);
+                    continue;
+                }
                 int back = !strcmp(p->lex.t.text, "before");
                 if (!back && strcmp(p->lex.t.text, "after")) sw_die(line, "expected before: or after:");
                 sw_next(&p->lex);

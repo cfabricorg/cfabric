@@ -8780,6 +8780,24 @@ print(view.first(where: { $0 == 3 }) ?? 0)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_walk():
+    source = r"""let s = "aé文z"
+let mid = s.index(s.startIndex, offsetBy: 2)
+print(s.distance(from: mid, to: s.startIndex))
+print(s.distance(from: mid, to: s.endIndex))
+print(s.index(mid, offsetBy: 2, limitedBy: s.endIndex) == s.endIndex)
+print(s.index(mid, offsetBy: 3, limitedBy: s.endIndex) == nil)
+print(s.index(mid, offsetBy: -3, limitedBy: s.startIndex) == nil)
+print(s.index(mid, offsetBy: 0, limitedBy: mid) == mid)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-2\n2\ntrue\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12170,6 +12188,7 @@ def run_fast_tier(s2_cases):
     check_static_self_call()
     check_remove_where()
     check_lazy_first()
+    check_string_walk()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
