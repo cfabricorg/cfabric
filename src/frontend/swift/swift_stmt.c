@@ -2259,24 +2259,24 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (transform && transform->core == p->core) {
             sw_next(&p->lex);
             int type = transform->type;
-            if (type < 0 && !strcmp(p->lex.t.text, ".")) type = transform->hint;
-            SwVal result = sw_typed_expr(p, type);
-            sw_transform_return(p, transform, result, type, tok.line);
+            if (p->in_locked_body == transform && p->lex.t.kind == SW_SYM &&
+                (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) {
+                if (transform->returns && type != SW_TYPE_VOID)
+                    sw_die(tok.line, "bare return in a value-producing withLock closure");
+                transform->type = SW_TYPE_VOID;
+                transform->returns++;
+                if (p->has_deinit)
+                    for (SwCleanup *s = p->cleanup; s && s != transform->cleanup; s = s->outer)
+                        sw_release_temps(p, s, tok.line);
+                sw_release_locals(p, transform->first, tok.line);
+                sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, transform->done);
+            } else {
+                if (type == SW_TYPE_VOID) sw_die(tok.line, "unexpected return value in void closure");
+                if (type < 0 && !strcmp(p->lex.t.text, ".")) type = transform->hint;
+                SwVal result = sw_typed_expr(p, type);
+                sw_transform_return(p, transform, result, type, tok.line);
+            }
             (void)sw_accept_sym(p, ";");
-            return;
-        }
-        if (p->in_locked_body) {
-            SwLockScope *lock = p->in_locked_body;
-            sw_next(&p->lex);
-            if (!sw_accept_sym(p, ";") && strcmp(p->lex.t.text, "}"))
-                sw_die(tok.line, "withLock only supports a final value return");
-            if (!lock->early_return) lock->unlock = cf_new_label(tok.line);
-            lock->early_return = 1;
-            if (p->has_deinit)
-                for (SwCleanup *s = p->cleanup; s && s != lock->cleanup; s = s->outer)
-                    sw_release_temps(p, s, tok.line);
-            sw_release_locals(p, lock->first, tok.line);
-            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, lock->unlock);
             return;
         }
         if (p->in_continuation) sw_die(tok.line, "return inside a continuation closure is unsupported");

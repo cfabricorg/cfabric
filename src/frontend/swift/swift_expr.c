@@ -2701,25 +2701,17 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
         unsigned saved = p->var_count;
         int floor = p->break_floor;
         p->break_floor = p->break_depth;
-        SwLockScope *outer = p->in_locked_body;
-        SwLockScope scope = {.cleanup = p->cleanup, .first = saved};
-        p->in_locked_body = &scope;
+        SwTransformScope *outer = p->in_locked_body, *transform = p->transform;
+        SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = saved,
+                                  .type = SW_TYPE_INVALID, .hint = SW_TYPE_INVALID, .done = cf_new_label(line)};
+        p->in_locked_body = p->transform = &scope;
         SwVal result = sw_void_value();
         int statements = 0;
         while (!sw_accept_sym(p, "}")) {
             SwToken t = p->lex.t;
             if (t.kind == SW_EOF) sw_die(line, "unterminated withLock closure");
-            if (t.kind == SW_ID && !strcmp(t.text, "return")) {
-                sw_next(&p->lex);
-                if (!sw_accept_sym(p, "}")) {
-                    result = sw_expr(p, 1);
-                    (void)sw_accept_sym(p, ";");
-                    sw_expect_sym(p, "}");
-                }
-                break;
-            }
             if (statements || (t.kind == SW_ID &&
-                (!strcmp(t.text, "let") || !strcmp(t.text, "var") ||
+                (!strcmp(t.text, "return") || !strcmp(t.text, "let") || !strcmp(t.text, "var") ||
                  !strcmp(t.text, "if") || !strcmp(t.text, "for") || !strcmp(t.text, "guard") ||
                  !strcmp(t.text, "while") || !strcmp(t.text, "switch") ||
                  sw_assignment_ahead(&p->lex, 1)))) {
@@ -2733,15 +2725,22 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
             statements++;
         }
         p->in_locked_body = outer;
-        if (scope.early_return && result.type != SW_TYPE_VOID)
-            sw_die(line, "bare return in a value-producing withLock closure");
-        if (result.type >= 0 && sw_managed_type(p, result.type)) {
-            sw_retain_value(p, result, line);
+        p->transform = transform;
+        if (scope.returns && scope.type >= 0) {
+            /* Only an explicit value return can reach the unlock join. */
+            sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
+            result = (SwVal){.type = scope.type, .n = sw_type_nvals(p, scope.type)};
+            for (int j = 0; j < result.n; j++) result.w[j] = sw_read_slot(scope.slots[j]);
             sw_owned_result(p, result, line);
+        } else {
+            if (result.type >= 0 && sw_managed_type(p, result.type)) {
+                sw_retain_value(p, result, line);
+                sw_owned_result(p, result, line);
+            }
+            sw_release_locals(p, saved, line);
+            if (scope.returns) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
         }
-        sw_release_locals(p, saved, line);
-        if (scope.early_return)
-            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.unlock);
         p->var_count = saved;
         p->break_floor = floor;
         sw_lock_operation(p, lock, "unlock", line);

@@ -537,13 +537,6 @@ typedef struct SwCleanup {
 } SwCleanup;
 
 typedef struct {
-    SwCleanup *cleanup;
-    unsigned first;
-    uint32_t unlock;
-    int early_return;
-} SwLockScope;
-
-typedef struct {
     IPCore *core;
     SwCleanup *cleanup;
     unsigned first, slots[SW_MAX_WIRES];
@@ -684,7 +677,7 @@ typedef struct {
     int imports_notifications, imports_observation, imports_power;
     int in_top_level;
     int in_continuation;
-    SwLockScope *in_locked_body;
+    SwTransformScope *in_locked_body;
     int awaiting, try_mode, expression_type;
     int track_uniqueness;
     struct SwCatch *handler;
