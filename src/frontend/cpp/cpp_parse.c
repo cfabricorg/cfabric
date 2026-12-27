@@ -8668,6 +8668,79 @@ static bool try_parse_type(CppType *out) {
             t.ptr = 0;
         }
     }
+    /* parenthesized abstract declarator: R(*)(Args), R(&)[N], R(*) */
+    if (cur()->kind == TOP_LPAREN) {
+        int sv9 = tok_pos;
+        advance();
+        int inner_ptr9 = 0;
+        bool inner_ref9 = false;
+        int inner_refkind9 = 0;
+        while (accept(TOP_STAR)) {
+            inner_ptr9++;
+            accept_ident("const");
+        }
+        if (accept(TOP_LAND)) { inner_ref9 = true; inner_refkind9 = 2; }
+        else if (accept(TOP_AMP)) { inner_ref9 = true; inner_refkind9 = 1; }
+        if (accept(TOP_RPAREN) && (inner_ptr9 > 0 || inner_ref9)) {
+            if (cur()->kind == TOP_LPAREN && tok_can_start_param(tok_at(1))) {
+                CppParam ps9[CPP_MAX_PARAMS];
+                int np9 = 0;
+                bool var9 = false;
+                parse_params(ps9, &np9, &var9);
+                int fs9 = register_fn_sig(ps9, np9, var9);
+                apply_fn_sig_ret(fs9, t, 0, 0);
+                t.fn_sig = fs9;
+                t.base = TY_VOID;
+                t.struct_id = -1;
+                t.template_param = -1;
+                t.ptr = inner_ptr9;
+                if (inner_ref9) { t.is_ref = 1; t.ref_kind = inner_refkind9; }
+            } else if (cur()->kind == TOP_LBRACK) {
+                t.ptr = inner_ptr9;
+                if (inner_ref9) { t.is_ref = 1; t.ref_kind = inner_refkind9; }
+                t.ptr_to_array = 1;
+                while (cur()->kind == TOP_LBRACK) {
+                    advance();
+                    int64_t d9 = 0;
+                    if (cur()->kind != TOP_RBRACK) {
+                        CppExpr *se9 = parse_assign_expr();
+                        if (!eval_const(se9, &d9)) d9 = 0;
+                    }
+                    expect(TOP_RBRACK, "']' in array type");
+                    if (t.ndims < CPP_MAX_DIMS) t.dims[t.ndims++] = (int32_t)d9;
+                }
+            } else {
+                t.ptr += inner_ptr9;
+                if (inner_ref9) { t.is_ref = 1; t.ref_kind = inner_refkind9; }
+            }
+            *out = t;
+            return true;
+        }
+        tok_seek(sv9);
+    }
+    /* plain suffixes: R[N] array, R(Args) function type */
+    while (cur()->kind == TOP_LBRACK) {
+        advance();
+        int64_t d9 = 0;
+        if (cur()->kind != TOP_RBRACK) {
+            CppExpr *se9 = parse_assign_expr();
+            if (!eval_const(se9, &d9)) d9 = 0;
+        }
+        expect(TOP_RBRACK, "']' in array type");
+        if (t.ndims < CPP_MAX_DIMS) t.dims[t.ndims++] = (int32_t)d9;
+    }
+    if (cur()->kind == TOP_LPAREN && tok_can_start_param(tok_at(1))) {
+        CppParam ps9[CPP_MAX_PARAMS];
+        int np9 = 0;
+        bool var9 = false;
+        parse_params(ps9, &np9, &var9);
+        int fs9 = register_fn_sig(ps9, np9, var9);
+        apply_fn_sig_ret(fs9, t, 0, 0);
+        t.fn_sig = fs9;
+        t.base = TY_VOID;
+        t.struct_id = -1;
+        t.template_param = -1;
+    }
     *out = t;
     return true;
 }
@@ -9519,6 +9592,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         type.struct_id = base.struct_id;
         type.template_param = base.template_param;
         if (!d.fn_sig) type.ptr += base.ptr;
+        if (!d.fn_sig && base.fn_sig) type.fn_sig = base.fn_sig;
         apply_fn_sig_ret(d.fn_sig, base, d.fn_ret_ptr, d.fn_ret_ref);
         type.dt_expr = base.dt_expr;
         if (base.is_decltype_auto) type.is_decltype_auto = 1;
@@ -9653,6 +9727,7 @@ static bool parse_condition_decl(CppStmt **decl_out, CppExpr **cond_out, int lin
     type.struct_id = base.struct_id;
     type.template_param = base.template_param;
     if (!d.fn_sig) type.ptr += base.ptr;
+    if (!d.fn_sig && base.fn_sig) type.fn_sig = base.fn_sig;
     type.dt_expr = base.dt_expr;
     if (base.is_decltype_auto) type.is_decltype_auto = 1;
     if (base.is_auto) type.is_auto = 1;
@@ -9738,7 +9813,7 @@ static CppStmt *parse_stmt(void) {
         advance();
         return new_stmt(CS_EMPTY, line);
     }
-    if (t->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
+    while (t->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
         skip_attribute_spec();
         if (cur()->kind == TOP_SEMI) {
             advance();
