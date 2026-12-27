@@ -2365,12 +2365,14 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if ((defaults || nil_defaults) && sw_accept_sym(p, "=")) {
             SwType param = p->types[ptypes[nparams]];
             SwStaticLet *constant = defaults && !is_inout && p->lex.t.kind == SW_ID &&
-                (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE || param.kind == SW_T_BOOL)
+                (param.kind == SW_T_INT || param.kind == SW_T_DOUBLE || param.kind == SW_T_BOOL || param.kind == SW_T_STRING)
                 ? sw_qualified_default(p, NULL) : NULL;
             if (constant) {
                 if (constant->type != ptypes[nparams] || constant->init_core || constant->task_local)
                     sw_die(line, "expected matching static literal default");
-                defaults->default_int[nparams] = constant->literal.value;
+                /* Negative string defaults identify a declaration instead of a source offset. */
+                defaults->default_int[nparams] = param.kind == SW_T_STRING
+                    ? -1 - (constant - p->static_lets) : constant->literal.value;
                 sw_next(&p->lex);
                 sw_expect_sym(p, ".");
                 sw_next(&p->lex);

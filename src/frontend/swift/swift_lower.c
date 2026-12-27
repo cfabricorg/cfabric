@@ -1067,6 +1067,8 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
     }
     if (type == SW_TYPE_STRING) {
+        if (f->default_int[index] < 0)
+            return sw_static_value(p, &p->static_lets[-1 - f->default_int[index]], line);
         SwLexer literal = p->lex;
         literal.pos = (int)f->default_int[index];
         literal.line = line;

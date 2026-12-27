@@ -5887,6 +5887,21 @@ print(next(start, timeout: Duration.milliseconds(5)) == start + .milliseconds(5)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_static_string_default():
+    source = r"""enum Policy {
+    static let message = "ok"
+    static func text(_ s: String = Policy.message) -> String { return s }
+}
+print(Policy.text(), Policy.text("explicit"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "ok explicit\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9113,6 +9128,7 @@ def run_fast_tier(s2_cases):
     check_signed64()
     check_duration_units()
     check_clock_deadline()
+    check_static_string_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
