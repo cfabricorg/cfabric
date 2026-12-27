@@ -171,6 +171,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_USER_DEFAULTS, 0, 0);
     if (p->imports_notifications && !strcmp(name, "UNUserNotificationCenter"))
         return sw_type_intern(p, SW_T_NOTIFICATION_CENTER, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "ObjCBool"))
+        return sw_type_intern(p, SW_T_OBJC_BOOL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSNull"))
         return sw_type_intern(p, SW_T_NSNULL, 0, 0);
     if (!strcmp(name, "Encoder")) return sw_type_intern(p, SW_T_ENCODER, 0, 0);
@@ -622,7 +624,7 @@ int sw_any_payload(SwiftParser *p, int type) {
     SwType t = p->types[type];
     switch (t.kind) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_DOUBLE: case SW_T_STRING:
-    case SW_T_NSNULL: return 1;
+    case SW_T_OBJC_BOOL: case SW_T_NSNULL: return 1;
     case SW_T_VALUE_ARRAY: return p->types[t.inner].kind == SW_T_ANY;
     case SW_T_DICT: return t.ref == SW_TYPE_STRING && p->types[t.inner].kind == SW_T_ANY;
     default: return 0;
@@ -669,6 +671,8 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         sw_die(line, "'&' is only supported for 'inout [Int]' parameters of "
                "free functions in the S6d subset");
     SwType *wt = &p->types[want];
+    if (wt->kind == SW_T_OBJC_BOOL && v.type == SW_TYPE_BOOL)
+        return (SwVal){.type = want, .n = 1, .w = {v.w[0]}};
     if (v.type == SW_TYPE_EMPTY_ARRAY) {
         if (sw_is_option_set(p, want)) return sw_option_value(p, want, sw_const(0), line);
         if (wt->kind == SW_T_OPTIONAL)
@@ -1501,6 +1505,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     SwType *ty = &p->types[t];
     if (ty->kind == SW_T_INT) snprintf(out, cap, "Int");
     else if (ty->kind == SW_T_ANY) snprintf(out, cap, "Any");
+    else if (ty->kind == SW_T_OBJC_BOOL) snprintf(out, cap, "ObjCBool");
     else if (ty->kind == SW_T_NSNULL) snprintf(out, cap, "NSNull");
     else if (ty->kind == SW_T_FLOAT) snprintf(out, cap, "Float");
     else if (ty->kind == SW_T_DOUBLE) snprintf(out, cap, "Double");

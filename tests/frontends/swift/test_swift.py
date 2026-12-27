@@ -7938,6 +7938,23 @@ print(url.path, url.hasDirectoryPath)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_directory_flag():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+var flag: ObjCBool = false
+let files = FileManager.default
+print(files.fileExists(atPath: "/", isDirectory: &flag), flag.boolValue)
+print(files.fileExists(atPath: "/bin/sh", isDirectory: &flag), flag.boolValue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\ntrue false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11279,6 +11296,7 @@ def run_fast_tier(s2_cases):
     check_if_expression()
     check_try_expression()
     check_file_paths()
+    check_directory_flag()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

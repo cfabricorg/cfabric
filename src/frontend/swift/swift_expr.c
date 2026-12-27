@@ -4356,6 +4356,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_hasher_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_OBJC_BOOL && !strcmp(field, "boolValue")) {
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {v.w[0]}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {
             v = sw_file_manager_member(p, v, field, line);
             continue;

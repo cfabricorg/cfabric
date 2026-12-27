@@ -333,17 +333,34 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
     }
     int exists = !strcmp(field, "fileExists");
     SwVal path = {0};
+    SwVar *directory = NULL;
     if (exists) {
         sw_expect_sym(p, "(");
         sw_foundation_label(p, "atPath");
         path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        if (sw_accept_sym(p, ",")) {
+            sw_foundation_label(p, "isDirectory");
+            sw_expect_sym(p, "&");
+            directory = sw_var(p, p->lex.t.text, line);
+            if (!directory->is_var || p->types[directory->type].kind != SW_T_OBJC_BOOL)
+                sw_die(line, "isDirectory requires a mutable ObjCBool");
+            sw_next(&p->lex);
+        }
         sw_expect_sym(p, ")");
     }
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     SwVal value;
     if (exists) {
         uint16_t str = sw_nsstring_object(p, path, line);
-        uint16_t flag = sw_objc_send(p, NULL, "fileExistsAtPath:", manager.w[0], &str, 1);
+        uint16_t flag;
+        if (directory) {
+            uint16_t ptr = sw_stack_buffer(p, 8);
+            sw_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), ptr, WIRE_NONE, sw_read_slot(directory->slots[0]), 0);
+            uint16_t args[] = {str, ptr};
+            flag = sw_objc_send(p, NULL, "fileExistsAtPath:isDirectory:", manager.w[0], args, 2);
+            uint16_t byte = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), ptr, WIRE_NONE, WIRE_NONE, 0);
+            sw_write_slot(directory->slots[0], sw_actor_norm(byte, 1, true));
+        } else flag = sw_objc_send(p, NULL, "fileExistsAtPath:", manager.w[0], &str, 1);
         sw_objc_send(p, NULL, "release", str, NULL, 0);
         value = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
     } else if (!strcmp(field, "currentDirectoryPath")) {
