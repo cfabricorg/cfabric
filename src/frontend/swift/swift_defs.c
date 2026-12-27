@@ -714,6 +714,22 @@ static void sw_declare_initializer(SwiftParser *p, SwInitializer **tail, int lin
     (void)sw_accept_sym(p, ";");
 }
 
+static int sw_nested_class(SwiftParser *p, int declare) {
+    if (p->lex.t.kind != SW_ID) return 0;
+    if (!strcmp(p->lex.t.text, "final")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind != SW_ID || strcmp(look.t.text, "class")) return 0;
+        p->lex = look;
+    }
+    if (strcmp(p->lex.t.text, "class")) return 0;
+    if (sw_current_def_is_generic_type(p))
+        sw_die(p->lex.line, "nested generic classes are unsupported");
+    if (declare) sw_class_def(p);
+    else sw_class_functions(p);
+    return 1;
+}
+
 static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension);
 
 void sw_enum_def(SwiftParser *p) {
@@ -772,6 +788,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             sw_enum_def(p);
             continue;
         }
+        if (sw_nested_class(p, 1)) continue;
         if (sw_static_member(p, en->type_id, en->name, 1)) continue;
         if (sw_enum_getter(p, en, 1)) continue;
         if (!extension && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
@@ -1490,6 +1507,7 @@ void sw_struct_def(SwiftParser *p) {
             sw_struct_def(p);
             continue;
         }
+        if (sw_nested_class(p, 1)) continue;
         if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_def(p);
@@ -3341,12 +3359,7 @@ void sw_class_def(SwiftParser *p) {
             sw_struct_def(p);
             continue;
         }
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
-            if (sw_current_def_is_generic_type(p))
-                sw_die(p->lex.line, "nested generic classes are unsupported");
-            sw_class_def(p);
-            continue;
-        }
+        if (sw_nested_class(p, 1)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_def(p);
             continue;
@@ -4526,12 +4539,7 @@ void sw_class_functions(SwiftParser *p) {
             sw_struct_functions(p);
             continue;
         }
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
-            if (sw_current_def_is_generic_type(p))
-                sw_die(p->lex.line, "nested generic classes are unsupported");
-            sw_class_functions(p);
-            continue;
-        }
+        if (sw_nested_class(p, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_functions(p);
             continue;
@@ -4772,6 +4780,7 @@ void sw_struct_functions(SwiftParser *p) {
             sw_struct_functions(p);
             continue;
         }
+        if (sw_nested_class(p, 0)) continue;
         if (sw_static_member(p, sd->type_id, sd->name, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_functions(p);
@@ -4880,6 +4889,7 @@ void sw_enum_functions(SwiftParser *p) {
             sw_enum_functions(p);
             continue;
         }
+        if (sw_nested_class(p, 0)) continue;
         if (sw_static_member(p, en->type_id, en->name, 0)) continue;
         if (sw_enum_getter(p, en, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
@@ -4897,6 +4907,8 @@ void sw_enum_functions(SwiftParser *p) {
             sw_next(&p->lex);
             while (p->lex.t.kind != SW_EOF &&
                    !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "case") ||
+                                                !strcmp(p->lex.t.text, "class") ||
+                                                !strcmp(p->lex.t.text, "final") ||
                                                 !strcmp(p->lex.t.text, "struct") ||
                                                 !strcmp(p->lex.t.text, "enum") ||
                                                 !strcmp(p->lex.t.text, "init") ||
