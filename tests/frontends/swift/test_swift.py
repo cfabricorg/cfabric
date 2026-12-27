@@ -7301,6 +7301,15 @@ print(y == y)
     assert r.returncode == 0 and r.stdout == "true\nfalse\n42\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_large_type_table():
+    source = "".join(
+        f"struct T{i} {{ let n: Int }}\nfunc f{i}(_ items: [T{i}]?) -> Int {{ return 7 }}\n"
+        for i in range(360)
+    )
+    r = compiler("--lang=swift", "-e", source + "print(f359(nil))\n")
+    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+
+
 def check_struct_method_limit():
     methods = [f"func m{i}() -> Int {{ self.n + {i} }}" for i in range(33)]
     for count in (32, 33):
@@ -8451,6 +8460,7 @@ def run_fast_tier(s2_cases):
     check_field_defaults()
     check_enum_equality()
     check_custom_equality()
+    check_large_type_table()
     check_struct_method_limit()
     check_struct_extensions()
     check_enum_extensions()

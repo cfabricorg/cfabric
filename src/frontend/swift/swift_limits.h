@@ -8,7 +8,7 @@
  * Wide values can exceed the direct call ABI and travel indirectly. */
 #define SW_MAX_WIRES 320
 #define SW_MAX_STRUCT_FIELDS 64
-#define SW_MAX_TYPES 1024
+#define SW_MAX_TYPES 2048
 #define SW_MAX_STRUCTS 512
 #define SW_MAX_ENUMS 256
 #define SW_MAX_ENUM_CASES SW_MAX_STRUCT_FIELDS
