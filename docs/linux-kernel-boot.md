@@ -4,12 +4,10 @@ Status as of the December 2026 session: a purely CFabric-compiled
 `allnoconfig` x86-64 bzImage (hybrid build, see below) boots all the way
 to `VFS: Unable to mount root fs` (the expected endpoint without an
 initrd) with a CFabric banner. With an initramfs, `/init` execs, runs,
-and powers off the machine (QEMU exits cleanly) — but its
-`CFABRIC BOOT OK` print is lost because `console_on_rootfs()` fails to
-open `/dev/console` with `-ENODEV`: the serial8250 console is missing
-from `console_list` (only the earlyser console is linked), so
-`console_device()` returns NULL. That list corruption is the current
-open bug.
+and powers off the machine (QEMU exits cleanly). Its
+`CFABRIC BOOT OK` print still does not reach the serial log — the
+console now opens (see below), so the loss is in the tty write path,
+the current open bug.
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -131,7 +129,7 @@ Bugs found in the follow-up session (boot now reaches the VFS panic):
   GAS's choice rule. Details in the commit message.
 
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
-(254 checks), including object-level checks for the `%c[func]` direct
+(255 checks), including object-level checks for the `%c[func]` direct
 call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
 `__aligned(256)` sizing, `__cleanup__` exit paths, `CONST - 0` folds,
 for-loop cleanup fallthrough, the branching-ternary common-type rule,
@@ -156,13 +154,19 @@ transparent-union parameters, and the asm encodings above.
 
 ## Open issues
 
-* `/dev/console` open fails `-ENODEV`: `console_list` contains only the
-  earlyser console (with `head.prev == NULL`) when
-  `console_on_rootfs()` runs — the serial8250 console registered by
-  `register_console()` is missing, so `tty_lookup_driver(5, 1)` gets
-  NULL from `console_device()`. `/init` still runs and powers off, but
-  its output is lost. Next step: trace `register_console`'s
-  `list_add_tail` for the 8250 console (or its early-console removal).
+* `/init`'s console output is lost: `console_on_rootfs()` now opens
+  `/dev/console` successfully (after the `COUNT_ARGS` fix below made
+  `console_setup` copy `"ttyS"` into its buffer, so the 8250 console
+  matches the cmdline and registers), `/init` runs and powers off, but
+  its `printf` never reaches the serial log. Next step: trace the tty
+  write path (`tty_write` -> ldisc -> `uart_write`) for the CF build.
+* (Fixed) `COUNT_ARGS()` with an empty pack returned 1: the preprocessor
+  collected a phantom empty argument for `()` invocations of pure-pack
+  macros, so the pack never looked empty, the `, ##X` comma was never
+  elided, and every 2-arg `strscpy()` in the kernel expanded to the
+  3-arg form with size 0 (`console_setup` copied nothing, the 8250
+  console never matched `console=ttyS0`, and `/dev/console` open failed
+  `-ENODEV` via `console_device()` returning NULL on an empty match).
 * Two further cf bugs fixed on the way to a working exec: the branching
   ternary coerced the false arm to the true arm's type (truncating
   `DEFAULT_MAP_WINDOW` in `TASK_SIZE_LOW` to 0xfffff000, which sent the

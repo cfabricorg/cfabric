@@ -660,7 +660,13 @@ static const char *macro_args(const char *p, const char *end, const MacroDef *m,
             while (start < tail && is_pp_space(*start)) start++;
             while (tail > start && is_pp_space(tail[-1])) tail--;
             CfStr arg = cf_str_between(start, tail);
-            if (*p == ',' || *nargs || arg.len || m->num_params > 0) {
+            /* A () invocation of a pure-pack macro (COUNT_ARGS()) has an
+             * empty pack, not one empty argument: only collect the phantom
+             * empty argument when the macro has fixed parameters. */
+            int fixed_params = m->variadic
+                ? (m->variadic_index >= 0 ? (int)m->variadic_index : (int)m->num_params)
+                : (int)m->num_params;
+            if (*p == ',' || *nargs || arg.len || fixed_params > 0) {
                 if (*nargs >= MAX_MACRO_PARAMS + m->variadic)
                     cf_die(0, "too many macro arguments (max %d)", MAX_MACRO_PARAMS);
                 args[(*nargs)++] = arg;

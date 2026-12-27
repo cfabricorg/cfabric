@@ -1979,6 +1979,7 @@ suffix %s %c\n", TEXT, symbol);
         }
     """
 
+
     # __transparent_union__ parameters are passed as the member value
     # (SysV), not by reference: the callee must not dereference the
     # incoming register as a copy.  release_pages_arg is the kernel's
@@ -2449,6 +2450,35 @@ def main():
                     print("  [FAIL] %s: encoding %s not found in %r"
                           % (name, wanthex, hexbytes[:120]))
                     fails += 1
+
+        # --- COUNT_ARGS() with an empty pack must be 0 (GCC semantics;
+        # clang counts the empty pack as 1, so this cannot be a
+        # differential case).  The preprocessor used to collect a phantom
+        # empty argument for () invocations of pure-pack macros, so the
+        # pack never looked empty, the `, ##X` comma was never elided,
+        # and COUNT_ARGS() returned 1 -- which made every 2-arg strscpy()
+        # in the kernel expand to the 3-arg form with size 0
+        # (console_setup never copied "ttyS" into its buffer, so the
+        # serial console was never enabled).
+        cnt_src = r"""
+            #include <stdio.h>
+            #define __COUNT_ARGS(_0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _n, X...) _n
+            #define COUNT_ARGS(X...) __COUNT_ARGS(, ##X, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+            int main(void) {
+                printf("%lu %lu %lu %lu", COUNT_ARGS(), COUNT_ARGS(9),
+                       COUNT_ARGS(9, 8), COUNT_ARGS(9, 8, 7));
+                return 0;
+            }
+        """
+        cnt_path = os.path.join(td, "count_args.c")
+        open(cnt_path, "w").write(cnt_src)
+        got = run([CF, cnt_path], cwd=td)
+        checked += 1
+        if got.returncode != 0 or got.stdout != "0 1 2 3":
+            print("  [FAIL] count_args_empty_pack: got=%r rc=%d err=%r"
+                  % (got.stdout[:80], got.returncode,
+                     (got.stderr or "").strip()[:160]))
+            fails += 1
 
         # --- zero-size globals must keep unique arena offsets ---
         # Several zero-size globals at one offset make the object writer's

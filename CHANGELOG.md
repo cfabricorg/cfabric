@@ -624,9 +624,8 @@ All notable changes to CFabric are recorded here. The format follows
 - **x86-64 Linux kernel bring-up** (see [docs/linux-kernel-boot.md](docs/linux-kernel-boot.md)):
   a purely CFabric-compiled `allnoconfig` bzImage now boots through all
   initcalls to the expected `VFS: Unable to mount root fs` panic; with
-  an initramfs, `/init` execs, runs and powers off (its print is lost
-  because `/dev/console` open fails — the serial8250 console is missing
-  from `console_list`, the current open issue). Fixes along the way:
+  an initramfs, `/init` execs, runs and powers off (its print is still
+  lost in the tty write path — the current open issue). Fixes along the way:
   PC32 asm branch/call relocs carrying the −4 addend; `_Generic`
   controlling-expression rollback of the full synth state (stale
   `s_var_wire` aliased discarded node ids); `__aligned(N)` no longer
@@ -661,8 +660,13 @@ All notable changes to CFabric are recorded here. The format follows
   `-EFAULT`), and `__transparent_union__` was ignored entirely, so
   `release_pages` dereferenced its by-value union argument as if
   passed by reference and indexed the page array from its first
-  element's value.
-  Regression coverage in `tests/core/test_correctness_fixes.py` (254 checks).
+  element's value. And the preprocessor collected a phantom empty
+  argument for `()` invocations of pure-pack variadic macros, so
+  `COUNT_ARGS()` returned 1 instead of 0 and every 2-arg `strscpy()`
+  in the kernel expanded to the 3-arg form with size 0
+  (`console_setup` copied nothing, so the serial console never
+  matched `console=ttyS0`).
+  Regression coverage in `tests/core/test_correctness_fixes.py` (255 checks).
 
 - **C compatibility from Fujitsu compiler-test-suite**: fixed static-local
   induction-variable miscompilation, mixed-type SIMD copy vectorization, and
