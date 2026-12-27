@@ -75,6 +75,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
     if (!strcmp(name, "Any")) return sw_type_intern(p, SW_T_ANY, 0, 0);
+    if (!strcmp(name, "OpaquePointer") && !(g_cf.cli_flags & CLI_VERILOG))
+        return sw_type_intern(p, SW_T_OPAQUE_POINTER, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "DispatchQueue"))
         return sw_type_intern(p, SW_T_QUEUE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Pipe"))
@@ -1313,6 +1315,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     }
     else if (ty->kind == SW_T_JSON_DECODER) snprintf(out, cap, "JSONDecoder");
     else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
+    else if (ty->kind == SW_T_OPAQUE_POINTER) snprintf(out, cap, "OpaquePointer");
     else if (ty->kind == SW_T_QUEUE) snprintf(out, cap, "DispatchQueue");
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_PIPE_HANDLE) snprintf(out, cap, "FileHandle");

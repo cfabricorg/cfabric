@@ -2727,6 +2727,20 @@ SwVal sw_primary(SwiftParser *p) {
                                   arg.w[0], WIRE_NONE, WIRE_NONE, 0);
             return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
         }
+        if (!strcmp(tok.text, "OpaquePointer") && !(g_cf.cli_flags & CLI_VERILOG) &&
+            !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "bitPattern"))
+                sw_die(line, "expected OpaquePointer(bitPattern:)");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            SwVal bits = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (bits.type != SW_TYPE_INT) sw_die(line, "pointer bit pattern requires Int");
+            int type = sw_type_intern(p, SW_T_OPAQUE_POINTER, 0, 0);
+            uint16_t present = sw_compare(CC_NE, bits.w[0], sw_const(0));
+            return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
+                           .w = {present, bits.w[0]}};
+        }
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
             return sw_decimal_int(p, line);
@@ -4324,7 +4338,8 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         sw_die(line, "invalid comparison between optional and non-optional");
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
-        (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
+        (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_OPAQUE_POINTER ||
+         p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
          p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
          p->types[left.type].kind == SW_T_VALUE_ARRAY ||
          (sw_is_class(p, left.type) && p->classes[p->types[left.type].ref].equality_core) ||

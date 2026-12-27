@@ -3471,6 +3471,21 @@ print(alias.label, first.queue === alias, first.queue === second.queue)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_opaque_test():
+    source = r"""final class Handle {
+    var native: OpaquePointer?
+}
+let item = Handle()
+print(item.native == nil)
+item.native = OpaquePointer(bitPattern: 7)
+print(item.native! == OpaquePointer(bitPattern: 7)!, item.native != OpaquePointer(bitPattern: 8))
+item.native = OpaquePointer(bitPattern: 0)
+print(item.native == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue true\ntrue\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6567,6 +6582,7 @@ def run_fast_tier(s2_cases):
     check_refined_generic()
     check_c_enum_import()
     check_queue_test()
+    check_opaque_test()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
