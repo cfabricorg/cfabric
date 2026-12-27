@@ -111,6 +111,13 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
+    if (p.imports_foundation && strstr(source, "NSRange") && !sw_struct_find(&p, "NSRange")) {
+        SwLexer saved = p.lex;
+        p.lex = (SwLexer){.line = 1, .src = "struct NSRange: Equatable { var location: Int; var length: Int }"};
+        sw_next(&p.lex);
+        sw_struct_def(&p);
+        p.lex = saved;
+    }
     if (p.imports_foundation && strstr(source, "DecodingError") &&
         !sw_enum_find(&p, "DecodingError") && !sw_struct_find(&p, "DecodingError")) {
         SwLexer saved = p.lex;

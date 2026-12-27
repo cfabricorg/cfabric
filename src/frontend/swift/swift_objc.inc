@@ -1242,8 +1242,68 @@ SwVal sw_native_call(SwiftParser *p, SwFunc *f, SwVal *args, int line) {
     return result;
 }
 
+static SwVal sw_foundation_text(SwiftParser *p, uint16_t obj, int line) {
+    uint16_t encoding = sw_const(4);
+    uint16_t len = sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", obj, &encoding, 1);
+    uint16_t bytes = sw_objc_send(p, NULL, "UTF8String", obj, NULL, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, len, line);
+    sw_unpack_bytes(p, dst, bytes, len, line);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
+}
+
+static SwVal sw_nsrange_argument(SwiftParser *p, int line) {
+    SwStruct *range = sw_struct_find(p, "NSRange");
+    if (!range) sw_die(line, "expected NSRange");
+    return sw_convert(p, sw_typed_expr(p, range->type_id), range->type_id, line);
+}
+
+static SwVal sw_nsstring_range(SwiftParser *p, SwVal value, int search, int line) {
+    sw_expect_sym(p, "(");
+    SwVal needle = {0}, range = {0};
+    int from = !search && !strcmp(p->lex.t.text, "from");
+    if (search) {
+        sw_foundation_label(p, "of");
+        needle = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "range");
+    } else sw_foundation_label(p, from ? "from" : "with");
+    if (from) range = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    else range = sw_nsrange_argument(p, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t text = sw_nsstring_object(p, value, line);
+    SwVal result;
+    if (search) {
+        /* Use the out-parameter form to keep both UTF-16 range words
+         * across the C call without a platform-specific struct return. */
+        uint16_t str = sw_nsstring_object(p, needle, line);
+        uint16_t out = sw_stack_buffer(p, 16);
+        uint16_t args[] = {text, str, range.w[0], range.w[1], sw_const(0), out};
+        CType ptr = {.base = TY_VOID, .ptr_depth = 1}, word = {.base = TY_I64};
+        CType params[] = {ptr, ptr, word, word, word, ptr};
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), out, WIRE_NONE, sw_const(0), 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), out, WIRE_NONE, sw_const(0), 8);
+        uint16_t found = sw_extern_call(p, "CFStringFindWithOptions", (CType){.base = TY_U8}, args, 6, params, line);
+        result = (SwVal){.type = range.type, .n = 2};
+        for (int j = 0; j < 2; j++) {
+            uint16_t part = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), out, WIRE_NONE, WIRE_NONE, 8*j);
+            result.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, part, sw_const(j ? 0 : INT64_MAX), found, 0);
+        }
+        sw_objc_reference(p, str, 0);
+    } else {
+        uint16_t part = sw_objc_send(p, NULL, from ? "substringFromIndex:" : "substringWithRange:",
+                                     text, range.w, range.n);
+        result = sw_foundation_text(p, part, line);
+    }
+    sw_objc_reference(p, text, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
+}
+
 static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, int line) {
     if (!strcmp(field, "length")) return sw_nsstring_length(p, value, line);
+    if (!strcmp(field, "range") || !strcmp(field, "substring"))
+        return sw_nsstring_range(p, value, !strcmp(field, "range"), line);
     const char *selector;
     SwVal args[2];
     unsigned count = 0;
@@ -1582,21 +1642,12 @@ static uint16_t sw_foundation_url(SwiftParser *p, SwVal value, int line) {
     return sw_read_slot(slot);
 }
 
-static SwVal sw_url_text(SwiftParser *p, uint16_t obj, int line) {
-    uint16_t encoding = sw_const(4);
-    uint16_t len = sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", obj, &encoding, 1);
-    uint16_t bytes = sw_objc_send(p, NULL, "UTF8String", obj, NULL, 0);
-    uint16_t dst = sw_field_arena_alloc_words(p, len, line);
-    sw_unpack_bytes(p, dst, bytes, len, line);
-    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
-}
-
 static SwVal sw_url_snapshot(SwiftParser *p, uint16_t url, int line) {
     uint16_t file = sw_objc_send(p, NULL, "isFileURL", url, NULL, 0);
     uint16_t dir = sw_objc_send(p, NULL, "hasDirectoryPath", url, NULL, 0);
     uint16_t path = sw_objc_send(p, NULL, "path", url, NULL, 0);
     uint16_t absolute = sw_objc_send(p, NULL, "absoluteString", url, NULL, 0);
-    SwVal text = sw_url_text(p, sw_node(OP_MUX, FLAG_PURE, 0, path, absolute, file, 0), line);
+    SwVal text = sw_foundation_text(p, sw_node(OP_MUX, FLAG_PURE, 0, path, absolute, file, 0), line);
     uint16_t tag = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0), sw_const(2), file, 0);
     uint16_t flags = sw_node(OP_OR, FLAG_PURE, 0, tag, dir, WIRE_NONE, 0);
     return (SwVal){.type = sw_type_intern(p, SW_T_URL, 0, 0), .n = 3, .w = {text.w[0], text.w[1], flags}};
@@ -1623,7 +1674,7 @@ SwVal sw_url_operation(SwiftParser *p, SwVal value, const char *selector, SwVal 
     if (!strncmp(selector, "URLBy", 5)) {
         out = sw_url_snapshot(p, sw_node(OP_MUX, FLAG_PURE, 0, result, url, result, 0), line);
     } else {
-        out = sw_url_text(p, result, line);
+        out = sw_foundation_text(p, result, line);
         if (!strcmp(selector, "scheme") || !strcmp(selector, "host")) {
             uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, result, sw_const(0), WIRE_NONE, 0);
             out = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), .n = 3,

@@ -3652,6 +3652,33 @@ SwVal sw_primary(SwiftParser *p) {
         sw_expect_sym(p, ")");
         return (SwVal){.type = sw_type_intern(p, SW_T_CAUGHT_ERROR, 0, 0), .n = 1, .w = {sw_const(SW_CANCELLED)}};
     }
+    if (tok.kind == SW_ID && p->imports_foundation &&
+        (!strcmp(tok.text, "NSMaxRange") || !strcmp(tok.text, "NSIntersectionRange") ||
+         !strcmp(tok.text, "NSUnionRange")) && !sw_func(p, tok.text)) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        SwVal a = sw_nsrange_argument(p, line);
+        uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, a.w[0], a.w[1], WIRE_NONE, 0);
+        if (!strcmp(tok.text, "NSMaxRange")) {
+            sw_expect_sym(p, ")");
+            return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {end}};
+        }
+        sw_expect_sym(p, ",");
+        SwVal b = sw_nsrange_argument(p, line);
+        sw_expect_sym(p, ")");
+        int intersection = !strcmp(tok.text, "NSIntersectionRange");
+        uint16_t other = sw_node(OP_ADD, FLAG_PURE, 0, b.w[0], b.w[1], WIRE_NONE, 0);
+        uint16_t start = sw_node(OP_MUX, FLAG_PURE, 0, a.w[0], b.w[0],
+                                 sw_compare(intersection ? CC_GT : CC_LT, a.w[0], b.w[0]), 0);
+        end = sw_node(OP_MUX, FLAG_PURE, 0, end, other, sw_compare(intersection ? CC_LT : CC_GT, end, other), 0);
+        uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, end, start, WIRE_NONE, 0);
+        if (intersection) {
+            uint16_t valid = sw_compare(CC_GT, end, start);
+            start = sw_node(OP_MUX, FLAG_PURE, 0, start, sw_const(0), valid, 0);
+            size = sw_node(OP_MUX, FLAG_PURE, 0, size, sw_const(0), valid, 0);
+        }
+        return (SwVal){.type = a.type, .n = 2, .w = {start, size}};
+    }
     if (tok.kind == SW_ID && p->imports_foundation && !strcmp(tok.text, "NSNotFound") &&
         !sw_find_var(p, tok.text)) {
         tok.kind = SW_INT;

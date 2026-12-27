@@ -150,6 +150,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"URLByAppendingPathComponent:", NULL, '@', "@", false},
         {"createFileAtPath:contents:attributes:", NULL, 'B', "@@@", false},
         {"dictionaryWithObject:forKey:", "NSDictionary", '@', "@@", false},
+        {"substringWithRange:", NULL, '@', "QQ", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},
