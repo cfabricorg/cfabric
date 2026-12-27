@@ -3127,7 +3127,25 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     int inferred;
     int64_t value = 0;
     if (sw_accept_sym(p, "-")) sw_negative_literal(p, type);
-    if (!ac && p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Data")) {
+    if (cd && p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "UUID")) {
+        /* Reserve a per-instance expression body. Infer the type here and
+         * let the regular expression parser validate the calls in pass 2. */
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        inferred = sw_type_intern(p, SW_T_UUID, 0, 0);
+        if (sw_accept_sym(p, ".")) {
+            sw_expect_word(p, "uuidString");
+            inferred = SW_TYPE_STRING;
+            while (sw_accept_sym(p, ".")) {
+                if (p->lex.t.kind != SW_ID) sw_die(line, "expected a String method");
+                sw_next(&p->lex);
+                sw_skip_parameters(p);
+            }
+        }
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
+    } else if (!ac && p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Data")) {
         inferred = sw_type_intern(p, SW_T_DATA, 0, 0);
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
@@ -3275,10 +3293,6 @@ void sw_class_def(SwiftParser *p) {
         if (sw_class_static(p, cd, 1, isolated)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_def(p);
-            continue;
-        }
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
-            sw_enum_def(p);
             continue;
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
@@ -4059,11 +4073,11 @@ static void sw_bind_inout(SwiftParser *p, SwVar *v, int line) {
         p->inout_slots[p->ninout_count++] = v->slots[j];
 }
 
-void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
+static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                                        const char *core_name, unsigned core_id,
                                        char params[][48], int ptypes[],
                                        unsigned nparams, int ret_type, int flat,
-                                       unsigned inout_mask, int has_result, int line, SwInitializer *initializer) {
+                                       unsigned inout_mask, int has_result, int line, SwInitializer *initializer, int expression) {
     if (sw_type_nvals(p, ret_type) > 1) sw_ensure_retbuf(p);
     IPCore *core = &g_cf.cores[core_id];
     cf_reset_core(core);
@@ -4108,7 +4122,13 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
         if (!initializer && ((inout_mask >> i) & 1u)) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }
-    if (initializer && sw_is_enum(p, ret_type)) {
+    if (expression) {
+        SwCleanup scope;
+        sw_cleanup_begin(p, &scope);
+        SwVal value = sw_typed_expr(p, ret_type);
+        sw_emit_return(p, 1, value, line);
+        sw_cleanup_end(p, &scope, line);
+    } else if (initializer && sw_is_enum(p, ret_type)) {
         int saved_owner = p->static_owner;
         p->static_owner = ret_type;
         sw_expect_sym(p, "{");
@@ -4135,6 +4155,15 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
 }
 
 
+
+void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
+                                       const char *core_name, unsigned core_id,
+                                       char params[][48], int ptypes[],
+                                       unsigned nparams, int ret_type, int flat,
+                                       unsigned inout_mask, int has_result, int line, SwInitializer *initializer) {
+    sw_emit_function_body(p, func_name, core_name, core_id, params, ptypes, nparams, ret_type,
+                          flat, inout_mask, has_result, line, initializer, 0);
+}
 
 void sw_function(SwiftParser *p, const char *owner) {
     int line = p->lex.t.line;
@@ -4434,10 +4463,6 @@ void sw_class_functions(SwiftParser *p) {
             sw_struct_functions(p);
             continue;
         }
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
-            sw_enum_functions(p);
-            continue;
-        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
             if (sw_current_def_is_generic_type(p))
                 sw_die(p->lex.line, "nested generic classes are unsupported");
@@ -4461,7 +4486,15 @@ void sw_class_functions(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
             SwToken field = p->lex.t;
             sw_next(&p->lex);
-            (void)sw_reference_field_type(p, NULL, NULL, 0, field.line);
+            int fi = sw_class_field_index(cd, field.text);
+            if (fi >= 0 && cd->field_core[fi]) {
+                if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
+                sw_expect_sym(p, "=");
+                char name[64];
+                snprintf(name, sizeof(name), "__swift_field_%u", cd->field_core[fi]);
+                sw_emit_function_body(p, name, name, cd->field_core[fi], NULL, NULL, 0,
+                                      cd->fields[fi].type, 0, 0, 1, field.line, NULL, 1);
+            } else (void)sw_reference_field_type(p, NULL, NULL, 0, field.line);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 int mi = sw_class_method_index(cd, field.text);
                 if (mi < 0 || !cd->methods[mi].is_getter)

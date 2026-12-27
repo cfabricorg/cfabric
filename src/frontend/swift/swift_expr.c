@@ -116,6 +116,14 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         SwTKind kind = p->types[cd->fields[i].type].kind;
+        if (cd->field_core[i]) {
+            int type = cd->fields[i].type;
+            SwVal field = sw_call_flat(p, cd->field_core[i], NULL, 0, type, NULL, 0, line);
+            field = sw_copy_aggregate_field(p, field, type, line);
+            for (int j = 0; j < field.n; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, field.w[j], (cd->field_off[i] + j) * 8);
+            continue;
+        }
         if (kind == SW_T_DATA && cd->deferred_fields[i].t.kind != SW_STR) continue;
         if (kind == SW_T_STRING || kind == SW_T_DATA) {
             SwVal str = sw_literal_value(p, &cd->deferred_fields[i].t, line);

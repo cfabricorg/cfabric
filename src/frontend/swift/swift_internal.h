@@ -377,6 +377,7 @@ typedef struct {
     int field_off[SW_MAX_FIELDS];
     SwField fields[SW_MAX_FIELDS];
     unsigned default_mask;
+    unsigned field_core[SW_MAX_FIELDS];
     int64_t defaults[SW_MAX_FIELDS];
     SwSave deferred_fields[SW_MAX_FIELDS];
     int has_init;

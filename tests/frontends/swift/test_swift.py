@@ -2276,6 +2276,24 @@ print(item.doubled, Store.Rule(n: 4).doubled, Store.Mode.local.rawValue)
     assert r.returncode == 0 and r.stdout == "6 8 local\n", (r.stdout, r.stderr)
 
 
+def check_uuid_field():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+final class Item {
+    let id = UUID()
+    let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+}
+func make() -> Item { Item() }
+let a = make()
+let before = a.nonce
+let b = make()
+print(a.id != b.id, a.nonce != b.nonce, before == a.nonce, a.nonce.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true 32\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5307,6 +5325,7 @@ def run_fast_tier(s2_cases):
     check_qualified_error()
     check_static_alias()
     check_class_nested_record()
+    check_uuid_field()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
