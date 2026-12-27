@@ -1478,6 +1478,27 @@ print(value)
     assert r.returncode == 0 and r.stdout == "example\n", (r.stdout, r.stderr)
 
 
+def check_main_callback():
+    if sys.platform != "darwin":
+        return
+    source = """@MainActor final class Controller {
+    typealias Release = @MainActor () -> Void
+    typealias Acquire = @MainActor () throws -> Release
+    func run(_ release: Release) { release() }
+}
+func stop() { print("released") }
+func acquire() throws -> Controller.Release { stop }
+let start: Controller.Acquire = acquire
+let end = try! start()
+let controller = Controller()
+controller.run(end)
+end()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "released\nreleased\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "func bad(_ cb: @MainActor () -> Void) { cb() }")
+    assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4456,6 +4477,7 @@ def run_fast_tier(s2_cases):
     check_uint32_checked()
     check_power()
     check_class_alias()
+    check_main_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

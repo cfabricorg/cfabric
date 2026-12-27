@@ -548,6 +548,11 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_MAIN_CALLBACK && v.type >= 0 && p->types[v.type].kind == SW_T_CALLBACK &&
+        p->types[v.type].ref == wt->ref && p->types[v.type].inner == wt->inner) {
+        v.type = want;
+        return v;
+    }
     if (wt->kind == SW_T_CHARACTER && v.type == SW_TYPE_STRING) {
         if (!v.scalar_literal) sw_die(line, "Character requires a single Unicode scalar literal");
         v.type = want;
@@ -865,14 +870,16 @@ int sw_parse_base_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     int t;
-    int sendable = sw_accept_sym(p, "@");
-    if (sendable) {
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Sendable"))
-            sw_die(line, "expected @Sendable function type");
+    int attributed = sw_accept_sym(p, "@");
+    int isolated = 0;
+    if (attributed) {
+        isolated = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "MainActor");
+        if (!isolated && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Sendable")))
+            sw_die(line, "expected @Sendable or @MainActor function type");
         sw_next(&p->lex);
     }
-    if (sendable && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")))
-        sw_die(line, "expected @Sendable function type");
+    if (attributed && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")))
+        sw_die(line, "expected a function type");
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         sw_next(&p->lex);
         int elem = sw_parse_type(p);
@@ -909,16 +916,17 @@ int sw_parse_base_type(SwiftParser *p) {
         int throwing = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws");
         if (throwing) sw_next(&p->lex);
         int effects = (async ? SW_ASYNC : 0) | (throwing ? SW_THROWS : 0);
-        if (byref || sendable || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
+        if (byref || attributed || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
             if (n > 1) sw_die(line, "callbacks take at most one argument");
             sw_expect_sym(p, "->");
             int result;
-            if (effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Void")) {
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Void")) {
                 sw_next(&p->lex);
                 result = sw_type_intern(p, SW_T_UNIT, 0, 0);
             } else {
                 result = sw_parse_type(p);
                 if (result != SW_TYPE_BOOL && result != SW_TYPE_INT && result != SW_TYPE_STRING &&
+                    p->types[result].kind != SW_T_CALLBACK && p->types[result].kind != SW_T_MAIN_CALLBACK &&
                     !sw_is_param(p, result))
                     sw_die(line, "unsupported callback result");
             }
@@ -926,7 +934,8 @@ int sw_parse_base_type(SwiftParser *p) {
             /* Zero means no parameter. Int itself has type id zero. */
             if (byref && (n != 1 || !sw_is_struct(p, parts[0])))
                 sw_die(line, "inout callback requires a concrete struct");
-            t = sw_type_intern(p, byref ? SW_T_INOUT_CALLBACK : SW_T_CALLBACK,
+            if (isolated && byref) sw_die(line, "inout main actor callbacks are unsupported");
+            t = sw_type_intern(p, byref ? SW_T_INOUT_CALLBACK : isolated ? SW_T_MAIN_CALLBACK : SW_T_CALLBACK,
                                n ? parts[0] + 1 : 0, result);
         } else {
             if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {

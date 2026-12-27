@@ -2505,6 +2505,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
             if (local && local->type >= 0 && (p->types[local->type].kind == SW_T_CALLBACK ||
+                                             p->types[local->type].kind == SW_T_MAIN_CALLBACK ||
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
             SwVar *self = sw_find_var(p, "self");
@@ -2584,14 +2585,14 @@ SwVal sw_primary(SwiftParser *p) {
                 SwType ret = p->types[fn->ret_type];
                 int effectful = ret.kind == SW_T_EFFECT_RESULT;
                 int inner = effectful ? ret.inner : fn->ret_type;
-                if (!(effectful && p->types[inner].kind == SW_T_UNIT) &&
-                    (!fn->has_result || (inner != SW_TYPE_BOOL && inner != SW_TYPE_INT &&
-                                         inner != SW_TYPE_STRING)))
+                int result = !effectful && !fn->has_result ? sw_type_intern(p, SW_T_UNIT, 0, 0) : fn->ret_type;
+                if (fn->has_result && inner != SW_TYPE_BOOL && inner != SW_TYPE_INT && inner != SW_TYPE_STRING &&
+                    p->types[inner].kind != SW_T_CALLBACK && p->types[inner].kind != SW_T_MAIN_CALLBACK)
                     sw_die(line, "unsupported callback result for '%s'", tok.text);
                 if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
                     sw_die(line, "function references require native macOS");
                 int param = fn->nparams ? fn->ptypes[0] + 1 : 0;
-                int type = sw_type_intern(p, fn->inout_mask ? SW_T_INOUT_CALLBACK : SW_T_CALLBACK, param, fn->ret_type);
+                int type = sw_type_intern(p, fn->inout_mask ? SW_T_INOUT_CALLBACK : SW_T_CALLBACK, param, result);
                 uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                            WIRE_NONE, WIRE_NONE, fn->core);
                 return (SwVal){.type = type, .n = 1, .w = {address}};
@@ -2614,6 +2615,8 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
     if (optional) sw_expect_sym(p, "?");
     sw_expect_sym(p, "(");
     int type = optional ? p->types[value.type].inner : value.type;
+    if (p->types[type].kind == SW_T_MAIN_CALLBACK && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "calling a @MainActor callback requires main actor isolation");
     int result = p->types[type].inner;
     unsigned slot = 0;
     uint32_t done = 0;
@@ -2657,7 +2660,8 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->lex.t.kind == SW_SYM) {
             int optional = sw_is_optional(p, v.type);
             int type = optional ? p->types[v.type].inner : v.type;
-            if ((p->types[type].kind == SW_T_CALLBACK || p->types[type].kind == SW_T_INOUT_CALLBACK) &&
+            if ((p->types[type].kind == SW_T_CALLBACK || p->types[type].kind == SW_T_MAIN_CALLBACK ||
+                 p->types[type].kind == SW_T_INOUT_CALLBACK) &&
                 !strcmp(p->lex.t.text, optional ? "?" : "(")) {
                 v = sw_invoke_callback(p, v, optional, p->lex.t.line);
                 continue;
