@@ -35,6 +35,12 @@ int main(void) { return sum(1,2,3,4,5,6,7,8,9,10); }""", 55),
     "double": ("""volatile double d=3.5;
 double f(double x, int n) { return x*n+0.5; }
 int main(void) { return d>2.0 ? (int)f(d, 12) : 0; }""", 42),
+    "unsigned_fp": ("""volatile unsigned long x = 0xc000000000000000UL, y = 42;
+int main(void) {
+    double d = (double)x;
+    float f = (float)y;
+    return (unsigned long)d == x ? (unsigned)f : 0;
+}""", 42),
     "float": ("""volatile float a=3.5f, b=2.0f;
 int main(void) { return (int)((a/b)*24.0f); }""", 42),
 }

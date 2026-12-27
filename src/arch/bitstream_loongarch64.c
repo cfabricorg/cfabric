@@ -198,6 +198,32 @@ static void floating(const IPCore *c, const Node *n) {
     case OP_FSQRT: op = single ? LA_FSQRT_S : LA_FSQRT_D; break;
     case OP_F32_TO_F64: op = LA_FCVT_D_S; break;
     case OP_F64_TO_F32: op = LA_FCVT_S_D; break;
+    case OP_UTOF:
+        /* For values >= 2^63, halve with a sticky low bit, then double
+         * after rounding. Smaller values use signed conversion directly. */
+        op = single ? LA_FFINT_S_L : LA_FFINT_D_L;
+        emit(la_branch(LA_BGE, X, 0, 8));
+        emit(la_ins(LA_SRLI_D, Y, X, 1));
+        emit(la_ins(LA_ANDI, X, X, 1));
+        emit(la_ins(LA_OR, X, X, Y));
+        emit(la_ins(LA_MOVGR2FR_D, 8, X, 0));
+        emit(la_ins(op, 8, 8, 0));
+        emit(la_ins(single ? LA_FADD_S : LA_FADD_D, 8, 8, 8));
+        emit(la_jump(LA_B, 2));
+        break;
+    case OP_FTOU:
+        /* Subtract 2^63 before truncation and restore that bit in the GPR. */
+        constant(Y, single ? 0x5f000000LL : 0x43e0000000000000LL);
+        emit(la_ins(LA_MOVGR2FR_D, 9, Y, 0));
+        emit(la_ins(single ? LA_FCMP_CLE_S : LA_FCMP_CLE_D, 0, 9, 8));
+        emit(la_ins(LA_MOVCF2GR, Y, 0, 0));
+        emit(la_branch(LA_BEQ, Y, 0, 2));
+        emit(la_ins(single ? LA_FSUB_S : LA_FSUB_D, 8, 8, 9));
+        emit(la_ins(single ? LA_FTINTRZ_L_S : LA_FTINTRZ_L_D, 8, 8, 0));
+        emit(la_ins(LA_MOVFR2GR_D, X, 8, 0));
+        emit(la_ins(LA_SLLI_D, Y, Y, 63));
+        emit(la_ins(LA_OR, X, X, Y));
+        return;
     case OP_FTOI: op = single ? LA_FTINTRZ_L_S : LA_FTINTRZ_L_D; break;
     case OP_ITOF: op = single ? LA_FFINT_S_L : LA_FFINT_D_L; break;
     case OP_DSP_FMADD: case OP_DSP_FMSUB:
@@ -276,7 +302,8 @@ static void emit_core(IPCore *c) {
         case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
         case OP_FNEG: case OP_FABS: case OP_FMIN: case OP_FMAX: case OP_FSQRT:
         case OP_FCMP: case OP_BR_FCMP: case OP_F32_TO_F64: case OP_F64_TO_F32:
-        case OP_ITOF: case OP_FTOI: case OP_DSP_FMADD: case OP_DSP_FMSUB:
+        case OP_ITOF: case OP_FTOI: case OP_FTOU: case OP_UTOF:
+        case OP_DSP_FMADD: case OP_DSP_FMSUB:
             floating(c, n);
             if (n->op == OP_BR_FCMP) { branch(true, n->imm); continue; }
             break;
