@@ -4282,12 +4282,18 @@ static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int lin
 static SwVal sw_string_split(SwiftParser *p, SwVal s, int line) {
     sw_expect_sym(p, "(");
     uint16_t separator = WIRE_NONE, limit = WIRE_NONE, omit = WIRE_NONE;
+    SwLexer predicate = {0};
     if (!strcmp(p->lex.t.text, "whereSeparator")) {
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
-        sw_expect_sym(p, "\\");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "isWhitespace");
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+            predicate = p->lex;
+            sw_skip_block(p);
+        } else {
+            sw_expect_sym(p, "\\");
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "isWhitespace");
+        }
     } else {
         sw_expect_word(p, "separator");
         sw_expect_sym(p, ":");
@@ -4332,8 +4338,16 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int line) {
     sw_index_check(sw_compare(CC_LS, after, s.w[1]), line);
     sw_write_slot(cursor, after);
     SwVal scalar = {.n = 2, .w = {addr, width}};
-    uint16_t code = sw_scalar_code(p, scalar, line);
-    uint16_t match = separator == WIRE_NONE ? sw_whitespace(code, 1, 1, 0) : sw_compare(CC_EQ, code, separator);
+    uint16_t match;
+    if (predicate.src) {
+        SwLexer saved = p->lex;
+        p->lex = predicate;
+        match = sw_character_predicate(p, scalar, line);
+        p->lex = saved;
+    } else {
+        uint16_t code = sw_scalar_code(p, scalar, line);
+        match = separator == WIRE_NONE ? sw_whitespace(code, 1, 1, 0) : sw_compare(CC_EQ, code, separator);
+    }
     if (limit != WIRE_NONE)
         match = sw_node(OP_AND, FLAG_PURE, 0, match, sw_compare(CC_LO, sw_read_slot(count), limit), WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, loop);

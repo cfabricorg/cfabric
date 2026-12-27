@@ -1031,6 +1031,7 @@ SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line);
 uint16_t sw_sequence_address(SwiftParser *p, SwVal v, uint16_t index, int width, int line);
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int line);
 typedef enum { SW_MAP, SW_FLAT_MAP, SW_COMPACT_MAP, SW_FILTER, SW_REMOVE_WHERE, SW_FIRST_INDEX, SW_LAST_INDEX, SW_ALL_SATISFY, SW_REDUCE } SwTransform;
+uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line);
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line);
 SwFunc *sw_transform_function(SwiftParser *p, int line);
 SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line);

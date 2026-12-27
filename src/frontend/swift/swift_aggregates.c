@@ -1812,6 +1812,24 @@ static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int line)
     return value;
 }
 
+uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line) {
+    unsigned first = p->var_count;
+    SwCleanup scope;
+    sw_cleanup_begin(p, &scope);
+    sw_expect_sym(p, "{");
+    char name[48] = "$0";
+    (void)sw_transform_parameter(p, name);
+    item.type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+    sw_transform_binding(p, name, item, line);
+    SwVal value = sw_transform_body(p, SW_TYPE_BOOL, item.type, line);
+    sw_expect_sym(p, "}");
+    uint16_t test = sw_bool_wire(p, value, "character predicate", line);
+    sw_release_locals(p, first, line);
+    p->var_count = first;
+    sw_cleanup_end(p, &scope, line);
+    return test;
+}
+
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     int parens = sw_accept_sym(p, "(");
     if (flat && parens && p->lex.t.kind == SW_ID &&
@@ -1973,7 +1991,10 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_expect_sym(p, ".");
         SwToken member = p->lex.t;
         sw_next(&p->lex);
-        if (sw_is_enum(p, elem)) {
+        if ((sw_is_string(p, elem) || p->types[elem].kind == SW_T_SUBSTRING) &&
+            !strcmp(member.text, "count")) {
+            value = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, item, 0, line)}};
+        } else if (sw_is_enum(p, elem)) {
             SwEnum *en = &p->enums[p->types[elem].ref];
             int mi = sw_enum_method_index(en, member.text);
             if (mi < 0 || !en->methods[mi].is_getter) sw_die(line, "unknown enum key path");
