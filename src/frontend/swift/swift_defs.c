@@ -488,7 +488,9 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     if (array && !deferred.line && annotation < 0) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_STR || look.t.kind == SW_ID) {
+        if (look.t.kind == SW_INT || (look.t.kind == SW_SYM && !strcmp(look.t.text, "-"))) {
+            annotation = sw_array_type(p, SW_TYPE_INT, literal.line);
+        } else if (look.t.kind == SW_STR || look.t.kind == SW_ID) {
             SwToken first = look.t;
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":"))
@@ -1702,8 +1704,18 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
-            } else if (defaults && !is_inout && param.kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, "[")) {
-                sw_expect_sym(p, "]");
+            } else if (defaults && !is_inout && (param.kind == SW_T_ARRAY || param.kind == SW_T_VALUE_ARRAY)) {
+                /* Zero denotes [], positive indices select a static binding
+                 * in the declaration scope, independent of caller locals. */
+                defaults->default_int[nparams] = 0;
+                if (sw_accept_sym(p, "[")) sw_expect_sym(p, "]");
+                else {
+                    SwStaticLet *item = sw_static_let(p, p->type_scope, p->lex.t.text);
+                    if (p->lex.t.kind != SW_ID || !item || item->type != ptypes[nparams] || item->task_local)
+                        sw_die(line, "expected matching static array default");
+                    defaults->default_int[nparams] = (item - p->static_lets) + 1;
+                    sw_next(&p->lex);
+                }
             } else if (defaults && !is_inout && param.kind == SW_T_STRING &&
                        p->lex.t.kind == SW_STR && !p->lex.t.interp) {
                 /* Replay from just after '=' to retain raw delimiter and escape handling. */

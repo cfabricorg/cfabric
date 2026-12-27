@@ -2666,6 +2666,20 @@ try await read()
     assert r.returncode == 0 and r.stdout == "/tmp/file text/plain 23 utf-8\ntrue\napplication/octet-stream true -1\n", (r.stdout, r.stderr)
 
 
+def check_ports():
+    source = r"""enum Discovery {
+    static let defaultPorts = [11434, 8000, 8001, 8002]
+    static let signed = [-1, 0, 1]
+    static func first(_ ports: [Int] = defaultPorts) -> Int { return ports[0] }
+}
+var ports = Discovery.defaultPorts
+ports[0] = 9000
+print(ports[0], Discovery.first(), Discovery.defaultPorts.count, Discovery.signed[0])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "9000 11434 4 -1\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5718,6 +5732,7 @@ def run_fast_tier(s2_cases):
     check_class_capacity()
     check_protocol_capacity()
     check_response()
+    check_ports()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

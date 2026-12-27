@@ -1005,8 +1005,11 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
 
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
-    if (p->types[type].kind == SW_T_VALUE_ARRAY)
+    if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY) {
+        int binding = (int)f->default_int[index];
+        if (binding) return sw_static_value(p, &p->static_lets[binding - 1], line);
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
+    }
     if (type == SW_TYPE_STRING) {
         SwLexer literal = p->lex;
         literal.pos = (int)f->default_int[index];
