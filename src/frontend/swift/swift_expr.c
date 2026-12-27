@@ -207,6 +207,8 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
         for (int i = 1; i < value.n; i++) value.w[i] = sw_const(0);
         return value;
     }
+    if (token->kind == SW_FIELD_INIT)
+        return sw_call_flat(p, (unsigned)token->value, NULL, 0, type, NULL, 0, line);
     if (token->kind == SW_STATIC_INIT)
         return sw_static_init_value(p, &p->static_lets[token->value], line);
     if (sw_is_class(p, type)) {

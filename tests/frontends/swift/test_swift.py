@@ -2356,6 +2356,35 @@ print(await a.clear().count, first)
     assert r.returncode == 0 and r.stdout == ">hi >hi! >ok\n0 >hi\n", (r.stdout, r.stderr)
 
 
+def check_record_field_calls():
+    source = r"""struct Placeholder {
+    let descriptor = Descriptor(id: "unavailable", displayName: "No OCR")
+    let reason: String
+    init(reason: String) { self.reason = reason }
+}
+struct Descriptor {
+    let id: String
+    let displayName: String
+    init(id: String, displayName: String) {
+        self.id = id
+        self.displayName = displayName
+    }
+}
+let p = Placeholder(reason: "offline")
+print(p.descriptor.displayName, p.reason)
+struct Wrap { var item = Box(5) }
+final class Box {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
+}
+func run() { let a = Wrap(); let b = Wrap(); print(a.item === b.item) }
+run()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "No OCR offline\nfalse\n5\n5\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5391,6 +5420,7 @@ def run_fast_tier(s2_cases):
     check_class_overload()
     check_class_inout()
     check_actor_string_fields()
+    check_record_field_calls()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

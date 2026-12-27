@@ -1073,6 +1073,8 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     p->type_scope = outer;
 }
 
+static void sw_skip_parameters(SwiftParser *p);
+
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
@@ -1146,6 +1148,18 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (parameter && !sw_default_constructible(p, inferred))
             sw_die(token.line, "constructor default requires a class, Date, UUID or JSONEncoder");
         if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");
+        if (!parameter && declare && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind != SW_SYM || strcmp(look.t.text, ")") || sw_is_struct(p, inferred)) {
+                if (g_cf.core_count >= MAX_CORES) sw_die(token.line, "too many field initializers");
+                token.kind = SW_FIELD_INIT;
+                token.value = g_cf.core_count++;
+                *dest = token;
+                sw_skip_parameters(p);
+                return inferred;
+            }
+        }
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
         if (declare) *dest = token;
@@ -4171,6 +4185,16 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
 
 
 
+/* Emit one initializer function per expression and call it on each
+ * construction. Unlike static lets, stored fields have no shared cache. */
+static void sw_emit_field_expression(SwiftParser *p, unsigned core, int type, int line) {
+    if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
+    sw_expect_sym(p, "=");
+    char name[64];
+    snprintf(name, sizeof(name), "__swift_field_%u", core);
+    sw_emit_function_body(p, name, name, core, NULL, NULL, 0, type, 0, 0, 1, line, NULL, 1);
+}
+
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
                                        const char *core_name, unsigned core_id,
                                        char params[][48], int ptypes[],
@@ -4508,12 +4532,7 @@ void sw_class_functions(SwiftParser *p) {
             sw_next(&p->lex);
             int fi = sw_class_field_index(cd, field.text);
             if (fi >= 0 && cd->field_core[fi]) {
-                if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
-                sw_expect_sym(p, "=");
-                char name[64];
-                snprintf(name, sizeof(name), "__swift_field_%u", cd->field_core[fi]);
-                sw_emit_function_body(p, name, name, cd->field_core[fi], NULL, NULL, 0,
-                                      cd->fields[fi].type, 0, 0, 1, field.line, NULL, 1);
+                sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
             } else (void)sw_reference_field_type(p, NULL, NULL, 0, field.line);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 int mi = sw_class_method_index(cd, field.text);
@@ -4771,7 +4790,10 @@ void sw_struct_functions(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            (void)sw_struct_field_type(p, sd, field_index, 0, NULL);
+            SwToken *def = &sd->defaults[field_index];
+            if (def->kind == SW_FIELD_INIT)
+                sw_emit_field_expression(p, (unsigned)def->value, sd->fields[field_index].type, def->line);
+            else (void)sw_struct_field_type(p, sd, field_index, 0, NULL);
             sw_did_set(p, sd, field_index++, 0);
             (void)sw_accept_sym(p, ";");
         } else if (sw_struct_callable_token(&p->lex.t)) {
