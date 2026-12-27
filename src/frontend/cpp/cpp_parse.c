@@ -3485,9 +3485,21 @@ static CppType parse_tpl_component_type(int line) {
     memset(&flags, 0, sizeof(flags));
     bool defined = false;
     CppType t = parse_decl_type(&flags, &defined);
-    while (accept(TOP_STAR)) { t.ptr++; accept_ident("const"); }
+    while (accept(TOP_STAR)) {
+        t.ptr++;
+        for (;;) {
+            if (accept_ident("const")) { t.is_const = 1; continue; }
+            if (accept_ident("volatile")) { t.is_volatile = 1; continue; }
+            break;
+        }
+    }
     if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; }
     else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
+    for (;;) {
+        if (accept_ident("const")) { t.is_const = 1; continue; }
+        if (accept_ident("volatile")) { t.is_volatile = 1; continue; }
+        break;
+    }
     if (t.base == 0xFFFE)
         cpp_die(line, "unsupported template component type");
     return t;
@@ -9424,7 +9436,11 @@ static bool try_parse_type(CppType *out) {
     /* abstract declarator stars/refs */
     while (accept(TOP_STAR)) {
         t.ptr++;
-        accept_ident("const");
+        for (;;) {
+            if (accept_ident("const")) { t.is_const = 1; continue; }
+            if (accept_ident("volatile")) { t.is_volatile = 1; continue; }
+            break;
+        }
     }
     if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; } else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
     {
@@ -10238,6 +10254,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
                 if (base.is_decltype_auto) type9.is_decltype_auto = 1;
                 if (base.is_auto) type9.is_auto = 1;
                 if (base.is_const) type9.is_const = 1;
+                if (base.is_volatile) type9.is_volatile = 1;
                 static int sb_counter = 0;
                 char tempname9[128];
                 snprintf(tempname9, sizeof(tempname9), "__cf_sb_%d", sb_counter++);
@@ -10281,6 +10298,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         if (base.is_decltype_auto) type.is_decltype_auto = 1;
         if (base.is_auto) type.is_auto = 1;
         if (base.is_const) type.is_const = 1;
+        if (base.is_volatile) type.is_volatile = 1;
         if (d.type.ndims > 0) {
             type.ndims = d.type.ndims;
             memcpy(type.dims, d.type.dims, sizeof(type.dims));
@@ -10415,6 +10433,7 @@ static bool parse_condition_decl(CppStmt **decl_out, CppExpr **cond_out, int lin
     if (base.is_decltype_auto) type.is_decltype_auto = 1;
     if (base.is_auto) type.is_auto = 1;
     if (base.is_const) type.is_const = 1;
+    if (base.is_volatile) type.is_volatile = 1;
     if (d.type.ndims > 0) {
         type.ndims = d.type.ndims;
         memcpy(type.dims, d.type.dims, sizeof(type.dims));
@@ -11332,6 +11351,7 @@ static void parse_general_decl(void) {
             memcpy(type.dims, d.type.dims, sizeof(type.dims));
         }
         if (base.is_const) type.is_const = 1;
+        if (base.is_volatile) type.is_volatile = 1;
         CppExpr *init = NULL;
         CppExpr **ctor_args = NULL;
         int nctor_args = 0;
