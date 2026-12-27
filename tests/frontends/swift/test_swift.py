@@ -6270,6 +6270,52 @@ print(first[0].name, second[0].name)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_wide_actor_reply():
+    source = r"""struct Row: Sendable {
+    let n0: Int
+    let n1: Int
+    let n2: Int
+    let n3: Int
+    let n4: Int
+    let n5: Int
+    let n6: Int
+    let n7: Int
+    let n8: Int
+    let n9: Int
+    let n10: Int
+    let n11: Int
+    let n12: Int
+}
+struct Reply: Sendable {
+    let r0: Row
+    let r1: Row
+    let r2: Row
+    let r3: Row
+    let r4: Row
+    let r5: Row
+    let r6: Row
+    let r7: Row
+    let r8: Row
+    let r9: Row
+}
+actor Runtime {
+    func run() async throws -> Reply {
+        let row = Row(n0: 0, n1: 1, n2: 2, n3: 3, n4: 4, n5: 5, n6: 6, n7: 7, n8: 8, n9: 9, n10: 10, n11: 11, n12: 12)
+        return Reply(r0: row, r1: row, r2: row, r3: row, r4: row, r5: row, r6: row, r7: row, r8: row, r9: row)
+    }
+}
+let runtime = Runtime()
+let result = try! await runtime.run()
+print(result.r0.n0, result.r9.n12)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 12\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9516,6 +9562,7 @@ def run_fast_tier(s2_cases):
     check_actor_dict_reply()
     check_enum_arg_literal()
     check_actor_array_reply()
+    check_wide_actor_reply()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
