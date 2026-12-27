@@ -5441,6 +5441,8 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
 }
 
 static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int line) {
+    int indices = p->types[s.type].kind == SW_T_STRING_INDICES;
+    uint16_t start = indices ? s.w[2] : sw_const(0);
     int drop_while = !strcmp(field, "drop"), contains = !strcmp(field, "contains");
     SwLexer look = p->lex;
     int wrapped = !strcmp(look.t.text, "(");
@@ -5480,13 +5482,13 @@ static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int li
     int back = !strcmp(field, "dropLast") || !strcmp(field, "suffix");
     uint16_t count = sw_slice_count(p, drop, line);
     unsigned cursor = sw_new_slot(p->core), remaining = sw_new_slot(p->core);
-    sw_write_slot(cursor, back ? s.w[1] : sw_const(0));
+    sw_write_slot(cursor, back ? s.w[1] : start);
     sw_write_slot(remaining, count);
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t left = sw_read_slot(remaining), pos = sw_read_slot(cursor);
     sw_node(OP_BRZ, 0, 0, left, WIRE_NONE, WIRE_NONE, done);
-    uint16_t more = back ? pos : sw_compare(CC_LO, pos, s.w[1]);
+    uint16_t more = back ? sw_compare(CC_LO, start, pos) : sw_compare(CC_LO, pos, s.w[1]);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
     sw_write_slot(cursor, sw_index_step(p, s, pos, back, line));
     sw_write_slot(remaining, sw_node(OP_SUB, FLAG_PURE, 0, left, sw_const(1), WIRE_NONE, 0));
@@ -5494,7 +5496,11 @@ static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int li
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     pos = sw_read_slot(cursor);
     if (!drop) back = !back;
-    return sw_string_view(p, s, back ? sw_const(0) : pos, back ? pos : s.w[1], SW_T_SUBSTRING, line);
+    if (indices) {
+        s.w[back ? 1 : 2] = pos;
+        return s;
+    }
+    return sw_string_view(p, s, back ? start : pos, back ? pos : s.w[1], SW_T_SUBSTRING, line);
 }
 
 static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
@@ -6597,6 +6603,17 @@ SwVal sw_postfix(SwiftParser *p) {
         if (!strcmp(field, "allSatisfy") && (sw_is_string(p, v.type) ||
             (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
             v = sw_string_all_satisfy(p, v, line);
+            continue;
+        }
+        if (!strcmp(field, "indices") && (sw_is_string(p, v.type) ||
+            (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
+            v = (SwVal){.type = sw_type_intern(p, SW_T_STRING_INDICES, 0, 0), .n = 3,
+                        .w = {v.w[0], v.w[1], sw_const(0)}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_STRING_INDICES &&
+            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) {
+            v = sw_string_window(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&

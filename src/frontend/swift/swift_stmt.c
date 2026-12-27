@@ -1606,13 +1606,14 @@ void sw_for(SwiftParser *p) {
     int values = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUES;
     int utf8 = iter.type >= 0 && p->types[iter.type].kind == SW_T_UTF8;
     int data = utf8 || (iter.type >= 0 && p->types[iter.type].kind == SW_T_DATA);
-    int slice = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUE_SLICE;
+    int indices = iter.type >= 0 && p->types[iter.type].kind == SW_T_STRING_INDICES;
+    int slice = indices || (iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUE_SLICE);
     int enumerated = iter.type >= 0 && p->types[iter.type].kind == SW_T_ENUMERATED;
     int backwards = iter.type >= 0 && p->types[iter.type].kind == SW_T_REVERSED_ARRAY;
     if (backwards && p->types[p->types[iter.type].ref].kind == SW_T_ENUMERATED) enumerated = 1;
     int typed = backwards || enumerated || dict || slice || (iter.type >= 0 && (p->types[iter.type].kind == SW_T_VALUE_ARRAY ||
                                    p->types[iter.type].kind == SW_T_SET));
-    int text = sw_is_string(p, iter.type) || (iter.type >= 0 && p->types[iter.type].kind == SW_T_SUBSTRING);
+    int text = indices || sw_is_string(p, iter.type) || (iter.type >= 0 && p->types[iter.type].kind == SW_T_SUBSTRING);
     if (sw_is_array(p, iter.type) || keys || values || data || typed || text) {
         if (iter.n != (slice ? 3 : 2)) sw_die(line, "malformed array in for loop");
         unsigned idx_slot = sw_new_slot(p->core);
@@ -1642,7 +1643,9 @@ void sw_for(SwiftParser *p) {
                 int type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
                 uint16_t count = sw_node(OP_SUB, FLAG_PURE, 0, after, idx, WIRE_NONE, 0);
                 SwVal item = {.type = type, .n = 2, .w = {addr, count}};
-                sw_bind_pattern(p, &pat, root, item, type, line);
+                if (indices) item = (SwVal){.type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0),
+                                            .n = 1, .w = {idx}};
+                sw_bind_pattern(p, &pat, root, item, item.type, line);
                 for (unsigned j = before_bind; j < p->var_count; j++) p->vars[j].is_var = mutable;
             }
         } else if (pat.nodes[root].kind != 2) {

@@ -320,7 +320,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_REVERSED_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS || t->kind == SW_T_ENUMERATED || t->kind == SW_T_LAZY_COMPACT || t->kind == SW_T_REVERSED_ARRAY) return 2;
     if (t->kind == SW_T_DATE_INTERVAL) return 2;
-    if (t->kind == SW_T_VALUE_SLICE) return 3; /* base, endIndex, startIndex */
+    if (t->kind == SW_T_VALUE_SLICE || t->kind == SW_T_STRING_INDICES) return 3; /* base, endIndex, startIndex */
     if (t->kind == SW_T_URL || t->kind == SW_T_URL_REQUEST) return 3; /* path or serialized URL, byte count, flags */
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
         t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;
@@ -1673,6 +1673,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_LOCALE) snprintf(out, cap, "Locale");
     else if (ty->kind == SW_T_CALENDAR) snprintf(out, cap, "Calendar");
     else if (ty->kind == SW_T_DATE) snprintf(out, cap, "Date");
+    else if (ty->kind == SW_T_STRING_INDICES) snprintf(out, cap, "String.Indices");
     else if (ty->kind == SW_T_STRING_INDEX) snprintf(out, cap, "String.Index");
     else if (ty->kind == SW_T_SUBSTRING) snprintf(out, cap, "Substring");
     else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<%s>", ty->inner ? "Closed" : "",
