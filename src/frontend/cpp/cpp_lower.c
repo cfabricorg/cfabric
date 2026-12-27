@@ -12013,8 +12013,21 @@ static void push_global_vars(void) {
     }
 }
 
+static bool core_lowered_once[MAX_CORES];
+
 static void register_function_core(CppFunction *fn) {
     if (fn->core >= 0) return;
+    /* dedup duplicate instantiations by mangled name: two CppFunction
+     * entries for the same instantiation must share one core, or
+     * hosted-object output emits duplicate symbols */
+    if (!fn->is_tpl_prototype && fn->mangled[0]) {
+        for (uint32_t ci = 0; ci < g_cf.core_count; ci++) {
+            if (!strcmp(g_cf.cores[ci].name, fn->mangled)) {
+                fn->core = (int)ci;
+                return;
+            }
+        }
+    }
     if (g_cf.core_count >= MAX_CORES) cpp_die(0, "cpp: too many functions");
     int id = (int)g_cf.core_count++;
     fn->core = id;
@@ -12116,6 +12129,8 @@ static void collect_labels(CppStmt *s) {
 }
 
 static void lower_function(CppFunction *fn) {
+    if (fn->core < 0 || core_lowered_once[fn->core]) return;
+    core_lowered_once[fn->core] = true;
     IPCore *c = &g_cf.cores[fn->core];
     core = c;
     bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
