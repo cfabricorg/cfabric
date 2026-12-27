@@ -85,6 +85,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"dateFromString:", NULL, '@', "@", false},
         {"setCalendar:", NULL, 'v', "@", false},
         {"setDateFormat:", NULL, 'v', "@", false},
+        {"localizedStringFromDate:dateStyle:timeStyle:", "NSDateFormatter", '@', "@QQ", false},
         {"stringFromDate:", NULL, '@', "@", false},
         {"currentCalendar", "NSCalendar", '@', "", false},
         {"dateWithTimeIntervalSinceReferenceDate:", "NSDate", '@', "d", false},

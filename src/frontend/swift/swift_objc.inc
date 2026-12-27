@@ -244,6 +244,26 @@ void sw_formatter_set(SwiftParser *p, SwVal formatter, const char *name, SwVal v
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
 }
 
+static SwVal sw_localized_date(SwiftParser *p, SwVal value, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "date");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "abbreviated");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "time");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "shortened");
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSDateFormatter");
+    /* Medium date and short time use the current locale and time zone. */
+    uint16_t args[] = {sw_nsdate(p, value, line), sw_const(2), sw_const(1)};
+    uint16_t result = sw_objc_send(p, "NSDateFormatter", "localizedStringFromDate:dateStyle:timeStyle:", cls, args, 3);
+    SwVal text = sw_nsstring_copy(p, result, SW_TYPE_STRING, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return text;
+}
+
 static SwVal sw_format_date(SwiftParser *p, SwVal formatter, const char *field, int line) {
     if (strcmp(field, "string")) sw_die(line, "unsupported DateFormatter member '%s'", field);
     sw_expect_sym(p, "(");

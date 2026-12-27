@@ -5283,7 +5283,8 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE) {
-            v = sw_date_member(p, v, field, line);
+            if (cf_target_darwin() && !strcmp(field, "formatted")) v = sw_localized_date(p, v, line);
+            else v = sw_date_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CAUGHT_ERROR && !strcmp(field, "localizedDescription")) {
