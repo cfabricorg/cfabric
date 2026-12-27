@@ -3669,6 +3669,8 @@ static void concat_string_tokens(void) {
     g_cf.tok_count = out;
 }
 
+#include "frontend/objc/blocks.inc"
+
 void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     g_cf.dos_vga13 = false;
     g_cf.dos_preload[0] = 0;
@@ -3698,6 +3700,7 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     }
     cursor = tokenize_text(base, base + start, base + s_pp_output.len, cursor);
     concat_string_tokens();
+    if (g_cf.objc_mode) objc_lift_blocks();
     if (lex_t0)
         fprintf(stderr, "[lex] preprocess %.2f tokenize %.2f ms (pp %zu bytes, %u tokens)\n",
                 (double)(lex_t1 - lex_t0) / 1e6, (double)(cf_now_ns() - lex_t1) / 1e6,

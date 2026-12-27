@@ -154,3 +154,20 @@ OBJC
 "$dir/interface"
 echo '@interface Bad - (double)length; @end' > "$dir/bad.m"
 if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi
+
+
+cat > "$dir/blocks.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+static int total;
+int main(void) {
+    void (^a)(void) = ^{ total++; };
+    void (^b)(void) = ^{ total += 10; };
+    b(); a(); b();
+    return total != 21;
+}
+OBJC
+"$cf" --objc-compiler=cfabric "$dir/blocks.m"
+"$cf" --objc-compiler=cfabric -o "$dir/blocks" "$dir/blocks.m"
+"$dir/blocks"
+echo 'int main(void) { void (^a)(void) = ^{}; id obj = a; }' > "$dir/bad.m"
+if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi

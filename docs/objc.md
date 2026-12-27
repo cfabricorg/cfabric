@@ -77,9 +77,13 @@ check the dynamic class of an instance receiver.
 | NSNumber instance | `longValue`, `doubleValue` |
 | Objects | `description`, `retain`, `release`, `autorelease` |
 
+Local noncapturing `void (^callback)(void) = ^{ ... };` blocks support direct
+calls such as `callback();`. The compiler lifts the body into a private
+function. Captures, block arguments and escaping blocks require Clang.
+
 Native string literals create autoreleased strings. Use a pool and avoid
 embedded NULs in these literals. Use Clang for full headers, class implementations,
-protocols, properties, blocks, ARC and arbitrary message signatures.
+protocols, properties, ARC and arbitrary message signatures.
 
 ## Use NSString in Swift
 
