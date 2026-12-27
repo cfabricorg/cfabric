@@ -284,7 +284,6 @@ typedef struct {
     SwInitializer *initializers, *string_literal_init;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
-    unsigned decode_core;
     int emitting_json;
     SwSave encoder_body;
     char encoder_name[48];
@@ -608,6 +607,7 @@ typedef struct {
     char entry_name[SW_FUNCTION_NAME_SIZE];
     int type_count;
     int pending_dict_line[SW_MAX_TYPES];
+    unsigned decode_core[SW_MAX_TYPES];
     int equality_core[SW_MAX_TYPES]; /* 0 unused, -1 expanding, positive core ID */
     int equality_count, pending_equality[SW_MAX_TYPES];
     SwType types[SW_MAX_TYPES];
@@ -845,7 +845,7 @@ void sw_expect_sym(SwiftParser *p, const char *text);
 int sw_accept_sym(SwiftParser *p, const char *text);
 void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line);
 void sw_tuple_label(SwiftParser *p, char labels[][48], int index);
-SwInitializer *sw_decoder_initializer(SwiftParser *p, SwStruct *sd);
+SwInitializer *sw_decoder_initializer(SwiftParser *p, SwInitializer *init);
 int sw_struct_field_index(const SwStruct *sd, const char *name);
 int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line);
 int sw_active_type(SwiftParser *p, const char *name);

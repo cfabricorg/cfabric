@@ -2529,7 +2529,7 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     SwInitializer *init = NULL;
     if (sw_is_struct(p, type)) {
         SwStruct *sd = &p->structs[p->types[type].ref];
-        init = sw_decoder_initializer(p, sd);
+        init = sw_decoder_initializer(p, sd->initializers);
         if (!sd->decodable) sw_die(line, "expected a Decodable struct");
     }
     sw_expect_sym(p, ".");

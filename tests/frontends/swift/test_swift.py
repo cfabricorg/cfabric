@@ -7266,6 +7266,26 @@ print(bad == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_enum_decode():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+enum Kind: String, Codable { case one = "first", two }
+enum Part: Codable, Equatable { case empty, text(String), pair(Int, kind: Kind) }
+let original: [Part] = [.empty, .text("hi"), .pair(42, kind: .one)]
+let data = try! JSONEncoder().encode(original)
+let copy = try! JSONDecoder().decode([Part].self, from: data)
+let bad = try? JSONDecoder().decode(Part.self, from: Data("{\"wrong\":{}}".utf8))
+print(copy == original, bad == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10552,6 +10572,7 @@ def run_fast_tier(s2_cases):
     check_json_uuid()
     check_initializer_reads()
     check_json_nested_custom()
+    check_json_enum_decode()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

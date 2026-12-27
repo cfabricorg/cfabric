@@ -2858,8 +2858,8 @@ static void sw_resolve_enum_encoder(SwiftParser *p, SwEnum *en) {
     }
 }
 
-SwInitializer *sw_decoder_initializer(SwiftParser *p, SwStruct *sd) {
-    for (SwInitializer *init = sd->initializers; init; init = init->next)
+SwInitializer *sw_decoder_initializer(SwiftParser *p, SwInitializer *init) {
+    for (; init; init = init->next)
         if (init->nparams == 1 && !strcmp(init->labels[0], "from") &&
             p->types[init->types[0]].kind == SW_T_DECODER) return init;
     return NULL;
@@ -3104,7 +3104,7 @@ static void sw_check_async_sequence(SwiftParser *p, SwStruct *sd) {
 
 void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
-    int custom_decode = sd->decodable && sw_decoder_initializer(p, sd);
+    int custom_decode = sd->decodable && sw_decoder_initializer(p, sd->initializers);
     if (sd->encoder_body.line) sw_resolve_encoder(p, sd);
     else if ((sd->codable || (sd->decodable && !custom_decode)) && sd->coding_keys) {
         SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
