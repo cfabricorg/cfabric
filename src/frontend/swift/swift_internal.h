@@ -143,7 +143,7 @@ typedef struct {
     int is_getter, main_actor, variadic;
     int isolated_owner;
     int isolated_param, isolated_message; /* one-based receiver and dispatcher IDs */
-    unsigned default_mask;
+    unsigned default_mask, escaping_mask;
     unsigned enum_literal_mask;
     int64_t default_int[16];
     int nparams;
@@ -392,6 +392,7 @@ struct SwVar {
     int pending_id;
     SwSave local_function;
     int expanding, is_defer, local_type;
+    unsigned capture_offset, capture_base;
     int owns_refs, actor_field;
     int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
@@ -582,7 +583,7 @@ typedef struct {
         SwSave body;
         int type, owner, count;
         unsigned core;
-        struct { char name[48]; int type; } captures[16];
+        struct { char name[48]; int type, mutable; } captures[16];
     } default_closures[SW_MAX_FUNCS];
     struct { SwSave body; IPCore *core; unsigned scope; } lazy[SW_MAX_FUNCS];
     int lazy_count;
@@ -704,7 +705,7 @@ typedef struct {
     unsigned pending_token_slot[SW_MAX_PENDING];
     unsigned pending_ready_slot[SW_MAX_PENDING];
     unsigned pending_result_slot[SW_MAX_PENDING];
-    unsigned sig_inout_mask;
+    unsigned sig_inout_mask, sig_escaping_mask;
     int sig_has_result;
     int inout_allowed; /* 1 for functions, 2 for nonmutating value methods */
     /* Write-back slots follow nominal return words, in parameter order. */
@@ -965,7 +966,11 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
 void sw_parse_noop(SwiftParser *p, int type, int line);
 void sw_check_callback_defaults(SwiftParser *p);
-SwVal sw_argument_closure(SwiftParser *p, int type, int line);
+typedef struct {
+    uint16_t base;
+    unsigned count, slots[16], offsets[16];
+} SwCaptureUpdates;
+SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *updates);
 SwVal sw_return_closure(SwiftParser *p, int type, int line);
 SwVal sw_closure_value(SwiftParser *p, int type, int line);
 int sw_emit_default_closures(SwiftParser *p);

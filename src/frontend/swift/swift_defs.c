@@ -2391,7 +2391,7 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
 
 /* Keep function references thin. An escaping closure with captures uses
  * a negated arena address so the same Swift slot can hold either form. */
-static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int borrowed) {
+static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int borrowed, SwCaptureUpdates *updates) {
     SwLexer scan = p->lex;
     int count = 0, words = 1, depth = 1, member = 0;
     SwVar *vars[16], *shadowed[16];
@@ -2425,7 +2425,10 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
             while (k < count && vars[k] != v) k++;
             if (v && k == count) {
                 if (count == 16) sw_die(line, "too many closure captures");
-                if ((v->is_var && !returning) || v->is_inout || (!borrowed && sw_managed_type(p, v->type)))
+                int scalar = v->n == 1 && (v->type == SW_TYPE_INT || v->type == SW_TYPE_BOOL ||
+                                          v->type == SW_TYPE_DOUBLE);
+                if ((v->is_var && !returning && !(updates && scalar)) || v->is_inout ||
+                    (!borrowed && sw_managed_type(p, v->type)))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
                 vars[count++] = v;
                 words += v->n;
@@ -2447,6 +2450,13 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
         SwVar *v = vars[k];
         strcpy(p->default_closures[index].captures[k].name, v->name);
         p->default_closures[index].captures[k].type = v->type;
+        if (updates && v->is_var) {
+            unsigned j = updates->count++;
+            updates->base = base;
+            updates->slots[j] = v->slots[0];
+            updates->offsets[j] = offset * 8;
+            p->default_closures[index].captures[k].mutable = 1;
+        }
         SwVal field = sw_copy_aggregate_field(p, sw_read_var(p, v), v->type, line);
         if (borrowed && sw_managed_type(p, field.type)) {
             sw_retain_value(p, field, line);
@@ -2459,12 +2469,12 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     return value;
 }
 
-SwVal sw_argument_closure(SwiftParser *p, int type, int line) {
-    return sw_capture_closure(p, type, line, 0, 1);
+SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *updates) {
+    return sw_capture_closure(p, type, line, 0, 1, updates);
 }
 
 SwVal sw_closure_value(SwiftParser *p, int type, int line) {
-    return sw_capture_closure(p, type, line, 0, 0);
+    return sw_capture_closure(p, type, line, 0, 0, NULL);
 }
 
 /* At a direct return, local scalar values have reached their last write
@@ -2473,7 +2483,7 @@ SwVal sw_closure_value(SwiftParser *p, int type, int line) {
 SwVal sw_return_closure(SwiftParser *p, int type, int line) {
     for (unsigned i = 0; i < p->var_count; i++)
         if (p->vars[i].is_defer) return sw_closure_value(p, type, line);
-    return sw_capture_closure(p, type, line, 1, 0);
+    return sw_capture_closure(p, type, line, 1, 0, NULL);
 }
 
 /* Emit defaults outside the caller's node range, with their declaration
@@ -2569,6 +2579,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     unsigned nparams = 0;
     unsigned inout_mask = 0;
     p->sig_inout_mask = 0;
+    p->sig_escaping_mask = 0;
     sw_expect_sym(p, "(");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
         if (p->lex.t.kind != SW_ID && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "_")))
@@ -2602,6 +2613,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             sw_next(&p->lex);
         }
         int escaping = sw_escaping_attribute(p);
+        if (escaping) p->sig_escaping_mask |= 1u << nparams;
         if (escaping && p->generic_decl >= 0)
             p->generics[p->generic_decl].escaping_mask |= 1u << nparams;
         ptypes[nparams] = sw_parse_type(p);
@@ -4659,6 +4671,7 @@ void sw_collect_extensions(SwiftParser *p) {
             unsigned nparams;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
                                          m->body_line, NULL, NULL, !m->is_mutating);
+            m->escaping_mask = p->sig_escaping_mask;
             if (sw_methods_find(pr->methods, j, m->name, (int)nparams) >= 0)
                 sw_die(m->body_line, "duplicate protocol method '%s'", m->name);
             if (p->lex.pos != pr->signature_end[j]) sw_die(p->lex.line, "invalid protocol requirement");
@@ -6124,7 +6137,12 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                 for (int j = 0; j < field.n; j++)
                     field.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, offset++ * 8);
                 sw_add_local(p, p->default_closures[i].captures[k].name, type, field, line);
-                p->vars[p->var_count - 1].is_var = 0;
+                SwVar *local = &p->vars[p->var_count - 1];
+                local->is_var = p->default_closures[i].captures[k].mutable;
+                if (local->is_var) {
+                    local->capture_base = slot - 1;
+                    local->capture_offset = (offset - 1) * 8;
+                }
             }
         }
     }

@@ -747,7 +747,7 @@ static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
             int type = sw_subst_type(p, g->ptypes[n], &result, 1);
             if (!p->try_mode) type = sw_type_intern(p, SW_T_CALLBACK, 0, result);
             args[n] = (g->escaping_mask & (1u << n)) ? sw_closure_value(p, type, line) :
-                                                     sw_argument_closure(p, type, line);
+                                                     sw_argument_closure(p, type, line, NULL);
             strcpy(labels[n], g->param_labels[n]);
             n++;
         }
@@ -1158,8 +1158,17 @@ SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args,
 
 
 
+/* A synchronous callback may run repeatedly. Reload its final scalar
+ * captures before propagating an error to the caller's catch block. */
+static void sw_capture_writeback(SwCaptureUpdates *updates) {
+    for (unsigned i = 0; i < updates->count; i++)
+        sw_write_slot(updates->slots[i], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), updates->base,
+                                               WIRE_NONE, WIRE_NONE, updates->offsets[i]));
+}
+
 SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                            SwVal receiver, SwVal *args, unsigned nargs, int line) {
+    SwCaptureUpdates updates = {0};
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{") && cf_target_darwin() &&
         !(g_cf.cli_flags & CLI_VERILOG)) {
         int candidate = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs + 1);
@@ -1171,6 +1180,10 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                 p->types[p->types[callback.inner].inner].kind == SW_T_UNIT) {
                 sw_parse_noop(p, type, line);
                 args[nargs++] = sw_noop_value(p, type, line);
+            } else if (callback.kind == SW_T_CALLBACK) {
+                int escaping = pr->methods[candidate].escaping_mask & (1u << nargs);
+                args[nargs++] = escaping ? sw_closure_value(p, type, line) :
+                                           sw_argument_closure(p, type, line, &updates);
             }
         }
     }
@@ -1223,6 +1236,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         argflat[0] = receiver.w[0];
         argflat[1] = receiver.w[1];
         SwVal result = sw_call_flat(p, req->core, argflat, narg + 2, req->ret_type, NULL, 0, line);
+        sw_capture_writeback(&updates);
         result = sw_effect_result(p, result, p->try_mode, line);
         if (result.type >= 0) sw_detach_return(p, result.type, &result, line);
         return result;
@@ -1363,6 +1377,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
     out.type = req->ret_type;
     out.n = nret;
     for (int i = 0; i < nret; i++) out.w[i] = sw_read_slot(result_slots[i]);
+    sw_capture_writeback(&updates);
     out = sw_effect_result(p, out, p->try_mode, line);
     if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
@@ -4438,6 +4453,14 @@ SwVal sw_primary(SwiftParser *p) {
             SwVar *self = sw_find_var(p, "self");
             if (self && sw_is_protocol(p, self->type)) {
                 SwProtocol *pr = &p->protocols[p->types[self->type].ref];
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                    int mi = sw_methods_find(pr->methods, pr->nmethods, tok.text, 1);
+                    if (mi >= 0 && !pr->methods[mi].is_generic &&
+                        p->types[pr->methods[mi].ptypes[0]].kind == SW_T_CALLBACK) {
+                        SwVal arg;
+                        return sw_proto_call(p, pr, &pr->methods[mi], sw_read_var(p, self), &arg, 0, line);
+                    }
+                }
                 int pi = sw_protocol_prop_index(pr, tok.text);
                 if (pi >= 0)
                     return sw_proto_get_property(p, pr, &pr->props[pi], sw_read_var(p, self), line);
