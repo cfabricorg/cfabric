@@ -6072,11 +6072,15 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
             if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
-                v = sw_standardized_url(p, v, 0, line);
-            else if (cf_target_darwin() && !strcmp(field, "resolvingSymlinksInPath")) {
+                v = sw_url_path_operation(p, v, "URLByStandardizingPath", line);
+            else if (cf_target_darwin() && !strcmp(field, "pathExtension"))
+                v = sw_url_path_operation(p, v, "pathExtension", line);
+            else if (cf_target_darwin() && (!strcmp(field, "resolvingSymlinksInPath") ||
+                                            !strcmp(field, "deletingPathExtension"))) {
                 sw_expect_sym(p, "(");
                 sw_expect_sym(p, ")");
-                v = sw_standardized_url(p, v, 1, line);
+                v = sw_url_path_operation(p, v, !strcmp(field, "deletingPathExtension") ?
+                                          "URLByDeletingPathExtension" : "URLByResolvingSymlinksInPath", line);
             } else if (!strcmp(field, "pathComponents")) v = sw_string_split(p, v, 0, line);
             else v = sw_url_member(p, v, field, line);
             continue;

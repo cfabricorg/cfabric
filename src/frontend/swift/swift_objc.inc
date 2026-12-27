@@ -1494,14 +1494,16 @@ static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line) {
     return url;
 }
 
-static SwVal sw_standardized_url(SwiftParser *p, SwVal value, int resolve, int line) {
+static SwVal sw_url_path_operation(SwiftParser *p, SwVal value, const char *selector, int line) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t url = sw_foundation_file_url(p, value, line);
-    url = sw_objc_send(p, NULL, resolve ? "URLByResolvingSymlinksInPath" : "URLByStandardizingPath", url, NULL, 0);
-    uint16_t path = sw_objc_send(p, NULL, "path", url, NULL, 0);
+    int extension = !strcmp(selector, "pathExtension");
+    uint16_t result = sw_objc_send(p, NULL, selector, url, NULL, 0);
+    uint16_t path = extension ? result : sw_objc_send(p, NULL, "path", result, NULL, 0);
     SwVal text = sw_nsstring_copy(p, path, SW_TYPE_STRING, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     text = sw_copy_aggregate_field(p, text, SW_TYPE_STRING, line);
+    if (extension) return text;
     return (SwVal){.type = value.type, .n = 3, .w = {text.w[0], text.w[1], value.w[2]}};
 }
 

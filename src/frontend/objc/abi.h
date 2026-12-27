@@ -134,6 +134,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"triggerWithDateMatchingComponents:repeats:", "UNCalendarNotificationTrigger", '@', "@B", false},
         {"requestWithIdentifier:content:trigger:", "UNNotificationRequest", '@', "@@@", false},
         {"addNotificationRequest:withCompletionHandler:", NULL, 'v', "@@", false},
+        {"URLByDeletingPathExtension", NULL, '@', "", false},
+        {"pathExtension", NULL, '@', "", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

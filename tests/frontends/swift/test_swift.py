@@ -11990,6 +11990,23 @@ print(try! read(), label())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_path_extension():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let dir = URL(fileURLWithPath: "/files.d/messages.v2.json", isDirectory: true)
+let base = dir.deletingPathExtension()
+print(dir.pathExtension, base.path, base.hasDirectoryPath)
+print(URL(fileURLWithPath: "/files.d/.hidden").deletingPathExtension().path)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "json /files.d/messages.v2 true\n/files.d/.hidden\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15542,6 +15559,7 @@ def run_fast_tier(s2_cases):
     check_nested_dictionary_write()
     check_extended_lifetime()
     check_local_record()
+    check_path_extension()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
