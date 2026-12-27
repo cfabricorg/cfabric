@@ -612,17 +612,9 @@ static SwVal sw_regex_has_match(SwiftParser *p, SwVal regex, int line) {
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {result}};
 }
 
-static SwVal sw_string_all_satisfy(SwiftParser *p, SwVal value, int line) {
-    sw_expect_sym(p, "(");
-    sw_expect_sym(p, "\\");
-    sw_expect_sym(p, ".");
-    const char *pattern;
-    if (!strcmp(p->lex.t.text, "isNumber")) pattern = "\\A\\p{N}*\\z";
-    else if (!strcmp(p->lex.t.text, "isHexDigit")) pattern = "\\A[0-9a-fA-F]*\\z";
-    else if (!strcmp(p->lex.t.text, "isWhitespace")) pattern = "\\A\\p{White_Space}*\\z";
-    else sw_die(line, "unsupported Character predicate");
-    sw_next(&p->lex);
-    sw_expect_sym(p, ")");
+static SwVal sw_unicode_match(SwiftParser *p, SwVal value, const char *pattern, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "Unicode character predicates require native macOS");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t input = sw_nsstring_object(p, value, line);
     uint16_t regex = sw_nsstring_object(p, sw_string_value(p, pattern, strlen(pattern), line), line);
@@ -638,6 +630,21 @@ static SwVal sw_string_all_satisfy(SwiftParser *p, SwVal value, int line) {
     sw_objc_send(p, NULL, "release", input, NULL, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, matches, sw_const(0), WIRE_NONE, 0)}};
+}
+
+static SwVal sw_string_all_satisfy(SwiftParser *p, SwVal value, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, "\\");
+    sw_expect_sym(p, ".");
+    const char *pattern;
+    if (!strcmp(p->lex.t.text, "isNumber")) pattern = "\\A\\P{Numeric_Type=None}*\\z";
+    else if (!strcmp(p->lex.t.text, "isLetter")) pattern = "\\A\\p{Alphabetic}*\\z";
+    else if (!strcmp(p->lex.t.text, "isHexDigit")) pattern = "\\A[0-9a-fA-F]*\\z";
+    else if (!strcmp(p->lex.t.text, "isWhitespace")) pattern = "\\A\\p{White_Space}*\\z";
+    else sw_die(line, "unsupported Character predicate");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ")");
+    return sw_unicode_match(p, value, pattern, line);
 }
 
 static SwVal sw_foundation_regex(SwiftParser *p, int line) {

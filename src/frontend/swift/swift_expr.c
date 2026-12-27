@@ -5914,6 +5914,25 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER &&
+            (!strcmp(field, "isLetter") || !strcmp(field, "isNumber"))) {
+            int letter = !strcmp(field, "isLetter");
+            /* Avoid allocating Foundation objects for ASCII identifiers. */
+            unsigned result = sw_new_slot(p->core);
+            uint32_t unicode = cf_new_label(line), done = cf_new_label(line);
+            sw_node(OP_BRNZ, 0, 0, sw_compare(CC_NE, v.w[1], sw_const(1)), WIRE_NONE, WIRE_NONE, unicode);
+            uint16_t byte = sw_index_byte(p, v, sw_const(0), line);
+            if (letter) byte = sw_node(OP_OR, FLAG_PURE, 0, byte, sw_const(32), WIRE_NONE, 0);
+            uint16_t offset = sw_node(OP_SUB, FLAG_PURE, 0, byte, sw_const(letter ? 'a' : '0'), WIRE_NONE, 0);
+            sw_write_slot(result, sw_compare(CC_LO, offset, sw_const(letter ? 26 : 10)));
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unicode);
+            const char *pattern = letter ? "\\p{Alphabetic}" : "\\P{Numeric_Type=None}";
+            sw_write_slot(result, sw_unicode_match(p, v, pattern, line).w[0]);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_read_slot(result)}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER &&
             (!strcmp(field, "isWhitespace") || !strcmp(field, "isNewline"))) {
             uint16_t hit = sw_whitespace(sw_scalar_code(p, v, line), !strcmp(field, "isWhitespace"), 1, 0);
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {hit}};
