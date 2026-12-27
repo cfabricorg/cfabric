@@ -28,12 +28,67 @@ static unsigned oc_expr_end(unsigned i) {
     return i;
 }
 
+typedef struct {
+    unsigned name, level;
+    char lifetime;
+} ObjLocal;
+
+static char oc_qualifier(unsigned i) {
+    if (oc_is(i,"__weak")) return 'w';
+    if (oc_is(i,"__strong")) return 's';
+    if (oc_is(i,"__unsafe_unretained")) return 'u';
+    if (oc_is(i,"__autoreleasing")) return 'a';
+    return 0;
+}
+
+/* A capitalized typedef can be a C struct such as NSRect. */
+static bool oc_object_class(unsigned type) {
+    const char *builtin[] = {"NSObject","NSString","NSArray","NSNumber","NSValue",
+                             "NSDictionary","NSMutableArray","NSMutableDictionary"};
+    for (unsigned j = 0; j < sizeof(builtin)/sizeof(*builtin); j++)
+        if (oc_is(type,builtin[j])) return true;
+    for (unsigned j = 0; j < oc_end; j++)
+        if ((oc_at(j,"interface") || oc_at(j,"class")) && oc_same(j+2,type)) return true;
+    return false;
+}
+
+static char oc_local(const ObjLocal *locals, unsigned n, unsigned i) {
+    if (oc_kind(i) != TOK_IDENT || oc_kind(i-1) == TOK_DOT ||
+        oc_kind(i-1) == TOK_ARROW || oc_kind(i+1) == TOK_COLON) return 0;
+    while (n--) if (oc_same(locals[n].name,i)) return locals[n].lifetime;
+    return 0;
+}
+
+/* Never read the storage of a registered weak reference directly. */
+static void oc_arc_expr(const ObjLocal *locals, unsigned n, unsigned a, unsigned b) {
+    for (; a < b; a++) {
+        if (oc_local(locals,n,a) == 'w') {
+            oc_emit("objc_loadWeak(&"); oc_copy(a,a+1); oc_emit(")");
+        } else oc_copy(a,a+1);
+    }
+}
+
+static void oc_arc_value(const ObjLocal *locals, unsigned n, char life, unsigned a, unsigned b) {
+    if (a == b) { oc_emit("0"); return; }
+    bool owned = oc_owned(a,b);
+    const char *wrap = NULL;
+    if (life == 's' && !owned) wrap = "objc_retain";
+    else if (life != 's' && owned) wrap = "objc_autorelease";
+    else if (life == 'a') wrap = "objc_retainAutorelease";
+    if (wrap) oc_emit("%s(",wrap);
+    oc_arc_expr(locals,n,a,b);
+    if (wrap) oc_emit(")");
+}
+
 static void objc_expand_arc(void) {
     oc_end = g_cf.tok_count;
-    unsigned names[512], levels[512], n = 0, depth = 0;
+    ObjLocal locals[512];
+    unsigned n = 0, depth = 0;
     oc_line = 1;
     oc_emit("extern void *objc_retain(void *); extern void objc_release(void *);"
-            "extern void *objc_retainAutorelease(void *);"
+            "extern void *objc_autorelease(void *); extern void *objc_retainAutorelease(void *);"
+            "extern void *objc_storeWeak(void **,void *); extern void *objc_loadWeak(void **);"
+            "extern void objc_destroyWeak(void **);"
             "static void __cf_drop_strong(void **p) { objc_release(*p); }"
             "static void __cf_assign_strong(void **p, void *v) { void *old=*p; *p=v; objc_release(old); }");
     for (unsigned i = 0; i < oc_end; i++) {
@@ -42,55 +97,52 @@ static void objc_expand_arc(void) {
         if (k == TOK_LBRACE) depth++;
         if (k == TOK_RBRACE && depth) {
             depth--;
-            while (n && levels[n-1] > depth) n--;
+            while (n && locals[n-1].level > depth) n--;
         }
         bool stmt = i && depth && (oc_kind(i-1) == TOK_SEMI || oc_kind(i-1) == TOK_LBRACE ||
                                    oc_kind(i-1) == TOK_RBRACE);
-        if (stmt && oc_kind(i) == TOK_IDENT) {
-            unsigned name = i;
-            if (oc_is(i,"id")) name++;
-            else if (oc_kind(i+1) == TOK_STAR && isupper((unsigned char)g_cf.pp_buf[g_cf.tokens[i].val]))
-                name += 2;
-            if (name > i && oc_kind(name) == TOK_IDENT &&
-                (oc_kind(name+1) == TOK_ASSIGN || oc_kind(name+1) == TOK_SEMI)) {
-                if (n == 512) cf_die(oc_line, "too many ARC locals");
-                names[n] = name;
-                levels[n++] = depth;
-                oc_copy(i,name+1);
-                oc_emit("__attribute__((cleanup(__cf_drop_strong))) =");
-                unsigned end = oc_expr_end(name+1);
-                if (end == name+1) oc_emit("0");
-                else {
-                    if (!oc_owned(name+2,end)) oc_emit("objc_retain(");
-                    oc_copy(name+2,end);
-                    if (!oc_owned(name+2,end)) oc_emit(")");
-                }
-                i = end-1;
-                continue;
-            }
-        }
-        bool replaced = false;
-        if (n && (k == TOK_KW_RETURN || (stmt && oc_kind(i+1) == TOK_ASSIGN))) {
-            for (unsigned j = n; j-- > 0;) {
-                if (k == TOK_KW_RETURN && oc_same(names[j],i+1) && oc_kind(i+2)==TOK_SEMI) {
-                    oc_emit("return objc_retainAutorelease(");
-                    oc_copy(i+1,i+2);
-                    oc_emit(")");
-                    i++;
-                } else if (oc_same(names[j],i)) {
-                    unsigned end = oc_expr_end(i+2);
-                    bool owned = oc_owned(i+2,end);
-                    oc_emit("__cf_assign_strong(&"); oc_copy(i,i+1);
-                    oc_emit(owned ? "," : ",objc_retain(");
-                    oc_copy(i+2,end);
-                    oc_emit(owned ? ")" : "))");
+        if (stmt && k == TOK_IDENT) {
+            char life = oc_qualifier(i);
+            unsigned type = i + !!life, endtype = type;
+            if (oc_is(type,"id") || oc_is(type,"Class")) endtype++;
+            else if (oc_kind(type+1) == TOK_STAR && oc_object_class(type)) endtype += 2;
+            if (endtype > type) {
+                char post = oc_qualifier(endtype);
+                if (life && post) cf_die(oc_line,"multiple ARC lifetime qualifiers");
+                if (!life) life = post ? post : 's';
+                unsigned name = endtype + !!post;
+                if (oc_kind(name) == TOK_IDENT &&
+                    (oc_kind(name+1) == TOK_ASSIGN || oc_kind(name+1) == TOK_SEMI)) {
+                    if (n == 512) cf_die(oc_line, "too many ARC locals");
+                    unsigned end = oc_expr_end(name+1);
+                    oc_copy(type,endtype); oc_copy(name,name+1);
+                    if (life == 's') oc_emit("__attribute__((cleanup(__cf_drop_strong)))");
+                    if (life == 'w') {
+                        oc_emit("__attribute__((cleanup(objc_destroyWeak))) = 0; objc_storeWeak(&");
+                        oc_copy(name,name+1); oc_emit(",");
+                    } else oc_emit("=");
+                    oc_arc_value(locals,n,life,name+1 == end ? end : name+2,end);
+                    if (life == 'w') oc_emit(")");
+                    locals[n++] = (ObjLocal){name,depth,life};
                     i = end-1;
-                } else continue;
-                replaced = true;
-                break;
+                    continue;
+                }
             }
         }
-        if (!replaced) oc_copy(i,i+1);
+        char life = oc_local(locals,n,i);
+        if (life && stmt && oc_kind(i+1) == TOK_ASSIGN) {
+            unsigned end = oc_expr_end(i+2);
+            if (life == 's' || life == 'w') {
+                oc_emit(life == 's' ? "__cf_assign_strong(&" : "objc_storeWeak(&");
+                oc_copy(i,i+1); oc_emit(",");
+            } else oc_copy(i,i+2);
+            oc_arc_value(locals,n,life,i+2,end);
+            if (life == 's' || life == 'w') oc_emit(")");
+            i = end-1;
+        } else if (k == TOK_KW_RETURN && oc_local(locals,n,i+1) == 's' && oc_kind(i+2)==TOK_SEMI) {
+            oc_emit("return objc_retainAutorelease("); oc_copy(i+1,i+2); oc_emit(")");
+            i++;
+        } else oc_arc_expr(locals,n,i,i+1);
     }
     g_cf.tok_count -= oc_end;
     memmove(g_cf.tokens,g_cf.tokens+oc_end,g_cf.tok_count*sizeof(Token));
