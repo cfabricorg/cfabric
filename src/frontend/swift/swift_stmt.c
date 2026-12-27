@@ -722,6 +722,7 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
         int line = p->lex.t.line;
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
+            int mutable = !strcmp(p->lex.t.text, "var");
             sw_next(&p->lex);
             SwLexer binding = p->lex;
             SwPat pat;
@@ -761,7 +762,9 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
             bound.type = inner;
             bound.n = inner_n;
             for (int i = 0; i < inner_n; i++) bound.w[i] = optval.w[1 + i];
+            unsigned first = p->var_count;
             sw_bind_pattern(p, &pat, root, bound, inner, line);
+            for (unsigned j = first; j < p->var_count; j++) p->vars[j].is_var = mutable;
         } else {
             SwVal cond = sw_expr(p, 1);
             uint16_t cw = sw_cond(p, cond, line);

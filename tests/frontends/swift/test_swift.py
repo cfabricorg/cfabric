@@ -7987,6 +7987,29 @@ print(box.value, box.n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_local_mutation():
+    source = r"""struct Counter {
+ var n: Int
+ mutating func add() { n += 1 }
+ func next() -> Int {
+    var copy = self
+    copy.add()
+    return copy.n
+ }
+}
+let c = Counter(n: 4)
+print(c.next(), c.n)
+let maybe: Counter? = c
+if var counter = maybe { counter.add(); print(counter.n) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 4\n5\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11331,6 +11354,7 @@ def run_fast_tier(s2_cases):
     check_directory_flag()
     check_alias_constructor()
     check_alias_init()
+    check_local_mutation()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

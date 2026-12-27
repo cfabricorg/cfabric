@@ -810,7 +810,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
             sw_die(line, "missing or mislabeled argument to '%s.%s'", type_name, m->name);
         nargs = sw_labeled_defaults(p, m, expected, labels, args, nargs, line);
     } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
-    if (m->is_mutating && p->in_value_method && !p->in_mutating_method)
+    if (m->is_mutating && p->in_value_method && !p->in_mutating_method && self.lv_var == &p->vars[0])
         sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
                type_name, m->name);
     if (m->is_generic) {
