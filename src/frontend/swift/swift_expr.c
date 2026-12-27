@@ -3257,6 +3257,8 @@ SwVal sw_primary(SwiftParser *p) {
             return (SwVal){.type = sw_type_intern(p, SW_T_NSNULL, 0, 0),
                            .n = 1, .w = {sw_const(0)}};
         }
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "JSONSerialization"))
+            return sw_json_serialization(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "JSONDecoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             return (SwVal){.type = sw_type_intern(p, SW_T_JSON_DECODER, 0, 0), .n = 1, .w = {sw_const(0)}};
@@ -5517,6 +5519,7 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
     int test = !strcmp(p->lex.t.text, "is");
     sw_next(&p->lex);
     int conditional = !test && sw_accept_sym(p, "?");
+    int forced = !test && !conditional && sw_accept_sym(p, "!");
     /* A following ?? or ternary ? belongs to the expression. */
     int type = sw_parse_base_type(p);
     if (!test && !conditional && value.type >= 0 &&
@@ -5526,11 +5529,18 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
     if (!test && !conditional && p->types[type].kind == SW_T_ANY)
         return sw_convert(p, value, type, line);
     if (value.type < 0 || p->types[value.type].kind != SW_T_ANY ||
-        !sw_any_payload(p, type) || (!test && !conditional))
+        !sw_any_payload(p, type) || (!test && !conditional && !forced))
         sw_die(line, "expected an Any type check or conditional cast");
     uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
                              sw_const(type), WIRE_NONE, 0);
     if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
+    if (forced) {
+        uint32_t valid = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, match, WIRE_NONE, WIRE_NONE, valid);
+        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
+        return (SwVal){.type = type, .n = sw_type_nvals(p, type), .w = {value.w[1], value.w[2]}};
+    }
     SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type),
                     .n = 1 + sw_type_nvals(p, type), .w = {match}};
     for (int j = 1; j < result.n; j++)

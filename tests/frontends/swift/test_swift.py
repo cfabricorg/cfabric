@@ -7456,6 +7456,23 @@ print(h.cleared().count, h.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_object():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let data = Data("{\"items\":[1,true,null,\"hello\"]}".utf8)
+let obj = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+let items = obj["items"]! as! [Any]
+print(items.count, items[0] as! Int, items[1] as! Bool, items[2] is NSNull, items[3] as! String)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 1 true true hello\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10750,6 +10767,7 @@ def run_fast_tier(s2_cases):
     check_context_call_init()
     check_initializer_append()
     check_local_observer_copy()
+    check_json_object()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
