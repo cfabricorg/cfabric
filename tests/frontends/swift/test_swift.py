@@ -3571,6 +3571,20 @@ Format.log(5)
     assert r.returncode == 0 and r.stdout == "12 42\n5\n", (r.stdout, r.stderr)
 
 
+def check_large_indirect_record():
+    fields = "; ".join(f"var n{i} = {i}" for i in range(50))
+    parts = "; ".join(f"var p{i} = Part()" for i in range(14))
+    source = f"struct Part {{ {fields} }}\nstruct Wide {{ {parts} }}\n" + """
+func read(_ value: Wide) -> Int { value.p13.n49 }
+var item = Wide()
+let copy = item
+item.p13.n49 = 100
+print(read(item), read(copy))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "100 49\n", (r.stdout, r.stderr)
+
+
 def check_wide_receiver():
     fields = "; ".join(f"var n{i} = {i}" for i in range(42))
     source = "struct Part { " + fields + " }" + r"""
@@ -5862,7 +5876,7 @@ let item = Large(a: Wide(), b: Wide(), c: Wide())
 print(last(item))
 """)
     assert r.returncode == 0 and r.stdout == "value47\n", (r.stdout, r.stderr)
-    padding = "; ".join(f"let n{i}: String" for i in range(16))
+    padding = "; ".join(f"let n{i}: Wide" for i in range(5))  # 8 × 96 words
     limit = large + padding + " }"
     r = compiler("--lang=swift", "-e", limit + "; let tooWide: Large? = nil")
     assert r.returncode != 0 and "wire limit" in r.stderr, r.stderr
@@ -8400,6 +8414,7 @@ def run_fast_tier(s2_cases):
     check_opaque_test()
     check_timer_test()
     check_stored_closure()
+    check_large_indirect_record()
     check_wide_receiver()
     check_generic_nil()
     check_generic_array_result()
