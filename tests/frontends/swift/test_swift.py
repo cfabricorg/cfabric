@@ -11185,6 +11185,28 @@ print(rows[1].tag)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_contextual_case():
+    source = r"""enum Decision {
+    case final(String), repair(String)
+    func text() -> String {
+        switch self {
+        case .final(let s): return s
+        case .repair(let s): return s
+        }
+    }
+}
+enum Stage: String { case initial, final = "done" }
+print(Decision.final("ok").text())
+print(Stage.final.rawValue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "ok\ndone\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14704,6 +14726,7 @@ def run_fast_tier(s2_cases):
     check_dict_compact()
     check_range_bounds()
     check_nested_field_append()
+    check_contextual_case()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

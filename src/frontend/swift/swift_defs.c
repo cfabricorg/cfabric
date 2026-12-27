@@ -6802,19 +6802,23 @@ void sw_enum_functions(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "case")) {
             sw_next(&p->lex);
-            while (p->lex.t.kind != SW_EOF &&
-                   !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "case") ||
-                                                !strcmp(p->lex.t.text, "class") ||
-                                                !strcmp(p->lex.t.text, "final") ||
-                                                !strcmp(p->lex.t.text, "struct") ||
-                                                !strcmp(p->lex.t.text, "enum") ||
-                                                !strcmp(p->lex.t.text, "init") ||
-                                                !strcmp(p->lex.t.text, "var") ||
-                                                !strcmp(p->lex.t.text, "static") ||
-                                                !strcmp(p->lex.t.text, "func") ||
-                                                !strcmp(p->lex.t.text, "mutating"))) &&
-                   !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}")))
+            /* The declaration pass validated these cases. Follow their
+             * delimiters so contextual names like final remain identifiers. */
+            do {
+                if (p->lex.t.kind != SW_ID) sw_die(line, "expected enum case name");
                 sw_next(&p->lex);
+                if (sw_accept_sym(p, "=")) sw_next(&p->lex);
+                else if (sw_accept_sym(p, "(")) {
+                    int depth = 1;
+                    while (depth) {
+                        if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated enum payload");
+                        if (sw_accept_sym(p, "(")) depth++;
+                        else if (sw_accept_sym(p, ")")) depth--;
+                        else sw_next(&p->lex);
+                    }
+                }
+            } while (sw_accept_sym(p, ","));
+            (void)sw_accept_sym(p, ";");
             continue;
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
