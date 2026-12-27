@@ -1588,6 +1588,19 @@ print(invalid == nil, number("-01") == nil, number("-") == nil)
     assert r.returncode == 0 and r.stdout == "true\n-42 -9223372036854775808 0\ntrue true true true\nfalse\ntrue true true\n", (r.stdout, r.stderr)
 
 
+def check_implicit_generic():
+    source = """struct Box<T> {
+    let value: T
+    func read() -> T { value }
+    func name() -> String { "item" }
+}
+let item = Box(value: 43)
+print(item.read(), item.name(), Box(value: "text").read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "43 item text\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4572,6 +4585,7 @@ def run_fast_tier(s2_cases):
     check_refined_id()
     check_factory_results()
     check_json_scalars()
+    check_implicit_generic()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

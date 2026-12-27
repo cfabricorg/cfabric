@@ -1159,6 +1159,7 @@ void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
         snprintf(gm->pnames[i], sizeof(gm->pnames[0]), "%s", params[i]);
         gm->ptypes[i] = ptypes[i];
     }
+    gm->has_result = p->sig_has_result;
     gm->ret_type = ret_type;
     SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
     gm->body_pos = body.pos;
