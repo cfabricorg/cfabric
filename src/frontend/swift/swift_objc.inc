@@ -37,11 +37,12 @@ static SwVal sw_nsstring_length(SwiftParser *p, SwVal value, int line) {
 
 /* These factory methods return process-wide objects. Only the temporary
  * Foundation references used to load the framework need a local pool. */
-static uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
+uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
     int center = kind == SW_T_NOTIFICATION_CENTER;
     int session = kind == SW_T_URL_SESSION;
-    const char *name = session ? "NSURLSession" : center ? "UNUserNotificationCenter" : "NSUserDefaults";
-    const char *selector = session ? "sharedSession" : center ? "currentNotificationCenter" : "standardUserDefaults";
+    int manager = kind == SW_T_FILE_MANAGER;
+    const char *name = manager ? "NSFileManager" : session ? "NSURLSession" : center ? "UNUserNotificationCenter" : "NSUserDefaults";
+    const char *selector = manager ? "defaultManager" : session ? "sharedSession" : center ? "currentNotificationCenter" : "standardUserDefaults";
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     if (center) {
         /* Both JIT and standalone executables initially load only Foundation. */
@@ -105,6 +106,30 @@ static void sw_foundation_label(SwiftParser *p, const char *name) {
         sw_die(p->lex.t.line, "expected %s:", name);
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
+}
+
+static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
+    int exists = !strcmp(field, "fileExists");
+    SwVal path = {0};
+    if (exists) {
+        sw_expect_sym(p, "(");
+        sw_foundation_label(p, "atPath");
+        path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+    }
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    SwVal value;
+    if (exists) {
+        uint16_t str = sw_nsstring_object(p, path, line);
+        uint16_t flag = sw_objc_send(p, NULL, "fileExistsAtPath:", manager.w[0], &str, 1);
+        sw_objc_send(p, NULL, "release", str, NULL, 0);
+        value = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
+    } else if (!strcmp(field, "currentDirectoryPath")) {
+        uint16_t str = sw_objc_send(p, NULL, field, manager.w[0], NULL, 0);
+        value = sw_nsstring_copy(p, str, SW_TYPE_STRING, line);
+    } else sw_die(line, "unsupported FileManager member '%s'", field);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return value;
 }
 
 static SwVal sw_foundation_regex(SwiftParser *p, int line) {

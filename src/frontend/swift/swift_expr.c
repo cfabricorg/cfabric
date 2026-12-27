@@ -156,7 +156,8 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
             (void)sw_actor_initialize(p, child, id, empty, 0, line);
             initial = sw_const(id);
         } else if (kind == SW_T_LOCK) initial = sw_make_lock(p, cd->fields[i].type, line);
-        else if (kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER)
+        else if (kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER ||
+                 kind == SW_T_FILE_MANAGER || kind == SW_T_URL_SESSION)
             initial = sw_system_singleton(p, kind, line);
         else initial = sw_const(cd->defaults[i]);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, initial, cd->field_off[i] * 8);
@@ -300,6 +301,8 @@ SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line) {
 static SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line);
 
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
+    if (p->types[type].kind == SW_T_FILE_MANAGER)
+        return (SwVal){.type = type, .n = 1, .w = {sw_system_singleton(p, SW_T_FILE_MANAGER, line)}};
     if (token->kind == SW_ACTOR_DEFAULT)
         return sw_actor_instance(p, &p->actors[p->types[type].ref], token->value, line);
     if (token->kind == SW_STRUCT_DEFAULT)
@@ -3715,6 +3718,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {
+            v = sw_file_manager_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_USER_DEFAULTS ||
                             p->types[v.type].kind == SW_T_NOTIFICATION_CENTER)) {
             v = sw_system_member(p, v, field, line);
@@ -4631,6 +4638,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     if (!strcmp(op, "===") || !strcmp(op, "!==")) {
         if (left.type != right.type || left.type < 0 ||
             (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE &&
+             p->types[left.type].kind != SW_T_FILE_MANAGER &&
              p->types[left.type].kind != SW_T_URL_SESSION &&
              !sw_objc_kind(p->types[left.type].kind)))
             sw_die(line, "identity comparison requires two values of the same class type");

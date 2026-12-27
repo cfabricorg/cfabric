@@ -1430,6 +1430,11 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!annotated || p->lex.t.kind != SW_ID)
             sw_die(token.line, "expected an enum case with an explicit type");
         token = p->lex.t;
+        if (parameter && p->types[type].kind == SW_T_FILE_MANAGER && !strcmp(token.text, "default")) {
+            *dest = token;
+            sw_next(&p->lex);
+            return type;
+        }
         if (parameter && sw_is_actor(p, type)) {
             SwActor *ac = &p->actors[p->types[type].ref];
             int index = 0;
@@ -2274,6 +2279,10 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             } else if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_FILE_MANAGER) {
+                if (sw_accept_sym(p, ".")) sw_expect_word(p, "default");
+                else if (sw_native_singleton_type(p) != ptypes[nparams])
+                    sw_die(line, "expected FileManager.default");
             } else if (defaults && !is_inout && param.kind == SW_T_STRUCT && sw_accept_sym(p, ".")) {
                 if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
                     sw_die(line, "expected .init() for struct default");
@@ -4102,6 +4111,7 @@ void sw_resolve_reference_fields(SwiftParser *p) {
 int sw_native_singleton_type(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) return -1;
     int center = p->imports_notifications && !strcmp(p->lex.t.text, "UNUserNotificationCenter");
+    int manager = p->imports_foundation && !strcmp(p->lex.t.text, "FileManager");
     int session = p->imports_foundation && !strcmp(p->lex.t.text, "URLSession");
     if (session) {
         SwLexer look = p->lex;
@@ -4110,13 +4120,13 @@ int sw_native_singleton_type(SwiftParser *p) {
         sw_next(&look);
         if (look.t.kind != SW_ID || strcmp(look.t.text, "shared")) return -1;
     }
-    if (!session && !center && !(p->imports_foundation && !strcmp(p->lex.t.text, "UserDefaults"))) return -1;
+    if (!manager && !session && !center && !(p->imports_foundation && !strcmp(p->lex.t.text, "UserDefaults"))) return -1;
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(p->lex.line, "system singleton requires native macOS");
     int type = sw_named_type(p, p->lex.t.text);
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
-    sw_expect_word(p, session ? "shared" : center ? "current" : "standard");
+    sw_expect_word(p, manager ? "default" : session ? "shared" : center ? "current" : "standard");
     if (center) {
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");

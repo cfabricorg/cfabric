@@ -1025,6 +1025,8 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
+    if (p->types[type].kind == SW_T_FILE_MANAGER)
+        return (SwVal){.type = type, .n = 1, .w = {sw_system_singleton(p, SW_T_FILE_MANAGER, line)}};
     if (sw_is_struct(p, type)) return sw_default_struct(p, type, (int)f->default_int[index], line);
     if (p->types[type].kind == SW_T_DICT && f->default_int[index])
         return sw_process_environment(p, line);
