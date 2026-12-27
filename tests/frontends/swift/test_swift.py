@@ -6192,14 +6192,16 @@ print(first.bytes.count, second.bytes.count)
 def check_actor_fp_reply():
     source = r"""struct Timing: Sendable { let seconds: Double; let weight: Float }
 actor Recorder {
+    func matches(_ x: Double) -> Int { if x == 1.5 { return 7 }; return 0 }
     func record(_ timing: Timing) async throws -> Timing { timing }
 }
 let recorder = Recorder()
 let result = try! await recorder.record(Timing(seconds: -2.25, weight: 0.125))
+print(await recorder.matches(1.5))
 print(result.seconds == -2.25, result.weight == 0.125)
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "7\ntrue true\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "process"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
@@ -9706,8 +9708,11 @@ def run_fast_tier(s2_cases):
          "requires an explicit init"),
         ("actor A { var x: Int }; print(1)",
          "requires an explicit init"),
-        ("actor A { func f(_ x: Double) -> Int { return 1 } }; print(1)",
+        ("final class Ref { var x = 1 }; actor A { func f(_ x: Ref) -> Int { return 1 } }; print(1)",
          "actor 'A' method parameters must be Int"),
+        ("final class Ref { var x = 1 }; struct Entry { let ref: Ref }; "
+         "actor A { func f() -> [Entry] { return [] } }; print(1)",
+         "actor 'A' method return type must be Int"),
         ('enum E { case s(String) }; actor A { func f() -> E { return .s("a") } }; print(1)',
          "actor 'A' method return type must be Int"),
         ("actor A { var x: Int; init() { self.x = 1 } }; let a = A(); print(a.x)",
