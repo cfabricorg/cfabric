@@ -2139,6 +2139,33 @@ SwVal sw_enum_raw_string(SwiftParser *p, SwVal value, int line) {
     return result;
 }
 
+/* Materialize only when source code names the synthesized CodingKeys.
+ * Keep explicit raw keys and the decoder's existing field order intact. */
+static SwEnum *sw_coding_keys(SwiftParser *p, const SwToken *name) {
+    if (!sw_is_struct(p, p->type_scope)) return NULL;
+    SwStruct *sd = &p->structs[p->types[p->type_scope].ref];
+    if (sd->coding_keys) return &p->enums[p->types[sd->coding_keys].ref];
+    if (!sd->codable && !sd->decodable) return NULL;
+    if (p->enum_count == SW_MAX_ENUMS || sd->nfields > SW_MAX_ENUM_CASES)
+        sw_die(name->line, "too many synthesized coding keys");
+    int idx = p->enum_count++;
+    SwEnum *keys = &p->enums[idx];
+    memset(keys, 0, sizeof(*keys));
+    sw_static_name(keys->name, sizeof(keys->name), sd->name, name);
+    keys->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
+    keys->coding_key = keys->string_raw = keys->equatable = keys->hashable = 1;
+    keys->ncases = sd->nfields;
+    for (int j = 0; j < sd->nfields; j++) {
+        SwEnumCase *field = &keys->cases[j];
+        strcpy(field->name, sd->fields[j].name);
+        strcpy(field->raw, field->name);
+        field->raw_len = strlen(field->raw);
+        field->value = sd->key_index[j] = j;
+    }
+    sd->coding_keys = keys->type_id;
+    return keys;
+}
+
 static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
     sw_expect_sym(p, "(");
     int integer = en->coding_key && !strcmp(p->lex.t.text, "intValue");
@@ -4259,7 +4286,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-            SwEnum *en = sw_enum_find(p, tok.text);
+            SwEnum *en = !strcmp(tok.text, "CodingKeys") ? sw_coding_keys(p, &tok) : NULL;
+            if (!en) en = sw_enum_find(p, tok.text);
             if (en && en->initializers) {
                 SwLexer args = p->lex;
                 sw_next(&args);
