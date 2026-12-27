@@ -1615,6 +1615,24 @@ print(Store<Int>.suffix, Store<String>.backup, s.name())
     assert r.returncode == 0 and r.stdout == "json json.corrupt chat.json\n", (r.stdout, r.stderr)
 
 
+def check_generic_init():
+    source = """struct Store<T> {
+    let item: T
+    let level: Int
+    init(value: T, offset: Int = 3) {
+        self.item = value
+        self.level = offset + 2
+    }
+}
+let s = Store<String>(value: "entry")
+let n = Store<Int>(value: 9, offset: 7)
+print(s.item, s.level, n.item, n.level)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "entry 5 9 9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("self.level = offset + 2", ""))
+    assert r.returncode != 0 and "uninitialized field 'level'" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4601,6 +4619,7 @@ def run_fast_tier(s2_cases):
     check_json_scalars()
     check_implicit_generic()
     check_generic_static_getter()
+    check_generic_init()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

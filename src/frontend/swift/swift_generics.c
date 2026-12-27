@@ -773,6 +773,14 @@ void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound,
 
 SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt,
                                          int explicit_tid, int line) {
+    if (gt->has_init) {
+        if (explicit_tid < 0)
+            sw_die(line, "explicit type arguments required for custom initializer of '%s'", gt->name);
+        SwStruct *sd = &p->structs[p->types[explicit_tid].ref];
+        if (!sd->initializers) sw_specialize_initializer(p, sd, gt, line);
+        sw_expect_sym(p, "(");
+        return sw_explicit_init(p, explicit_tid, 0, line);
+    }
     SwVal args[SW_MAX_FIELDS];
     int has[SW_MAX_FIELDS];
     memset(has, 0, sizeof(has));
@@ -1361,6 +1369,15 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 if (!sw_accept_sym(p, ",")) break;
             }
             (void)sw_accept_sym(p, ";");
+            continue;
+        }
+        if (gt->kind == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            if (gt->has_init) sw_die(p->lex.line, "overloaded generic struct initializers are unsupported");
+            gt->has_init = 1;
+            gt->init.body_pos = p->lex.pos;
+            gt->init.body_line = p->lex.line;
+            gt->init.body_tok = p->lex.t;
+            sw_skip_definition(p);
             continue;
         }
         if (gt->kind == 3 && p->lex.t.kind == SW_ID &&
@@ -2058,6 +2075,12 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (!sd->from_generic) continue;
+        if (sd->initializers && !g_cf.cores[sd->initializers->core].is_defined) {
+            p->type_gen_active = sd->gen_tpl;
+            memcpy(p->type_gen_active_types, sd->gen_types, sizeof(sd->gen_types));
+            sw_emit_specialized_initializer(p, sd);
+            did++;
+        }
         for (int mi = 0; mi < sd->nmethods; mi++) {
             SwFunc *m = &sd->methods[mi];
             if (m->is_emitted) continue;

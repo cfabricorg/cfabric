@@ -773,6 +773,8 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm, const int *arg
 void sw_instantiate_generic_type_method(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_kind, int owner_index, int method_index, SwFunc *m, int line);
 void sw_instantiate_generic_type_init(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_index, SwFunc *m, int line);
 int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt, const int *args, int nargs, int line);
+void sw_specialize_initializer(SwiftParser *p, SwStruct *sd, SwGenericType *gt, int line);
+void sw_emit_specialized_initializer(SwiftParser *p, SwStruct *sd);
 SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line);
 SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line);
 SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi);

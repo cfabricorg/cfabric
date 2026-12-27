@@ -4382,6 +4382,31 @@ static SwInitializer *sw_emit_initializer(SwiftParser *p, SwInitializer *init, c
     return init->next;
 }
 
+/* Replay the initializer against the concrete type arguments, using the
+ * same labels, defaults and definite initialization checks as plain structs. */
+void sw_specialize_initializer(SwiftParser *p, SwStruct *sd, SwGenericType *gt, int line) {
+    SwLexer saved = p->lex;
+    int outer = p->type_gen_active;
+    int types[SW_MAX_GEN_PARAMS];
+    memcpy(types, p->type_gen_active_types, sizeof(types));
+    p->type_gen_active = sd->gen_tpl;
+    memcpy(p->type_gen_active_types, sd->gen_types, sizeof(types));
+    p->lex.pos = gt->init.body_pos;
+    p->lex.line = gt->init.body_line;
+    p->lex.t = gt->init.body_tok;
+    sw_declare_initializer(p, &sd->initializers, line);
+    sw_resolve_initializer(p, sd->type_id, sd->initializers);
+    p->lex = saved;
+    p->type_gen_active = outer;
+    memcpy(p->type_gen_active_types, types, sizeof(types));
+}
+
+void sw_emit_specialized_initializer(SwiftParser *p, SwStruct *sd) {
+    SwLexer saved = p->lex;
+    (void)sw_emit_initializer(p, sd->initializers, sd->name, sd->type_id);
+    p->lex = saved;
+}
+
 void sw_struct_functions(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
