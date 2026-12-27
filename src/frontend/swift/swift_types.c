@@ -220,6 +220,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS) return 2;
+    if (t->kind == SW_T_VALUE_SLICE) return 3; /* base, endIndex, startIndex */
     if (t->kind == SW_T_URL || t->kind == SW_T_URL_REQUEST) return 3; /* path, byte count, directory flag */
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
         t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;
@@ -1255,9 +1256,14 @@ int sw_parse_base_type(SwiftParser *p) {
             sw_expect_sym(p, "<");
             int elem = sw_parse_type(p);
             sw_expect_sym(p, ">");
-            if (p->types[elem].kind != SW_T_SCALAR)
-                sw_die(line, "ArraySlice currently requires Unicode.Scalar elements");
-            t = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
+            if (p->types[elem].kind == SW_T_SCALAR)
+                t = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
+            else {
+                int array = sw_array_type(p, elem, line);
+                if (p->types[array].kind != SW_T_VALUE_ARRAY || sw_managed_type(p, elem))
+                    sw_die(line, "ArraySlice requires immutable value array storage");
+                t = sw_type_intern(p, SW_T_VALUE_SLICE, 0, elem);
+            }
             resolved = 1;
         }
         if (!resolved && !strcmp(name, "String") && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
@@ -1433,6 +1439,11 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_SCALAR) snprintf(out, cap, "Unicode.Scalar");
     else if (ty->kind == SW_T_SCALAR_ARRAY) snprintf(out, cap, "[Unicode.Scalar]");
     else if (ty->kind == SW_T_SCALAR_VIEW) snprintf(out, cap, "String.UnicodeScalarView");
+    else if (ty->kind == SW_T_VALUE_SLICE) {
+        char elem[64];
+        sw_type_display(p, ty->inner, elem, sizeof(elem));
+        snprintf(out, cap, "ArraySlice<%s>", elem);
+    }
     else if (ty->kind == SW_T_SCALAR_SLICE) snprintf(out, cap, "ArraySlice<Unicode.Scalar>");
     else if (ty->kind == SW_T_CHARACTER) snprintf(out, cap, "Character");
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");

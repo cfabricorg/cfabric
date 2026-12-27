@@ -5667,6 +5667,31 @@ print(await a.read(), await b.read())
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
+def check_value_slice():
+    source = r"""struct Message { var id: Int }
+func turn(_ items: [Message], _ start: Int) -> ArraySlice<Message> {
+    if items.isEmpty { return items[...] }
+    return items[start...]
+}
+var items = [Message(id: 1), Message(id: 2), Message(id: 3)]
+let tail = turn(items, 1)
+items[1].id = 4
+print(tail.startIndex, tail.endIndex, tail.count, tail[1].id, items[1].id)
+var total = 0
+for item in tail { total += item.id }
+print(total, tail[1..<2].count, tail[2...2][2].id)
+print(turn(items, 3).isEmpty)
+let empty: [Message] = []
+print(turn(empty, 0).count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 3 2 2 4\n5 1 3\ntrue\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8882,6 +8907,7 @@ def run_fast_tier(s2_cases):
     check_named_callback()
     check_extrema()
     check_isolated_param()
+    check_value_slice()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

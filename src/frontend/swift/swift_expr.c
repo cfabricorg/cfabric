@@ -3782,12 +3782,36 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = sw_dict_access(p, v, key, NULL, line);
                 continue;
             }
-            if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY) {
+            if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                                p->types[v.type].kind == SW_T_VALUE_SLICE)) {
                 sw_next(&p->lex);
-                SwVal index = sw_expr(p, 1);
-                sw_expect_sym(p, "]");
-                uint16_t i = sw_value_array_index(p, v, index, line);
                 int elem = p->types[v.type].inner;
+                uint16_t lower = v.n == 3 ? v.w[2] : sw_const(0);
+                int full = sw_accept_sym(p, "...");
+                SwVal index = full ? (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {lower}} : sw_expr(p, 1);
+                int suffix = full || sw_accept_sym(p, "...");
+                sw_expect_sym(p, "]");
+                if (suffix || sw_is_range(p, index.type)) {
+                    if (sw_managed_type(p, elem)) sw_die(line, "managed slice elements are unsupported");
+                    uint16_t start = index.w[0], end = v.w[1];
+                    if (suffix) start = sw_int_wire(p, index, "slice start", line);
+                    else {
+                        if (p->types[index.type].ref != SW_TYPE_INT) sw_die(line, "expected integer slice bounds");
+                        end = index.w[1];
+                        if (p->types[index.type].inner) {
+                            sw_index_check(sw_compare(CC_LO, end, v.w[1]), line);
+                            end = sw_node(OP_ADD, FLAG_PURE, 0, end, sw_const(1), WIRE_NONE, 0);
+                        }
+                    }
+                    sw_index_check(sw_compare(CC_LS, lower, start), line);
+                    sw_index_check(sw_compare(CC_LS, start, end), line);
+                    sw_index_check(sw_compare(CC_LS, end, v.w[1]), line);
+                    v = (SwVal){.type = sw_type_intern(p, SW_T_VALUE_SLICE, 0, elem), .n = 3,
+                                .w = {v.w[0], end, start}};
+                    continue;
+                }
+                uint16_t i = sw_value_array_index(p, v, index, line);
+                if (v.n == 3) sw_index_check(sw_compare(CC_LS, lower, i), line);
                 SwVal out = {.type = elem, .n = sw_type_nvals(p, elem)};
                 uint16_t pos = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(out.n), WIRE_NONE, 0);
                 uint16_t addr = sw_array_elem_addr(p, v.w[0], pos, line);
@@ -3932,6 +3956,22 @@ SwVal sw_postfix(SwiftParser *p) {
             }
             v = sw_string_join(p, v, sep, line);
             continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                           p->types[v.type].kind == SW_T_VALUE_SLICE)) {
+            int slice = v.n == 3;
+            if (!strcmp(field, "startIndex") || !strcmp(field, "endIndex")) {
+                uint16_t pos = field[0] == 'e' ? v.w[1] : slice ? v.w[2] : sw_const(0);
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {pos}};
+                continue;
+            }
+            if (slice && (!strcmp(field, "count") || !strcmp(field, "isEmpty"))) {
+                int empty = field[0] == 'i';
+                uint16_t value = empty ? sw_compare(CC_EQ, v.w[1], v.w[2]) :
+                    sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], v.w[2], WIRE_NONE, 0);
+                v = (SwVal){.type = empty ? SW_TYPE_BOOL : SW_TYPE_INT, .n = 1, .w = {value}};
+                continue;
+            }
         }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
@@ -5162,6 +5202,11 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
         /* Combine adjacent angle brackets only in expressions. Nested
          * generic type arguments still see separate closing tokens. */
         SwToken op = p->lex.t;
+        if (!strcmp(op.text, "...")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "]")) break;
+        }
         int shift = (op.text[0] == '<' || op.text[0] == '>') && !op.text[1] &&
                     p->lex.src[p->lex.pos] == op.text[0];
         if (shift) op.text[1] = op.text[0];
