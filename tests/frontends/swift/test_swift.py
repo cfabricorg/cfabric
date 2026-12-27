@@ -11739,6 +11739,33 @@ print(ceil(2.1) == 3.0, floor(-2.1) == -3.0, ceil(f) == -1.0, floor(f) == -2.0)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_keyed_corruption():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Record: Decodable {
+    let count: Int
+    enum CodingKeys: String, CodingKey { case count }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        count = try c.decode(Int.self, forKey: .count)
+        if count < 0 {
+            throw DecodingError.dataCorruptedError(forKey: .count, in: c, debugDescription: "negative count")
+        }
+    }
+}
+let bad = try? JSONDecoder().decode(Record.self, from: Data(#"{"count":-2}"#.utf8))
+let good = try! JSONDecoder().decode(Record.self, from: Data(#"{"count":5}"#.utf8))
+print(bad == nil, good.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 5\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15280,6 +15307,7 @@ def run_fast_tier(s2_cases):
     check_optional_any_cast()
     check_deferred_optional_owner()
     check_foundation_rounding()
+    check_keyed_corruption()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
