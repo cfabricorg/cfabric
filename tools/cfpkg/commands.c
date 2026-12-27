@@ -5201,7 +5201,7 @@ static int compute_build_fingerprint(const LoadedPackage *pkg,
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
     const CfPkgManifest *manifest = pkg->manifest;
-    sha_update_text(&ctx, "cfpkg-build-v1");
+    sha_update_text(&ctx, "cfpkg-build-v2");
     fp_kv(&ctx, "cfpkg", CFPKG_VERSION);
     fp_kv(&ctx, "manifest.name", manifest->name);
     fp_kv(&ctx, "manifest.version", manifest->version);
@@ -5441,7 +5441,7 @@ static int do_build(LoadedPackage *pkg,
     else
         snprintf(target_key, sizeof(target_key), "%s", spec->name);
     const char *base_name = target_key;
-    const char *subdir = library_object ? "lib" :
+    const char *subdir = test_mode ? "tests" : library_object ? "lib" :
                          !strcmp(backend, "verilog") ? "rtl" : "bin";
     size_t out_dir_len = strlen(target_dir) + strlen(target->name) +
                          strlen(profile->name) + strlen(subdir) + 16;

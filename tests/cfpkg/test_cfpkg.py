@@ -1722,6 +1722,22 @@ fn main() -> i32 {
         assert "undefined" in res.stderr, res.stderr
 
 
+def test_test_artifact_isolation():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_project(root, simple_manifest("multi",
+            '[[bin]]\nname = "one"\npath = "src/one.rs"\n'
+            '[[bin]]\nname = "one-test"\npath = "src/two.rs"\n'), None)
+        (root / "src/one.rs").write_text(
+            'fn main() -> i32 { 0 }\n#[test]\nfn fails() { assert!(false); }\n')
+        (root / "src/two.rs").write_text('fn main() -> i32 { println!("two"); 0 }\n')
+        for _ in range(2):
+            result = run(["test", "--bin", "one"], cwd=root)
+            assert result.returncode != 0 and "1 failed" in result.stdout, result
+            result = run(["run", "--bin", "one-test"], cwd=root)
+            assert result.returncode == 0 and result.stdout.strip() == "two", result
+
+
 def test_test_harness():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -5654,6 +5670,7 @@ def main():
         test_path_dependencies_and_crate_namespaces,
         test_feature_query,
         test_check_features,
+        test_test_artifact_isolation,
         test_test_harness,
         test_targets_wasm_and_verilog,
         test_declared_inputs,
