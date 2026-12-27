@@ -3541,9 +3541,19 @@ let copy = wide
 wide.change(88)
 let reader: any Readable = wide
 print(wide.result(2), copy.result(1), reader.result(3))
+struct Store<T> {
+    let count: Int
+    func echo(_ value: T, plus: Int = 0) -> T { return value }
+}
+struct Reader {
+    let offset: Int
+    func inspect(_ value: Wide, _ extra: Int) -> Int { value.result(extra + offset) }
+}
+let result = Store<Wide>(count: 1).echo(wide, plus: 3)
+print(Reader(offset: 2).inspect(result, 3))
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "90 42 91\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "90 42 91\n93\n", (r.stdout, r.stderr)
 
 
 def check_generic_nil():

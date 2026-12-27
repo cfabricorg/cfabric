@@ -1243,7 +1243,7 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
                sd->name, sd->total_nvals, SW_MAX_WIRES);
     for (int i = 0; i < sd->nmethods; i++) {
         SwFunc *m = &sd->methods[i];
-        if (!m->is_generic && (sw_indirect_self(sd->total_nvals) ? 1 : sd->total_nvals) + m->flat_arity > MAX_CALL_ARGS)
+        if (!m->is_generic && (sw_value_arg_count(sd->total_nvals)) + m->flat_arity > MAX_CALL_ARGS)
             sw_die(sd->decl_line, "too many flattened parameters in method '%s'", m->name);
     }
     sd->pending_layout = sd->laying_out = 0;
@@ -2138,9 +2138,15 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     /* Actor messages have no function ABI. Their wire counts are checked
      * when emitting the dispatcher and send sites after field layout. */
     if (p->generic_decl < 0 && p->generic_type_decl < 0 && !mailbox) {
-        for (unsigned i = 0; i < nparams; i++)
-            flat += sw_type_nvals(p, ptypes[i]);
-        if (flat > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
+        int value_method = defaults && !strchr(defaults->name, '.') &&
+                           (sw_is_struct(p, p->type_scope) || sw_is_enum(p, p->type_scope));
+        int operands = 0;
+        for (unsigned i = 0; i < nparams; i++) {
+            int width = sw_type_nvals(p, ptypes[i]);
+            flat += width;
+            operands += value_method ? sw_value_arg_count(width) : width;
+        }
+        if (operands > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
     }
     *out_nparams = nparams;
     *out_ret = ret_type;
@@ -5133,6 +5139,20 @@ void sw_class_functions(SwiftParser *p) {
 
 
 
+static int sw_bind_value_slots(SwiftParser *p, SwVar *v, int slot) {
+    if (!sw_indirect_value(v->n)) {
+        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        return slot;
+    }
+    uint16_t address = sw_read_slot(slot);
+    for (int j = 0; j < v->n; j++) {
+        v->slots[j] = sw_new_slot(p->core);
+        sw_write_slot(v->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), address,
+                                          WIRE_NONE, WIRE_NONE, j * 8));
+    }
+    return slot + 1;
+}
+
 void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                                    int type_id, SwFunc *f, char params[16][48],
                                    int ptypes[16], unsigned nparams, int line,
@@ -5155,10 +5175,11 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
     int self_n = sw_type_nvals(p, type_id);
-    int flat = 0;
-    for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
-    int indirect = sw_indirect_self(self_n);
-    int total = (indirect ? 1 : self_n) + flat;
+    int total = sw_value_arg_count(self_n);
+    for (unsigned i = 0; i < nparams; i++) {
+        int n = sw_type_nvals(p, ptypes[i]);
+        total += sw_value_arg_count(n);
+    }
     if (total > MAX_CALL_ARGS)
         sw_die(line, "too many flattened parameters in '%s'", core->name);
     core->num_params = (uint8_t)total;
@@ -5186,24 +5207,14 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     snprintf(selfv->name, sizeof(selfv->name), "self");
     selfv->type = type_id;
     selfv->n = self_n;
-    if (indirect) {
-        uint16_t address = sw_read_slot(0);
-        for (int j = 0; j < self_n; j++) {
-            selfv->slots[j] = sw_new_slot(core);
-            sw_write_slot(selfv->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), address,
-                                                    WIRE_NONE, WIRE_NONE, j * 8));
-        }
-    } else {
-        for (int j = 0; j < self_n; j++) selfv->slots[j] = (unsigned)j;
-    }
-    int slot = indirect ? 1 : self_n;
+    int slot = sw_bind_value_slots(p, selfv, 0);
     for (unsigned i = 0; i < nparams; i++) {
         SwVar *v = &p->vars[p->var_count++];
         memset(v, 0, sizeof(*v));
         snprintf(v->name, sizeof(v->name), "%s", params[i]);
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
-        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        slot = sw_bind_value_slots(p, v, slot);
         if ((f->inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }

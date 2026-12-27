@@ -251,16 +251,18 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
     memset(f, 0, sizeof(*f));
     snprintf(f->name, sizeof(f->name), "%s", gm->name);
     f->nparams = gm->nparams;
-    int flat = 0;
+    int flat = 0, operands = 0;
     for (int i = 0; i < gm->nparams; i++) {
         snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", gm->pnames[i]);
         f->ptypes[i] = sw_subst_type(p, gm->ptypes[i], args, nargs);
-        flat += sw_type_nvals(p, f->ptypes[i]);
+        int width = sw_type_nvals(p, f->ptypes[i]);
+        flat += width;
+        operands += sw_value_arg_count(width);
     }
     f->ret_type = sw_subst_type(p, gm->ret_type, args, nargs);
     if (sw_type_nvals(p, f->ret_type) > SW_MAX_WIRES)
         sw_die(line, "generic method result exceeds the wire limit");
-    if (flat > MAX_CALL_ARGS)
+    if (operands > MAX_CALL_ARGS || (gm->name[0] == '$' && flat > MAX_CALL_ARGS))
         sw_die(line, "too many flattened parameters in generic type method");
     f->flat_arity = flat;
     f->is_mutating = gm->is_mutating;

@@ -958,13 +958,17 @@ void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound, int *types, 
 SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
 SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
 SwVal sw_json_encode(SwiftParser *p, int line);
-/* A native receiver beyond the call argument limit travels as one
+/* A native value method operand beyond the call argument limit travels as one
  * borrowed address. Value semantics resume in the callee's private slots. */
-static inline int sw_indirect_self(int words) {
+static inline int sw_indirect_value(int words) {
     return words > MAX_CALL_ARGS && !(g_cf.cli_flags & CLI_VERILOG);
 }
 
-unsigned sw_receiver_args(SwiftParser *p, const SwVal *value, uint16_t *args, int line);
+static inline int sw_value_arg_count(int words) {
+    return sw_indirect_value(words) ? 1 : words;
+}
+
+unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int line);
 uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);
