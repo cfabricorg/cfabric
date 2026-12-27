@@ -3800,7 +3800,7 @@ case .failure(let issue): print(issue.text)
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "done\nfailed\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", "let bad: Result<Int, String> = .success(1)")
-    assert r.returncode != 0 and "must conform to Error" in r.stderr, r.stderr
+    assert r.returncode != 0 and "does not conform to Error" in r.stderr, r.stderr
 
 def check_protocol_static():
     source = r"""protocol Timed { var time: Int { get } }

@@ -1871,7 +1871,7 @@ uint16_t sw_error_status(SwiftParser *p, SwVal error, int line) {
     if (sw_is_error(p, error.type)) return error.w[1];
     SwProtocol *pr = sw_protocol_find(p, "Error");
     if (!pr || error.type < 0 || !sw_type_conforms(p, error.type, (int)(pr - p->protocols)))
-        sw_die(line, "thrown value must conform to Error");
+        sw_die(line, "value does not conform to Error");
     /* Error records hold a description, nominal type, then the
      * value payload for typed catches across call boundaries. */
     int width = sw_managed_type(p, error.type) ? 0 : error.n;
