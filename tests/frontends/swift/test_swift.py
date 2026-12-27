@@ -3546,6 +3546,22 @@ print(wide.result(2), copy.result(1), reader.result(3))
     assert r.returncode == 0 and r.stdout == "90 42 91\n", (r.stdout, r.stderr)
 
 
+def check_generic_nil():
+    source = r"""struct Store {
+    func load<T>(_ value: T, onFailure: ((Int) -> Void)? = nil) throws -> T {
+        onFailure?(3)
+        return value
+    }
+}
+func report(_ n: Int) { print(n) }
+let store = Store()
+print(try store.load(42))
+print(try store.load(9, onFailure: report))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n3\n9\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6646,6 +6662,7 @@ def run_fast_tier(s2_cases):
     check_timer_test()
     check_stored_closure()
     check_wide_receiver()
+    check_generic_nil()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

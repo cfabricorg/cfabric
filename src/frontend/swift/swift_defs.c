@@ -1970,10 +1970,11 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line, SwFunc *defaults,
                               char labels[16][48], int allow_effects) {
     unsigned default_mask = 0;
-    SwGeneric *actor = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
-    if (actor && (actor->owner_kind == SW_GENERIC_ACTOR || actor->static_owner))
-        labels = actor->param_labels;
-    if (actor && actor->owner_kind != SW_GENERIC_ACTOR) actor = NULL;
+    SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
+    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->static_owner))
+        labels = generic->param_labels;
+    int nil_defaults = generic && (generic->owner_kind == SW_GENERIC_ACTOR ||
+                                   generic->owner_kind == 1 || generic->owner_kind == 2);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
         sw_die(p->lex.t.line,
                "generic methods are only supported on concrete structs, enums and classes in the S8b subset");
@@ -2021,7 +2022,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             inout_mask |= 1u << nparams;
         }
         int default_pos = p->lex.pos;
-        if ((defaults || actor) && sw_accept_sym(p, "=")) {
+        if ((defaults || nil_defaults) && sw_accept_sym(p, "=")) {
             SwType param = p->types[ptypes[nparams]];
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
@@ -2087,9 +2088,10 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
                 sw_parse_noop(p, ptypes[nparams], line);
             } else sw_die(line, "unsupported parameter default");
-            if (actor) actor->actor_nil_defaults |= 1u << nparams;
+            if (nil_defaults) generic->nil_defaults |= 1u << nparams;
             else default_mask |= 1u << nparams;
-        } else if (default_mask && !(allow_effects && labels)) {
+        } else if ((default_mask && !(allow_effects && labels)) ||
+                   (nil_defaults && generic->owner_kind != SW_GENERIC_ACTOR && generic->nil_defaults)) {
             sw_die(line, "default parameters must be trailing");
         }
         nparams++;
@@ -2889,7 +2891,7 @@ void sw_resolve_protocols(SwiftParser *p) {
             sw_declare_generic_method(p, m, name, SW_GENERIC_ACTOR, ai, mi, 0, m->body_line);
             SwGeneric *g = &p->generics[m->gen_index];
             memcpy(ac->method_labels[mi], g->param_labels, sizeof(g->param_labels));
-            m->default_mask = g->actor_nil_defaults;
+            m->default_mask = g->nil_defaults;
         }
     }
     p->lex = saved;

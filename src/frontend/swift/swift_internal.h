@@ -119,7 +119,7 @@ typedef struct {
     int owner_index;
     int method_index;
     int is_mutating;
-    unsigned actor_nil_defaults;
+    unsigned nil_defaults;
     char param_labels[16][48];
     /* S8d: protocol constraints per type parameter. */
     int nconstraints[SW_MAX_GEN_PARAMS];

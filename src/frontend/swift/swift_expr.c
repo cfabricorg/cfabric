@@ -538,9 +538,12 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     if (m->is_mutating && p->in_value_method && !p->in_mutating_method)
         sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
                type_name, m->name);
-    if (m->is_generic)
-        m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
-                                   line);
+    if (m->is_generic) {
+        SwGeneric *generic = &p->generics[m->gen_index];
+        while (nargs < (unsigned)generic->nparams && (generic->nil_defaults & (1u << nargs)))
+            args[nargs++] = (SwVal){.type = SW_TYPE_NIL};
+        m = sw_generic_instantiate(p, generic, args, nargs, line);
+    }
     if ((int)nargs != m->nparams)
         sw_die(line, "method '%s.%s' expects %d arguments, got %u",
                type_name, m->name, m->nparams, nargs);
