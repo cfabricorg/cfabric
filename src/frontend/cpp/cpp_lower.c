@@ -9361,6 +9361,90 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
         }
     }
     /* ---- std::forward_list ---- */
+        if (!strcmp(mname, "splice") && nargs >= 2) {
+            uint32_t esz = cpp_type_size(elem);
+            CppValue pv = lower_expr(args[0]);
+            uint16_t pos = rvalue_of(pv);
+            CppValue ov = lower_expr(args[1]);
+            uint16_t oaddr = ov.lvalue ? ov.addr : ov.wire;
+            uint16_t first = vec_load_data(oaddr, elem);
+            uint16_t last = 0;
+            uint16_t cnt = vec_load_size(oaddr);
+            if (nargs == 3) {
+                /* splice(pos, x, it): moves the element after it */
+                CppValue fv = lower_expr(args[2]);
+                first = rvalue_of(fv);
+                cnt = const_int(1);
+                last = node(OP_ADD, FLAG_PURE, 0, first, const_int((int64_t)esz), 0);
+            } else if (nargs == 4) {
+                /* splice(pos, x, first, last): moves (first, last) */
+                CppValue fv = lower_expr(args[2]);
+                CppValue lv3 = lower_expr(args[3]);
+                first = rvalue_of(fv);
+                last = rvalue_of(lv3);
+                uint16_t diff = node(OP_SUB, FLAG_PURE, 0, last, first, 0);
+                cnt = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0) : diff;
+                cnt = node(OP_SUB, FLAG_PURE, 0, cnt, const_int(1), 0);
+            }
+            (void)last;
+            /* copy the moved range to a temp heap buffer */
+            uint16_t bytes = node(OP_MUL, FLAG_PURE, 0, cnt, const_int((int64_t)esz), 0);
+            uint16_t maws[2] = {bytes, const_int(1)};
+            CppType mats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
+            uint16_t temp = emit_extern_call("calloc", maws, mats, 2, line);
+            {
+                uint16_t caws[3] = {temp, first, bytes};
+                CppType cats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                cats[0].ptr = 1; cats[1].ptr = 1;
+                emit_extern_call("memcpy", caws, cats, 3, line);
+            }
+            /* erase the range from the source */
+            {
+                uint16_t odiff = node(OP_SUB, FLAG_PURE, 0, first, vec_load_data(oaddr, elem), 0);
+                uint16_t oidx = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, odiff, const_int((int64_t)esz), 0) : odiff;
+                uint16_t osz = vec_load_size(oaddr);
+                uint16_t dst = seq_elem_addr(oaddr, elem, oidx);
+                uint16_t src = node(OP_ADD, FLAG_PURE, 0, vec_load_data(oaddr, elem),
+                                    scale_index(node(OP_ADD, FLAG_PURE, 0, oidx, cnt, 0), esz), 0);
+                uint16_t tail = node(OP_SUB, FLAG_PURE, 0, osz, node(OP_ADD, FLAG_PURE, 0, oidx, cnt, 0), 0);
+                uint16_t tbytes = node(OP_MUL, FLAG_PURE, 0, tail, const_int((int64_t)esz), 0);
+                uint32_t done = cf_new_label(line);
+                uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, tail, const_int(0), 0);
+                node(OP_BRZ, 0, 0, nz, WIRE_NONE, (int32_t)done);
+                uint16_t eaws[3] = {dst, src, tbytes};
+                CppType eats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                eats[0].ptr = 1; eats[1].ptr = 1;
+                emit_extern_call("memmove", eaws, eats, 3, line);
+                emit_label(done);
+                vec_set_size(oaddr, node(OP_SUB, FLAG_PURE, 0, osz, cnt, 0));
+            }
+            /* insert temp range after pos in this list */
+            {
+                uint16_t diff = node(OP_SUB, FLAG_PURE, 0, pos, vec_load_data(addr, elem), 0);
+                uint16_t pidx = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0) : diff;
+                uint16_t idx = pidx;
+                uint16_t sz = vec_load_size(addr);
+                vec_reserve(addr, elem, node(OP_ADD, FLAG_PURE, 0, sz, cnt, 0), line);
+                /* (same-list splice with source before pos shifts the
+                 * insert index; recompute from the temp copy is not
+                 * possible here, so same-list backward splices keep the
+                 * pre-erase index -- documented simplification) */
+                seq_shift_up_n(addr, elem, idx, cnt, line);
+                uint16_t dst = seq_elem_addr(addr, elem, idx);
+                uint16_t caws[3] = {dst, temp, bytes};
+                CppType cats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                cats[0].ptr = 1; cats[1].ptr = 1;
+                emit_extern_call("memcpy", caws, cats, 3, line);
+                vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, cnt, 0));
+            }
+            {
+                uint16_t faws[1] = {temp};
+                CppType fats[1] = {cpp_type_scalar(TY_VOID)};
+                fats[0].ptr = 1;
+                emit_extern_call("free", faws, fats, 1, line);
+            }
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
     if (cs->is_forward_list) {
         uint32_t esz = cpp_type_size(elem);
         if ((!strcmp(mname, "before_begin") || !strcmp(mname, "cbefore_begin")) && nargs == 0) {
@@ -14912,6 +14996,19 @@ static CppValue lower_call(CppExpr *e) {
                 emit_label(done9);
                 return make_value(taddr9, st9);
             }
+            if (!strcmp(mname, "owner_before") && e->nargs == 1) {
+                CppValue ov9 = lower_expr(e->args[0]);
+                uint16_t oaddr9 = ov9.lvalue ? ov9.addr : ov9.wire;
+                if (ss9->is_unique_ptr) {
+                    uint16_t o9 = load_at(add_off(oaddr9, (int32_t)ss9->fields[0].offset), &pt9, 0);
+                    return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, p9, o9, 0),
+                                      cpp_type_scalar(TY_BOOL));
+                }
+                uint16_t c1 = sp_load_ctrl(addr);
+                uint16_t c2 = sp_load_ctrl(oaddr9);
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, c1, c2, 0),
+                                  cpp_type_scalar(TY_BOOL));
+            }
             if (!strcmp(mname, "get_deleter") && e->nargs == 0) {
                 if (!ss9->sp_has_deleter) cpp_die(e->line, "unsupported smart pointer member '%s'", mname);
                 CppType dt9 = ss9->sp_deleter;
@@ -15123,6 +15220,21 @@ static CppValue lower_call(CppExpr *e) {
             if ((!strcmp(mname, "rend") || !strcmp(mname, "crend")) && e->nargs == 0) {
                 uint16_t rp = add_off(addr, -(int32_t)cpp_type_size(elem));
                 return make_reviter_value(rp, elem, e->line);
+            }
+            if (!strcmp(mname, "at") && e->nargs == 1) {
+                CppValue iv = lower_expr(e->args[0]);
+                CppType u64z2 = cpp_type_scalar(TY_U64);
+                uint16_t iw = convert_wire(rvalue_of(iv), &iv.type, &u64z2, e->line);
+                int64_t nn9 = TU->structs[sid].fields[0].type.dims[0];
+                uint32_t done9 = cf_new_label(e->line);
+                uint16_t inb9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iw, const_int(nn9), 0);
+                node(OP_BRNZ, 0, 0, inb9, WIRE_NONE, (int32_t)done9);
+                throw_std_exception("out_of_range", "array::at: __n (which is ) >= _Nm", e->line);
+                emit_label(done9);
+                uint32_t esz9 = cpp_type_size(elem);
+                uint16_t scaled9 = esz9 > 1 ? node(OP_MUL, FLAG_PURE, 0, iw, const_int((int64_t)esz9), 0) : iw;
+                if (noemit > 0) return make_lvalue(WIRE_NONE, *elem);
+                return make_lvalue(node(OP_ADD, FLAG_PURE, 0, addr, scaled9, 0), *elem);
             }
             if (!strcmp(mname, "swap") && e->nargs == 1) {
                 CppValue ov = lower_expr(e->args[0]);
@@ -20263,11 +20375,62 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     noemit++;
                     CppValue probe = lower_expr(cd->ctor_args[0]);
                     noemit--;
-                    if (probe.type.struct_id == type.struct_id) {
+                    if (probe.type.struct_id == type.struct_id ||
+                        ((cs2->is_queue || cs2->is_stack) && probe.type.struct_id >= 0 &&
+                         TU->structs[probe.type.struct_id].is_deque)) {
+                        /* copy ctor, or queue/stack constructed from its deque */
                         CppValue srcv = lower_expr(cd->ctor_args[0]);
                         { vec_copy_assign(addr, srcv.lvalue ? srcv.addr : srcv.wire, elem, line); drain_move_source(&type, cd, (srcv.lvalue ? srcv.addr : srcv.wire), line); }
+                    } else if (!cs2->is_set && !cs2->is_map &&
+                               probe.type.struct_id < 0 && probe.type.ptr == 0) {
+                        /* (count) constructor: value-initialized elements */
+                        CppType u64c = cpp_type_scalar(TY_U64);
+                        CppValue cv9 = lower_expr(cd->ctor_args[0]);
+                        vec_resize(addr, elem, convert_wire(rvalue_of(cv9), &cv9.type, &u64c, line), NULL, line);
                     } else {
                         cpp_die(line, "unsupported container constructor argument");
+                    }
+                } else if (cd->nctor_args == 2 && !cs2->is_set && !cs2->is_map) {
+                    noemit++;
+                    CppValue probe = lower_expr(cd->ctor_args[0]);
+                    noemit--;
+                    if (probe.type.ptr > 0 || probe.type.ndims > 0) {
+                        /* (first, last) range constructor */
+                        CppValue fv = lower_expr(cd->ctor_args[0]);
+                        CppValue lv2 = lower_expr(cd->ctor_args[1]);
+                        CppType u64c = cpp_type_scalar(TY_U64);
+                        uint32_t cur_off = stack_alloc(8, 8);
+                        store_at(stack_addr(cur_off), &u64c, 0, rvalue_of(fv));
+                        uint32_t end_off = stack_alloc(8, 8);
+                        store_at(stack_addr(end_off), &u64c, 0, rvalue_of(lv2));
+                        uint32_t loop_lab = cf_new_label(line);
+                        uint32_t done_lab = cf_new_label(line);
+                        emit_label(loop_lab);
+                        uint16_t curw = load_at(stack_addr(cur_off), &u64c, 0);
+                        uint16_t endw = load_at(stack_addr(end_off), &u64c, 0);
+                        uint16_t ne9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, curw, endw, 0);
+                        node(OP_BRZ, 0, 0, ne9, WIRE_NONE, (int32_t)done_lab);
+                        CppType lt9 = *elem;
+                        CppValue ev9 = make_value(load_at(curw, &lt9, 0), *elem);
+                        uint16_t temp = seq_materialize(elem, &ev9, line);
+                        CppValue tv = make_lvalue(temp, *elem);
+                        if (cs2->is_list || cs2->is_forward_list || cs2->is_deque)
+                            vec_push_back(addr, elem, &tv, line);
+                        else
+                            (void)seq_insert_sorted(addr, elem, &kt3, temp, 0, 0, line, cs2->is_multi);
+                        store_at(stack_addr(cur_off), &u64c, 0,
+                                 node(OP_ADD, FLAG_PURE, 0, curw,
+                                      const_int((int64_t)(cpp_type_size(elem) ? cpp_type_size(elem) : 1)), 0));
+                        emit_jump(loop_lab);
+                        emit_label(done_lab);
+                    } else if (probe.type.struct_id < 0 && probe.type.ptr == 0) {
+                        /* (count, value) constructor */
+                        CppType u64c = cpp_type_scalar(TY_U64);
+                        CppValue cv9 = lower_expr(cd->ctor_args[0]);
+                        CppValue vv9 = lower_expr(cd->ctor_args[1]);
+                        vec_resize(addr, elem, convert_wire(rvalue_of(cv9), &cv9.type, &u64c, line), &vv9, line);
+                    } else {
+                        cpp_die(line, "unsupported container constructor arguments");
                     }
                 } else {
                     cpp_die(line, "unsupported container constructor arguments");
