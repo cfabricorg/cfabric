@@ -1769,6 +1769,20 @@ static CppExpr *parse_unary_expr(void) {
         if (!ok) cpp_die(line, "expected type after 'new'");
         /* abstract array declarator: new int[expr][expr]... */
         while (accept(TOP_STAR)) e->type.ptr++;
+        if (e->type.ndims > 0 && !e->b) {
+            /* dimensions were consumed by the type parse: recover count */
+            if (e->type.size_expr) {
+                e->b = e->type.size_expr;
+            } else {
+                int64_t prod9 = 1;
+                for (int di9 = 0; di9 < e->type.ndims; di9++)
+                    prod9 *= e->type.dims[di9] > 0 ? e->type.dims[di9] : 1;
+                CppExpr *ce9 = new_expr(CE_INT, line);
+                ce9->ival = prod9;
+                ce9->type = cpp_type_scalar(TY_I64);
+                e->b = ce9;
+            }
+        }
         if (cur()->kind == TOP_LBRACK) {
             CppExpr *prod = NULL;
             bool first_dim = true;
@@ -9172,7 +9186,10 @@ static void apply_abstract_suffixes(CppType *tp) {
                     int64_t d9 = 0;
                     if (cur()->kind != TOP_RBRACK) {
                         CppExpr *se9 = parse_assign_expr();
-                        if (!eval_const(se9, &d9)) d9 = 0;
+                        if (!eval_const(se9, &d9)) {
+                            d9 = -1;
+                            if (!t.size_expr) t.size_expr = se9;
+                        }
                     }
                     expect(TOP_RBRACK, "']' in array type");
                     if (t.ndims < CPP_MAX_DIMS) t.dims[t.ndims++] = (int32_t)d9;
@@ -9192,7 +9209,10 @@ static void apply_abstract_suffixes(CppType *tp) {
         int64_t d9 = 0;
         if (cur()->kind != TOP_RBRACK) {
             CppExpr *se9 = parse_assign_expr();
-            if (!eval_const(se9, &d9)) d9 = 0;
+            if (!eval_const(se9, &d9)) {
+                d9 = -1;
+                if (!t.size_expr) t.size_expr = se9;
+            }
         }
         expect(TOP_RBRACK, "']' in array type");
         if (t.ndims < CPP_MAX_DIMS) t.dims[t.ndims++] = (int32_t)d9;
