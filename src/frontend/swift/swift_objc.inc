@@ -2093,6 +2093,27 @@ static SwVal sw_http_response(SwiftParser *p, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {valid, obj}};
 }
 
+static SwVal sw_session_init(SwiftParser *p, int line) {
+    sw_foundation_label(p, "configuration");
+    SwVal config = sw_expr(p, 1);
+    if (config.type < 0 || p->types[config.type].kind != SW_T_SESSION_CONFIGURATION)
+        sw_die(line, "expected URLSessionConfiguration");
+    uint16_t args[] = {config.w[0], sw_const(0), sw_const(0)};
+    if (sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "delegate");
+        int proto = sw_protocol_requirement(p, "URLSessionDelegate", line)->type_id;
+        SwVal delegate = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_OPTIONAL, 0, proto), line);
+        args[1] = delegate.w[2];
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "delegateQueue");
+        sw_expect_word(p, "nil");
+    }
+    sw_expect_sym(p, ")");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURLSession");
+    uint16_t obj = sw_objc_send(p, "NSURLSession", "sessionWithConfiguration:delegate:delegateQueue:", cls, args, 3);
+    return (SwVal){.type = sw_type_intern(p, SW_T_URL_SESSION, 0, 0), .n = 1, .w = {obj}};
+}
+
 static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
     sw_expect_sym(p, "(");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "with"))

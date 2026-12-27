@@ -4348,6 +4348,18 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_http_response(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URLResponse") && sw_accept_sym(p, "("))
             return sw_url_response(p, line);
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "URLSession") && sw_accept_sym(p, "("))
+            return sw_session_init(p, line);
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "URLSessionConfiguration") && sw_accept_sym(p, ".")) {
+            const char *name = p->lex.t.text;
+            const char *sel = !strcmp(name, "ephemeral") ? "ephemeralSessionConfiguration" :
+                              !strcmp(name, "default") ? "defaultSessionConfiguration" : NULL;
+            if (!sel) sw_die(line, "unsupported URLSessionConfiguration member '%s'", name);
+            sw_next(&p->lex);
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURLSessionConfiguration");
+            uint16_t obj = sw_objc_send(p, "NSURLSessionConfiguration", sel, cls, NULL, 0);
+            return (SwVal){.type = sw_type_intern(p, SW_T_SESSION_CONFIGURATION, 0, 0), .n = 1, .w = {obj}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "URLRequest") && sw_accept_sym(p, "(")) {
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "url")) sw_die(line, "expected URLRequest(url:)");
             sw_next(&p->lex);
@@ -6678,6 +6690,19 @@ SwVal sw_postfix(SwiftParser *p) {
             uint16_t obj = sw_objc_send(p, NULL, "delegate", v.w[0], NULL, 0);
             v = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, pr->type_id), .n = 3,
                         .w = {sw_compare(CC_NE, obj, sw_const(0)), sw_const(0), obj}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION && !strcmp(field, "configuration")) {
+            v = (SwVal){.type = sw_type_intern(p, SW_T_SESSION_CONFIGURATION, 0, 0), .n = 1,
+                        .w = {sw_objc_send(p, NULL, field, v.w[0], NULL, 0)}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION &&
+            (!strcmp(field, "invalidateAndCancel") || !strcmp(field, "finishTasksAndInvalidate"))) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            sw_objc_send(p, NULL, field, v.w[0], NULL, 0);
+            v = sw_void_value();
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_SESSION && !strcmp(field, "dataTask")) {

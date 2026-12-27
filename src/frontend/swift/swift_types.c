@@ -193,6 +193,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL_TASK, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSessionDataTask"))
         return sw_type_intern(p, SW_T_URL_DATA_TASK, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSessionConfiguration"))
+        return sw_type_intern(p, SW_T_SESSION_CONFIGURATION, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSession"))
         return sw_type_intern(p, SW_T_URL_SESSION, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "CocoaError"))
@@ -1664,6 +1666,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_DATA_TASK) snprintf(out, cap, "URLSessionDataTask");
     else if (ty->kind == SW_T_URL_CHALLENGE) snprintf(out, cap, "URLAuthenticationChallenge");
     else if (ty->kind == SW_T_URL_CREDENTIAL) snprintf(out, cap, "URLCredential");
+    else if (ty->kind == SW_T_SESSION_CONFIGURATION) snprintf(out, cap, "URLSessionConfiguration");
     else if (ty->kind == SW_T_URL_SESSION) snprintf(out, cap, "URLSession");
     else if (ty->kind == SW_T_COCOA_ERROR) snprintf(out, cap, "CocoaError");
     else if (ty->kind == SW_T_COCOA_CODE) snprintf(out, cap, "CocoaError.Code");
