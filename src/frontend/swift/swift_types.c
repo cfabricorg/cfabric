@@ -245,6 +245,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_USER_INFO_KEY, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UUID"))
         return sw_type_intern(p, SW_T_UUID, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "NSMutableString"))
+        return sw_type_intern(p, SW_T_MUTABLE_STRING, 0, 0);
     if ((p->imports_foundation && !strcmp(name, "NSString")) || (p->imports_power && !strcmp(name, "CFString")))
         return sw_type_intern(p, SW_T_NSSTRING, 0, 0);
     if (p->imports_foundation && (!strcmp(name, "NSLock") || !strcmp(name, "NSRecursiveLock")))
@@ -1683,6 +1685,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
     else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");
     else if (ty->kind == SW_T_DURATION) snprintf(out, cap, "Duration");
+    else if (ty->kind == SW_T_MUTABLE_STRING) snprintf(out, cap, "NSMutableString");
     else if (ty->kind == SW_T_NSSTRING) snprintf(out, cap, "NSString");
     else if (ty->kind == SW_T_LOCK) snprintf(out, cap, "%s", ty->ref ? "NSRecursiveLock" : "NSLock");
     else if (ty->kind == SW_T_ARRAY) snprintf(out, cap, "[Int]");

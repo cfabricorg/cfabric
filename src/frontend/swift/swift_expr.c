@@ -4249,7 +4249,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return sw_parse_uuid(p, text, line);
         }
-        if (p->imports_foundation && !strcmp(tok.text, "NSString") && sw_accept_sym(p, "(")) {
+        if (p->imports_foundation && (!strcmp(tok.text, "NSString") || !strcmp(tok.text, "NSMutableString")) &&
+            sw_accept_sym(p, "(")) {
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "string"))
                 sw_die(line, "expected NSString(string:)");
             sw_next(&p->lex);
@@ -4257,6 +4258,16 @@ SwVal sw_primary(SwiftParser *p) {
             SwVal text = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             if (!sw_is_string(p, text.type)) sw_die(line, "NSString requires a String");
+            if (!strcmp(tok.text, "NSMutableString")) {
+                uint16_t str = sw_nsstring_object(p, text, line);
+                uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMutableString");
+                uint16_t obj = sw_objc_send(p, "NSMutableString", "alloc", cls, NULL, 0);
+                obj = sw_objc_send(p, NULL, "initWithString:", obj, &str, 1);
+                sw_objc_reference(p, str, 0);
+                SwVal value = {.type = sw_type_intern(p, SW_T_MUTABLE_STRING, 0, 0), .n = 1, .w = {obj}};
+                sw_owned_result(p, value, line);
+                return value;
+            }
             return (SwVal){.type = sw_type_intern(p, SW_T_NSSTRING, 0, 0),
                            .n = 2, .w = {text.w[0], text.w[1]}};
         }
@@ -6585,6 +6596,24 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_dict_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_MUTABLE_STRING) {
+            if (!strcmp(field, "replaceCharacters")) {
+                sw_expect_sym(p, "(");
+                sw_foundation_label(p, "in");
+                SwVal range = sw_nsrange_argument(p, line);
+                sw_expect_sym(p, ",");
+                sw_foundation_label(p, "with");
+                SwVal replacement = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+                sw_expect_sym(p, ")");
+                uint16_t args[] = {range.w[0], range.w[1], sw_nsstring_object(p, replacement, line)};
+                sw_objc_send(p, NULL, "replaceCharactersInRange:withString:", v.w[0], args, 3);
+                sw_objc_reference(p, args[2], 0);
+                v = sw_void_value();
+            } else {
+                v = sw_nsstring_member(p, sw_foundation_text(p, v.w[0], line), field, line);
+            }
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NSSTRING) {
             v = sw_nsstring_member(p, v, field, line);
             continue;
@@ -7922,6 +7951,9 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
     }
     /* A following ?? or ternary ? belongs to the expression. */
     int type = sw_parse_base_type(p);
+    if (!test && !conditional && type == SW_TYPE_STRING && value.type >= 0 &&
+        p->types[value.type].kind == SW_T_MUTABLE_STRING)
+        return sw_foundation_text(p, value.w[0], line);
     if (!test && !conditional && value.type >= 0 &&
         ((value.type == SW_TYPE_STRING && p->types[type].kind == SW_T_NSSTRING) ||
          (p->types[value.type].kind == SW_T_NSSTRING && type == SW_TYPE_STRING)))
