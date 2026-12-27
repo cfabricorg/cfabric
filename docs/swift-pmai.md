@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `IncognitoChat.swift:11` uses `IncognitoChat.instructions` as a default argument. |
+| MaiCore | 147 | `ProviderRedirectPolicy.swift:9` requires `HTTPURLResponse`. |
 | MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -82,10 +82,16 @@ declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 CFabric collects top-level declarations across all 147 files and lays out
 the stored fields in `AgentRuntime.RunState`. It stops during function signature
-resolution at `IncognitoChat.agent`. A minimal reproducer uses an enum’s
-static string constant as a parameter default in a static method.
-Many signatures and bodies still await compilation. No MaiCore object
-is produced.
+resolution at `ProviderRedirectPolicy.redirectedRequest`. The response
+type needs HTTP status and header access. Many signatures and bodies
+still await compilation. No MaiCore object is produced.
+
+The probe compares the original `MessageContentFilter.skipTagWhitespace`
+and `isTagWhitespace` methods with Apple Swift, including a multibyte
+character after whitespace and a cursor that reaches the end. It also
+runs `ModelUsage.accumulate` with absent and present optional counts.
+These checks exercise writeback through `inout String.Index` and
+`inout Int?` respectively.
 
 On macOS, the suite runs all of `ChatDatePresentation.swift` against
 Apple Swift. It checks grouping and timestamps using native calendar

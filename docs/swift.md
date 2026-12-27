@@ -122,8 +122,9 @@ by 64 or more drops all original bits, preserving the sign for signed
 right shifts. The `UInt64` subset includes `min`, `max`, unsigned division, remainder,
 comparisons and decimal printing. Numeric literal syntax is still limited
 to the nonnegative signed 64-bit range before applying unary minus.
-Integer ranges support `contains`, and ternary expressions evaluate only the
-selected arm.
+Integer ranges support `contains`. Ranges formed with `UInt32` bounds
+preserve the bound type during iteration. Ternary expressions evaluate
+only the selected arm.
 
 ## Probing the pmai REPL
 
@@ -245,7 +246,8 @@ getters including `fileprivate` properties scoped to a single input file.
 String and Foundation UUID extensions can declare static functions.
 Native types such as `URLSession` support instance method extensions.
 On macOS, `URLSession.shared` supports creating suspended data tasks
-and cancelling them. Network delivery remains untested.
+and cancelling them. A `URLSession` parameter may default to `.shared`
+or `URLSession.shared`. Network delivery remains untested.
 
 Stored struct fields support typed key paths and reads via `[keyPath:]`.
 Generic free functions taking `inout [T]` write back the array storage
@@ -385,7 +387,8 @@ Arrays and dictionaries can break cycles between structs and enums.
 Recursive inline storage is rejected.
 
 Free functions, class methods and nonmutating concrete struct and enum
-methods accept `inout` struct and `inout Int` parameters. Pass a whole mutable variable with `&`. The
+methods accept `inout` parameters for concrete structs, `Int`, `Int?`, `String`
+and `String.Index`. Pass a whole mutable variable with `&`. The
 caller copies the fields in and writes them back on return. Passing the
 same variable twice as `inout` in one call is rejected.
 
@@ -483,6 +486,11 @@ Captured environments remain unsupported. Generic free and static functions
 can use `rethrows` with one synchronous throwing callback. The compiler
 specializes the calling convention separately for throwing and ordinary
 function references.
+
+Static methods can use the enclosing type’s static literal constants
+as parameter defaults, including qualified and unqualified strings.
+Callback types may combine `@MainActor` and `@Sendable` in either order.
+The frontend preserves actor isolation but does not check sendability.
 
 Free and static functions may default a zero-argument `async -> Void`
 callback to `{}`. Argument labels let callers omit this or a `nil` default
@@ -975,7 +983,7 @@ S2 additions:
   callee can change the length, a variable that has been passed `&` loses its
   literal capacity for later constant-index and slice diagnostics; those checks
   stay best-effort. Element borrows (`&a[i]`), overlapping `&a, &a` in one call,
-  scalar inout types other than Int, and `inout [Int]` on mutating methods,
+  and `inout [Int]` on mutating methods,
   protocol requirements or actors remain diagnosed. Class methods and
   nonmutating value methods support array writeback. Recursive functions that only borrow their array
   through `inout` parameters work, because the callee allocates no per-site
@@ -1008,7 +1016,10 @@ S2 additions:
   `.count` counts Unicode scalars, so combined graphemes can differ from Swift.
   `String.Index` is distinct from Int. The start and end indices,
   `index(after:)`, `index(before:)`, character subscripts and range
-  slices use scalar boundaries. `String` and `Substring` support
+  slices use scalar boundaries. `formIndex(after:)` and `formIndex(before:)`
+  update a mutable index using those same boundaries. Arrays preserve
+  both endpoints of `Range<String.Index>`. A string can append a
+  `Substring` using `+=`. `String` and `Substring` support
   `dropFirst` and `dropLast` with an optional nonnegative count. They
   return a `Substring` and stop at the empty slice. Counts use Unicode
   scalars, so combined graphemes can differ from Swift. Convert a slice
