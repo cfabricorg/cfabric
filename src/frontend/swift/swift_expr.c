@@ -1954,8 +1954,8 @@ SwVal sw_isolated_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned n, int l
 
 SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac,
                                   int mi, SwVal receiver, int line) {
-    if (!p->in_top_level)
-        sw_die(line, "actor calls are only supported at top level in the S5b subset");
+    if (!p->in_top_level && !p->awaiting)
+        sw_die(line, "actor calls in functions require await");
     if (receiver.n != 1)
         sw_die(line, "malformed actor value");
     SwVal args[64];

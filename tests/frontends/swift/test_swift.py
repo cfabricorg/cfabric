@@ -8607,6 +8607,24 @@ print(make([]).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_async_function():
+    source = r"""actor Counter {
+    func increment(_ value: Int) -> Int { value + 1 }
+}
+func run(_ counter: Counter) async -> Int {
+    await counter.increment(41)
+}
+let c = Counter()
+print(await run(c))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11989,6 +12007,7 @@ def run_fast_tier(s2_cases):
     check_case_bindings()
     check_escaping_initializer()
     check_protocol_array_map()
+    check_actor_async_function()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -12193,7 +12212,7 @@ def run_fast_tier(s2_cases):
          "field 'x' is isolated"),
         ("actor A { func f() -> Int { return 1 } }; "
          "func g(_ a: A) -> Int { return a.f() }; print(1)",
-         "actor calls are only supported at top level"),
+         "actor calls in functions require await"),
         ("actor A { init() {} }; func g() -> Int { let a = A(); return 0 }; print(1)",
          "actor construction is only supported at top level"),
         ("actor A { init() {} }; let a = A(); let b = A(); let c = A(); "
