@@ -3658,6 +3658,59 @@ static SwVal sw_extended_lifetime(SwiftParser *p, int line) {
     return result;
 }
 
+/* A single checked numeric conversion. Keep the format literal so
+ * snprintf can never read a missing argument or interpret a pointer. */
+static SwVal sw_numeric_format(SwiftParser *p, int line) {
+    sw_foundation_label(p, "format");
+    SwToken fmt = p->lex.t;
+    if (fmt.kind != SW_STR || fmt.interp || fmt.value > SW_MAX_STRING ||
+        (size_t)fmt.value != strlen(fmt.text)) sw_die(line, "expected a literal numeric format");
+    int conversion = 0;
+    for (const char *s = fmt.text; *s; s++) {
+        if (*s != '%') continue;
+        s++;
+        if (*s == '%') continue;
+        if (conversion) sw_die(line, "expected one numeric conversion");
+        s += strspn(s, "-+ #0");
+        s += strspn(s, "0123456789");
+        if (*s == '.') {
+            s++;
+            s += strspn(s, "0123456789");
+        }
+        if (!*s || !strchr("diuoxXfFeEgG", *s)) sw_die(line, "unsupported numeric format");
+        conversion = *s;
+    }
+    if (!conversion) sw_die(line, "missing numeric conversion");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ",");
+    SwVal value = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    int fp = strchr("fFeEgG", conversion) != NULL;
+    if (fp && value.type != SW_TYPE_DOUBLE && value.type != SW_TYPE_FLOAT)
+        sw_die(line, "floating-point format requires a floating-point argument");
+    uint16_t arg = fp ? sw_double_bits(p, value.w[0], 1) : sw_int_wire(p, value, "integer format", line);
+    uint16_t buffer = sw_stack_buffer(p, p->string_limit + 1);
+    uint32_t off = cf_store_literal(fmt.text, fmt.value + 1);
+    uint16_t format = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+    CType ptr = {.base = TY_I8, .ptr_depth = 1};
+    CType types[] = {ptr, {.base = TY_U64}, ptr};
+    int id = sw_extern_id(p, "snprintf", (CType){.base = TY_I32}, 3, types);
+    g_cf.externs[id].is_variadic = 1;
+    uint16_t args[] = {buffer, sw_const(p->string_limit + 1), format, arg};
+    for (int i = 0; i < 4; i++) {
+        int floating = fp && i == 3;
+        uint16_t node = sw_node(OP_ARG, floating ? FLAG_FLOAT : 0, floating ? 0 : i, args[i], WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[node].next = i == 3 ? 0 : UINT16_MAX;
+    }
+    uint16_t len = sw_node(OP_EXTERN_CALL, 0, 4, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+    g_cf.nodes[len].next = 1;
+    p->core->has_calls = true;
+    sw_index_check(sw_compare(CC_LS, len, sw_const(p->string_limit)), line);
+    uint16_t dst = sw_field_arena_alloc_words(p, len, line);
+    sw_unpack_bytes(p, dst, buffer, len, line);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -4038,6 +4091,10 @@ SwVal sw_primary(SwiftParser *p) {
             int sline = p->lex.t.line;
             SwLexer look = p->lex;
             sw_next(&look);
+            if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "format")) {
+                p->lex = look;
+                return sw_numeric_format(p, sline);
+            }
             if (p->imports_foundation && look.t.kind == SW_ID &&
                 (!strcmp(look.t.text, "contentsOf") || !strcmp(look.t.text, "contentsOfFile"))) {
                 p->lex = look;
