@@ -724,6 +724,8 @@ SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args,
 
 SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                            SwVal receiver, SwVal *args, unsigned nargs, int line) {
+    int mi = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs);
+    if (mi >= 0) req = &pr->methods[mi];
     SwFunc *orig_req = req;
     SwFunc spec;
     if (req->is_generic) {
@@ -785,7 +787,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         for (int k = 0; k < c->nproto; k++)
             if (c->protos[k] == pr_idx) { conforms = true; break; }
         if (!conforms) continue;
-        int mi = sw_class_method_index(c, req->name);
+        int mi = sw_methods_find(c->methods, c->nmethods, req->name, req->nparams);
         if (mi < 0) {
             if (!req->has_default)
                 sw_die(line, "class '%s' does not implement '%s.%s'",
@@ -814,7 +816,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         for (int k = 0; k < sd->nproto; k++)
             if (sd->protos[k] == pr_idx) { conforms = true; break; }
         if (!conforms) continue;
-        int mi = sw_struct_method_index(sd, req->name);
+        int mi = sw_methods_find(sd->methods, sd->nmethods, req->name, req->nparams);
         if (mi < 0) {
             if (!req->has_default)
                 sw_die(line, "struct '%s' does not implement '%s.%s'",
@@ -853,7 +855,7 @@ SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
         for (int k = 0; k < en->nproto; k++)
             if (en->protos[k] == pr_idx) { conforms = true; break; }
         if (!conforms) continue;
-        int mi = sw_enum_method_index(en, req->name);
+        int mi = sw_methods_find(en->methods, en->nmethods, req->name, req->nparams);
         if (mi < 0) {
             if (!req->has_default)
                 sw_die(line, "enum '%s' does not implement '%s.%s'",
@@ -2926,6 +2928,16 @@ SwVal sw_primary(SwiftParser *p) {
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
             SwVar *self = sw_find_var(p, "self");
+            if (!local && self && sw_is_protocol(p, self->type)) {
+                SwProtocol *pr = &p->protocols[p->types[self->type].ref];
+                int mi = sw_protocol_method_index(pr, tok.text);
+                if (mi >= 0) {
+                    SwVal args[64];
+                    unsigned nargs = 0;
+                    sw_parse_call_args(p, args, &nargs, line);
+                    return sw_proto_call(p, pr, &pr->methods[mi], sw_read_var(p, self), args, nargs, line);
+                }
+            }
             if (!local && self && sw_is_enum(p, self->type)) {
                 SwEnum *en = &p->enums[p->types[self->type].ref];
                 int mi = sw_enum_method_index(en, tok.text);

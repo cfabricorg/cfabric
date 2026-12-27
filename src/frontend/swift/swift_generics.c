@@ -1640,7 +1640,7 @@ void sw_infer_conformer_associatives(SwiftParser *p, const char *kind,
             for (int ri = 0; ri < pr->nmethods; ri++) {
                 SwFunc *req = &pr->methods[ri];
                 if (req->is_generic) continue;
-                int mi = sw_methods_find(methods, nmethods, req->name);
+                int mi = sw_methods_find(methods, nmethods, req->name, req->nparams);
                 if (mi < 0) continue;
                 SwFunc *got = &methods[mi];
                 if (got->is_generic) continue;
@@ -1795,7 +1795,7 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
         }
         for (int ri = 0; ri < pr->nmethods; ri++) {
             SwFunc *req = &pr->methods[ri];
-            int mi = sw_methods_find(methods, nmethods, req->name);
+            int mi = sw_methods_find(methods, nmethods, req->name, req->nparams);
             if (mi < 0) {
                 if (req->has_default) continue;
                 sw_die(line, "%s '%s' does not implement protocol '%s' method '%s'",

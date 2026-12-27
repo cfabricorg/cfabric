@@ -3269,6 +3269,33 @@ print(Defaults.missing == Value.null, Defaults.property == Value.object([:]))
     assert r.returncode == 0 and r.stdout == "true\ntrue false\n", (r.stdout, r.stderr)
 
 
+def check_protocol_arity():
+    source = r"""protocol Mode {
+    func mode() -> Int
+    func mode(for value: Int) -> Int
+}
+extension Mode {
+    func mode() -> Int { return 2 }
+    func mode(for value: Int) -> Int { return mode() + value }
+}
+struct Default: Mode { let id: Int }
+struct Custom: Mode {
+    let id: Int
+    func mode(for value: Int) -> Int { return value + 1 }
+    func mode() -> Int { return 8 }
+}
+func check(_ value: any Mode) {
+    print(value.mode(), value.mode(for: 4))
+}
+check(Default(id: 1))
+check(Custom(id: 2))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 6\n8 5\n", (r.stdout, r.stderr)
+    invalid = "protocol P { func f() -> Int; func f() -> Int }"
+    r = compiler("--lang=swift", "-e", invalid)
+    assert r.returncode != 0 and "duplicate protocol method" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6354,6 +6381,7 @@ def run_fast_tier(s2_cases):
     check_implicit_generic()
     check_effects_generic()
     check_static_enum()
+    check_protocol_arity()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

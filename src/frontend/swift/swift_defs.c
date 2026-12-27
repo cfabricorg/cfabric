@@ -100,9 +100,9 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
 
 
 
-int sw_methods_find(SwFunc *methods, int nmethods, const char *name) {
+int sw_methods_find(SwFunc *methods, int nmethods, const char *name, int arity) {
     for (int i = 0; i < nmethods; i++)
-        if (!strcmp(methods[i].name, name)) return i;
+        if (methods[i].nparams == arity && !strcmp(methods[i].name, name)) return i;
     return -1;
 }
 
@@ -2092,7 +2092,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
         for (int j = 0; j < base->nmethods; j++) {
             SwFunc *m = &base->methods[j];
             if (m->is_generic) sw_die(pr->decl_line, "inheriting generic methods is unsupported");
-            int k = sw_protocol_method_index(pr, m->name);
+            int k = sw_methods_find(pr->methods, pr->nmethods, m->name, m->nparams);
             if (k >= 0) {
                 SwFunc *prev = &pr->methods[k];
                 if (prev->is_generic || prev->is_mutating != m->is_mutating ||
@@ -2874,7 +2874,9 @@ void sw_protocol_def(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (sw_protocol_method_index(pr, mname) >= 0)
+            int prior = sw_protocol_method_index(pr, mname);
+            if (prior >= 0 && (pr->methods[prior].is_generic ||
+                (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
                 sw_die(mline, "duplicate protocol method '%s'", mname);
             if (pr->nmethods == SW_MAX_PROTO_METHODS)
                 sw_die(mline, "too many methods in protocol '%s'", pr->name);
@@ -3043,12 +3045,12 @@ static void sw_declare_extension(SwiftParser *p) {
         if (mi < 0)
             sw_die(mline, "protocol '%s' has no requirement '%s'", pr->name, mname);
         SwFunc *req = &pr->methods[mi];
-        if (req->has_default)
-            sw_die(mline, "duplicate default implementation of '%s.%s'", pr->name, mname);
+
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
             if (!req->is_generic)
                 sw_die(mline, "default method '%s.%s' does not match the requirement",
                        pr->name, mname);
+            if (req->has_default) sw_die(mline, "duplicate default implementation of '%s.%s'", pr->name, mname);
             int gi = sw_parse_generic_protocol_default(p, pr, req, mname, mline);
             SwGeneric *dg = &p->generics[gi];
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
@@ -3067,6 +3069,9 @@ static void sw_declare_extension(SwiftParser *p) {
         unsigned nparams = 0;
         int ret_type = 0;
         int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
+        mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
+        if (mi >= 0) req = &pr->methods[mi];
+        if (req->has_default) sw_die(mline, "duplicate default implementation of '%s.%s'", pr->name, mname);
         if ((int)nparams != req->nparams || ret_type != req->ret_type ||
             flat != req->flat_arity)
             sw_die(mline, "default method '%s.%s' does not match the requirement",
@@ -3107,6 +3112,8 @@ void sw_collect_extensions(SwiftParser *p) {
             unsigned nparams;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
                                          m->body_line, NULL, NULL, !m->is_mutating);
+            if (sw_methods_find(pr->methods, j, m->name, (int)nparams) >= 0)
+                sw_die(m->body_line, "duplicate protocol method '%s'", m->name);
             if (p->lex.pos != pr->signature_end[j]) sw_die(p->lex.line, "invalid protocol requirement");
             m->nparams = (int)nparams;
             m->has_result = p->sig_has_result;
@@ -4597,8 +4604,8 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
                                      unsigned nparams, int line) {
     IPCore *core = &g_cf.cores[f->core];
     cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "__proto_default_%s_%s",
-             pr->name, f->name);
+    snprintf(core->name, sizeof(core->name), "__proto_default_%s_%s_%u",
+             pr->name, f->name, nparams);
     core->is_defined = true;
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
@@ -4711,6 +4718,8 @@ void sw_extension_functions(SwiftParser *p) {
         unsigned nparams = 0;
         int ret_type = 0;
         (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !req->is_mutating);
+        mi = sw_methods_find(pr->methods, pr->nmethods, mname, (int)nparams);
+        if (mi >= 0) req = &pr->methods[mi];
         req->has_result = p->sig_has_result;
         sw_check_callable_sig(req, ptypes, nparams, ret_type, mline);
         if (!req->has_default)

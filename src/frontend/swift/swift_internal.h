@@ -1028,7 +1028,7 @@ void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g, const char *name, in
 void sw_declare_generic_method(SwiftParser *p, SwFunc *m, const char *name, int owner_kind, int owner_index, int method_index, int is_mutating, int line);
 void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto, const char *kind, const char *name, int line);
 SwFunc *sw_find_getter(SwFunc *methods, int count, const char *name);
-int sw_methods_find(SwFunc *methods, int nmethods, const char *name);
+int sw_methods_find(SwFunc *methods, int nmethods, const char *name, int arity);
 void sw_parse_typealias(SwiftParser *p, int *naliases, char names[][48], int *types, int limit);
 void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm, const char *mname, int is_mutating, int line);
 void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt, SwGenMethod *gm, int line);
