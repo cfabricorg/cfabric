@@ -6016,6 +6016,25 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_binary(p, v, "+", delta, line);
             continue;
         }
+        if (v.type == SW_TYPE_INT && (!strcmp(field, "addingReportingOverflow") ||
+                                      !strcmp(field, "subtractingReportingOverflow"))) {
+            sw_expect_sym(p, "(");
+            uint16_t rhs = sw_int_wire(p, sw_expr(p, 1), field, line);
+            sw_expect_sym(p, ")");
+            int add = field[0] == 'a';
+            uint16_t lhs = v.w[0];
+            uint16_t result = sw_node(add ? OP_ADD : OP_SUB, FLAG_PURE, 0, lhs, rhs, WIRE_NONE, 0);
+            /* Overflow flips the sign of lhs. For addition the result
+             * differs from both inputs, for subtraction the inputs differ. */
+            uint16_t a = sw_node(OP_XOR, FLAG_PURE, 0, lhs, result, WIRE_NONE, 0);
+            uint16_t b = sw_node(OP_XOR, FLAG_PURE, 0, rhs, add ? result : lhs, WIRE_NONE, 0);
+            uint16_t bits = sw_node(OP_AND, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+            int types[] = {SW_TYPE_INT, SW_TYPE_BOOL};
+            char labels[][48] = {"partialValue", "overflow"};
+            v = (SwVal){.type = sw_tuple_type(p, types, labels, 2, line), .n = 2,
+                        .w = {result, sw_compare(CC_LT, bits, sw_const(0))}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CLOCK && !strcmp(field, "now")) {
             v = sw_clock_now(p, line);
             continue;

@@ -11306,6 +11306,27 @@ print(empty.first == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_int_overflow():
+    source = r"""func check(_ value: Int, _ delta: Int) {
+    let sum = value.addingReportingOverflow(delta)
+    print(sum.overflow)
+    print(sum.partialValue)
+}
+check(Int.max, 1)
+check(Int.min, -1)
+check(Int.min, Int.max)
+let (partial, overflow) = Int.min.subtractingReportingOverflow(1)
+print(partial == Int.max)
+print(overflow)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n-9223372036854775808\ntrue\n9223372036854775807\nfalse\n-1\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14831,6 +14852,7 @@ def run_fast_tier(s2_cases):
     check_dictionary_contains()
     check_enum_transform()
     check_set_first()
+    check_int_overflow()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
