@@ -11095,6 +11095,20 @@ print(items.contains(where: \.done))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_split_trailing():
+    source = r"""let text = ",one,é\n\nthree,"
+let parts = text.split { $0 == "\n" || $0 == "," }.map(String.init)
+print(parts.joined(separator: "|"))
+print(text.split { $0 == "," }.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "one|é|three\n2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14609,6 +14623,7 @@ def run_fast_tier(s2_cases):
     check_cocoa_error()
     check_file_cocoa()
     check_predicate_keypaths()
+    check_split_trailing()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

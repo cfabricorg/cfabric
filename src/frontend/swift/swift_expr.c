@@ -4941,7 +4941,8 @@ static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int lin
 
 static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) {
     int path = p->types[s.type].kind == SW_T_URL;
-    if (!path) sw_expect_sym(p, "(");
+    int trailing = !path && !components && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{");
+    if (!path && !trailing) sw_expect_sym(p, "(");
     uint16_t separator = WIRE_NONE, limit = WIRE_NONE, omit = WIRE_NONE;
     SwLexer predicate = {0};
     SwVal delimiter = {0};
@@ -4961,9 +4962,11 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
             sw_next(&p->lex);
         } else delimiter = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
         omit = sw_const(0);
-    } else if (!strcmp(p->lex.t.text, "whereSeparator")) {
-        sw_next(&p->lex);
-        sw_expect_sym(p, ":");
+    } else if (trailing || !strcmp(p->lex.t.text, "whereSeparator")) {
+        if (!trailing) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+        }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
             predicate = p->lex;
             sw_skip_block(p);
@@ -4988,7 +4991,7 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
             } else omit = sw_bool_wire(p, arg, "omittingEmptySubsequences", line);
         }
     }
-    if (!path) sw_expect_sym(p, ")");
+    if (!path && !trailing) sw_expect_sym(p, ")");
     /* A count-only consumer needs no array of substring descriptors. */
     SwLexer look = p->lex;
     int counting = sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "count");
