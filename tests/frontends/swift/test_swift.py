@@ -6096,6 +6096,25 @@ print(response.statusCode, redirect(response))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_http_headers():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let url = URL(fileURLWithPath: "/tmp/example")
+let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil,
+    headerFields: ["Location": "/next", "X-Test": "ok"])!
+print(response.value(forHTTPHeaderField: "location") ?? "-")
+print(response.value(forHTTPHeaderField: "X-Test") ?? "-")
+print(response.value(forHTTPHeaderField: "Missing") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "/next\nok\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9333,6 +9352,7 @@ def run_fast_tier(s2_cases):
     check_form_index()
     check_optional_accumulation()
     check_http_status()
+    check_http_headers()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

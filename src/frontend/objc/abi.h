@@ -37,6 +37,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"terminationStatus", NULL, 'i', "", false},
         {"processIdentifier", NULL, 'i', "", false},
         {"initWithURL:statusCode:HTTPVersion:headerFields:", NULL, '@', "@q@@", false},
+        {"setObject:forKey:", NULL, 'v', "@@", false},
+        {"valueForHTTPHeaderField:", NULL, '@', "@", false},
         {"statusCode", NULL, 'q', "", false},
         {"dataTaskWithURL:", NULL, '@', "@", false},
         {"taskIdentifier", NULL, 'Q', "", false},

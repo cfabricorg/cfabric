@@ -669,6 +669,61 @@ static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line) {
     return url;
 }
 
+static uint16_t sw_http_headers(SwiftParser *p, SwVal headers, int line) {
+    if (headers.type == SW_TYPE_NIL) return sw_const(0);
+    int type = sw_dict_type(p, SW_TYPE_STRING, SW_TYPE_STRING, line);
+    headers = sw_convert(p, headers, type, line);
+    uint16_t dict = sw_objc_new(p, "NSMutableDictionary");
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, headers.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    /* Each entry contains two pointer/length pairs, key first. */
+    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(4), WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, headers.w[0], offset, line);
+    uint16_t args[2];
+    for (int j = 0; j < 2; j++) {
+        SwVal text = {.type = SW_TYPE_STRING, .n = 2};
+        for (int k = 0; k < 2; k++)
+            text.w[k] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 16*j + 8*k);
+        args[1-j] = sw_nsstring_object(p, text, line);
+    }
+    sw_objc_send(p, NULL, "setObject:forKey:", dict, args, 2);
+    sw_objc_reference(p, args[0], 0);
+    sw_objc_reference(p, args[1], 0);
+    sw_write_slot(slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return dict;
+}
+
+static SwVal sw_response_header(SwiftParser *p, SwVal response, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "forHTTPHeaderField");
+    SwVal key = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t name = sw_nsstring_object(p, key, line);
+    uint16_t text = sw_objc_send(p, NULL, "valueForHTTPHeaderField:", response.w[0], &name, 1);
+    sw_objc_reference(p, name, 0);
+    uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, text, sw_const(0), WIRE_NONE, 0);
+    unsigned ptr = sw_new_slot(p->core), len = sw_new_slot(p->core);
+    sw_write_slot(ptr, sw_const(0));
+    sw_write_slot(len, sw_const(0));
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
+    SwVal value = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    sw_write_slot(ptr, value.w[0]);
+    sw_write_slot(len, value.w[1]);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), .n = 3,
+                   .w = {found, sw_read_slot(ptr), sw_read_slot(len)}};
+}
+
 static SwVal sw_http_response(SwiftParser *p, int line) {
     sw_foundation_label(p, "url");
     SwVal input = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_URL, 0, 0), line);
@@ -683,15 +738,16 @@ static SwVal sw_http_response(SwiftParser *p, int line) {
     sw_expect_sym(p, ",");
     sw_foundation_label(p, "headerFields");
     SwVal headers = sw_expr(p, 1);
-    if (headers.type != SW_TYPE_NIL) sw_die(line, "expected nil HTTP headers");
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t url = sw_foundation_file_url(p, input, line);
     uint16_t protocol = version.type == SW_TYPE_NIL ? sw_const(0) : sw_nsstring_object(p, version, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSHTTPURLResponse");
     uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
-    uint16_t args[] = {url, code.w[0], protocol, sw_const(0)};
+    uint16_t fields = sw_http_headers(p, headers, line);
+    uint16_t args[] = {url, code.w[0], protocol, fields};
     obj = sw_objc_send(p, NULL, "initWithURL:statusCode:HTTPVersion:headerFields:", obj, args, 4);
+    if (headers.type != SW_TYPE_NIL) sw_objc_reference(p, fields, 0);
     if (version.type != SW_TYPE_NIL) sw_objc_reference(p, protocol, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     int type = sw_type_intern(p, SW_T_HTTP_RESPONSE, 0, 0);

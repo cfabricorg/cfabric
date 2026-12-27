@@ -4187,6 +4187,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_date_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_HTTP_RESPONSE && !strcmp(field, "value")) {
+            v = sw_response_header(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_HTTP_RESPONSE && !strcmp(field, "statusCode")) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, "statusCode", v.w[0], NULL, 0)}};
             continue;
