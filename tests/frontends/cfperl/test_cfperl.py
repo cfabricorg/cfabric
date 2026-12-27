@@ -8,6 +8,7 @@ fail with a diagnostic rather than silently misbehave.
 """
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -159,6 +160,25 @@ def check_modules(tmp):
     assert subprocess.check_output([exe], cwd=root, text=True, timeout=10) == "lib order 7 42"
     count += 1
     return count
+
+
+def check_socket(tmp):
+    examples = ROOT / "examples/cfperl"
+    obj = Path(tmp) / "client.o"
+    exe = Path(tmp) / "client"
+    r = compiler("-c", "-o", obj, examples / "client.pl")
+    assert r.returncode == 0, r.stderr
+    subprocess.run([os.environ.get("CC", "cc"), examples / "inet.c", obj, "-o", exe], check=True)
+    # Sandboxed builds can still check compilation and linkage.
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            probe.listen(1)
+    except PermissionError:
+        print("cfperl: skipping loopback execution (permission denied)")
+        return 1
+    assert subprocess.check_output([exe], timeout=10) == b"echo: hello\n"
+    return 2
 
 
 def check(tmp):
@@ -1736,7 +1756,7 @@ def check(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
-        n = check_modules(tmp) + check(tmp)
+        n = check_modules(tmp) + check_socket(tmp) + check(tmp)
     print(f"cfperl: {n} checks passed")
     return 0
 

@@ -30,6 +30,8 @@ Start with [hello.pl](../examples/cfperl/hello.pl) or try
 | [objects.pl](../examples/cfperl/objects.pl) | Inherit a constructor, override a method and chain calls |
 | [shell.pl](../examples/cfperl/shell.pl) | Run a command, capture output and check the exit status |
 | [extern.pl](../examples/cfperl/extern.pl) | Pass C strings and directory handles and read fields of a borrowed C structure |
+| [spacer.pl](../examples/cfperl/spacer.pl) | [Load an installed CPAN module](#reusing-cpan-source) |
+| [client.pl](../examples/cfperl/client.pl) | [Exchange a line over TCP](#loopback-socket-example) using a native adapter |
 | [pipe.pl](../examples/cfperl/pipe.pl) | Read a subprocess byte by byte through libc |
 
 ## What the subset covers
@@ -531,6 +533,25 @@ copy. A returned string is copied immediately and a null pointer becomes
 `undef`. Use a C adapter for output buffers or library-owned resources.
 Raw pointers, extern structs and 64-bit integer declarations require the
 direct IR path.
+
+### Loopback socket example
+
+[client.pl](../examples/cfperl/client.pl) starts a server on an ephemeral
+port, connects, accepts a peer and checks the echo. Run from the repo root.
+
+```sh
+./cfabric -c -o /tmp/client.o examples/cfperl/client.pl
+cc /tmp/client.o examples/cfperl/inet.c -o /tmp/client
+/tmp/client
+perl -Iexamples/cfperl examples/cfperl/client.pl
+# Both print "echo: hello"
+```
+
+Under stock Perl, [iosocketinet.pm](../examples/cfperl/iosocketinet.pm)
+loads the original `IO::Socket::INET`. Under CFPerl it implements just the
+methods used here with a [POSIX adapter](../examples/cfperl/inet.c).
+The adapter accepts IPv4 loopback only and reads newline-terminated text
+of up to 1,023 bytes including the newline. Close each socket explicitly.
 
 ### POD and portable scripts
 
