@@ -21,6 +21,7 @@
 #include "util.h"
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1877,6 +1878,7 @@ static void add_tu(const char *dir, const char *srcbase_o, const char *comp_base
     int have_c = file_exists_under(rel_src);
     int have_s = file_exists_under(rel_asm);
     if (!have_c && !have_s) {
+        fprintf(stderr, "cfpkg kernel: warning: no source for %s (missing generated file?)\n", rel_obj);
         free(stem);
         return;
     }
@@ -2486,9 +2488,443 @@ static int config_int_value(const char *name, long fallback) {
     return (int)value;
 }
 
+/* ------------------------------------------------------------------ */
+/* additional generated files: orc_hash.h, crc32table.h, inat-tables.c, */
+/* usr/initramfs_inc_data                                              */
+
+static void sha1_block(uint32_t state[5], const unsigned char *data) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++)
+        w[i] = ((uint32_t)data[i * 4] << 24) | ((uint32_t)data[i * 4 + 1] << 16) |
+               ((uint32_t)data[i * 4 + 2] << 8) | data[i * 4 + 3];
+    for (int i = 16; i < 80; i++) {
+        uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+        w[i] = (x << 1) | (x >> 31);
+    }
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+        else { f = b ^ c ^ d; k = 0xca62c1d6; }
+        uint32_t tmp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+        e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = tmp;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e;
+}
+
+static void sha1_compute(const unsigned char *data, size_t len, unsigned char digest[20]) {
+    uint32_t state[5] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0};
+    unsigned char block[128];
+    size_t full = len / 64 * 64;
+    for (size_t off = 0; off < full; off += 64) sha1_block(state, data + off);
+    size_t rem = len - full;
+    memcpy(block, data + full, rem);
+    block[rem++] = 0x80;
+    if (rem > 56) {
+        memset(block + rem, 0, 128 - rem);
+        sha1_block(state, block);
+        memset(block, 0, 64);
+    } else {
+        memset(block + rem, 0, 56 - rem);
+    }
+    uint64_t bits = (uint64_t)len * 8;
+    for (int i = 0; i < 8; i++) block[56 + i] = (unsigned char)(bits >> (56 - i * 8));
+    sha1_block(state, block);
+    for (int i = 0; i < 5; i++) {
+        digest[i * 4] = (unsigned char)(state[i] >> 24);
+        digest[i * 4 + 1] = (unsigned char)(state[i] >> 16);
+        digest[i * 4 + 2] = (unsigned char)(state[i] >> 8);
+        digest[i * 4 + 3] = (unsigned char)state[i];
+    }
+}
+
+static int gen_orc_hash_h(const char *srcdir) {
+    char path[CFPKG_PATH_MAX];
+    unsigned char *data = NULL;
+    size_t length = 0;
+    snprintf(path, sizeof(path), "%s/arch/x86/include/asm/orc_types.h", srcdir);
+    if (read_whole(path, &data, &length) != 0) return -1;
+    Buf input = {0};
+    int in_struct = 0;
+    char *cursor = (char *)data;
+    char *end = cursor + length;
+    while (cursor < end) {
+        char *line_end = memchr(cursor, '\n', (size_t)(end - cursor));
+        size_t len = line_end ? (size_t)(line_end - cursor) : (size_t)(end - cursor);
+        int take = 0;
+        if (len >= 16 && !strncmp(cursor, "#define ORC_REG_", 16)) take = 1;
+        else if (len >= 17 && !strncmp(cursor, "#define ORC_TYPE_", 17)) take = 1;
+        else if (len >= 18 && !strncmp(cursor, "struct orc_entry {", 18)) {
+            take = 1;
+            in_struct = 1;
+        } else if (in_struct) {
+            take = 1;
+            if (cursor[0] == '}') in_struct = 0;
+        }
+        if (take) {
+            buf_put(&input, cursor, len);
+            buf_put(&input, "\n", 1);
+        }
+        cursor = line_end ? line_end + 1 : end;
+    }
+    free(data);
+    unsigned char digest[20];
+    sha1_compute(input.data, input.len, digest);
+    free(input.data);
+    Buf out = {0};
+    buf_puts(&out, "#define ORC_HASH ");
+    char byte_str[8];
+    for (int i = 0; i < 20; i++) {
+        snprintf(byte_str, sizeof(byte_str), "0x%02x,", digest[i]);
+        buf_puts(&out, byte_str);
+    }
+    buf_puts(&out, "\n");
+    int rc = write_generated(g_srcdir, "arch/x86/include/generated/asm/orc_hash.h", out.data, out.len);
+    free(out.data);
+    return rc;
+}
+
+static int run_in_dir_capture(char *const argv[], const char *dir, const char *out_path);
+
+static int gen_crc32table_h(const char *srcdir) {
+    char *argv[16];
+    int argc = 0;
+    argv[argc++] = "gcc";
+    argv[argc++] = "-O2";
+    argv[argc++] = "-Ilib";
+    argv[argc++] = "-o";
+    argv[argc++] = "lib/gen_crc32table";
+    argv[argc++] = "lib/gen_crc32table.c";
+    argv[argc] = NULL;
+    if (run_in_dir(argv, srcdir) != 0) {
+        fprintf(stderr, "cfpkg kernel: building lib/gen_crc32table failed\n");
+        return -1;
+    }
+    char *run_argv[2] = {"lib/gen_crc32table", NULL};
+    return run_in_dir_capture(run_argv, srcdir, "lib/crc32table.h");
+}
+
+static int gen_inat_tables(const char *srcdir) {
+    char *argv[8];
+    int argc = 0;
+    argv[argc++] = "awk";
+    argv[argc++] = "-f";
+    argv[argc++] = "arch/x86/tools/gen-insn-attr-x86.awk";
+    argv[argc++] = "arch/x86/lib/x86-opcode-map.txt";
+    argv[argc] = NULL;
+    return run_in_dir_capture(argv, srcdir, "arch/x86/lib/inat-tables.c");
+}
+
+static void newc_pad(Buf *out, size_t *offset) {
+    while (*offset & 3) {
+        buf_put(out, "\0", 1);
+        (*offset)++;
+    }
+}
+
+static void newc_entry(Buf *out, size_t *offset, unsigned ino, unsigned mode,
+                       unsigned uid, unsigned gid, unsigned long long mtime,
+                       unsigned filesize, unsigned rmajor, unsigned rminor,
+                       const char *name) {
+    char header[128];
+    snprintf(header, sizeof(header),
+             "070701%08X%08X%08X%08X%08X%08lX%08X%08X%08X%08X%08X%08X%08X",
+             ino, mode, uid, gid, 1, (unsigned long)mtime, filesize,
+             3, 1, rmajor, rminor, (unsigned)strlen(name) + 1, 0);
+    buf_puts(out, header);
+    *offset += 110;
+    buf_puts(out, name);
+    buf_put(out, "\0", 1);
+    *offset += strlen(name) + 1;
+    newc_pad(out, offset);
+}
+
+static int gen_initramfs_inc(const char *srcdir) {
+    /* Only the empty-source default list is supported for now. */
+    {
+        char *data = NULL;
+        size_t length = 0;
+        char error[512];
+        char path[CFPKG_PATH_MAX];
+        snprintf(path, sizeof(path), "%s/.config", srcdir);
+        if (cfpkg_read_file(path, &data, &length, error, sizeof(error)) != 0) return -1;
+        const char *hit = strstr(data, "CONFIG_INITRAMFS_SOURCE=");
+        int nonempty = 0;
+        if (hit) {
+            const char *v = hit + strlen("CONFIG_INITRAMFS_SOURCE=");
+            if (*v == '"' && v[1] != '"') nonempty = 1;
+            else if (*v != '"' && *v != '\n' && *v != '\0') nonempty = 1;
+        }
+        free(data);
+        if (nonempty) {
+            fprintf(stderr,
+                    "cfpkg kernel: non-empty CONFIG_INITRAMFS_SOURCE is not implemented yet\n");
+            return -1;
+        }
+    }
+    char list_path[CFPKG_PATH_MAX];
+    unsigned char *list = NULL;
+    size_t list_len = 0;
+    snprintf(list_path, sizeof(list_path), "%s/usr/default_cpio_list", srcdir);
+    if (read_whole(list_path, &list, &list_len) != 0) return -1;
+    Buf out = {0};
+    size_t offset = 0;
+    unsigned ino = 1;
+    char *cursor = (char *)list;
+    char *end = cursor + list_len;
+    while (cursor < end) {
+        char *line_end = memchr(cursor, '\n', (size_t)(end - cursor));
+        size_t len = line_end ? (size_t)(line_end - cursor) : (size_t)(end - cursor);
+        char *text = xstrndup(cursor, len);
+        cursor = line_end ? line_end + 1 : end;
+        int nw = 0;
+        char **words = split_words(text, &nw);
+        free(text);
+        if (nw >= 5 && words[0][0] != '#') {
+            const char *type = words[0];
+            const char *name = words[1][0] == '/' ? words[1] + 1 : words[1];
+            unsigned mode = (unsigned)strtoul(words[2], NULL, 8);
+            unsigned uid = (unsigned)strtoul(words[3], NULL, 10);
+            unsigned gid = (unsigned)strtoul(words[4], NULL, 10);
+            if (!strcmp(type, "dir")) {
+                newc_entry(&out, &offset, ino++, 0040000 | mode, uid, gid, 0, 0, 0, 0, name);
+            } else if (!strcmp(type, "nod") && nw >= 7) {
+                unsigned rmajor = (unsigned)strtoul(words[5], NULL, 10);
+                unsigned rminor = (unsigned)strtoul(words[6], NULL, 10);
+                newc_entry(&out, &offset, ino++, 0020000 | mode, uid, gid, 0, 0, rmajor, rminor, name);
+            } else {
+                fprintf(stderr, "cfpkg kernel: unsupported default_cpio_list entry '%s'\n", type);
+                free_words(words, nw);
+                free(list);
+                free(out.data);
+                return -1;
+            }
+        }
+        free_words(words, nw);
+    }
+    free(list);
+    {
+        const char *name = "TRAILER!!!";
+        char header[128];
+        snprintf(header, sizeof(header),
+                 "070701%08X%08X%08X%08X%08X%08lX%08X%08X%08X%08X%08X%08X%08X",
+                 0, 0, 0, 0, 1, (unsigned long)0, 0, 0, 0, 0, 0,
+                 (unsigned)strlen(name) + 1, 0);
+        buf_puts(&out, header);
+        offset += 110;
+        buf_puts(&out, name);
+        buf_put(&out, "\0", 1);
+        offset += strlen(name) + 1;
+        newc_pad(&out, &offset);
+        while (offset % 512) {
+            buf_put(&out, "\0", 1);
+            offset++;
+        }
+    }
+    int rc = write_generated(srcdir, "usr/initramfs_inc_data", out.data, out.len);
+    free(out.data);
+    return rc;
+}
+
+
+
+static int copy_file_bytes(const char *src, const char *dst) {
+    unsigned char *data = NULL;
+    size_t length = 0;
+    if (read_whole(src, &data, &length) != 0) return -1;
+    int rc = write_whole(dst, data, length);
+    free(data);
+    return rc;
+}
+
+/* kbuild's shipped-file rule: copy <name>_shipped to <name> when the
+ * target is missing (distclean removes the copies). */
+static int gen_shipped_copies(const char *srcdir) {
+    char **stack = NULL;
+    size_t n_stack = 0, cap_stack = 0;
+    stack = (char **)malloc(256 * sizeof(char *));
+    if (!stack) exit(1);
+    cap_stack = 256;
+    stack[n_stack++] = xstrdup(srcdir);
+    int rc = 0;
+    while (n_stack && rc == 0) {
+        char *dir = stack[--n_stack];
+        DIR *dh = opendir(dir);
+        if (!dh) {
+            free(dir);
+            continue;
+        }
+        struct dirent *ent;
+        while ((ent = readdir(dh)) != NULL) {
+            if (ent->d_name[0] == '.') continue;
+            char child[CFPKG_PATH_MAX];
+            int written = snprintf(child, sizeof(child), "%s/%s", dir, ent->d_name);
+            if (written < 0 || (size_t)written >= sizeof(child)) continue;
+            struct stat st;
+            if (stat(child, &st) != 0) continue;
+            if (S_ISDIR(st.st_mode)) {
+                if (n_stack >= cap_stack) {
+                    cap_stack *= 2;
+                    stack = (char **)realloc(stack, cap_stack * sizeof(char *));
+                    if (!stack) exit(1);
+                }
+                stack[n_stack++] = xstrdup(child);
+            } else if (S_ISREG(st.st_mode)) {
+                size_t nlen = strlen(ent->d_name);
+                if (nlen > 8 && !strcmp(ent->d_name + nlen - 8, "_shipped")) {
+                    char dst[CFPKG_PATH_MAX];
+                    snprintf(dst, sizeof(dst), "%s/%.*s", dir, (int)(nlen - 8), ent->d_name);
+                    if (!cfpkg_is_regular_file(dst)) {
+                        if (copy_file_bytes(child, dst) != 0) {
+                            rc = -1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        closedir(dh);
+        free(dir);
+    }
+    while (n_stack) free(stack[--n_stack]);
+    free(stack);
+    return rc;
+}
+
+static int gen_vt_tables(const char *srcdir) {
+    /* consolemap_deftbl.c via conmakehash hostprog (tree source) */
+    {
+        char *argv[16];
+        int argc = 0;
+        argv[argc++] = "gcc";
+        argv[argc++] = "-O2";
+        argv[argc++] = "-o";
+        argv[argc++] = "drivers/tty/vt/conmakehash";
+        argv[argc++] = "drivers/tty/vt/conmakehash.c";
+        argv[argc] = NULL;
+        if (run_in_dir(argv, srcdir) != 0) {
+            fprintf(stderr, "cfpkg kernel: building conmakehash failed\n");
+            return -1;
+        }
+        char *rargv[4];
+        rargv[0] = "drivers/tty/vt/conmakehash";
+        rargv[1] = "drivers/tty/vt/cp437.uni";
+        rargv[2] = NULL;
+        if (run_in_dir_capture(rargv, srcdir, "drivers/tty/vt/consolemap_deftbl.c") != 0) {
+            fprintf(stderr, "cfpkg kernel: generating consolemap_deftbl.c failed\n");
+            return -1;
+        }
+    }
+    /* defkeymap.c from the shipped source (kbuild _shipped rule) */
+    {
+        char dst[CFPKG_PATH_MAX];
+        snprintf(dst, sizeof(dst), "%s/drivers/tty/vt/defkeymap.c", srcdir);
+        if (!cfpkg_is_regular_file(dst)) {
+            char srcpath[CFPKG_PATH_MAX];
+            unsigned char *data = NULL;
+            size_t length = 0;
+            snprintf(srcpath, sizeof(srcpath), "%s/drivers/tty/vt/defkeymap.c_shipped", srcdir);
+            if (read_whole(srcpath, &data, &length) != 0) return -1;
+            int rc = write_whole(dst, data, length);
+            free(data);
+            if (rc != 0) return -1;
+        }
+    }
+    return 0;
+}
+
+
+static int gen_capflags(const char *srcdir) {
+    char *argv[8];
+    int argc = 0;
+    argv[argc++] = "sh";
+    argv[argc++] = "arch/x86/kernel/cpu/mkcapflags.sh";
+    argv[argc++] = "arch/x86/kernel/cpu/capflags.c";
+    argv[argc++] = "arch/x86/include/asm/cpufeatures.h";
+    argv[argc++] = "arch/x86/include/asm/vmxfeatures.h";
+    argv[argc] = NULL;
+    if (run_in_dir(argv, srcdir) != 0) {
+        fprintf(stderr, "cfpkg kernel: generating capflags.c failed\n");
+        return -1;
+    }
+    return 0;
+}
+
 static int gen_kernel_headers(const char *srcdir) {
     char error[512];
     (void)error;
+    /* syscall headers */
+    {
+        const char *tbl32 = "arch/x86/entry/syscalls/syscall_32.tbl";
+        const char *tbl64 = "arch/x86/entry/syscalls/syscall_64.tbl";
+        const char *abis_i386[] = {"i386"};
+        const char *abis_64[] = {"common", "64"};
+        const char *abis_x32[] = {"common", "x32"};
+        const char *abis_x32_only[] = {"x32"};
+        char p32[CFPKG_PATH_MAX], p64[CFPKG_PATH_MAX];
+        snprintf(p32, sizeof(p32), "%s/%s", srcdir, tbl32);
+        snprintf(p64, sizeof(p64), "%s/%s", srcdir, tbl64);
+        struct {
+            const char *tbl;
+            const char *const *abis;
+            int nabis;
+            const char *offset;
+            const char *prefix;
+            const char *out;
+            int systbl;
+        } jobs[] = {
+            {p32, abis_i386, 1, NULL, "", "arch/x86/include/generated/uapi/asm/unistd_32.h", 0},
+            {p64, abis_64, 2, NULL, "", "arch/x86/include/generated/uapi/asm/unistd_64.h", 0},
+            {p64, abis_x32, 2, "__X32_SYSCALL_BIT", "", "arch/x86/include/generated/uapi/asm/unistd_x32.h", 0},
+            {p64, abis_x32_only, 1, NULL, "x32_", "arch/x86/include/generated/asm/unistd_64_x32.h", 0},
+            {p32, abis_i386, 1, NULL, "ia32_", "arch/x86/include/generated/asm/unistd_32_ia32.h", 0},
+            {p32, abis_i386, 1, NULL, NULL, "arch/x86/include/generated/asm/syscalls_32.h", 1},
+            {p64, abis_64, 2, NULL, NULL, "arch/x86/include/generated/asm/syscalls_64.h", 1},
+        };
+        for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); i++) {
+            int rc = jobs[i].systbl
+                ? gen_systbl(jobs[i].tbl, jobs[i].abis, jobs[i].nabis, jobs[i].out)
+                : gen_syshdr(jobs[i].tbl, jobs[i].abis, jobs[i].nabis,
+                             jobs[i].offset, jobs[i].prefix ? jobs[i].prefix : "", jobs[i].out);
+            if (rc != 0) return -1;
+        }
+        if (mv_find("CONFIG_X86_X32_ABI")) {
+            if (gen_systbl(p64, abis_x32, 2, "arch/x86/include/generated/asm/syscalls_x32.h") != 0)
+                return -1;
+        }
+        if (mv_find("CONFIG_XEN")) {
+            fprintf(stderr, "cfpkg kernel: CONFIG_XEN hypercall header generation is not implemented yet\n");
+            return -1;
+        }
+    }
+    /* asm-generic wrappers */
+    if (gen_asm_wrappers(srcdir, "arch/x86/include/asm/Kbuild", "arch/x86/include/asm",
+                         "arch/x86/include/generated/asm", "include/asm-generic/Kbuild") != 0)
+        return -1;
+    if (gen_asm_wrappers(srcdir, "arch/x86/include/uapi/asm/Kbuild", "arch/x86/include/uapi/asm",
+                         "arch/x86/include/generated/uapi/asm", "include/uapi/asm-generic/Kbuild") != 0)
+        return -1;
+    if (gen_orc_hash_h(srcdir) != 0) {
+        fprintf(stderr, "cfpkg kernel: generating orc_hash.h failed\n");
+        return -1;
+    }
+    if (gen_crc32table_h(srcdir) != 0) {
+        fprintf(stderr, "cfpkg kernel: generating crc32table.h failed\n");
+        return -1;
+    }
+    if (gen_inat_tables(srcdir) != 0) {
+        fprintf(stderr, "cfpkg kernel: generating inat-tables.c failed\n");
+        return -1;
+    }
+    if (gen_initramfs_inc(srcdir) != 0) return -1;
+    if (gen_shipped_copies(srcdir) != 0) {
+        fprintf(stderr, "cfpkg kernel: copying *_shipped files failed\n");
+        return -1;
+    }
+    if (gen_vt_tables(srcdir) != 0) return -1;
+    if (gen_capflags(srcdir) != 0) return -1;
     /* bounds.h / asm-offsets.h via gcc -S + sed-offsets extraction */
     if (compile_asm_to(srcdir, "kernel/bounds.c", "kernel/bounds.s") != 0) return -1;
     {
@@ -2500,6 +2936,14 @@ static int gen_kernel_headers(const char *srcdir) {
             return -1;
         }
         int rc = write_generated(srcdir, "include/generated/bounds.h", out.data, out.len);
+        free(out.data);
+        if (rc != 0) return -1;
+    }
+    /* timeconst.h */
+    {
+        Buf out = {0};
+        gen_timeconst_text((uint64_t)config_int_value("HZ", 250), &out);
+        int rc = write_generated(srcdir, "include/generated/timeconst.h", out.data, out.len);
         free(out.data);
         if (rc != 0) return -1;
     }
@@ -2515,14 +2959,6 @@ static int gen_kernel_headers(const char *srcdir) {
             return -1;
         }
         int rc = write_generated(srcdir, "include/generated/asm-offsets.h", out.data, out.len);
-        free(out.data);
-        if (rc != 0) return -1;
-    }
-    /* timeconst.h */
-    {
-        Buf out = {0};
-        gen_timeconst_text((uint64_t)config_int_value("HZ", 250), &out);
-        int rc = write_generated(srcdir, "include/generated/timeconst.h", out.data, out.len);
         free(out.data);
         if (rc != 0) return -1;
     }
@@ -2698,57 +3134,6 @@ static int gen_kernel_headers(const char *srcdir) {
         free(out.data);
         if (rc != 0) return -1;
     }
-    /* syscall headers */
-    {
-        const char *tbl32 = "arch/x86/entry/syscalls/syscall_32.tbl";
-        const char *tbl64 = "arch/x86/entry/syscalls/syscall_64.tbl";
-        const char *abis_i386[] = {"i386"};
-        const char *abis_64[] = {"common", "64"};
-        const char *abis_x32[] = {"common", "x32"};
-        const char *abis_x32_only[] = {"x32"};
-        char p32[CFPKG_PATH_MAX], p64[CFPKG_PATH_MAX];
-        snprintf(p32, sizeof(p32), "%s/%s", srcdir, tbl32);
-        snprintf(p64, sizeof(p64), "%s/%s", srcdir, tbl64);
-        struct {
-            const char *tbl;
-            const char *const *abis;
-            int nabis;
-            const char *offset;
-            const char *prefix;
-            const char *out;
-            int systbl;
-        } jobs[] = {
-            {p32, abis_i386, 1, NULL, "", "arch/x86/include/generated/uapi/asm/unistd_32.h", 0},
-            {p64, abis_64, 2, NULL, "", "arch/x86/include/generated/uapi/asm/unistd_64.h", 0},
-            {p64, abis_x32, 2, "__X32_SYSCALL_BIT", "", "arch/x86/include/generated/uapi/asm/unistd_x32.h", 0},
-            {p64, abis_x32_only, 1, NULL, "x32_", "arch/x86/include/generated/asm/unistd_64_x32.h", 0},
-            {p32, abis_i386, 1, NULL, "ia32_", "arch/x86/include/generated/asm/unistd_32_ia32.h", 0},
-            {p32, abis_i386, 1, NULL, NULL, "arch/x86/include/generated/asm/syscalls_32.h", 1},
-            {p64, abis_64, 2, NULL, NULL, "arch/x86/include/generated/asm/syscalls_64.h", 1},
-        };
-        for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); i++) {
-            int rc = jobs[i].systbl
-                ? gen_systbl(jobs[i].tbl, jobs[i].abis, jobs[i].nabis, jobs[i].out)
-                : gen_syshdr(jobs[i].tbl, jobs[i].abis, jobs[i].nabis,
-                             jobs[i].offset, jobs[i].prefix ? jobs[i].prefix : "", jobs[i].out);
-            if (rc != 0) return -1;
-        }
-        if (mv_find("CONFIG_X86_X32_ABI")) {
-            if (gen_systbl(p64, abis_x32, 2, "arch/x86/include/generated/asm/syscalls_x32.h") != 0)
-                return -1;
-        }
-        if (mv_find("CONFIG_XEN")) {
-            fprintf(stderr, "cfpkg kernel: CONFIG_XEN hypercall header generation is not implemented yet\n");
-            return -1;
-        }
-    }
-    /* asm-generic wrappers */
-    if (gen_asm_wrappers(srcdir, "arch/x86/include/asm/Kbuild", "arch/x86/include/asm",
-                         "arch/x86/include/generated/asm", "include/asm-generic/Kbuild") != 0)
-        return -1;
-    if (gen_asm_wrappers(srcdir, "arch/x86/include/uapi/asm/Kbuild", "arch/x86/include/uapi/asm",
-                         "arch/x86/include/generated/uapi/asm", "include/uapi/asm-generic/Kbuild") != 0)
-        return -1;
     return 0;
 }
 

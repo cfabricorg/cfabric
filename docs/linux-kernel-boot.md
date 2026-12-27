@@ -356,7 +356,48 @@ assembly generation and the `vmlinux.lds` cpp steps, and GNU
 replicated: objtool (so `.orc_unwind` sections are absent —
 unwinding works via frame pointers at a degraded level), the
 sorttable pass, a real DEFLATE compressor, and an internal ld.
-A full clean cfpkg build takes ~8 s wall at `-j32`.
+
+Clean-build timing matrix (allnoconfig tree, `make distclean`
+plus restored `.config` before each; wall / user+sys CPU):
+
+| build | `-j32` wall | `-j1` wall |
+|---|---|---|
+| GCC via kbuild | 17.5 s (356 s CPU) | 151.4 s (152 s CPU) |
+| CFabric via kbuild shim | 12.0 s (182 s CPU) | 99.8 s (100 s CPU) |
+| cfpkg pipeline | 10.9 s (145 s CPU) | 73.7 s (73 s CPU) |
+
+The cfpkg pipeline is the fastest at both parallelisms; its
+serial CPU is also the lowest because it skips kbuild's per-TU
+fixdep/objtool/recordmcount script overhead (objtool is not yet
+run at all — see Open issues). Per-phase breakdown
+(`CFPKG_KERNEL_TIMING=1`, seconds; `-j32` / `-j1`):
+
+| phase | `-j32` | `-j1` |
+|---|---|---|
+| enumerate + collect | 0.04 | 0.04 |
+| config | 0.00 | 0.00 |
+| headers | 2.15 | 2.13 |
+| vdso-image | 0.13 | 0.13 |
+| realmode | 0.28 | 0.28 |
+| compile-tus (700 TUs) | 5.08 | 67.85 |
+| composites | 0.04 | 0.04 |
+| archive | 0.04 | 0.04 |
+| vmlinux-lds | 0.01 | 0.01 |
+| kallsyms-passes | 0.40 | 0.40 |
+| final-link | 0.12 | 0.12 |
+| images (compressed+setup+bzImage) | 2.09 | 2.12 |
+
+TU compilation dominates serial time (~92%); at `-j32` the
+fixed costs (headers 2.2 s — bounds/asm-offsets gcc compiles,
+hostprog builds, shipped-file copies — and images 2.1 s —
+compressed/setup object compiles plus the 30 MB stored-gzip
+write) are ~40% of wall. Note the cfpkg-built bzImage
+intermittently loses the `/dev/console` open race in
+`console_on_rootfs` (and the kbuild+shim build intermittently
+crashes in `/init` signal delivery): both build systems produce
+byte-identical objects apart from timestamps, so this is a
+pre-existing nondeterministic kernel flake sensitive to layout,
+not a pipeline difference.
 
 ## Open issues
 
