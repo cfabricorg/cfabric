@@ -1953,6 +1953,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         if (sw_accept_sym(p, "->")) declared = sw_parse_type(p);
         sw_expect_word(p, "in");
     } else if (!function) declared = sw_transform_parameter(p, name);
+    int text = source.kind == SW_T_STRING || source.kind == SW_T_SUBSTRING;
     int range = source.kind == SW_T_RANGE;
     if (range) {
         if (source.ref != SW_TYPE_INT || source.inner)
@@ -1961,6 +1962,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     }
     int dict = source.kind == SW_T_DICT;
     int elem = range || sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
+    if (text) elem = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     if (dict) {
         elem = sw_entry_type(p, source, line);
         if (sw_managed_type(p, elem)) sw_die(line, "managed dictionary transforms are unsupported");
@@ -1985,7 +1987,13 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
     SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
-    if (range) item.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, input.w[0], i, WIRE_NONE, 0);
+    uint16_t after = WIRE_NONE;
+    if (text) {
+        item.w[0] = sw_array_elem_addr(p, input.w[0], i, line);
+        uint16_t lead = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), item.w[0], WIRE_NONE, WIRE_NONE, 0);
+        after = sw_utf8_next(i, lead);
+        item.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, after, i, WIRE_NONE, 0);
+    } else if (range) item.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, input.w[0], i, WIRE_NONE, 0);
     else {
         uint16_t src = sw_sequence_address(p, input, i, item.n, line);
         for (int j = 0; j < item.n; j++)
@@ -2100,7 +2108,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             uint16_t match = sw_bool_wire(p, value, "index predicate", line);
             sw_node(all ? OP_BRZ : OP_BRNZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
         }
-        sw_write_slot(index, sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_write_slot(index, text ? after : sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         if (op == SW_REDUCE)
@@ -2203,7 +2211,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     if (rejected != UINT32_MAX) sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, rejected);
     sw_cleanup_end(p, &scope, line);
     if (first) sw_node(OP_BRNZ, 0, 0, sw_read_slot(count), WIRE_NONE, WIRE_NONE, done);
-    sw_write_slot(index, sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_write_slot(index, text ? after : sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     SwVal out = {.type = type, .n = 2, .w = {sw_read_slot(base), sw_read_slot(count)}};

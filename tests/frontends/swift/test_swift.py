@@ -10530,6 +10530,19 @@ print(String(first), text, String(last))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_map():
+    source = r"""let s = "aé🙂"
+print(s.map { "\($0)\($0)" }.joined())
+print(s.dropFirst().map(String.init).joined(separator: "-"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "aaéé🙂🙂\né-🙂\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14015,6 +14028,7 @@ def run_fast_tier(s2_cases):
     check_int_radix()
     check_bitwise_int()
     check_remove_character()
+    check_string_map()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

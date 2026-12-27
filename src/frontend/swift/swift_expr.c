@@ -5695,6 +5695,11 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_character_index(p, v, field[0] == 'l', line);
             continue;
         }
+        if ((!strcmp(field, "map") || !strcmp(field, "compactMap")) &&
+            (sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
+            v = sw_array_transform(p, v, field[0] == 'm' ? SW_MAP : SW_COMPACT_MAP, line);
+            continue;
+        }
         if (!strcmp(field, "allSatisfy") && (sw_is_string(p, v.type) ||
             (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
             v = sw_string_all_satisfy(p, v, line);
