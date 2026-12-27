@@ -7255,6 +7255,32 @@ SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op,
 
 
 
+/* A shorthand constructor in the first arm can borrow the type of a
+ * bare binding in the second arm without evaluating either expression. */
+static int sw_ternary_binding_type(SwiftParser *p) {
+    SwLexer look = p->lex;
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return SW_TYPE_INVALID;
+    int depth = 0;
+    for (;;) {
+        sw_next(&look);
+        if (look.t.kind == SW_EOF) return SW_TYPE_INVALID;
+        if (look.t.kind != SW_SYM) continue;
+        if (!depth && !strcmp(look.t.text, ":")) break;
+        if (!strcmp(look.t.text, "(") || !strcmp(look.t.text, "[") || !strcmp(look.t.text, "{")) depth++;
+        if (!strcmp(look.t.text, ")") || !strcmp(look.t.text, "]") || !strcmp(look.t.text, "}")) depth--;
+        if (depth < 0 || (!depth && !strcmp(look.t.text, "?"))) return SW_TYPE_INVALID;
+    }
+    sw_next(&look);
+    if (look.t.kind != SW_ID) return SW_TYPE_INVALID;
+    SwVar *binding = sw_find_var(p, look.t.text);
+    if (!binding) return SW_TYPE_INVALID;
+    sw_next(&look);
+    if (look.t.kind == SW_SYM && strcmp(look.t.text, "}") && strcmp(look.t.text, ")") &&
+        strcmp(look.t.text, "]") && strcmp(look.t.text, ",") && strcmp(look.t.text, ";"))
+        return SW_TYPE_INVALID;
+    return binding->type;
+}
+
 static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line) {
     int block = condition.type == SW_TYPE_INVALID;
     unsigned saved = p->var_count;
@@ -7268,6 +7294,7 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line)
         uint16_t test = sw_bool_wire(p, condition, "ternary condition", line);
         sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, otherwise);
     }
+    if (!block && expected < 0) expected = sw_ternary_binding_type(p);
     SwVal yes = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
     if (expected >= 0 && (yes.type == SW_TYPE_EMPTY_ARRAY || yes.type == SW_TYPE_EMPTY_DICT))
         yes = sw_convert(p, yes, expected, line);
