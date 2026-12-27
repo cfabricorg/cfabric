@@ -423,7 +423,7 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }
         if (sd->codable || sd->equatable) sw_derive_struct(p, sd);
-        if (gt->nmethods > SW_MAX_METHODS)
+        if (gt->nmethods > SW_MAX_STRUCT_METHODS)
             sw_die(line, "too many methods in generic type '%s'", gt->name);
         for (int i = 0; i < gt->nmethods; i++) {
             if (gt->methods[i].extension_param) {
@@ -1271,7 +1271,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (!function && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")))
                 sw_die(line, "expected static func or computed var in generic struct");
             sw_next(&p->lex);
-            if (gt->nmethods == SW_MAX_METHODS) sw_die(line, "too many generic struct members");
+            if (gt->nmethods == SW_MAX_STRUCT_METHODS) sw_die(line, "too many generic struct members");
             SwGenMethod *gm = &gt->methods[gt->nmethods];
             /* Keep static members out of instance and protocol lookup. */
             if (p->lex.t.kind != SW_ID ||
@@ -1442,7 +1442,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (gt->nmethods == SW_MAX_METHODS)
+            if (gt->nmethods == (gt->kind == 1 ? SW_MAX_STRUCT_METHODS : SW_MAX_METHODS))
                 sw_die(mline, "too many methods in generic type '%s'", gt->name);
             SwGenMethod *gm = &gt->methods[gt->nmethods++];
             sw_parse_gen_method(p, gm, mname, is_mutating, mline);

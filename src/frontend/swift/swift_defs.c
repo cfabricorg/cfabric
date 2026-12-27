@@ -2178,7 +2178,7 @@ static void sw_resolve_extensions(SwiftParser *p) {
             sw_expect_word(p, "func");
             int line = p->lex.t.line;
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected extension method name");
-            if (gt->nmethods == SW_MAX_METHODS) sw_die(line, "too many generic struct methods");
+            if (gt->nmethods == SW_MAX_STRUCT_METHODS) sw_die(line, "too many generic struct methods");
             SwGenMethod *gm = &gt->methods[gt->nmethods];
             memset(gm, 0, sizeof(*gm));
             snprintf(gm->name, sizeof(gm->name), "%s", p->lex.t.text);

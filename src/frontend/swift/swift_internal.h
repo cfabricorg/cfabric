@@ -223,7 +223,7 @@ typedef struct {
     int has_init;           /* class */
     SwGenMethod init;
     int nmethods;
-    SwGenMethod methods[SW_MAX_METHODS];
+    SwGenMethod methods[SW_MAX_STRUCT_METHODS];
     int ncases;             /* enum */
     SwGenCase cases[SW_MAX_ENUM_CASES];
     int nconstraints[SW_MAX_GEN_PARAMS];

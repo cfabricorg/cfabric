@@ -1748,6 +1748,13 @@ print(s.name(), Store<String>.name(in: "test."), Store<Int>.keep(8))
     r = compiler("--lang=swift", "-e", source.replace('name(in: "test.")', 'name(at: "test.")'))
     assert r.returncode != 0 and "incorrect arguments" in r.stderr, r.stderr
 
+def check_many_store_methods():
+    methods = "\n".join(f"func get{i}() -> T {{ item }}" for i in range(32))
+    source = 'struct Store<T> { let item: T; ' + methods + '\n}\nlet s = Store(item: "chat")\nprint(s.get0(), s.get31())'
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "chat chat\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4742,6 +4749,7 @@ def run_fast_tier(s2_cases):
     check_template_arrays()
     check_template_overloads()
     check_template_static_func()
+    check_many_store_methods()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
