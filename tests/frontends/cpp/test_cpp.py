@@ -578,6 +578,21 @@ CASES = [
      '  std::cout << c.v << std::endl;\n'
      '  return 0; }\n',
      "", "3 6\n3\n5 5\n2\n", 0),
+    ("function-pointers",
+     '#include <iostream>\n'
+     'int add(int a, int b) { return a + b; }\n'
+     'int mul(int a, int b) { return a * b; }\n'
+     'int apply(int (*op)(int, int), int x, int y) { return op(x, y); }\n'
+     'int main(){\n'
+     '  int (*p)(int, int) = &add;\n'
+     '  int (*arr[2])(int, int) = {&add, &mul};\n'
+     '  std::cout << p(2, 3) << " " << apply(&mul, 3, 4) << " " << (*p)(10, 20) << " " << arr[1](5, 6) << std::endl;\n'
+     '  int (*mat)[4] = new int[3][4];\n'
+     '  mat[2][3] = 77;\n'
+     '  std::cout << mat[2][3] << std::endl;\n'
+     '  delete[] mat;\n'
+     '  return 0; }\n',
+     "", "5 12 30 30\n77\n", 0),
     ("lambdas",
      '#include <iostream>\n'
      'int main(){\n'

@@ -204,6 +204,12 @@ static CppValue make_lvalue(uint16_t addr, CppType type) {
 static CppType elem_type(const CppType *t) {
     CppType e = *t;
     e.is_ref = 0;
+    if (e.ptr_to_array && e.ptr > 0) {
+        /* pointer-to-array: peeling the pointer keeps the dimensions */
+        e.ptr--;
+        e.ptr_to_array = false;
+        return e;
+    }
     if (e.is_decayed && e.ptr > 0) {
         /* pointer-to-subarray: element is the true sub-array */
         e.ptr--;
@@ -226,6 +232,7 @@ static CppType elem_type(const CppType *t) {
 static CppType decay_type(const CppType *t) {
     CppType e = *t;
     e.is_ref = 0;
+    if (e.ptr_to_array) return e; /* already a pointer */
     if (e.is_decayed) return e;
     if (e.ndims > 0) {
         /* pointer to first sub-array: trailing dimensions survive */
@@ -553,6 +560,13 @@ static uint16_t rvalue_of(CppValue v) {
         if (t.ndims > 0 && v.addr == WIRE_NONE) return WIRE_NONE;
         /* array decays; structs are copied by callers that care */
         CppType dt = decay_type(&t);
+        if (t.ptr_to_array) {
+            CppType pt = t;
+            pt.ndims = 0;
+            pt.dims[0] = 0;
+            pt.ptr_to_array = false;
+            return load_at(v.addr, &pt, 0);
+        }
         if (t.is_decayed)
             return load_at(v.addr, &dt, 0); /* pointer stored in the slot */
         if (t.ndims > 0 || t.struct_id >= 0)
@@ -1400,7 +1414,7 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
             store_init(addr, type, init->args[0], line);
         return;
     }
-    if (type->ndims > 0) {
+    if (type->ndims > 0 && !type->ptr_to_array) {
         if (init->kind == CE_STR && type->base == TY_I8) {
             uint32_t total = cpp_type_size(type);
             uint32_t bytes = (uint32_t)init->slen + 1;
@@ -1706,6 +1720,37 @@ static CppGlobal *find_static_global(int sid, const char *name, int depth) {
     return NULL;
 }
 
+/* Function designator (&f / decayed f) for plain function pointers. */
+static CppFunction *find_fn_designator(CppExpr *e) {
+    if (!e || (e->kind != CE_IDENT && e->kind != CE_SCOPE_IDENT)) return NULL;
+    const char *nm = e->name;
+    const char *last = nm;
+    for (const char *q = nm; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < TU->nfn; i++) {
+            CppFunction *f = &TU->fns[i];
+            if (f->is_method || f->is_tpl_prototype || !f->defined) continue;
+            if (strcmp(f->name, last)) continue;
+            if (pass == 0 && strstr(nm, "::")) {
+                char full[384];
+                if (f->ns[0]) snprintf(full, sizeof(full), "%s::%s", f->ns, f->name);
+                else snprintf(full, sizeof(full), "%s", f->name);
+                if (strcmp(full, nm)) continue;
+            }
+            return f;
+        }
+    }
+    return NULL;
+}
+
+static CppValue fn_designator_value(CppFunction *fn) {
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    return make_value(node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                           (int32_t)fn->core), pt);
+}
+
 /* Inside a lambda with a this-capture, unqualified member names resolve
  * through the captured enclosing object (__this field of the closure). */
 static CppField *lambda_this_field(const char *name, int *owner_out, uint32_t *off_out) {
@@ -1882,7 +1927,8 @@ static CppValue lower_lvalue(CppExpr *e) {
                 cpp_die(e->line, "operator[] must return a reference to be used as an lvalue");
             }
         }
-        if (base.lvalue && base.type.ndims > 0 && !base.type.is_decayed) {
+        if (base.lvalue && base.type.ndims > 0 && !base.type.is_decayed &&
+            !base.type.ptr_to_array) {
             base_addr = base.addr;
         } else if (e->a->kind == CE_STR) {
             base_addr = base.wire;
@@ -1891,7 +1937,8 @@ static CppValue lower_lvalue(CppExpr *e) {
             if (!(base_type.ptr > 0 || base_type.ndims > 0))
                 cpp_die(e->line, "subscripted value is not an array or pointer");
             base_addr = rvalue_of(base);
-            if (base.lvalue && base.type.ndims > 0 && !base.type.is_decayed) base_addr = base.addr;
+            if (base.lvalue && base.type.ndims > 0 && !base.type.is_decayed &&
+                !base.type.ptr_to_array) base_addr = base.addr;
         }
         CppType etype = elem_type(&base_type);
         CppValue idx = lower_expr(e->b);
@@ -8051,6 +8098,86 @@ static CppValue lower_call(CppExpr *e) {
             }
         }
     }
+    if (((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
+         var_lookup_scoped(callee->name)) ||
+        callee->kind == CE_INDEX ||
+        (callee->kind == CE_UN && callee->op == TOP_STAR)) {
+        /* call through a function-pointer variable */
+        int saved_noemit8 = noemit;
+        noemit++;
+        CppValue pv0 = lower_expr(callee);
+        noemit = saved_noemit8;
+        if (pv0.type.fn_sig) {
+            CppFnSig *sig = &TU->fn_sigs[pv0.type.fn_sig - 1];
+            CppValue fv = (callee->kind == CE_UN && callee->op == TOP_STAR)
+                              ? lower_expr(callee->a)
+                              : lower_expr(callee);
+            uint16_t fnw = rvalue_of(fv);
+            uint16_t wires[128];
+            CppType types[128];
+            int nw = 0;
+            uint16_t out_addr = WIRE_NONE;
+            bool ret_struct = sig->ret.struct_id >= 0 && sig->ret.ptr == 0 &&
+                              sig->ret.ndims == 0 && !sig->ret.is_ref;
+            if (ret_struct) {
+                uint32_t rsz = cpp_type_size(&sig->ret);
+                uint32_t ooff = stack_alloc(rsz ? rsz : 8, cpp_type_align(&sig->ret));
+                out_addr = stack_addr(ooff);
+                wires[nw] = out_addr;
+                types[nw] = cpp_type_scalar(TY_VOID);
+                types[nw].ptr = 1;
+                nw++;
+            }
+            for (int i = 0; i < e->nargs; i++) {
+                CppValue av = lower_expr(e->args[i]);
+                if (i < sig->nparams) {
+                    CppType pt = sig->params[i];
+                    if (pt.is_ref) {
+                        wires[nw] = ref_arg_addr(&pt, e->args[i], e->line);
+                        types[nw] = pt;
+                        types[nw].is_ref = 0;
+                        types[nw].ref_kind = 0;
+                        types[nw].ptr++;
+                    } else if (pt.struct_id >= 0 && pt.ptr == 0 && pt.ndims == 0) {
+                        wires[nw] = copy_arg_addr(&pt, e->args[i], e->line);
+                        types[nw] = pt;
+                        types[nw].ptr = 1;
+                    } else {
+                        wires[nw] = convert_wire(rvalue_of(av), &av.type, &pt, e->line);
+                        types[nw] = pt;
+                    }
+                } else {
+                    wires[nw] = rvalue_of(av);
+                    types[nw] = av.type;
+                }
+                nw++;
+            }
+            uint8_t gp = 0, fp = 0;
+            for (int i = 0; i < nw; i++) {
+                uint8_t fl = 0;
+                uint8_t rg;
+                if (type_is_float(&types[i])) {
+                    fl = FLAG_FLOAT | (types[i].base == TY_F32 ? FLAG_F32 : 0);
+                    rg = fp++;
+                } else {
+                    rg = gp++;
+                }
+                node(OP_ARG, fl, rg, wires[i], WIRE_NONE,
+                     (int32_t)cpp_type_size(&types[i]));
+            }
+            CppType rt2 = sig->ret;
+            if (ret_struct) rt2 = cpp_type_scalar(TY_VOID);
+            uint8_t rflags = type_is_float(&rt2) ? FLAG_FLOAT : 0;
+            if (rt2.base == TY_F32 && type_is_float(&rt2)) rflags |= FLAG_F32;
+            uint8_t ret_id = (rt2.base == TY_VOID && rt2.ptr == 0 && !rt2.is_ref)
+                                 ? 0
+                                 : type_is_float(&rt2) ? (rt2.base == TY_F32 ? 3 : 2) : 1;
+            uint16_t cw = node(OP_CALL_IND, rflags, (uint8_t)nw, fnw, WIRE_NONE, ret_id);
+            g_cf.nodes[cw].next = 0;
+            if (core) core->has_calls = true;
+            return make_value(out_addr != WIRE_NONE ? out_addr : cw, sig->ret);
+        }
+    }
     if (callee->kind != CE_IDENT && callee->kind != CE_SCOPE_IDENT) {
         /* function pointers etc */
         CppValue cv = lower_expr(callee);
@@ -9077,7 +9204,7 @@ static CppValue lower_expr(CppExpr *e) {
                 /* array parameter: the slot holds a pointer value */
                 return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
             }
-            if (lv.type.ndims > 0) {
+            if (lv.type.ndims > 0 && !lv.type.ptr_to_array) {
                 CppType dt = decay_type(&lv.type);
                 return make_value(lv.addr, dt);
             }
@@ -9096,6 +9223,10 @@ static CppValue lower_expr(CppExpr *e) {
                 CppValue lv = lower_lvalue(e);
                 return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
             }
+        }
+        {
+            CppFunction *dfn = find_fn_designator(e);
+            if (dfn) return fn_designator_value(dfn);
         }
         cpp_die(e->line, "undeclared identifier '%s'", e->name);
     }
@@ -9478,6 +9609,10 @@ static CppValue lower_expr(CppExpr *e) {
                 CppType t = v.type;
                 t.ptr++;
                 return make_value(rvalue_of(v), t);
+            }
+            {
+                CppFunction *dfn = find_fn_designator(e->a);
+                if (dfn) return fn_designator_value(dfn);
             }
             CppValue lv = lower_lvalue(e->a);
             CppType t = lv.type;
@@ -9987,6 +10122,13 @@ static CppValue lower_expr(CppExpr *e) {
     case CE_NEW: {
         CppType et = e->type;
         uint32_t esz = cpp_type_size(&et);
+        if (e->b) {
+            /* count already includes every dimension */
+            CppType elem0 = et;
+            elem0.ndims = 0;
+            elem0.dims[0] = 0;
+            esz = cpp_type_size(&elem0);
+        }
         uint16_t countw = const_int(1);
         if (e->b) {
             CppValue cv = lower_expr(e->b);
@@ -10062,7 +10204,7 @@ static CppValue lower_expr(CppExpr *e) {
         }
         CppType pt = et;
         pt.ptr++;
-        if (e->b) pt.ndims = 0;
+        if (e->b && et.ndims == 0) pt.ndims = 0;
         return make_value(addr, pt);
     }
     case CE_DELETE: {
@@ -10271,6 +10413,49 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
     return t;
 }
 
+/* Resolve an overloaded/template function designator against a
+ * function-pointer signature (for `int (*p)(int*) = &f;`). */
+static CppFunction *resolve_fn_for_sig(const char *name, CppFnSig *sig) {
+    const char *last = name;
+    for (const char *q = name; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    CppFunction *best = NULL;
+    int best_score = 1 << 28;
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *f = &TU->fns[i];
+        if (f->is_method || f->is_tpl_prototype || strcmp(f->name, last)) continue;
+        if (f->nparams != sig->nparams) continue;
+        int score = 0;
+        for (int a = 0; a < sig->nparams; a++)
+            score += arg_type_score(&f->params[a].type, &sig->params[a]);
+        if (score < best_score) { best_score = score; best = f; }
+    }
+    if (best && best_score == 0) return best;
+    for (int ti = 0; ti < TU->ntemplate; ti++) {
+        CppTemplate *tmpl = &TU->templates[ti];
+        if (tmpl->is_class || tmpl->is_variable || strcmp(tmpl->name, last)) continue;
+        CppFunction *proto = &tmpl->proto_fn;
+        if (proto->nparams != sig->nparams) continue;
+        Subst sb;
+        memset(&sb, 0, sizeof(sb));
+        sb.tmpl = tmpl;
+        bool ok = true;
+        for (int a = 0; a < sig->nparams && ok; a++)
+            ok = bind_tpl_pattern(&proto->params[a].type, &sig->params[a],
+                                  sb.types, sb.has_type, tmpl);
+        if (!ok) continue;
+        int lead = 0;
+        while (lead < tmpl->nparams) {
+            bool is_bound = tmpl->param_is_value[lead] ? sb.has_val[lead] : sb.has_type[lead];
+            if (!is_bound) break;
+            lead++;
+        }
+        int fidx = cpp_instantiate_function_template(ti, sb.types, sb.vals, lead);
+    return &TU->fns[fidx];
+    }
+    return best;
+}
+
 static void lower_one_decl(CppDeclarator *cd, int line) {
     CppType type = resolve_decltype_type(cd->type, cd->init, line);
     if (cd->is_static) {
@@ -10350,7 +10535,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         else if (cd->init && cd->init->kind == CE_STR) type.dims[0] = (int32_t)cd->init->slen + 1;
     }
     resolve_type_dims(&type, cd->size_exprs, type.ndims, line);
-    if (type.ndims > 0) {
+    if (type.ndims > 0 && !type.ptr_to_array) {
         uint32_t sz = cpp_type_size(&type);
         uint32_t off = stack_alloc(sz, cpp_type_align(&type));
         CppVar *v = var_push(cd->name, type);
@@ -10760,6 +10945,19 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         if (cknown) {
             v->const_known = true;
             v->const_value = cv;
+        }
+        if (type.fn_sig && cd->init) {
+            CppExpr *ope = (cd->init->kind == CE_UN && cd->init->op == TOP_AMP)
+                               ? cd->init->a : cd->init;
+            if (ope->kind == CE_IDENT || ope->kind == CE_SCOPE_IDENT) {
+                CppFnSig *sig = &TU->fn_sigs[type.fn_sig - 1];
+                CppFunction *dfn = resolve_fn_for_sig(ope->name, sig);
+                if (dfn && dfn->core >= 0) {
+                    CppValue dv = fn_designator_value(dfn);
+                    store_at(stack_addr(off), &type, 0, rvalue_of(dv));
+                    return;
+                }
+            }
         }
         if (cd->init) {
             CppValue iv = lower_expr(cd->init);

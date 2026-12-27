@@ -43,7 +43,16 @@ typedef struct CppType {
     CppExpr *size_expr;   /* unresolved array bound (std::array) */
     CppExpr *dt_expr;     /* decltype(expr): resolved at lowering */
     bool is_decltype_auto; /* decltype(auto): deduced from init/return */
+    int fn_sig;           /* function-pointer signature index + 1, 0 = none */
+    bool ptr_to_array;    /* int (*)[N]: pointer whose element is an array */
 } CppType;
+
+typedef struct {
+    CppType ret;
+    CppType params[CPP_MAX_PARAMS];
+    int nparams;
+    bool variadic;
+} CppFnSig;
 
 enum CppAccess { CPP_ACC_PUBLIC = 0, CPP_ACC_PRIVATE = 1, CPP_ACC_PROTECTED = 2 };
 
@@ -336,6 +345,8 @@ typedef struct {
 typedef struct CppTU {
     CppFunction *fns;
     int nfn, fn_cap;
+    CppFnSig *fn_sigs;
+    int nfn_sig, fn_sig_cap;
     CppGlobal *globals;
     int nglobal, global_cap;
     CppStruct *structs;

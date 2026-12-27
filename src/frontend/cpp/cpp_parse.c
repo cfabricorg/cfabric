@@ -126,6 +126,7 @@ static uint32_t base_size(uint16_t base) {
 }
 
 uint32_t cpp_type_size(const CppType *t) {
+    if (t->ptr_to_array && t->ptr > 0) return 8;
     if (t->is_member_ptr) {
         if (t->ndims > 0) {
             uint64_t n = 8;
@@ -1167,11 +1168,36 @@ static CppExpr *parse_unary_expr(void) {
         bool ok = false;
         e->type = parse_type_name(&ok);
         if (!ok) cpp_die(line, "expected type after 'new'");
-        /* abstract array declarator: new int[expr] */
+        /* abstract array declarator: new int[expr][expr]... */
         while (accept(TOP_STAR)) e->type.ptr++;
-        if (accept(TOP_LBRACK)) {
-            e->b = parse_expr(true);
-            expect(TOP_RBRACK, "']' in new[]");
+        if (cur()->kind == TOP_LBRACK) {
+            CppExpr *prod = NULL;
+            bool first_dim = true;
+            while (accept(TOP_LBRACK)) {
+                CppExpr *dim = parse_expr(true);
+                expect(TOP_RBRACK, "']' in new[]");
+                if (first_dim) {
+                    prod = dim;
+                    first_dim = false;
+                } else {
+                    CppExpr *mul = new_expr(CE_BIN, line);
+                    mul->op = TOP_STAR;
+                    mul->a = prod;
+                    mul->b = dim;
+                    prod = mul;
+                    if (e->type.ndims < CPP_MAX_DIMS) {
+                        int64_t dv = -1;
+                        if (eval_const(dim, &dv)) {
+                            e->type.dims[e->type.ndims++] = (int32_t)dv;
+                        } else {
+                            e->type.dims[e->type.ndims] = -1;
+                            if (!e->type.size_expr) e->type.size_expr = dim;
+                            e->type.ndims++;
+                        }
+                    }
+                }
+            }
+            e->b = prod;
         }
         if (cur()->kind == TOP_LPAREN) {
             advance();
@@ -4305,6 +4331,30 @@ static CppType parse_type_name(bool *ok) {
     return t;
 }
 
+static int register_fn_sig(CppParam *params, int nparams, bool variadic) {
+    if (P->nfn_sig == P->fn_sig_cap) {
+        P->fn_sig_cap = P->fn_sig_cap ? P->fn_sig_cap * 2 : 16;
+        P->fn_sigs = realloc(P->fn_sigs, (size_t)P->fn_sig_cap * sizeof(CppFnSig));
+    }
+    int id = P->nfn_sig++;
+    CppFnSig *s = &P->fn_sigs[id];
+    memset(s, 0, sizeof(*s));
+    s->ret = cpp_type_scalar(TY_VOID);
+    s->nparams = nparams;
+    s->variadic = variadic;
+    for (int i = 0; i < nparams; i++) s->params[i] = params[i].type;
+    return id + 1;
+}
+
+static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref) {
+    if (fn_sig_id <= 0) return;
+    CppFnSig *sig = &P->fn_sigs[fn_sig_id - 1];
+    sig->ret = base;
+    sig->ret.ptr += ret_ptr;
+    sig->ret.fn_sig = 0;
+    if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
+}
+
 /* declarator suffixes for functions */
 static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
     *nparams = 0;
@@ -4326,7 +4376,8 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
         memset(&flags, 0, sizeof(flags));
         bool defined = false;
         CppType type = parse_decl_type(&flags, &defined);
-        /* declarator: stars, name?, arrays, function-pointer -> unsupported */
+        CppType base0 = type;
+        /* declarator: stars, name?, arrays, function-pointer declarators */
         while (accept(TOP_STAR)) {
             type.ptr++;
             accept_ident("const");
@@ -4364,6 +4415,42 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
                     parse_params(disc, &nd, &vd);
                     type.is_member_ptr = 2;
                 }
+            } else if (cur()->kind == TOP_STAR) {
+                /* function-pointer parameter: (*name)(params) */
+                int ret_ptr = type.ptr;
+                int ret_ref = type.is_ref ? type.ref_kind : 0;
+                int inner_ptr = 0;
+                bool inner_ref = false;
+                while (accept(TOP_STAR)) { inner_ptr++; accept_ident("const"); }
+                if (accept(TOP_LAND)) inner_ref = true;
+                else if (accept(TOP_AMP)) inner_ref = true;
+                if (cur()->kind == TOP_IDENT) {
+                    snprintf(pname, sizeof(pname), "%s", cur()->text);
+                    advance();
+                }
+                while (cur()->kind == TOP_LBRACK) {
+                    advance();
+                    CppExpr *sz = NULL;
+                    if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
+                    expect(TOP_RBRACK, "']' in parameter");
+                    int64_t dv = -1;
+                    if (sz && !eval_const(sz, &dv)) dv = -1;
+                    if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)dv;
+                }
+                expect(TOP_RPAREN, "')' in function-pointer parameter");
+                type.ptr = inner_ptr;
+                if (inner_ref) { type.is_ref = 1; type.ref_kind = 1; }
+                if (cur()->kind == TOP_LPAREN) {
+                    CppParam fparams[CPP_MAX_PARAMS];
+                    int fnp = 0;
+                    bool fvar = false;
+                    parse_params(fparams, &fnp, &fvar);
+                    type.fn_sig = register_fn_sig(fparams, fnp, fvar);
+                    apply_fn_sig_ret(type.fn_sig, base0, ret_ptr, ret_ref);
+                    type.base = TY_VOID;
+                    type.struct_id = -1;
+                    type.template_param = -1;
+                }
             } else {
                 tok_pos = savep;
                 cpp_die(cur()->line, "function-pointer parameters are not supported yet");
@@ -4381,8 +4468,22 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
             if (sz && !eval_const(sz, &v)) v = -1;
             if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)v;
         }
-        if (cur()->kind == TOP_LPAREN)
-            cpp_die(cur()->line, "function-pointer parameters are not supported yet");
+        if (cur()->kind == TOP_LPAREN && !type.fn_sig) {
+            /* function-type parameter decays to a function pointer */
+            CppParam fparams[CPP_MAX_PARAMS];
+            int fnp = 0;
+            bool fvar = false;
+            parse_params(fparams, &fnp, &fvar);
+            CppType fret = type;
+            type.fn_sig = register_fn_sig(fparams, fnp, fvar);
+            apply_fn_sig_ret(type.fn_sig, fret, 0, 0);
+            type.base = TY_VOID;
+            type.struct_id = -1;
+            type.template_param = -1;
+            type.ptr = 1;
+            type.is_ref = 0;
+            type.ref_kind = 0;
+        }
         if (*nparams >= CPP_MAX_PARAMS) cpp_die(cur()->line, "too many parameters");
         CppParam *p = &params[*nparams];
         memset(p, 0, sizeof(*p));
@@ -4406,6 +4507,9 @@ typedef struct {
     bool variadic;
     CppExpr *size_exprs[CPP_MAX_DIMS];
     int nsize;
+    int fn_sig;        /* function-pointer signature id + 1, 0 = none */
+    int fn_ret_ptr;    /* stars before the parenthesised declarator (return ptrs) */
+    int fn_ret_ref;    /* ref kind before the parens, for the return type */
     bool is_conv;
     CppType conv_type;
 } Declarator;
@@ -4496,8 +4600,50 @@ static void parse_declarator(Declarator *d, bool allow_function) {
             goto suffixes;
         }
         tok_pos = save_pt;
-        if (tok_at(1)->kind == TOP_STAR)
-            cpp_die(cur()->line, "function pointers are not supported yet");
+        if (tok_at(1)->kind == TOP_STAR) {
+            /* function pointer / pointer-to-array declarator: (*name) suffixes */
+            int ret_ptr = d->type.ptr;
+            int ret_ref = d->type.is_ref ? d->type.ref_kind : 0;
+            advance(); /* '(' */
+            int inner_ptr = 0;
+            bool inner_ref = false;
+            while (cur()->kind == TOP_STAR) { inner_ptr++; advance(); accept_ident("const"); }
+            if (accept(TOP_LAND)) inner_ref = true;
+            else if (accept(TOP_AMP)) inner_ref = true;
+            if (cur()->kind == TOP_IDENT) {
+                snprintf(d->name, sizeof(d->name), "%s", cur()->text);
+                advance();
+            }
+            while (cur()->kind == TOP_LBRACK) {
+                advance();
+                CppExpr *sz = NULL;
+                if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
+                expect(TOP_RBRACK, "']' in declarator");
+                if (d->nsize < CPP_MAX_DIMS) d->size_exprs[d->nsize++] = sz;
+                if (d->type.ndims < CPP_MAX_DIMS) {
+                    d->type.dims[d->type.ndims] = -1;
+                    d->type.ndims++;
+                }
+            }
+            expect(TOP_RPAREN, "')' in function-pointer declarator");
+            if (cur()->kind == TOP_LBRACK && inner_ptr > 0) d->type.ptr_to_array = true;
+            d->fn_ret_ptr = ret_ptr;
+            d->fn_ret_ref = ret_ref;
+            d->type.ptr = inner_ptr;
+            if (inner_ref) { d->type.is_ref = 1; d->type.ref_kind = 1; }
+            if (cur()->kind == TOP_LPAREN) {
+                CppParam fparams[CPP_MAX_PARAMS];
+                int fnp = 0;
+                bool fvar = false;
+                parse_params(fparams, &fnp, &fvar);
+                d->fn_sig = register_fn_sig(fparams, fnp, fvar);
+                d->type.fn_sig = d->fn_sig;
+                d->type.base = TY_VOID;
+                d->type.struct_id = -1;
+                d->type.template_param = -1;
+            }
+            goto suffixes;
+        }
         /* parenthesised declarator: (name) suffixes... */
         advance();
         parse_declarator(d, allow_function);
@@ -4716,7 +4862,8 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         type.base = base.base;
         type.struct_id = base.struct_id;
         type.template_param = base.template_param;
-        type.ptr += base.ptr;
+        if (!d.fn_sig) type.ptr += base.ptr;
+        apply_fn_sig_ret(d.fn_sig, base, d.fn_ret_ptr, d.fn_ret_ref);
         type.dt_expr = base.dt_expr;
         if (base.is_decltype_auto) type.is_decltype_auto = 1;
         if (base.is_auto) type.is_auto = 1;
@@ -5558,7 +5705,14 @@ static void parse_general_decl(void) {
     /* variable(s) */
     for (;;) {
         CppType type = base;
-        type.ptr += d.type.ptr;
+        if (!d.fn_sig) type.ptr += d.type.ptr;
+        else {
+            type.fn_sig = d.fn_sig;
+            type.base = TY_VOID;
+            type.struct_id = -1;
+            type.ptr = d.type.ptr;
+            apply_fn_sig_ret(d.fn_sig, base, d.fn_ret_ptr, d.fn_ret_ref);
+        }
         type.is_ref = d.type.is_ref;
         type.ndims = d.type.ndims;
         memcpy(type.dims, d.type.dims, sizeof(type.dims));
@@ -6110,7 +6264,14 @@ static void parse_tu_items(bool in_block) {
                                 CppGlobal *eg = &P->globals[et->proto_global];
                                 if (vinit) eg->init = vinit;
                                 eg->type = ret;
-                                eg->type.ptr += d.type.ptr;
+                                if (!d.fn_sig) eg->type.ptr += d.type.ptr;
+                                else {
+                                    eg->type.fn_sig = d.fn_sig;
+                                    eg->type.base = TY_VOID;
+                                    eg->type.struct_id = -1;
+                                    eg->type.ptr = d.type.ptr;
+                                    apply_fn_sig_ret(d.fn_sig, ret, d.fn_ret_ptr, d.fn_ret_ref);
+                                }
                                 eg->type.is_ref = d.type.is_ref;
                                 eg->type.ref_kind = d.type.ref_kind;
                                 handled_spec = true;
@@ -6128,7 +6289,14 @@ static void parse_tu_items(bool in_block) {
                     g->ns_id = gns;
                     cpp_ns_path(P, gns, g->ns, sizeof(g->ns), false);
                     g->type = ret;
-                    g->type.ptr += d.type.ptr;
+                    if (!d.fn_sig) g->type.ptr += d.type.ptr;
+                    else {
+                        g->type.fn_sig = d.fn_sig;
+                        g->type.base = TY_VOID;
+                        g->type.struct_id = -1;
+                        g->type.ptr = d.type.ptr;
+                        apply_fn_sig_ret(d.fn_sig, ret, d.fn_ret_ptr, d.fn_ret_ref);
+                    }
                     g->type.is_ref = d.type.is_ref;
                     g->type.ref_kind = d.type.ref_kind;
                     g->init = vinit;
