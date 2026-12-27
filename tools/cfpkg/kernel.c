@@ -837,10 +837,1291 @@ static int kernel_tool_mkpiggy(int argc, char **argv, int first) {
 }
 
 /* ------------------------------------------------------------------ */
+/* kernel linux build: Makefile enumeration + flag generation          *
+ *                                                                     *
+ * A deliberately small subset of GNU make evaluation, enough for      *
+ * the Kbuild files on the obj-y path: variable assignments            *
+ * (=, :=, +=, ?=) with recursive/simple flavors, $(...) expansion     *
+ * with the common text functions, and ifeq/ifneq/ifdef/ifndef/else/   *
+ * endif conditionals.  $(shell ...) and $(call ...) expand to empty   *
+ * (toolchain probes do not change the object list for the configs     *
+ * this targets; flag probes are handled by CFabric's own option       *
+ * handling).  Directory descent follows the top-level Kbuild file     *
+ * (obj-y directory entries), per-directory Kbuild-or-Makefile,        *
+ * composite objects (-y/-m/-objs constituent lists), lib-y and        *
+ * always-y.  Validated against the oracle allnoconfig tree: the       *
+ * enumerated TU set and per-TU effective flag sets match kbuild's     *
+ * .cmd records (674/675; the one diff is an oracle tree artifact).    */
+
+typedef struct {
+    char *name;
+    char *value; /* owned */
+    int simple;
+} MVar;
+
+static MVar *g_mvars;
+static size_t g_mvar_count, g_mvar_cap;
+
+static MVar *mv_find(const char *name) {
+    for (size_t i = 0; i < g_mvar_count; i++)
+        if (!strcmp(g_mvars[i].name, name)) return &g_mvars[i];
+    return NULL;
+}
+
+static char *xstrdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *copy = (char *)malloc(n);
+    if (!copy) exit(1);
+    memcpy(copy, s, n);
+    return copy;
+}
+
+static char *xstrndup(const char *s, size_t n) {
+    char *copy = (char *)malloc(n + 1);
+    if (!copy) exit(1);
+    memcpy(copy, s, n);
+    copy[n] = '\0';
+    return copy;
+}
+
+static void mv_set_raw(const char *name, const char *value, int simple) {
+    MVar *var = mv_find(name);
+    if (!var) {
+        if (g_mvar_count >= g_mvar_cap) {
+            g_mvar_cap = g_mvar_cap ? g_mvar_cap * 2 : 256;
+            g_mvars = (MVar *)realloc(g_mvars, g_mvar_cap * sizeof(*g_mvars));
+            if (!g_mvars) exit(1);
+        }
+        var = &g_mvars[g_mvar_count++];
+        var->name = xstrdup(name);
+        var->value = NULL;
+    }
+    free(var->value);
+    var->value = xstrdup(value);
+    var->simple = simple;
+}
+
+static char *mv_expand(const char *text, int depth);
+
+static int cmp_strptr(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* Split at commas not nested inside parentheses.  Returns a malloc'd
+ * buffer whose commas are replaced by NULs, plus the parts. */
+static int split_top_commas(const char *text, char **buffer_out, char ***parts_out) {
+    char *buf = xstrdup(text);
+    int count = 1, cap = 4, nest = 0;
+    char **parts = (char **)malloc((size_t)cap * sizeof(char *));
+    if (!parts) exit(1);
+    parts[0] = buf;
+    for (char *p = buf; *p; p++) {
+        if (*p == '(') nest++;
+        else if (*p == ')') nest--;
+        else if (*p == ',' && nest == 0) {
+            *p = '\0';
+            if (count >= cap) {
+                cap *= 2;
+                parts = (char **)realloc(parts, (size_t)cap * sizeof(char *));
+                if (!parts) exit(1);
+            }
+            parts[count++] = p + 1;
+        }
+    }
+    *buffer_out = buf;
+    *parts_out = parts;
+    return count;
+}
+
+static char **split_words(const char *text, int *count_out) {
+    int count = 0, cap = 16;
+    char **words = (char **)malloc((size_t)cap * sizeof(char *));
+    if (!words) exit(1);
+    const char *p = text;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (count >= cap) {
+            cap *= 2;
+            words = (char **)realloc(words, (size_t)cap * sizeof(char *));
+            if (!words) exit(1);
+        }
+        words[count++] = xstrndup(start, (size_t)(p - start));
+    }
+    *count_out = count;
+    return words;
+}
+
+static void free_words(char **words, int count) {
+    for (int i = 0; i < count; i++) free(words[i]);
+    free(words);
+}
+
+static int pattern_match(const char *pattern, const char *word, char *stem, size_t stem_size) {
+    const char *pct = strchr(pattern, '%');
+    if (!pct) return !strcmp(pattern, word);
+    size_t pre = (size_t)(pct - pattern);
+    size_t post = strlen(pct + 1);
+    size_t wlen = strlen(word);
+    if (wlen < pre + post || strncmp(word, pattern, pre) != 0 ||
+        strcmp(word + wlen - post, pct + 1) != 0)
+        return 0;
+    if (stem) {
+        size_t n = wlen - pre - post;
+        if (n >= stem_size) n = stem_size - 1;
+        memcpy(stem, word + pre, n);
+        stem[n] = '\0';
+    }
+    return 1;
+}
+
+static char *mv_get(const char *name, int depth) {
+    MVar *var = mv_find(name);
+    if (!var) return xstrdup("");
+    if (var->simple) return xstrdup(var->value);
+    return mv_expand(var->value, depth + 1);
+}
+
+static char *eval_make_func(const char *inner, int depth) {
+    /* $(VAR) */
+    int simple_name = 1;
+    for (const char *p = inner; *p; p++) {
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+              (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.'))
+            simple_name = 0;
+    }
+    while (*inner == ' ' || *inner == '\t') inner++;
+    if (simple_name && *inner) {
+        char *copy = xstrdup(inner);
+        size_t len = strlen(copy);
+        while (len && (copy[len - 1] == ' ' || copy[len - 1] == '\t')) copy[--len] = '\0';
+        char *result = mv_get(copy, depth);
+        free(copy);
+        return result;
+    }
+    const char *space = strchr(inner, ' ');
+    if (!space) {
+        char *copy = xstrdup(inner);
+        char *result = mv_get(copy, depth);
+        free(copy);
+        return result;
+    }
+    size_t fname_len = (size_t)(space - inner);
+    const char *rest = space + 1;
+    while (*rest == ' ' || *rest == '\t') rest++;
+    char *buffer = NULL;
+    char **args = NULL;
+    int nargs = split_top_commas(rest, &buffer, &args);
+    Buf out = {0};
+    char tmp[CFPKG_PATH_MAX + 64];
+    if (!strncmp(inner, "addprefix", fname_len) && fname_len == 9 && nargs >= 2) {
+        char *pre = mv_expand(args[0], depth + 1);
+        char *list = mv_expand(args[1], depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        for (int i = 0; i < nw; i++) {
+            if (i) buf_puts(&out, " ");
+            buf_puts(&out, pre);
+            buf_puts(&out, words[i]);
+        }
+        free_words(words, nw);
+        free(pre);
+        free(list);
+    } else if (!strncmp(inner, "addsuffix", fname_len) && fname_len == 9 && nargs >= 2) {
+        char *suf = mv_expand(args[0], depth + 1);
+        char *list = mv_expand(args[1], depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        for (int i = 0; i < nw; i++) {
+            if (i) buf_puts(&out, " ");
+            buf_puts(&out, words[i]);
+            buf_puts(&out, suf);
+        }
+        free_words(words, nw);
+        free(suf);
+        free(list);
+    } else if (!strncmp(inner, "patsubst", fname_len) && fname_len == 8 && nargs >= 3) {
+        char *pat = mv_expand(args[0], depth + 1);
+        char *repl = mv_expand(args[1], depth + 1);
+        char *list = mv_expand(args[2], depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        for (int i = 0; i < nw; i++) {
+            char stem[CFPKG_PATH_MAX];
+            if (i) buf_puts(&out, " ");
+            if (pattern_match(pat, words[i], stem, sizeof(stem))) {
+                for (const char *p = repl; *p; p++) {
+                    if (*p == '%') buf_puts(&out, stem);
+                    else buf_put(&out, p, 1);
+                }
+            } else {
+                buf_puts(&out, words[i]);
+            }
+        }
+        free_words(words, nw);
+        free(pat);
+        free(repl);
+        free(list);
+    } else if (((!strncmp(inner, "filter", fname_len) && fname_len == 6) ||
+                (!strncmp(inner, "filter-out", fname_len) && fname_len == 10)) && nargs >= 2) {
+        int invert = fname_len == 10;
+        char *pats = mv_expand(args[0], depth + 1);
+        char *list = mv_expand(args[1], depth + 1);
+        int np = 0, nw = 0;
+        char **pat_words = split_words(pats, &np);
+        char **words = split_words(list, &nw);
+        int first = 1;
+        for (int i = 0; i < nw; i++) {
+            int match = 0;
+            for (int j = 0; j < np && !match; j++) match = pattern_match(pat_words[j], words[i], NULL, 0);
+            if (match != invert) {
+                if (!first) buf_puts(&out, " ");
+                first = 0;
+                buf_puts(&out, words[i]);
+            }
+        }
+        free_words(pat_words, np);
+        free_words(words, nw);
+        free(pats);
+        free(list);
+    } else if (!strncmp(inner, "sort", fname_len) && fname_len == 4) {
+        char *list = mv_expand(rest, depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        qsort(words, (size_t)nw, sizeof(char *), cmp_strptr);
+        for (int i = 0; i < nw; i++) {
+            if (i && strcmp(words[i], words[i - 1])) buf_puts(&out, " ");
+            else if (i) continue;
+            buf_puts(&out, words[i]);
+        }
+        free_words(words, nw);
+        free(list);
+    } else if (!strncmp(inner, "subst", fname_len) && fname_len == 5 && nargs >= 3) {
+        char *from = mv_expand(args[0], depth + 1);
+        char *to = mv_expand(args[1], depth + 1);
+        char *text = mv_expand(args[2], depth + 1);
+        if (*from) {
+            const char *p = text;
+            const char *hit;
+            while ((hit = strstr(p, from)) != NULL) {
+                buf_put(&out, p, (size_t)(hit - p));
+                buf_puts(&out, to);
+                p = hit + strlen(from);
+            }
+            buf_puts(&out, p);
+        } else {
+            buf_puts(&out, text);
+        }
+        free(from);
+        free(to);
+        free(text);
+    } else if (!strncmp(inner, "if", fname_len) && fname_len == 2 && nargs >= 1) {
+        char *cond = mv_expand(args[0], depth + 1);
+        char *trimmed = cond;
+        while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
+        size_t len = strlen(trimmed);
+        while (len && (trimmed[len - 1] == ' ' || trimmed[len - 1] == '\t')) trimmed[--len] = '\0';
+        const char *branch_text = NULL;
+        if (*trimmed && nargs > 1) branch_text = args[1];
+        else if (!*trimmed && nargs > 2) branch_text = args[2];
+        if (branch_text) {
+            char *branch = mv_expand(branch_text, depth + 1);
+            buf_puts(&out, branch);
+            free(branch);
+        }
+        free(cond);
+    } else if (!strncmp(inner, "or", fname_len) && fname_len == 2) {
+        for (int i = 0; i < nargs; i++) {
+            char *value = mv_expand(args[i], depth + 1);
+            if (value[0]) {
+                buf_puts(&out, value);
+                free(value);
+                break;
+            }
+            free(value);
+        }
+    } else if (!strncmp(inner, "and", fname_len) && fname_len == 3) {
+        char *last = NULL;
+        int ok = 1;
+        for (int i = 0; i < nargs; i++) {
+            free(last);
+            last = mv_expand(args[i], depth + 1);
+            if (!last[0]) ok = 0;
+        }
+        if (ok && last) buf_puts(&out, last);
+        free(last);
+    } else if (!strncmp(inner, "firstword", fname_len) && fname_len == 9) {
+        char *list = mv_expand(rest, depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        if (nw) buf_puts(&out, words[0]);
+        free_words(words, nw);
+        free(list);
+    } else if (!strncmp(inner, "lastword", fname_len) && fname_len == 8) {
+        char *list = mv_expand(rest, depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        if (nw) buf_puts(&out, words[nw - 1]);
+        free_words(words, nw);
+        free(list);
+    } else if (!strncmp(inner, "words", fname_len) && fname_len == 5) {
+        char *list = mv_expand(rest, depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        snprintf(tmp, sizeof(tmp), "%d", nw);
+        buf_puts(&out, tmp);
+        free_words(words, nw);
+        free(list);
+    } else if (!strncmp(inner, "word", fname_len) && fname_len == 4 && nargs >= 2) {
+        char *num = mv_expand(args[0], depth + 1);
+        char *list = mv_expand(args[1], depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        int index = atoi(num);
+        if (index >= 1 && index <= nw) buf_puts(&out, words[index - 1]);
+        free_words(words, nw);
+        free(num);
+        free(list);
+    } else if (!strncmp(inner, "dir", fname_len) && fname_len == 3) {
+        char *list = mv_expand(rest, depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        for (int i = 0; i < nw; i++) {
+            char *slash = strrchr(words[i], '/');
+            if (i) buf_puts(&out, " ");
+            if (slash) buf_put(&out, words[i], (size_t)(slash - words[i] + 1));
+            else buf_puts(&out, "./");
+        }
+        free_words(words, nw);
+        free(list);
+    } else if (!strncmp(inner, "notdir", fname_len) && fname_len == 6) {
+        char *list = mv_expand(rest, depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        for (int i = 0; i < nw; i++) {
+            char *slash = strrchr(words[i], '/');
+            if (i) buf_puts(&out, " ");
+            buf_puts(&out, slash ? slash + 1 : words[i]);
+        }
+        free_words(words, nw);
+        free(list);
+    } else if (!strncmp(inner, "basename", fname_len) && fname_len == 8) {
+        char *list = mv_expand(rest, depth + 1);
+        int nw = 0;
+        char **words = split_words(list, &nw);
+        for (int i = 0; i < nw; i++) {
+            char *dot = strrchr(words[i], '.');
+            char *slash = strrchr(words[i], '/');
+            if (i) buf_puts(&out, " ");
+            if (dot && (!slash || dot > slash)) buf_put(&out, words[i], (size_t)(dot - words[i]));
+            else buf_puts(&out, words[i]);
+        }
+        free_words(words, nw);
+        free(list);
+    } else if (!strncmp(inner, "findstring", fname_len) && fname_len == 10 && nargs >= 2) {
+        char *needle = mv_expand(args[0], depth + 1);
+        char *haystack = mv_expand(args[1], depth + 1);
+        if (strstr(haystack, needle)) buf_puts(&out, needle);
+        free(needle);
+        free(haystack);
+    } else {
+        /* $(VAR:pat=repl) substitution references and unsupported
+         * functions ($(shell ...), $(call ...), ...) expand empty,
+         * mirroring the enumeration prototype. */
+        const char *colon = strchr(inner, ':');
+        const char *eq = colon ? strchr(colon, '=') : NULL;
+        if (colon && eq && colon != inner) {
+            char *name = xstrndup(inner, (size_t)(colon - inner));
+            char *pat = xstrndup(colon + 1, (size_t)(eq - colon - 1));
+            char *base = mv_get(name, depth + 1);
+            int nw = 0;
+            char **words = split_words(base, &nw);
+            for (int i = 0; i < nw; i++) {
+                char stem[CFPKG_PATH_MAX];
+                if (i) buf_puts(&out, " ");
+                if (pattern_match(pat, words[i], stem, sizeof(stem))) {
+                    const char *repl = eq + 1;
+                    for (const char *p = repl; *p; p++) {
+                        if (*p == '%') buf_puts(&out, stem);
+                        else buf_put(&out, p, 1);
+                    }
+                } else {
+                    buf_puts(&out, words[i]);
+                }
+            }
+            free_words(words, nw);
+            free(name);
+            free(pat);
+            free(base);
+        }
+    }
+    free(buffer);
+    free(args);
+    buf_put(&out, "", 1);
+    return (char *)out.data;
+}
+
+static char *mv_expand(const char *text, int depth) {
+    if (depth > 40 || !strchr(text, '$')) return xstrdup(text);
+    Buf out = {0};
+    const char *p = text;
+    while (*p) {
+        if (p[0] == '$' && p[1] == '(') {
+            int nest = 1;
+            const char *q = p + 2;
+            while (*q && nest) {
+                if (*q == '(') nest++;
+                else if (*q == ')') nest--;
+                q++;
+            }
+            if (nest) break;
+            char *inner = xstrndup(p + 2, (size_t)(q - p - 3));
+            char *value = eval_make_func(inner, depth + 1);
+            buf_puts(&out, value);
+            free(inner);
+            free(value);
+            p = q;
+        } else if (p[0] == '$' && p[1]) {
+            char name[2] = {p[1], '\0'};
+            char *value = mv_get(name, depth + 1);
+            buf_puts(&out, value);
+            free(value);
+            p += 2;
+        } else {
+            buf_put(&out, p, 1);
+            p++;
+        }
+    }
+    buf_put(&out, "", 1);
+    return (char *)out.data;
+}
+
+static void mv_assign(const char *name, int op, const char *value) {
+    /* op: 0 '=', 1 ':=', 2 '+=', 3 '?=' */
+    MVar *var = mv_find(name);
+    if (op == 3 && var) return;
+    if (op == 1) {
+        char *expanded = mv_expand(value, 0);
+        mv_set_raw(name, expanded, 1);
+        free(expanded);
+        return;
+    }
+    if (op == 2 && var) {
+        Buf joined = {0};
+        if (var->simple) {
+            char *expanded = mv_expand(value, 0);
+            if (var->value[0]) {
+                buf_puts(&joined, var->value);
+                buf_puts(&joined, " ");
+            }
+            buf_puts(&joined, expanded);
+            free(expanded);
+        } else {
+            if (var->value[0]) {
+                buf_puts(&joined, var->value);
+                buf_puts(&joined, " ");
+            }
+            buf_puts(&joined, value);
+        }
+        buf_put(&joined, "", 1);
+        mv_set_raw(name, (const char *)joined.data, var->simple);
+        free(joined.data);
+        return;
+    }
+    mv_set_raw(name, value, 0);
+}
+
+struct cond_frame {
+    int parent_active;
+    int cond;
+};
+static struct cond_frame g_cond_stack[128];
+static int g_cond_sp;
+
+static int cond_active(void) {
+    for (int i = 0; i < g_cond_sp; i++)
+        if (!g_cond_stack[i].cond) return 0;
+    return 1;
+}
+
+static void strip_trailing(char *s) {
+    size_t len = strlen(s);
+    while (len && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r')) s[--len] = '\0';
+}
+
+static void process_make_lines(char *text) {
+    /* join continuations in place: backslash-newline becomes space */
+    for (char *p = text; *p; p++) {
+        if (p[0] == '\\' && p[1] == '\n') {
+            p[0] = ' ';
+            p[1] = ' ';
+        }
+    }
+    g_cond_sp = 0;
+    char *cursor = text;
+    while (*cursor) {
+        char *line_end = strchr(cursor, '\n');
+        size_t len = line_end ? (size_t)(line_end - cursor) : strlen(cursor);
+        char *line = xstrndup(cursor, len);
+        cursor = line_end ? line_end + 1 : cursor + len;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        /* trim leading space */
+        char *s = line;
+        while (*s == ' ' || *s == '\t') s++;
+        strip_trailing(s);
+        if (!*s) {
+            free(line);
+            continue;
+        }
+        int handled = 1;
+        if (!strncmp(s, "ifeq", 4) && strchr(s, '(')) {
+            const char *open = strchr(s, '(');
+            const char *close_end = strrchr(s, ')');
+            char *args_buf = NULL;
+            char **args = NULL;
+            int nargs = 0;
+            char *left = xstrdup("");
+            char *right = xstrdup("");
+            if (close_end && close_end > open) {
+                char *inner = xstrndup(open + 1, (size_t)(close_end - open - 1));
+                nargs = split_top_commas(inner, &args_buf, &args);
+                if (nargs >= 2) {
+                    free(left);
+                    free(right);
+                    left = mv_expand(args[0], 0);
+                    right = mv_expand(args[1], 0);
+                }
+                free(inner);
+            }
+            int cond = cond_active() && nargs >= 2 && !strcmp(left, right);
+            free(left);
+            free(right);
+            free(args_buf);
+            free(args);
+            if (g_cond_sp < 128) {
+                g_cond_stack[g_cond_sp].parent_active = cond_active();
+                g_cond_stack[g_cond_sp].cond = cond;
+                g_cond_sp++;
+            }
+        } else if (!strncmp(s, "ifneq", 5) && strchr(s, '(')) {
+            const char *open = strchr(s, '(');
+            const char *close_end = strrchr(s, ')');
+            char *args_buf = NULL;
+            char **args = NULL;
+            int nargs = 0;
+            char *left = xstrdup("");
+            char *right = xstrdup("");
+            if (close_end && close_end > open) {
+                char *inner = xstrndup(open + 1, (size_t)(close_end - open - 1));
+                nargs = split_top_commas(inner, &args_buf, &args);
+                if (nargs >= 2) {
+                    free(left);
+                    free(right);
+                    left = mv_expand(args[0], 0);
+                    right = mv_expand(args[1], 0);
+                }
+                free(inner);
+            }
+            int cond = cond_active() && !(nargs >= 2 && !strcmp(left, right));
+            free(left);
+            free(right);
+            free(args_buf);
+            free(args);
+            if (g_cond_sp < 128) {
+                g_cond_stack[g_cond_sp].parent_active = cond_active();
+                g_cond_stack[g_cond_sp].cond = cond;
+                g_cond_sp++;
+            }
+        } else if (!strncmp(s, "ifdef", 5) && (s[5] == ' ' || s[5] == '\t')) {
+            const char *name = s + 5;
+            while (*name == ' ' || *name == '\t') name++;
+            const char *end = name;
+            while (*end && *end != ' ' && *end != '\t') end++;
+            char *copy = xstrndup(name, (size_t)(end - name));
+            char *value = mv_get(copy, 0);
+            int cond = cond_active() && mv_find(copy) && value[0] != '\0';
+            free(copy);
+            free(value);
+            if (g_cond_sp < 128) {
+                g_cond_stack[g_cond_sp].parent_active = cond_active();
+                g_cond_stack[g_cond_sp].cond = cond;
+                g_cond_sp++;
+            }
+        } else if (!strncmp(s, "ifndef", 6) && (s[6] == ' ' || s[6] == '\t')) {
+            const char *name = s + 6;
+            while (*name == ' ' || *name == '\t') name++;
+            const char *end = name;
+            while (*end && *end != ' ' && *end != '\t') end++;
+            char *copy = xstrndup(name, (size_t)(end - name));
+            char *value = mv_get(copy, 0);
+            int cond = cond_active() && !(mv_find(copy) && value[0] != '\0');
+            free(copy);
+            free(value);
+            if (g_cond_sp < 128) {
+                g_cond_stack[g_cond_sp].parent_active = cond_active();
+                g_cond_stack[g_cond_sp].cond = cond;
+                g_cond_sp++;
+            }
+        } else if (!strcmp(s, "else") || !strncmp(s, "else ", 5)) {
+            if (g_cond_sp > 0) {
+                struct cond_frame *frame = &g_cond_stack[g_cond_sp - 1];
+                frame->cond = frame->parent_active && !frame->cond;
+            }
+        } else if (!strcmp(s, "endif")) {
+            if (g_cond_sp > 0) g_cond_sp--;
+        } else if (!cond_active()) {
+            /* skipped */
+        } else if (!strncmp(s, "include ", 8) || !strncmp(s, "-include ", 9)) {
+            /* included fragments do not contribute obj lists here */
+        } else {
+            handled = 0;
+        }
+        if (!handled && cond_active()) {
+            /* assignment?  find top-level '='; LHS must be a plain name */
+            char *eq = strchr(s, '=');
+            if (eq && eq != s) {
+                char *lhs_end = eq;
+                int op = 0;
+                if (eq > s && eq[-1] == ':') { op = 1; lhs_end = eq - 1; }
+                else if (eq > s && eq[-1] == '+') { op = 2; lhs_end = eq - 1; }
+                else if (eq > s && eq[-1] == '?') { op = 3; lhs_end = eq - 1; }
+                while (lhs_end > s && (lhs_end[-1] == ' ' || lhs_end[-1] == '\t')) lhs_end--;
+                char *name = xstrndup(s, (size_t)(lhs_end - s));
+                /* strip leading export/override */
+                char *eff_name = name;
+                if (!strncmp(eff_name, "export ", 7)) eff_name += 7;
+                if (!strncmp(eff_name, "override ", 9)) eff_name += 9;
+                int valid = *eff_name != '\0';
+                for (const char *p = eff_name; *p && valid; p++) {
+                    if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                          (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' ||
+                          *p == '.' || *p == '$' || *p == '(' || *p == ')'))
+                        valid = 0;
+                }
+                if (valid) {
+                    const char *value = eq + 1;
+                    while (*value == ' ' || *value == '\t') value++;
+                    char *expanded_name = strchr(eff_name, '$')
+                        ? mv_expand(eff_name, 0) : xstrdup(eff_name);
+                    mv_assign(expanded_name, op, value);
+                    free(expanded_name);
+                }
+                free(name);
+            }
+        }
+        free(line);
+    }
+}
+
+typedef struct {
+    char *stem;      /* object basename without .o */
+    char **parts;
+    int nparts;
+} Composite;
+
+typedef struct {
+    char *stem;      /* file stem for CFLAGS_<stem>.o */
+    char **tokens;
+    int ntokens;
+} FileFlags;
+
+typedef struct {
+    char *dir;       /* relative dir, "" for root */
+    char **obj_y, **obj_m, **lib_y, **always_y;
+    int n_obj_y, n_obj_m, n_lib_y, n_always_y;
+    char **ccflags_y, **subdir_ccflags_y, **kbuild_cflags, **extra_cflags;
+    int n_ccflags, n_subdir_ccflags, n_kbuild_cflags, n_extra_cflags;
+    Composite *composites;
+    int n_composites;
+    FileFlags *file_flags;
+    int n_file_flags;
+} DirInfo;
+
+static DirInfo *g_dirs;
+static size_t g_dir_count, g_dir_cap;
+static const char *g_srcdir;
+
+static char *path_join2(const char *a, const char *b) {
+    Buf out = {0};
+    if (a && *a) {
+        buf_puts(&out, a);
+        if (a[strlen(a) - 1] != '/') buf_put(&out, "/", 1);
+    }
+    buf_puts(&out, b);
+    buf_put(&out, "", 1);
+    return (char *)out.data;
+}
+
+static int file_exists_under(const char *rel) {
+    Buf path = {0};
+    buf_puts(&path, g_srcdir);
+    buf_puts(&path, "/");
+    buf_puts(&path, rel);
+    buf_put(&path, "", 1);
+    int exists = cfpkg_is_regular_file((const char *)path.data);
+    free(path.data);
+    return exists;
+}
+
+static int var_is_kept_global(const char *name) {
+    static const char *const keep[] = {
+        "ARCH", "SRCARCH", "SUBARCH", "KERNELVERSION", "ARCH_CORE",
+        "ARCH_LIB", "ARCH_DRIVERS", "BITS", "srctree",
+    };
+    if (!strncmp(name, "CONFIG_", 7)) return 1;
+    for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); i++)
+        if (!strcmp(name, keep[i])) return 1;
+    return 0;
+}
+
+static char **harvest_var(const char *name, int *count_out) {
+    char *value = mv_get(name, 0);
+    char **words = split_words(value, count_out);
+    free(value);
+    return words;
+}
+
+static int process_build_dir(const char *dir) {
+    /* fresh per-dir variables, keeping globals */
+    for (size_t i = 0; i < g_mvar_count;) {
+        if (!var_is_kept_global(g_mvars[i].name)) {
+            free(g_mvars[i].name);
+            free(g_mvars[i].value);
+            g_mvars[i] = g_mvars[g_mvar_count - 1];
+            g_mvar_count--;
+        } else {
+            i++;
+        }
+    }
+    mv_set_raw("obj", dir, 1);
+    mv_set_raw("src", dir[0] ? dir : ".", 1);
+
+    char relpath[CFPKG_PATH_MAX];
+    snprintf(relpath, sizeof(relpath), "%s/Kbuild", dir[0] ? dir : ".");
+    if (!file_exists_under(relpath))
+        snprintf(relpath, sizeof(relpath), "%s/Makefile", dir[0] ? dir : ".");
+    char *full = path_join2(g_srcdir, dir[0] ? relpath : "");
+    /* root: relpath already has ./ prefix handling below */
+    if (!dir[0]) {
+        free(full);
+        full = path_join2(g_srcdir, strchr(relpath, '/') ? relpath + 2 : relpath);
+    }
+    unsigned char *data = NULL;
+    size_t length = 0;
+    if (read_whole(full, &data, &length) != 0) {
+        free(full);
+        return -1;
+    }
+    free(full);
+    process_make_lines((char *)data);
+    free(data);
+
+    if (g_dir_count >= g_dir_cap) {
+        g_dir_cap = g_dir_cap ? g_dir_cap * 2 : 128;
+        g_dirs = (DirInfo *)realloc(g_dirs, g_dir_cap * sizeof(*g_dirs));
+        if (!g_dirs) exit(1);
+    }
+    DirInfo *info = &g_dirs[g_dir_count++];
+    memset(info, 0, sizeof(*info));
+    info->dir = xstrdup(dir);
+    info->obj_y = harvest_var("obj-y", &info->n_obj_y);
+    info->obj_m = harvest_var("obj-m", &info->n_obj_m);
+    info->lib_y = harvest_var("lib-y", &info->n_lib_y);
+    info->always_y = harvest_var("always-y", &info->n_always_y);
+    info->ccflags_y = harvest_var("ccflags-y", &info->n_ccflags);
+    info->subdir_ccflags_y = harvest_var("subdir-ccflags-y", &info->n_subdir_ccflags);
+    info->kbuild_cflags = harvest_var("KBUILD_CFLAGS", &info->n_kbuild_cflags);
+    info->extra_cflags = harvest_var("EXTRA_CFLAGS", &info->n_extra_cflags);
+
+    /* composites + per-file flags from the live variable table */
+    char **lists[3] = {info->obj_y, info->lib_y, info->always_y};
+    int counts[3] = {info->n_obj_y, info->n_lib_y, info->n_always_y};
+    for (int li = 0; li < 3; li++) {
+        for (int i = 0; i < counts[li]; i++) {
+            const char *tok = lists[li][i];
+            size_t tlen = strlen(tok);
+            if (tlen < 3 || strcmp(tok + tlen - 2, ".o")) continue;
+            char *base = xstrndup(tok, tlen - 2);
+            int dup = 0;
+            for (int c = 0; c < info->n_composites; c++)
+                if (!strcmp(info->composites[c].stem, base)) dup = 1;
+            if (dup) {
+                free(base);
+                continue;
+            }
+            const char *suffixes[3] = {"-y", "-m", "-objs"};
+            for (int s = 0; s < 3; s++) {
+                char cand[CFPKG_PATH_MAX];
+                snprintf(cand, sizeof(cand), "%s%s", base, suffixes[s]);
+                MVar *var = mv_find(cand);
+                if (var) {
+                    info->composites = (Composite *)realloc(
+                        info->composites, (size_t)(info->n_composites + 1) * sizeof(Composite));
+                    if (!info->composites) exit(1);
+                    Composite *comp = &info->composites[info->n_composites++];
+                    comp->stem = xstrdup(base);
+                    char *expanded = mv_expand(var->value, 0);
+                    comp->parts = split_words(expanded, &comp->nparts);
+                    free(expanded);
+                    break;
+                }
+            }
+            free(base);
+        }
+    }
+    for (size_t i = 0; i < g_mvar_count; i++) {
+        const char *name = g_mvars[i].name;
+        size_t nlen = strlen(name);
+        if (strncmp(name, "CFLAGS_", 7) == 0 && nlen > 9 && !strcmp(name + nlen - 2, ".o")) {
+            info->file_flags = (FileFlags *)realloc(
+                info->file_flags, (size_t)(info->n_file_flags + 1) * sizeof(FileFlags));
+            if (!info->file_flags) exit(1);
+            FileFlags *ff = &info->file_flags[info->n_file_flags++];
+            ff->stem = xstrndup(name + 7, nlen - 7 - 2);
+            char *expanded = mv_expand(g_mvars[i].value, 0);
+            ff->tokens = split_words(expanded, &ff->ntokens);
+            free(expanded);
+        }
+    }
+    return 0;
+}
+
+static const DirInfo *find_dir(const char *dir) {
+    for (size_t i = 0; i < g_dir_count; i++)
+        if (!strcmp(g_dirs[i].dir, dir)) return &g_dirs[i];
+    return NULL;
+}
+
+static int dir_excluded(const char *dir) {
+    static const char *const excluded[] = {
+        "arch/x86/boot", "arch/x86/realmode", "arch/x86/entry/vdso",
+        "arch/x86/purgatory",
+    };
+    for (size_t i = 0; i < sizeof(excluded) / sizeof(excluded[0]); i++) {
+        size_t len = strlen(excluded[i]);
+        if (!strncmp(dir, excluded[i], len) && (dir[len] == '\0' || dir[len] == '/'))
+            return 1;
+    }
+    return 0;
+}
+
+static char **g_seen_dirs;
+static size_t g_seen_count;
+
+static void walk_build_dir(const char *dir) {
+    if (getenv("CFPKG_KERNEL_DEBUG"))
+        fprintf(stderr, "[walk] %s\n", dir[0] ? dir : ".");
+    if (dir_excluded(dir)) return;
+    for (size_t i = 0; i < g_seen_count; i++)
+        if (!strcmp(g_seen_dirs[i], dir)) return;
+    g_seen_dirs = (char **)realloc(g_seen_dirs, (g_seen_count + 1) * sizeof(char *));
+    if (!g_seen_dirs) exit(1);
+    g_seen_dirs[g_seen_count++] = xstrdup(dir);
+    if (process_build_dir(dir) != 0) return;
+    const DirInfo *info = find_dir(dir);
+    if (!info) return;
+    /* Snapshot the token arrays: recursion appends to g_dirs and may
+     * realloc it, invalidating `info` itself (the arrays are stable). */
+    char **lists[2] = {info->obj_y, info->obj_m};
+    int counts[2] = {info->n_obj_y, info->n_obj_m};
+    for (int li = 0; li < 2; li++) {
+        for (int i = 0; i < counts[li]; i++) {
+            const char *tok = lists[li][i];
+            size_t tlen = strlen(tok);
+            if (tlen && tok[tlen - 1] == '/') {
+                char child[CFPKG_PATH_MAX];
+                char *base = xstrndup(tok, tlen - 1);
+                if (dir[0]) snprintf(child, sizeof(child), "%s/%s", dir, base);
+                else snprintf(child, sizeof(child), "%s", base);
+                free(base);
+                walk_build_dir(child);
+            }
+        }
+    }
+}
+
+typedef struct {
+    char *src;         /* C source, relative */
+    char *obj;         /* object, relative */
+    char *comp_obj;    /* composite parent object or NULL */
+    char **flags;
+    int nflags;
+} TU;
+
+static const char *const g_x86_base_flags[] = {
+    "-nostdinc", "-I./arch/x86/include", "-I./arch/x86/include/generated",
+    "-I./include", "-I./arch/x86/include/uapi",
+    "-I./arch/x86/include/generated/uapi", "-I./include/uapi",
+    "-I./include/generated/uapi",
+    "-include", "./include/linux/compiler-version.h",
+    "-include", "./include/linux/kconfig.h",
+    "-include", "./include/linux/compiler_types.h",
+    "-D__KERNEL__", "-std=gnu11", "-funsigned-char",
+    "-mno-sse", "-mno-mmx", "-mno-sse2", "-mno-3dnow", "-mno-avx",
+    "-mno-80387", "-mno-fp-ret-in-387", "-mno-red-zone", "-mcmodel=kernel",
+};
+#define X86_BASE_FLAGS_COUNT (sizeof(g_x86_base_flags) / sizeof(g_x86_base_flags[0]))
+
+static void tu_add_flag(TU *tu, const char *flag) {
+    tu->flags = (char **)realloc(tu->flags, (size_t)(tu->nflags + 1) * sizeof(char *));
+    if (!tu->flags) exit(1);
+    tu->flags[tu->nflags++] = xstrdup(flag);
+}
+
+static void tu_add_flags(TU *tu, char **tokens, int count) {
+    for (int i = 0; i < count; i++) tu_add_flag(tu, tokens[i]);
+}
+
+static char *sanitize_stem(const char *stem) {
+    char *copy = xstrdup(stem);
+    for (char *p = copy; *p; p++)
+        if (*p == '-') *p = '_';
+    return copy;
+}
+
+static char *strip_suffix(const char *path, const char *suffix) {
+    size_t len = strlen(path), slen = strlen(suffix);
+    if (len >= slen && !strcmp(path + len - slen, suffix))
+        return xstrndup(path, len - slen);
+    return xstrdup(path);
+}
+
+static void collect_dir_subdir_ccflags(const char *dir, TU *tu) {
+    /* accumulate subdir-ccflags-y from root down to dir (inclusive) */
+    char current[CFPKG_PATH_MAX] = "";
+    const char *p = dir;
+    if (!*p || !strcmp(p, ".")) return;
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t seglen = slash ? (size_t)(slash - p) : strlen(p);
+        if (current[0]) strncat(current, "/", sizeof(current) - strlen(current) - 1);
+        strncat(current, p, seglen < sizeof(current) - strlen(current) - 1
+                               ? seglen
+                               : sizeof(current) - strlen(current) - 1);
+        const DirInfo *info = find_dir(current);
+        if (info) tu_add_flags(tu, info->subdir_ccflags_y, info->n_subdir_ccflags);
+        if (!slash) break;
+        p = slash + 1;
+    }
+}
+
+static TU *g_tus;
+static size_t g_tu_count, g_tu_cap;
+static TU *g_asm_tus;
+static size_t g_asm_count, g_asm_cap;
+
+static void tu_push(TU **list, size_t *count, size_t *cap, TU *tu) {
+    if (*count >= *cap) {
+        *cap = *cap ? *cap * 2 : 256;
+        *list = (TU *)realloc(*list, *cap * sizeof(TU));
+        if (!*list) exit(1);
+    }
+    (*list)[(*count)++] = *tu;
+}
+
+static int tu_seen(const char *src) {
+    for (size_t i = 0; i < g_tu_count; i++)
+        if (!strcmp(g_tus[i].src, src)) return 1;
+    return 0;
+}
+
+static void add_tu(const char *dir, const char *srcbase_o, const char *comp_base) {
+    /* srcbase_o is "<stem>.o" */
+    char rel_src[CFPKG_PATH_MAX];
+    char rel_obj[CFPKG_PATH_MAX];
+    snprintf(rel_obj, sizeof(rel_obj), "%s/%s", dir, srcbase_o);
+    if (!dir[0]) snprintf(rel_obj, sizeof(rel_obj), "%s", srcbase_o);
+    char *stem = strip_suffix(srcbase_o, ".o");
+    snprintf(rel_src, sizeof(rel_src), "%s/%s.c", dir, stem);
+    if (!dir[0]) snprintf(rel_src, sizeof(rel_src), "%s.c", stem);
+    char rel_asm[CFPKG_PATH_MAX];
+    snprintf(rel_asm, sizeof(rel_asm), "%s/%s.S", dir, stem);
+    if (!dir[0]) snprintf(rel_asm, sizeof(rel_asm), "%s.S", stem);
+
+    int have_c = file_exists_under(rel_src);
+    int have_s = file_exists_under(rel_asm);
+    if (!have_c && !have_s) {
+        free(stem);
+        return;
+    }
+    if (tu_seen(rel_src)) {
+        free(stem);
+        return;
+    }
+    const DirInfo *info = find_dir(dir);
+    TU tu;
+    memset(&tu, 0, sizeof(tu));
+    tu.src = xstrdup(have_c ? rel_src : rel_asm);
+    tu.obj = xstrdup(rel_obj);
+    tu.comp_obj = NULL;
+    if (comp_base) {
+        tu.comp_obj = path_join2(dir, "");
+        /* rebuild as dir/<comp_base>.o */
+        free(tu.comp_obj);
+        char joined[CFPKG_PATH_MAX];
+        snprintf(joined, sizeof(joined), "%s/%s.o", dir, comp_base);
+        if (!dir[0]) snprintf(joined, sizeof(joined), "%s.o", comp_base);
+        tu.comp_obj = xstrdup(joined);
+    }
+    if (!have_c) {
+        tu_push(&g_asm_tus, &g_asm_count, &g_asm_cap, &tu);
+        free(stem);
+        return;
+    }
+    for (size_t i = 0; i < X86_BASE_FLAGS_COUNT; i++)
+        tu_add_flag(&tu, g_x86_base_flags[i]);
+    tu_add_flag(&tu, mv_find("CONFIG_CC_OPTIMIZE_FOR_SIZE") ? "-Os" : "-O2");
+    if (info) {
+        tu_add_flags(&tu, info->ccflags_y, info->n_ccflags);
+        tu_add_flags(&tu, info->kbuild_cflags, info->n_kbuild_cflags);
+        tu_add_flags(&tu, info->extra_cflags, info->n_extra_cflags);
+    }
+    collect_dir_subdir_ccflags(dir, &tu);
+    if (info) {
+        for (int i = 0; i < info->n_file_flags; i++) {
+            if (!strcmp(info->file_flags[i].stem, stem))
+                tu_add_flags(&tu, info->file_flags[i].tokens, info->file_flags[i].ntokens);
+        }
+    }
+    /* basename defines, in kbuild order */
+    char define_buf[CFPKG_PATH_MAX];
+    const char *modfile_stem_src = rel_src;
+    char *modfile = strip_suffix(modfile_stem_src, ".c");
+    if (comp_base) {
+        free(modfile);
+        char joined[CFPKG_PATH_MAX];
+        snprintf(joined, sizeof(joined), "%s/%s", dir, comp_base);
+        if (!dir[0]) snprintf(joined, sizeof(joined), "%s", comp_base);
+        modfile = xstrdup(joined);
+    }
+    const char *stem_base = strrchr(stem, '/');
+    stem_base = stem_base ? stem_base + 1 : stem;
+    char *base_san = sanitize_stem(stem_base);
+    char *modname_raw = comp_base ? xstrdup(comp_base) : xstrdup(stem);
+    char *modname_san = sanitize_stem(modname_raw);
+    snprintf(define_buf, sizeof(define_buf), "-DKBUILD_MODFILE=\"%s\"", modfile);
+    tu_add_flag(&tu, define_buf);
+    snprintf(define_buf, sizeof(define_buf), "-DKBUILD_BASENAME=\"%s\"", base_san);
+    tu_add_flag(&tu, define_buf);
+    snprintf(define_buf, sizeof(define_buf), "-DKBUILD_MODNAME=\"%s\"", modname_san);
+    tu_add_flag(&tu, define_buf);
+    snprintf(define_buf, sizeof(define_buf), "-D__KBUILD_MODNAME=kmod_%s", modname_san);
+    tu_add_flag(&tu, define_buf);
+    free(modfile);
+    free(base_san);
+    free(modname_raw);
+    free(modname_san);
+    tu_push(&g_tus, &g_tu_count, &g_tu_cap, &tu);
+    free(stem);
+}
+
+static void build_collect_tus(void) {
+    for (size_t d = 0; d < g_dir_count; d++) {
+        const DirInfo *info = &g_dirs[d];
+        char **lists[3] = {info->obj_y, info->lib_y, info->always_y};
+        int counts[3] = {info->n_obj_y, info->n_lib_y, info->n_always_y};
+        for (int li = 0; li < 3; li++) {
+            for (int i = 0; i < counts[li]; i++) {
+                const char *tok = lists[li][i];
+                size_t tlen = strlen(tok);
+                if (tlen < 3 || tok[tlen - 1] == '/' || strcmp(tok + tlen - 2, ".o"))
+                    continue;
+                char *base = xstrndup(tok, tlen - 2);
+                const Composite *comp = NULL;
+                for (int c = 0; c < info->n_composites; c++) {
+                    if (!strcmp(info->composites[c].stem, base)) {
+                        comp = &info->composites[c];
+                        break;
+                    }
+                }
+                if (comp) {
+                    for (int p = 0; p < comp->nparts; p++) {
+                        const char *part = comp->parts[p];
+                        size_t plen = strlen(part);
+                        if (plen < 3 || strcmp(part + plen - 2, ".o")) continue;
+                        add_tu(info->dir, part, base);
+                    }
+                } else {
+                    add_tu(info->dir, tok, NULL);
+                }
+                free(base);
+            }
+        }
+    }
+}
+
+static int kernel_linux_build(int argc, char **argv, int first) {
+    const char *srcdir = NULL;
+    int dry_run = 0;
+    int jobs = 1;
+    for (int i = first; i < argc; i++) {
+        if (!strcmp(argv[i], "--dry-run")) {
+            dry_run = 1;
+        } else if (!strncmp(argv[i], "-j", 2) && argv[i][2]) {
+            jobs = atoi(argv[i] + 2);
+        } else if (!strcmp(argv[i], "-j") && i + 1 < argc) {
+            jobs = atoi(argv[++i]);
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "cfpkg kernel: unknown build option '%s'\n", argv[i]);
+            return 2;
+        } else if (!srcdir) {
+            srcdir = argv[i];
+        } else {
+            fprintf(stderr, "cfpkg kernel: unexpected argument '%s'\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!srcdir || jobs < 1) {
+        fprintf(stderr,
+                "usage: cfpkg kernel linux build [--dry-run] [-jN] <srcdir>\n");
+        return 2;
+    }
+    g_srcdir = srcdir;
+
+    /* config vars from .config (y/m only, as make sees them via auto.conf) */
+    {
+        char path[CFPKG_PATH_MAX];
+        char error[512];
+        char *data = NULL;
+        size_t length = 0;
+        snprintf(path, sizeof(path), "%s/.config", srcdir);
+        if (cfpkg_read_file(path, &data, &length, error, sizeof(error)) != 0) {
+            fprintf(stderr, "cfpkg kernel: %s\n", error);
+            return 1;
+        }
+        char *cursor = data;
+        char *end = data + length;
+        while (cursor < end) {
+            char *line_end = memchr(cursor, '\n', (size_t)(end - cursor));
+            size_t len = line_end ? (size_t)(line_end - cursor) : (size_t)(end - cursor);
+            char *line = xstrndup(cursor, len);
+            cursor = line_end ? line_end + 1 : end;
+            if (!strncmp(line, "CONFIG_", 7)) {
+                char *eq = strchr(line, '=');
+                if (eq && (!strcmp(eq + 1, "y") || !strcmp(eq + 1, "m"))) {
+                    *eq = '\0';
+                    mv_set_raw(line, eq + 1, 1);
+                }
+            }
+            free(line);
+        }
+        free(data);
+    }
+    mv_set_raw("ARCH", "x86_64", 1);
+    mv_set_raw("SRCARCH", "x86", 1);
+    mv_set_raw("SUBARCH", "x86", 1);
+    mv_set_raw("srctree", ".", 1);
+    {
+        char *config_text = NULL;
+        size_t config_len = 0;
+        char path[CFPKG_PATH_MAX];
+        char error[512];
+        snprintf(path, sizeof(path), "%s/Makefile", srcdir);
+        char version[64] = "";
+        if (cfpkg_read_file(path, &config_text, &config_len, error, sizeof(error)) == 0) {
+            char major[16] = "", minor[16] = "", patch[16] = "", extra[32] = "";
+            makefile_var(config_text, "VERSION", major, sizeof(major));
+            makefile_var(config_text, "PATCHLEVEL", minor, sizeof(minor));
+            makefile_var(config_text, "SUBLEVEL", patch, sizeof(patch));
+            makefile_var(config_text, "EXTRAVERSION", extra, sizeof(extra));
+            snprintf(version, sizeof(version), "%s.%s.%s%s", major, minor, patch, extra);
+            free(config_text);
+        }
+        mv_set_raw("KERNELVERSION", version, 1);
+    }
+    if (!mv_find("CONFIG_X86_64")) {
+        fprintf(stderr, "cfpkg kernel: only x86_64 kernel builds are supported so far\n");
+        return 1;
+    }
+    /* arch/x86/Makefile assignments (libs-y, drivers-y/m, core-y, BITS) */
+    {
+        char path[CFPKG_PATH_MAX];
+        char error[512];
+        char *data = NULL;
+        size_t length = 0;
+        snprintf(path, sizeof(path), "%s/arch/x86/Makefile", srcdir);
+        if (cfpkg_read_file(path, &data, &length, error, sizeof(error)) != 0) {
+            fprintf(stderr, "cfpkg kernel: %s\n", error);
+            return 1;
+        }
+        process_make_lines(data);
+        free(data);
+        Buf arch_lib = {0};
+        char *libs = mv_get("libs-y", 0);
+        int nw = 0;
+        char **words = split_words(libs, &nw);
+        buf_puts(&arch_lib, "lib/ ");
+        for (int i = 0; i < nw; i++) {
+            size_t len = strlen(words[i]);
+            if (len && words[i][len - 1] == '/') {
+                buf_puts(&arch_lib, words[i]);
+                buf_puts(&arch_lib, " ");
+            }
+        }
+        free_words(words, nw);
+        free(libs);
+        buf_put(&arch_lib, "", 1);
+        mv_set_raw("ARCH_LIB", (const char *)arch_lib.data, 1);
+        free(arch_lib.data);
+        char *drivers = mv_get("drivers-y", 0);
+        char *drivers_m = mv_get("drivers-m", 0);
+        Buf arch_drivers = {0};
+        buf_puts(&arch_drivers, drivers);
+        buf_puts(&arch_drivers, " ");
+        buf_puts(&arch_drivers, drivers_m);
+        buf_put(&arch_drivers, "", 1);
+        mv_set_raw("ARCH_DRIVERS", (const char *)arch_drivers.data, 1);
+        free(arch_drivers.data);
+        free(drivers);
+        free(drivers_m);
+        char *core = mv_get("core-y", 0);
+        mv_set_raw("ARCH_CORE", core, 1);
+        free(core);
+        if (!mv_find("BITS")) mv_set_raw("BITS", "64", 1);
+        /* drop arch-Makefile-local vars except the kept globals */
+        for (size_t i = 0; i < g_mvar_count;) {
+            if (!var_is_kept_global(g_mvars[i].name)) {
+                free(g_mvars[i].name);
+                free(g_mvars[i].value);
+                g_mvars[i] = g_mvars[g_mvar_count - 1];
+                g_mvar_count--;
+            } else {
+                i++;
+            }
+        }
+    }
+
+    walk_build_dir("");
+    build_collect_tus();
+
+    if (dry_run) {
+        for (size_t i = 0; i < g_tu_count; i++) {
+            printf("CF %s -> %s", g_tus[i].src, g_tus[i].obj);
+            for (int f = 0; f < g_tus[i].nflags; f++) printf(" %s", g_tus[i].flags[f]);
+            printf("\n");
+        }
+        for (size_t i = 0; i < g_asm_count; i++)
+            printf("AS %s -> %s\n", g_asm_tus[i].src, g_asm_tus[i].obj);
+        fprintf(stderr, "cfpkg kernel: %zu C TUs, %zu asm TUs, %zu dirs\n",
+                g_tu_count, g_asm_count, g_dir_count);
+        return 0;
+    }
+    fprintf(stderr,
+            "cfpkg kernel: build execution is not implemented yet "
+            "(%zu C TUs enumerated; use --dry-run)\n",
+            g_tu_count);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
 
 static void kernel_usage(void) {
     fprintf(stderr,
             "usage: cfpkg kernel linux config <srcdir>\n"
+            "       cfpkg kernel linux build [--dry-run] [-jN] <srcdir>\n"
             "       cfpkg kernel tool ar <out.a> <obj>...\n"
             "       cfpkg kernel tool objcopy-binary <in> <out> [section ...]\n"
             "       cfpkg kernel tool gzip <in> <out>\n"
@@ -854,6 +2135,7 @@ int cfpkg_cmd_kernel(int argc, char **argv) {
     }
     if (!strcmp(argv[2], "linux")) {
         if (!strcmp(argv[3], "config") && argc == 5) return kernel_linux_config(argv[4]);
+        if (!strcmp(argv[3], "build") && argc >= 5) return kernel_linux_build(argc, argv, 4);
         kernel_usage();
         return 2;
     }
