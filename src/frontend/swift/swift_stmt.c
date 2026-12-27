@@ -774,7 +774,11 @@ void sw_if(SwiftParser *p) {
     uint32_t end_label = cf_new_label(line);
     unsigned saved = p->var_count;
     sw_condition_clauses(p, else_label);
+    uint64_t before = p->initialized_fields, possible = p->possible_fields;
     sw_block(p);
+    uint64_t then_fields = p->initialized_fields, then_possible = p->possible_fields;
+    p->possible_fields = possible;
+    p->initialized_fields = before;
     sw_release_locals(p, saved, line);
     p->var_count = saved;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "else")) {
@@ -787,10 +791,12 @@ void sw_if(SwiftParser *p) {
         } else {
             sw_block(p);
         }
+        p->initialized_fields &= then_fields;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
     } else {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
     }
+    p->possible_fields |= then_possible;
 }
 
 
@@ -1587,6 +1593,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
 
 static void sw_statement_body(SwiftParser *p, int implicit_return) {
     SwToken tok = p->lex.t;
+    if (p->initializing_value && tok.kind == SW_ID && sw_initializer_assignment(p)) return;
     if (CF_DEBUG) cf_debug_location(NULL, tok.line);
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
         sw_next(&p->lex);
@@ -1683,7 +1690,9 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "switch")) {
+        uint64_t before = p->initialized_fields;
         sw_switch(p);
+        p->initialized_fields = before;
         return;
     }
     if (tok.kind == SW_ID && (!strcmp(tok.text, "break") || !strcmp(tok.text, "continue"))) {
@@ -1704,7 +1713,9 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "for")) {
+        uint64_t before = p->initialized_fields;
         sw_for(p);
+        p->initialized_fields = before;
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "while")) {
@@ -1720,9 +1731,11 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         p->break_cleanup[p->break_depth] = p->cleanup;
         p->continue_labels[p->break_depth] = cf_new_label(tok.line);
         p->break_labels[p->break_depth++] = end;
+        uint64_t before = p->initialized_fields;
         p->loop_depth++;
         sw_block(p);
         p->loop_depth--;
+        p->initialized_fields = before;
         p->break_depth--;
         sw_release_locals(p, saved, tok.line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,

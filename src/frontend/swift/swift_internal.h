@@ -538,8 +538,8 @@ typedef struct {
     unsigned var_count;
     SwStaticLet static_lets[SW_MAX_STATIC_LETS];
     int nstatic_lets, static_owner;
-    SwVal *initializing_value;
-    uint64_t initialized_fields;
+    SwVar *initializing_value;
+    uint64_t initialized_fields, possible_fields;
     int has_utf8;
     int string_limit;
     int type_scope; /* lexical struct or enum type ID, zero at file scope */
@@ -1129,6 +1129,7 @@ void sw_async_let_stmt(SwiftParser *p, int line);
 void sw_for(SwiftParser *p);
 int sw_assignment_ahead(const SwLexer *lex, int direct);
 SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang);
+int sw_initializer_assignment(SwiftParser *p);
 void sw_stmt(SwiftParser *p);
 void sw_parse_protocol_constraints(SwiftParser *p, int *ncon, int constraints[SW_MAX_CONSTRAINTS], int line);
 void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g, const char *name, int line);

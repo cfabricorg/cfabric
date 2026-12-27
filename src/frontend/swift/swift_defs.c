@@ -1806,10 +1806,53 @@ done:
 }
 
 /* Initialization writes directly into the result, without running didSet. */
+/* Keep partially initialized storage out of ordinary lookup. Branches
+ * share slots, but only fields assigned on every path may be read. */
+static void sw_init_store(SwiftParser *p, SwStruct *sd, int i, SwVal value, int line) {
+    value = sw_convert(p, value, sd->fields[i].type, line);
+    value = sw_copy_aggregate_field(p, value, value.type, line);
+    SwVal target = {.type = value.type, .n = value.n, .lv_var = p->initializing_value,
+                    .lv_off = sd->field_off[i]};
+    sw_store_binding(p, target, value, line);
+    p->initialized_fields |= UINT64_C(1) << i;
+    p->possible_fields |= UINT64_C(1) << i;
+}
+
+int sw_initializer_assignment(SwiftParser *p) {
+    SwVar *self = p->initializing_value;
+    SwStruct *sd = &p->structs[p->types[self->type].ref];
+    SwLexer look = p->lex;
+    int line = look.t.line;
+    int explicit_self = !strcmp(look.t.text, "self");
+    if (explicit_self) {
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
+        sw_next(&look);
+    }
+    int i = sw_struct_field_index(sd, look.t.text);
+    if (i < 0) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) return 0;
+    SwVar *local = explicit_self ? NULL : sw_find_var(p, sd->fields[i].name);
+    if (local) {
+        if (!local->is_var) sw_die(line, "parameter shadows field '%s', use self.%s",
+                                  sd->fields[i].name, sd->fields[i].name);
+        return 0;
+    }
+    if ((p->loop_depth || (p->possible_fields & (UINT64_C(1) << i))) && sd->fields[i].is_let)
+        sw_die(line, "constant field '%s' initialized twice", sd->fields[i].name);
+    p->lex = look;
+    sw_next(&p->lex);
+    SwVal value = sw_typed_expr(p, sd->fields[i].type);
+    sw_init_store(p, sd, i, value, line);
+    (void)sw_accept_sym(p, ";");
+    return 1;
+}
+
 static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     SwVal result = {.type = sd->type_id, .n = sd->total_nvals};
-    SwVal *outer_value = p->initializing_value;
-    uint64_t outer_fields = p->initialized_fields;
+    SwVar *outer_value = p->initializing_value;
+    uint64_t outer_fields = p->initialized_fields, outer_possible = p->possible_fields;
     int saved_owner = p->static_owner;
     p->static_owner = sd->type_id;
     sw_expect_sym(p, "{");
@@ -1833,46 +1876,24 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         }
         p->lex = saved;
     }
-    p->initializing_value = &result;
-    p->initialized_fields = 0;
+    for (int j = 0; j < result.n; j++) result.w[j] = sw_const(0);
+    sw_add_local(p, "$initializing", sd->type_id, result, line);
+    p->initializing_value = &p->vars[p->var_count - 1];
+    p->initialized_fields = p->possible_fields = 0;
     for (int i = 0; i < sd->nfields; i++) {
         if (sd->defaults[i].kind == SW_EOF) continue;
-        SwVal value = sw_struct_default(p, sd, i, line);
-        value = sw_copy_aggregate_field(p, value, value.type, line);
-        for (int j = 0; j < value.n; j++) result.w[sd->field_off[i]+j] = value.w[j];
-        p->initialized_fields |= UINT64_C(1) << i;
+        sw_init_store(p, sd, i, sw_struct_default(p, sd, i, line), line);
     }
     while (!sw_accept_sym(p, "}")) {
-        if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
-            sw_stmt(p);
-            continue;
-        }
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "self")) {
-            sw_next(&p->lex);
-            sw_expect_sym(p, ".");
-        } else if (p->lex.t.kind == SW_ID && sw_find_var(p, p->lex.t.text)) {
-            sw_die(p->lex.t.line, "parameter shadows field '%s', use self.%s",
-                   p->lex.t.text, p->lex.t.text);
-        }
-        int i = 0;
-        while (i < sd->nfields && strcmp(sd->fields[i].name, p->lex.t.text)) i++;
-        if (i == sd->nfields || p->lex.t.kind != SW_ID)
-            sw_die(p->lex.t.line, "unknown field in initializer");
-        if ((p->initialized_fields & (UINT64_C(1) << i)) && sd->fields[i].is_let)
-            sw_die(p->lex.t.line, "constant field '%s' initialized twice", sd->fields[i].name);
-        sw_next(&p->lex);
-        sw_expect_sym(p, "=");
-        SwVal value = sw_expr(p, 1);
-        value = sw_convert(p, value, sd->fields[i].type, line);
-        value = sw_copy_aggregate_field(p, value, sd->fields[i].type, line);
-        for (int j = 0; j < value.n; j++) result.w[sd->field_off[i]+j] = value.w[j];
-        p->initialized_fields |= UINT64_C(1) << i;
-        (void)sw_accept_sym(p, ";");
+        if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated initializer");
+        sw_stmt(p);
     }
+    result = sw_read_var(p, p->initializing_value);
     for (int i = 0; i < sd->nfields; i++)
         if (!(p->initialized_fields & (UINT64_C(1) << i))) sw_die(line, "uninitialized field '%s'", sd->fields[i].name);
     p->initializing_value = outer_value;
     p->initialized_fields = outer_fields;
+    p->possible_fields = outer_possible;
     p->static_owner = saved_owner;
     sw_emit_return(p, 1, result, line);
 }

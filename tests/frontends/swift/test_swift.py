@@ -7365,6 +7365,32 @@ print(99)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_initializer_branches():
+    source = r"""struct Row {
+    let n: Int
+    let label: String
+    init(_ value: Int?) {
+        if let saved = value {
+            n = saved
+            label = "yes"
+        } else {
+            n = 0
+            label = "no"
+        }
+    }
+}
+let a = Row(4)
+let b = Row(nil)
+print(a.n, a.label, b.n, b.label)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 yes 0 no\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10655,6 +10681,7 @@ def run_fast_tier(s2_cases):
     check_json_decoded_numbers()
     check_managed_arrays()
     check_json_managed_array()
+    check_initializer_branches()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
