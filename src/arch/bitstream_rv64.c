@@ -966,6 +966,7 @@ static void emit_one_core_rv64(IPCore *core) {
     body_bytes = (body_bytes + 15u) & ~15u;
     body_bytes = (body_bytes + core->local_mem_bytes + 15u) & ~15u;
 
+    if (core->uses_va_start) body_bytes += 64; /* a0..a7 home before incoming stack */
     s_frame_reg = core->dynamic_stack ? RV_S0 : RV_SP;
     bool rv_frameless = (!core->dynamic_stack && !core->has_calls && !core->has_tail_call && body_bytes == 0);
     s_frame_size      = rv_frameless ? 0u : (body_bytes + 16u); /* +16 for ra + s0 */
@@ -1066,6 +1067,11 @@ static void emit_one_core_rv64(IPCore *core) {
                 rv_sp_sd(RV_T0, s_pop_mask_base + m * 8u);
             }
         }
+    }
+
+    if (core->uses_va_start) {
+        for (unsigned k = 0; k < 8; k++)
+            rv_sp_sd(RV_A0 + k, s_frame_size - 64 + k * 8);
     }
 
     /* Self tail-call entry point */
@@ -1649,9 +1655,14 @@ static void emit_one_core_rv64(IPCore *core) {
             store_int_dst(n, rd);
             break;
         }
-        case OP_VA_BASE:
-            cf_die(0, "variadic function definitions are not implemented for RV64 yet");
+        case OP_VA_BASE: {
+            uint32_t rd = dst_int_reg(n, RV_T0);
+            unsigned named_gp = in_int < 8 ? in_int : 8;
+            uint32_t offset = s_frame_size - (8 - named_gp) * 8 + in_stk_slot * 8;
+            rv_add_imm(rd, s_frame_reg, offset, RV_T1);
+            store_int_dst(n, rd);
             break;
+        }
         case OP_ALLOCA: {
             uint32_t size = load_int_op(n->in0, RV_T0);
             rv_addi(RV_T1, size, 15);

@@ -215,7 +215,7 @@ uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
         }
         return va_base(VA_STACK, words * 2u);
     }
-    if (g_cf.target_arch == ARCH_LOONGARCH64) {
+    if (g_cf.target_arch == ARCH_LOONGARCH64 || g_cf.target_arch == ARCH_RV64) {
         /* The emitter saves unused integer argument registers immediately
          * below the incoming stack, after any named FP register arguments. */
         core->uses_va_start = true;
