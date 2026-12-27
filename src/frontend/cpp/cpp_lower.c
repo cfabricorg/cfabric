@@ -3112,6 +3112,32 @@ static void vec_copy_assign(uint16_t dst_addr, uint16_t src_addr,
     emit_label(done_all);
 }
 
+/* move assignment for array-backed containers: steal the buffer and
+ * leave the source empty (std::valarray semantics) */
+static void vec_move_assign(uint16_t dst_addr, uint16_t src_addr,
+                            const CppType *elem, int line) {
+    uint16_t sdata = vec_load_data(src_addr, elem);
+    uint16_t ssize = vec_load_size(src_addr);
+    uint16_t scap = vec_load_cap(src_addr);
+    uint16_t selfeq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, dst_addr, src_addr, 0);
+    uint32_t done = cf_new_label(line);
+    node(OP_BRNZ, 0, 0, selfeq, WIRE_NONE, (int32_t)done);
+    {
+        uint16_t aws[1] = {vec_load_data(dst_addr, elem)};
+        CppType ats[1];
+        ats[0] = cpp_type_scalar(TY_VOID);
+        ats[0].ptr = 1;
+        emit_extern_call("free", aws, ats, 1, line);
+    }
+    vec_set_data(dst_addr, elem, sdata);
+    vec_set_size(dst_addr, ssize);
+    vec_set_cap(dst_addr, scap);
+    vec_set_data(src_addr, elem, const_int(0));
+    vec_set_size(src_addr, const_int(0));
+    vec_set_cap(src_addr, const_int(0));
+    emit_label(done);
+}
+
 static void vec_resize(uint16_t addr, const CppType *elem, uint16_t nwire,
                        CppValue *val, int line) {
     vec_reserve(addr, elem, nwire, line);
@@ -10282,8 +10308,22 @@ static CppValue lower_expr(CppExpr *e) {
                     return make_value(lv.addr, lt);
                 }
                 if (type_is_vector(&lt) && type_is_vector(&rv.type)) {
-                    vec_copy_assign(lv.addr, rv.lvalue ? rv.addr : rv.wire,
-                                    &TU->structs[lt.struct_id].vec_elem, e->line);
+                    bool is_move_rhs = false;
+                    if (TU->structs[lt.struct_id].is_valarray &&
+                        e->b->kind == CE_CALL && e->b->a &&
+                        (e->b->a->kind == CE_IDENT || e->b->a->kind == CE_SCOPE_IDENT)) {
+                        const char *mn2 = e->b->a->name;
+                        const char *lseg2 = mn2;
+                        for (const char *q = mn2; *q; q++)
+                            if (q[0] == ':' && q[1] == ':') lseg2 = q + 2;
+                        is_move_rhs = !strcmp(lseg2, "move");
+                    }
+                    if (is_move_rhs)
+                        vec_move_assign(lv.addr, rv.lvalue ? rv.addr : rv.wire,
+                                        &TU->structs[lt.struct_id].vec_elem, e->line);
+                    else
+                        vec_copy_assign(lv.addr, rv.lvalue ? rv.addr : rv.wire,
+                                        &TU->structs[lt.struct_id].vec_elem, e->line);
                     return make_value(lv.addr, lt);
                 }
                 if (type_is_seq(&lt) && lt.struct_id == rv.type.struct_id) {

@@ -109,6 +109,7 @@ typedef struct CppStruct {
     int64_t aux_n;        /* bitset<N>: the N, or -1 when dependent */
     bool is_pair;         /* builtin std::pair (first/second) */
     bool is_complex;      /* builtin std::complex / _Complex (re/im fields) */
+    bool is_valarray;     /* builtin std::valarray (vector layout) */
     bool is_tuple;        /* builtin std::tuple (indexed fields) */
     CppType vec_elem;
     CppType vec_elem2;    /* pair second / map mapped type */

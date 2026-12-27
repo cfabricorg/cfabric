@@ -1678,6 +1678,57 @@ int cpp_find_function_template(const char *plain_name) {
     return -1;
 }
 
+/* builtin std::valarray<T>: same storage layout as vector */
+static int make_valarray_struct(CppType elem) {
+    char key[256];
+    elem_key(&elem, key, sizeof(key));
+    char name[320];
+    snprintf(name, sizeof(name), "__cf_valarray_%s", key);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_vector = true;
+    s->is_valarray = true;
+    s->vec_elem = elem;
+    struct { const char *n; CppType t; } fields[3];
+    CppType data_t = elem;
+    data_t.is_ref = 0;
+    data_t.ptr++;
+    data_t.ndims = 0;
+    fields[0].n = "data"; fields[0].t = data_t;
+    fields[1].n = "size"; fields[1].t = cpp_type_scalar(TY_U64);
+    fields[2].n = "capacity"; fields[2].t = cpp_type_scalar(TY_U64);
+    s->nfields = 3;
+    s->align = 8;
+    for (int i = 0; i < 3; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].n);
+        f->type = fields[i].t;
+        f->size = 8;
+        f->offset = (uint32_t)i * 8;
+    }
+    s->size = 24;
+    register_struct_ir(s);
+    (void)make_reviter_struct(elem);
+    return id;
+}
+
+static CppType parse_valarray_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after 'valarray'");
+    CppType elem = parse_tpl_component_type(line);
+    if (elem.base == 0xFFFE)
+        cpp_die(line, "valarray of this element type is not supported yet");
+    if (!accept_gt()) cpp_die(line, "expected '>' after valarray element type");
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_valarray_struct(elem);
+    t.template_param = -1;
+    return t;
+}
+
 static int make_vector_struct(CppType elem) {
     char key[256];
     elem_key(&elem, key, sizeof(key));
@@ -2744,7 +2795,7 @@ static CppType parse_array_type(void) {
 static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
         "vector", "string", "wstring", "basic_string", "map", "set", "unordered_map",
-        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair", "complex",
+        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair", "complex", "valarray", "type_index",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
@@ -4227,6 +4278,20 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "valarray") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_valarray_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "type_index") && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = cpp_make_typeinfo_struct_for();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "complex") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_complex_type();
                 seen = true;
@@ -4495,6 +4560,23 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (is_stl && !strcmp(w, "bitset") && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 t = parse_bitset_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "valarray") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_valarray_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "type_index") && !have_type &&
+                tok_at(1)->kind != TOP_LT) {
+                advance();
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = cpp_make_typeinfo_struct_for();
+                t.template_param = -1;
                 seen = true;
                 have_type = true;
                 continue;
@@ -5180,7 +5262,7 @@ static bool is_decl_start(void) {
     if ((!strcmp(t->text, "list") || !strcmp(t->text, "set") ||
          !strcmp(t->text, "map") || !strcmp(t->text, "pair") ||
          !strcmp(t->text, "forward_list") || !strcmp(t->text, "initializer_list") ||
-         !strcmp(t->text, "bitset")) &&
+         !strcmp(t->text, "bitset") || !strcmp(t->text, "valarray")) &&
         tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;
