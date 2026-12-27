@@ -28,6 +28,7 @@ static const CfObjcMethod *objc_method(const char *selector, const char *cls) {
         {"objectForKeyedSubscript:", NULL, '@', "@", false},
         {"setObject:atIndexedSubscript:", NULL, 'v', "@Q", false},
         {"setObject:forKeyedSubscript:", NULL, 'v', "@@", false},
+        {"countByEnumeratingWithState:objects:count:", NULL, 'Q', "@@Q", false},
         {"addObject:", NULL, 'v', "@", false},
         {"objectForKey:", NULL, '@', "@", false},
         {"numberWithUnsignedLong:", "NSNumber", '@', "Q", false},
