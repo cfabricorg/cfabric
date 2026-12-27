@@ -861,6 +861,8 @@ typedef struct {
     CfPkgManifest *manifest;
     GraphStorage graph_storage;
     CfPkgPackageGraph graph;
+    /* Valid only for this load, until a build script may change inputs. */
+    char root_checksum[65];
 } LoadedPackage;
 
 static void graph_storage_free(GraphStorage *gs) {
@@ -2732,7 +2734,7 @@ static int write_lockfile_entries(const char *lock_dir_abs, LockEntries *list,
 }
 
 static int load_package(LoadedPackage *out);
-static int write_lockfile_for_graph(const char *lock_dir_abs,
+static int write_lockfile_for_graph(const char *lock_dir_abs, char root_checksum[65],
                                     const CfPkgPackageGraph *graph,
                                     char *error, size_t error_size) {
     LockEntries list;
@@ -2742,6 +2744,12 @@ static int write_lockfile_for_graph(const char *lock_dir_abs,
                               error_size) != 0) {
             lock_entries_free(&list);
             return -1;
+        }
+    }
+    for (size_t i = 0; i < list.count; i++) {
+        if (!strcmp(list.items[i].rel_path, ".")) {
+            memcpy(root_checksum, list.items[i].checksum, 65);
+            break;
         }
     }
     int status = write_lockfile_entries(lock_dir_abs, &list, error, error_size);
@@ -2818,7 +2826,7 @@ static int update_lockfile_for_package(LoadedPackage *pkg, char *error,
     if (g_suppress_lockfile) return 0;
     if (pkg->workspace_root)
         return write_workspace_lockfile(pkg->workspace_root, error, error_size);
-    return write_lockfile_for_graph(pkg->target_base, &pkg->graph, error,
+    return write_lockfile_for_graph(pkg->target_base, pkg->root_checksum, &pkg->graph, error,
                                     error_size);
 }
 
@@ -4469,7 +4477,7 @@ static int update_check_cache_from_status(const CfPkgPackageGraph *graph,
     free(data);
     return status;}
 
-static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
+static int collect_build_script_cfgs(const CfPkgPackageGraph *graph, char root_checksum[65],
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
                                      const char *target_dir,
@@ -4530,6 +4538,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             }
             script_abs = candidate;
         }
+        root_checksum[0] = 0;
         char script_hash[65];
         if (hash_file_hex(script_abs, script_hash, error, error_size) != 0) {
             free(script_abs);
@@ -4997,7 +5006,7 @@ static void fp_kv(CfPkgSha256 *ctx, const char *key, const char *value) {
     sha_update_text(ctx, value ? value : "");
 }
 
-static int compute_build_fingerprint(const CfPkgManifest *manifest,
+static int compute_build_fingerprint(const LoadedPackage *pkg,
                                      const CfPkgProfile *profile,
                                      const CfPkgPackageGraph *graph,
                                      const CfPkgTarget *target,
@@ -5010,6 +5019,7 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
                                      size_t error_size) {
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
+    const CfPkgManifest *manifest = pkg->manifest;
     sha_update_text(&ctx, "cfpkg-build-v1");
     fp_kv(&ctx, "cfpkg", CFPKG_VERSION);
     fp_kv(&ctx, "manifest.name", manifest->name);
@@ -5068,7 +5078,9 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
         for (size_t j = 0; j < node->feature_count; j++)
             fp_kv(&ctx, "node.feature", node->features[j]);
         char checksum[65];
-        if (package_tree_checksum(node->root, checksum, error, error_size) != 0)
+        if (pkg->root_checksum[0] && !strcmp(node->root, pkg->target_base))
+            memcpy(checksum, pkg->root_checksum, sizeof(checksum));
+        else if (package_tree_checksum(node->root, checksum, error, error_size) != 0)
             return -1;
         fp_kv(&ctx, "node.checksum", checksum);
         if (hash_file_hex(node->source_path, checksum, error, error_size) != 0)
@@ -5137,7 +5149,7 @@ static int build_with_packages(const CfPkgProvider *provider, const CfPkgBuildRe
     return status;
 }
 
-static int do_build(const CfPkgManifest *manifest,
+static int do_build(LoadedPackage *pkg,
                     const CfPkgProfile *profile,
                     const CfPkgPackageGraph *graph,
                     const char *target_base,
@@ -5145,6 +5157,7 @@ static int do_build(const CfPkgManifest *manifest,
                     const BuildSpec *spec, const char *cfabric_path,
                     int check_only, int test_mode, int assume_deps_checked,
                     char **artifact_out) {
+    const CfPkgManifest *manifest = pkg->manifest;
     const CfPkgProvider *provider = cfpkg_provider_find(manifest->language);
     if (!provider) {
         errorf("no language provider registered for '%s'", manifest->language);
@@ -5212,7 +5225,7 @@ static int do_build(const CfPkgManifest *manifest,
     memset(&build_cfgs, 0, sizeof(build_cfgs));
     ScriptEnvList build_envs;
     memset(&build_envs, 0, sizeof(build_envs));
-    if (collect_build_script_cfgs(graph, profile, target, target_dir,
+    if (collect_build_script_cfgs(graph, pkg->root_checksum, profile, target, target_dir,
                                   cfabric_path, &build_cfgs, &build_envs,
                                   error, sizeof(error)) != 0) {
         errorf("%s", error);
@@ -5227,7 +5240,7 @@ static int do_build(const CfPkgManifest *manifest,
     int external_inputs = pkg_count || !strcmp(manifest->language, "cfperl") ||
                           (rust_src && *rust_src && !strcmp(manifest->language, "rust"));
     char fingerprint[65];
-    if (!external_inputs && compute_build_fingerprint(manifest, profile, graph, target,
+    if (!external_inputs && compute_build_fingerprint(pkg, profile, graph, target,
                                   &effective_features, spec, &build_cfgs,
                                   &build_envs, cfabric_path, target_dir, check_only,
                                   test_mode, fingerprint, error,
@@ -5627,7 +5640,7 @@ static int single_build(const BuildOptions *opts, const char *argv0,
         if (ensure_target_graph(&pkg, &spec, 0, &features) != 0) {
             status = 1;
         } else {
-            status = do_build(pkg.manifest, &profile, &pkg.graph,
+            status = do_build(&pkg, &profile, &pkg.graph,
                               pkg.target_base, target, &features, &spec,
                               cfabric_path, 0, 0, opts->assume_deps_checked, NULL);
         }
@@ -5640,7 +5653,7 @@ static int single_build(const BuildOptions *opts, const char *argv0,
                 status = 1;
                 break;
             }
-            status = do_build(pkg.manifest, &profile, &pkg.graph,
+            status = do_build(&pkg, &profile, &pkg.graph,
                               pkg.target_base, target, &features, &spec,
                               cfabric_path, 0, 0, opts->assume_deps_checked, NULL);
             if (status != 0) break;
@@ -5807,7 +5820,7 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
         free_loaded(&pkg);
         return status < 0 ? 1 : status;
     }
-    status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
+    status = do_build(&pkg, &profile, &pkg.graph, pkg.target_base,
                       target, &features, &run_spec, cfabric_path, 0, 0, opts->assume_deps_checked,
                       &artifact);
     if (status != 0) {
@@ -6004,7 +6017,7 @@ static int single_check(const BuildOptions *opts, const char *argv0,
             status = 1;
             break;
         }
-        status = do_build(pkg.manifest, &profile, &pkg.graph,
+        status = do_build(&pkg, &profile, &pkg.graph,
                           pkg.target_base, target, &features, &specs[i],
                           cfabric_path, 1, 0, opts->assume_deps_checked, NULL);
         if (status != 0) break;
@@ -6162,7 +6175,7 @@ static int single_test(const BuildOptions *opts, const char *argv0,
             break;
         }
         char *artifact = NULL;
-        status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
+        status = do_build(&pkg, &profile, &pkg.graph, pkg.target_base,
                           target, &features, &specs[i], cfabric_path, 0, 1, opts->assume_deps_checked,
                           &artifact);
         if (status != 0) break;
@@ -10013,7 +10026,7 @@ int cfpkg_cmd_install(int argc, char **argv, const char *argv0) {
                 break;
             }
             char *artifact = NULL;
-            status = do_build(pkg.manifest, &profile, &pkg.graph,
+            status = do_build(&pkg, &profile, &pkg.graph,
                               pkg.target_base, target, &features, &specs[i],
                               cfabric_path, 0, 0, opts.assume_deps_checked, &artifact);
             if (status != 0) {
