@@ -436,7 +436,14 @@ word as major and major as minor), so the builtin
 node could not replace it. Fixed in cfpkg's
 `gen_initramfs_inc` (words[6]/words[7]); boots are now clean
 3/3 with the /init marker printing (poweroff then halts, as on
-GCC with this config).
+GCC with this config). A separate intermittent `/init` crash
+remains (~1/6 boots): `Bad page map`/`Corrupted page table`
+during exec, with the trace localizing to
+`elf_load -> do_mmap -> clear_page` faulting on a user VA whose
+PTE contains a kernel-pointer-like value -- i.e. page-table
+corruption during ELF segment mapping, in the same family as
+the earlier exec-teardown investigations (pmd_install
+struct-return area). Not yet root-caused.
 
 Compile-time work (per-TU phase profile via `CF_LINK_TRACE` over a
 40-TU sample: lex 36%, synth 41%, opt 20%, PnR 2%, emit ~0%;
