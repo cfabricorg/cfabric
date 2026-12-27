@@ -1770,6 +1770,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             if (sw_is_string(p, lv.type)) {
                 if (strcmp(op, "+=") != 0)
                     sw_die(line, "operator '%s' is not supported for String in the S7e subset", op);
+                /* Substring shares the pointer/length layout and += copies its bytes. */
+                if (rhs.type >= 0 && p->types[rhs.type].kind == SW_T_SUBSTRING) rhs.type = SW_TYPE_STRING;
                 SwVal add = sw_convert(p, rhs, SW_TYPE_STRING, line);
                 if (add.n != 2) sw_die(line, "malformed String value");
                 SwVal sum = sw_string_concat(p, lv, add, line);

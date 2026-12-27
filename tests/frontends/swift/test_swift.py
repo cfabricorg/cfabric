@@ -6015,6 +6015,27 @@ print(text[cursor])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_writeback():
+    source = r"""func append(_ segment: Substring, visible: inout String, count: inout Int) {
+    visible += segment
+    count += 1
+}
+var visible = "猫"
+var count = 0
+let text = "ab"
+let part = text[text.startIndex..<text.endIndex]
+let old = visible
+append(part, visible: &visible, count: &count)
+print(visible, count, old)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "猫ab 1 猫\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9248,6 +9269,7 @@ def run_fast_tier(s2_cases):
     check_member_default()
     check_span_array()
     check_index_writeback()
+    check_string_writeback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
