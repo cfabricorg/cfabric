@@ -5560,7 +5560,9 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = sw_string_contains(p, v, needle, line);
                 continue;
             }
-            if (p->imports_foundation && !strcmp(field, "capitalized")) {
+            if (p->imports_foundation && (!strcmp(field, "capitalized") ||
+                !strcmp(field, "localizedCaseInsensitiveContains") || !strcmp(field, "caseInsensitiveCompare") ||
+                !strcmp(field, "localizedCaseInsensitiveCompare") || !strcmp(field, "localizedStandardCompare"))) {
                 v = sw_nsstring_member(p, v, field, line);
                 continue;
             }

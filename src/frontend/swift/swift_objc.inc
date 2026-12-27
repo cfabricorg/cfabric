@@ -569,7 +569,17 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
     SwVal args[2];
     unsigned count = 0;
     int absolute = !strcmp(field, "isAbsolutePath");
-    if (absolute) selector = field;
+    int contains = !strcmp(field, "localizedCaseInsensitiveContains");
+    int compare = !strcmp(field, "caseInsensitiveCompare") || !strcmp(field, "localizedCaseInsensitiveCompare") ||
+                  !strcmp(field, "localizedStandardCompare");
+    char method[48];
+    if (contains || compare) {
+        snprintf(method, sizeof(method), "%s:", contains ? "localizedCaseInsensitiveContainsString" : field);
+        selector = method;
+        sw_expect_sym(p, "(");
+        args[count++] = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+    } else if (absolute) selector = field;
     else if (!strcmp(field, "expandingTildeInPath")) selector = "stringByExpandingTildeInPath";
     else if (!strcmp(field, "standardizingPath")) selector = "stringByStandardizingPath";
     else if (!strcmp(field, "capitalized")) selector = "capitalizedString";
@@ -600,8 +610,10 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
     uint16_t objects[2];
     for (unsigned i = 0; i < count; i++) objects[i] = sw_nsstring_object(p, args[i], line);
     uint16_t result = sw_objc_send(p, NULL, selector, receiver, objects, count);
-    SwVal text = absolute ? (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}} :
-                           sw_nsstring_copy(p, result, SW_TYPE_STRING, line);
+    SwVal text;
+    if (absolute || contains) text = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(result, 1, true)}};
+    else if (compare) text = (SwVal){.type = sw_named_type(p, "ComparisonResult"), .n = 1, .w = {result}};
+    else text = sw_nsstring_copy(p, result, SW_TYPE_STRING, line);
     for (unsigned i = 0; i < count; i++) sw_objc_send(p, NULL, "release", objects[i], NULL, 0);
     sw_objc_send(p, NULL, "release", receiver, NULL, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);

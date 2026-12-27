@@ -9548,6 +9548,23 @@ print(Total([1,2,3]).n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_localized_compare():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+print("Résumé".localizedCaseInsensitiveContains("SUM"))
+print("a".caseInsensitiveCompare("A") == .orderedSame)
+print("file2".localizedStandardCompare("file10") == .orderedAscending)
+print("Z".localizedCaseInsensitiveCompare("b") == .orderedDescending)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12983,6 +13000,7 @@ def run_fast_tier(s2_cases):
     check_modification_date()
     check_remove_file()
     check_loop_delegate()
+    check_localized_compare()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

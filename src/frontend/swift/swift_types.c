@@ -131,6 +131,22 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (alias >= 0) return alias;
     char scoped[48];
     if (sw_nested_name(p, name, scoped)) name = scoped;
+    if (p->imports_foundation && !strcmp(name, "ComparisonResult") && !sw_enum_find(p, name)) {
+        if (p->enum_count == SW_MAX_ENUMS) sw_die(p->lex.t.line, "too many enums");
+        int idx = p->enum_count++;
+        SwEnum *en = &p->enums[idx];
+        memset(en, 0, sizeof(*en));
+        strcpy(en->name, name);
+        en->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
+        en->integer_raw = en->equatable = 1;
+        en->ncases = 3;
+        const char *names[] = {"orderedAscending", "orderedSame", "orderedDescending"};
+        for (int i = 0; i < 3; i++) {
+            strcpy(en->cases[i].name, names[i]);
+            en->cases[i].value = i - 1;
+        }
+        return en->type_id;
+    }
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
     if (!strcmp(name, "Any")) return sw_type_intern(p, SW_T_ANY, 0, 0);
