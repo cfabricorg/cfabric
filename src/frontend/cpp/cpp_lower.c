@@ -5752,6 +5752,7 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
     if (!e) return NULL;
     CppExpr *c = cpp_alloc(sizeof(*c));
     *c = *e;
+    c->probe_cached = false; /* types change under substitution */
     c->type = type_has_unbound_param(&e->type, sb) ? e->type : subst_type(&e->type, sb);
     c->a = clone_expr(e->a, sb);
     c->b = clone_expr(e->b, sb);
@@ -7740,6 +7741,24 @@ static CppValue emit_throw(CppExpr *expr, int line) {
 }
 
 
+/* Memoized noemit probe: CE_BIN/CE_UN/CE_POST lower their operands once
+ * under noemit just to learn their types, then again for real.  On a deep
+ * expression tree that is exponential (each level probes its subtree and
+ * then re-lowers it, and the probe itself does the same).  Probe results
+ * are only ever used for their type, and an expr node's type is fixed for
+ * its lifetime, so cache it on the node (clone_expr clears the cache). */
+static CppValue probe_expr_type(CppExpr *sub) {
+    if (!sub) return make_value(WIRE_NONE, cpp_type_scalar(TY_I64));
+    if (sub->probe_cached) return make_value(WIRE_NONE, sub->probe_type);
+    int saved = noemit;
+    noemit++;
+    CppValue v = lower_expr(sub);
+    noemit = saved;
+    sub->probe_type = v.type;
+    sub->probe_cached = true;
+    return v;
+}
+
 static CppValue lower_expr(CppExpr *e) {
     if (!e) return make_value(const_int(0), cpp_type_scalar(TY_I64));
     switch (e->kind) {
@@ -7823,10 +7842,8 @@ static CppValue lower_expr(CppExpr *e) {
             const char *sym = binop_symbol(e->op);
             if (sym && e->a->kind != CE_INITLIST && e->b->kind != CE_INITLIST) {
                 int saved_noemit = noemit;
-                noemit++;
-                CppValue pl = lower_expr(e->a);
-                CppValue pr = lower_expr(e->b);
-                noemit = saved_noemit;
+                CppValue pl = probe_expr_type(e->a);
+                CppValue pr = probe_expr_type(e->b);
                 CppType lt2 = pl.type;
                 CppType rt2 = pr.type;
                 if ((type_is_string(&lt2) || type_is_string(&rt2)) &&
@@ -8049,10 +8066,7 @@ static CppValue lower_expr(CppExpr *e) {
     case CE_UN: {
         if (noemit == 0 && (e->op == TOP_MINUS || e->op == TOP_PLUS || e->op == TOP_BANG ||
                             e->op == TOP_TILDE || e->op == TOP_INC || e->op == TOP_DEC)) {
-            int saved_noemit = noemit;
-            noemit++;
-            CppValue pv = lower_expr(e->a);
-            noemit = saved_noemit;
+            CppValue pv = probe_expr_type(e->a);
             if (type_is_reviter(&pv.type) && (e->op == TOP_INC || e->op == TOP_DEC)) {
                 const CppType *elem = &TU->structs[pv.type.struct_id].vec_elem;
                 CppValue lv = lower_lvalue(e->a);
@@ -8160,10 +8174,7 @@ static CppValue lower_expr(CppExpr *e) {
     }
     case CE_POST: {
         if (noemit == 0 && (e->op == TOP_INC || e->op == TOP_DEC)) {
-            int saved_noemit = noemit;
-            noemit++;
-            CppValue pv = lower_expr(e->a);
-            noemit = saved_noemit;
+            CppValue pv = probe_expr_type(e->a);
             if (type_is_reviter(&pv.type)) {
                 const CppType *elem = &TU->structs[pv.type.struct_id].vec_elem;
                 CppValue lv = lower_lvalue(e->a);

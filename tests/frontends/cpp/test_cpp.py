@@ -591,6 +591,18 @@ CASES = [
      '  std::cout << f1(s) << " " << f2(s, 10) << " " << f3(10, s, 20) << " " << f4(s, t, 100) << std::endl;\n'
      '  return 0; }\n',
      "", "3 13 33 141\n", 0),
+    ("deep-binop-chain",
+     '#include <cstdio>\n'
+     'int main() {\n'
+     '  double t = 1.0;\n'
+     '  double r = t * t * t * t * t * t * t * t * t * t *\n'
+     '             t * t * t * t * t * t * t * t * t * t *\n'
+     '             t * t * t * t * t * t * t * t * t * t;\n'
+     '  int s = 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 +\n'
+     '          11 + 12 + 13 + 14 + 15 + 16 + 17 + 18 + 19 + 20;\n'
+     '  printf("%f %d\\n", r, s);\n'
+     '  return 0; }\n',
+     "", "1.000000 210\n", 0),
     ("fp-return-two-loops",
      '#include <cstdio>\n'
      'double func(void) {\n'

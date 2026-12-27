@@ -160,6 +160,8 @@ struct CppExpr {
     uint8_t *tpl_is_value;
     int ntpl;
     int64_t extra;        /* array length for new[] */
+    CppType probe_type;   /* memoized noemit-probe type (see probe_expr_type) */
+    bool probe_cached;
 };
 
 /* statements */
