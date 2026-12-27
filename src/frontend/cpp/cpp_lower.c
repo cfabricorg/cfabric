@@ -20640,10 +20640,10 @@ static void emit_init_globals_core(void) {
                     }
                 }
                 if (!handled_ctor) {
-                    CppValue iv2 = lower_expr(g->init);
-                    uint16_t src2 = iv2.lvalue ? iv2.addr : iv2.wire;
-                    node(OP_MEM_BLOCK, 0, 0, glob_addr(g->off), src2,
-                         (int32_t)cpp_type_size(&g->type));
+                    /* not a same-type copy: route through store_init so
+                     * string-from-cstr and converting forms construct
+                     * properly instead of block-copying source bytes */
+                    store_init(glob_addr(g->off), &g->type, g->init, 0);
                 }
             } else if (g->type.is_ref) {
                 /* reference global: store the referent's address */
