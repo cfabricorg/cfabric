@@ -5187,7 +5187,7 @@ let manager = FileManager.default
 let archive = try! Archive()
 print(manager === archive.manager)
 print(archive.exists(manager.currentDirectoryPath))
-print(archive.exists("/dev/null/nonexistent", fileManager: manager))
+print(archive.exists("/dev/null/nonexistent", fileManager: .default))
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "true\ntrue\nfalse\n", (r.stdout, r.stderr)

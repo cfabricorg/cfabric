@@ -55,7 +55,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     }
     if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
     if (array) return type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY ? type : -1;
-    if (sw_is_enum(p, type)) return type;
+    if (sw_is_enum(p, type) || (type >= 0 && p->types[type].kind == SW_T_FILE_MANAGER)) return type;
     return sw_is_struct(p, type) && !strcmp(look.t.text, "init") ? type : -1;
 }
 
@@ -2915,6 +2915,12 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (target >= 0 && !sw_is_enum(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
+        if (p->types[target].kind == SW_T_FILE_MANAGER && look.t.kind == SW_ID &&
+            !strcmp(look.t.text, "default")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            return sw_default_value(p, target, &look.t, look.t.line);
+        }
         if (sw_is_struct(p, target) && look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
             p->lex = look;
             sw_next(&p->lex);
