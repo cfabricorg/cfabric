@@ -3183,6 +3183,24 @@ print(Priority.allCases.map(\.rawValue)[1], Priority.allCases.count)
     assert r.returncode == 0 and r.stdout == "automatic,HIGH,low\nHIGH 3\n", (r.stdout, r.stderr)
 
 
+def check_enum_methods():
+    source = r"""enum Effort: String {
+    case high
+    func fields(model: String, provider: String = "") -> String {
+        fields(family: 1, model: model)
+    }
+    func fields(family: Int, model: String) -> String { model }
+    func fields(family: String, model: String) -> String { family }
+}
+let level = Effort.high
+print(level.fields(model: "first"))
+print(level.fields(family: "second", model: "third"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "first\nsecond\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("family: Int", "family: String"))
+    assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6263,6 +6281,7 @@ def run_fast_tier(s2_cases):
     check_class_actor()
     check_scoped_alias()
     check_case_names()
+    check_enum_methods()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

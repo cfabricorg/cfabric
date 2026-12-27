@@ -328,6 +328,8 @@ typedef struct {
     SwInitializer *initializers;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
     int nmethods;
+    int method_pos[SW_MAX_METHODS];
+    char method_labels[SW_MAX_METHODS][16][48];
     SwFunc methods[SW_MAX_METHODS];
     int nproto;
     int protos[SW_MAX_PROTOCOLS];

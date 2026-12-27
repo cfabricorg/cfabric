@@ -505,6 +505,12 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         SwStruct *sd = &p->structs[p->types[type_id].ref];
         m = sw_select_method(p, sd->methods, sd->method_labels, sd->nmethods, sd->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, sd->method_labels[m - sd->methods], labels, args, nargs, line);
+    } else if (!m->is_getter && !m->is_generic && sw_is_enum(p, type_id)) {
+        char labels[16][48];
+        sw_labeled_args(p, args, &nargs, line, labels);
+        SwEnum *en = &p->enums[p->types[type_id].ref];
+        m = sw_select_method(p, en->methods, en->method_labels, en->nmethods, en->name, m, args, nargs, labels, line);
+        nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
     } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
     if (m->is_mutating && p->in_value_method && !p->in_mutating_method)
         sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
@@ -2901,6 +2907,13 @@ SwVal sw_primary(SwiftParser *p) {
                                              p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
             SwVar *self = sw_find_var(p, "self");
+            if (!local && self && sw_is_enum(p, self->type)) {
+                SwEnum *en = &p->enums[p->types[self->type].ref];
+                int mi = sw_enum_method_index(en, tok.text);
+                if (mi >= 0 && !en->methods[mi].is_getter)
+                    return sw_value_call_method(p, self->type, en->name, &en->methods[mi],
+                                                sw_read_var(p, self), line);
+            }
             if (!local && self && sw_is_struct(p, self->type)) {
                 SwStruct *sd = &p->structs[p->types[self->type].ref];
                 int fi = sw_struct_field_index(sd, tok.text);

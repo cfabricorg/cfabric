@@ -845,7 +845,9 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             sw_next(&p->lex);
             if (!is_mutating && en->codable && !en->string_raw && !strcmp(mname, "encode") &&
                 sw_encoder_witness(p, &en->encoder_body, en->encoder_name, 1)) continue;
-            if (sw_enum_method_index(en, mname) >= 0)
+            int prior = sw_enum_method_index(en, mname);
+            if (prior >= 0 && (en->methods[prior].is_generic || en->methods[prior].is_getter ||
+                (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
                 sw_die(mline, "duplicate method '%s'", mname);
             if (en->nmethods == SW_MAX_METHODS)
                 sw_die(mline, "too many methods in enum '%s'", en->name);
@@ -859,6 +861,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             SwFunc *m = &en->methods[en->nmethods++];
             sw_store_callable(m, mname, g_cf.core_count++, NULL, NULL, 0, 0, 0);
             m->is_mutating = is_mutating;
+            en->method_pos[en->nmethods - 1] = p->lex.pos;
             /* Keep the signature until all associated types have layouts. */
             m->body_pos = p->lex.pos;
             m->body_line = p->lex.line;
@@ -2685,8 +2688,16 @@ void sw_resolve_protocols(SwiftParser *p) {
             p->lex.t = m->body_tok;
             unsigned nparams = 0;
             p->inout_allowed = m->is_mutating ? 0 : 2;
-            m->flat_arity = sw_parse_signature(p, m->pnames, m->ptypes, &nparams,
-                                               &m->ret_type, m->body_line);
+            m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
+                                         m->body_line, m, en->method_labels[mi], !m->is_mutating);
+            for (int j = 0; j < mi; j++) {
+                SwFunc *other = &en->methods[j];
+                if (strcmp(other->name, m->name) || other->nparams != (int)nparams) continue;
+                unsigned k = 0;
+                while (k < nparams && m->ptypes[k] == other->ptypes[k] &&
+                       !strcmp(en->method_labels[mi][k], en->method_labels[j][k])) k++;
+                if (k == nparams) sw_die(m->body_line, "duplicate method '%s'", m->name);
+            }
             p->inout_allowed = 0;
             m->nparams = (int)nparams;
             m->inout_mask = p->sig_inout_mask;
@@ -4915,8 +4926,9 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                  type_name, f->name, gen_idx);
     else {
         SwStruct *sd = sw_is_struct(p, type_id) ? &p->structs[p->types[type_id].ref] : NULL;
-        int first = sd ? sw_struct_method_index(sd, f->name) : -1;
-        if (first >= 0 && &sd->methods[first] != f)
+        SwEnum *en = sw_is_enum(p, type_id) ? &p->enums[p->types[type_id].ref] : NULL;
+        int first = sd ? sw_struct_method_index(sd, f->name) : en ? sw_enum_method_index(en, f->name) : -1;
+        if (first >= 0 && (sd ? &sd->methods[first] : &en->methods[first]) != f)
             snprintf(core->name, sizeof(core->name), "%s_%s_%u", type_name, f->name, f->core);
         else
             snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
@@ -5222,7 +5234,9 @@ void sw_enum_functions(SwiftParser *p) {
             if (!is_mutating && en->codable && !en->string_raw && !strcmp(mname, "encode") &&
                 sw_encoder_witness(p, &en->encoder_body, en->encoder_name, 0)) continue;
             int mi = sw_enum_method_index(en, mname);
-            if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
+            if (mi >= 0 && !en->methods[mi].is_generic)
+                while (mi < en->nmethods && en->method_pos[mi] != p->lex.pos) mi++;
+            if (mi < 0 || mi == en->nmethods) sw_die(mline, "undeclared method '%s'", mname);
             SwFunc *m = &en->methods[mi];
             if (m->is_generic) {
                 sw_parse_generic_skip(p);
