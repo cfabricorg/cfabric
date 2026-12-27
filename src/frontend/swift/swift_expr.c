@@ -3502,6 +3502,11 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_string_join(p, v, sep, line);
             continue;
         }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+            (!strcmp(field, "compactMap") || !strcmp(field, "map"))) {
+            v = sw_array_map(p, v, !strcmp(field, "compactMap"), line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "contains")) {
             v = sw_array_contains(p, v, line);
             continue;

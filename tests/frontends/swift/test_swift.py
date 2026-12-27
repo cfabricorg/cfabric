@@ -3788,6 +3788,24 @@ for i in 1...3 {
     r = compiler("--lang=swift", "-e", cleanup)
     assert r.returncode == 0 and r.stdout == "1\n1\n2\n3\n3\n", (r.stdout, r.stderr)
 
+def check_array_map():
+    source = r"""let ids = [2, 4, 1, 2]
+let names: [Int: String] = [1: "one", 2: "two"]
+let matches = ids.compactMap { names[$0] }
+print(matches.joined(separator: ","))
+let nums = ids.map { id in id + 2 }
+print(nums.count, nums[0], nums[3])
+let values: [Int] = []
+print(values.compactMap { names[$0] }.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "two,one,two\n4 4 4\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6899,6 +6917,7 @@ def run_fast_tier(s2_cases):
     check_swift_result()
     check_protocol_static()
     check_guard_continue()
+    check_array_map()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

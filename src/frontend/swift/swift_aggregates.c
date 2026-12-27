@@ -1618,9 +1618,72 @@ static void dict_mutable(SwVal dict, int line) {
         sw_die(line, "dictionary mutation requires a variable");
 }
 
-static uint16_t dict_offset(uint16_t index, int stride) {
+static uint16_t sw_element_offset(uint16_t index, int stride) {
     return sw_node(OP_MUL, FLAG_PURE, 0, index, sw_const(stride), WIRE_NONE, 0);
 }
+
+/* Inline a single-expression transform. Allocate at the first produced
+ * element, when both the result stride and the input count are available. */
+SwVal sw_array_map(SwiftParser *p, SwVal input, int compact, int line) {
+    sw_expect_sym(p, "{");
+    char name[48] = "$0";
+    if (p->lex.t.kind == SW_ID) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "in")) {
+            snprintf(name, sizeof(name), "%s", p->lex.t.text);
+            p->lex = look;
+            sw_next(&p->lex);
+        }
+    }
+    int elem = sw_is_array(p, input.type) ? SW_TYPE_INT : p->types[input.type].inner;
+    if (sw_managed_type(p, elem)) sw_die(line, "managed map elements are unsupported");
+    unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core), base = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    sw_write_slot(count, sw_const(0));
+    sw_write_slot(base, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    uint32_t next = cf_new_label(line), store = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, input.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
+    uint16_t src = sw_array_elem_addr(p, input.w[0], sw_element_offset(i, item.n), line);
+    for (int j = 0; j < item.n; j++)
+        item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    unsigned saved = p->var_count;
+    SwCleanup scope;
+    sw_cleanup_begin(p, &scope);
+    sw_add_local(p, name, elem, item, line);
+    SwVal value = sw_expr(p, 1);
+    p->var_count = saved;
+    sw_expect_sym(p, "}");
+    if (compact && sw_is_optional(p, value.type)) {
+        sw_node(OP_BRZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, next);
+        value.type = p->types[value.type].inner;
+        value.n--;
+        memmove(value.w, value.w + 1, value.n * sizeof(value.w[0]));
+    }
+    int type = sw_array_type(p, value.type, line);
+    if (sw_managed_type(p, value.type)) sw_die(line, "managed map results are unsupported");
+    value = sw_copy_aggregate_field(p, value, value.type, line);
+    uint16_t n = sw_read_slot(count);
+    sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, store);
+    sw_write_slot(base, sw_field_arena_alloc_words(p, sw_element_offset(input.w[1], value.n), line));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, store);
+    uint16_t dest = sw_array_elem_addr(p, sw_read_slot(base), sw_element_offset(n, value.n), line);
+    for (int j = 0; j < value.n; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, value.w[j], j*8);
+    sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+    sw_cleanup_end(p, &scope, line);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = type, .n = 2, .w = {sw_read_slot(base), sw_read_slot(count)}};
+}
+
 
 static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
     SwType type = p->types[dict.type];
@@ -1644,7 +1707,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, dict.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, end);
-    uint16_t entry = sw_array_elem_addr(p, dict.w[0], dict_offset(i, stride), line);
+    uint16_t entry = sw_array_elem_addr(p, dict.w[0], sw_element_offset(i, stride), line);
     SwVal candidate = {.type = type.ref, .n = nk};
     for (int j = 0; j < nk; j++)
         candidate.w[j] = sw_node(OP_MEM_LD, 0, aux, entry, WIRE_NONE, WIRE_NONE, j * 8);
@@ -1669,7 +1732,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     if (!update) return old;
     dict_mutable(dict, line);
     SwVal next = {.type = dict.type, .n = 2};
-    uint16_t words = dict_offset(dict.w[1], stride);
+    uint16_t words = sw_element_offset(dict.w[1], stride);
     if (update->type == SW_TYPE_NIL) {
         uint32_t skip = cf_new_label(line);
         sw_node(OP_BRZ, 0, 0, old.w[0], WIRE_NONE, WIRE_NONE, skip);
@@ -1677,8 +1740,8 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
         next.w[0] = sw_field_arena_alloc_words(p, words, line);
         sw_array_copy_dynamic(p, next.w[0], dict.w[0], words, line);
         /* Fill the hole with the last entry. Dictionary order is unspecified. */
-        uint16_t last = sw_array_elem_addr(p, dict.w[0], dict_offset(next.w[1], stride), line);
-        uint16_t hole = sw_array_elem_addr(p, next.w[0], dict_offset(i, stride), line);
+        uint16_t last = sw_array_elem_addr(p, dict.w[0], sw_element_offset(next.w[1], stride), line);
+        uint16_t hole = sw_array_elem_addr(p, next.w[0], sw_element_offset(i, stride), line);
         sw_array_copy_dynamic(p, hole, last, sw_const(stride), line);
         sw_lv_store_value(p, dict, next, line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
@@ -1697,9 +1760,9 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
             value = sw_copy_aggregate_field(p, value, type.inner, line);
         }
         next.w[1] = sw_node(OP_ADD, FLAG_PURE, 0, dict.w[1], add, WIRE_NONE, 0);
-        next.w[0] = sw_field_arena_alloc_words(p, dict_offset(next.w[1], stride), line);
+        next.w[0] = sw_field_arena_alloc_words(p, sw_element_offset(next.w[1], stride), line);
         sw_array_copy_dynamic(p, next.w[0], dict.w[0], words, line);
-        uint16_t dest = sw_array_elem_addr(p, next.w[0], dict_offset(i, stride), line);
+        uint16_t dest = sw_array_elem_addr(p, next.w[0], sw_element_offset(i, stride), line);
         for (int j = 0; j < stride; j++)
             sw_node(OP_MEM_ST, 0, aux, dest, WIRE_NONE, j < nk ? key.w[j] : value.w[j-nk], j*8);
         sw_lv_store_value(p, dict, next, line);
@@ -1753,19 +1816,19 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     int source_stride = stride + (input.kind == SW_T_KEYS ? sw_type_nvals(p, input.inner) : 0);
     uint16_t initial = prefix ? prefix->w[1] : sw_const(0);
     uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, initial, array.w[1], WIRE_NONE, 0);
-    uint16_t words = dict_offset(capacity, stride);
+    uint16_t words = sw_element_offset(capacity, stride);
     words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), capacity, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
     sw_write_slot(index, sw_const(0));
-    if (prefix) sw_array_copy_dynamic(p, base, prefix->w[0], dict_offset(initial, stride), line);
+    if (prefix) sw_array_copy_dynamic(p, base, prefix->w[0], sw_element_offset(initial, stride), line);
     sw_write_slot(count, initial);
     uint32_t loop = cf_new_label(line), next = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, array.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_array_elem_addr(p, array.w[0], dict_offset(i, source_stride), line);
+    uint16_t src = sw_array_elem_addr(p, array.w[0], sw_element_offset(i, source_stride), line);
     SwVal key = {.type = elem, .n = stride};
     for (int j = 0; j < stride; j++)
         key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
@@ -1773,7 +1836,7 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     SwVal set = {.type = type, .n = 2, .w = {base, n}};
     uint16_t found = sw_dict_access(p, set, key, NULL, line).w[0];
     sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
-    uint16_t dst = sw_array_elem_addr(p, base, dict_offset(n, stride), line);
+    uint16_t dst = sw_array_elem_addr(p, base, sw_element_offset(n, stride), line);
     for (int j = 0; j < stride; j++)
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, key.w[j], j*8);
     sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
