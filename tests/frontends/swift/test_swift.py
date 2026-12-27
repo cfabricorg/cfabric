@@ -6856,6 +6856,37 @@ print(data == Data("42".utf8))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_optional_method():
+    source = r"""import Foundation
+struct Source {
+    let n: Int
+    func load() throws -> Int {
+        if n < 0 { throw CancellationError() }
+        return n
+    }
+}
+struct Entry: Encodable {
+    let source: Source?
+    let value: Int
+    enum CodingKeys: String, CodingKey { case value }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(source?.load() ?? value, forKey: .value)
+    }
+}
+let a = try! JSONEncoder().encode(Entry(source: nil, value: 1))
+let b = try! JSONEncoder().encode(Entry(source: Source(n: 22), value: 1))
+let c = try? JSONEncoder().encode(Entry(source: Source(n: -1), value: 1))
+print(a.count, b.count, c == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "11 12 true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10126,6 +10157,7 @@ def run_fast_tier(s2_cases):
     check_json_file_url()
     check_json_conditional_bool()
     check_json_single_field()
+    check_json_optional_method()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

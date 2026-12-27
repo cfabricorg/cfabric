@@ -3004,10 +3004,36 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
         int i = literal ? conditional : sw_struct_field_index(sd, p->lex.t.text);
         if (i < 0 || p->lex.t.kind != SW_ID)
             sw_die(line, "expected stored field in keyed encoding");
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, "?")) {
+            int opt = sd->fields[i].type;
+            if (omit || conditional >= 0 || !sw_is_optional(p, opt) || !sw_is_struct(p, p->types[opt].inner))
+                sw_die(line, "expected optional struct receiver in keyed encoding");
+            int receiver = i;
+            SwStruct *owner = &p->structs[p->types[p->types[opt].inner].ref];
+            sw_expect_sym(p, ".");
+            int mi = sw_methods_find(owner->methods, owner->nmethods, p->lex.t.text, 0);
+            if (mi < 0) sw_die(line, "expected zero-argument encoding method");
+            SwFunc *m = &owner->methods[mi];
+            if (m->is_mutating || m->is_getter || m->is_generic || !m->has_result)
+                sw_die(line, "expected nonmutating encoding method with result");
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            sw_expect_sym(p, "??");
+            i = sw_struct_field_index(sd, p->lex.t.text);
+            int ret = m->ret_type;
+            if (p->types[ret].kind == SW_T_EFFECT_RESULT && p->types[ret].ref == SW_THROWS)
+                ret = p->types[ret].inner;
+            if (i < 0 || sd->fields[i].type != ret || sw_is_optional(p, ret) || sw_managed_type(p, ret))
+                sw_die(line, "expected matching fallback field in keyed encoding");
+            sd->encode_method[i] = m;
+            sd->encode_receiver[i] = receiver;
+            sw_next(&p->lex);
+        }
         if (sd->key_index[i] >= 0) sw_die(line, "repeated encoding of a field is unsupported");
         if (!sw_derivable_field(p, sd->fields[i].type, 1))
             sw_die(line, "field '%s' is not encodable", sd->fields[i].name);
-        sw_next(&p->lex);
         sw_expect_sym(p, ",");
         sw_expect_word(p, "forKey");
         sw_expect_sym(p, ":");

@@ -189,6 +189,34 @@ SwVal sw_base64_string(SwiftParser *p, SwVal bytes, int line) {
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {out, count}};
 }
 
+/* Evaluate receiver?.method() ?? fallback lazily. A thrown error fails
+ * the enclosing encode, whereas a missing receiver uses the stored field. */
+static void json_method_field(SwiftParser *p, SwStruct *sd, int i, SwVal value,
+                              SwVal *field, unsigned success, int line) {
+    SwFunc *m = sd->encode_method[i];
+    SwVal opt = sw_struct_field(p, value, sd->encode_receiver[i]);
+    unsigned slots[SW_MAX_WIRES];
+    for (int j = 0; j < field->n; j++) {
+        slots[j] = sw_new_slot(p->core);
+        sw_write_slot(slots[j], field->w[j]);
+    }
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, opt.w[0], WIRE_NONE, WIRE_NONE, done);
+    SwVal self = {.type = p->types[opt.type].inner, .n = opt.n - 1};
+    for (int j = 0; j < self.n; j++) self.w[j] = opt.w[j + 1];
+    uint16_t args[MAX_CALL_ARGS];
+    unsigned n = sw_value_args(p, &self, args, line);
+    SwVal result = sw_call_flat(p, m->core, args, n, m->ret_type, NULL, 0, line);
+    int tagged = p->types[m->ret_type].kind == SW_T_EFFECT_RESULT;
+    if (tagged) {
+        sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), result.w[0], WIRE_NONE, 0));
+        sw_node(OP_BRZ, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, done);
+    }
+    for (int j = 0; j < field->n; j++) sw_write_slot(slots[j], result.w[j + tagged]);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    for (int j = 0; j < field->n; j++) field->w[j] = sw_read_slot(slots[j]);
+}
+
 static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, uint16_t strategy, int line) {
     SwType t = p->types[v.type];
     if (t.kind == SW_T_URL) {
@@ -351,6 +379,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
                 }
                 SwVal field = {.type = ft, .n = sw_type_nvals(p, ft)};
                 for (int j = 0; j < field.n; j++) field.w[j] = v.w[offset + j];
+                if (sd->encode_method[i]) json_method_field(p, sd, i, v, &field, success, line);
                 json_write(p, data, field, success, strategy, line);
                 if (omit_nil || sd->encode_if[i]) {
                     sw_write_slot(pos, data->w[1]);
