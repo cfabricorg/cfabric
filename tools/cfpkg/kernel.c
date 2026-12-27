@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
 
 /* Linux kernel build support for cfpkg: `cfpkg kernel` drives OS
@@ -24,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1526,9 +1528,10 @@ typedef struct {
 } Composite;
 
 typedef struct {
-    char *stem;      /* file stem for CFLAGS_<stem>.o */
+    char *stem;      /* file stem for CFLAGS_<stem>.o / AFLAGS_<stem>.o */
     char **tokens;
     int ntokens;
+    int is_asm;
 } FileFlags;
 
 typedef struct {
@@ -1537,6 +1540,8 @@ typedef struct {
     int n_obj_y, n_obj_m, n_lib_y, n_always_y;
     char **ccflags_y, **subdir_ccflags_y, **kbuild_cflags, **extra_cflags;
     int n_ccflags, n_subdir_ccflags, n_kbuild_cflags, n_extra_cflags;
+    char **asflags_y, **extra_aflags;
+    int n_asflags, n_extra_aflags;
     Composite *composites;
     int n_composites;
     FileFlags *file_flags;
@@ -1639,6 +1644,8 @@ static int process_build_dir(const char *dir) {
     info->subdir_ccflags_y = harvest_var("subdir-ccflags-y", &info->n_subdir_ccflags);
     info->kbuild_cflags = harvest_var("KBUILD_CFLAGS", &info->n_kbuild_cflags);
     info->extra_cflags = harvest_var("EXTRA_CFLAGS", &info->n_extra_cflags);
+    info->asflags_y = harvest_var("asflags-y", &info->n_asflags);
+    info->extra_aflags = harvest_var("EXTRA_AFLAGS", &info->n_extra_aflags);
 
     /* composites + per-file flags from the live variable table */
     char **lists[3] = {info->obj_y, info->lib_y, info->always_y};
@@ -1679,11 +1686,13 @@ static int process_build_dir(const char *dir) {
     for (size_t i = 0; i < g_mvar_count; i++) {
         const char *name = g_mvars[i].name;
         size_t nlen = strlen(name);
-        if (strncmp(name, "CFLAGS_", 7) == 0 && nlen > 9 && !strcmp(name + nlen - 2, ".o")) {
+        if ((strncmp(name, "CFLAGS_", 7) == 0 || strncmp(name, "AFLAGS_", 7) == 0) &&
+            nlen > 9 && !strcmp(name + nlen - 2, ".o")) {
             info->file_flags = (FileFlags *)realloc(
                 info->file_flags, (size_t)(info->n_file_flags + 1) * sizeof(FileFlags));
             if (!info->file_flags) exit(1);
             FileFlags *ff = &info->file_flags[info->n_file_flags++];
+            ff->is_asm = !strncmp(name, "AFLAGS_", 7);
             ff->stem = xstrndup(name + 7, nlen - 7 - 2);
             char *expanded = mv_expand(g_mvars[i].value, 0);
             ff->tokens = split_words(expanded, &ff->ntokens);
@@ -1871,6 +1880,51 @@ static void add_tu(const char *dir, const char *srcbase_o, const char *comp_base
         tu.comp_obj = xstrdup(joined);
     }
     if (!have_c) {
+        static const char *const asm_base[] = {
+            "-nostdinc", "-I./arch/x86/include", "-I./arch/x86/include/generated",
+            "-I./include", "-I./arch/x86/include/uapi",
+            "-I./arch/x86/include/generated/uapi", "-I./include/uapi",
+            "-I./include/generated/uapi",
+            "-include", "./include/linux/compiler-version.h",
+            "-include", "./include/linux/kconfig.h",
+            "-D__KERNEL__", "-D__ASSEMBLY__", "-fno-PIE", "-m64",
+        };
+        for (size_t i = 0; i < sizeof(asm_base) / sizeof(asm_base[0]); i++)
+            tu_add_flag(&tu, asm_base[i]);
+        if (info) {
+            tu_add_flags(&tu, info->asflags_y, info->n_asflags);
+            tu_add_flags(&tu, info->extra_aflags, info->n_extra_aflags);
+            for (int i = 0; i < info->n_file_flags; i++) {
+                if (info->file_flags[i].is_asm && !strcmp(info->file_flags[i].stem, stem))
+                    tu_add_flags(&tu, info->file_flags[i].tokens, info->file_flags[i].ntokens);
+            }
+        }
+        {
+            char define_buf[CFPKG_PATH_MAX];
+            char *modfile = strip_suffix(rel_asm, ".S");
+            if (comp_base) {
+                free(modfile);
+                char joined[CFPKG_PATH_MAX];
+                snprintf(joined, sizeof(joined), "%s/%s", dir, comp_base);
+                if (!dir[0]) snprintf(joined, sizeof(joined), "%s", comp_base);
+                modfile = xstrdup(joined);
+            }
+            const char *stem_base = strrchr(stem, '/');
+            stem_base = stem_base ? stem_base + 1 : stem;
+            char *base_san = sanitize_stem(stem_base);
+            char *modname_raw = comp_base ? xstrdup(comp_base) : xstrdup(stem_base);
+            char *modname_san = sanitize_stem(modname_raw);
+            snprintf(define_buf, sizeof(define_buf), "-DKBUILD_MODFILE=\"%s\"", modfile);
+            tu_add_flag(&tu, define_buf);
+            snprintf(define_buf, sizeof(define_buf), "-DKBUILD_MODNAME=\"%s\"", modname_san);
+            tu_add_flag(&tu, define_buf);
+            snprintf(define_buf, sizeof(define_buf), "-D__KBUILD_MODNAME=kmod_%s", modname_san);
+            tu_add_flag(&tu, define_buf);
+            free(modfile);
+            free(base_san);
+            free(modname_raw);
+            free(modname_san);
+        }
         tu_push(&g_asm_tus, &g_asm_count, &g_asm_cap, &tu);
         free(stem);
         return;
@@ -1886,7 +1940,7 @@ static void add_tu(const char *dir, const char *srcbase_o, const char *comp_base
     collect_dir_subdir_ccflags(dir, &tu);
     if (info) {
         for (int i = 0; i < info->n_file_flags; i++) {
-            if (!strcmp(info->file_flags[i].stem, stem))
+            if (!info->file_flags[i].is_asm && !strcmp(info->file_flags[i].stem, stem))
                 tu_add_flags(&tu, info->file_flags[i].tokens, info->file_flags[i].ntokens);
         }
     }
@@ -2850,11 +2904,186 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                 g_tu_count, g_asm_count, g_dir_count);
         return 0;
     }
-    fprintf(stderr,
-            "cfpkg kernel: build execution is not implemented yet "
-            "(%zu C TUs enumerated; use --dry-run)\n",
-            g_tu_count);
-    return 1;
+    /* ---- execution: compile every TU, then ld -r composites ---- */
+    {
+        char error[512];
+        char *cfabric_path = cfpkg_find_cfabric(NULL, argv[0], error, sizeof(error));
+        if (!cfabric_path) {
+            fprintf(stderr, "cfpkg kernel: %s\n", error);
+            return 1;
+        }
+        char resolved[CFPKG_PATH_MAX];
+        if (realpath(cfabric_path, resolved)) {
+            free(cfabric_path);
+            cfabric_path = xstrdup(resolved);
+        }
+        /* init/version-timestamp.o: built by an explicit rule at link
+         * time (not in obj-y), with the final utsversion.h forced in. */
+        {
+            TU extra;
+            memset(&extra, 0, sizeof(extra));
+            extra.src = xstrdup("init/version-timestamp.c");
+            extra.obj = xstrdup("init/version-timestamp.o");
+            for (size_t i = 0; i < X86_BASE_FLAGS_COUNT; i++)
+                tu_add_flag(&extra, g_x86_base_flags[i]);
+            tu_add_flag(&extra, "-O2");
+            tu_add_flag(&extra, "-include");
+            tu_add_flag(&extra, "include/generated/utsversion.h");
+            tu_add_flag(&extra, "-DKBUILD_MODFILE=\"init/version-timestamp\"");
+            tu_add_flag(&extra, "-DKBUILD_BASENAME=\"version_timestamp\"");
+            tu_add_flag(&extra, "-DKBUILD_MODNAME=\"version_timestamp\"");
+            tu_add_flag(&extra, "-D__KBUILD_MODNAME=kmod_version_timestamp");
+            tu_push(&g_tus, &g_tu_count, &g_tu_cap, &extra);
+        }
+        struct stat autoconf_st;
+        time_t autoconf_mtime = 0;
+        {
+            char path[CFPKG_PATH_MAX];
+            snprintf(path, sizeof(path), "%s/include/generated/autoconf.h", srcdir);
+            if (stat(path, &autoconf_st) == 0) autoconf_mtime = autoconf_st.st_mtime;
+        }
+        typedef struct {
+            pid_t pid;
+            const char *src;
+        } Job;
+        Job *running = (Job *)calloc((size_t)jobs, sizeof(Job));
+        if (!running) exit(1);
+        int n_running = 0;
+        int failures = 0;
+        size_t built = 0, skipped = 0;
+        size_t total = g_tu_count + g_asm_count;
+        for (size_t idx = 0; idx < total; idx++) {
+            int is_asm = idx >= g_tu_count;
+            TU *tu = is_asm ? &g_asm_tus[idx - g_tu_count] : &g_tus[idx];
+            /* freshness: skip when obj is at least as new as src+autoconf */
+            {
+                char obj_path[CFPKG_PATH_MAX];
+                char src_path[CFPKG_PATH_MAX];
+                struct stat obj_st, src_st;
+                snprintf(obj_path, sizeof(obj_path), "%s/%s", srcdir, tu->obj);
+                snprintf(src_path, sizeof(src_path), "%s/%s", srcdir, tu->src);
+                if (stat(obj_path, &obj_st) == 0 && stat(src_path, &src_st) == 0 &&
+                    obj_st.st_mtime >= src_st.st_mtime &&
+                    obj_st.st_mtime >= autoconf_mtime) {
+                    skipped++;
+                    continue;
+                }
+            }
+            while (n_running >= jobs) {
+                int status = 0;
+                pid_t done = waitpid(-1, &status, 0);
+                if (done < 0) break;
+                for (int j = 0; j < n_running; j++) {
+                    if (running[j].pid == done) {
+                        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                            fprintf(stderr, "cfpkg kernel: FAILED %s\n", running[j].src);
+                            failures++;
+                        }
+                        running[j] = running[n_running - 1];
+                        n_running--;
+                        break;
+                    }
+                }
+            }
+            char **cargv = (char **)malloc((size_t)(tu->nflags + 16) * sizeof(char *));
+            if (!cargv) exit(1);
+            int cargc = 0;
+            if (is_asm) {
+                cargv[cargc++] = "gcc";
+            } else {
+                cargv[cargc++] = cfabric_path;
+                cargv[cargc++] = "--arch=x64";
+                cargv[cargc++] = "--target=x86_64-linux";
+                cargv[cargc++] = "--grow-buffers";
+                cargv[cargc++] = "-D__GNUC__=14";
+                cargv[cargc++] = "-D__GNUC_MINOR__=2";
+                cargv[cargc++] = "-D__GNUC_PATCHLEVEL__=0";
+            }
+            for (int f = 0; f < tu->nflags; f++) cargv[cargc++] = tu->flags[f];
+            cargv[cargc++] = "-c";
+            cargv[cargc++] = tu->src;
+            cargv[cargc++] = "-o";
+            cargv[cargc++] = tu->obj;
+            cargv[cargc] = NULL;
+            pid_t pid = fork();
+            if (pid < 0) {
+                fprintf(stderr, "cfpkg kernel: fork failed: %s\n", strerror(errno));
+                failures++;
+                free(cargv);
+                continue;
+            }
+            if (pid == 0) {
+                if (chdir(srcdir) != 0) _exit(127);
+                if (is_asm) execvp("gcc", cargv);
+                else execv(cfabric_path, cargv);
+                _exit(127);
+            }
+            free(cargv);
+            running[n_running].pid = pid;
+            running[n_running].src = tu->src;
+            n_running++;
+            built++;
+        }
+        while (n_running > 0) {
+            int status = 0;
+            pid_t done = waitpid(-1, &status, 0);
+            if (done < 0) break;
+            for (int j = 0; j < n_running; j++) {
+                if (running[j].pid == done) {
+                    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                        fprintf(stderr, "cfpkg kernel: FAILED %s\n", running[j].src);
+                        failures++;
+                    }
+                    running[j] = running[n_running - 1];
+                    n_running--;
+                    break;
+                }
+            }
+        }
+        free(running);
+        fprintf(stderr, "cfpkg kernel: compiled %zu TUs (%zu skipped up-to-date, %d failed)\n",
+                built, skipped, failures);
+        if (failures) {
+            free(cfabric_path);
+            return 1;
+        }
+        /* composites: ld -r constituents into the composite object */
+        for (size_t i = 0; i < g_tu_count; i++) {
+            if (!g_tus[i].comp_obj) continue;
+            int first = 1;
+            for (size_t j = 0; j < i; j++)
+                if (g_tus[j].comp_obj && !strcmp(g_tus[j].comp_obj, g_tus[i].comp_obj)) first = 0;
+            if (!first) continue;
+            char **largv = (char **)malloc((g_tu_count + 4) * sizeof(char *));
+            if (!largv) exit(1);
+            int largc = 0;
+            largv[largc++] = "ld";
+            largv[largc++] = "-r";
+            largv[largc++] = "-o";
+            largv[largc++] = g_tus[i].comp_obj;
+            for (size_t j = 0; j < g_tu_count; j++) {
+                if (g_tus[j].comp_obj && !strcmp(g_tus[j].comp_obj, g_tus[i].comp_obj))
+                    largv[largc++] = g_tus[j].obj;
+            }
+            for (size_t j = 0; j < g_asm_count; j++) {
+                if (g_asm_tus[j].comp_obj && !strcmp(g_asm_tus[j].comp_obj, g_tus[i].comp_obj))
+                    largv[largc++] = g_asm_tus[j].obj;
+            }
+            largv[largc] = NULL;
+            int rc = run_in_dir(largv, srcdir);
+            free(largv);
+            if (rc != 0) {
+                fprintf(stderr, "cfpkg kernel: ld -r failed for %s\n", g_tus[i].comp_obj);
+                free(cfabric_path);
+                return 1;
+            }
+        }
+        free(cfabric_path);
+        fprintf(stderr,
+                "cfpkg kernel: TU compilation and composites done; "
+                "archive/link/image steps are the next increment\n");
+        return 0;
+    }
 }
 
 /* ------------------------------------------------------------------ */
