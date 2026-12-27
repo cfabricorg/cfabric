@@ -14,8 +14,8 @@ int sw_precedence(const char *op) {
     if (!strcmp(op, "<") || !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">=")) return 4;
     if (!strcmp(op, "..<") || !strcmp(op, "...")) return 5;
     if (!strcmp(op, "??")) return 5;
-    if (!strcmp(op, "+") || !strcmp(op, "-")) return 6;
-    if (!strcmp(op, "*") || !strcmp(op, "/") || !strcmp(op, "%")) return 7;
+    if (!strcmp(op, "+") || !strcmp(op, "-") || !strcmp(op, "|") || !strcmp(op, "^")) return 6;
+    if (!strcmp(op, "*") || !strcmp(op, "/") || !strcmp(op, "%") || !strcmp(op, "&")) return 7;
     return 0;
 }
 
@@ -6376,6 +6376,19 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (!strcmp(op, "<<") || !strcmp(op, ">>"))
         return sw_shift(p, left, right, op[0] == '<', line);
+    if (!strcmp(op, "&") || !strcmp(op, "|") || !strcmp(op, "^")) {
+        int type = left.integer_literal ? right.type : left.type;
+        if (type < 0) sw_die(line, "bitwise operation requires integers");
+        SwTKind kind = p->types[type].kind;
+        if (kind != SW_T_INT && kind != SW_T_UINT64 && kind != SW_T_INT64 &&
+            kind != SW_T_INT32 && kind != SW_T_UINT32 && kind != SW_T_UINT8)
+            sw_die(line, "bitwise operation requires integers");
+        left = sw_convert(p, left, type, line);
+        right = sw_convert(p, right, type, line);
+        int opcode = op[0] == '&' ? OP_AND : op[0] == '|' ? OP_OR : OP_XOR;
+        uint16_t bits = sw_node(opcode, FLAG_PURE, 0, left.w[0], right.w[0], WIRE_NONE, 0);
+        return (SwVal){.type = type, .n = 1, .w = {bits}};
+    }
     int has_opt_operand = sw_is_optional(p, left.type) ||
                           sw_is_optional(p, right.type) ||
                           left.type == -1 || right.type == -1;

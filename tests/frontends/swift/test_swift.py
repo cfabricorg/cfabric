@@ -10502,6 +10502,20 @@ print(Int("102", radix: 2) == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_bitwise_int():
+    source = r"""let packed = 0xAABBCC
+print((packed >> 16) & 0xFF, (packed >> 8) & 0xFF, packed & 0xFF)
+print(1 | 2 & 1)
+print(7 ^ 3)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "170 187 204\n1\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13985,6 +13999,7 @@ def run_fast_tier(s2_cases):
     check_init_branches()
     check_whole_init()
     check_int_radix()
+    check_bitwise_int()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
