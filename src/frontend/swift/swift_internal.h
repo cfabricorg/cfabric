@@ -1190,6 +1190,7 @@ uint16_t sw_native_block(SwiftParser *p, unsigned *core, uint16_t context, int l
 SwVal sw_directory_next(SwiftParser *p, SwVal entries, int line);
 uint16_t sw_completion_block(SwiftParser *p, unsigned *core, uint16_t *context, int line);
 uint16_t sw_wait_completion(SwiftParser *p, uint16_t context, int line);
+SwVal sw_clock_sleep(SwiftParser *p, int line);
 SwVal sw_current_task(SwiftParser *p, int line);
 SwVal sw_deadline_group(SwiftParser *p, int line);
 SwVal sw_make_task(SwiftParser *p, int line);

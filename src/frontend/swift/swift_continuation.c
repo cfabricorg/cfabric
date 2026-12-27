@@ -344,14 +344,25 @@ static uint16_t expired(SwiftParser *p, uint16_t deadline, int line) {
 
 /* Use the same deadline as continuation waits. A non-positive sleep
  * still observes cancellation but does not allocate a semaphore. */
-static void task_sleep(SwiftParser *p, uint16_t deadline, int line) {
+static SwVal task_status(SwiftParser *p, uint16_t deadline, int sleep, int line) {
+    uint16_t cancelled = expired(p, deadline, line);
+    int flags = SW_THROWS | (sleep ? SW_ASYNC : 0);
+    int type = sw_type_intern(p, SW_T_EFFECT_RESULT, flags, sw_type_intern(p, SW_T_UNIT, 0, 0));
+    uint16_t ok = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(SW_CANCELLED), sw_const(1), cancelled, 0);
+    SwVal status = {.type = type, .n = 2, .w = {ok, sw_const(0)}};
+    return sw_effect_result(p, status, p->try_mode, line);
+}
+
+static void task_sleep(SwiftParser *p, uint16_t deadline, int until_instant, int line) {
     sw_expect_sym(p, "(");
-    expect(p, "for");
+    expect(p, until_instant ? "until" : "for");
     sw_expect_sym(p, ":");
-    int type = sw_type_intern(p, SW_T_DURATION, 0, 0);
+    int type = sw_type_intern(p, until_instant ? SW_T_INSTANT : SW_T_DURATION, 0, 0);
     SwVal duration = sw_convert(p, sw_typed_expr(p, type), type, line);
     sw_expect_sym(p, ")");
-    uint16_t remaining = sw_node(OP_SUB, FLAG_PURE, 0, deadline, sw_clock_now(p, line).w[0], WIRE_NONE, 0);
+    uint16_t now = sw_clock_now(p, line).w[0];
+    if (until_instant) duration.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, duration.w[0], now, WIRE_NONE, 0);
+    uint16_t remaining = sw_node(OP_SUB, FLAG_PURE, 0, deadline, now, WIRE_NONE, 0);
     uint16_t shorter = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, duration.w[0], remaining, WIRE_NONE, 0);
     uint16_t delay = sw_node(OP_MUX, FLAG_PURE, 0, duration.w[0], remaining, shorter, 0);
     uint32_t done = cf_new_label(line);
@@ -370,23 +381,24 @@ static void task_sleep(SwiftParser *p, uint16_t deadline, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
 
+SwVal sw_clock_sleep(SwiftParser *p, int line) {
+    uint16_t deadline = deadline_or_forever(current_deadline(p, task_key(p, line), line));
+    task_sleep(p, deadline, 1, line);
+    return task_status(p, deadline, 1, line);
+}
+
 SwVal sw_current_task(SwiftParser *p, int line) {
     uint16_t deadline = deadline_or_forever(current_deadline(p, task_key(p, line), line));
     if (word(p, "isCancelled"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {expired(p, deadline, line)}};
     int sleep = word(p, "sleep");
-    if (sleep) task_sleep(p, deadline, line);
+    if (sleep) task_sleep(p, deadline, 0, line);
     else {
         expect(p, "checkCancellation");
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
     }
-    uint16_t cancelled = expired(p, deadline, line);
-    int flags = SW_THROWS | (sleep ? SW_ASYNC : 0);
-    int type = sw_type_intern(p, SW_T_EFFECT_RESULT, flags, sw_type_intern(p, SW_T_UNIT, 0, 0));
-    uint16_t ok = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(SW_CANCELLED), sw_const(1), cancelled, 0);
-    SwVal status = {.type = type, .n = 2, .w = {ok, sw_const(0)}};
-    return sw_effect_result(p, status, p->try_mode, line);
+    return task_status(p, deadline, sleep, line);
 }
 
 static void group_member(SwiftParser *p, const char *group, const char *method) {

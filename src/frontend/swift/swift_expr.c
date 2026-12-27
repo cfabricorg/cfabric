@@ -6828,6 +6828,10 @@ SwVal sw_postfix(SwiftParser *p) {
                         .w = {result, sw_compare(CC_LT, bits, sw_const(0))}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CLOCK && !strcmp(field, "sleep")) {
+            v = sw_clock_sleep(p, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CLOCK && !strcmp(field, "now")) {
             v = sw_clock_now(p, line);
             continue;
