@@ -56,13 +56,25 @@ Top-level code and main-actor contexts can construct and access supported
 `@MainActor` classes. Other contexts can call their `nonisolated static`
 helpers. There is no executor hopping. Actors also support nonisolated
 static functions without a mailbox send.
-Classes support nested concrete enums, stored string literals, restricted
+Classes support nested concrete classes and enums, stored string literals, restricted
 `private(set)` writes and fields whose simple type name is declared later.
 Structs support read-only single-index subscripts.
 On macOS, the Foundation bridge supports `UserDefaults.standard.bool(forKey:)`.
 Importing `UserNotifications` exposes `UNAuthorizationStatus` cases and raw
 values, `UNUserNotificationCenter.current()` and `supportsContentExtensions`.
 Use a bundled executable with a bundle identifier for the notification center.
+The macOS `Observation` subset preserves `Observable` conformance and ordinary
+storage for `@Observable` classes, including `@ObservationIgnored` properties.
+It supports programs without observation tracking. The frontend does not
+synthesize registrar calls or implement `withObservationTracking`.
+`IOKit.pwr_mgt` provides assertion IDs and levels backed by checked `UInt32`,
+the on/off constants and a zero success value represented as `Int`.
+Power assertion functions remain unsupported.
+
+`Range<Int>` and `ClosedRange<Int>` support stored bounds, equality,
+`lowerBound`, `upperBound` and `contains`. A stored `id` can supply the
+`Identifiable.ID` witness. Refined protocols can bind an inherited associated
+type used by property requirements, as in `where ID == UUID`.
 
 Structs and enums can nest concrete structs and enums. Use a qualified
 name such as `Tools.View` outside the enclosing type. Static methods and
@@ -353,13 +365,18 @@ resolution still require the target to be known. Generic aliases are unsupported
 ## Function references on macOS
 
 Named, noncapturing free functions can take zero or one argument and
-return `Bool`, `Int` or `String`. Async and throwing references also support `Void`, including
-`@Sendable (ProviderEvent) async -> Void`. Calling them requires `await`.
-Actor-scoped aliases such as `Host.Runner` can name a throwing callback
+return scalar or flattened values, other callbacks or `Void`. Stored callback
+fields can be invoked directly. Async references such as
+`@Sendable (ProviderEvent) async -> Void` require `await`.
+Class and actor aliases such as `Host.Runner` can name a throwing callback
 like `@Sendable (String) async throws -> String`. The usual `try` rules apply.
 Scalar callbacks support optional invocation. Parameters may use `@escaping`
 and `@Sendable`.
-The frontend does not check actor isolation or support captured environments.
+A synchronous `@MainActor` callback requires a main-actor context.
+Captured environments remain unsupported. Generic free and static functions
+can use `rethrows` with one synchronous throwing callback. The compiler
+specializes the calling convention separately for throwing and ordinary
+function references.
 
 Free and static functions may default a zero-argument `async -> Void`
 callback to `{}`. Argument labels let callers omit this or a `nil` default
@@ -388,8 +405,8 @@ key and does not support concurrent tasks or programs with actors.
 
 ## Async functions and checked continuations
 
-Free functions and concrete class methods can declare `async`, `throws` or
-both. Calls run inline. Use `await` for async calls and `try` to propagate
+Free functions, class methods, nonmutating struct methods and nonmutating
+protocol requirements can declare `async`, `throws` or both. Calls run inline. Use `await` for async calls and `try` to propagate
 `throw CancellationError()` through throwing callers. The compiler carries
 a success flag alongside the result. A direct `try?` call yields an optional
 and `try!` traps on failure. Task groups and general error handling are
@@ -440,6 +457,12 @@ CFabric's bounded object arena. It supports `lock()`, `unlock()`, `try()`
 and `withLock` with a nonthrowing expression or a sequence of statements
 with an optional final return. Nested returns are rejected. This reference
 is internal to CFabric and cannot be passed to Objective-C as an NSLock.
+`NSRecursiveLock` uses native Foundation objects and supports the same
+operations, including recursive acquisition. Instances are retained for
+the lifetime of the program. General class destruction remains unsupported.
+`JSONDecoder().decode(_:from:)` supports `Bool.self` and `Int.self` with
+UTF-8 Data containing a JSON boolean or a signed decimal integer token.
+Fractional and exponent notation, arrays and objects are unsupported.
 `UUID()` generates a version 4 value with Darwin's UUID routines. UUIDs
 support equality, printing and the uppercase `uuidString` property.
 `URL(fileURLWithPath:)` accepts absolute POSIX paths and supports `path`,
@@ -896,7 +919,10 @@ S2 additions:
   explicit `Box<Int>(...)`; generic enum cases use explicit type arguments
   (`Maybe<Int>.just(6)`). Fields, enum payloads, methods, mutating methods,
   class `init` bodies and conformances are specialized per instance and emit
-  ordinary concrete methods/cores. Existing limitations apply per
+  ordinary concrete methods/cores. Generic structs support one custom
+  initializer with explicit type arguments, static computed properties,
+  static functions, labeled overloads and methods returning `[T]`.
+  Existing limitations apply per
   instantiation (recursive generic layouts remain diagnosed; with S10a/S10b,
   substituted String/array fields and enum payloads are supported alongside
   same-type method parameters/returns and generic methods inside generic

@@ -30,7 +30,7 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
 compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, most recently at `55faa7f0`.
+used a changing local checkout of pmai, at `c97b7081`.
 
 ## Reproduce the build probes
 
@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AwakeController.swift:2` imports `Observation`. |
+| MaiCore | 147 | `ChunkedChatStore.swift:88` declares a class `deinit`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -68,11 +68,27 @@ extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan reaches `AwakeController.swift`, the 70th sorted file.
-The class uses `@Observable` and `@ObservationIgnored`, main-actor closure
-aliases, and macOS power assertions from `IOKit.pwr_mgt`. Accepting the
-import alone would leave the observation behavior unimplemented.
-It has yet to resolve all declarations or check the method bodies. The declaration pass accepts the generic
+The declaration scan reaches `ChunkedChatStore.swift`, the 74th sorted
+file. This measures the first diagnostic only. The compiler still needs
+to resolve the declarations and compile the method bodies.
+`ChatTranscriptPin.deinit` releases file pins. Calling it correctly requires
+tracking the last reference, including references copied into other values.
+The current class arena does not provide that lifetime information.
+
+Reduced native tests cover nested lock owners, recursive locking, integer
+range bounds and generic `rethrows` functions. They do not execute the
+storage backend. The scan passes the generic `ChatFileStore` declaration,
+including its initializer, overloaded methods and static properties.
+The JSON decoder only handles booleans and ordinary decimal integer tokens.
+Full chat decoding, date strategies and file operations remain open.
+
+`AwakeController` uses `@Observable`, main-actor callbacks and power
+assertions. The frontend supports models without observation tracking and
+the IOKit assertion types and constants. It cannot yet acquire and release
+sleep assertions or run the controller's captured callbacks. Compiling that
+file alone first reports an unresolved `LocalizedError` protocol.
+
+The declaration pass accepts the generic
 static method `resolvedName<Names: Collection>` in `AgentPrompts.swift`,
 including `Names.Element == String`. Instantiating its original body with
 `[String]` still fails at `names.contains(requested)`. It also uses
