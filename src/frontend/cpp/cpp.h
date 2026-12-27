@@ -224,6 +224,7 @@ struct CppExpr {
     bool probe_cached;
     bool parenthesized;   /* came from ( expr ): not an id-expression */
     bool pack_expansion;  /* expr... in a call argument list */
+    bool copy_list;       /* CE_INITLIST from copy-list-init (`= {...}`) */
     /* lambda definition (CE_LAMBDA) */
     CppLambdaCapture *lam_caps;
     int nlam_caps;

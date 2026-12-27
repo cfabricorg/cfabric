@@ -17475,10 +17475,8 @@ static CppValue lower_expr(CppExpr *e) {
                 bool conv_done9 = false;
                 for (int ci9 = 0; ci9 < ncand9 && !conv_done9; ci9++) {
                     CppType ct9 = cand9[ci9];
-                    if (ct9.struct_id >= 0 && ct9.ptr == 0 && ct9.ndims == 0 &&
-                        !(l.type.struct_id == ct9.struct_id &&
-                          r.type.struct_id == ct9.struct_id))
-                        continue;
+                    if (ct9.struct_id >= 0 && ct9.ptr == 0 && ct9.ndims == 0)
+                        continue; /* arithmetic needs a scalar common type */
                     CppFunction *fl9 = NULL, *fr9 = NULL;
                     uint16_t lw9 = 0, rw9 = 0;
                     bool okl9 = true, okr9 = true;
@@ -18739,7 +18737,15 @@ static CppValue lower_expr(CppExpr *e) {
         CppType ot;
         uint16_t objaddr = WIRE_NONE;
         bool is_glvalue = false;
-        if (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT ||
+        bool const_ident9 = false;
+        if ((e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT) &&
+            !var_lookup_scoped(e->a->name)) {
+            bool cf9; (void)const_lookup_scoped(e->a->name, &cf9);
+            const_ident9 = cf9;
+        }
+        if (const_ident9) {
+            ot = probe_expr_type(e->a).type;
+        } else if (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT ||
             e->a->kind == CE_INDEX || e->a->kind == CE_MEMBER ||
             (e->a->kind == CE_UN && e->a->op == TOP_STAR)) {
             CppValue lv = lower_lvalue(e->a);
@@ -18885,6 +18891,11 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
         return rt;
     }
     if (t.is_decltype_auto && init_hint) {
+        /* direct-list-init with one element deduces the decayed element
+         * type (copy-list-init would give initializer_list) */
+        bool direct_single9 = init_hint->kind == CE_INITLIST &&
+            !init_hint->copy_list && init_hint->nargs == 1;
+        if (direct_single9) init_hint = init_hint->args[0];
         int saved = noemit;
         noemit++;
         CppValue v = lower_expr(init_hint);
@@ -18901,12 +18912,13 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
             }
         }
         rt = narrow_literal_type(rt, init_hint);
+        if (direct_single9) rt = decay_type(&rt);
         rt.dt_expr = NULL;
         rt.is_decltype_auto = false;
         rt.is_auto = false;
         rt.ptr += t.ptr;
         if (t.is_ref) { rt.is_ref = 1; rt.ref_kind = t.ref_kind; }
-        else if (v.lvalue && !rt.is_ref) { rt.is_ref = 1; rt.ref_kind = 1; }
+        else if (!direct_single9 && v.lvalue && !rt.is_ref) { rt.is_ref = 1; rt.ref_kind = 1; }
         return rt;
     }
     return t;
@@ -19122,6 +19134,12 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             cd->nctor_args = -1;
         }
         if (!cd->init) cpp_die(line, "'auto' variable requires an initializer");
+        if (cd->init->kind == CE_INITLIST && !cd->init->copy_list &&
+            cd->init->nargs == 1) {
+            /* direct-list-init with one element: deduced type is the
+             * (decayed) element type, not initializer_list */
+            cd->init = cd->init->args[0];
+        }
         if (cd->init->kind == CE_INITLIST && !type.is_decltype_auto) {
             CppType et = cpp_type_scalar(TY_I64);
             if (cd->init->nargs > 0) {

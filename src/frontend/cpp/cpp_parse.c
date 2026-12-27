@@ -9903,7 +9903,11 @@ suffixes:
 
 static CppExpr *parse_initializer(CppType *type) {
     if (accept(TOP_ASSIGN)) {
-        if (cur()->kind == TOP_LBRACE) return parse_primary();
+        if (cur()->kind == TOP_LBRACE) {
+            CppExpr *le9 = parse_primary();
+            if (le9) le9->copy_list = true;
+            return le9;
+        }
         return parse_assign_expr();
     }
     if (cur()->kind == TOP_LBRACE) return parse_primary();
