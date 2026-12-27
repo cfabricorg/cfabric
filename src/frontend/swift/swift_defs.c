@@ -2648,17 +2648,19 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     /* Actor messages have no function ABI. Their wire counts are checked
      * when emitting the dispatcher and send sites after field layout. */
     if (p->generic_decl < 0 && p->generic_type_decl < 0 && !mailbox) {
-        int free_function = defaults && p->inout_allowed == 1;
+        int value_abi = defaults && (p->inout_allowed == 1 ||
+            (sw_is_class(p, p->type_scope) &&
+             defaults == &p->classes[p->types[p->type_scope].ref].init));
         int value_method = defaults && !strchr(defaults->name, '.') &&
                            (sw_is_struct(p, p->type_scope) || sw_is_enum(p, p->type_scope));
         int operands = 0;
         for (unsigned i = 0; i < nparams; i++) {
             int width = sw_type_nvals(p, ptypes[i]);
             flat += width;
-            operands += (free_function || value_method || (!defaults && p->protocol_decl >= 0)) ? sw_value_arg_count(width) : width;
+            operands += (value_abi || value_method || (!defaults && p->protocol_decl >= 0)) ? sw_value_arg_count(width) : width;
         }
         if (operands > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
-        if (free_function) flat = operands;
+        if (value_abi) flat = operands;
     }
     *out_nparams = nparams;
     *out_ret = ret_type;
@@ -6002,7 +6004,11 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
     int flat = 0;
-    for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
+    int value_abi = f == &cd->init && !cd->from_generic && !f->is_generic;
+    for (unsigned i = 0; i < nparams; i++) {
+        int width = sw_type_nvals(p, ptypes[i]);
+        flat += value_abi ? sw_value_arg_count(width) : width;
+    }
     if (flat + 1 > MAX_CALL_ARGS)
         sw_die(line, "too many flattened arguments in '%s'", core->name);
     core->num_params = (uint8_t)(flat + 1);
@@ -6041,7 +6047,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         snprintf(v->name, sizeof(v->name), "%s", params[i]);
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
-        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        slot = sw_bind_slots(p, v, slot, value_abi && sw_indirect_value(v->n));
         if ((f->inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }

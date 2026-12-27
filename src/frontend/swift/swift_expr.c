@@ -167,6 +167,12 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
             if (a.n != sw_type_nvals(p, init->ptypes[i]))
                 sw_die(line, "argument %u of class '%s' init has the wrong shape",
                        i, cd->name);
+            if (init == &cd->init && !cd->from_generic && !init->is_generic) {
+                if (nf + sw_value_arg_count(a.n) > MAX_CALL_ARGS)
+                    sw_die(line, "too many flattened arguments");
+                nf += sw_value_args(p, &a, flat + nf, line);
+                continue;
+            }
             for (int j = 0; j < a.n; j++) {
                 if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
                 flat[nf++] = a.w[j];
