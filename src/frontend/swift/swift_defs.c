@@ -10,13 +10,26 @@ static int sw_encoding_protocol(const char *name) {
 
 SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) {
     SwProtocol *pr = sw_protocol_find(p, name);
-    if (pr || strcmp(name, "Identifiable")) return pr;
+    int localized = p->imports_foundation && !strcmp(name, "LocalizedError");
+    if (pr || (!localized && strcmp(name, "Identifiable"))) return pr;
     if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
     int idx = p->protocol_count++;
     pr = &p->protocols[idx];
     strcpy(pr->name, name);
     pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
     pr->decl_line = line;
+    if (localized) {
+        int error = sw_named_type(p, "Error");
+        pr->parents[pr->nparents++] = p->types[error].ref;
+        static const char *names[] = {"errorDescription", "failureReason", "recoverySuggestion", "helpAnchor"};
+        for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
+            SwProtoProp *prop = &pr->props[pr->nprops++];
+            strcpy(prop->name, names[i]);
+            prop->type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING);
+            prop->default_nil = 1;
+        }
+        return pr;
+    }
     pr->assoc_proto[0] = -1;
     strcpy(pr->assoc_names[pr->nassocs++], "ID");
     SwProtoProp *id = &pr->props[pr->nprops++];

@@ -1911,6 +1911,26 @@ print(key(row))
     r = compiler("--lang=swift", "-e", source.replace("{ get }", "{ get set }"))
     assert r.returncode != 0 and "read-only" in r.stderr, r.stderr
 
+def check_localized_error():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+enum Failure: LocalizedError {
+    case offline
+    var errorDescription: String? { "offline" }
+}
+struct Detail: LocalizedError { let failureReason: String? }
+func show(_ e: any LocalizedError) {
+    print(e.errorDescription ?? "-", e.failureReason ?? "-", e.helpAnchor == nil)
+}
+show(Failure.offline)
+show(Detail(failureReason: "reason"))
+print(Failure.offline.recoverySuggestion == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "offline - true\n- reason true\ntrue\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4913,6 +4933,7 @@ def run_fast_tier(s2_cases):
     check_rethrow_factory()
     check_range_window()
     check_protocol_getters()
+    check_localized_error()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

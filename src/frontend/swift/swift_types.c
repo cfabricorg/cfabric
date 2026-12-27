@@ -107,6 +107,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         if (!strcmp(p->classes[i].name, name)) return p->classes[i].type_id;
     for (int i = 0; i < p->protocol_count; i++)
         if (!strcmp(p->protocols[i].name, name)) return p->protocols[i].type_id;
+    if (p->imports_foundation && !strcmp(name, "LocalizedError"))
+        return sw_protocol_requirement(p, name, p->lex.line)->type_id;
     if (!strcmp(name, "Error")) {
         if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(p->lex.line, "too many protocols");
         int idx = p->protocol_count++;

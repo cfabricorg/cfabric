@@ -942,6 +942,7 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
             found++;
             continue;
         }
+        if (fi < 0 && prop->default_nil) continue;
         if (fi < 0)
             sw_die(line, "class '%s' does not implement '%s.%s'",
                    c->name, pr->name, prop->name);
@@ -974,6 +975,7 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
             found++;
             continue;
         }
+        if (fi < 0 && prop->default_nil) continue;
         if (fi < 0)
             sw_die(line, "struct '%s' does not implement '%s.%s'",
                    sd->name, pr->name, prop->name);
@@ -1002,7 +1004,7 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
                       sw_type_nvals(p, en->type_id), NULL, 0, result_slots, n, end, line);
         found++;
     }
-    if (!found)
+    if (!found && !prop->default_nil)
         sw_die(line, "protocol '%s' property '%s' has no conforming type",
                pr->name, prop->name);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
@@ -3231,6 +3233,25 @@ SwVal sw_postfix(SwiftParser *p) {
             if (mi >= 0)
                 sw_die(line, "actor method '%s.%s' must be called", ac->name, field);
             sw_die(line, "actor '%s' has no method '%s'", ac->name, field);
+        }
+        /* A missing LocalizedError witness uses Foundation's nil default.
+         * Concrete members still take precedence over protocol defaults. */
+        if (p->imports_foundation && !sw_is_protocol(p, v.type)) {
+            SwProtocol *pr = sw_protocol_find(p, "LocalizedError");
+            int pi = pr ? sw_protocol_prop_index(pr, field) : -1;
+            if (pi >= 0 && pr->props[pi].default_nil && sw_type_conforms(p, v.type, (int)(pr - p->protocols))) {
+                int ref = p->types[v.type].ref;
+                int present = sw_is_struct(p, v.type) ?
+                    sw_struct_field_index(&p->structs[ref], field) >= 0 ||
+                    sw_struct_member_index(&p->structs[ref], field, 1) >= 0 :
+                    sw_is_class(p, v.type) ? sw_class_field_index(&p->classes[ref], field) >= 0 ||
+                    sw_class_method_index(&p->classes[ref], field) >= 0 :
+                    sw_enum_method_index(&p->enums[ref], field) >= 0;
+                if (!present) {
+                    v = sw_optional_none(p, pr->props[pi].type, line);
+                    continue;
+                }
+            }
         }
         if (sw_is_protocol(p, v.type)) {
             SwProtocol *pr = &p->protocols[p->types[v.type].ref];
