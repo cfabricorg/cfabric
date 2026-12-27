@@ -239,7 +239,7 @@ SwVal sw_current_task(SwiftParser *p, int line) {
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
     int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, sw_type_intern(p, SW_T_UNIT, 0, 0));
-    uint16_t ok = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, cancelled, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t ok = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(SW_CANCELLED), sw_const(1), cancelled, 0);
     SwVal status = {.type = type, .n = 2, .w = {ok, sw_const(0)}};
     return sw_effect_result(p, status, p->try_mode, line);
 }
@@ -320,7 +320,7 @@ SwVal sw_deadline_group(SwiftParser *p, int line) {
     if (p->types[result].kind != SW_T_UNIT) sw_die(line, "expected Void task group operation");
     bind_deadline(p, key, saved, line);
     uint16_t timer = expired(p, target.w[0], line);
-    uint16_t ok = throws ? sw_node(OP_OR, FLAG_PURE, 0, timer, child.w[0], WIRE_NONE, 0) : sw_const(1);
+    uint16_t ok = throws ? sw_node(OP_MUX, FLAG_PURE, 0, sw_const(1), child.w[0], timer, 0) : sw_const(1);
     int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS | SW_ASYNC, result);
     SwVal status = {.type = type, .n = 2, .w = {ok, sw_const(0)}};
     return sw_effect_result(p, status, p->try_mode, line);
@@ -364,7 +364,7 @@ SwVal sw_resume(SwiftParser *p, SwVal handle, int line) {
 }
 
 void sw_cancel(SwiftParser *p, int line) {
-    sw_propagate(p, sw_const(0), line);
+    sw_propagate(p, sw_const(SW_CANCELLED), line);
 }
 
 void sw_propagate(SwiftParser *p, uint16_t status, int line) {
@@ -403,10 +403,10 @@ SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line) {
     if ((type.ref & SW_ASYNC) && !p->awaiting) sw_die(line, "async call requires await");
     if (type.ref & SW_THROWS) {
         if (!mode) sw_die(line, "throwing call requires try");
-        /* One is success. Zero is cancellation or an untyped failure.
-         * A localized error carries its description record in the tag. */
+        /* Only one is success. Other tags represent untyped failure,
+         * cancellation, or a pointer to a nominal error record. */
         uint16_t status = value.w[0];
-        value.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, status, sw_const(1), WIRE_NONE, 0);
+        value.w[0] = sw_effect_success(status);
         if (mode == 2) require_wire(value.w[0], line);
         if (mode == 3) {
             uint32_t success = cf_new_label(line);
@@ -513,6 +513,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, load_word(base, STATE),
                           sw_const(RETURNED), WIRE_NONE, 0);
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, mode ? SW_THROWS : 0, type.inner);
+    if (mode) ok = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(1), sw_const(SW_CANCELLED), ok, 0);
     SwVal out = {.type = result, .n = n + 1, .w = {ok}};
     for (int j = 0; j < n; j++) out.w[j+1] = load_word(base, RESULT + 8*j);
     return sw_effect_result(p, out, mode, line);
@@ -661,5 +662,6 @@ SwVal sw_stream_member(SwiftParser *p, SwVal v, const char *name, int line) {
     int effects = SW_ASYNC | (type.ref ? SW_THROWS : 0);
     SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, optional), .n = n + 2};
     for (int i = 0; i < out.n; i++) out.w[i] = sw_read_slot(slots[i]);
+    if (type.ref) out.w[0] = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(1), sw_const(SW_CANCELLED), out.w[0], 0);
     return sw_effect_result(p, out, p->try_mode, line);
 }

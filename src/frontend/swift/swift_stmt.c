@@ -307,7 +307,7 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
         /* Failed construction runs user deinit only after every field
          * was initialized. Partial objects still own their assigned fields. */
         done = cf_new_label(line);
-        sw_node(OP_BRNZ, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_BRNZ, 0, 0, sw_effect_success(result.w[0]), WIRE_NONE, WIRE_NONE, done);
         uint32_t partial = cf_new_label(line);
         uint16_t full = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
                                 sw_read_slot(p->class_init_mask_slot),
@@ -1856,15 +1856,65 @@ static void sw_do_catch(SwiftParser *p, int line) {
         success[i] = p->vars[i].deferred;
         if (handler.reached) p->vars[i].deferred = handler.deferred[i];
     }
-    int type = sw_type_intern(p, SW_T_CAUGHT_ERROR, 0, 0);
-    SwVal error = {.type = type, .n = 1, .w = {sw_read_slot(handler.status)}};
-    sw_add_local(p, "error", type, error, line);
-    int catch_exits = sw_function_block(p, 0);
-    p->var_count = handler.first;
-    for (unsigned i = 0; i < handler.first; i++) {
-        if (!handler.reached || catch_exits) p->vars[i].deferred = success[i];
-        else if (!exits && success[i] != p->vars[i].deferred) p->vars[i].deferred = SW_LOCAL_MAYBE;
+    uint16_t status = sw_read_slot(handler.status);
+    for (;;) {
+        int bind = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let");
+        int typed = bind || (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "is"));
+        uint32_t next = cf_new_label(line);
+        if (typed) {
+            sw_next(&p->lex);
+            SwToken name = p->lex.t;
+            if (bind) {
+                if (name.kind != SW_ID) sw_die(line, "expected error binding");
+                sw_next(&p->lex);
+                sw_expect_word(p, "as");
+            }
+            if (!strcmp(p->lex.t.text, "CancellationError")) {
+                if (bind) sw_die(line, "use catch is CancellationError");
+                sw_next(&p->lex);
+                uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, status, sw_const(SW_CANCELLED), WIRE_NONE, 0);
+                sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+            } else {
+                int type = sw_parse_type(p);
+                uint16_t record = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, status, sw_const(SW_CANCELLED), WIRE_NONE, 0);
+                sw_node(OP_BRZ, 0, 0, record, WIRE_NONE, WIRE_NONE, next);
+                uint16_t tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 16);
+                uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(type), WIRE_NONE, 0);
+                sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+                if (bind) {
+                    if (sw_managed_type(p, type)) sw_die(line, "managed error bindings are unsupported");
+                    SwVal value = {.type = type, .n = sw_type_nvals(p, type)};
+                    for (int j = 0; j < value.n; j++)
+                        value.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 24 + j * 8);
+                    sw_add_local(p, name.text, type, value, line);
+                }
+            }
+        } else {
+            int type = sw_type_intern(p, SW_T_CAUGHT_ERROR, 0, 0);
+            SwVal error = {.type = type, .n = 1, .w = {status}};
+            sw_add_local(p, "error", type, error, line);
+        }
+        int catch_exits = sw_function_block(p, 0);
+        p->var_count = handler.first;
+        if (handler.reached && !catch_exits) {
+            for (unsigned i = 0; i < handler.first; i++) {
+                if (exits) success[i] = p->vars[i].deferred;
+                else if (success[i] != p->vars[i].deferred) success[i] = SW_LOCAL_MAYBE;
+            }
+            exits = 0;
+        }
+        if (!typed) break;
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        if (handler.reached)
+            for (unsigned i = 0; i < handler.first; i++) p->vars[i].deferred = handler.deferred[i];
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "catch")) {
+            sw_propagate(p, status, line);
+            break;
+        }
+        sw_next(&p->lex);
     }
+    for (unsigned i = 0; i < handler.first; i++) p->vars[i].deferred = success[i];
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
 
@@ -1976,21 +2026,28 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             SwProtocol *pr = sw_protocol_find(p, "Error");
             if (!pr || error.type < 0 || !sw_type_conforms(p, error.type, (int)(pr - p->protocols)))
                 sw_die(tok.line, "thrown value must conform to Error");
-            uint16_t status = sw_const(0);
+            /* Error records hold a description, nominal type, then the
+             * value payload for typed catches across call boundaries. */
+            int width = sw_managed_type(p, error.type) ? 0 : error.n;
+            uint16_t status = sw_field_arena_alloc_words(p, sw_const(3 + width), tok.line);
+            SwVal text = sw_string_value(p, "The operation could not be completed.", 37, tok.line);
             if (sw_is_enum(p, error.type)) {
                 SwEnum *en = &p->enums[p->types[error.type].ref];
                 SwFunc *getter = sw_find_getter(en->methods, en->nmethods, "errorDescription");
                 if (getter && sw_is_optional(p, getter->ret_type) &&
                     p->types[getter->ret_type].inner == SW_TYPE_STRING) {
                     SwVal desc = sw_value_call_method(p, error.type, en->name, getter, error, tok.line);
-                    SwVal text = {.type = SW_TYPE_STRING, .n = 2, .w = {desc.w[1], desc.w[2]}};
-                    text = sw_copy_aggregate_field(p, text, text.type, tok.line);
-                    uint16_t record = sw_field_arena_alloc_words(p, sw_const(2), tok.line);
                     for (int j = 0; j < 2; j++)
-                        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), record, WIRE_NONE, text.w[j], j * 8);
-                    status = sw_node(OP_MUX, FLAG_PURE, 0, record, status, desc.w[0], 0);
+                        text.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, desc.w[j+1], text.w[j], desc.w[0], 0);
                 }
             }
+            text = sw_copy_aggregate_field(p, text, text.type, tok.line);
+            for (int j = 0; j < 2; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, text.w[j], j * 8);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, sw_const(error.type), 16);
+            if (width) error = sw_copy_aggregate_field(p, error, error.type, tok.line);
+            for (int j = 0; j < width; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), status, WIRE_NONE, error.w[j], 24 + j * 8);
             sw_propagate(p, status, tok.line);
             return;
         }

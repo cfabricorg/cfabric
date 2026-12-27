@@ -126,7 +126,7 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
              * slot here would be overwritten on each loop iteration. */
             uint16_t call = sw_call_raw(p, init->core, &obj, 1, line);
             SwVal decoded = sw_take_call_result(p, call, result, NULL, 0);
-            if (init->throwing) json_require(decoded.w[0], fail);
+            if (init->throwing) json_require(sw_effect_success(decoded.w[0]), fail);
             for (int j = 0; j < out.n; j++) out.w[j] = decoded.w[j + !!init->throwing];
             return out;
         }

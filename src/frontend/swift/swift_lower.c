@@ -1667,7 +1667,7 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
     SwVal result = f ? sw_actor_body(p, ac, inst, f, NULL, line) : (SwVal){.n = 1, .w = {sw_const(0)}};
     if (!method_id && ac->deinit_body.line) {
         int throwing = f && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT;
-        sw_write_slot(inst->initialized_slot, throwing ? result.w[0] : sw_const(1));
+        sw_write_slot(inst->initialized_slot, throwing ? sw_effect_success(result.w[0]) : sw_const(1));
     }
     /* Init sends only its status. Pending async let requests stay scalar,
      * so only a blocking method can have words after its token and result. */

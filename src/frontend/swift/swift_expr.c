@@ -226,7 +226,7 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
             /* The initializer returns a success tag and Void. On failure
              * the partially constructed object must never escape. */
             int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, cd->type_id);
-            uint16_t instance = sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), status.w[0], 0);
+            uint16_t instance = sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), sw_effect_success(status.w[0]), 0);
             SwVal tagged = {.type = type, .n = 2, .w = {status.w[0], instance}};
             sw_owned_result(p, tagged, line);
             return sw_effect_result(p, tagged, p->try_mode, line);
@@ -5461,7 +5461,8 @@ SwVal sw_postfix(SwiftParser *p) {
             unsigned slots[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
             for (int j = 0; j < 2; j++) sw_write_slot(slots[j], text.w[j]);
             uint32_t done = cf_new_label(line);
-            sw_node(OP_BRZ, 0, 0, record, WIRE_NONE, WIRE_NONE, done);
+            uint16_t tagged = sw_compare(CC_HI, record, sw_const(SW_CANCELLED));
+            sw_node(OP_BRZ, 0, 0, tagged, WIRE_NONE, WIRE_NONE, done);
             for (int j = 0; j < 2; j++)
                 sw_write_slot(slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), record, WIRE_NONE, WIRE_NONE, j * 8));
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);

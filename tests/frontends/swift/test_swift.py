@@ -10283,6 +10283,34 @@ print(await counter.add(a, a))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_typed_catches():
+    source = r"""struct Deadline: Error { let message: String }
+struct Other: Error {}
+func work(_ n: Int) throws -> Int {
+    if n == 1 { throw CancellationError() }
+    if n == 2 { throw Deadline(message: "late") }
+    if n == 3 { throw Other() }
+    return n
+}
+func run(_ n: Int) {
+    do { let answer = try work(n); print(answer) }
+    catch is CancellationError { print("cancel") }
+    catch let deadline as Deadline { print(deadline.message) }
+    catch { print("other") }
+}
+run(0)
+run(1)
+run(2)
+run(3)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\ncancel\nlate\nother\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13755,6 +13783,7 @@ def run_fast_tier(s2_cases):
     check_set_algebra()
     check_named_closure()
     check_actor_wide_arguments()
+    check_typed_catches()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

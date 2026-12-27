@@ -211,8 +211,8 @@ static void json_method_field(SwiftParser *p, SwStruct *sd, int i, SwVal value,
     SwVal result = sw_call_flat(p, m->core, args, n, m->ret_type, NULL, 0, line);
     int tagged = p->types[m->ret_type].kind == SW_T_EFFECT_RESULT;
     if (tagged) {
-        sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), result.w[0], WIRE_NONE, 0));
-        sw_node(OP_BRZ, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, done);
+        sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), sw_effect_success(result.w[0]), WIRE_NONE, 0));
+        sw_node(OP_BRZ, 0, 0, sw_effect_success(result.w[0]), WIRE_NONE, WIRE_NONE, done);
     }
     for (int j = 0; j < field->n; j++) sw_write_slot(slots[j], result.w[j + tagged]);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
@@ -355,7 +355,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
             sw_node(OP_MEM_ST, 0, MEM_I64, context, WIRE_NONE, sw_const(0), 0);
             uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, end, data->w[1], WIRE_NONE, 0);
             if (p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)
-                valid = sw_node(OP_AND, FLAG_PURE, 0, result.w[0], valid, WIRE_NONE, 0);
+                valid = sw_node(OP_AND, FLAG_PURE, 0, sw_effect_success(result.w[0]), valid, WIRE_NONE, 0);
             sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
             data->w[1] = end;
             return;
