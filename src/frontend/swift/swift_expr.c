@@ -4595,13 +4595,14 @@ SwVal sw_primary(SwiftParser *p) {
             }
             return exact ? sw_exact_integer(p, arg, kind, line) : sw_checked_integer(p, arg, kind, line);
         }
-        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
+        if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt32") || !strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID ||
                 (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
                 sw_die(line, "expected %s.min or %s.max", tok.text, tok.text);
             SwVal bound = {.type = sw_named_type(p, tok.text), .n = 1};
             int minimum = !strcmp(tok.text, "Int32") ? INT32_MIN : 0;
-            int maximum = !strcmp(tok.text, "Int32") ? INT32_MAX : !strcmp(tok.text, "UInt8") ? 255 : -1;
+            int64_t maximum = !strcmp(tok.text, "Int32") ? INT32_MAX : !strcmp(tok.text, "UInt8") ? UINT8_MAX :
+                              !strcmp(tok.text, "UInt32") ? (int64_t)UINT32_MAX : -1;
             bound.w[0] = sw_const(!strcmp(p->lex.t.text, "max") ? maximum : minimum);
             sw_next(&p->lex);
             return bound;
@@ -7874,6 +7875,13 @@ SwVal sw_postfix(SwiftParser *p) {
 
 
 
+static int sw_fixed_integer(SwiftParser *p, int type) {
+    if (type < 0) return 0;
+    SwTKind kind = p->types[type].kind;
+    return kind == SW_T_INT32 || kind == SW_T_INT64 || kind == SW_T_UINT8 ||
+           kind == SW_T_UINT32 || kind == SW_T_UINT64;
+}
+
 SwVal sw_unary(SwiftParser *p) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
@@ -7917,6 +7925,18 @@ SwVal sw_unary(SwiftParser *p) {
         p->awaiting--;
         sw_nest_leave(p);
         return r;
+    }
+    if (sw_accept_sym(p, "~")) {
+        SwVal value = sw_unary(p);
+        if (value.integer_literal && sw_fixed_integer(p, p->expression_type))
+            value = sw_convert(p, value, p->expression_type, nest_line);
+        if (value.type != SW_TYPE_INT && !sw_fixed_integer(p, value.type))
+            sw_die(nest_line, "bitwise complement requires an integer");
+        SwTKind kind = p->types[value.type].kind;
+        int64_t mask = kind == SW_T_UINT8 ? UINT8_MAX : kind == SW_T_UINT32 ? (int64_t)UINT32_MAX : -1;
+        uint16_t bits = sw_node(OP_XOR, FLAG_PURE, 0, value.w[0], sw_const(mask), WIRE_NONE, 0);
+        sw_nest_leave(p);
+        return (SwVal){.type = value.type, .n = 1, .w = {bits}};
     }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "-")) {
         int line = p->lex.t.line;
@@ -8411,13 +8431,6 @@ static int sw_ternary_binding_type(SwiftParser *p) {
         strcmp(look.t.text, "]") && strcmp(look.t.text, ",") && strcmp(look.t.text, ";"))
         return SW_TYPE_INVALID;
     return binding->type;
-}
-
-static int sw_fixed_integer(SwiftParser *p, int type) {
-    if (type < 0) return 0;
-    SwTKind kind = p->types[type].kind;
-    return kind == SW_T_INT32 || kind == SW_T_INT64 || kind == SW_T_UINT8 ||
-           kind == SW_T_UINT32 || kind == SW_T_UINT64;
 }
 
 static SwVal sw_ternary_arm(SwiftParser *p, int expected, int line) {
