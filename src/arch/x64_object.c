@@ -373,6 +373,20 @@ static int x64_snapshot_unit(X64Agg *agg) {
             rec.is_var = ef->is_var ? 1 : 0;
             break;
         }
+        case CF_OBJ_PLT_EXTERN:
+            if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
+            rec.space = 3;
+            rec.call = 1;
+            rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
+            break;
+        case CF_OBJ_PC32_EXTERN:
+            if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
+            rec.space = 3;
+            rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
+            break;
+        case CF_OBJ_ABS32_EXTERN:
+            /* Aggregated image linking has no imm32-to-extern form. */
+            free(xd.buf); free(xd.ptrs); return 1;
         case CF_OBJ_TLS_GLOBAL:
         case CF_OBJ_TLSGD_GLOBAL: {
             uint32_t def = cf_global_definition(target);
@@ -2142,6 +2156,19 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *file, CfElfSectionInf
             addend = ref_addend;
             type = R_X86_64_64;
             break;
+        case CF_OBJ_PLT_EXTERN:
+            sym = x64elf_extern(obj, target);
+            type = R_X86_64_PLT32;
+            break;
+        case CF_OBJ_PC32_EXTERN:
+            sym = x64elf_extern(obj, target);
+            type = R_X86_64_PC32;
+            break;
+        case CF_OBJ_ABS32_EXTERN:
+            sym = x64elf_extern(obj, target);
+            addend = ref_addend;
+            type = R_X86_64_32S;
+            break;
         case CF_OBJ_GLOBAL_ABS64: {
             uint32_t gid = x64elf_global_at_offset(obj, target);
             if (gid == UINT32_MAX) cf_die(0, "x86-64 global relocation outside any object");
@@ -2165,7 +2192,9 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *file, CfElfSectionInf
         /* A GOT slot holds the address. Load it with MOV instead of LEA. */
         if (type == R_X86_64_GOTPCREL || type == R_X86_64_GOTTPOFF)
             text[map_off + 1] = 0x8b;
-        *rel = (Elf64_Rela){(type == R_X86_64_64 && (kind == CF_OBJ_CORE_ABS64 || kind == CF_OBJ_GLOBAL_ABS64 || kind == CF_OBJ_EXTERN_ABS64))
+        *rel = (Elf64_Rela){(type == R_X86_64_64 && (kind == CF_OBJ_CORE_ABS64 || kind == CF_OBJ_GLOBAL_ABS64 || kind == CF_OBJ_EXTERN_ABS64)) ||
+                            kind == CF_OBJ_PLT_EXTERN || kind == CF_OBJ_PC32_EXTERN ||
+                            kind == CF_OBJ_ABS32_EXTERN
                                 ? map_off : map_off + 3,
                             ELF64_R_INFO(sym, type), addend};
     }

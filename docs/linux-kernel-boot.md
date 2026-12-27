@@ -404,10 +404,13 @@ the `conmakehash` hostprog is built with cfabric itself. `-mregparm`
 is implemented in the IA-32 backend; `-m16` (code16gcc) is parsed
 but refused by the emitter until operand/address-size prefix
 emission lands, which also blocks the setup C objects. Remaining
-`.S` files (compressed `head_64.S`, setup/realmode/vdso/kallsyms and
+`.S` files (compressed `head_64.S`, setup/realmode/vdso and
 main-kernel entry code) still go through GNU as: cfabric's assembler
-frontend lacks sections/data directives, expressions and relocs at
-GAS grade. (The `relocs`
+frontend now encodes standalone x86/x64 assembly through the same
+encoders as inline asm (two-pass labels, relocation descriptors,
+extern patching at link finalize, PLT32/PC32/ABS32/64 relocs in
+objects), but sections beyond the flat `.text` stream, `.code16`,
+`.macro` and GOT forms are not yet supported. (The `relocs`
 hostprog is also reimplemented internally.) Not yet replicated:
 objtool (so `.orc_unwind` sections are absent — unwinding works via
 frame pointers at a degraded level), the sorttable pass, and a

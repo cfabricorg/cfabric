@@ -2,6 +2,7 @@
  * CFabric — Dual-OS / Dual-ISA Runtime Fabric, W^X JIT Slab, Timer & dlsym FFI
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "frontend/assembly.h"
 #include "api_internal.h"
 #include "policy.h"
 #if CF_FRONTEND_TS
@@ -1537,6 +1538,7 @@ int cf_link_finalize(void) {
         cf_fabric_write_enable();
     }
     link_state->resolving = 1;   /* allow the host fallback for libc symbols */
+    unresolved += cf_asm_patch_extern_relocs();
     for (uint32_t i = 0; i < link_state->reloc_count; i++) {
         CfLinkReloc *r = &link_state->relocs[i];
         void *addr = cf_link_lookup(r->name);

@@ -19,7 +19,11 @@ enum CfObjectTarget {
     CF_OBJ_TLS_GLOBAL, CF_OBJ_TLS_EXTERN,
     CF_OBJ_TLSGD_GLOBAL, CF_OBJ_TLSGD_EXTERN,
     CF_OBJ_TLSDESC_GLOBAL, CF_OBJ_TLSDESC_EXTERN,
-    CF_OBJ_CORE_ABS64, CF_OBJ_GLOBAL_ABS64, CF_OBJ_EXTERN_ABS64
+    CF_OBJ_CORE_ABS64, CF_OBJ_GLOBAL_ABS64, CF_OBJ_EXTERN_ABS64,
+    /* Standalone-assembly label references: the recorded offset is the
+     * placeholder field itself (unlike lea-style refs, which point at
+     * the instruction start). */
+    CF_OBJ_PLT_EXTERN, CF_OBJ_PC32_EXTERN, CF_OBJ_ABS32_EXTERN
 };
 
 uint32_t cf_elf32_tls_resolver(void);

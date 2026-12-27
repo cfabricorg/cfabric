@@ -43,9 +43,22 @@ typedef struct {
 } X86AsmArg;
 
 #define X86_ASM_MAX_BYTES 32
+enum X86RelocKind {
+    X86_RELOC_NONE = 0, X86_RELOC_PC32, X86_RELOC_PLT32, X86_RELOC_ABS32, X86_RELOC_ABS64
+};
 typedef struct {
     uint8_t bytes[X86_ASM_MAX_BYTES];
     uint8_t len;
+    /* Relocation descriptor for a label operand placeholder field
+     * (branch disp32, mem disp32, imm32/imm64), if any.  reloc_off is
+     * the field offset within bytes; reloc_sym names the target for
+     * symbolic labels (empty for numeric/IR labels, whose id or the
+     * addend lives in reloc_imm). */
+    uint8_t reloc_off;
+    uint8_t reloc_kind;    /* enum X86RelocKind */
+    uint8_t reloc_irlabel; /* target is a numeric/IR label id */
+    int32_t reloc_imm;
+    CfStr reloc_sym;
 } X86AsmInsn;
 
 /* Encode one AT&T-syntax IA-32 instruction with already-resolved operands.
@@ -56,6 +69,9 @@ bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X8
 bool cf_x64_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out);
 
 AsmInsn cf_asm_file_insn(int arch, CfStr mnemonic, CfStr operands);
+/* Patch deferred extern relocations from standalone x86 assembly;
+ * called by cf_link_finalize.  Returns the unresolved count. */
+int cf_asm_patch_extern_relocs(void);
 AsmInsn cf_asm_fixed(int arch, CfStr mnemonic, CfStr operands);
 const Arm64AsmOp *cf_arm64_asm_op(CfStr mnemonic);
 

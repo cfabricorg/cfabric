@@ -1446,6 +1446,8 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("P_OVERLAY", "3");
             cf_pp_emit_str("typedef long long intptr_t;\n"
                            "extern int _getpid(void);\n"
+                           "extern char *_getcwd(char *, int);\n"
+                           "extern int _chdir(const char *);\n"
                            "extern intptr_t _spawnl(int, const char *, const char *, ...);\n"
                            "extern intptr_t _spawnle(int, const char *, const char *, ...);\n"
                            "extern intptr_t _spawnv(int, const char *, const char * const *);\n"

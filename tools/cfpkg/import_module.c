@@ -7,7 +7,21 @@
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <process.h>
+#define chdir _chdir
+#define getcwd(buf, size) _getcwd(buf, (int)(size))
+static char *im_strndup(const char *s, size_t n) {
+    char *copy = (char *)malloc(n + 1);
+    if (!copy) return NULL;
+    memcpy(copy, s, n);
+    copy[n] = '\0';
+    return copy;
+}
+#define strndup im_strndup
+#else
 #include <unistd.h>
+#endif
 
 typedef struct {
     char *name, *version;
@@ -304,7 +318,12 @@ int cfpkg_cmd_import_module(int argc, char **argv, int cpan) {
         fprintf(stderr, "cfpkg: %s\n", error);
         return 1;
     }
+#ifdef _WIN32
+    /* No open_memstream in the UCRT: buffer through a tmpfile. */
+    Module m = {.out = tmpfile()};
+#else
     Module m = {.out = open_memstream(&text, &len)};
+#endif
     if (!m.out) { free(data); perror("cfpkg"); return 1; }
     int ok = !memchr(data, 0, size) && (!cpan ? read_vmod(&m, data) :
              ends(file, ".json") ? read_meta(&m, data) : read_cpanfile(&m, data));
@@ -314,6 +333,24 @@ int cfpkg_cmd_import_module(int argc, char **argv, int cpan) {
     free(m.name);
     free(m.version);
     free(data);
+#ifdef _WIN32
+    if (ok) {
+        if (fflush(m.out) || fseek(m.out, 0, SEEK_END)) ok = 0;
+        else {
+            long tsize = ftell(m.out);
+            if (tsize < 0 || fseek(m.out, 0, SEEK_SET)) ok = 0;
+            else {
+                text = (char *)malloc((size_t)tsize + 1);
+                if (!text) ok = 0;
+                else {
+                    len = fread(text, 1, (size_t)tsize, m.out);
+                    text[len] = '\0';
+                    if (len != (size_t)tsize) ok = 0;
+                }
+            }
+        }
+    }
+#endif
     if (fclose(m.out)) ok = 0;
     CfPkgManifest *manifest = NULL;
     CfPkgManifestError err;

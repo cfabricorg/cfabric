@@ -1,6 +1,7 @@
 #include "assembly.h"
 #include "frontend.h"
 #include "cfabric_ir.h"
+#include "arch/object.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -289,6 +290,929 @@ static void asm_file_statement(CfStr text, uint32_t *offset, uint32_t capacity, 
         g_cf.jit_buf[(*offset)++] = (uint8_t)(insn.bits >> (8 * i));
 }
 
+/* ============================================================================
+ * Standalone x86/x64 assembly (AT&T syntax), two-pass: the generic,
+ * section-light assembler for kernel-style .s files.  Instructions are
+ * encoded by cf_x86_asm_encode/cf_x64_asm_encode; this layer adds operand
+ * parsing, label resolution within the file, and relocation descriptors
+ * (same-file labels patched directly, externs deferred to link finalize
+ * in JIT/link mode).  Sections beyond the flat .text stream, .macro and
+ * .code16 are rejected loudly until the section/encoder work lands.
+ * ============================================================================ */
+
+static bool asm_digit_char(char c) { return c >= '0' && c <= '9'; }
+
+/* Register (or find) an extern symbol for an object-mode reloc. */
+static int asm_register_extern(CfStr name) {
+    for (uint32_t i = 0; i < g_cf.extern_count; i++)
+        if (!strncmp(g_cf.externs[i].name, name.ptr,
+                     name.len < CF_IDENT_SIZE - 1 ? name.len : CF_IDENT_SIZE - 1) &&
+            g_cf.externs[i].name[(name.len < CF_IDENT_SIZE - 1 ? name.len : CF_IDENT_SIZE - 1)] == '\0' &&
+            strlen(g_cf.externs[i].name) == name.len)
+            return (int)i;
+    if (g_cf.extern_count >= MAX_EXTERNS) cf_die(0, "too many assembly externs");
+    int id = (int)g_cf.extern_count++;
+    ExternFn *ef = &g_cf.externs[id];
+    memset(ef, 0, sizeof(*ef));
+    cf_str_terminate(ef->name, name);
+    ef->ret_type = (CType){.base = TY_VOID};
+    return id;
+}
+
+typedef struct { char name[64]; uint32_t offset; } AsmFileLabel;
+static AsmFileLabel s_asm_labels[8192];
+static int s_asm_nlabels;
+static struct { int num; uint32_t offset; } s_asm_numlabels[4096];
+static int s_asm_nnumlabels;
+typedef struct { char name[64]; int64_t value; } AsmEquate;
+static AsmEquate s_asm_equates[256];
+static int s_asm_nequates;
+
+typedef struct { uint32_t patch_off; char name[64]; uint8_t kind; int32_t addend; } AsmExtReloc;
+static AsmExtReloc s_asm_ext_relocs[8192];
+static int s_asm_ext_count;
+
+/* Patch deferred extern relocations recorded by standalone assembly.
+ * Called from cf_link_finalize; returns the unresolved count. */
+int cf_asm_patch_extern_relocs(void) {
+    int unresolved = 0;
+    for (int i = 0; i < s_asm_ext_count; i++) {
+        AsmExtReloc *r = &s_asm_ext_relocs[i];
+        void *addr = cf_link_lookup(r->name);
+        if (!addr) addr = cf_resolve_extern_quiet(r->name);
+        if (!addr) { unresolved++; continue; }
+        uint8_t *field = g_cf.jit_buf + r->patch_off;
+        if (r->kind == X86_RELOC_PC32 || r->kind == X86_RELOC_PLT32) {
+            int32_t disp = (int32_t)((char *)addr - (char *)field - 4) + r->addend;
+            memcpy(field, &disp, 4);
+        } else if (r->kind == X86_RELOC_ABS32) {
+            uint32_t v = (uint32_t)((uintptr_t)addr + (uint64_t)(int64_t)r->addend);
+            memcpy(field, &v, 4);
+        } else if (r->kind == X86_RELOC_ABS64) {
+            uint64_t v = (uint64_t)(uintptr_t)addr + (uint64_t)(int64_t)r->addend;
+            memcpy(field, &v, 8);
+        }
+    }
+    s_asm_ext_count = 0;
+    return unresolved;
+}
+
+static bool asm_x86_ident_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '.' || c == '$';
+}
+static bool asm_x86_ident_char(char c) {
+    return asm_x86_ident_start(c) || (c >= '0' && c <= '9');
+}
+
+static bool asm_parse_cint(CfStr t, int64_t *out) {
+    t = asm_trim(t);
+    if (!t.len || t.len >= 64) return false;
+    char buf[64];
+    memcpy(buf, t.ptr, t.len);
+    buf[t.len] = '\0';
+    /* equate lookup */
+    for (int i = 0; i < s_asm_nequates; i++)
+        if (!strcmp(s_asm_equates[i].name, buf)) { *out = s_asm_equates[i].value; return true; }
+    if (buf[0] == '\'') {
+        /* simple char literal */
+        unsigned v = 0;
+        size_t i = 1;
+        if (buf[i] == '\\' && buf[i + 1]) {
+            i++;
+            char e = buf[i++];
+            v = e == 'n' ? '\n' : e == 't' ? '\t' : e == '0' ? 0 : (unsigned char)e;
+        } else if (buf[i]) {
+            v = (unsigned char)buf[i++];
+        } else return false;
+        if (buf[i] != '\'') return false;
+        *out = (int64_t)v;
+        return true;
+    }
+    char *end = NULL;
+    long long v = strtoll(buf, &end, 0);
+    if (end == buf || *end != '\0') return false;
+    *out = (int64_t)v;
+    return true;
+}
+
+/* Parse `[+-]ident | ident(+|-)num | num` into sym/imm.  Returns false if
+ * the shape is none of those. */
+static bool asm_parse_sym_expr(CfStr t, CfStr *sym, int64_t *addend) {
+    t = asm_trim(t);
+    *sym = (CfStr){0};
+    *addend = 0;
+    if (!t.len) return false;
+    const char *p = t.ptr;
+    size_t rem = t.len;
+    int neg = 0;
+    if (rem && (*p == '-' || *p == '+')) { neg = *p == '-'; p++; rem--; }
+    if (rem && asm_x86_ident_start(*p) && !asm_digit_char(*p)) {
+        const char *st = p;
+        while (rem && asm_x86_ident_char(*p)) { p++; rem--; }
+        *sym = cf_str_between(st, p);
+        /* numeric local label reference like 1f/1b starts with a digit and
+         * is handled by the caller via the raw text */
+    } else if (rem && asm_digit_char(*p)) {
+        const char *st = p;
+        while (rem && asm_digit_char(*p)) { p++; rem--; }
+        if (rem && (*p == 'f' || *p == 'b') && rem == 1) {
+            *sym = cf_str_between(st, p + 1);
+            *addend = 0;
+            return true;
+        }
+        p = st;
+    } else {
+        return false;
+    }
+    t = asm_trim(cf_str(p, rem));
+    if (t.len) {
+        if (t.ptr[0] != '+' && t.ptr[0] != '-') return false;
+        int64_t v = 0;
+        if (!asm_parse_cint(cf_str(t.ptr + 1, t.len - 1), &v)) return false;
+        *addend = t.ptr[0] == '-' ? -v : v;
+    }
+    if (neg) {
+        if (!sym->len) { *addend = -*addend; return true; }
+        return false; /* -sym unsupported */
+    }
+    return true;
+}
+
+static bool asm_reg_lookup(CfStr name, X86AsmArg *a) {
+    static const char *const r64[] = {"rax","rcx","rdx","rbx","rsp","rbp","rsi","rdi"};
+    static const char *const r32[] = {"eax","ecx","edx","ebx","esp","ebp","esi","edi"};
+    static const char *const r16[] = {"ax","cx","dx","bx","sp","bp","si","di"};
+    static const char *const r8l[] = {"al","cl","dl","bl","spl","bpl","sil","dil"};
+    memset(a, 0, sizeof(*a));
+    a->kind = X86A_REG;
+    /* extended r8..r15 with optional d/w/b suffix */
+    if (name.len >= 2 && name.ptr[0] == 'r' && asm_digit_char(name.ptr[1])) {
+        const char *p = name.ptr + 1;
+        size_t rem = name.len - 1;
+        unsigned num = 0;
+        while (rem && asm_digit_char(*p)) { num = num * 10 + (unsigned)(*p++ - '0'); rem--; }
+        if (num < 8 || num > 15) return false;
+        uint8_t size = 3;
+        if (rem == 1 && *p == 'd') size = 0;
+        else if (rem == 1 && *p == 'w') size = 2;
+        else if (rem == 1 && *p == 'b') size = 1;
+        else if (rem != 0) return false;
+        a->reg = (uint8_t)num;
+        a->size = size;
+        return true;
+    }
+    for (unsigned i = 0; i < 8; i++) {
+        if (cf_str_eq(name, cf_str_cstr(r64[i]))) { a->reg = (uint8_t)i; a->size = 3; return true; }
+        if (cf_str_eq(name, cf_str_cstr(r32[i]))) { a->reg = (uint8_t)i; a->size = 0; return true; }
+        if (cf_str_eq(name, cf_str_cstr(r16[i]))) { a->reg = (uint8_t)i; a->size = 2; return true; }
+        if (cf_str_eq(name, cf_str_cstr(r8l[i]))) { a->reg = (uint8_t)i; a->size = 1; return true; }
+    }
+    if (name.len == 3 && name.ptr[0] == 'c' && name.ptr[1] == 'r' && asm_digit_char(name.ptr[2])) {
+        a->cr = true;
+        a->crno = (uint8_t)(name.ptr[2] - '0');
+        a->reg = a->crno;
+        a->size = 3;
+        return true;
+    }
+    if (name.len == 3 && name.ptr[0] == 'd' && name.ptr[1] == 'r' && asm_digit_char(name.ptr[2])) {
+        a->dr = true;
+        a->drno = (uint8_t)(name.ptr[2] - '0');
+        a->reg = a->drno;
+        a->size = 3;
+        return true;
+    }
+    {
+        static const struct { const char *name; uint8_t seg; } segs[] = {
+            {"es", 0x26}, {"cs", 0x2e}, {"ss", 0x36}, {"ds", 0x3e}, {"fs", 0x64}, {"gs", 0x65},
+        };
+        for (unsigned i = 0; i < sizeof(segs) / sizeof(segs[0]); i++) {
+            if (cf_str_eq(name, cf_str_cstr(segs[i].name))) {
+                a->reg = (uint8_t)(16u + i);
+                a->seg = segs[i].seg;
+                a->size = 2;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool asm_parse_x86_operand(CfStr t, CfStr mnemonic, X86AsmArg *a, int line) {
+    memset(a, 0, sizeof(*a));
+    t = asm_trim(t);
+    if (!t.len) return false;
+    /* segment override prefix */
+    if (t.len > 2 && t.ptr[0] == '%') {
+        static const struct { const char *name; uint8_t seg; } segs[] = {
+            {"es", 0x26}, {"cs", 0x2e}, {"ss", 0x36}, {"ds", 0x3e}, {"fs", 0x64}, {"gs", 0x65},
+        };
+        for (unsigned i = 0; i < sizeof(segs) / sizeof(segs[0]); i++) {
+            CfStr sn = cf_str_cstr(segs[i].name);
+            if (t.len > sn.len + 1 && t.ptr[1 + sn.len] == ':' &&
+                !memcmp(t.ptr + 1, sn.ptr, sn.len)) {
+                a->seg = segs[i].seg;
+                t = asm_trim(cf_str(t.ptr + 1 + sn.len + 1, t.len - 1 - sn.len - 1));
+                break;
+            }
+        }
+    }
+    if (t.ptr[0] == '$') {
+        CfStr rest = asm_trim(cf_str(t.ptr + 1, t.len - 1));
+        int64_t v = 0;
+        CfStr sym;
+        int64_t add = 0;
+        if (asm_parse_cint(rest, &v)) {
+            a->kind = X86A_IMM;
+            a->imm64 = v;
+            a->imm = (int32_t)v;
+            return true;
+        }
+        if (asm_parse_sym_expr(rest, &sym, &add)) {
+            a->kind = X86A_LABEL;
+            a->abs_disp = true;
+            a->sym = sym;
+            a->imm = (int32_t)add;
+            return true;
+        }
+        return false;
+    }
+    if (t.ptr[0] == '*') {
+        a->indirect = true;
+        t = asm_trim(cf_str(t.ptr + 1, t.len - 1));
+        if (!t.len) return false;
+    }
+    if (t.ptr[0] == '%') {
+        return asm_reg_lookup(cf_str(t.ptr + 1, t.len - 1), a);
+    }
+    /* memory / label / absolute forms */
+    const char *lp = memchr(t.ptr, '(', t.len);
+    if (!lp) {
+        /* bare symbol or number: branch target, moffs, or absolute mem */
+        int64_t v = 0;
+        CfStr sym;
+        int64_t add = 0;
+        bool is_branch = cf_str_eq(mnemonic, CF_STR_LIT("jmp")) ||
+                         cf_str_eq(mnemonic, CF_STR_LIT("call")) ||
+                         (mnemonic.len && mnemonic.ptr[0] == 'j');
+        if (asm_parse_sym_expr(t, &sym, &add) && sym.len) {
+            if (is_branch && !a->indirect) {
+                a->kind = X86A_LABEL;
+                a->sym = sym;
+                a->imm = (int32_t)add;
+                return true;
+            }
+            a->kind = X86A_MEM;
+            a->abs_disp = true;
+            a->sym = sym;
+            a->imm = (int32_t)add;
+            a->has_disp = true;
+            return true;
+        }
+        if (asm_parse_cint(t, &v)) {
+            a->kind = X86A_MEM;
+            a->abs_disp = true;
+            a->imm = (int32_t)v;
+            a->imm64 = v;
+            a->has_disp = true;
+            return true;
+        }
+        return false;
+    }
+    {
+        const char *rp = memchr(lp, ')', t.len - (size_t)(lp - t.ptr));
+        if (!rp || asm_trim(cf_str(rp + 1, t.len - (size_t)(rp + 1 - t.ptr))).len)
+            return false;
+        CfStr outside = asm_trim(cf_str(t.ptr, (size_t)(lp - t.ptr)));
+        CfStr inside = cf_str(lp + 1, (size_t)(rp - lp - 1));
+        a->kind = X86A_MEM;
+        /* base/index/scale */
+        CfStr parts[3];
+        int nparts = 0;
+        const char *p = inside.ptr;
+        size_t rem = inside.len;
+        while (nparts < 3) {
+            const char *comma = memchr(p, ',', rem);
+            size_t take = comma ? (size_t)(comma - p) : rem;
+            parts[nparts++] = asm_trim(cf_str(p, take));
+            if (!comma) break;
+            p += take + 1;
+            rem -= take + 1;
+        }
+        bool have_base = false, have_index = false;
+        bool base_is_rip = false;
+        if (nparts >= 1 && parts[0].len) {
+            X86AsmArg ba;
+            if (parts[0].ptr[0] != '%' || !asm_reg_lookup(cf_str(parts[0].ptr + 1, parts[0].len - 1), &ba))
+                return false;
+            a->reg = ba.reg;
+            have_base = true;
+            base_is_rip = ba.reg == 5 && ba.size == 3 && parts[0].len == 4 &&
+                          !memcmp(parts[0].ptr, "%rip", 4);
+            if (base_is_rip) a->rip_rel = true;
+        }
+        if (nparts >= 2 && parts[1].len) {
+            X86AsmArg ia;
+            if (parts[1].ptr[0] != '%' || !asm_reg_lookup(cf_str(parts[1].ptr + 1, parts[1].len - 1), &ia))
+                return false;
+            a->idx = ia.reg;
+            a->has_index = true;
+            have_index = true;
+        }
+        if (nparts >= 3 && parts[2].len) {
+            int64_t sv = 0;
+            if (!asm_parse_cint(parts[2], &sv) || (sv != 1 && sv != 2 && sv != 4 && sv != 8))
+                return false;
+            a->scale = (uint8_t)sv;
+        }
+        if (outside.len && memchr(outside.ptr, '@', outside.len))
+            cf_die(line, "unsupported @-relocation operand in standalone assembly (GOT forms not yet supported)");
+        CfStr sym;
+        int64_t add = 0;
+        if (outside.len) {
+            int64_t dv = 0;
+            if (asm_parse_cint(outside, &dv)) {
+                a->imm = (int32_t)dv;
+                a->has_disp = true;
+            } else if (asm_parse_sym_expr(outside, &sym, &add) && sym.len) {
+                a->sym = sym;
+                a->imm = (int32_t)add;
+                a->has_disp = true;
+                if (base_is_rip) a->rip_rel = true;
+                else if (!have_base && !have_index) a->abs_disp = true;
+                else if (!have_base) a->no_base = true;
+            } else return false;
+        }
+        if (!have_base && !have_index && !a->sym.len && !a->has_disp) {
+            /* (.reg) forms can't be empty; absolute disp handled above */
+            if (!outside.len) return false;
+        }
+        if (!have_base && have_index && !a->rip_rel && !a->abs_disp) a->no_base = true;
+        return true;
+    }
+}
+
+static bool asm_x86_parse_operands(CfStr text, CfStr mnemonic, X86AsmArg *args, int *nargs, int line) {
+    *nargs = 0;
+    text = asm_trim(text);
+    if (!text.len) return true;
+    const char *p = text.ptr;
+    size_t rem = text.len;
+    while (rem) {
+        const char *comma = NULL;
+        int depth = 0;
+        for (size_t i = 0; i < rem; i++) {
+            if (p[i] == '(') depth++;
+            else if (p[i] == ')') depth--;
+            else if (p[i] == ',' && depth == 0) { comma = p + i; break; }
+        }
+        size_t take = comma ? (size_t)(comma - p) : rem;
+        if (*nargs >= 4) return false;
+        if (!asm_parse_x86_operand(cf_str(p, take), mnemonic, &args[*nargs], line)) return false;
+        (*nargs)++;
+        if (!comma) break;
+        p += take + 1;
+        rem -= take + 1;
+    }
+    return true;
+}
+
+static int asm_file_label_find(CfStr name) {
+    for (int i = 0; i < s_asm_nlabels; i++)
+        if (cf_str_eq(name, cf_str_cstr(s_asm_labels[i].name))) return i;
+    return -1;
+}
+
+static bool asm_file_label_define(CfStr name, uint32_t offset) {
+    if (asm_file_label_find(name) >= 0) return false;
+    if (s_asm_nlabels >= 8192) return false;
+    AsmFileLabel *l = &s_asm_labels[s_asm_nlabels++];
+    size_t n = name.len < 63 ? name.len : 63;
+    memcpy(l->name, name.ptr, n);
+    l->name[n] = '\0';
+    l->offset = offset;
+    return true;
+}
+
+/* Resolve a numeric local label reference (1f/1b) to a file offset. */
+static int32_t asm_resolve_numeric_label(CfStr sym, uint32_t from_rel, bool *ok) {
+    *ok = false;
+    if (sym.len < 2) return 0;
+    char dir = sym.ptr[sym.len - 1];
+    if (dir != 'f' && dir != 'b') return 0;
+    int num = 0;
+    for (size_t i = 0; i + 1 < sym.len; i++) {
+        if (!asm_digit_char(sym.ptr[i])) return 0;
+        num = num * 10 + (sym.ptr[i] - '0');
+    }
+    if (dir == 'f') {
+        for (int i = 0; i < s_asm_nnumlabels; i++)
+            if (s_asm_numlabels[i].num == num && s_asm_numlabels[i].offset > from_rel) {
+                *ok = true;
+                return (int32_t)s_asm_numlabels[i].offset;
+            }
+    } else {
+        for (int i = s_asm_nnumlabels - 1; i >= 0; i--)
+            if (s_asm_numlabels[i].num == num && s_asm_numlabels[i].offset <= from_rel) {
+                *ok = true;
+                return (int32_t)s_asm_numlabels[i].offset;
+            }
+    }
+    return 0;
+}
+
+static bool asm_x86_is_numeric_ref(CfStr sym) {
+    if (sym.len < 2) return false;
+    char d = sym.ptr[sym.len - 1];
+    if (d != 'f' && d != 'b') return false;
+    for (size_t i = 0; i + 1 < sym.len; i++)
+        if (!asm_digit_char(sym.ptr[i])) return false;
+    return true;
+}
+
+static bool asm_x86_encode_stmt(CfStr mnemonic, CfStr operands, bool mode64,
+                                X86AsmInsn *out, int line) {
+    X86AsmArg args[4];
+    int nargs = 0;
+    if (!asm_x86_parse_operands(operands, mnemonic, args, &nargs, line)) return false;
+    return mode64 ? cf_x64_asm_encode(mnemonic, args, nargs, out)
+                  : cf_x86_asm_encode(mnemonic, args, nargs, out);
+}
+
+/* Walk one statement in pass `pass` (1 = sizes/labels, 2 = emit+patch).
+ * *offset_io is an absolute jit_buf offset; rel0 is its pass-start value
+ * (label offsets are stored relative to rel0). */
+static void asm_x86_statement(CfStr text, bool mode64, int pass, uint32_t rel0,
+                              uint32_t *offset_io, uint32_t capacity, bool link, int line) {
+    uint32_t *offset = offset_io;
+    /* labels (possibly several, possibly numeric) */
+    for (;;) {
+        const char *colon = memchr(text.ptr, ':', text.len);
+        if (!colon) break;
+        CfStr name = asm_trim(cf_str_between(text.ptr, colon));
+        bool numeric = name.len && !memcmp(name.ptr, "", 0);
+        numeric = true;
+        for (size_t i = 0; i < name.len; i++)
+            if (!asm_digit_char(name.ptr[i]) && name.ptr[i] != '.') { numeric = false; break; }
+        if (!name.len) break;
+        /* a label prefix is a single token with no spaces or parens */
+        bool bad = false;
+        for (size_t i = 0; i < name.len; i++)
+            if (name.ptr[i] == ' ' || name.ptr[i] == '\t' || name.ptr[i] == '(' || name.ptr[i] == '%')
+                bad = true;
+        if (bad) break;
+        uint32_t rel = *offset - rel0;
+        if (numeric) {
+            if (pass == 1 && s_asm_nnumlabels < 4096) {
+                int num = 0;
+                for (size_t i = 0; i < name.len; i++)
+                    if (asm_digit_char(name.ptr[i])) num = num * 10 + (name.ptr[i] - '0');
+                s_asm_numlabels[s_asm_nnumlabels].num = num;
+                s_asm_numlabels[s_asm_nnumlabels].offset = rel;
+                s_asm_nnumlabels++;
+            }
+        } else {
+            IPCore *core = asm_symbol(name, line);
+            core->is_defined = true;
+            core->jit_offset = core->body_offset = *offset;
+            if (pass == 1) asm_file_label_define(name, rel);
+        }
+        text = asm_trim(cf_str(colon + 1, text.len - (size_t)(colon + 1 - text.ptr)));
+        if (!text.len) return;
+    }
+    if (!text.len) return;
+    CfStr mnemonic = asm_mnemonic(&text);
+    if (!mnemonic.len) return;
+    /* directives */
+    if (mnemonic.ptr[0] == '.') {
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".text"))) return;
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".code64")) || cf_str_eq(mnemonic, CF_STR_LIT(".code32"))) return;
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".code16")))
+            cf_die(line, "'.code16' in standalone assembly is not yet supported");
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".globl")) || cf_str_eq(mnemonic, CF_STR_LIT(".global"))) {
+            if (pass == 2) asm_symbol(text, line)->is_static = false;
+            else { IPCore *c = asm_symbol(text, line); c->is_static = false; }
+            return;
+        }
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".local"))) {
+            asm_symbol(text, line)->is_static = true;
+            return;
+        }
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".weak"))) {
+            asm_symbol(text, line)->weak = true;
+            return;
+        }
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".type")) || cf_str_eq(mnemonic, CF_STR_LIT(".size")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".ltorg")) || cf_str_eq(mnemonic, CF_STR_LIT(".intel_syntax")))
+            return;
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".equ")) || cf_str_eq(mnemonic, CF_STR_LIT(".set"))) {
+            const char *comma = memchr(text.ptr, ',', text.len);
+            if (!comma) cf_die(line, "unsupported '%.*s' form", CF_STR_FMT(mnemonic));
+            CfStr nm = asm_trim(cf_str_between(text.ptr, comma));
+            CfStr val = asm_trim(cf_str(comma + 1, text.len - (size_t)(comma + 1 - text.ptr)));
+            int64_t v = 0;
+            if (!asm_parse_cint(val, &v))
+                cf_die(line, "unsupported non-numeric '%.*s' value", CF_STR_FMT(mnemonic));
+            if (s_asm_nequates >= 256) cf_die(line, "too many assembly equates");
+            AsmEquate *e = &s_asm_equates[s_asm_nequates++];
+            size_t n = nm.len < 63 ? nm.len : 63;
+            memcpy(e->name, nm.ptr, n);
+            e->name[n] = '\0';
+            e->value = v;
+            return;
+        }
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".p2align")) || cf_str_eq(mnemonic, CF_STR_LIT(".align")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".balign"))) {
+            int64_t av = 0;
+            if (!asm_parse_cint(text, &av) || av < 0 || av > 15)
+                cf_die(line, "unsupported '%.*s' argument", CF_STR_FMT(mnemonic));
+            uint32_t boundary = 1u << (unsigned)av;
+            uint32_t rel = *offset - rel0;
+            uint32_t pad = (boundary - (rel & (boundary - 1))) & (boundary - 1);
+            if (pass == 2) {
+                if (*offset + pad > capacity) cf_die(line, "assembly code buffer overflow");
+                for (uint32_t i = 0; i < pad; i++) g_cf.jit_buf[(*offset)++] = 0x90;
+            } else *offset += pad;
+            return;
+        }
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".fill")) || cf_str_eq(mnemonic, CF_STR_LIT(".zero")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".skip"))) {
+            /* .fill count[,size[,val]] / .zero count */
+            int64_t parts[3] = {0, 1, 0};
+            int nparts = 0;
+            CfStr rest = text;
+            while (rest.len && nparts < 3) {
+                const char *comma = memchr(rest.ptr, ',', rest.len);
+                CfStr one = comma ? cf_str_between(rest.ptr, comma)
+                                  : cf_str(rest.ptr, rest.len);
+                if (!asm_parse_cint(one, &parts[nparts]))
+                    cf_die(line, "unsupported '%.*s' argument", CF_STR_FMT(mnemonic));
+                nparts++;
+                if (!comma) break;
+                rest = cf_str(comma + 1, rest.len - (size_t)(comma + 1 - rest.ptr));
+            }
+            if (cf_str_eq(mnemonic, CF_STR_LIT(".fill"))) {
+                if (nparts < 1) parts[0] = 0;
+            } else {
+                parts[1] = 1;
+                parts[2] = 0;
+            }
+            uint64_t total = (uint64_t)parts[0] * (uint64_t)parts[1];
+            if (pass == 2) {
+                if (*offset + total > capacity) cf_die(line, "assembly code buffer overflow");
+                for (uint64_t i = 0; i < total; i++)
+                    g_cf.jit_buf[(*offset)++] = (uint8_t)parts[2];
+            } else *offset += (uint32_t)total;
+            return;
+        }
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".byte")) || cf_str_eq(mnemonic, CF_STR_LIT(".word")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".short")) || cf_str_eq(mnemonic, CF_STR_LIT(".long")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".quad")) || cf_str_eq(mnemonic, CF_STR_LIT(".int")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".ascii")) || cf_str_eq(mnemonic, CF_STR_LIT(".asciz")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".string")) || cf_str_eq(mnemonic, CF_STR_LIT(".incbin"))) {
+            int width = cf_str_eq(mnemonic, CF_STR_LIT(".byte")) ? 1
+                      : (cf_str_eq(mnemonic, CF_STR_LIT(".word")) || cf_str_eq(mnemonic, CF_STR_LIT(".short"))) ? 2
+                      : (cf_str_eq(mnemonic, CF_STR_LIT(".long")) || cf_str_eq(mnemonic, CF_STR_LIT(".int"))) ? 4
+                      : cf_str_eq(mnemonic, CF_STR_LIT(".quad")) ? 8 : 0;
+            if (cf_str_eq(mnemonic, CF_STR_LIT(".incbin"))) {
+                /* .incbin "path" */
+                CfStr pth = asm_trim(text);
+                if (pth.len < 2 || pth.ptr[0] != '"')
+                    cf_die(line, "unsupported '.incbin' form");
+                const char *close = memchr(pth.ptr + 1, '"', pth.len - 1);
+                if (!close) cf_die(line, "unterminated '.incbin' path");
+                char pathbuf[512];
+                size_t n = (size_t)(close - (pth.ptr + 1));
+                if (n >= sizeof(pathbuf)) cf_die(line, ".incbin path too long");
+                memcpy(pathbuf, pth.ptr + 1, n);
+                pathbuf[n] = '\0';
+                FILE *f = fopen(pathbuf, "rb");
+                if (!f) cf_die(line, "cannot open '.incbin' file '%s'", pathbuf);
+                if (pass == 2) {
+                    unsigned char chunk[8192];
+                    size_t rd;
+                    while ((rd = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+                        if (*offset + rd > capacity) cf_die(line, "assembly code buffer overflow");
+                        memcpy(g_cf.jit_buf + *offset, chunk, rd);
+                        *offset += (uint32_t)rd;
+                    }
+                    if (ferror(f)) cf_die(line, "cannot read '.incbin' file '%s'", pathbuf);
+                } else {
+                    if (fseek(f, 0, SEEK_END) != 0) cf_die(line, "cannot size '.incbin' file '%s'", pathbuf);
+                    *offset += (uint32_t)ftell(f);
+                }
+                fclose(f);
+                return;
+            }
+            if (width == 0) {
+                /* string directives: comma-separated literals */
+                CfStr rest = text;
+                while (rest.len) {
+                    rest = asm_trim(rest);
+                    if (!rest.len) break;
+                    if (rest.ptr[0] != '"') cf_die(line, "unsupported string directive argument");
+                    unsigned char sb_bytes[4096];
+                    size_t sb_len = 0;
+                    size_t i = 1;
+                    bool closed = false;
+                    while (i < rest.len) {
+                        char c = rest.ptr[i++];
+                        if (c == '"') { closed = true; break; }
+                        if (c == '\\' && i < rest.len) {
+                            char e = rest.ptr[i++];
+                            unsigned char v;
+                            if (e == 'n') v = '\n';
+                            else if (e == 't') v = '\t';
+                            else if (e == 'r') v = '\r';
+                            else if (e == '0' || (e >= '1' && e <= '7')) {
+                                v = (unsigned char)(e - '0');
+                                for (int k = 0; k < 2 && i < rest.len &&
+                                     rest.ptr[i] >= '0' && rest.ptr[i] <= '7'; k++)
+                                    v = (unsigned char)(v * 8 + (rest.ptr[i++] - '0'));
+                            } else if (e == 'x') {
+                                v = 0;
+                                while (i < rest.len && isxdigit((unsigned char)rest.ptr[i])) {
+                                    char h = rest.ptr[i++];
+                                    v = (unsigned char)(v * 16 + (h <= '9' ? h - '0'
+                                                                     : (h | 32) - 'a' + 10));
+                                }
+                            } else v = (unsigned char)e;
+                            if (sb_len >= sizeof(sb_bytes)) cf_die(line, "string literal too long in assembly directive"); sb_bytes[sb_len++] = v;
+                        } else {
+                            unsigned char v = (unsigned char)c;
+                            if (sb_len >= sizeof(sb_bytes)) cf_die(line, "string literal too long in assembly directive"); sb_bytes[sb_len++] = v;
+                        }
+                    }
+                    if (!closed) cf_die(line, "unterminated string literal");
+                    bool nul = cf_str_eq(mnemonic, CF_STR_LIT(".asciz")) ||
+                               cf_str_eq(mnemonic, CF_STR_LIT(".string"));
+                    if (pass == 2) {
+                        size_t total = sb_len + (nul ? 1 : 0);
+                        if (*offset + total > capacity) cf_die(line, "assembly code buffer overflow");
+                        memcpy(g_cf.jit_buf + *offset, sb_bytes, sb_len);
+                        *offset += (uint32_t)sb_len;
+                        if (nul) g_cf.jit_buf[(*offset)++] = 0;
+                    } else *offset += (uint32_t)sb_len + (nul ? 1 : 0);
+                    rest = asm_trim(cf_str(rest.ptr + i, rest.len - i));
+                    if (!rest.len) break;
+                    if (rest.ptr[0] != ',') cf_die(line, "expected ',' between string literals");
+                    rest = cf_str(rest.ptr + 1, rest.len - 1);
+                }
+                return;
+            }
+            /* numeric / symbol data */
+            {
+                CfStr rest = text;
+                while (rest.len) {
+                    const char *comma = memchr(rest.ptr, ',', rest.len);
+                    CfStr one = asm_trim(comma ? cf_str_between(rest.ptr, comma)
+                                               : cf_str(rest.ptr, rest.len));
+                    int64_t v = 0;
+                    CfStr sym;
+                    int64_t add = 0;
+                    bool have_sym = false;
+                    uint32_t field_rel = *offset - rel0;
+                    if (asm_parse_cint(one, &v)) {
+                        /* number */
+                    } else if (cf_str_eq(one, CF_STR_LIT("."))) {
+                        v = (int64_t)(*offset - rel0);
+                    } else if (asm_parse_sym_expr(one, &sym, &add) && sym.len) {
+                        have_sym = true;
+                    } else {
+                        cf_die(line, "unsupported data directive argument '%.*s'", CF_STR_FMT(one));
+                    }
+                    if (pass == 2) {
+                        if (*offset + (uint32_t)width > capacity)
+                            cf_die(line, "assembly code buffer overflow");
+                        if (have_sym) {
+                            int li = asm_file_label_find(sym);
+                            bool numeric_ok = false;
+                            int32_t target = 0;
+                            if (li >= 0) { target = (int32_t)s_asm_labels[li].offset; numeric_ok = true; }
+                            else if (asm_x86_is_numeric_ref(sym)) {
+                                bool ok = false;
+                                target = asm_resolve_numeric_label(sym, *offset - rel0, &ok);
+                                numeric_ok = ok;
+                            }
+                            if (numeric_ok) {
+                                if (width == 4) v = (int64_t)target + add;
+                                else if (width == 8) v = (int64_t)((uintptr_t)g_cf.jit_buf + rel0 + (uint32_t)target) + add;
+                                else cf_die(line, "symbol in %d-byte data directive is unsupported", width);
+                            } else {
+                                if (!link) {
+                                    if (width != 4 && width != 8)
+                                        cf_die(line, "symbol in %d-byte data directive is unsupported", width);
+                                    int ei = asm_register_extern(sym);
+                                    cf_object_add_ref_ex(*offset,
+                                        width == 4 ? CF_OBJ_ABS32_EXTERN : CF_OBJ_EXTERN_ABS64,
+                                        (uint32_t)ei, 0, (int64_t)add);
+                                    v = 0;
+                                    goto data_emitted;
+                                }
+                                if (width != 4 && width != 8)
+                                    cf_die(line, "symbol in %d-byte data directive is unsupported", width);
+                                if (s_asm_ext_count >= 8192) cf_die(line, "too many assembly extern relocations");
+                                AsmExtReloc *r = &s_asm_ext_relocs[s_asm_ext_count++];
+                                r->patch_off = *offset;
+                                size_t nn = sym.len < 63 ? sym.len : 63;
+                                memcpy(r->name, sym.ptr, nn);
+                                r->name[nn] = '\0';
+                                r->kind = width == 4 ? X86_RELOC_ABS32 : X86_RELOC_ABS64;
+                                r->addend = (int32_t)add;
+                                v = 0;
+                            }
+                        }
+                    data_emitted:
+                        for (int i = 0; i < width; i++)
+                            g_cf.jit_buf[*offset + i] = (uint8_t)((uint64_t)v >> (8 * i));
+                        (void)field_rel;
+                    }
+                    *offset += (uint32_t)width;
+                    if (!comma) break;
+                    rest = cf_str(comma + 1, rest.len - (size_t)(comma + 1 - rest.ptr));
+                }
+                return;
+            }
+        }
+        if (cf_str_eq(mnemonic, CF_STR_LIT(".section")) || cf_str_eq(mnemonic, CF_STR_LIT(".data")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".rodata")) || cf_str_eq(mnemonic, CF_STR_LIT(".bss")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".comm")) || cf_str_eq(mnemonic, CF_STR_LIT(".org")) ||
+            cf_str_eq(mnemonic, CF_STR_LIT(".macro")) || cf_str_eq(mnemonic, CF_STR_LIT(".endm")))
+            cf_die(line, "unsupported directive '%.*s' in standalone assembly (sections/macros not yet supported)",
+                   CF_STR_FMT(mnemonic));
+        cf_die(line, "unsupported assembly directive '%.*s'", CF_STR_FMT(mnemonic));
+    }
+    /* instruction */
+    {
+        X86AsmInsn insn;
+        if (!asm_x86_encode_stmt(mnemonic, text, mode64, &insn, line))
+            cf_die(line, "unsupported assembly instruction '%.*s'", CF_STR_FMT(mnemonic));
+        if (pass == 2) {
+            if (*offset + insn.len > capacity) cf_die(line, "assembly code buffer overflow");
+            uint32_t insn_rel = *offset - rel0;
+            memcpy(g_cf.jit_buf + *offset, insn.bytes, insn.len);
+            if (insn.reloc_kind) {
+                uint32_t field_rel = insn_rel + insn.reloc_off;
+                uint32_t field_abs = rel0 + field_rel;
+                int32_t target = -1;
+                bool defined = false;
+                if (insn.reloc_sym.len) {
+                    if (asm_x86_is_numeric_ref(insn.reloc_sym)) {
+                        bool ok = false;
+                        target = asm_resolve_numeric_label(insn.reloc_sym, insn_rel, &ok);
+                        defined = ok;
+                    } else {
+                        int li = asm_file_label_find(insn.reloc_sym);
+                        if (li >= 0) { target = (int32_t)s_asm_labels[li].offset; defined = true; }
+                    }
+                }
+                if (defined) {
+                    if (insn.reloc_kind == X86_RELOC_PC32 || insn.reloc_kind == X86_RELOC_PLT32) {
+                        int64_t disp = (int64_t)target - (int64_t)field_rel - 4 + insn.reloc_imm;
+                        uint32_t uv = (uint32_t)(int32_t)disp;
+                        memcpy(g_cf.jit_buf + field_abs, &uv, 4);
+                    } else if (insn.reloc_kind == X86_RELOC_ABS32) {
+                        if (!link) cf_die(line, "absolute label reloc in standalone asm object mode is not yet supported");
+                        uint32_t uv = (uint32_t)((uintptr_t)g_cf.jit_buf + rel0 + (uint32_t)target) +
+                                      (uint32_t)insn.reloc_imm;
+                        memcpy(g_cf.jit_buf + field_abs, &uv, 4);
+                    } else if (insn.reloc_kind == X86_RELOC_ABS64) {
+                        if (!link) cf_die(line, "absolute label reloc in standalone asm object mode is not yet supported");
+                        uint64_t uv = (uint64_t)(uintptr_t)g_cf.jit_buf + rel0 + (uint32_t)target +
+                                      (uint64_t)(int64_t)insn.reloc_imm;
+                        memcpy(g_cf.jit_buf + field_abs, &uv, 8);
+                    }
+                } else {
+                    if (!link) {
+                        int ei = asm_register_extern(insn.reloc_sym);
+                        enum CfObjectTarget k = insn.reloc_kind == X86_RELOC_PLT32
+                            ? CF_OBJ_PLT_EXTERN
+                            : insn.reloc_kind == X86_RELOC_PC32 ? CF_OBJ_PC32_EXTERN
+                            : insn.reloc_kind == X86_RELOC_ABS32 ? CF_OBJ_ABS32_EXTERN
+                            : CF_OBJ_EXTERN_ABS64;
+                        uint32_t ref_off = insn.reloc_kind == X86_RELOC_ABS64
+                            ? field_abs : field_abs - insn.reloc_off;
+                        cf_object_add_ref_ex(ref_off, k, (uint32_t)ei, 0, insn.reloc_imm);
+                        *offset += insn.len;
+                        return;
+                    }
+                    if (s_asm_ext_count >= 8192) cf_die(line, "too many assembly extern relocations");
+                    AsmExtReloc *r = &s_asm_ext_relocs[s_asm_ext_count++];
+                    r->patch_off = field_abs;
+                    size_t nn = insn.reloc_sym.len < 63 ? insn.reloc_sym.len : 63;
+                    memcpy(r->name, insn.reloc_sym.ptr, nn);
+                    r->name[nn] = '\0';
+                    r->kind = insn.reloc_kind;
+                    r->addend = insn.reloc_imm;
+                }
+            }
+        }
+        *offset += insn.len;
+    }
+}
+
+static bool asm_x86_strip_comment(CfStr *text) {
+    /* semicolon and slash-slash comments to end of line (outside
+     * literals), plus same-line block comments */
+    bool in_str = false, in_chr = false;
+    for (size_t i = 0; i < text->len; i++) {
+        char c = text->ptr[i];
+        if (in_str) {
+            if (c == '\\') i++;
+            else if (c == '"') in_str = false;
+            continue;
+        }
+        if (in_chr) {
+            if (c == '\\') i++;
+            else if (c == '\'') in_chr = false;
+            continue;
+        }
+        if (c == '"') { in_str = true; continue; }
+        if (c == '\'') { in_chr = true; continue; }
+        if (c == ';') { text->len = i; return true; }
+        if (c == '/' && i + 1 < text->len && text->ptr[i + 1] == '/') { text->len = i; return true; }
+        if (c == '/' && i + 1 < text->len && text->ptr[i + 1] == '*') {
+            const char *close = strstr(text->ptr + i + 2, "*/");
+            if (!close) { text->len = i; return true; }
+            /* excise the comment, joining the remainder */
+            size_t tail = text->len - (size_t)(close + 2 - text->ptr);
+            memmove((char *)text->ptr + i, close + 2, tail);
+            text->len -= (size_t)(close + 2 - text->ptr) - i;
+            i--;
+            continue;
+        }
+    }
+    return true;
+}
+
+static void asm_x86_walk(const char *source, bool mode64, int pass, uint32_t rel0,
+                         uint32_t *offset, uint32_t capacity, bool link) {
+    bool mode = mode64;
+    /* .code64/.code32 are handled inside the directive path by re-walking:
+     * mode switches change encodings, so track them here per statement. */
+    for (int line = 1; *source; line++) {
+        const char *end = strchr(source, '\n');
+        if (!end) end = source + strlen(source);
+        CfStr text = asm_trim(cf_str_between(source, end));
+        source = end + (*end == '\n');
+        if (!text.len || text.ptr[0] == '#') continue;
+        asm_x86_strip_comment(&text);
+        text = asm_trim(text);
+        if (!text.len) continue;
+        /* peek mnemonic for .code64/.code32 mode switches */
+        {
+            CfStr probe = text;
+            /* skip label prefixes for the probe */
+            for (;;) {
+                const char *colon = memchr(probe.ptr, ':', probe.len);
+                if (!colon) break;
+                CfStr nm = asm_trim(cf_str_between(probe.ptr, colon));
+                bool bad = false;
+                for (size_t i = 0; i < nm.len; i++)
+                    if (nm.ptr[i] == ' ' || nm.ptr[i] == '\t' || nm.ptr[i] == '(' || nm.ptr[i] == '%')
+                        bad = true;
+                if (bad || !nm.len) break;
+                probe = asm_trim(cf_str(colon + 1, probe.len - (size_t)(colon + 1 - probe.ptr)));
+                if (!probe.len) break;
+            }
+            if (probe.len >= 7 && !memcmp(probe.ptr, ".code64", 7)) mode = true;
+            else if (probe.len >= 7 && !memcmp(probe.ptr, ".code32", 7)) mode = false;
+        }
+        asm_x86_statement(text, mode, pass, rel0, offset, capacity, link, line);
+    }
+}
+
+static void cf_assemble_x86_file(const char *source, const char *path, int arch) {
+    int64_t start = cf_now_ns();
+    cf_reset_ir();
+    g_cf.str_used = 0;
+    g_cf.parse_ns = g_cf.ir_gen_ns = g_cf.opt_ns = 0;
+    g_cf.stat_nodes_live = g_cf.stat_dsp_fusions = 0;
+    g_cf.diagnostic_file = path;
+    bool link = cf_link_active();
+    uint32_t offset = link ? g_cf.jit_base_off : 0;
+    uint32_t rel0 = offset;
+    uint32_t capacity = cf_jit_capacity();
+    s_asm_nlabels = 0;
+    s_asm_nnumlabels = 0;
+    s_asm_nequates = 0;
+    cf_fabric_write_enable();
+    asm_x86_walk(source, arch == ARCH_X64, 1, rel0, &offset, capacity, link);
+    offset = rel0;
+    asm_x86_walk(source, arch == ARCH_X64, 2, rel0, &offset, capacity, link);
+    g_cf.jit_len = offset;
+    if (!link) {
+        cf_fabric_exec_enable();
+        if (arch == HOST_ARCH) cf_fabric_flush_icache(g_cf.jit_buf, offset);
+    }
+    g_cf.diagnostic_file = NULL;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (!core->is_defined) cf_die(0, "assembly symbol '%s' has no definition", core->name);
+        if (core->jit_offset < offset && !strcmp(core->name, "main")) g_cf.main_core_id = (int32_t)i;
+    }
+    g_cf.compile_ns = g_cf.codegen_ns = cf_now_ns() - start;
+}
+
 void cf_assemble(const char *source, const char *path) {
     int arch = g_cf.target_arch;
     if (arch != ARCH_ARM64 && arch != ARCH_X64 && arch != ARCH_RV64 && arch != ARCH_RV32 && arch != ARCH_WASM)
@@ -297,6 +1221,10 @@ void cf_assemble(const char *source, const char *path) {
         cf_die(0, "standalone assembly is unsupported with --verilog or --bare-metal");
     const char *suffix = path ? strrchr(path, '.') : NULL;
     if (suffix && !strcmp(suffix, ".S")) cf_die(0, "assembly preprocessing is unsupported; use a .s file");
+    if (arch == ARCH_X64 || arch == ARCH_X86) {
+        cf_assemble_x86_file(source, path, arch);
+        return;
+    }
     int64_t start = cf_now_ns();
     cf_reset_ir();
     g_cf.str_used = 0;
@@ -373,17 +1301,42 @@ static void x86_emit16(X86AsmInsn *out, uint16_t v) {
 static void x86_emit_modrm(X86AsmInsn *out, uint8_t reg, uint8_t rm) {
     x86_emit(out, (uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
 }
+/* Record the (single) relocation descriptor for a label placeholder
+ * field the caller just emitted at out->len - field_size.  Standalone
+ * assembly consumes this; inline-asm callers ignore it (pendrefs). */
+static void x86_note_reloc(X86AsmInsn *out, uint8_t kind, const X86AsmArg *a, uint8_t field_off) {
+    if (out->reloc_kind) return;
+    out->reloc_kind = kind;
+    out->reloc_off = field_off;
+    out->reloc_sym = (CfStr){0};
+    out->reloc_irlabel = 0;
+    out->reloc_imm = 0;
+    if (!a) return;
+    if (a->kind == X86A_IRLABEL) {
+        out->reloc_irlabel = 1;
+        out->reloc_imm = a->imm;
+    } else if (a->kind == X86A_LABEL) {
+        out->reloc_sym = a->sym;
+        out->reloc_imm = a->imm;
+    } else if (a->sym.len) {
+        out->reloc_sym = a->sym;
+        out->reloc_imm = a->imm;
+    }
+}
+
 /* Emit a memory ModRM(+SIB+disp) for [base + index*scale + disp]. With no
  * index/disp this is the classic [reg] form (disp8=0 forced for ebp/r13). */
 static void x86_emit_mem(X86AsmInsn *out, uint8_t reg, const X86AsmArg *m) {
     if (m->abs_disp) {
         x86_emit(out, (uint8_t)(((reg & 7u) << 3) | 4u));
         x86_emit(out, 0x25);
+        if (m->sym.len) x86_note_reloc(out, X86_RELOC_ABS32, m, out->len);
         x86_emit32(out, (uint32_t)m->imm);
         return;
     }
     if (m->rip_rel) {
         x86_emit(out, (uint8_t)(((reg & 7u) << 3) | 5u));
+        if (m->sym.len) x86_note_reloc(out, X86_RELOC_PC32, m, out->len);
         x86_emit32(out, (uint32_t)m->imm);
         return;
     }
@@ -393,6 +1346,7 @@ static void x86_emit_mem(X86AsmInsn *out, uint8_t reg, const X86AsmArg *m) {
         uint8_t scalebits = m->scale == 8 ? 3 : m->scale == 4 ? 2 : m->scale == 2 ? 1 : 0;
         uint8_t index = m->has_index ? (uint8_t)(m->idx & 7u) : 4u;
         x86_emit(out, (uint8_t)((scalebits << 6) | (index << 3) | 5u));
+        if (m->sym.len) x86_note_reloc(out, X86_RELOC_ABS32, m, out->len);
         x86_emit32(out, (uint32_t)m->imm);
         return;
     }
@@ -482,6 +1436,11 @@ static bool x86_asm_is(CfStr m, const char *name) {
 static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned nargs,
                                 X86AsmInsn *out, bool mode64) {
     out->len = 0;
+    out->reloc_kind = X86_RELOC_NONE;
+    out->reloc_off = 0;
+    out->reloc_irlabel = 0;
+    out->reloc_imm = 0;
+    out->reloc_sym = (CfStr){0};
     CfStr m = mnemonic;
     bool movabs = x86_asm_is(m, "movabs");
     if (movabs) m = CF_STR_LIT("mov");
@@ -573,6 +1532,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         if (ci >= 0 && a0 && (a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
             x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x80 + ci));
             x86_emit32(out, 0);
+            x86_note_reloc(out, X86_RELOC_PC32, a0, (uint8_t)(out->len - 4));
             return true;
         }
     }
@@ -590,6 +1550,8 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         if ((a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
             x86_emit(out, call ? 0xE8 : 0xE9);
             x86_emit32(out, 0);
+            x86_note_reloc(out, call ? X86_RELOC_PLT32 : X86_RELOC_PC32, a0,
+                           (uint8_t)(out->len - 4));
             return true;
         }
         if (a0->kind == X86A_REG) {
@@ -830,6 +1792,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             /* pushq $1f: imm32 placeholder patched by the caller's pendref. */
             if (!push) return false;
             x86_emit(out, 0x68); x86_emit32(out, 0);
+            x86_note_reloc(out, X86_RELOC_ABS32, a0, (uint8_t)(out->len - 4));
             return true;
         }
         if (a0->kind == X86A_IMM) {
@@ -896,16 +1859,29 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         }
         if (a0->kind == X86A_LABEL && a0->abs_disp && a1->kind == X86A_REG) {
             /* movq $1f, %reg: imm32 placeholder patched by the caller's pendref. */
+            if (movabs) {
+                x86_prefix(out, mode64, 3, 0, NULL, a1);
+                x86_emit(out, (uint8_t)(0xB8 + (a1->reg & 7)));
+                out->reloc_kind = X86_RELOC_ABS64;
+                out->reloc_off = out->len;
+                out->reloc_sym = a0->sym;
+                out->reloc_irlabel = 0;
+                out->reloc_imm = a0->imm;
+                for (int i = 0; i < 8; i++) x86_emit(out, 0);
+                return true;
+            }
             if (mode64 && size == 3) {
                 x86_prefix(out, mode64, 3, 0, NULL, a1);
                 x86_emit(out, 0xC7); x86_emit_modrm(out, 0, a1->reg);
                 x86_emit32(out, 0);
+                x86_note_reloc(out, X86_RELOC_ABS32, a0, (uint8_t)(out->len - 4));
                 return true;
             }
             if (size == 0) {
                 x86_prefix(out, mode64, size, 0, NULL, a1);
                 x86_emit(out, (uint8_t)(0xB8 + (a1->reg & 7)));
                 x86_emit32(out, 0);
+                x86_note_reloc(out, X86_RELOC_ABS32, a0, (uint8_t)(out->len - 4));
                 return true;
             }
             return false;
@@ -1549,6 +2525,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         if (ci >= 0 && a0 && (a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
             x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x80 + ci));
             x86_emit32(out, 0);
+            x86_note_reloc(out, X86_RELOC_PC32, a0, (uint8_t)(out->len - 4));
             return true;
         }
     }
@@ -1566,6 +2543,8 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         if ((a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
             x86_emit(out, call ? 0xE8 : 0xE9);
             x86_emit32(out, 0);
+            x86_note_reloc(out, call ? X86_RELOC_PLT32 : X86_RELOC_PC32, a0,
+                           (uint8_t)(out->len - 4));
             return true;
         }
         if (a0->kind == X86A_REG) {
