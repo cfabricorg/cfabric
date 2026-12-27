@@ -1915,7 +1915,7 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
         char name[48] = "$0";
         int declared = sw_transform_parameter(p, name);
         sw_transform_binding(p, name, item, line);
-        value = sw_typed_expr(p, declared);
+        value = sw_transform_body(p, declared, elem, flat, line);
         if (declared >= 0) value = sw_convert(p, value, declared, line);
         p->var_count = saved;
         sw_expect_sym(p, "}");
