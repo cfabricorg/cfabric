@@ -2118,6 +2118,32 @@ print(Snapshot(changes: a) == Snapshot(changes: b))
         r = compiler("--lang=swift", "-e", "final class X: Equatable { " + body + " }")
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
+def check_negative_defaults():
+    source = r"""final class Changes {
+    private var count = -1
+    let scale = -1.5
+    func initial() -> Int { count }
+}
+struct Settings {
+    static let minimum = -9223372036854775808
+    var offset: Int = -3
+}
+actor Counter {
+    var count = -2
+    func read() -> Int { self.count }
+}
+func value(_ n: Int = -9223372036854775808) -> Int { n }
+print(Changes().initial(), Settings().offset, Changes().scale < 0.0)
+let c = Counter()
+print(await c.read(), Settings.minimum == value())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-1 -3 true\n-2 true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "class X { let v: UInt64 = -1 }")
+    assert r.returncode != 0 and "negative literal" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "class X { let v = -9223372036854775809 }")
+    assert r.returncode != 0 and "too large" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5130,6 +5156,7 @@ def run_fast_tier(s2_cases):
     check_class_deinit()
     check_class_field_release()
     check_class_equality()
+    check_negative_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

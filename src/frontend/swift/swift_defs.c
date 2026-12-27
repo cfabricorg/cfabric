@@ -371,6 +371,23 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
 }
 
 /* Static constants have no instance offsets or initializer parameters. */
+/* Fold a literal sign before checking the contextual type. The magnitude
+ * of Int.min is lexed as unsigned and must never be negated as int64_t. */
+static void sw_negative_literal(SwiftParser *p, int type) {
+    SwToken *t = &p->lex.t;
+    if (t->kind == SW_DOUBLE) {
+        t->value ^= INT64_MIN;
+        return;
+    }
+    if (type >= 0 && p->types[type].kind == SW_T_UINT64)
+        sw_die(t->line, "negative literal cannot initialize an unsigned field");
+    if (t->kind == SW_UINT) {
+        if (t->value != INT64_MIN) sw_die(t->line, "integer literal is too large for Int");
+        t->kind = SW_INT;
+    } else if (t->kind == SW_INT) t->value = -t->value;
+    else sw_die(t->line, "expected numeric literal after '-'");
+}
+
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@"))
         return sw_task_local_decl(p, owner, declare);
@@ -424,6 +441,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
     }
     int minus = sw_accept_sym(p, "-");
+    if (minus) sw_negative_literal(p, annotation);
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
@@ -496,7 +514,6 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             sw_die(literal.line, "empty static array requires a type");
     } else if (literal.kind == SW_DOUBLE) {
         type = SW_TYPE_DOUBLE;
-        if (minus) literal.value ^= INT64_MIN;
     } else if (literal.kind == SW_UINT) {
         if (minus || annotation < 0 || p->types[annotation].kind != SW_T_UINT64)
             sw_die(literal.line, "integer literal is too large for Int");
@@ -504,7 +521,6 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     } else if (literal.kind == SW_INT) {
         if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus)
             type = annotation;
-        if (minus) literal.value = -literal.value;
     } else if (!minus && literal.kind == SW_STR) {
         if (literal.interp) {
             type = SW_TYPE_STRING;
@@ -1054,6 +1070,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!annotated) sw_die(p->lex.t.line, "expected a field type or initializer");
         return type;
     }
+    if (sw_accept_sym(p, "-")) sw_negative_literal(p, type);
     SwToken token = p->lex.t;
     int inferred = -1;
     if (token.kind == SW_DOUBLE) {
@@ -1664,9 +1681,9 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_INT &&
                        (p->lex.t.kind == SW_INT || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "-")))) {
-                int negative = sw_accept_sym(p, "-");
+                if (sw_accept_sym(p, "-")) sw_negative_literal(p, SW_TYPE_INT);
                 if (p->lex.t.kind != SW_INT) sw_die(line, "expected integer default");
-                defaults->default_int[nparams] = negative ? -p->lex.t.value : p->lex.t.value;
+                defaults->default_int[nparams] = p->lex.t.value;
                 sw_next(&p->lex);
             } else if (defaults && !is_inout && param.kind == SW_T_BOOL && p->lex.t.kind == SW_ID &&
                        (!strcmp(p->lex.t.text, "true") || !strcmp(p->lex.t.text, "false"))) {
@@ -3085,7 +3102,12 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     }
     int inferred;
     int64_t value = 0;
-    if (!ac && p->lex.t.kind == SW_STR && !p->lex.t.interp) {
+    if (sw_accept_sym(p, "-")) sw_negative_literal(p, type);
+    if (p->lex.t.kind == SW_DOUBLE) {
+        inferred = SW_TYPE_DOUBLE;
+        value = p->lex.t.value;
+        sw_next(&p->lex);
+    } else if (!ac && p->lex.t.kind == SW_STR && !p->lex.t.interp) {
         inferred = SW_TYPE_STRING;
         if (cd) cd->deferred_fields[fi].t = p->lex.t;
         sw_next(&p->lex);
