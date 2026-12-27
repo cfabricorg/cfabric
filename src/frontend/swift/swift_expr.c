@@ -2894,21 +2894,7 @@ static int sw_integer_radix(SwiftParser *p, SwVal text, int line) {
     return radix;
 }
 
-static SwVal sw_decimal_int(SwiftParser *p, int line) {
-    sw_expect_sym(p, "(");
-    SwLexer look = p->lex;
-    int exact = look.t.kind == SW_ID && !strcmp(look.t.text, "exactly");
-    if (exact) {
-        sw_next(&look);
-        exact = look.t.kind == SW_SYM && !strcmp(look.t.text, ":");
-    }
-    if (exact) {
-        sw_next(&p->lex);
-        sw_expect_sym(p, ":");
-    }
-    SwVal text = sw_expr(p, 1);
-    int radix = exact ? 10 : sw_integer_radix(p, text, line);
-    sw_expect_sym(p, ")");
+static SwVal sw_int_initializer(SwiftParser *p, SwVal text, int exact, int radix, int line) {
     int optional = exact ? sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT) : -1;
     if (exact && text.type >= 0 && (text.type == SW_TYPE_INT || p->types[text.type].kind == SW_T_INT64 ||
         p->types[text.type].kind == SW_T_INT32 || p->types[text.type].kind == SW_T_UINT32 ||
@@ -2949,6 +2935,24 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     if (!sw_is_string(p, text.type) && (text.type < 0 || p->types[text.type].kind != SW_T_SUBSTRING))
         sw_die(line, "Int expects a String or Int");
     return sw_parse_integer(p, text, radix, 0, line);
+}
+
+static SwVal sw_decimal_int(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    SwLexer look = p->lex;
+    int exact = look.t.kind == SW_ID && !strcmp(look.t.text, "exactly");
+    if (exact) {
+        sw_next(&look);
+        exact = look.t.kind == SW_SYM && !strcmp(look.t.text, ":");
+    }
+    if (exact) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+    }
+    SwVal text = sw_expr(p, 1);
+    int radix = exact ? 10 : sw_integer_radix(p, text, line);
+    sw_expect_sym(p, ")");
+    return sw_int_initializer(p, text, exact, radix, line);
 }
 
 #include "swift_decode.inc"
@@ -5320,6 +5324,15 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
             if (sw_is_struct(p, type)) list = p->structs[p->types[type].ref].initializers;
             p->lex = look;
             sw_next(&p->lex);
+            if (type == SW_TYPE_INT) {
+                int exact = sw_accept_sym(p, "(");
+                if (exact) {
+                    sw_expect_word(p, "exactly");
+                    sw_expect_sym(p, ":");
+                    sw_expect_sym(p, ")");
+                }
+                return sw_int_initializer(p, item, exact, 10, line);
+            }
             if (type == SW_TYPE_STRING && (item.type == SW_TYPE_STRING || item.type == SW_TYPE_INT ||
                 p->types[item.type].kind == SW_T_SUBSTRING || p->types[item.type].kind == SW_T_CHARACTER))
                 return sw_stringify(p, item, line);
