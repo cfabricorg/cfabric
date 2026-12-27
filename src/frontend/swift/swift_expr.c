@@ -4093,6 +4093,27 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_handle_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_INTERVAL) {
+            SwVal start = {.type = SW_TYPE_DOUBLE, .n = 1, .w = {v.w[0]}};
+            SwVal duration = {.type = SW_TYPE_DOUBLE, .n = 1, .w = {v.w[1]}};
+            if (!strcmp(field, "duration")) v = duration;
+            else {
+                SwVal end = sw_binary(p, start, "+", duration, line);
+                start.type = end.type = sw_type_intern(p, SW_T_DATE, 0, 0);
+                if (!strcmp(field, "start")) v = start;
+                else if (!strcmp(field, "end")) v = end;
+                else if (!strcmp(field, "contains")) {
+                    sw_expect_sym(p, "(");
+                    SwVal date = sw_convert(p, sw_expr(p, 1), start.type, line);
+                    sw_expect_sym(p, ")");
+                    SwVal lower = sw_binary(p, start, "<=", date, line);
+                    SwVal upper = sw_binary(p, date, "<=", end, line);
+                    v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {
+                        sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lower.w[0], upper.w[0], WIRE_NONE, 0)}};
+                } else sw_die(line, "unsupported DateInterval member '%s'", field);
+            }
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CALENDAR) {
             v = sw_calendar_member(p, v, field, line);
             continue;

@@ -142,6 +142,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL_REQUEST, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URL"))
         return sw_type_intern(p, SW_T_URL, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "DateInterval")) return sw_type_intern(p, SW_T_DATE_INTERVAL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Calendar")) return sw_type_intern(p, SW_T_CALENDAR, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Date"))
         return sw_type_intern(p, SW_T_DATE, 0, 0);
@@ -221,6 +222,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS) return 2;
+    if (t->kind == SW_T_DATE_INTERVAL) return 2;
     if (t->kind == SW_T_VALUE_SLICE) return 3; /* base, endIndex, startIndex */
     if (t->kind == SW_T_URL || t->kind == SW_T_URL_REQUEST) return 3; /* path, byte count, directory flag */
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
@@ -1471,6 +1473,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_RESPONSE) snprintf(out, cap, "URLResponse");
     else if (ty->kind == SW_T_URL_REQUEST) snprintf(out, cap, "URLRequest");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
+    else if (ty->kind == SW_T_DATE_INTERVAL) snprintf(out, cap, "DateInterval");
     else if (ty->kind == SW_T_CALENDAR) snprintf(out, cap, "Calendar");
     else if (ty->kind == SW_T_DATE) snprintf(out, cap, "Date");
     else if (ty->kind == SW_T_STRING_INDEX) snprintf(out, cap, "String.Index");

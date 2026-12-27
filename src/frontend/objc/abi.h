@@ -49,6 +49,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"initWithPattern:options:error:", NULL, '@', "@Q*", false},
         {"pattern", NULL, '@', "", false},
         {"numberOfCaptureGroups", NULL, 'Q', "", false},
+        {"rangeOfUnit:startDate:interval:forDate:", NULL, 'B', "Q@@@", false},
         {"component:fromDate:", NULL, 'q', "Q@", false},
         {"dateByAddingUnit:value:toDate:options:", NULL, '@', "Qq@Q", false},
         {"timeIntervalSinceReferenceDate", NULL, 'd', "", false},

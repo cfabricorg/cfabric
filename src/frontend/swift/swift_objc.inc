@@ -149,6 +149,28 @@ static uint16_t sw_date_seconds(SwiftParser *p, uint16_t date) {
 }
 
 static SwVal sw_calendar_member(SwiftParser *p, SwVal cal, const char *name, int line) {
+    if (!strcmp(name, "dateInterval")) {
+        sw_expect_sym(p, "(");
+        sw_foundation_label(p, "of");
+        uint16_t unit = sw_calendar_unit(p, line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "for");
+        SwVal date = sw_expr(p, 1);
+        sw_expect_sym(p, ")");
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t start = sw_stack_buffer(p, 8), duration = sw_stack_buffer(p, 8);
+        sw_node(OP_MEM_ST, 0, MEM_I64, start, WIRE_NONE, sw_const(0), 0);
+        sw_node(OP_MEM_ST, 0, MEM_I64, duration, WIRE_NONE, sw_const(0), 0);
+        uint16_t args[] = {unit, start, duration, sw_nsdate(p, date, line)};
+        uint16_t ok = sw_objc_send(p, NULL, "rangeOfUnit:startDate:interval:forDate:", cal.w[0], args, 4);
+        uint16_t first = sw_node(OP_MEM_LD, 0, MEM_I64, start, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t seconds = sw_date_seconds(p, first);
+        uint16_t length = sw_node(OP_MEM_LD, 0, MEM_I64, duration, WIRE_NONE, WIRE_NONE, 0);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        int type = sw_type_intern(p, SW_T_DATE_INTERVAL, 0, 0);
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 3,
+                       .w = {sw_actor_norm(ok, 1, true), seconds, length}};
+    }
     int adding = !strcmp(name, "date");
     if (adding || !strcmp(name, "component")) {
         sw_expect_sym(p, "(");
