@@ -289,6 +289,11 @@ static void emit_core(IPCore *c) {
             if ((unsigned)n->imm >= MAX_LABELS) cf_die(0, "LoongArch64: invalid label");
             labels[n->imm] = pos;
             continue;
+        case OP_LABEL_ADDR: reference(LA_LABEL_ADDR, n->imm); break;
+        case OP_JMP_IND:
+            load(c, X, n->in0);
+            emit(la_ins(LA_JIRL, 0, X, 0));
+            continue;
         case OP_JMP: reference(LA_LOCAL, n->imm); continue;
         case OP_BRZ: case OP_BRNZ:
             load(c, X, n->in0);
@@ -445,13 +450,19 @@ static void emit_core(IPCore *c) {
     unsigned keep = first;
     for (unsigned i = first; i < cf_la_count; i++) {
         LaRef f = cf_la_refs[i];
-        if (f.kind != LA_LOCAL) {
+        if (f.kind != LA_LOCAL && f.kind != LA_LABEL_ADDR) {
             cf_la_refs[keep++] = f;
             continue;
         }
         if (f.target >= MAX_LABELS || labels[f.target] < c->jit_offset || labels[f.target] > pos)
             cf_die(0, "LoongArch64: invalid branch target");
-        put(f.offset, la_jump(LA_B, ((int32_t)labels[f.target] - (int32_t)f.offset) / 4));
+        int32_t delta = (int32_t)labels[f.target] - (int32_t)f.offset;
+        if (f.kind == LA_LOCAL) put(f.offset, la_jump(LA_B, delta / 4));
+        else {
+            /* The full PC-relative distance remains valid when linked. */
+            put(f.offset, la_hi(LA_PCADDU12I, X, ((uint32_t)delta + 2048) >> 12));
+            put(f.offset + 4, la_ins(LA_ADDI_D, X, X, delta));
+        }
     }
     cf_la_count = keep;
 }
