@@ -3570,6 +3570,20 @@ SwVal sw_primary(SwiftParser *p) {
         }
         SwVar *plain = sw_find_var(p, tok.text);
         if (!plain) {
+            if (p->initializing_value) {
+                SwVal *value = p->initializing_value;
+                SwStruct *sd = &p->structs[p->types[value->type].ref];
+                int explicit_self = !strcmp(tok.text, "self");
+                if (explicit_self) sw_expect_sym(p, ".");
+                int fi = sw_struct_field_index(sd, explicit_self ? p->lex.t.text : tok.text);
+                if (fi >= 0) {
+                    if (!(p->initialized_fields & (UINT64_C(1) << fi)))
+                        sw_die(line, "field '%s' read before initialization", sd->fields[fi].name);
+                    if (explicit_self) sw_next(&p->lex);
+                    return sw_struct_field(p, *value, fi);
+                }
+                if (explicit_self) sw_die(line, "expected initialized stored field");
+            }
             if (p->static_owner) {
                 SwStaticLet *item = sw_static_let(p, p->static_owner, tok.text);
                 if (item) return sw_static_value(p, item, line);

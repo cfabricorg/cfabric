@@ -1808,7 +1808,8 @@ done:
 /* Initialization writes directly into the result, without running didSet. */
 static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     SwVal result = {.type = sd->type_id, .n = sd->total_nvals};
-    int assigned[SW_MAX_STRUCT_FIELDS] = {0};
+    SwVal *outer_value = p->initializing_value;
+    uint64_t outer_fields = p->initialized_fields;
     int saved_owner = p->static_owner;
     p->static_owner = sd->type_id;
     sw_expect_sym(p, "{");
@@ -1832,12 +1833,14 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         }
         p->lex = saved;
     }
+    p->initializing_value = &result;
+    p->initialized_fields = 0;
     for (int i = 0; i < sd->nfields; i++) {
         if (sd->defaults[i].kind == SW_EOF) continue;
         SwVal value = sw_struct_default(p, sd, i, line);
         value = sw_copy_aggregate_field(p, value, value.type, line);
         for (int j = 0; j < value.n; j++) result.w[sd->field_off[i]+j] = value.w[j];
-        assigned[i] = 1;
+        p->initialized_fields |= UINT64_C(1) << i;
     }
     while (!sw_accept_sym(p, "}")) {
         if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
@@ -1855,7 +1858,7 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         while (i < sd->nfields && strcmp(sd->fields[i].name, p->lex.t.text)) i++;
         if (i == sd->nfields || p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "unknown field in initializer");
-        if (assigned[i] && sd->fields[i].is_let)
+        if ((p->initialized_fields & (UINT64_C(1) << i)) && sd->fields[i].is_let)
             sw_die(p->lex.t.line, "constant field '%s' initialized twice", sd->fields[i].name);
         sw_next(&p->lex);
         sw_expect_sym(p, "=");
@@ -1863,11 +1866,13 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         value = sw_convert(p, value, sd->fields[i].type, line);
         value = sw_copy_aggregate_field(p, value, sd->fields[i].type, line);
         for (int j = 0; j < value.n; j++) result.w[sd->field_off[i]+j] = value.w[j];
-        assigned[i] = 1;
+        p->initialized_fields |= UINT64_C(1) << i;
         (void)sw_accept_sym(p, ";");
     }
     for (int i = 0; i < sd->nfields; i++)
-        if (!assigned[i]) sw_die(line, "uninitialized field '%s'", sd->fields[i].name);
+        if (!(p->initialized_fields & (UINT64_C(1) << i))) sw_die(line, "uninitialized field '%s'", sd->fields[i].name);
+    p->initializing_value = outer_value;
+    p->initialized_fields = outer_fields;
     p->static_owner = saved_owner;
     sw_emit_return(p, 1, result, line);
 }

@@ -537,6 +537,8 @@ typedef struct {
     unsigned var_count;
     SwStaticLet static_lets[SW_MAX_STATIC_LETS];
     int nstatic_lets, static_owner;
+    SwVal *initializing_value;
+    uint64_t initialized_fields;
     int has_utf8;
     int string_limit;
     int type_scope; /* lexical struct or enum type ID, zero at file scope */
