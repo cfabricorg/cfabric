@@ -10594,6 +10594,21 @@ print(UInt64.max &+ 1)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_word_bytes():
+    source = r"""let high: UInt64 = 0xFFAABBCC11223344
+var bytes = withUnsafeBytes(of: high.bigEndian, Array.init)
+bytes += withUnsafeBytes(of: high.littleEndian, Array.init)
+bytes[6] = (bytes[6] & 0x0F) | 0x50
+print(bytes.count, Int(bytes[0]), Int(bytes[6]), Int(bytes[8]))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "16 255 83 68\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14083,6 +14098,7 @@ def run_fast_tier(s2_cases):
     check_contextual_concat()
     check_character_where()
     check_utf8_fold()
+    check_word_bytes()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

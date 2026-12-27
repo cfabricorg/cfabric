@@ -3755,6 +3755,26 @@ SwVal sw_primary(SwiftParser *p) {
             int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, key);
             return (SwVal){.type = opt, .n = 3, .w = {sw_const(1), raw.w[0], raw.w[1]}};
         }
+        if (!strcmp(tok.text, "withUnsafeBytes") && !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
+            sw_expect_word(p, "of");
+            sw_expect_sym(p, ":");
+            SwVal value = sw_expr(p, 1);
+            if (value.type < 0 || (value.type != SW_TYPE_INT && p->types[value.type].kind != SW_T_INT64 &&
+                p->types[value.type].kind != SW_T_UINT64)) sw_die(line, "expected a 64-bit integer");
+            sw_expect_sym(p, ",");
+            sw_expect_word(p, "Array");
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "init");
+            sw_expect_sym(p, ")");
+            /* Array.init copies the bytes before the temporary expires. */
+            uint16_t storage = sw_stack_buffer(p, 8);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), storage, WIRE_NONE, value.w[0], 0);
+            uint16_t count = sw_const(8);
+            uint16_t base = sw_field_arena_alloc_words(p, count, line);
+            sw_unpack_bytes(p, base, storage, count, line);
+            int type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
+            return (SwVal){.type = type, .n = 2, .w = {base, count}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
             if (sw_accept_sym(p, ")")) return sw_make_uuid(p, line);
             sw_expect_word(p, "uuidString");
@@ -5224,6 +5244,23 @@ SwVal sw_postfix(SwiftParser *p) {
                             p->types[v.type].kind == SW_T_STREAM_ITERATOR ||
                             p->types[v.type].kind == SW_T_STREAM_WRITER)) {
             v = sw_stream_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_UINT64 || p->types[v.type].kind == SW_T_INT64 ||
+            v.type == SW_TYPE_INT) && (!strcmp(field, "bigEndian") || !strcmp(field, "littleEndian") ||
+            !strcmp(field, "byteSwapped"))) {
+            if (strcmp(field, "littleEndian")) {
+                static const int64_t masks[] = {INT64_C(0x00ff00ff00ff00ff), INT64_C(0x0000ffff0000ffff), UINT32_MAX};
+                for (int j = 0; j < 3; j++) {
+                    uint16_t shift = sw_const(8 << j), mask = sw_const(masks[j]);
+                    uint16_t lo = sw_node(OP_AND, FLAG_PURE, 0, v.w[0], mask, WIRE_NONE, 0);
+                    uint16_t hi = sw_node(OP_LSR, FLAG_PURE, 0, v.w[0], shift, WIRE_NONE, 0);
+                    lo = sw_node(OP_SHL, FLAG_PURE, 0, lo, shift, WIRE_NONE, 0);
+                    hi = sw_node(OP_AND, FLAG_PURE, 0, hi, mask, WIRE_NONE, 0);
+                    v.w[0] = sw_node(OP_OR, FLAG_PURE, 0, lo, hi, WIRE_NONE, 0);
+                }
+            }
+            v = (SwVal){.type = v.type, .n = 1, .w = {v.w[0]}};
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK) {
