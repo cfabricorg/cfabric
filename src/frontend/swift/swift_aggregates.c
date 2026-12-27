@@ -1869,7 +1869,7 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     SwVal item = {.type = elem, .n = input.n - 1};
     for (int j = 0; j < item.n; j++) item.w[j] = input.w[j+1];
     SwVal value;
-    if (parens && p->lex.t.kind == SW_ID) value = sw_optional_function(p, item, line);
+    if (parens && p->lex.t.kind == SW_ID) value = sw_unary_transform(p, item, line);
     else {
         sw_expect_sym(p, "{");
         char name[48] = "$0";
@@ -1928,7 +1928,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_expect_sym(p, ":");
     }
     int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
-    SwFunc *function = parens && !path && p->lex.t.kind == SW_ID ? sw_transform_function(p, line) : NULL;
+    int function = parens && !path && p->lex.t.kind == SW_ID;
     if (!path && !function) sw_expect_sym(p, "{");
     char name[48] = "$0";
     SwType source = p->types[input.type];
@@ -2016,10 +2016,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     uint32_t rejected = UINT32_MAX;
     SwVal value;
     if (function) {
-        if (function->nparams != 1 || function->inout_mask || function->isolated_param ||
-            function->ptypes[0] != elem || op == SW_REDUCE)
-            sw_die(line, "expected a function of one collection element");
-        value = sw_call(p, function, &item, 1, line);
+        if (op == SW_REDUCE) sw_die(line, "expected a reduce closure");
+        value = sw_unary_transform(p, item, line);
     } else if (path) {
         sw_expect_sym(p, ".");
         SwToken member = p->lex.t;

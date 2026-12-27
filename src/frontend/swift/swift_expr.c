@@ -4316,7 +4316,7 @@ static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
     return sw_materialize_field_payload(p, view, type, line);
 }
 
-SwVal sw_optional_function(SwiftParser *p, SwVal item, int line) {
+SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
     SwToken owner = p->lex.t;
     SwLexer look = p->lex;
     sw_next(&look);
@@ -4329,6 +4329,9 @@ SwVal sw_optional_function(SwiftParser *p, SwVal item, int line) {
             if (sw_is_struct(p, type)) list = p->structs[p->types[type].ref].initializers;
             p->lex = look;
             sw_next(&p->lex);
+            if (type == SW_TYPE_STRING && (item.type == SW_TYPE_STRING || item.type == SW_TYPE_INT ||
+                p->types[item.type].kind == SW_T_SUBSTRING || p->types[item.type].kind == SW_T_CHARACTER))
+                return sw_stringify(p, item, line);
             sw_expect_sym(p, "(");
             SwToken label = p->lex.t;
             sw_next(&p->lex);
@@ -4341,7 +4344,7 @@ SwVal sw_optional_function(SwiftParser *p, SwVal item, int line) {
     }
     SwFunc *f = sw_transform_function(p, line);
     if (f->nparams != 1 || f->inout_mask || f->isolated_param || f->ptypes[0] != item.type)
-        sw_die(line, "expected a function of one optional payload");
+        sw_die(line, "expected a function of one transform argument");
     return sw_call(p, f, &item, 1, line);
 }
 

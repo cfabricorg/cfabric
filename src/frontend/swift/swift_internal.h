@@ -1036,7 +1036,7 @@ typedef enum { SW_MAP, SW_MAP_VALUES, SW_FLAT_MAP, SW_COMPACT_MAP, SW_FILTER, SW
 SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int compact, int line);
 uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line);
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line);
-SwVal sw_optional_function(SwiftParser *p, SwVal item, int line);
+SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line);
 SwFunc *sw_transform_function(SwiftParser *p, int line);
 SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line);
 SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line);
