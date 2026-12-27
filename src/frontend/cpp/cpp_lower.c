@@ -914,7 +914,7 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             "is_null_pointer", "is_member_pointer", "is_abstract",
             "is_polymorphic", "is_same", "is_lvalue_reference",
             "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
-            "is_placeholder", "is_nothrow_default_constructible", NULL
+            "is_placeholder", "is_nothrow_default_constructible", "is_final", NULL
         };
         bool is_builtin = false;
         for (int i = 0; builtin_traits[i]; i++)
@@ -6177,13 +6177,16 @@ static CppValue lower_string_method_call(int sid, uint16_t addr, const char *mna
             uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
             if (nargs >= 2) {
                 vec_set_size(addr, const_int(0));
-                /* append(str, pos, count) via a temp copy of the head */
+                /* append(str, pos[, count]) via a temp copy of the head */
                 CppValue pv = lower_expr(args[1]);
-                CppValue cv = lower_expr(args[2]);
                 uint16_t pos = convert_wire(rvalue_of(pv), &pv.type, &u64t, line);
-                uint16_t cnt = convert_wire(rvalue_of(cv), &cv.type, &u64t, line);
                 uint16_t slen = vec_load_size(saddr);
                 uint16_t avail = node(OP_SUB, FLAG_PURE, 0, slen, pos, 0);
+                uint16_t cnt = avail;
+                if (nargs >= 3) {
+                    CppValue cv = lower_expr(args[2]);
+                    cnt = convert_wire(rvalue_of(cv), &cv.type, &u64t, line);
+                }
                 uint16_t lt = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, cnt, avail, 0);
                 uint16_t use = node3(OP_MUX, FLAG_PURE, 0, cnt, avail, lt, 0);
                 vec_reserve(addr, &chart, node(OP_ADD, FLAG_PURE, 0, use, const_int(1), 0), line);
@@ -6194,6 +6197,7 @@ static CppValue lower_string_method_call(int sid, uint16_t addr, const char *mna
                 mats[1].ptr = 1;
                 emit_extern_call("memcpy", maws, mats, 3, line);
                 vec_set_size(addr, use);
+                str_terminate(addr);
             } else {
                 vec_copy_assign(addr, saddr, &chart, line);
             }
@@ -7613,7 +7617,7 @@ static bool bind_tpl_pattern_v(const CppType *pattern, const CppType *actual,
                     actual2.dims[di] = actual->dims[di + strip];
                 if (actual2.ndims == 0) actual2.dims[0] = 0;
             }
-            if (has[idx] && !type_same_key(&bound[idx], &actual2)) return false;
+            if (has[idx] && arg_type_score(&bound[idx], &actual2) >= 100) return false;
             bound[idx] = actual2;
             has[idx] = true;
             return true;
@@ -9012,6 +9016,24 @@ static CppValue lower_call(CppExpr *e) {
             CppType et = elem_type(&at);
             return make_value(rvalue_of(av), decay_type(&at));
             (void)et;
+        }
+        if (at.struct_id >= 0 && at.ptr == 0 && TU->structs[at.struct_id].is_initializer_list) {
+            CppType *elem = &TU->structs[at.struct_id].vec_elem;
+            uint16_t vaddr = av.lvalue ? av.addr : av.wire;
+            CppType ept2 = vec_data_type(elem);
+            uint16_t data = vec_load_data(vaddr, elem);
+            if (want_rev) {
+                uint16_t esz = const_int((int64_t)cpp_type_size(elem));
+                if (!want_end) {
+                    uint16_t endp = node(OP_ADD, FLAG_PURE, 0, data,
+                                         scale_index(vec_load_size(vaddr), cpp_type_size(elem)), 0);
+                    return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, endp, esz, 0), elem, e->line);
+                }
+                return make_reviter_value(node(OP_SUB, FLAG_PURE, 0, data, esz, 0), elem, e->line);
+            }
+            if (!want_end) return make_value(data, ept2);
+            uint16_t off = scale_index(vec_load_size(vaddr), cpp_type_size(elem));
+            return make_value(node(OP_ADD, FLAG_PURE, 0, data, off, 0), ept2);
         }
         if (at.struct_id >= 0 && at.ptr == 0 && type_is_seq(&at)) {
             CppType *elem = &TU->structs[at.struct_id].vec_elem;
@@ -11980,11 +12002,30 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                                    convert_wire(rvalue_of(nv), &nv.type, &u64t, line), NULL, line);
                     }
                 } else if (cd->nctor_args == 2) {
-                    CppValue nv = lower_expr(cd->ctor_args[0]);
-                    CppValue vv = lower_expr(cd->ctor_args[1]);
+                    int saved_noemit7 = noemit;
+                    noemit++;
+                    CppValue probe7 = lower_expr(cd->ctor_args[0]);
+                    noemit = saved_noemit7;
                     CppType u64t = cpp_type_scalar(TY_U64);
-                    vec_resize(addr, &chart,
-                               convert_wire(rvalue_of(nv), &nv.type, &u64t, line), &vv, line);
+                    if (probe7.type.ptr > 0 || probe7.type.ndims > 0) {
+                        /* string(const char *s, size_t n) */
+                        CppValue pv7 = lower_expr(cd->ctor_args[0]);
+                        CppValue nv7 = lower_expr(cd->ctor_args[1]);
+                        uint16_t nw7 = convert_wire(rvalue_of(nv7), &nv7.type, &u64t, line);
+                        vec_reserve(addr, &chart, node(OP_ADD, FLAG_PURE, 0, nw7, const_int(1), 0), line);
+                        uint16_t maws7[3] = {vec_load_data(addr, &chart), rvalue_of(pv7), nw7};
+                        CppType mats7[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                        mats7[0].ptr = 1;
+                        mats7[1].ptr = 1;
+                        emit_extern_call("memcpy", maws7, mats7, 3, line);
+                        vec_set_size(addr, nw7);
+                        str_terminate(addr);
+                    } else {
+                        CppValue nv = lower_expr(cd->ctor_args[0]);
+                        CppValue vv = lower_expr(cd->ctor_args[1]);
+                        vec_resize(addr, &chart,
+                                   convert_wire(rvalue_of(nv), &nv.type, &u64t, line), &vv, line);
+                    }
                 } else if (cd->nctor_args > 2) {
                     cpp_die(line, "string constructor with more than two arguments is not supported yet");
                 }

@@ -2413,7 +2413,7 @@ static bool trait_name_is_builtin(const char *n) {
         "is_null_pointer", "is_member_pointer", "is_abstract",
         "is_polymorphic", "is_same", "is_lvalue_reference",
         "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
-        "is_placeholder", "is_nothrow_default_constructible", NULL
+        "is_placeholder", "is_nothrow_default_constructible", "is_final", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -2458,6 +2458,8 @@ static bool trait_compute(const char *n, const CppType *a) {
     if (!strcmp(n, "is_volatile")) return a->is_volatile != 0;
     if (!strcmp(n, "is_null_pointer"))
         return a->is_nullptr_t;
+    if (!strcmp(n, "is_final"))
+        return a->struct_id >= 0 && !a->ptr && !a->ndims && P->structs[a->struct_id].is_final_spec;
     if (!strcmp(n, "is_nothrow_default_constructible")) {
         if (a->ptr || a->ndims || a->is_ref) return false;
         if (a->struct_id < 0) return trait_is_integral_t(a) || trait_is_floating_t(a);
@@ -4670,6 +4672,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     snprintf(name, sizeof(name), "%s", cur()->text);
                     advance();
                 }
+                bool spec_final = accept_ident("final");
                 /* elaborated specifier `struct S` without body */
                 if (cur()->kind != TOP_LBRACE && cur()->kind != TOP_COLON) {
                     int id = name[0] ? struct_find_qname(name) : -1;
@@ -4679,6 +4682,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         id = (int)(s - P->structs);
                         s->size = 8;
                     }
+                    if (spec_final && id >= 0) P->structs[id].is_final_spec = true;
                     t.struct_id = id;
                     seen = true;
                     continue;
@@ -4692,6 +4696,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 } else self = &P->structs[self_id];
                 if (tpl_active_count > 0) tpl_defining_proto = self_id;
                 P->structs[self_id].is_class = !strcmp(w, "class");
+                if (spec_final) P->structs[self_id].is_final_spec = true;
                 int bases[16];
                 int nbases = 0;
                 if (accept(TOP_COLON)) {
