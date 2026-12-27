@@ -74,7 +74,7 @@ typedef struct {
 
 typedef bool (*VCondition)(void *context, VLexer condition);
 void v_load_program(VProgram *program, const char *path, const char *source,
-                    VCondition test_condition, void *context);
+                    VCondition test_condition, void *context, bool library);
 void v_skip_imports(VLexer *lex);
 void v_check_output(const VProgram *program, const char *path);
 void v_free_program(VProgram *program);

@@ -20428,7 +20428,7 @@ void v_compile_pipeline(const char *source, const char *path) {
                  .failure_core = -1, .interface_equal_core = -1, .string_alloc_core = -1, .literal_size_core = -1,
                  .arguments_offset = UINT32_MAX, .allocations_offset = UINT32_MAX, .strings_offset = UINT32_MAX,
                  .exit_callbacks_offset = UINT32_MAX, .workers_offset = UINT32_MAX};
-    v_load_program(&program, path, source, builtin_c_condition, &p);
+    v_load_program(&program, path, source, builtin_c_condition, &p, cli_object);
     v_check_output(&program, output_path);
     spawn_entries.count = 0;
     record_helpers.count = 0;

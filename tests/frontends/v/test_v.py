@@ -7506,6 +7506,15 @@ fn main() {}
     assert failed.returncode and "unsupported C ABI type" in failed.stderr, failed
 
 
+def test_module_object():
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        entry = directory / "frame.v"
+        entry.write_text("module render\npub struct Frame {\n stats Stats\n}\n")
+        (directory / "stats.v").write_text("module render\npub struct Stats {\n pixels int\n}\n")
+        run(CFABRIC, "-c", "-o", directory / "frame.o", entry)
+
+
 def test_shared_library_runtime():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -7871,6 +7880,7 @@ def main():
     test_channel_handoff()
     test_c_callbacks()
     test_c_exports()
+    test_module_object()
     test_shared_library_runtime()
     if args.v3d:
         test_v3d(args.v3d)

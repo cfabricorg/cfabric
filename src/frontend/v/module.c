@@ -1209,7 +1209,7 @@ static void load_numeric_conversions(VProgram *program) {
 }
 
 void v_load_program(VProgram *program, const char *path, const char *source,
-                    VCondition test_condition, void *context) {
+                    VCondition test_condition, void *context, bool library) {
     char canonical[PATH_MAX];
     if (!realpath(path ? path : ".", canonical)) cf_die(0, "V: cannot find input '%s'", path ? path : ".");
     bool grouped = path && directory(canonical);
@@ -1229,7 +1229,8 @@ void v_load_program(VProgram *program, const char *path, const char *source,
         CfStr name = program->modules[0].name;
         bool application = main_file && cf_str_eq(name, CF_STR_LIT("main"));
         bool test = v_is_test_file(path) && !cf_str_eq(name, CF_STR_LIT("builtin"));
-        if (program->files[0].declares_module && (application || test))
+        bool module_object = library && !cf_str_eq(name, CF_STR_LIT("main"));
+        if (program->files[0].declares_module && (application || test || module_object))
             load_directory(program, 0, false, true);
     }
     bool conversions = false;
