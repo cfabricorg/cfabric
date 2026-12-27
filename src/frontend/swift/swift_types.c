@@ -1246,8 +1246,6 @@ int sw_parse_type(SwiftParser *p) {
     while (p->lex.t.kind == SW_SYM &&
            (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!") ||
             !strcmp(p->lex.t.text, "??"))) {
-        if (p->generic_decl >= 0 && sw_is_param(p, t))
-            sw_die(line, "optional generic type parameter is not in the S8a subset");
         int twice = !strcmp(p->lex.t.text, "??");
         sw_next(&p->lex);
         t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);

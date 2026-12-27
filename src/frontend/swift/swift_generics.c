@@ -628,6 +628,7 @@ SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name) {
  * an instance (protocol requirements use this to specialize their signature,
  * then each conformer/default instantiates its own body). */
 static int sw_inference_pattern(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_OPTIONAL) return p->types[type].inner;
     if (type >= 0 && p->types[type].kind == SW_T_METATYPE) return p->types[type].inner;
     if (type < 0 || (p->types[type].kind != SW_T_CALLBACK &&
                      p->types[type].kind != SW_T_INOUT_CALLBACK)) return type;
@@ -651,7 +652,10 @@ void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
         if (!sw_is_param(p, pat)) continue;
         int k = p->types[pat].ref;
         int actual = args[i].type;
-        if (pat != g->ptypes[i]) actual = sw_inference_pattern(p, actual);
+        if (sw_is_optional(p, g->ptypes[i])) {
+            if (actual == -1) continue; /* nil leaves inference to another argument. */
+            if (sw_is_optional(p, actual)) actual = p->types[actual].inner;
+        } else if (pat != g->ptypes[i]) actual = sw_inference_pattern(p, actual);
         if (actual < 0 || actual == SW_TYPE_VOID)
             sw_die(line, "cannot infer generic type parameter '%s' for '%s'",
                    g->tnames[k], g->name);

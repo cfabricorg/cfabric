@@ -2721,6 +2721,21 @@ print(zero(kindOf(3)))
     r = compiler("--lang=swift", "-e", source + "print(pick(7, as: String.self))")
     assert r.returncode != 0 and "conflicting inferred types" in r.stderr, r.stderr
 
+def check_generic_optional():
+    source = r"""func maybe<T>(_ x: T, _ keep: Bool) -> T? {
+    if keep { return x }
+    return nil
+}
+func fallback<T>(_ x: T?, _ other: T) -> T { return x ?? other }
+let a = maybe("hello", true)
+let b = maybe(9, false)
+print(fallback(a, "x"), fallback(b, 5))
+print(maybe(10, true)!, fallback(nil, 7))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "hello 5\n10 7\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5777,6 +5792,7 @@ def run_fast_tier(s2_cases):
     check_value_nested_class()
     check_stdlib_constraints()
     check_metatype()
+    check_generic_optional()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -6223,8 +6239,8 @@ def run_fast_tier(s2_cases):
          "conflicting inferred types for generic parameter 'T' of 'pair'"),
         ("func f<T>(_ a: [T]) -> T { return a[0] }\nprint(1)",
          "array of a generic type parameter is not in the S8a subset"),
-        ("func f<T>(_ a: T?) -> Int { return 0 }\nprint(1)",
-         "optional generic type parameter is not in the S8a subset"),
+        ("func f<T>(_ a: T?) -> Int { return 0 }\nprint(f(nil))",
+         "cannot infer generic type parameter"),
         ("func f<T>(_ a: (T, Int)) -> Int { return 0 }\nprint(1)",
          "tuple with a generic type parameter is not in the S8a subset"),
         ("func f<T>(_ a: inout T) { }\nprint(1)",
