@@ -263,6 +263,69 @@ static void floating(const IPCore *c, const Node *n) {
     emit(la_ins(LA_MOVFR2GR_D, X, 8, 0));
 }
 
+/* Use full barriers for every order. Byte and halfword updates reserve the
+ * surrounding aligned word and merge only the selected little-endian field. */
+static void atomic_op(const IPCore *c, const Node *n) {
+    enum { EXPECTED = 10, PTR = 11, MASK = 15, SHIFT = 16, WORD = 17, NEW = 18, KEEP = 19 };
+    unsigned width = cf_mem_width(n->aux);
+    unsigned ld = width == 8 ? LA_LD_D : width == 4 ? LA_LD_WU : width == 2 ? LA_LD_HU : LA_LD_BU;
+    unsigned st = width == 8 ? LA_ST_D : width == 4 ? LA_ST_W : width == 2 ? LA_ST_H : LA_ST_B;
+    bool cas = n->op == OP_ATOMIC_CAS;
+    bool sign = n->aux == MEM_I8 || n->aux == MEM_I16 || n->aux == MEM_I32;
+    load(c, Y, n->in0);
+    if (n->op != OP_ATOMIC_LD) load(c, Z, cas ? n->in2 : n->in1);
+    emit(LA_DBAR);
+    if (n->op == OP_ATOMIC_LD) mem(ld, X, Y, 0);
+    else if (n->op == OP_ATOMIC_ST) mem(st, Z, Y, 0);
+    else {
+        if (cas) {
+            load(c, PTR, n->in1);
+            mem(ld, EXPECTED, PTR, 0);
+        }
+        constant(MASK, width == 8 ? -1 : (INT64_C(1) << (width * 8)) - 1);
+        if (width < 4) {
+            emit(la_ins(LA_ANDI, SHIFT, Y, 3));
+            emit(la_ins(LA_SLLI_D, SHIFT, SHIFT, 3));
+            constant(TMP, -4);
+            emit(la_ins(LA_AND, Y, Y, TMP));
+            emit(la_ins(LA_SLL_D, KEEP, MASK, SHIFT));
+            emit(la_ins(LA_NOR, KEEP, KEEP, 0));
+        }
+        unsigned retry = pos;
+        emit(la_ins(width == 8 ? LA_LL_D : LA_LL_W, WORD, Y, 0));
+        if (width < 4) emit(la_ins(LA_SRL_D, X, WORD, SHIFT));
+        emit(la_ins(LA_AND, X, width < 4 ? X : WORD, MASK));
+        unsigned fail = pos;
+        if (cas) emit(0);
+        /* The frontend already negates subtraction operands. */
+        unsigned rmw = cas ? ATOMIC_RMW_EXCHANGE : (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+        switch (rmw) {
+        case ATOMIC_RMW_EXCHANGE: move(NEW, Z); break;
+        case ATOMIC_RMW_AND: emit(la_ins(LA_AND, NEW, X, Z)); break;
+        case ATOMIC_RMW_OR: emit(la_ins(LA_OR, NEW, X, Z)); break;
+        case ATOMIC_RMW_XOR: emit(la_ins(LA_XOR, NEW, X, Z)); break;
+        default: emit(la_ins(LA_ADD_D, NEW, X, Z)); break;
+        }
+        if (width < 4) {
+            emit(la_ins(LA_AND, NEW, NEW, MASK));
+            emit(la_ins(LA_SLL_D, NEW, NEW, SHIFT));
+            emit(la_ins(LA_AND, WORD, WORD, KEEP));
+            emit(la_ins(LA_OR, NEW, NEW, WORD));
+        }
+        emit(la_ins(width == 8 ? LA_SC_D : LA_SC_W, NEW, Y, 0));
+        emit(la_branch(LA_BEQ, NEW, 0, ((int)retry - (int)pos) / 4));
+        if (cas) {
+            constant(X, 1);
+            emit(la_jump(LA_B, 3));
+            put(fail, la_branch(LA_BNE, X, EXPECTED, (pos - fail) / 4));
+            mem(st, X, PTR, 0);
+            constant(X, 0);
+        }
+    }
+    emit(LA_DBAR);
+    if (sign && !cas && n->op != OP_ATOMIC_ST) extend(width * 8, true);
+}
+
 static void emit_core(IPCore *c) {
     static const unsigned binary[] = {
         [OP_ADD] = LA_ADD_D, [OP_SUB] = LA_SUB_D, [OP_MUL] = LA_MUL_D,
@@ -414,6 +477,12 @@ static void emit_core(IPCore *c) {
         case OP_STR_ADDR: reference(LA_STRING, n->imm); break;
         case OP_GLOB_ADDR: reference(LA_GLOBAL, n->imm); break;
         case OP_CORE_ADDR: reference(n->aux ? LA_EXTERNAL : LA_FUNCTION, n->imm); break;
+        case OP_ATOMIC_FENCE: emit(LA_DBAR); continue;
+        case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_CAS:
+        case OP_ATOMIC_RMW: case OP_ATOMIC_ADD:
+            atomic_op(c, n);
+            if (n->op == OP_ATOMIC_ST) continue;
+            break;
         case OP_MEM_LD: memory(c, n); break;
         case OP_MEM_ST: memory(c, n); continue;
         case OP_PEEK8: case OP_PEEK32: case OP_PEEK64:

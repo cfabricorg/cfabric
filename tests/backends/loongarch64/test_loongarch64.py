@@ -39,6 +39,21 @@ int main(void) {
 zero: return 0;
 one: return 42;
 }""", 42),
+    "atomics": ("""unsigned char bytes[4] = {1,2,3,4};
+unsigned short halves[2] = {100,200};
+long x = 7; int y = 8;
+int main(void) {
+    long e = 10;
+    int bad = 1;
+    if (__atomic_fetch_add(&bytes[2], 255, 5) != 3 || bytes[2] != 2 || bytes[3] != 4) return 1;
+    if (__atomic_exchange_n(&halves[1], 500, 5) != 200 || halves[0] != 100) return 2;
+    if (__atomic_fetch_add(&x, 3, 5) != 7) return 3;
+    if (!__atomic_compare_exchange_n(&x, &e, 42, 0, 5, 5)) return 4;
+    if (__atomic_compare_exchange_n(&y, &bad, 0, 0, 5, 5) || bad != 8) return 5;
+    __atomic_store_n(&y, 4, 3);
+    if (__atomic_fetch_xor(&y, 7, 5) != 4 || __atomic_load_n(&y, 2) != 3) return 6;
+    return x;
+}""", 42),
     "varargs": ("""#include <stdarg.h>
 int sum(int n, ...) {
     va_list ap; va_start(ap, n); int s = 0;

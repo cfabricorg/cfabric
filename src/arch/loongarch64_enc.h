@@ -4,6 +4,11 @@
 
 /* LoongArch fixed-width opcodes with the operand fields cleared. */
 enum {
+    LA_DBAR = 0x38720000,
+    LA_LL_W = 0x20000000,
+    LA_SC_W = 0x21000000,
+    LA_LL_D = 0x22000000,
+    LA_SC_D = 0x23000000,
     LA_ADD_D = 0x00108000,
     LA_SUB_D = 0x00118000,
     LA_MUL_D = 0x001d8000,
