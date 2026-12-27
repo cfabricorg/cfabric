@@ -6033,6 +6033,19 @@ SwVal sw_postfix(SwiftParser *p) {
                 }
                 continue;
             }
+            if (!strcmp(field, "last")) {
+                unsigned start = sw_new_slot(p->core);
+                uint32_t done = cf_new_label(line);
+                sw_write_slot(start, sw_const(0));
+                sw_node(OP_BRZ, 0, 0, v.w[1], WIRE_NONE, WIRE_NONE, done);
+                sw_write_slot(start, sw_index_step(p, v, v.w[1], 1, line));
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+                SwVal tail = sw_string_view(p, v, sw_read_slot(start), v.w[1], SW_T_CHARACTER, line);
+                int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, tail.type);
+                v = (SwVal){.type = opt, .n = 3,
+                            .w = {sw_compare(CC_NE, v.w[1], sw_const(0)), tail.w[0], tail.w[1]}};
+                continue;
+            }
             if (!strcmp(field, "first")) {
                 v = sw_string_first(p, v, line);
                 continue;
