@@ -1175,15 +1175,17 @@ void sw_for(SwiftParser *p) {
         sw_die(line, "for loop body must be a block");
     unsigned saved_vars = p->var_count;
     if (sw_is_range(p, iter.type)) {
-        uint16_t lo = sw_range_bound(p, iter, 0, "range start", line);
-        uint16_t hi = sw_range_bound(p, iter, 1, "range end", line);
+        int bound = p->types[iter.type].ref;
+        if (bound != SW_TYPE_INT && p->types[bound].kind != SW_T_UINT32)
+            sw_die(line, "integer range required for range start");
+        uint16_t lo = iter.w[0], hi = iter.w[1];
         int inclusive = p->types[iter.type].inner != 0;
         SwVal init;
         memset(&init, 0, sizeof(init));
-        init.type = SW_TYPE_INT;
+        init.type = bound;
         init.n = 1;
         init.w[0] = lo;
-        sw_add_local(p, name, SW_TYPE_INT, init, line);
+        sw_add_local(p, name, init.type, init, line);
         SwVar *iv = sw_var(p, name, line);
         uint32_t start_label = cf_new_label(line);
         uint32_t end_label = cf_new_label(line);

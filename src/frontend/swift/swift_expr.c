@@ -4249,6 +4249,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (sw_is_range(p, v.type) && !strcmp(field, "contains")) {
             sw_expect_sym(p, "(");
             SwVal key = sw_expr(p, 1);
+            if (key.integer_literal) key = sw_convert(p, key, p->types[v.type].ref, line);
             if (key.type != p->types[v.type].ref) sw_die(line, "range element type mismatch");
             uint16_t x = key.w[0];
             sw_expect_sym(p, ")");
@@ -4930,9 +4931,16 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
             strcmp(op, "<=") && strcmp(op, ">=")) sw_die(line, "unsupported String.Index operation");
     }
     if (!strcmp(op, "..<") || !strcmp(op, "...")) {
+        int bound = SW_TYPE_INT;
+        if ((left.type >= 0 && p->types[left.type].kind == SW_T_UINT32) ||
+            (right.type >= 0 && p->types[right.type].kind == SW_T_UINT32)) {
+            bound = sw_type_intern(p, SW_T_UINT32, 0, 0);
+            left = sw_convert(p, left, bound, line);
+            right = sw_convert(p, right, bound, line);
+        }
         uint16_t lo = sw_int_wire(p, left, "range start", line);
         uint16_t hi = sw_int_wire(p, right, "range end", line);
-        int type = sw_type_intern(p, SW_T_RANGE, 0,
+        int type = sw_type_intern(p, SW_T_RANGE, bound,
                                   !strcmp(op, "...") ? 1 : 0);
         SwVal r;
         memset(&r, 0, sizeof(r));

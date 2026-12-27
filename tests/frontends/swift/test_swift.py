@@ -5919,6 +5919,25 @@ print(missing(), reversed())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_uint32_ranges():
+    source = r"""func bounds(_ low: UInt32, _ high: UInt32) -> ClosedRange<UInt32> {
+    return low...high
+}
+let values = bounds(4294967294, 4294967295)
+print(values.contains(4294967295), values.contains(1))
+for element in values {
+    let n: UInt32 = element
+    print(Int(n))
+}
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false\n4294967294\n4294967295\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9147,6 +9166,7 @@ def run_fast_tier(s2_cases):
     check_clock_deadline()
     check_static_string_default()
     check_actor_sendable()
+    check_uint32_ranges()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
