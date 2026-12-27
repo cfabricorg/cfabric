@@ -1937,6 +1937,19 @@ static SwVal sw_project_member(SwiftParser *p, SwVal item, int line) {
 static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int line,
                                SwLexer *first, int backwards, unsigned visible) {
     int lazy_filter = op == SW_LAZY_FILTER;
+    uint16_t limit = WIRE_NONE;
+    SwLexer consumer = {0};
+    if (lazy_filter && !strcmp(p->lex.t.text, "{")) {
+        /* Evaluate a prefix count once, outside the predicate scope. */
+        SwLexer body = p->lex;
+        sw_skip_block(p);
+        if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "prefix")) {
+            sw_next(&p->lex);
+            limit = sw_slice_count(p, 0, line);
+            consumer = p->lex;
+        }
+        p->lex = body;
+    }
     if (lazy_filter) op = SW_FILTER;
     int map_values = op == SW_MAP_VALUES;
     if (map_values) op = SW_MAP;
@@ -2013,6 +2026,10 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
     uint32_t next = cf_new_label(line), store = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    if (limit != WIRE_NONE) {
+        uint16_t full = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sw_read_slot(count), limit, WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, full, WIRE_NONE, WIRE_NONE, done);
+    }
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
@@ -2139,6 +2156,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_node(op == SW_FILTER ? OP_BRZ : OP_BRNZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, next);
         /* A key path applied to a lazy filter needs no intermediate
          * buffer of (possibly wide) source elements. */
+        if (limit != WIRE_NONE) p->lex = consumer;
         if (lazy_filter && !strcmp(p->lex.t.text, ".")) {
             SwLexer saved_lex = p->lex;
             sw_next(&p->lex);
@@ -2222,7 +2240,12 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         }
         uint16_t n = sw_read_slot(count);
         sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, store);
-        sw_write_slot(base, sw_field_arena_alloc_words(p, first ? sw_const(value.n) : sw_element_offset(input.w[1], value.n), line));
+        uint16_t capacity = input.w[1];
+        if (limit != WIRE_NONE) {
+            uint16_t smaller = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, limit, capacity, WIRE_NONE, 0);
+            capacity = sw_node(OP_MUX, FLAG_PURE, 0, limit, capacity, smaller, 0);
+        }
+        sw_write_slot(base, sw_field_arena_alloc_words(p, first ? sw_const(value.n) : sw_element_offset(capacity, value.n), line));
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, store);
         uint16_t dest = sw_array_elem_addr(p, sw_read_slot(base), sw_element_offset(n, value.n), line);
         for (int j = 0; j < value.n; j++)
@@ -2255,8 +2278,15 @@ SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
         sw_expect_sym(p, ".");
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "filter")) {
             sw_next(&p->lex);
-            return sw_array_transform(p, input, SW_LAZY_FILTER, line);
+            int reverse = p->types[input.type].kind == SW_T_REVERSED_ARRAY;
+            if (reverse) {
+                input.type = p->types[input.type].ref;
+                if (p->types[input.type].kind == SW_T_ENUMERATED)
+                    sw_die(line, "lazy filtering reversed enumerated pairs is unsupported");
+            }
+            return sw_transform_loop(p, input, SW_LAZY_FILTER, line, NULL, reverse, p->var_count);
         }
+        if (p->types[input.type].kind == SW_T_REVERSED_ARRAY) sw_die(line, "expected filter after reversed().lazy");
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "flatMap")) {
             sw_next(&p->lex);
             return sw_array_transform(p, input, SW_FLAT_MAP, line);

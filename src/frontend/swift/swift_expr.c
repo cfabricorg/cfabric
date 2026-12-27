@@ -4835,7 +4835,7 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     return (SwVal){.type = view ? sw_array_type(p, elem, line) : v.type, .n = 2, .w = {output, size}};
 }
 
-static uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
+uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
     sw_expect_sym(p, "(");
     uint16_t count = sw_const(1);
     if (!drop || !sw_accept_sym(p, ")")) {
@@ -5479,7 +5479,8 @@ SwVal sw_postfix(SwiftParser *p) {
             }
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_LAZY_COMPACT ||
-            (!strcmp(field, "lazy") && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY)))) {
+            (!strcmp(field, "lazy") && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                                        p->types[v.type].kind == SW_T_REVERSED_ARRAY)))) {
             v = sw_lazy_member(p, v, field, line);
             continue;
         }

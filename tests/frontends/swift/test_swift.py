@@ -10958,6 +10958,31 @@ print(collect([5,6], double)[0])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_lazy_reverse_prefix():
+    source = r"""struct Entry { let id: String }
+func keep(_ entry: Entry) -> Bool {
+    print(entry.id)
+    return entry.id != "c"
+}
+func take(_ n: Int) -> String {
+    let values = [Entry(id: "a"), Entry(id: "b"), Entry(id: "c"), Entry(id: "d")]
+    let ids = values.reversed().lazy.filter { entry in
+        keep(entry)
+    }.prefix(n).map(\.id)
+    return ids.joined()
+}
+print(take(2))
+print(take(0))
+print(take(10))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "d\nc\nb\ndb\n\nd\nc\nb\na\ndba\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14466,6 +14491,7 @@ def run_fast_tier(s2_cases):
     check_unicode_name()
     check_static_transform()
     check_callback_transform()
+    check_lazy_reverse_prefix()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
