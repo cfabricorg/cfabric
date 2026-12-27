@@ -31,6 +31,7 @@ static CppTU *TU;
 static IPCore *core;
 static CppVar vars[CPP_MAX_VARS];
 static int nvars;
+static int lam_collect_floor; /* -1/0 = disabled; see lambda_collect_captures */
 static int scope_base[128];
 static int nscopes;
 static CppType cur_ret;
@@ -8115,14 +8116,11 @@ static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb
                 }
             }
             int sn9 = noemit;
+            int saved_floor9 = lam_collect_floor;
+            lam_collect_floor = saved_nv9;
             noemit++;
-            int saved_caps9 = rex9->kind == CE_LAMBDA ? rex9->nlam_caps : -1;
-            int saved_sid9 = rex9->kind == CE_LAMBDA ? rex9->lam_sid : -1;
             CppValue pv9 = lower_expr(rex9);
-            if (saved_caps9 >= 0) {
-                rex9->nlam_caps = saved_caps9;
-                rex9->lam_sid = saved_sid9;
-            }
+            lam_collect_floor = saved_floor9;
             noemit = sn9;
             nvars = saved_nv9;
             cur_this_struct = saved_ts9;
@@ -16151,6 +16149,11 @@ static CppType lambda_strip_ref_type(CppType t) {
     return t;
 }
 
+/* when set (return-type deduction probes), capture collection only
+ * considers vars at or above this index: probes run with the defining
+ * function's locals present, but nested lambdas must only capture the
+ * probe's own pushed vars (this/params/ref-captures) */
+
 /* effective capture list: explicit + defaults from in-scope locals.
  * Appends defaults into e->lam_caps (capacity 64 from the parser). */
 static void lambda_collect_captures(CppExpr *e, int line) {
@@ -16168,7 +16171,9 @@ static void lambda_collect_captures(CppExpr *e, int line) {
         }
     }
     int mode = e->lam_default == 2 ? 1 : 0;
-    for (int i = cur_local_base; i < nvars; i++) {
+    int cap_floor9 = cur_local_base;
+    if (lam_collect_floor > cap_floor9) cap_floor9 = lam_collect_floor;
+    for (int i = cap_floor9; i < nvars; i++) {
         CppVar *v = &vars[i];
         if (!v->name[0] || !strcmp(v->name, "this")) continue;
         if (!strncmp(v->name, "__cf_", 5)) continue;
@@ -16353,17 +16358,11 @@ static CppType lambda_deduce_ret(CppExpr *e, int sid, int line) {
         v->off = stack_alloc(8, 8);
     }
     int saved = noemit;
+    int saved_floor9 = lam_collect_floor;
+    lam_collect_floor = saved_nvars;
     noemit++;
-    /* probing may collect captures for a nested lambda in rex using
-     * this scope's vars; roll that back so the real lowering collects
-     * captures in the nested lambda's own scope */
-    int saved_caps9 = rex->kind == CE_LAMBDA ? rex->nlam_caps : -1;
-    int saved_sid9 = rex->kind == CE_LAMBDA ? rex->lam_sid : -1;
     CppValue pv = lower_expr(rex);
-    if (saved_caps9 >= 0) {
-        rex->nlam_caps = saved_caps9;
-        rex->lam_sid = saved_sid9;
-    }
+    lam_collect_floor = saved_floor9;
     noemit = saved;
     nvars = saved_nvars;
     CppType rt = pv.type;
