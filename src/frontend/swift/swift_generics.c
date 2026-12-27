@@ -115,10 +115,10 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     if (!strcmp(name, "StringProtocol") && (kind == SW_T_STRING || kind == SW_T_SUBSTRING))
         return 1;
     if (!strcmp(name, "FixedWidthInteger") && (kind == SW_T_INT || kind == SW_T_UINT8 ||
-        kind == SW_T_UINT32 || kind == SW_T_UINT64)) return 1;
+        kind == SW_T_INT32 || kind == SW_T_UINT32 || kind == SW_T_UINT64)) return 1;
     if (!strcmp(p->protocols[proto_idx].name, "Sendable")) {
         switch (p->types[type_id].kind) {
-        case SW_T_INT: case SW_T_BOOL: case SW_T_STRING: case SW_T_UINT8: case SW_T_UINT32: case SW_T_UINT64:
+        case SW_T_INT: case SW_T_BOOL: case SW_T_STRING: case SW_T_UINT8: case SW_T_INT32: case SW_T_UINT32: case SW_T_UINT64:
         case SW_T_DOUBLE: case SW_T_FLOAT: case SW_T_CHARACTER: case SW_T_UUID: case SW_T_ACTOR:
             return 1;
         default: break;

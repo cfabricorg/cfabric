@@ -4013,6 +4013,27 @@ print(accept(source), reader.read())
     r = compiler("--lang=swift", "-e", source.replace("Sendable, Readable", "Sendable, Readable, Readable"))
     assert r.returncode != 0 and "duplicate conformance" in r.stderr, r.stderr
 
+def check_int32():
+    source = r"""final class Lock {
+    let descriptor: Int32
+    init(_ fd: Int32) { self.descriptor = fd }
+}
+let lock = Lock(-1)
+let n = Int32(-49)
+print(lock.descriptor, n < 0, Int(n / 2), -n, n % 3)
+print(Int32.min, Int32.max, Int32(UInt32(10)) + 3)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-1 true -24 49 -1\n-2147483648 2147483647 13\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid in ("-2147483649", "2147483648"):
+        r = compiler("--lang=swift", "-e", "let v: Int32 = " + invalid)
+        assert r.returncode != 0 and "out of range" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7134,6 +7155,7 @@ def run_fast_tier(s2_cases):
     check_session_shared()
     check_builtin_extension()
     check_class_conformance()
+    check_int32()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

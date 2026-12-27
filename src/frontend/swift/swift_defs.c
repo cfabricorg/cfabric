@@ -2434,7 +2434,7 @@ int sw_hashable_field(SwiftParser *p, int type) {
     case SW_T_OPTIONAL: case SW_T_VALUE_ARRAY: case SW_T_SET:
         return sw_hashable_field(p, t.inner);
     case SW_T_DICT: return sw_hashable_field(p, t.inner);
-    case SW_T_UINT32: return 1;
+    case SW_T_INT32: case SW_T_UINT32: return 1;
     case SW_T_STRUCT: return p->structs[t.ref].hashable;
     case SW_T_ENUM: return p->enums[t.ref].hashable || !p->enums[t.ref].has_payload;
     default: return sw_derivable_field(p, type, 0);
