@@ -19581,6 +19581,18 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                         av9.type.ptr == 0 && av9.type.ndims == 0)
                         implicit_copy9 = true;
                 }
+                if (!implicit_copy9 && !any_ctor) {
+                    /* aggregate parenthesized initialization */
+                    CppExpr *syn9 = cpp_alloc(sizeof(CppExpr));
+                    memset(syn9, 0, sizeof(*syn9));
+                    syn9->kind = CE_INITLIST;
+                    syn9->line = line;
+                    syn9->args = use_args;
+                    syn9->nargs = use_n;
+                    zero_fill(addr, sz, line);
+                    store_init(addr, &type, syn9, line);
+                    return;
+                }
                 if (!implicit_copy9)
                     cpp_die(line, "no matching constructor for '%s'", strct->name);
                 zero_fill(addr, sz, line);

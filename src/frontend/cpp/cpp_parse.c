@@ -11128,37 +11128,39 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     (void)flags;
 }
 
-static void parse_general_decl(void) {
-    /* deduction guide speculation: Name(params) -> Type; */
-    if (cur()->kind == TOP_IDENT && tok_at(1)->kind == TOP_LPAREN &&
-        cpp_find_class_template(cur()->text) >= 0) {
-        int gsave = tok_pos;
-        int gctidx = cpp_find_class_template(cur()->text);
-        advance(); /* name */
-        CppParam gparams[CPP_MAX_PARAMS];
-        int gnparams = 0;
-        bool gvar = false;
-        parse_params(gparams, &gnparams, &gvar);
-        if (accept_ident("const")) { /* guides have no cv */ }
-        if (accept(TOP_ARROW)) {
-            SpecFlags gfl;
-            memset(&gfl, 0, sizeof(gfl));
-            bool gdef = false;
-            CppType gret = parse_decl_type(&gfl, &gdef);
-            while (accept(TOP_STAR)) { gret.ptr++; accept_ident("const"); }
-            if (accept(TOP_LAND)) { gret.is_ref = 1; gret.ref_kind = 2; }
-            else if (accept(TOP_AMP)) { gret.is_ref = 1; gret.ref_kind = 1; }
-            apply_abstract_suffixes(&gret);
-            if (accept(TOP_SEMI) && n_ded_guides < 64) {
-                ded_guides[n_ded_guides].ctidx = gctidx;
-                ded_guides[n_ded_guides].ret = gret;
-                ded_guides[n_ded_guides].nparams = gnparams;
-                n_ded_guides++;
-                return;
-            }
-        }
-        tok_seek(gsave);
+/* Deduction guide: Name(params) -> RetType; (cursor at the name) */
+static bool try_parse_deduction_guide(void) {
+    if (cur()->kind != TOP_IDENT || tok_at(1)->kind != TOP_LPAREN) return false;
+    int gctidx = cpp_find_class_template(cur()->text);
+    if (gctidx < 0) return false;
+    int gsave = tok_pos;
+    advance(); /* class name */
+    CppParam gparams[CPP_MAX_PARAMS];
+    int gnparams = 0;
+    bool gvar = false;
+    parse_params(gparams, &gnparams, &gvar);
+    accept_ident("const");
+    if (!accept(TOP_ARROW)) { tok_seek(gsave); return false; }
+    SpecFlags gfl;
+    memset(&gfl, 0, sizeof(gfl));
+    bool gdef = false;
+    CppType gret = parse_decl_type(&gfl, &gdef);
+    while (accept(TOP_STAR)) { gret.ptr++; accept_ident("const"); }
+    if (accept(TOP_LAND)) { gret.is_ref = 1; gret.ref_kind = 2; }
+    else if (accept(TOP_AMP)) { gret.is_ref = 1; gret.ref_kind = 1; }
+    apply_abstract_suffixes(&gret);
+    if (!accept(TOP_SEMI)) { tok_seek(gsave); return false; }
+    if (n_ded_guides < 64) {
+        ded_guides[n_ded_guides].ctidx = gctidx;
+        ded_guides[n_ded_guides].ret = gret;
+        ded_guides[n_ded_guides].nparams = gnparams;
+        n_ded_guides++;
     }
+    return true;
+}
+
+static void parse_general_decl(void) {
+    if (try_parse_deduction_guide()) return;
     SpecFlags flags;
     memset(&flags, 0, sizeof(flags));
     bool defined = false;
@@ -11166,6 +11168,15 @@ static void parse_general_decl(void) {
     CppType base = parse_decl_type(&flags, &defined);
     if (tok_pos == save) cpp_die(cur()->line, "expected declaration");
     if (accept(TOP_SEMI)) return; /* standalone type definition */
+    if (base.struct_id >= 0 && P->structs[base.struct_id].is_tpl_prototype &&
+        cur()->kind == TOP_IDENT &&
+        (tok_at(1)->kind == TOP_LPAREN || tok_at(1)->kind == TOP_LBRACE)) {
+        int sv9 = tok_pos;
+        CppType ct9;
+        bool ok9 = ctad_try_decl_args(P->structs[base.struct_id].name, &ct9);
+        tok_seek(sv9);
+        if (ok9) base = ct9;
+    }
     /* out-of-line conversion operator: S::operator T(params) ... */
     if (base.struct_id >= 0 && cur()->kind == TOP_COLONCOLON &&
         tok_at(1)->kind == TOP_IDENT &&
@@ -11424,6 +11435,12 @@ static void parse_tu_items(bool in_block) {
             expect(TOP_LT, "'<' after 'template'");
             }
             if (chained_prefix) tmpl.member_param_base = chained_class_params;
+            if (try_parse_deduction_guide()) {
+                tpl_active_count = saved_tpl_count;
+                memcpy(tpl_active_names, saved_tpl_names, sizeof(saved_tpl_names));
+                memcpy(tpl_active_is_value, saved_tpl_is_value, sizeof(saved_tpl_is_value));
+                continue;
+            }
             bool handled_spec = false;
             if (is_ident("class") || is_ident("struct") || is_ident("union")) {
                 /* partial/explicit specialization of an existing class template */
