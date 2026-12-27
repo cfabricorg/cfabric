@@ -2022,6 +2022,8 @@ static CfStr collect_line(const char **src, const char *end, int *line, bool *in
     return text;
 }
 
+#include "frontend/objc/cocoa.inc"
+
 static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) {
     CF_CHECK_STACK();
     const char *p = src;
@@ -2275,7 +2277,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
 #ifdef CF_EMBED
                 required = true;
 #endif
-                if (!(g_cf.objc_mode && cf_str_eq(name, CF_STR_LIT("Foundation/Foundation.h"))) &&
+                if (!(g_cf.objc_mode && (cf_str_eq(name, CF_STR_LIT("Foundation/Foundation.h")) || objc_framework_header(name))) &&
                     !include_file(name, dir, quoted, depth, line - 1) &&
                     !cf_pp_inject_virtual_header(name) && required)
                     cf_die(line - 1, quoted ? "cannot open included file \"%.*s\""
@@ -3009,6 +3011,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     memset(s_literal_dedup, 0, sizeof(s_literal_dedup));
 
     if (g_cf.objc_mode) {
+        g_cf.objc_appkit = g_cf.objc_webkit = false;
         DEFINE_MACRO("__OBJC__", "1");
         DEFINE_MACRO("NSUTF8StringEncoding", "4UL");
         DEFINE_MACRO("YES", "1");

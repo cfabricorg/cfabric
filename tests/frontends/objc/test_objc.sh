@@ -268,3 +268,6 @@ for arch in arm64 x86_64; do
     otool -L "$dir/$arch" | grep -q 'Foundation.framework'
     if [ "$arch" = "$(uname -m)" ]; then "$dir/$arch"; fi
 done
+
+"$cf" --objc-compiler=cfabric --linker=cfabric -o "$dir/cocoa" tests/frontends/objc/cocoa.m
+"$dir/cocoa"
