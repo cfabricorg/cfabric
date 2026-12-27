@@ -339,12 +339,16 @@ SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
     return sw_void_value();
 }
 
-SwVal sw_value_array_remove(SwiftParser *p, SwVal v, int line) {
+SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line) {
     if (!sw_mutable_collection(p, v)) sw_die(line, "remove requires a mutable array");
     sw_expect_sym(p, "(");
-    sw_expect_word(p, "at");
-    sw_expect_sym(p, ":");
-    SwVal index = sw_expr(p, 1);
+    SwVal index = {.type = SW_TYPE_INT, .n = 1};
+    if (!strcmp(name, "remove")) {
+        sw_expect_word(p, "at");
+        sw_expect_sym(p, ":");
+        index = sw_expr(p, 1);
+    } else if (!strcmp(name, "removeFirst")) index.w[0] = sw_const(0);
+    else index.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1), WIRE_NONE, 0);
     sw_expect_sym(p, ")");
     uint16_t i = sw_value_array_index(p, v, index, line);
     int elem = p->types[v.type].inner;
