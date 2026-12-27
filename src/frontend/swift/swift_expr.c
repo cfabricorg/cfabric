@@ -6393,6 +6393,26 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_stream_member(p, v, field, line);
             continue;
         }
+        if ((v.type == SW_TYPE_INT || sw_fixed_integer(p, v.type)) &&
+            (!strcmp(field, "leadingZeroBitCount") || !strcmp(field, "trailingZeroBitCount") ||
+             !strcmp(field, "nonzeroBitCount") || !strcmp(field, "bitWidth"))) {
+            SwTKind kind = p->types[v.type].kind;
+            int width = kind == SW_T_UINT8 ? 8 : kind == SW_T_INT32 || kind == SW_T_UINT32 ? 32 : 64;
+            uint16_t bits = v.w[0], count;
+            if (kind == SW_T_INT32)
+                bits = sw_node(OP_AND, FLAG_PURE, 0, bits, sw_const(UINT32_MAX), WIRE_NONE, 0);
+            if (!strcmp(field, "bitWidth")) count = sw_const(width);
+            else {
+                int op = field[0] == 'l' ? OP_CLZ : field[0] == 't' ? OP_CTZ : OP_POPCNT;
+                if (width < 64 && op == OP_CTZ)
+                    bits = sw_node(OP_OR, FLAG_PURE, 0, bits, sw_const(INT64_C(1) << width), WIRE_NONE, 0);
+                count = sw_node(op, FLAG_PURE | FLAG_NONNEG, 0, bits, WIRE_NONE, WIRE_NONE, 0);
+                if (width < 64 && op == OP_CLZ)
+                    count = sw_node(OP_SUB, FLAG_PURE, 0, count, sw_const(64 - width), WIRE_NONE, 0);
+            }
+            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {count}};
+            continue;
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_UINT64 || p->types[v.type].kind == SW_T_INT64 ||
             v.type == SW_TYPE_INT) && (!strcmp(field, "bigEndian") || !strcmp(field, "littleEndian") ||
             !strcmp(field, "byteSwapped"))) {
