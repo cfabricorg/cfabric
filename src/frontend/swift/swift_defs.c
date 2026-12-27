@@ -3018,8 +3018,10 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "array fields are not in the S6a subset");
             if (sw_is_string(p, ftype))
                 sw_die(fline, "string fields are not in the S7a subset");
-            if (sw_optional_aggregate_leaf(p, ftype) >= 0)
-                sw_die(fline, "optional String/array fields in actors are not in the S11a subset");
+            int leaf = sw_optional_aggregate_leaf(p, ftype);
+            if (leaf >= 0 && (!sw_is_string(p, leaf) || (g_cf.cli_flags & CLI_VERILOG)))
+                sw_die(fline, "optional aggregate actor fields require native strings");
+            if (!is_let && sw_is_optional(p, ftype)) ac->has_default[ac->nfields] = 1;
             int fi = ac->nfields++;
             snprintf(ac->fields[fi].name, sizeof(ac->fields[fi].name), "%s", fname);
             ac->fields[fi].type = ftype;

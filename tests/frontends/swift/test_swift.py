@@ -793,6 +793,31 @@ print(await a.online(), await b.online())
     assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_actor_optional_strings():
+    source = """actor Template {
+    var brief: String?
+    var previous: String??
+    func update(_ text: String) {
+        self.previous = .some(brief)
+        self.brief = text
+    }
+    func reset() { self.brief = nil }
+    func read() -> String { brief ?? "empty" }
+    func last() -> String { (previous ?? nil) ?? "none" }
+}
+let t = Template()
+print(await t.read())
+await t.update("one")
+print(await t.last())
+await t.update("two")
+print(await t.read(), await t.last())
+await t.reset()
+print(await t.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "empty\nnone\ntwo one\nempty\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3734,6 +3759,7 @@ def run_fast_tier(s2_cases):
     check_wide_actor()
     check_optional_actor_caches()
     check_actor_struct_defaults()
+    check_actor_optional_strings()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -4061,10 +4087,6 @@ def run_fast_tier(s2_cases):
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
         ("actor A { func f() -> String { return \"x\" } }; let a = A(); async let r = a.f()",
          "async let requires a nonthrowing Int actor result"),
-        ("actor A { var s: String??; init() { self.s = nil } }; print(1)",
-         "optional String/array fields in actors are not in the S11a subset"),
-        ("actor A { var s: String?; init() { self.s = nil } }; print(1)",
-         "optional String/array fields in actors are not in the S11a subset"),
         ("actor A { var s: String; init() { self.s = \"a\" } }; print(1)",
          "string fields are not in the S7a subset"),
         ("let t = (\"a\", 1); print(1)",

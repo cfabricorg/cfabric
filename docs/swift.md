@@ -530,8 +530,8 @@ S2 additions:
   fallbacks, and printing quotes nested String payloads. S12a extends this to
   arbitrary nested optional chains (`String??`, `[Int]??`, including
   `.some(nil)`/`.some(.some(v))`, nested bindings and equality) with recursive
-  tag storage and payload copy masks; optional aggregate fields in actors
-  remain diagnosed.
+  tag storage and payload copy masks. Native actors also support optional
+  string fields. Assignments snapshot the live bytes in the field arena.
 - flattened value-semantics structs: `struct Point { var x: Int; var y: Int }`,
   memberwise initializer `Point(x: 1, y: 2)` (labels or positional),
   field read and nested field assignment (`p.x = 5`, `r.a.x = 7`),
@@ -1056,7 +1056,7 @@ use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
 Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
-optional aggregate actor fields, array parameters or non-Int results in actor
+optional [Int] actor fields, array parameters or non-Int results in actor
 methods, rvalue field mutation, `inout` parameters on methods or aggregate
 fields, arrays in actor programs, array element compound assignment, string
 methods beyond the S7e set and Unicode strings,
