@@ -391,7 +391,7 @@ struct SwVar {
     int is_pending;
     int pending_id;
     SwSave local_function;
-    int expanding, is_defer;
+    int expanding, is_defer, local_type;
     int owns_refs, actor_field;
     int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
@@ -1248,6 +1248,7 @@ void sw_validate_conformance(SwiftParser *p, const char *kind, const char *name,
 void sw_validate_all_conformers(SwiftParser *p);
 void sw_enum_def(SwiftParser *p);
 void sw_struct_def(SwiftParser *p);
+void sw_local_struct(SwiftParser *p);
 void sw_skip_block(SwiftParser *p);
 void sw_skip_definition(SwiftParser *p);
 int sw_current_def_is_generic_type(SwiftParser *p);

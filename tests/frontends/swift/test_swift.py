@@ -11968,6 +11968,28 @@ print((try? attempt()) == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_local_record():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func read() throws -> Int {
+    struct Row: Decodable { let value: Int }
+    return try JSONDecoder().decode(Row.self, from: Data(#"{"value":7}"#.utf8)).value
+}
+func label() -> String {
+    struct Row { let value: String }
+    return Row(value: "ok").value
+}
+print(try! read(), label())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7 ok\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15519,6 +15541,7 @@ def run_fast_tier(s2_cases):
     check_return_callback()
     check_nested_dictionary_write()
     check_extended_lifetime()
+    check_local_record()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

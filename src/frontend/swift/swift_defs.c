@@ -2169,7 +2169,7 @@ static void sw_dynamic_subscript(SwiftParser *p, SwStruct *sd) {
     (void)sw_accept_sym(p, ";");
 }
 
-void sw_struct_def(SwiftParser *p) {
+static void sw_parse_struct_def(SwiftParser *p, int local) {
     int dynamic = p->dynamic_lookup;
     p->dynamic_lookup = 0;
     int line = p->lex.t.line;
@@ -2177,7 +2177,8 @@ void sw_struct_def(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
     char sname[48];
     int outer = p->type_scope;
-    if (outer) sw_static_name(sname, sizeof(sname), sw_scope_name(p), &p->lex.t);
+    if (local) snprintf(sname, sizeof(sname), "#local%d", p->struct_count);
+    else if (outer) sw_static_name(sname, sizeof(sname), sw_scope_name(p), &p->lex.t);
     else snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
     if (sw_struct_find(p, sname) || sw_enum_find(p, sname) ||
         sw_class_find(p, sname) || sw_protocol_find(p, sname) ||
@@ -2185,7 +2186,7 @@ void sw_struct_def(SwiftParser *p) {
         sw_die(line, "duplicate type '%s'", sname);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-        if (outer) sw_die(line, "nested generic structs are unsupported");
+        if (outer || local) sw_die(line, "nested generic structs are unsupported");
         sw_declare_generic_type(p, 1, sname, line);
         return;
     }
@@ -2287,6 +2288,37 @@ void sw_struct_def(SwiftParser *p) {
     (void)sw_accept_sym(p, ";");
     p->type_scope = outer;
 }
+
+void sw_struct_def(SwiftParser *p) {
+    sw_parse_struct_def(p, 0);
+}
+
+/* Retain a unique layout for generated coding helpers. Only the binding
+ * of its source name disappears when the enclosing block exits. */
+void sw_local_struct(SwiftParser *p) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    int index = p->struct_count;
+    sw_parse_struct_def(p, 1);
+    SwStruct *sd = &p->structs[index];
+    if (sd->nmethods || sd->initializers || sd->encoder_body.line)
+        sw_die(sd->decl_line, "local structs require stored fields only");
+    sw_layout_struct(p, sd);
+    for (int i = 0; i < sd->nproto; i++) {
+        const char *name = p->protocols[sd->protos[i]].name;
+        if (sw_encoding_protocol(name)) sd->codable = 1;
+        if (!strcmp(name, "Decodable") || !strcmp(name, "Codable")) sd->decodable = 1;
+        if (!strcmp(name, "Equatable") || sd->hashable) sd->equatable = 1;
+    }
+    sw_derive_struct(p, sd);
+    if (p->var_count >= SW_MAX_VARS) sw_die(sd->decl_line, "too many local bindings");
+    SwVar *binding = &p->vars[p->var_count++];
+    memset(binding, 0, sizeof(*binding));
+    binding->type = SW_TYPE_VOID;
+    binding->local_type = sd->type_id;
+    snprintf(binding->name, sizeof(binding->name), "%s", look.t.text);
+}
+
 
 
 

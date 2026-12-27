@@ -127,6 +127,10 @@ static int sw_lexical_alias(SwiftParser *p, const char *name) {
 }
 
 int sw_named_type(SwiftParser *p, const char *name) {
+    for (unsigned i = p->var_count; i > 0; i--) {
+        SwVar *binding = &p->vars[i - 1];
+        if (binding->local_type && !strcmp(binding->name, name)) return binding->local_type;
+    }
     int alias = sw_lexical_alias(p, name);
     if (alias >= 0) return alias;
     char scoped[48];
@@ -1813,7 +1817,7 @@ void sw_lv_store_value(SwiftParser *p, SwVal lv, SwVal value, int line) {
 
 SwVar *sw_find_var(SwiftParser *p, const char *name) {
     for (unsigned i = p->var_count; i > 0; i--)
-        if (strcmp(p->vars[i - 1].name, name) == 0) return &p->vars[i - 1];
+        if (!p->vars[i - 1].local_type && strcmp(p->vars[i - 1].name, name) == 0) return &p->vars[i - 1];
     return NULL;
 }
 

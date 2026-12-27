@@ -2357,6 +2357,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         return;
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "struct")) {
+        sw_local_struct(p);
+        return;
+    }
     if (tok.kind == SW_ID && !strcmp(tok.text, "func")) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID) sw_die(tok.line, "expected local function name");
