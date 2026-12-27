@@ -3171,6 +3171,20 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__riscv", "1");
         DEFINE_MACRO("__riscv_xlen", "64");
         if (g_cf.cli_flags & CLI_ZBB) DEFINE_MACRO("__riscv_zbb", "1");
+    } else if (g_cf.target_arch == ARCH_LOONGARCH64) {
+        DEFINE_MACRO("__loongarch__", "1");
+        DEFINE_MACRO("__loongarch64", "1");
+        DEFINE_MACRO("__loongarch_grlen", "64");
+        DEFINE_MACRO("__loongarch_frlen", "64");
+        DEFINE_MACRO("__loongarch_lp64", "1");
+        DEFINE_MACRO("__loongarch_double_float", "1");
+        DEFINE_MACRO("__loongarch_hard_float", "1");
+        DEFINE_MACRO("__SIZEOF_INT__", "4");
+        DEFINE_MACRO("__SIZEOF_LONG__", "8");
+        DEFINE_MACRO("__SIZEOF_POINTER__", "8");
+        DEFINE_MACRO("__SIZEOF_SIZE_T__", "8");
+        DEFINE_MACRO("__ORDER_LITTLE_ENDIAN__", "1234");
+        DEFINE_MACRO("__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__");
     } else if (g_cf.target_arch == ARCH_S390X) {
         DEFINE_MACRO("__s390__", "1");
         DEFINE_MACRO("__s390x__", "1");

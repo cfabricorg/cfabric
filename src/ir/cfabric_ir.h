@@ -248,6 +248,7 @@
 #define ARCH_6809         23  /* Motorola 6809: 16-bit big-endian, Vectrex */
 #define ARCH_SH2          24  /* Hitachi SuperH SH-2 (SH7604): 32-bit big-endian ILP32 */
 #define ARCH_AVR          25  /* AVR5, ATmega328P */
+#define ARCH_LOONGARCH64  26  /* LoongArch LA64, LP64D */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -2440,6 +2441,7 @@ void     cf_bitstream_emit_68k(void);
 void     cf_bitstream_emit_sh2(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
+void     cf_bitstream_emit_loongarch64(void);
 void     cf_bitstream_emit_avr(void);
 void     cf_bitstream_emit_6809(void);
 void     cf_bitstream_emit_arm32(void);

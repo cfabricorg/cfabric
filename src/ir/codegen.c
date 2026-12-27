@@ -335,6 +335,8 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
             cf_bitstream_emit_mips32();
         } else if (g_cf.target_arch == ARCH_OR1K) {
             cf_bitstream_emit_or1k();
+        } else if (g_cf.target_arch == ARCH_LOONGARCH64) {
+            cf_bitstream_emit_loongarch64();
         } else if (g_cf.target_arch == ARCH_S390X) {
             cf_bitstream_emit_s390x();
         } else if (g_cf.target_arch == ARCH_XTENSA) {

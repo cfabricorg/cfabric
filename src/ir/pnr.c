@@ -1395,7 +1395,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 active_fp_comb[n_active_fp_comb++] = REG_MAKE_FP(r);
         }
     } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_65816 ||
-               target_arch == ARCH_6809 || target_arch == ARCH_AVR ||
+               target_arch == ARCH_6809 || target_arch == ARCH_AVR || target_arch == ARCH_LOONGARCH64 ||
                target_arch == ARCH_M68K ||
                target_arch == ARCH_SH2 ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
@@ -2421,7 +2421,8 @@ ppc_spill_only:;
 
 void cf_pnr_allocate(int target_arch) {
     s_pnr_fp_pair_double = (target_arch != ARCH_ARM64 && target_arch != ARCH_X64 &&
-                            target_arch != ARCH_RV64 && target_arch != ARCH_S390X);
+                            target_arch != ARCH_RV64 && target_arch != ARCH_S390X &&
+                            target_arch != ARCH_LOONGARCH64);
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         IPCore *core = &g_cf.cores[c];
         if (core->state == CF_CORE_PRUNED || !cf_core_has_body(core)) continue;
