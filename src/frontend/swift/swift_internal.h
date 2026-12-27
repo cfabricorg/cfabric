@@ -1020,6 +1020,7 @@ int sw_array_type(SwiftParser *p, int elem, int line);
 int sw_set_type(SwiftParser *p, int elem, int line);
 int sw_set_insert_type(SwiftParser *p, int elem, int line);
 SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line);
+SwVal sw_set_disjoint(SwiftParser *p, SwVal set, SwVal other, int line);
 SwVal sw_set_union(SwiftParser *p, SwVal set, SwVal other, int line);
 SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line);
 int sw_any_payload(SwiftParser *p, int type);

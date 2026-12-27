@@ -2494,18 +2494,23 @@ SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) 
 
 /* Compact unique keys into one fresh block. Value arrays already own
  * immutable snapshots of their elements. */
-static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int line);
+static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int disjoint, int line);
+
+SwVal sw_set_disjoint(SwiftParser *p, SwVal set, SwVal other, int line) {
+    return sw_extend_set(p, set.type, &set, other, 1, line);
+}
 
 SwVal sw_set_union(SwiftParser *p, SwVal set, SwVal other, int line) {
-    return sw_extend_set(p, set.type, &set, other, line);
+    return sw_extend_set(p, set.type, &set, other, 0, line);
 }
 
 SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line) {
-    return sw_extend_set(p, type, NULL, array, line);
+    return sw_extend_set(p, type, NULL, array, 0, line);
 }
 
-static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int line) {
+static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int disjoint, int line) {
     if (array.type == SW_TYPE_EMPTY_ARRAY) {
+        if (disjoint) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(1)}};
         if (prefix) return *prefix;
         if (type < 0) sw_die(line, "cannot infer Set element type");
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
@@ -2520,13 +2525,17 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     int stride = sw_type_nvals(p, elem);
     int source_stride = stride + (input.kind == SW_T_KEYS ? sw_type_nvals(p, input.inner) : 0);
     uint16_t initial = prefix ? prefix->w[1] : sw_const(0);
-    uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, initial, array.w[1], WIRE_NONE, 0);
-    uint16_t words = sw_element_offset(capacity, stride);
-    words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), capacity, 0);
-    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    uint16_t base;
+    if (disjoint) base = prefix->w[0];
+    else {
+        uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, initial, array.w[1], WIRE_NONE, 0);
+        uint16_t words = sw_element_offset(capacity, stride);
+        words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), capacity, 0);
+        base = sw_field_arena_alloc_words(p, words, line);
+    }
     unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
     sw_write_slot(index, sw_const(0));
-    if (prefix) sw_array_copy_dynamic(p, base, prefix->w[0], sw_element_offset(initial, stride), line);
+    if (prefix && !disjoint) sw_array_copy_dynamic(p, base, prefix->w[0], sw_element_offset(initial, stride), line);
     sw_write_slot(count, initial);
     uint32_t loop = cf_new_label(line), next = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
@@ -2540,15 +2549,23 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     uint16_t n = sw_read_slot(count);
     SwVal set = {.type = type, .n = 2, .w = {base, n}};
     uint16_t found = sw_dict_access(p, set, key, NULL, line).w[0];
-    sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
-    uint16_t dst = sw_array_elem_addr(p, base, sw_element_offset(n, stride), line);
-    for (int j = 0; j < stride; j++)
-        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, key.w[j], j*8);
-    sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    if (disjoint) {
+        sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
+    } else {
+        sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
+        uint16_t dst = sw_array_elem_addr(p, base, sw_element_offset(n, stride), line);
+        for (int j = 0; j < stride; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, key.w[j], j*8);
+        sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    }
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    if (disjoint) {
+        uint16_t exhausted = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, sw_read_slot(index), array.w[1], WIRE_NONE, 0);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {exhausted}};
+    }
     set.w[1] = sw_read_slot(count);
     return set;
 }

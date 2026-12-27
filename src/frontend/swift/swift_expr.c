@@ -5251,6 +5251,15 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_value_array_insert(p, v, !strcmp(field, "insert"), line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "isDisjoint")) {
+            sw_expect_sym(p, "(");
+            sw_expect_word(p, "with");
+            sw_expect_sym(p, ":");
+            SwVal other = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            v = sw_set_disjoint(p, v, other, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "union")) {
             sw_expect_sym(p, "(");
             SwVal other = sw_expr(p, 1);
