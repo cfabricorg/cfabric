@@ -2568,6 +2568,8 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_DURATION && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, ".")) return sw_duration(p, p->lex.t.line);
     if (sw_is_struct(p, type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
@@ -3051,6 +3053,7 @@ SwVal sw_primary(SwiftParser *p) {
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
             return sw_int_to_string(p, w, 0, sline);
         }
+        if (!strcmp(tok.text, "Duration") && !sw_find_var(p, tok.text)) return sw_duration(p, line);
         if (cf_target_darwin() && !strcmp(tok.text, "ContinuousClock")) {
             if (sw_accept_sym(p, "(")) {
                 sw_expect_sym(p, ")");
@@ -5092,6 +5095,16 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (!left_time || !right_time || (!is_order && !is_eq))
             sw_die(line, "unsupported ContinuousClock.Instant operation");
     }
+    if ((left.type >= 0 && p->types[left.type].kind == SW_T_DURATION) ||
+        (right.type >= 0 && p->types[right.type].kind == SW_T_DURATION)) {
+        if (left.type != right.type) sw_die(line, "expected two Duration values");
+        if (!strcmp(op, "+") || !strcmp(op, "-")) {
+            uint16_t sum = sw_node(*op == '+' ? OP_ADD : OP_SUB, FLAG_PURE, 0,
+                                   left.w[0], right.w[0], WIRE_NONE, 0);
+            return (SwVal){.type = left.type, .n = 1, .w = {sum}};
+        }
+        if (!is_order && !is_eq) sw_die(line, "unsupported Duration operation");
+    }
     int single = left.type == SW_TYPE_FLOAT || right.type == SW_TYPE_FLOAT;
     int fp = single || left.type == SW_TYPE_DOUBLE || right.type == SW_TYPE_DOUBLE;
     if (fp) {
@@ -5316,8 +5329,9 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
             left = sw_short_circuit(p, left, op.text, prec, op.line);
             continue;
         }
-        int duration = left.type >= 0 && p->types[left.type].kind == SW_T_INSTANT &&
-                       (!strcmp(op.text, "+") || !strcmp(op.text, "-")) &&
+        int duration = left.type >= 0 && (p->types[left.type].kind == SW_T_DURATION ||
+                       (p->types[left.type].kind == SW_T_INSTANT &&
+                        (!strcmp(op.text, "+") || !strcmp(op.text, "-")))) &&
                        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
         SwVal right = duration ? sw_duration(p, op.line) :
                       sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);

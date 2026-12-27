@@ -162,6 +162,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Float")) return SW_TYPE_FLOAT;
     if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
     if (!strcmp(name, "UInt8")) return sw_type_intern(p, SW_T_UINT8, 0, 0);
+    if (!strcmp(name, "Duration")) return sw_type_intern(p, SW_T_DURATION, 0, 0);
     if (!strcmp(name, "Int64")) return sw_type_intern(p, SW_T_INT64, 0, 0);
     if (!strcmp(name, "Int32")) return sw_type_intern(p, SW_T_INT32, 0, 0);
     if (!strcmp(name, "UInt32") || (p->imports_power &&

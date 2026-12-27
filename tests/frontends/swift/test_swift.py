@@ -5851,6 +5851,23 @@ print(Int(Int64("-42")!))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_duration_units():
+    source = r"""func adjusted(_ timeout: Duration) -> Duration {
+    return timeout - .milliseconds(50)
+}
+let delay: Duration = .seconds(1)
+print(adjusted(delay) == .microseconds(950000))
+print(Duration.nanoseconds(-1) < .seconds(0))
+print(delay + .seconds(1) == .milliseconds(2000))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9075,6 +9092,7 @@ def run_fast_tier(s2_cases):
     check_iso_style()
     check_custom_date()
     check_signed64()
+    check_duration_units()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
