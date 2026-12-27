@@ -9962,6 +9962,23 @@ print(String(field.dropFirst().dropLast()))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_iterate_string():
+    source = r"""for flag in "-aéb".dropFirst() {
+    switch flag {
+    case "é": continue
+    default: print(String(flag))
+    }
+}
+for letter in "🙂" { print(String(letter)) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "a\nb\n🙂\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13418,6 +13435,7 @@ def run_fast_tier(s2_cases):
     check_character_predicate()
     check_int32_parse()
     check_substring_prefix()
+    check_iterate_string()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

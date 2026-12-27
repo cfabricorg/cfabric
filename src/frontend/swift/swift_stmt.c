@@ -1171,6 +1171,8 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* switch */
     SwVal scrut = sw_expr(p, 1);
+    if (scrut.type >= 0 && (p->types[scrut.type].kind == SW_T_CHARACTER ||
+        p->types[scrut.type].kind == SW_T_SUBSTRING)) scrut.type = SW_TYPE_STRING;
     if (scrut.type < 0)
         sw_die(line, "switch value has no type");
     if (scrut.n < 1 || sw_is_struct(p, scrut.type))
@@ -1518,7 +1520,8 @@ void sw_for(SwiftParser *p) {
     int backwards = iter.type >= 0 && p->types[iter.type].kind == SW_T_REVERSED_ARRAY;
     int typed = backwards || enumerated || dict || slice || (iter.type >= 0 && (p->types[iter.type].kind == SW_T_VALUE_ARRAY ||
                                    p->types[iter.type].kind == SW_T_SET));
-    if (sw_is_array(p, iter.type) || values || data || typed) {
+    int text = sw_is_string(p, iter.type) || (iter.type >= 0 && p->types[iter.type].kind == SW_T_SUBSTRING);
+    if (sw_is_array(p, iter.type) || values || data || typed || text) {
         if (iter.n != (slice ? 3 : 2)) sw_die(line, "malformed array in for loop");
         unsigned idx_slot = sw_new_slot(p->core);
         sw_write_slot(idx_slot, slice ? iter.w[2] : sw_const(0));
@@ -1538,7 +1541,19 @@ void sw_for(SwiftParser *p) {
         sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
                 (int32_t)end_label);
         unsigned before_bind = p->var_count;
-        if (pat.nodes[root].kind != 2) {
+        uint16_t after = WIRE_NONE;
+        if (text) {
+            uint16_t addr = sw_array_elem_addr(p, iter.w[0], idx, line);
+            uint16_t lead = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+            after = sw_utf8_next(idx, lead);
+            if (pat.nodes[root].kind != 2) {
+                int type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+                uint16_t count = sw_node(OP_SUB, FLAG_PURE, 0, after, idx, WIRE_NONE, 0);
+                SwVal item = {.type = type, .n = 2, .w = {addr, count}};
+                sw_bind_pattern(p, &pat, root, item, type, line);
+                for (unsigned j = before_bind; j < p->var_count; j++) p->vars[j].is_var = mutable;
+            }
+        } else if (pat.nodes[root].kind != 2) {
             int type = (values || typed) ? p->types[iter.type].inner : SW_TYPE_INT;
             if (dict) {
                 int types[] = {p->types[iter.type].ref, type};
@@ -1576,7 +1591,7 @@ void sw_for(SwiftParser *p) {
         p->var_count = before_bind;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)p->continue_labels[p->break_depth]);
-        uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
+        uint16_t next = text ? after : sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
                                 WIRE_NONE, 0);
         sw_write_slot(idx_slot, next);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
