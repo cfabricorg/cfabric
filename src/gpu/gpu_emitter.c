@@ -999,6 +999,7 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
     }
     case OP_EXTERN_CALL: {
         const ExternFn *ef = &g_cf.externs[n->imm];
+        if (s_ptx && emit_ptx_libcall(idx, n, ef->name)) return;
         if (s_ptx && emit_ptx_builtin(idx, n, ef->name)) return;
         if (s_ptx && is_printf_call(n)) {
             emit_ptx_printf_call(idx, n->aux);
@@ -1802,6 +1803,7 @@ void cf_gpu_emit_source(void) {
     select_entry_core();
     if (s_ptx) {
         unsigned sm = 70;
+        bool alloc = false, release = false;
         s_ptx_shared = s_ptx_local = false;
         for (unsigned c = 0; c < g_cf.core_count; c++) {
             if (!s_emit_core[c]) continue;
@@ -1811,6 +1813,9 @@ void cf_gpu_emit_source(void) {
                 if (n->op == OP_STACK_ADDR && !(n->flags & FLAG_DEAD)) s_ptx_local = true;
                 if (n->op != OP_EXTERN_CALL || (n->flags & FLAG_DEAD)) continue;
                 const char *name = g_cf.externs[n->imm].name;
+                if (!strcmp(name, "malloc")) alloc = true;
+                if (!strcmp(name, "free")) release = true;
+                if (!strcmp(name, "tanhf") && sm < 75) sm = 75;
                 if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;
                 if (!strncmp(name, "cf_cuda_mma_", 12) || !strcmp(name, "cf_cuda_to_bf16") ||
                     !strcmp(name, "cf_cuda_pack_bf16") || !strcmp(name, "cf_cuda_pack_f16")) sm = 80;
@@ -1818,6 +1823,8 @@ void cf_gpu_emit_source(void) {
         }
         gpu_printf("// CFabric PTX - generated, do not edit\n");
         gpu_printf(".version 7.0\n.target sm_%u\n.address_size 64\n\n", sm);
+        if (alloc) gpu_printf(".extern .func (.param .b64 p) malloc(.param .b64 size);\n");
+        if (release) gpu_printf(".extern .func free(.param .b64 p);\n");
         if (g_cf.str_used) {
             gpu_printf(".global .align 8 .b8 cf_strings[%u] = {\n", g_cf.str_used);
             for (uint32_t i = 0; i < g_cf.str_used; i++) {

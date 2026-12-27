@@ -364,3 +364,46 @@ static void ptx_registers(const IPCore *core) {
     s_cur_core = (unsigned)(core - g_cf.cores);
     s_num_params = core->num_params;
 }
+
+static bool emit_ptx_libcall(uint32_t idx, const Node *n, const char *name) {
+    if (idx < n->aux || !n->aux || n->aux > 3) return false;
+    Node op = *n;
+    uint16_t args[3] = {WIRE_NONE, WIRE_NONE, WIRE_NONE};
+    for (unsigned j = 0; j < n->aux; j++) {
+        const Node *arg = &g_cf.nodes[idx - n->aux + j];
+        if (arg->op != OP_ARG || arg->in0 == WIRE_NONE) return false;
+        args[j] = arg->in0;
+    }
+    op.in0 = args[0];
+    op.in1 = args[1];
+    op.in2 = args[2];
+    if (n->aux == 1 && (!strcmp(name, "malloc") || !strcmp(name, "free"))) {
+        gpu_printf("  {\n    .param .b64 ptr;\n    st.param.b64 [ptr], %%r%u;\n", args[0]);
+        if (!strcmp(name, "malloc"))
+            gpu_printf("    .param .b64 allocation;\n    call (allocation), malloc, (ptr);\n"
+                       "    ld.param.b64 %%r%u, [allocation];\n", idx);
+        else gpu_printf("    call free, (ptr);\n");
+        gpu_printf("  }\n");
+        return true;
+    }
+    if (n->aux == 3 && (!strcmp(name, "fma") || !strcmp(name, "fmaf"))) {
+        op.op = OP_DSP_FMADD;
+        emit_ptx_float(idx, &op);
+        return true;
+    }
+    if (n->aux != 1 || !is_f32(idx) || !is_f32(args[0])) return false;
+    const char *ins = !strcmp(name, "expf") || !strcmp(name, "exp2f") ? "ex2.approx.f32" :
+                      !strcmp(name, "logf") || !strcmp(name, "log2f") ? "lg2.approx.f32" :
+                      !strcmp(name, "sinf") ? "sin.approx.f32" :
+                      !strcmp(name, "cosf") ? "cos.approx.f32" :
+                      !strcmp(name, "tanhf") ? "tanh.approx.f32" :
+                      !strcmp(name, "ceilf") ? "cvt.rpi.f32.f32" :
+                      !strcmp(name, "truncf") ? "cvt.rzi.f32.f32" : NULL;
+    if (!ins) return false;
+    gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", args[0]);
+    if (!strcmp(name, "expf")) gpu_printf("  mul.rn.f32 %%t0, %%t0, 0f3fb8aa3b;\n");
+    gpu_printf("  %s %%t0, %%t0;\n", ins);
+    if (!strcmp(name, "logf")) gpu_printf("  mul.rn.f32 %%t0, %%t0, 0f3f317218;\n");
+    gpu_printf("  cvt.u64.u32 %%r%u, %%t0;\n", idx);
+    return true;
+}

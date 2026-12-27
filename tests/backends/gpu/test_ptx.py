@@ -6,6 +6,12 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "math": ("""#include <math.h>
+        float f(float x) { return expf(x) + logf(x) + tanhf(x); }""",
+        ["ex2.approx.f32", "lg2.approx.f32", "tanh.approx.f32"]),
+    "heap": ("""#include <stdlib.h>
+        int f(int n) { int *p = malloc(n*4); p[0] = n; int a = *p; free(p); return a; }""",
+        ["call (allocation), malloc", "call free"]),
     "recursive": ("long fib(long n){if(n<2)return n;return fib(n-1)+fib(n-2);}",
                   [".func", "call (", "%result"]),
     "atomic": ("""int f(int *g, int *expected) {
