@@ -2376,8 +2376,17 @@ static bool parse_static_address(GlobalInit *init, CType *type, bool addressed, 
         expect_tok(TOK_QUEST, "'?' in constant conditional expression");
         GlobalInit yes = *init, no = *init;
         CType yes_type = {0}, no_type = {0};
+        uint32_t yes_start = cf_token_pos;
         if (!parse_static_address(&yes, &yes_type, false, false, evaluate && take_yes))
             yes.val = (int64_t)parse_const_cond(evaluate && take_yes).bits;
+        else if (!yes.sym_kind && peek_kind() != TOK_COLON) {
+            /* Numeric yes-branch remnant (`(0 ? 0 : 5) + 1`): the paren
+             * branch handed back for a binary continuation, which only
+             * the const parser can consume; rewind and reparse so the
+             * ':' check below sees the real terminator. */
+            cf_token_pos = yes_start;
+            yes.val = (int64_t)parse_const_cond(evaluate && take_yes).bits;
+        }
         expect_tok(TOK_COLON, "':' in constant conditional expression");
         if (!parse_static_address(&no, &no_type, false, false, evaluate && !take_yes))
             no.val = (int64_t)parse_const_cond(evaluate && !take_yes).bits;

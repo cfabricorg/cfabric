@@ -658,10 +658,15 @@ void cf_parse_pointer_stars(CType *type, DeclAttributes *attrs) {
      * `static void *__used __section(".discard.addressable") name` form.
      * Groups after a non-final star apply to the intermediate pointer
      * type, not the object, so they are discarded (as GCC does). */
+    while (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_gs")) ||
+           tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_fs")))
+        cf_token_pos++;
     while (peek_kind() == TOK_STAR) {
         cf_token_pos++;
         *type = addr_of_type(*type);
-        while (is_type_qualifier(peek_kind()) || peek_kind() == TOK_KW_ATOMIC) {
+        while (is_type_qualifier(peek_kind()) || peek_kind() == TOK_KW_ATOMIC ||
+               tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_gs")) ||
+               tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_fs"))) {
             if (peek_kind() == TOK_KW_ATOMIC) qualify_atomic(type);
             if (peek_kind() == TOK_KW_VOLATILE) cf_qualify_volatile(type);
             if (peek_kind() == TOK_KW_CONST) cf_qualify_const(type);
@@ -1351,6 +1356,11 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
         if (k == TOK_KW_STATIC) { if (out_is_static) *out_is_static = true; cf_token_pos++; continue; }
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("auto"))) { cf_token_pos++; continue; }
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__extension__"))) { cf_token_pos++; continue; }
+        /* Named address-space qualifiers (GCC __seg_gs/__seg_fs): the
+         * kernel percpu headers emit them inside typeof() type names
+         * under CONFIG_SMP + CONFIG_CC_HAS_NAMED_AS. Treat as no-ops. */
+        if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_gs")) ||
+            tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_fs"))) { cf_token_pos++; continue; }
         if (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("constexpr"))) {
             cf_token_pos++;
             continue;

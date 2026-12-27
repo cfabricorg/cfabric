@@ -2131,21 +2131,30 @@ static LVal synth_operand_lvalue(void) {
         cf_token_pos++;
         LVal inner = synth_operand_lvalue();
         if (peek_kind() != TOK_RPAREN) {
-            /* Not a parenthesized lvalue after all (e.g. `(len + proto)` in
-             * a speculative asm-operand lvalue probe): rewind everything
-             * and report LV_NONE so the caller reparses as an rvalue. */
-            cf_token_pos = open_tok;
-            g_cf.node_count = save_nodes;
-            g_cf.const_count = save_consts;
-            restore_var_cache(saved_vars);
-            if (s_cur_core) s_cur_core->num_locals = saved_core_locals;
-            LVal none_lv;
-            memset(&none_lv, 0, sizeof(none_lv));
-            none_lv.kind = LV_NONE;
-            none_lv.idx_wire = WIRE_NONE;
-            return none_lv;
+            /* Inner lvalue parse stopped at a binary operator (e.g.
+             * `(p + i)`: the operand is a parenthesized pointer rvalue,
+             * and a following `->`/`[]` postfix applies to it, as in
+             * `&((p + i)->f)`): rewind, locate the matching close paren,
+             * and take the rvalue-reparse path below.  When no postfix
+             * follows, that path restores state and returns LV_NONE so
+             * speculative probes still reparse as rvalues. */
+            uint32_t close_tok = open_tok;
+            int depth = 0;
+            for (uint32_t p = open_tok; p < g_cf.tok_count; p++) {
+                uint16_t tk = g_cf.tokens[p].kind;
+                if (tk == TOK_LPAREN || tk == TOK_LBRACK || tk == TOK_LBRACE) depth++;
+                else if (tk == TOK_RPAREN || tk == TOK_RBRACK || tk == TOK_RBRACE) {
+                    if (--depth == 0) { close_tok = p; break; }
+                }
+            }
+            cf_token_pos = close_tok + 1;
+            memset(&inner, 0, sizeof(inner));
+            inner.kind = LV_NONE;
+            inner.idx_wire = WIRE_NONE;
+            goto paren_rvalue_reparse;
         }
         cf_token_pos++;
+      paren_rvalue_reparse:
         if (inner.kind == LV_NONE) {
             /* Parenthesized rvalue with no lvalue (function designator
              * `&(fn)`, statement expression `&(stmt-expr)->field`): reparse

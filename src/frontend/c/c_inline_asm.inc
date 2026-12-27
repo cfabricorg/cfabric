@@ -1087,7 +1087,8 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
                 else if (!strcmp(c, "S")) { ops[count].reg = 6; ops[count].fixed_reg = true; }
                 else if (!strcmp(c, "D")) { ops[count].reg = 7; ops[count].fixed_reg = true; }
                 else if (!strcmp(c, "r") || !strcmp(c, "g")) { ops[count].reg = 0xFF; }
-                else if (!strcmp(c, "m")) { ops[count].reg = 0xFF; }
+                else if (!strcmp(c, "m") || !strcmp(c, "i") || !strcmp(c, "n") ||
+                         !strcmp(c, "I") || !strcmp(c, "J") || !strcmp(c, "K") || !strcmp(c, "L")) { ops[count].reg = 0xFF; }
                 else cf_die((int)cur_line(), "unsupported IA-32 assembly input constraint '%.*s'", CF_STR_FMT(constraint));
             }
             expect_tok(TOK_RPAREN, "')' after assembly operand");
@@ -1967,7 +1968,9 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
                     op->reg = (uint8_t)(c[0] == 'a' ? 0 : c[0] == 'b' ? 3 : c[0] == 'c' ? 1
                                        : c[0] == 'S' ? 6 : 7);
                     op->fixed_reg = true;
-                } else if (clen == 1 && (c[0] == 'i' || c[0] == 'n')) {
+                } else if (clen == 1 && (c[0] == 'i' || c[0] == 'n' ||
+                                        /* ranged immediates: I=0..31, J=-128..127, K=-1, L=0..255 */
+                                        c[0] == 'I' || c[0] == 'J' || c[0] == 'K' || c[0] == 'L')) {
                     op->is_imm = true;
                 } else if (has_m && !has_r && !has_l && !strchr(c, 'g')) {
                     op->is_mem = true;
