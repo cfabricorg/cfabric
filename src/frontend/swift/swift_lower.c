@@ -1034,23 +1034,24 @@ SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     if (p->types[type].kind == SW_T_CALENDAR) return sw_current_calendar(p, line);
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
+    if (f->enum_literal_mask & (1u << index)) {
+        SwLexer saved = p->lex;
+        p->lex.pos = (int)f->default_int[index];
+        p->lex.line = line;
+        sw_next(&p->lex);
+        int inner = sw_is_optional(p, type) ? p->types[type].inner : type;
+        SwEnum *en = &p->enums[p->types[inner].ref];
+        if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+        sw_expect_sym(p, ".");
+        int ci = sw_enum_case_index(p, en, p->lex.t.text, line);
+        sw_next(&p->lex);
+        sw_nest_enter(p, line);
+        SwVal result = sw_enum_value(p, en, ci, line);
+        sw_nest_leave(p);
+        p->lex = saved;
+        return sw_convert(p, result, type, line);
+    }
     if (sw_is_enum(p, type)) {
-        if (f->enum_literal_mask & (1u << index)) {
-            SwLexer saved = p->lex;
-            p->lex.pos = (int)f->default_int[index];
-            p->lex.line = line;
-            sw_next(&p->lex);
-            SwEnum *en = &p->enums[p->types[type].ref];
-            if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
-            sw_expect_sym(p, ".");
-            int ci = sw_enum_case_index(p, en, p->lex.t.text, line);
-            sw_next(&p->lex);
-            sw_nest_enter(p, line);
-            SwVal result = sw_enum_value(p, en, ci, line);
-            sw_nest_leave(p);
-            p->lex = saved;
-            return result;
-        }
         SwVal value = {.type = type, .n = sw_type_nvals(p, type), .w = {sw_const(f->default_int[index])}};
         for (int i = 1; i < value.n; i++) value.w[i] = sw_const(0);
         return value;

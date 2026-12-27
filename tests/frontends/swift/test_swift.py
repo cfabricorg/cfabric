@@ -6486,6 +6486,25 @@ print(await result!.value)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_enum_default():
+    source = r"""enum State { case running; case idle }
+actor Supervisor {
+    func running(_ state: State? = .running) -> Bool { state != nil }
+}
+let manager = Supervisor()
+print(await manager.running())
+print(await manager.running(nil))
+func check(_ state: State? = State.idle) -> Bool { state != nil }
+print(check())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9740,6 +9759,7 @@ def run_fast_tier(s2_cases):
     check_generic_actor_effects()
     check_actor_window()
     check_actor_async_handles()
+    check_optional_enum_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

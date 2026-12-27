@@ -2389,27 +2389,37 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             } else if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
-            } else if (defaults && !is_inout && param.kind == SW_T_ENUM) {
-                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, p->enums[param.ref].name))
+            } else if (defaults && !is_inout && (param.kind == SW_T_ENUM ||
+                       (param.kind == SW_T_OPTIONAL && sw_is_enum(p, param.inner)))) {
+                int type = param.kind == SW_T_OPTIONAL ? param.inner : ptypes[nparams];
+                SwEnum *en = &p->enums[p->types[type].ref];
+                int qualified_case = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, en->name);
+                if (qualified_case)
                     sw_next(&p->lex);
                 sw_expect_sym(p, ".");
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected enum case default");
-                SwEnum *en = &p->enums[param.ref];
-                int ci = sw_enum_case_index(p, en, p->lex.t.text, line);
-                SwEnumCase *ec = &en->cases[ci];
-                if (ec->nfields == 1 && !ec->field_names[0][0]) {
-                    /* Replay the case with its typed payload at each omitted argument. */
-                    defaults->enum_literal_mask |= 1u << nparams;
-                    defaults->default_int[nparams] = default_pos;
+                if (param.kind == SW_T_OPTIONAL && !qualified_case && !strcmp(p->lex.t.text, "none")) {
                     sw_next(&p->lex);
-                    if (!sw_accept_sym(p, "("))
-                        sw_die(line, "enum default '%s' requires a payload", ec->name);
-                    sw_default_literal(p);
-                    sw_expect_sym(p, ")");
                 } else {
-                    sw_resolve_enum_default(p, ptypes[nparams], &p->lex.t);
-                    defaults->default_int[nparams] = p->lex.t.value;
-                    sw_next(&p->lex);
+                    int ci = sw_enum_case_index(p, en, p->lex.t.text, line);
+                    SwEnumCase *ec = &en->cases[ci];
+                    if (ec->nfields == 1 && !ec->field_names[0][0]) {
+                        /* Replay the case with its typed payload at each omitted argument. */
+                        defaults->enum_literal_mask |= 1u << nparams;
+                        defaults->default_int[nparams] = default_pos;
+                        sw_next(&p->lex);
+                        if (!sw_accept_sym(p, "("))
+                            sw_die(line, "enum default '%s' requires a payload", ec->name);
+                        sw_default_literal(p);
+                        sw_expect_sym(p, ")");
+                    } else {
+                        sw_resolve_enum_default(p, type, &p->lex.t);
+                        if (param.kind == SW_T_OPTIONAL) {
+                            defaults->enum_literal_mask |= 1u << nparams;
+                            defaults->default_int[nparams] = default_pos;
+                        } else defaults->default_int[nparams] = p->lex.t.value;
+                        sw_next(&p->lex);
+                    }
                 }
             } else if (defaults && !is_inout && param.kind == SW_T_ACTOR &&
                        (!sw_is_actor(p, p->type_scope) || strchr(defaults->name, '.'))) {
