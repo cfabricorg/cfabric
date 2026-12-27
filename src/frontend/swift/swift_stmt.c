@@ -1177,8 +1177,6 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
         sw_die(line, "switch on a range is not in the S6c subset");
     if (sw_is_bool(p, scrut.type))
         sw_die(line, "switch on Bool is not in the subset");
-    if (sw_is_string(p, scrut.type))
-        sw_die(line, "switch on a String is not in the S7a subset");
     uint32_t end_label = cf_new_label(line);
     if (p->break_depth == SW_MAX_BREAK)
         sw_die(line, "nested switch/while too deep");
@@ -1208,6 +1206,17 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
             for (;;) {
                 if (npats == SW_MAX_FIELDS)
                     sw_die(cline, "too many patterns in one case");
+                if (sw_is_string(p, scrut.type) &&
+                    !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "_") ||
+                      !strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var")))) {
+                    if (binds.count) sw_die(cline, "inconsistent case bindings");
+                    SwVal pattern = sw_convert(p, sw_typed_expr(p, scrut.type), scrut.type, cline);
+                    uint16_t cond = sw_string_compare(p, scrut, pattern, "==", cline).w[0];
+                    matched = npats ? sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, matched, cond, WIRE_NONE, 0) : cond;
+                    npats++;
+                    if (!sw_accept_sym(p, ",")) break;
+                    continue;
+                }
                 int root = sw_switch_pattern(p, &spat, scrut.type, 0);
                 SwSPatNode *pattern = &spat.nodes[root];
                 int guarded = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where");
@@ -1278,6 +1287,8 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
         }
         sw_die(p->lex.t.line, "expected 'case' or 'default' in switch");
     }
+    if (sw_is_string(p, scrut.type) && !saw_default && !catch_all)
+        sw_die(line, "non-exhaustive String switch requires a default case");
     /* Check outer case coverage even when payload patterns are nested. */
     if (en && !saw_default && !catch_all)
         for (int i = 0; i < en->ncases; i++)

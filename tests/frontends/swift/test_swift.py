@@ -8642,6 +8642,30 @@ print(10)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_switch():
+    source = r"""struct Names {
+    static let start = "start"
+    static func parse(_ s: String) -> Int {
+        switch s {
+        case start, "begin": return 1
+        case "end": return 2
+        default: return 0
+        }
+    }
+}
+print(Names.parse("start"))
+print(Names.parse("begin"))
+print(Names.parse("end"))
+print(Names.parse("ending"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n1\n2\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12026,6 +12050,7 @@ def run_fast_tier(s2_cases):
     check_protocol_array_map()
     check_actor_async_function()
     check_actor_parameter()
+    check_string_switch()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -12386,8 +12411,8 @@ def run_fast_tier(s2_cases):
         ("let s = \"a\"; print(s.count())",
          "String count is a property, not a method"),
         ("let s = \"a\"; print(s[0])", "String subscript requires String.Index"),
-        ("let s = \"a\"; switch s { default: print(1) }",
-         "switch on a String is not in the S7a subset"),
+        ("let s = \"a\"; switch s { case \"a\": print(1) }",
+         "non-exhaustive String switch"),
         ("var s = \"a\"; s -= \"b\"; print(1)",
          "operator '-=' is not supported for String in the S7e subset"),
         ("var s = \"a\"; s += 1; print(1)", "type mismatch"),
