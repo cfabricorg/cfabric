@@ -879,6 +879,25 @@ print(r.history.count, await r.read())
     assert r.returncode == 0 and r.stdout == "4 4\n", (r.stdout, r.stderr)
 
 
+def check_actor_inputs():
+    source = """final class Signal: @unchecked Sendable { var count = 8 }
+actor Supervisor { nonisolated let signal = Signal() }
+actor Runtime {
+    var count = 0
+    init(supervisor: Supervisor, paused: Bool = false) {
+        if paused { self.count = 1 } else { self.count = supervisor.signal.count }
+    }
+    func read() -> Int { count }
+}
+let s = Supervisor()
+let a = Runtime(supervisor: s)
+let b = Runtime(supervisor: s, paused: true)
+print(await a.read(), await b.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8 1\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3824,6 +3843,7 @@ def run_fast_tier(s2_cases):
     check_actor_enum_defaults()
     check_actor_optional_models()
     check_late_signal()
+    check_actor_inputs()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
