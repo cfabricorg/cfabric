@@ -64,15 +64,46 @@ destructor/bit flags for the phases that will enforce them.
 
 Also supported: RAII destructors (scope exit, return, break/continue,
 exception unwind), static data members, exceptions via a runtime
-setjmp frame chain, conversion operators, default member
-initializers, placement new, quoted `#include` files, `#pragma
-push_macro/pop_macro`, multi-dimensional array decay, GNU statement
-expressions, RTTI (`typeid`/`dynamic_cast` via a typeinfo pointer in
-each vtable header), partial and explicit template specialization,
-and builtin `std::list`/`forward_list`/`set`/`map`/`pair`/
-`initializer_list`/`bitset` plus a self-hosted `<algorithm>`/
-`<utility>`/`<functional>`/`<numeric>`/`<iterator>`/`<type_traits>`
-prelude.
+setjmp frame chain (including `std::exception_ptr`), conversion
+operators, default member initializers, placement new, quoted
+`#include` files, `#pragma push_macro/pop_macro`, multi-dimensional
+array decay, GNU statement expressions, RTTI
+(`typeid`/`dynamic_cast` via a typeinfo pointer in each vtable
+header), partial/explicit template specialization (class, function
+and variable templates, including member and nested templates),
+lambdas (captures, generic lambdas, captureless-to-function-pointer
+conversion), `decltype`/`decltype(auto)` and plain-`auto` deduction,
+CTAD with deduction guides, structured bindings, fold expressions,
+inheriting constructors, `alignof`, `__has_include`, digit
+separators and hex-float literals, and dynamic initialization of
+globals with user-defined constructors (in order, via a generated
+init core; on ELF x86-64 also through `.init_array`).
+
+Builtin synthetic containers: `vector`, `array`, `string`/`basic_string`,
+`list`, `forward_list`, `splice`/`merge`, sorted `set`/`map`, the
+`unordered_*` and multi variants (array-backed, with node handles),
+`deque`, `queue`, `stack`, `priority_queue`, `pair`, `tuple`
+(including `tie`, `tuple_cat`, `get<I>`/`get<T>`), `initializer_list`,
+`bitset`, `valarray`, `complex`, `type_index`, and `std::regex`/
+`match_results`/`sub_match` over the host POSIX regex engine.
+Smart pointers (`shared_ptr`/`weak_ptr`/`unique_ptr` with control
+blocks and deleters), `std::function`/`packaged_task` (type-erased
+functor storage with generated invoker thunks), `std::bind`,
+`std::mem_fn`, `std::reference_wrapper`, insert/istream/ostream
+iterators, and `std::move_iterator` are builtin types. Iostreams
+include `stringstream` family with `rdbuf()` redirection of
+`cout`/`cerr`/`cin`. Self-hosted preludes (transcribed algorithms,
+bit-exact where tested): `<algorithm>`, `<utility>`, `<functional>`,
+`<numeric>`, `<iterator>`, `<type_traits>` (the full negation/
+trait computation family plus `common_type`/`decay`-adjacent
+makers), `<memory>`, `<limits>` (full `numeric_limits` table),
+`<random>` (all engines and distributions, stream serialization),
+`<chrono>`, `<atomic>`, `<mutex>`, `<condition_variable>`,
+`<future>` (`promise`/`future`/`shared_future`), `<thread>`
+(synchronous stub: the callable runs inline at construction),
+`<exception>`, `<stdexcept>`, `<system_error>`, `<cmath>`,
+`<cstddef>`/`<new>`, `<locale>` (global-locale state),
+`<sstream>`/`<ios>`/`<streambuf>`, `<regex>`, and the C headers.
 
 Not yet (fail closed, by design):
 virtual dispatch through secondary bases of multiple inheritance,
@@ -85,23 +116,29 @@ reference returns and temporary materialization for reference
 parameters are supported; operator overloading is dispatched for
 member and free functions, including `[]`, `()`, unary/postfix inc/dec,
 compound assignment, and stream `<<`/`>>` through user operators),
-function/member pointers, rvalue references, VLAs, non-constant global
-initializers, globals whose type has a constructor, and STL types
-beyond iostream/vector. `cerr` currently shares the `printf` path (the
-harness compares combined stdout+stderr).
+dependent base classes and variadic base packs, partial
+specializations headed by template-template parameters, the
+detection-idiom forms of SFINAE, true multithreading (the `thread`/
+`mutex`/`condition_variable` support is a synchronous stub),
+`fstream` file operations, `thread_local` storage (accepted,
+currently ordinary storage), VLAs, and struct passing to C
+functions. Hosted dynamic global initialization via `.init_array`
+is implemented for ELF x86-64 only. `cerr` currently shares the
+`printf` path (the harness compares combined stdout+stderr).
 
 Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
 sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
 25% of files): shard `0000` passes 192/192, `0001` 93/93, `0002` 9/9,
 `0004` 23/23; `0005` passes 43/52 (remaining: va_list, complex,
-optimizer-bug cases), `0020` 49/161, `0019` 8/108. Shards `0009`–
-`0011` are entirely OpenMP-marked and skipped by the runner.
-`std::array<T, N>`, reverse iterators, and user function/class
-templates (monomorphized by AST cloning with explicit and deduced
-arguments, including out-of-line member functions of class templates)
-are supported; explicit/member template specializations are not yet.
-`std::array` and reverse iterators are builtin synthetic types
-alongside `std::vector<T>`.
+optimizer-bug cases), `0020` 49/161, `0019` 8/108; the larger shards
+`0018` (iostream/STL types) pass ~637/822 and `0023` (templates)
+~652/719. Shards `0009`–`0011` are entirely OpenMP-marked and
+skipped by the runner. `std::array<T, N>`, reverse iterators, and
+user function/class templates (monomorphized by AST cloning with
+explicit and deduced arguments, including out-of-line member
+functions of class templates and partial/explicit specializations)
+are supported. `std::array` and reverse iterators are builtin
+synthetic types alongside `std::vector<T>`.
 
 ## Measurement
 
