@@ -7119,6 +7119,37 @@ print(first.box.n, second.box.n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_keyed_decode():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Row: Decodable {
+    let n: Int
+    let label: String?
+    let ok: Bool
+    enum CodingKeys: String, CodingKey { case n = "value", label, ok }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        n = try c.decode(Int.self, forKey: .n)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        ok = try c.decode(Bool.self, forKey: .ok)
+    }
+}
+func read(_ input: String) -> Row? {
+    return try? JSONDecoder().decode(Row.self, from: Data(input.utf8))
+}
+let row = read("{\"value\":42,\"ok\":true}")!
+print(row.n, row.ok, row.label == nil)
+print(read("{\"value\":false,\"ok\":true}") == nil, read("[]") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42 true true\ntrue true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10399,6 +10430,7 @@ def run_fast_tier(s2_cases):
     check_enum_failable()
     check_deadline_wait()
     check_unique_reference()
+    check_json_keyed_decode()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

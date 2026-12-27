@@ -2500,6 +2500,8 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     return sw_parse_decimal(p, text, 0, line);
 }
 
+#include "swift_decode.inc"
+
 static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     sw_expect_sym(p, "(");
     int type = sw_parse_type(p);
@@ -4175,6 +4177,11 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SINGLE_ENCODING) {
             v = sw_single_encode(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_KEYED_DECODING ||
+            (p->types[v.type].kind == SW_T_DECODER && !strcmp(field, "container")))) {
+            v = json_keyed_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DECODER) {

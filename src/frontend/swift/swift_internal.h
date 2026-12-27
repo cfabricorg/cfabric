@@ -837,6 +837,7 @@ int sw_lex_string_chunk(SwLexer *l, int closing, int hashes, char *out, int *len
 SwVal sw_literal_value(SwiftParser *p, const SwToken *tok, int line);
 void sw_next(SwLexer *l);
 void sw_conditions(SwLexer *l, SwSkip *skips, int capacity);
+void sw_expect_word(SwiftParser *p, const char *word);
 void sw_expect_sym(SwiftParser *p, const char *text);
 int sw_accept_sym(SwiftParser *p, const char *text);
 void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line);

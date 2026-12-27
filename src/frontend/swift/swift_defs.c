@@ -3,7 +3,6 @@
 
 
 
-static void sw_expect_word(SwiftParser *p, const char *word);
 int sw_environment_expr(SwiftParser *p) {
     if (!p->imports_foundation || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
         p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "ProcessInfo")) return 0;
@@ -5455,7 +5454,7 @@ void sw_actor_def(SwiftParser *p) {
 
 
 
-static void sw_expect_word(SwiftParser *p, const char *word) {
+void sw_expect_word(SwiftParser *p, const char *word) {
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, word))
         sw_die(p->lex.t.line, "expected '%s', found '%s'", word, p->lex.t.text);
     sw_next(&p->lex);
