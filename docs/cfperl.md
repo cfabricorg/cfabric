@@ -169,6 +169,8 @@ perl examples/cfperl/grep.pl -l -F 'cf_re_compile' src
 
 The script uses the standard Perl modules `threads` and `Thread::Queue`
 for counts and plain matches. Both runtimes run the same code.
+See [How we made a Perl grep fast](../doc/grep-perl.md) for a walkthrough
+of the generated scanner, ordered parallel output and benchmark results.
 
 On Linux and macOS, a `readdir` loop can use the directory entry's file
 type for an immediate `-l $path` test and the following `-d _` or `-f _`
