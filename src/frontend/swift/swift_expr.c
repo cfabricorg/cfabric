@@ -5213,6 +5213,17 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
     return head;
 }
 
+static SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line);
+
+static int sw_default_append_follows(SwLexer look) {
+    const char *tokens[] = {"default", ":", "[", "]", "]", ".", "append"};
+    for (unsigned i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
+        if (strcmp(look.t.text, tokens[i])) return 0;
+        sw_next(&look);
+    }
+    return 1;
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     int chain_line = 0;
     uint32_t missing = 0;
@@ -5291,7 +5302,14 @@ SwVal sw_postfix(SwiftParser *p) {
             if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
                 sw_next(&p->lex);
                 SwVal key = sw_expr(p, 1);
-                if (sw_accept_sym(p, ",")) return sw_dict_default_append(p, v, key, line);
+                if (sw_accept_sym(p, ",")) {
+                    if (sw_default_append_follows(p->lex)) return sw_dict_default_append(p, v, key, line);
+                    sw_expect_word(p, "default");
+                    sw_expect_sym(p, ":");
+                    v = sw_coalesce(p, sw_dict_access(p, v, key, NULL, line), 0, line);
+                    sw_expect_sym(p, "]");
+                    continue;
+                }
                 sw_expect_sym(p, "]");
                 v = sw_dict_access(p, v, key, NULL, line);
                 continue;
@@ -7300,8 +7318,10 @@ static SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line) {
         sw_next(&p->lex);
     } else if (dot && p->types[inner].kind == SW_T_DATE) right = sw_date_init(p, line);
     else if (dot && (sw_is_enum(p, inner) || sw_is_struct(p, inner))) right = sw_typed_expr(p, inner);
-    else right = sw_expr(p, prec);
-    int optional = right.type == left.type || (right.type == SW_TYPE_NIL && !sw_is_optional(p, inner));
+    else right = prec ? sw_expr(p, prec) : sw_typed_expr(p, inner);
+    /* A dictionary default must have the value type. Unlike ??, it
+     * cannot promote the result to the optional lookup type. */
+    int optional = prec && (right.type == left.type || (right.type == SW_TYPE_NIL && !sw_is_optional(p, inner)));
     if (sw_is_optional(p, right.type) && !optional && right.type != inner)
         sw_die(line, "nil-coalescing optionals have different payload types");
     int type = optional ? left.type : inner;

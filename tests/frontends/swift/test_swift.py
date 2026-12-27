@@ -11109,6 +11109,25 @@ print(text.split { $0 == "," }.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dict_default_read():
+    source = r"""enum Mode { case enabled, disabled }
+func fallback() -> Mode { print("default"); return .disabled }
+let modes: [String: Mode] = ["known": .enabled]
+print(modes["known", default: fallback()] == .enabled)
+print(modes["unknown", default: fallback()] == .disabled)
+print(modes["other", default: .disabled] == .disabled)
+print(modes.count)
+let groups: [String: [String]] = [:]
+print(groups["a", default: []].count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ndefault\ntrue\ntrue\n1\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14624,6 +14643,7 @@ def run_fast_tier(s2_cases):
     check_file_cocoa()
     check_predicate_keypaths()
     check_split_trailing()
+    check_dict_default_read()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
