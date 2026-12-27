@@ -4563,6 +4563,14 @@ SwVal sw_postfix(SwiftParser *p) {
                         .w = {v.n == 3 ? v.w[2] : sw_const(0), v.w[1]}};
             continue;
         }
+        if (sw_is_range(p, v.type) && !strcmp(field, "reversed")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            SwType range = p->types[v.type];
+            v = (SwVal){.type = sw_type_intern(p, SW_T_REVERSED_RANGE, range.ref, range.inner),
+                        .n = 2, .w = {v.w[0], v.w[1]}};
+            continue;
+        }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_VALUES) &&

@@ -1408,7 +1408,8 @@ void sw_for(SwiftParser *p) {
     sw_next(&p->lex);
     SwVal iter = sw_expr(p, 1);
     unsigned saved_vars = p->var_count;
-    if (sw_is_range(p, iter.type)) {
+    int reverse = iter.type >= 0 && p->types[iter.type].kind == SW_T_REVERSED_RANGE;
+    if (reverse || sw_is_range(p, iter.type)) {
         int bound = p->types[iter.type].ref;
         if (bound != SW_TYPE_INT && p->types[bound].kind != SW_T_UINT32)
             sw_die(line, "integer range required for range start");
@@ -1420,7 +1421,7 @@ void sw_for(SwiftParser *p) {
         init.n = 1;
         init.w[0] = lo;
         unsigned cursor = sw_new_slot(p->core);
-        sw_write_slot(cursor, lo);
+        sw_write_slot(cursor, reverse ? hi : lo);
         uint32_t start_label = cf_new_label(line);
         uint32_t end_label = cf_new_label(line);
         if (p->break_depth == SW_MAX_BREAK)
@@ -1434,10 +1435,11 @@ void sw_for(SwiftParser *p) {
         uint16_t cur = sw_read_slot(cursor);
         uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
                                 inclusive ? CC_LE : CC_LT,
-                                cur, hi, WIRE_NONE, 0);
+                                reverse ? lo : cur, reverse ? cur : hi, WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
                 (int32_t)end_label);
-        init.w[0] = cur;
+        init.w[0] = reverse && !inclusive ?
+            sw_node(OP_SUB, FLAG_PURE, 0, cur, sw_const(1), WIRE_NONE, 0) : cur;
         sw_bind_pattern(p, &pat, root, init, bound, line);
         for (unsigned j = saved_vars; j < p->var_count; j++) p->vars[j].is_var = mutable;
         sw_loop_body(p, line);
@@ -1445,7 +1447,11 @@ void sw_for(SwiftParser *p) {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)p->continue_labels[p->break_depth]);
         uint16_t cur2 = sw_read_slot(cursor);
-        uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, cur2, sw_const(1),
+        if (inclusive) {
+            uint16_t last = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cur2, reverse ? lo : hi, WIRE_NONE, 0);
+            sw_node(OP_BRNZ, 0, 0, last, WIRE_NONE, WIRE_NONE, end_label);
+        }
+        uint16_t next = sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, cur2, sw_const(1),
                                 WIRE_NONE, 0);
         sw_write_slot(cursor, next);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
