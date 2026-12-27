@@ -1202,9 +1202,17 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
             : cf_str_eq(mnemonic, CF_STR_LIT("es")) ? 0x26
             : cf_str_eq(mnemonic, CF_STR_LIT("fs")) ? 0x64
             : cf_str_eq(mnemonic, CF_STR_LIT("gs")) ? 0x65 : 0;
-        if (cf_str_eq(mnemonic, CF_STR_LIT("rep")) || cf_str_eq(mnemonic, CF_STR_LIT("lock")) || seg_prefix) {
+        /* rep/repe/repz = F3, repne/repnz = F2 (GAS aliases) */
+        bool rep_prefix = cf_str_eq(mnemonic, CF_STR_LIT("rep")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repe")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repz")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repne")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repnz"));
+        if (rep_prefix || cf_str_eq(mnemonic, CF_STR_LIT("lock")) || seg_prefix) {
             uint8_t prefix = seg_prefix ? seg_prefix
-                : cf_str_eq(mnemonic, CF_STR_LIT("rep")) ? 0xF3 : 0xF0;
+                : (cf_str_eq(mnemonic, CF_STR_LIT("repne")) ||
+                   cf_str_eq(mnemonic, CF_STR_LIT("repnz"))) ? 0xF2
+                : rep_prefix ? 0xF3 : 0xF0;
             emit_node(OP_ASM_BYTES, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                       (int32_t)cf_store_literal(&prefix, 1));
             /* reparse the remainder as the next statement */
@@ -3095,9 +3103,17 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
             : cf_str_eq(mnemonic, CF_STR_LIT("es")) ? 0x26
             : cf_str_eq(mnemonic, CF_STR_LIT("fs")) ? 0x64
             : cf_str_eq(mnemonic, CF_STR_LIT("gs")) ? 0x65 : 0;
-        if (cf_str_eq(mnemonic, CF_STR_LIT("rep")) || cf_str_eq(mnemonic, CF_STR_LIT("lock")) || seg_prefix) {
+        /* rep/repe/repz = F3, repne/repnz = F2 (GAS aliases) */
+        bool rep_prefix = cf_str_eq(mnemonic, CF_STR_LIT("rep")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repe")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repz")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repne")) ||
+                          cf_str_eq(mnemonic, CF_STR_LIT("repnz"));
+        if (rep_prefix || cf_str_eq(mnemonic, CF_STR_LIT("lock")) || seg_prefix) {
             uint8_t prefix = seg_prefix ? seg_prefix
-                : cf_str_eq(mnemonic, CF_STR_LIT("rep")) ? 0xF3 : 0xF0;
+                : (cf_str_eq(mnemonic, CF_STR_LIT("repne")) ||
+                   cf_str_eq(mnemonic, CF_STR_LIT("repnz"))) ? 0xF2
+                : rep_prefix ? 0xF3 : 0xF0;
             if (!asm_trim(operand_text).len) {
                 /* Semicolon form (`rep; bsf ...`): the prefix belongs to
                  * the next statement's instruction. */

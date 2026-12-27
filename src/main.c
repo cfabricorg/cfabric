@@ -167,6 +167,9 @@ static bool is_ignored_option(const char *arg) {
         "-falign-jumps=", "-falign-loops=", "-falign-functions=",
         "-fmin-function-alignment=", "-fmacro-prefix-map=",
         "-fcf-protection=", "-ftrivial-auto-var-init=",
+        /* CFabric's object writer never emits relaxable GOTPCRELX forms,
+         * so the assembler's relax toggle is a no-op for -c compiles. */
+        "-Wa,-mrelax-relocations=",
     };
     for (size_t i = 0; i < sizeof(ignored_prefixes) / sizeof(ignored_prefixes[0]); i++)
         if (!strncmp(arg, ignored_prefixes[i], strlen(ignored_prefixes[i]))) return true;
@@ -416,6 +419,7 @@ static void print_usage(void) {
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
         "  --tforth-direct        Lower the supported Typed Forth subset directly\n"
         "  --parse-only           Check TypeScript syntax without loading imports or generating code\n"
+        "  -E, --preprocess-only  Write preprocessed text to -o (or stdout) and stop\n"
         "  --build-py-ext         Build a Stable-ABI CPython extension from scalar functions (alias --py-build-ext)\n"
         "  --py-export=a,b        Limit --build-py-ext to the named functions\n"
         "  --emit-only            Compile and emit, then stop before running (native)\n"
@@ -3980,6 +3984,7 @@ static int run_cli(int argc, char **argv) {
     bool batch_template = false;        /* --batch-template: synth prefix, fork per TU */
     bool  dependency_scan = false;
     bool  parse_only = false;
+    bool  preprocess_only = false; /* -E/--preprocess-only: write pp text, stop */
     bool  shared = false;
     bool  compile_only = false;
     bool link_mode = false;
@@ -4282,6 +4287,31 @@ static int run_cli(int argc, char **argv) {
             return cf_binopt_file(in_bin, out_bin, 1, NULL);
         }
         if (!strcmp(a, "--parse-only")) { parse_only = true; continue; }
+        if (!strcmp(a, "--preprocess-only") || !strcmp(a, "-E")) {
+            preprocess_only = true;
+            continue;
+        }
+        /* gcc -E presentation flags: cfabric's pp output carries no line
+         * markers and keeps comments stripped, so -P/-C are accepted for
+         * driver compatibility (kernel lds.S preprocessing passes both). */
+        if (!strcmp(a, "-P") || !strcmp(a, "-C")) continue;
+        if (!strcmp(a, "-U") && i + 1 < argc) {
+            if (g_cf.cli_undef_count < 64) {
+                snprintf(g_cf.cli_undefs[g_cf.cli_undef_count],
+                         sizeof(g_cf.cli_undefs[0]), "%s", argv[++i]);
+                g_cf.cli_undef_count++;
+            } else
+                i++;
+            continue;
+        }
+        if (!strncmp(a, "-U", 2) && a[2]) {
+            if (g_cf.cli_undef_count < 64) {
+                snprintf(g_cf.cli_undefs[g_cf.cli_undef_count],
+                         sizeof(g_cf.cli_undefs[0]), "%s", a + 2);
+                g_cf.cli_undef_count++;
+            }
+            continue;
+        }
         if (strcmp(a, "--emit-only") == 0)  { g_cf.cli_flags |= CLI_EMIT_ONLY;    continue; }
         if (!strcmp(a, "--pkg") || !strncmp(a, "--pkg=", 6)) {
             if (cf_safe_enabled()) cf_die(0, "--safe: --pkg is unavailable");
@@ -4422,7 +4452,11 @@ static int run_cli(int argc, char **argv) {
         if (strcmp(a, "--bare-metal") == 0) { g_cf.cli_flags |= CLI_BARE_METAL;   continue; }
         if (strcmp(a, "--exe") == 0)        { g_cf.cli_flags |= CLI_HOSTED_EXE;  continue; }
         if (strcmp(a, "-c") == 0)           { g_cf.cli_flags |= CLI_HOSTED_OBJ;  continue; }
-        if (strcmp(a, "-fPIC") == 0)        { g_cf.cli_flags |= CLI_PIC;         continue; }
+        if (strcmp(a, "-fPIC") == 0 || strcmp(a, "-fpic") == 0 ||
+            strcmp(a, "-fPIE") == 0 || strcmp(a, "-fpie") == 0) {
+            g_cf.cli_flags |= CLI_PIC; /* PIE and PIC share the object model */
+            continue;
+        }
         if (strcmp(a, "-mtls-dialect=desc") == 0) { g_cf.tls_desc = true; continue; }
         if (strcmp(a, "-mtls-dialect=gnu") == 0)  { g_cf.tls_desc = false; continue; }
         if (strcmp(a, "-mtls-dialect=gnu2") == 0) { g_cf.tls_desc = true; continue; }
@@ -5058,6 +5092,60 @@ static int run_cli(int argc, char **argv) {
         cf_die(0, "--parse-only requires the TypeScript frontend");
 #endif
     }
+    if (preprocess_only) {
+        /* Intercept before hosted/link dispatch (a .lds.S input would
+         * otherwise be routed to the assembler/link path). */
+        bool inlined_pp = (g_cf.cli_flags & CLI_INLINE_CODE) != 0;
+        g_cf.allow_buffer_growth = !cf_safe_enabled();
+        /* A lone .S/.lds.S input is classified as a native link input, so
+         * it lands in native_inputs[] rather than input_arg. */
+        const char *pp_input = input_arg;
+        if (!pp_input && native_inputs && native_count == 1) pp_input = native_inputs[0];
+        if (!pp_input ||
+            (inlined_pp && prog_arg_start < argc) ||
+            (!inlined_pp && prog_arg_start < argc && argv[prog_arg_start][0] != '-'))
+            cf_die(0, "--preprocess-only expects a single input file");
+        /* gcc defines __ASSEMBLER__ when preprocessing assembly inputs;
+         * kernel headers guard C-only content on it. */
+        {
+            size_t pl = strlen(pp_input);
+            if (pl >= 2 && pp_input[pl - 1] == 'S') add_define("__ASSEMBLER__");
+            else if (pl >= 2 && pp_input[pl - 1] == 's' && pl >= 2 &&
+                     pp_input[pl - 2] == '.')
+                add_define("__ASSEMBLER__");
+        }
+        const char *pp_source = inlined_pp ? pp_input : cf_load_source(pp_input);
+        if (!pp_source) {
+            fprintf(stderr, "%s\n", g_cf.last_err);
+            return 1;
+        }
+        if (forced_include_count) {
+            size_t cap = strlen(pp_source) + 1;
+            for (unsigned i = 0; i < forced_include_count; i++)
+                cap += strlen(forced_includes[i]) + 16;
+            char *joined = malloc(cap);
+            if (!joined) cf_die(0, "out of memory");
+            joined[0] = '\0';
+            for (unsigned i = 0; i < forced_include_count; i++) {
+                strcat(joined, "#include \"");
+                strcat(joined, forced_includes[i]);
+                strcat(joined, "\"\n");
+            }
+            strcat(joined, pp_source);
+            pp_source = joined;
+        }
+        cf_lex_and_preprocess(pp_source, true);
+        const char *text = g_cf.pp_buf ? g_cf.pp_buf : "";
+        if (out_path) {
+            FILE *of = fopen(out_path, "wb");
+            if (!of) cf_die(0, "cannot open '%s' for writing", out_path);
+            fputs(text, of);
+            if (fclose(of) != 0) cf_die(0, "cannot write '%s'", out_path);
+        } else {
+            fputs(text, stdout);
+        }
+        return 0;
+    }
     if (g_cf.target_arch == ARCH_LLVM &&
         (link_mode || native_inputs || g_cf.par_threads || g_cf.par_unroll ||
          (g_cf.cli_flags & (CLI_HOSTED | CLI_BARE_METAL | CLI_VERILOG | CLI_DUMP_DISASM))))
@@ -5633,7 +5721,8 @@ static int run_cli(int argc, char **argv) {
             return 1;
         }
     }
-    if ((forced_include_count || batch_extra_include_count) && source && lang == CF_LANG_C) {
+    if ((forced_include_count || batch_extra_include_count) && source &&
+        (lang == CF_LANG_C || preprocess_only)) {
         /* -include <file>: GCC processes the file first, exactly as if
          * #include "<file>" led the source.  Batch-template extra prefix
          * includes (stage 2c) follow the forced ones for the template
@@ -5658,6 +5747,21 @@ static int run_cli(int argc, char **argv) {
         }
         strcat(joined, source);
         source = joined;
+    }
+    if (preprocess_only) {
+        if (!source || link_mode || group_count)
+            cf_die(0, "--preprocess-only expects a single input file");
+        cf_lex_and_preprocess(source, true);
+        const char *text = g_cf.pp_buf ? g_cf.pp_buf : "";
+        if (out_path) {
+            FILE *of = fopen(out_path, "wb");
+            if (!of) cf_die(0, "cannot open '%s' for writing", out_path);
+            fputs(text, of);
+            if (fclose(of) != 0) cf_die(0, "cannot write '%s'", out_path);
+        } else {
+            fputs(text, stdout);
+        }
+        return 0;
     }
     if (batch_template && source && lang == CF_LANG_C) {
         g_cf.batch_forced_lines = forced_include_count;

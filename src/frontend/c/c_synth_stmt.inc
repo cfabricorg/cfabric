@@ -416,7 +416,9 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
                 cal->name, (int)cal->is_static, (int)cal->inline_hint,
                 (int)cal->always_inline, (int)cal->is_defined);
     if (!cal->is_defined || cal->is_variadic || nargs < cal->num_params) return false;
-    if (cal->no_inline) return false;
+    if (cal->no_inline) return false; /* __attribute__((noinline)) is a hard request */
+    for (int d = 0; d < s_inline_depth; d++)
+        if (s_inline_chain[d] == (uint16_t)cid) return false; /* recursive expansion */
     if (cal->weak) return false; /* a strong definition elsewhere may override */
     if (ty_is_struct(cal->ret_type) || ty_is_quad(cal->ret_type) ||
         ty_is_wide_int(cal->ret_type)) return false;
@@ -452,10 +454,14 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
         }
     }
     /* Node budget: decline expansions that would overflow the 64K-node
-     * batch window (estimated from the callee's standalone IR size). */
+     * batch window (estimated from the callee's standalone IR size).
+     * The 52000 cap (not 64000) leaves headroom for the caller body's
+     * own remaining nodes, which the estimate cannot foresee: at 64000
+     * a single huge function (emit_one_core_x64, check_expr) still
+     * overflowed MAX_NODES mid-body on Linux/glibc headers. */
     {
-        uint32_t est0 = fb->ir_count ? fb->ir_count : (fb->body_end - fb->body_tok) * 4;
-        if (g_cf.node_count + est0 > 64000) return false;
+        uint32_t est0 = fb->ir_count ? fb->ir_count : (fb->body_end - fb->body_tok) * 12;
+        if (g_cf.node_count + est0 > 52000) return false;
     }
     /* Only asm templates referencing parameters via %c need caller-wire
      * resolution; every other always_inline callee goes through the
@@ -503,7 +509,7 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
             /* Sole-callsite statics are size-neutral to inline (emitted once
              * either way) and enable cross-boundary constant propagation;
              * bound only by the caller's remaining node budget. */
-            uint32_t est = fb->ir_count ? fb->ir_count : span * 4;
+            uint32_t est = fb->ir_count ? fb->ir_count : span * 12;
             bool sole_ok = sole_call && (g_cf.node_count + est < 60000);
             if (!cal->is_static || (!cal->inline_hint && !sole_call) ||
                 (!tiny && !cal->always_inline && !sole_ok) || g_cf.node_count > 60000)
@@ -603,6 +609,7 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
         : emit_const_int(0));
 
     s_inline_depth = saved_depth + 1;
+    if (saved_depth < 24) s_inline_chain[saved_depth] = (uint16_t)cid;
     s_inline_end_lbl = end_lbl;
     s_inline_result_slot = result_slot;
     s_inline_ret_type = cal->ret_type;

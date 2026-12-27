@@ -1103,6 +1103,68 @@ static uint16_t i128_make(uint16_t lo, uint16_t hi, CType type) {
     i128_st(slot, i128_hi_off(), hi);
     return slot;
 }
+/* float <-> __int128 conversion by 64-bit limb splitting (as in
+ * convert_wide): dividing by 2^64 is exact in binary FP, and the high
+ * limb's double has a 53-bit significand, so UTOF/FTOU round-trip it
+ * exactly; the remainder is likewise exact.  Negatives convert by
+ * magnitude then negation, matching libgcc (including its wrap for
+ * unsigned targets, where C makes the conversion UB anyway). */
+static uint16_t convert_i128(uint16_t wire, CType from, CType to) {
+    uint16_t scale = emit_const_f64(0x43F0000000000000LL); /* 2^64 */
+    uint16_t zero = emit_const_int(0);
+    if (ty_is_128int(to)) {
+        uint16_t d = coerce_wire(wire, from, make_type(TY_F64));
+        uint16_t neg = emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_LT, d,
+                                 emit_const_f64(0), WIRE_NONE, 0);
+        uint16_t nd = emit_node(OP_FNEG, FLAG_PURE | FLAG_FLOAT, 0, d, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t mag = emit_node(OP_MUX, FLAG_PURE | FLAG_FLOAT, 0, nd, d, neg, 0);
+        uint16_t dhi = emit_node(OP_FDIV, FLAG_PURE | FLAG_FLOAT, 0, mag, scale, WIRE_NONE, 0);
+        uint16_t hi = emit_node(OP_FTOU, FLAG_PURE, 0, dhi, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t hid = emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, hi, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t rem = emit_node(OP_FSUB, FLAG_PURE | FLAG_FLOAT, 0, mag,
+                                 emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0, hid, scale, WIRE_NONE, 0),
+                                 WIRE_NONE, 0);
+        uint16_t lo = emit_node(OP_FTOU, FLAG_PURE, 0, rem, WIRE_NONE, WIRE_NONE, 0);
+        {
+            /* Magnitude, negated when the source is negative.  For an
+             * unsigned target a negative source is UB in C and libgcc
+             * wraps the same way, so one path serves both. */
+            uint16_t nlo = emit_node(OP_SUB, FLAG_PURE, 0, zero, lo, WIRE_NONE, 0);
+            uint16_t borrow = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, lo, zero, WIRE_NONE, 0);
+            uint16_t nhi = emit_node(OP_SUB, FLAG_PURE, 0,
+                                     emit_node(OP_SUB, FLAG_PURE, 0, zero, hi, WIRE_NONE, 0),
+                                     borrow, WIRE_NONE, 0);
+            lo = emit_node(OP_MUX, FLAG_PURE, 0, nlo, lo, neg, 0);
+            hi = emit_node(OP_MUX, FLAG_PURE, 0, nhi, hi, neg, 0);
+        }
+        return i128_make(lo, hi, to);
+    }
+    {
+        uint16_t lo = i128_ld(wire, i128_lo_off()), hi = i128_ld(wire, i128_hi_off());
+        uint16_t neg = zero;
+        if (!ty_is_unsigned(from)) {
+            neg = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, hi, zero, WIRE_NONE, 0);
+            uint16_t nlo = emit_node(OP_SUB, FLAG_PURE, 0, zero, lo, WIRE_NONE, 0);
+            uint16_t borrow = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, lo, zero, WIRE_NONE, 0);
+            uint16_t nhi = emit_node(OP_SUB, FLAG_PURE, 0,
+                                     emit_node(OP_SUB, FLAG_PURE, 0, zero, hi, WIRE_NONE, 0),
+                                     borrow, WIRE_NONE, 0);
+            lo = emit_node(OP_MUX, FLAG_PURE, 0, nlo, lo, neg, 0);
+            hi = emit_node(OP_MUX, FLAG_PURE, 0, nhi, hi, neg, 0);
+        }
+        uint16_t d = emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0,
+                               emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0,
+                                         emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, hi, WIRE_NONE, WIRE_NONE, 0),
+                                         scale, WIRE_NONE, 0),
+                               emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, lo, WIRE_NONE, WIRE_NONE, 0),
+                               WIRE_NONE, 0);
+        if (!ty_is_unsigned(from)) {
+            uint16_t nd = emit_node(OP_FNEG, FLAG_PURE | FLAG_FLOAT, 0, d, WIRE_NONE, WIRE_NONE, 0);
+            d = emit_node(OP_MUX, FLAG_PURE | FLAG_FLOAT, 0, nd, d, neg, 0);
+        }
+        return ty_is_f32(to) ? coerce_wire(d, make_type(TY_F64), to) : d;
+    }
+}
 /* High 64 bits of the unsigned 64x64 product, via 32-bit halves. */
 static uint16_t i128_mulhi64(uint16_t a, uint16_t b) {
     uint16_t mask = emit_const_int(0xFFFFFFFFLL);

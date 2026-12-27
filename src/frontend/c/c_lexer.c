@@ -1878,7 +1878,7 @@ static bool pp_apply_conditional(CfStr dname, const char *q, const char *lend,
 
 /* Borrow unchanged lines. Copy only when comments or splices split the text. */
 static CfStr collect_line(const char **src, const char *end, int *line, bool *in_comment, PpBuffer *buf,
-                          int *cond_stack, int *cond_sp, bool *active) {
+                          int *cond_stack, int *cond_sp, bool *active, CfStr dir, int inc_depth) {
     const char *p = *src;
     const char *segment = p;
     const char *comment = NULL;
@@ -1929,7 +1929,34 @@ static CfStr collect_line(const char **src, const char *end, int *line, bool *in
                     bool was_active = *active;
                     bool conditional = pp_apply_conditional(dname, q, lend,
                                                             cond_stack, cond_sp, active, *line);
-                    if (!conditional && was_active)
+                    if (!conditional && was_active &&
+                        cf_str_eq(dname, CF_STR_LIT("include"))) {
+                        /* Splice the included file's preprocessed text into
+                         * this segment (e.g. fputs(#include "x.inc" "\n", f)
+                         * embedding source text): capture it via the global
+                         * pp output, copy the segment out, then roll back. */
+                        const char *np = q;
+                        bool quoted = *np == '"';
+                        if (!quoted && *np != '<')
+                            cf_die(*line, "expected filename in #include");
+                        char closech = quoted ? '"' : '>';
+                        const char *ns = ++np;
+                        while (np < lend && *np != closech) np++;
+                        if (np >= lend)
+                            cf_die(*line, "unterminated filename in #include");
+                        CfStr iname = cf_str_between(ns, np);
+                        size_t saved_len = s_pp_output.len;
+                        if (!include_file(iname, dir, quoted, inc_depth + 1, *line))
+                            cf_die(*line, "cannot open included file \"%.*s\"",
+                                   CF_STR_FMT(iname));
+                        if (s_pp_output.len > saved_len) {
+                            pp_append(buf, cf_str_between(s_pp_output.data + saved_len,
+                                                           s_pp_output.data + s_pp_output.len));
+                            s_pp_output.len = saved_len;
+                            if (s_pp_output.data) s_pp_output.data[saved_len] = '\0';
+                        }
+                        pp_append(buf, CF_STR_LIT(" "));
+                    } else if (!conditional && was_active)
                         cf_die(*line, "preprocessing directive inside macro invocation");
                     p = lend;
                     if (*p == '\n') p++;
@@ -2112,7 +2139,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
         const char *physical = p;
         unsigned physical_line = (unsigned)line;
 #endif
-        CfStr text = collect_line(&p, src_end, &line, &in_block_comment, scratch, cond_stack, &cond_sp, &active);
+        CfStr text = collect_line(&p, src_end, &line, &in_block_comment, scratch, cond_stack, &cond_sp, &active, dir, depth);
         const char *q = text.ptr;
         const char *end = q + text.len;
         while (q < end && (is_pp_space(*q) || *q == '\r')) q++;
@@ -3123,6 +3150,8 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     if (g_cf.cli_flags & CLI_PIC) {
         DEFINE_MACRO("__PIC__", "2");
         DEFINE_MACRO("__pic__", "2");
+        DEFINE_MACRO("__PIE__", "2");
+        DEFINE_MACRO("__pie__", "2");
     }
     DEFINE_MACRO("__ATOMIC_RELAXED", "0");
     DEFINE_MACRO("__ATOMIC_CONSUME", "1");
@@ -3270,8 +3299,12 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__x86_64__", "1");
     }
 
-    if ((g_cf.analysis_only || (g_cf.cli_flags & CLI_HOSTED)) && g_cf.target_arch == HOST_ARCH &&
-        g_cf.target_os == HOST_OS) {
+    /* lib_mode compiles (link_api run_link, the cf_compile API) target the
+     * host by construction but strip CLI_HOSTED* from cli_flags, so they
+     * need the host macros too -- otherwise hosted sources lose e.g.
+     * __linux__ and everything guarded by it (CF_HOSTED_POSIX in main.c). */
+    if ((g_cf.analysis_only || g_cf.lib_mode || (g_cf.cli_flags & CLI_HOSTED)) &&
+        g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS) {
 #if defined(__linux__)
         DEFINE_MACRO("__linux__", "1");
 #elif defined(__APPLE__)
@@ -3280,6 +3313,8 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
 #endif
     }
     if (use_cli_defines) {
+        for (uint32_t i = 0; i < g_cf.cli_undef_count; i++)
+            undef_macro(cf_str_cstr(g_cf.cli_undefs[i]));
         for (uint32_t i = 0; i < g_cf.cli_def_count; i++) {
             cf_pp_define_macro(cf_str_cstr(g_cf.cli_defs_name[i]),
                                cf_str_cstr(g_cf.cli_defs_val[i]), NULL, -1, false, true);

@@ -316,9 +316,13 @@ bool cf_parse_array_dimensions(CType *type, bool parameter) {
 }
 
 uint32_t cf_required_alignment(CType type) {
-    if ((type.is_array && !type.ptr_to_arr && !type.array_len) ||
-        (!type.ptr_depth && (type.base == TY_VOID ||
-         (type.base >= TY_STRUCT_BASE && !type_record(type)->defined))))
+    /* An array's alignment is its element's, whatever its bound (flexible
+     * trailing arrays such as crypto_tfm.__crt_ctx[] included); only an
+     * incomplete element type is rejected. */
+    if (type.is_array && !type.ptr_to_arr)
+        return cf_required_alignment(cf_array_element(type));
+    if (!type.ptr_depth && (type.base == TY_VOID ||
+         (type.base >= TY_STRUCT_BASE && !type_record(type)->defined)))
         cf_die((int)cur_line(), "alignof requires a complete object type");
     return cf_type_align(type);
 }
@@ -615,6 +619,8 @@ bool cf_is_type_start(uint32_t pos) {
                  cf_is_type_start(pos + 1))) ||
                cf_str_eq(name, CF_STR_LIT("__auto_type")) ||
                cf_str_eq(name, CF_STR_LIT("__int128")) ||
+               cf_str_eq(name, CF_STR_LIT("__int128_t")) ||
+               cf_str_eq(name, CF_STR_LIT("__uint128_t")) ||
                cf_str_eq(name, CF_STR_LIT("auto")) ||
                (lookup_typedef(name, &type) && cf_synth_find_local(name) < 0);
     }
@@ -1419,6 +1425,18 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
         if (k == TOK_IDENT && tok_is_ident_eq(cur_tok(), CF_STR_LIT("__int128"))) {
             cf_token_pos++;
             res = make_type(is_unsigned ? TY_U128 : TY_I128);
+            named_type = true;
+            continue;
+        }
+        if (k == TOK_IDENT && tok_is_ident_eq(cur_tok(), CF_STR_LIT("__int128_t"))) {
+            cf_token_pos++;
+            res = make_type(is_unsigned ? TY_U128 : TY_I128);
+            named_type = true;
+            continue;
+        }
+        if (k == TOK_IDENT && tok_is_ident_eq(cur_tok(), CF_STR_LIT("__uint128_t"))) {
+            cf_token_pos++;
+            res = make_type(TY_U128);
             named_type = true;
             continue;
         }

@@ -74,11 +74,27 @@ static const char *win_dll_name(const char *export_name) {
      * them, so opt into it for local Wine test runs.  The normal output keeps
      * the modern UCRT import set. */
     if (cf_safe_getenv("CF_WIN_MSVCRT")) {
+        /* The whole stdio family, not just printf: UCRT FILE locking/TLS
+         * is only initialized by CRT startup, which CFabric PE images
+         * never run, so ucrtbase stdio faults on first use.  msvcrt's
+         * implementations initialize lazily and work without it. */
         if (!strcmp(export_name, "printf") || !strcmp(export_name, "puts") ||
             !strcmp(export_name, "putchar") || !strcmp(export_name, "getchar") ||
             !strcmp(export_name, "snprintf") || !strcmp(export_name, "sprintf") ||
             !strcmp(export_name, "vsnprintf") || !strcmp(export_name, "vsprintf") ||
-            !strcmp(export_name, "vprintf") || !strcmp(export_name, "time") ||
+            !strcmp(export_name, "vprintf") || !strcmp(export_name, "fprintf") ||
+            !strcmp(export_name, "vfprintf") || !strcmp(export_name, "fputs") ||
+            !strcmp(export_name, "fputc") || !strcmp(export_name, "fgetc") ||
+            !strcmp(export_name, "getc") || !strcmp(export_name, "fread") ||
+            !strcmp(export_name, "fwrite") || !strcmp(export_name, "fclose") ||
+            !strcmp(export_name, "fflush") || !strcmp(export_name, "fseek") ||
+            !strcmp(export_name, "ftell") || !strcmp(export_name, "feof") ||
+            !strcmp(export_name, "ferror") || !strcmp(export_name, "clearerr") ||
+            !strcmp(export_name, "ungetc") || !strcmp(export_name, "rewind") ||
+            !strcmp(export_name, "setvbuf") || !strcmp(export_name, "_fdopen") ||
+            !strcmp(export_name, "_fileno") || !strcmp(export_name, "_cinit") ||
+            !strcmp(export_name, "fopen") || !strcmp(export_name, "freopen") ||
+            !strcmp(export_name, "tmpfile") || !strcmp(export_name, "time") ||
             !strcmp(export_name, "clock") || !strcmp(export_name, "difftime") ||
             !strcmp(export_name, "mktime") || !strcmp(export_name, "localtime") ||
             !strcmp(export_name, "gmtime") || !strcmp(export_name, "strftime"))
@@ -203,7 +219,12 @@ static int win_import_sort(const void *ap, const void *bp) {
 
 static void win_collect_imports(bool executable) {
     cf_x64_collect_imports(&s_names, win_export_name);
-    if (executable) x64_import_add(&s_names, "ExitProcess");
+    if (executable) {
+        x64_import_add(&s_names, "ExitProcess");
+        /* The entry stub tokenizes GetCommandLineA itself (the UCRT
+         * __p___argc/__p___argv accessors fault without CRT startup). */
+        x64_import_add(&s_names, "GetCommandLineA");
+    }
     s_imports.count = s_names.count;
     for (uint32_t i = 0; i < s_names.count; i++) {
         const char *name = s_names.names[i];
@@ -245,7 +266,8 @@ int cf_pe_x64_write(const char *path, bool linked) {
     uint32_t thunk_off = code_size;
     uint32_t thunk_size = s_imports.count * 6u;
     uint32_t entry_off = align_up(thunk_off + thunk_size, 16u);
-    uint32_t entry_size = align_up(21u + n_inits * 5u, 16u);
+    /* Tokenizer stub below needs ~300 bytes; over-allocate harmlessly. */
+    uint32_t entry_size = align_up(320u + n_inits * 5u, 16u);
     uint32_t text_size = align_up(entry_off + entry_size, 16u);
 
     s_text_rva = PE_TEXT_RVA;
@@ -313,6 +335,9 @@ int cf_pe_x64_write(const char *path, bool linked) {
             }
         data_off += (count + 1u) * 8u;
     }
+    /* Entry-stub command-line buffers: 32K copy buffer + 1024-entry argv. */
+    uint32_t cmdline_off = data_off;
+    data_off += 0xA040u;
     uint32_t data_size = align_up(data_off, 16u);
     s_data_rva = align_up(s_string_rva + rdata_size, PE_SECTION_ALIGN);
     s_data_va  = PE_IMAGE_BASE + s_data_rva;
@@ -364,11 +389,31 @@ int cf_pe_x64_write(const char *path, bool linked) {
         put32(p + 2, (uint32_t)rel);
     }
 
-    /* Entry stub: run global initializers, call main(argc=0, argv=NULL), then
-     * ExitProcess. */
+    /* Entry stub: tokenize GetCommandLineA into .data buffers (32K copy
+     * buffer + 1024-entry argv), run global initializers, call
+     * main(argc, argv), then ExitProcess.  Kept free of CRT startup
+     * dependencies: the UCRT __p___argc/__p___argv accessors fault when
+     * called without _cinit having run, and a deep stack frame for the
+     * buffers corrupted Wine's exit path.  Only caller-saved registers
+     * are used, matching the original shallow stub frame. */
     {
+        enum { L_TOP, L_ADV, L_COPY, L_TOGGLE, L_NORMAL, L_LITERAL, L_TOKEND, L_ENDSTR, L_DONE, L_NLABELS };
+        uint32_t label_pos[L_NLABELS];
+        struct { uint32_t at; int label; } fixups[32];
+        int nfix = 0;
+        for (int i = 0; i < L_NLABELS; i++) label_pos[i] = 0xffffffffu;
         uint8_t *p = text + entry_off;
         uint32_t w = 0;
+#define STUB_JMP32(op1, op2, lab) \
+    do { \
+        if (op2 >= 0) p[w++] = (uint8_t)op2; \
+        p[w++] = (uint8_t)op1; \
+        fixups[nfix].at = w; \
+        fixups[nfix].label = (lab); \
+        nfix++; \
+        put32(p + w, 0); \
+        w += 4; \
+    } while (0)
         p[w++] = 0x48; p[w++] = 0x83; p[w++] = 0xEC; p[w++] = 0x28; /* sub rsp,0x28 */
         if (n_inits) {
             for (uint32_t ii = 0; ii < n_inits; ii++) {
@@ -380,21 +425,103 @@ int cf_pe_x64_write(const char *path, bool linked) {
                 put32(p + w, (uint32_t)rel_init); w += 4;
             }
         }
-        p[w++] = 0x31; p[w++] = 0xC9;                               /* xor ecx,ecx */
-        p[w++] = 0x31; p[w++] = 0xD2;                               /* xor edx,edx */
-        p[w++] = 0xE8;                                              /* call main */
+        {
+            int cmd_idx = x64_import_find(&s_names, "GetCommandLineA");
+            if (cmd_idx < 0) cf_die(0, "Windows image: missing GetCommandLineA import");
+            p[w++] = 0xE8; /* call GetCommandLineA */
+            int32_t rel_c = (int32_t)(s_text_va + s_imports.imports[cmd_idx].thunk_off -
+                                      (s_text_va + entry_off + w + 4u));
+            put32(p + w, (uint32_t)rel_c); w += 4;
+        }
+        p[w++] = 0x49; p[w++] = 0x89; p[w++] = 0xC0;       /* mov r8,rax (src) */
+        p[w++] = 0x48; p[w++] = 0xBF;
+        { uint64_t bva = s_data_va + cmdline_off; memcpy(p + w, &bva, 8); } w += 8; /* mov rdi,copybuf */
+        p[w++] = 0x49; p[w++] = 0xB9;
+        { uint64_t ava = s_data_va + cmdline_off + 0x8000u; memcpy(p + w, &ava, 8); } w += 8; /* mov r9,argv */
+        p[w++] = 0x45; p[w++] = 0x31; p[w++] = 0xD2;       /* xor r10d,r10d (argc) */
+        p[w++] = 0x45; p[w++] = 0x31; p[w++] = 0xDB;       /* xor r11d,r11d (inquote) */
+        label_pos[L_TOP] = w;
+        p[w++] = 0x41; p[w++] = 0x8A; p[w++] = 0x00;       /* mov al,[r8] */
+        p[w++] = 0x3C; p[w++] = 0x20;                      /* cmp al,' ' */
+        STUB_JMP32(0x84, 0x0F, L_ADV);                     /* je L_ADV */
+        p[w++] = 0x3C; p[w++] = 0x09;                      /* cmp al,9 */
+        STUB_JMP32(0x84, 0x0F, L_ADV);                     /* je L_ADV */
+        p[w++] = 0x84; p[w++] = 0xC0;                      /* test al,al */
+        STUB_JMP32(0x84, 0x0F, L_DONE);                    /* jz L_DONE */
+        p[w++] = 0x49; p[w++] = 0x89; p[w++] = 0x39;       /* mov [r9],rdi */
+        p[w++] = 0x49; p[w++] = 0x83; p[w++] = 0xC1; p[w++] = 0x08; /* add r9,8 */
+        p[w++] = 0x41; p[w++] = 0xFF; p[w++] = 0xC2;       /* inc r10d */
+        p[w++] = 0x41; p[w++] = 0x81; p[w++] = 0xFA;
+        put32(p + w, 1024); w += 4;                        /* cmp r10d,1024 */
+        STUB_JMP32(0x83, 0x0F, L_DONE);                    /* jae L_DONE */
+        label_pos[L_COPY] = w;
+        p[w++] = 0x41; p[w++] = 0x8A; p[w++] = 0x00;       /* mov al,[r8] */
+        p[w++] = 0x84; p[w++] = 0xC0;                      /* test al,al */
+        STUB_JMP32(0x84, 0x0F, L_ENDSTR);                  /* jz L_ENDSTR */
+        p[w++] = 0x3C; p[w++] = 0x22;                      /* cmp al,'"' */
+        STUB_JMP32(0x84, 0x0F, L_TOGGLE);                  /* je L_TOGGLE */
+        p[w++] = 0x3C; p[w++] = 0x5C;                      /* cmp al,'\\' */
+        STUB_JMP32(0x85, 0x0F, L_NORMAL);                  /* jne L_NORMAL */
+        p[w++] = 0x41; p[w++] = 0x80; p[w++] = 0x78; p[w++] = 0x01; p[w++] = 0x22; /* cmp byte [r8+1],'"' */
+        STUB_JMP32(0x85, 0x0F, L_NORMAL);                  /* jne L_NORMAL */
+        p[w++] = 0xB0; p[w++] = 0x22;                      /* mov al,'"' */
+        p[w++] = 0x88; p[w++] = 0x07;                      /* mov [rdi],al */
+        p[w++] = 0x48; p[w++] = 0xFF; p[w++] = 0xC7;       /* inc rdi */
+        p[w++] = 0x49; p[w++] = 0x83; p[w++] = 0xC0; p[w++] = 0x02; /* add r8,2 */
+        STUB_JMP32(0xE9, -1, L_COPY);                      /* jmp L_COPY */
+        label_pos[L_TOGGLE] = w;
+        p[w++] = 0x41; p[w++] = 0x83; p[w++] = 0xF3; p[w++] = 0x01; /* xor r11d,1 */
+        p[w++] = 0x49; p[w++] = 0xFF; p[w++] = 0xC0;       /* inc r8 */
+        STUB_JMP32(0xE9, -1, L_COPY);                      /* jmp L_COPY */
+        label_pos[L_NORMAL] = w;
+        p[w++] = 0x45; p[w++] = 0x85; p[w++] = 0xDB;       /* test r11d,r11d */
+        STUB_JMP32(0x85, 0x0F, L_LITERAL);                 /* jnz L_LITERAL */
+        p[w++] = 0x3C; p[w++] = 0x20;                      /* cmp al,' ' */
+        STUB_JMP32(0x84, 0x0F, L_TOKEND);                  /* je L_TOKEND */
+        p[w++] = 0x3C; p[w++] = 0x09;                      /* cmp al,9 */
+        STUB_JMP32(0x84, 0x0F, L_TOKEND);                  /* je L_TOKEND */
+        label_pos[L_LITERAL] = w;
+        p[w++] = 0x88; p[w++] = 0x07;                      /* mov [rdi],al */
+        p[w++] = 0x48; p[w++] = 0xFF; p[w++] = 0xC7;       /* inc rdi */
+        p[w++] = 0x49; p[w++] = 0xFF; p[w++] = 0xC0;       /* inc r8 */
+        STUB_JMP32(0xE9, -1, L_COPY);                      /* jmp L_COPY */
+        label_pos[L_TOKEND] = w;
+        p[w++] = 0xC6; p[w++] = 0x07; p[w++] = 0x00;       /* mov byte [rdi],0 */
+        p[w++] = 0x48; p[w++] = 0xFF; p[w++] = 0xC7;       /* inc rdi */
+        p[w++] = 0x49; p[w++] = 0xFF; p[w++] = 0xC0;       /* inc r8 */
+        STUB_JMP32(0xE9, -1, L_TOP);                       /* jmp L_TOP */
+        label_pos[L_ADV] = w;
+        p[w++] = 0x49; p[w++] = 0xFF; p[w++] = 0xC0;       /* inc r8 */
+        STUB_JMP32(0xE9, -1, L_TOP);                       /* jmp L_TOP */
+        label_pos[L_ENDSTR] = w;
+        p[w++] = 0xC6; p[w++] = 0x07; p[w++] = 0x00;       /* mov byte [rdi],0 */
+        p[w++] = 0x48; p[w++] = 0xFF; p[w++] = 0xC7;       /* inc rdi */
+        label_pos[L_DONE] = w;
+        p[w++] = 0x49; p[w++] = 0xC7; p[w++] = 0x01;
+        put32(p + w, 0); w += 4;                           /* mov qword [r9],0 */
+        p[w++] = 0x44; p[w++] = 0x89; p[w++] = 0xD1;       /* mov ecx,r10d */
+        p[w++] = 0x48; p[w++] = 0xBA;
+        { uint64_t ava = s_data_va + cmdline_off + 0x8000u; memcpy(p + w, &ava, 8); } w += 8; /* mov rdx,argv */
+        p[w++] = 0xE8;                                     /* call main */
         int32_t rel_main = (int32_t)(s_text_va + entry_jit_off -
                                      (s_text_va + entry_off + w + 4u));
         put32(p + w, (uint32_t)rel_main); w += 4;
-        p[w++] = 0x89; p[w++] = 0xC1;                               /* mov ecx,eax */
-        p[w++] = 0xE8;                                              /* call [ExitProcess] */
+        p[w++] = 0x89; p[w++] = 0xC1;                      /* mov ecx,eax */
+        /* No add rsp,0x28: ExitProcess is called with the entry frame
+         * still allocated, matching the original stub's stack alignment
+         * at the call (restoring rsp here misaligns ExitProcess). */
+        p[w++] = 0xE8;                                     /* call ExitProcess */
         int exit_idx = x64_import_find(&s_names, "ExitProcess");
         if (exit_idx < 0) cf_die(0, "Windows image: missing ExitProcess import");
         int32_t rel_exit = (int32_t)(s_text_va + s_imports.imports[exit_idx].thunk_off -
                                      (s_text_va + entry_off + w + 4u));
         put32(p + w, (uint32_t)rel_exit); w += 4;
-        p[w++] = 0xCC;                                              /* int3 */
-        (void)w;
+        p[w++] = 0xCC;                                     /* int3 */
+        for (int i = 0; i < nfix; i++)
+            put32(p + fixups[i].at,
+                  (uint32_t)(int32_t)((int64_t)label_pos[fixups[i].label] -
+                                      (int64_t)(fixups[i].at + 4u)));
+#undef STUB_JMP32
     }
 
     /* --- Fill .rdata ----------------------------------------------------- */

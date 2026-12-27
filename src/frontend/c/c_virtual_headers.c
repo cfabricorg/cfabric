@@ -125,7 +125,7 @@ enum {
     VH_TERMIOS = 31, VH_RESOURCE, VH_SOCKET, VH_INET, VH_ARPA_INET, VH_UNIX, VH_IOCTL, VH_GRP,
     VH_NETDB, VH_NET_IF, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
     VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT,
-    VH_COMPLEX, VH_CRT_EXTERNS, VH_COUNT
+    VH_COMPLEX, VH_CRT_EXTERNS, VH_PROCESS, VH_IO, VH_DIRENT, VH_FNMATCH, VH_GLOB, VH_COUNT
 };
 static uint8_t  s_vhdr_seen[VH_COUNT]; /* prevent duplicate virtual header injection */
 static void     emit_extra_math_decls(void);
@@ -1084,6 +1084,8 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("stdin",  "(__acrt_iob_func(0))");
             DEFINE_MACRO("stdout", "(__acrt_iob_func(1))");
             DEFINE_MACRO("stderr", "(__acrt_iob_func(2))");
+            DEFINE_MACRO("fileno", "_fileno");
+            DEFINE_MACRO("fdopen", "_fdopen");
             cf_pp_emit_str(
                 "typedef void FILE;\n"
                 "extern FILE *__acrt_iob_func(unsigned);\n"
@@ -1103,12 +1105,13 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern int getc(FILE *);\n"
                 "extern void rewind(FILE *);\n"
                 "extern char *fgets(char *, int, FILE *);\n"
-                "extern int fileno(FILE *);\n"
+                "extern int _fileno(FILE *);\n"
                 "extern int feof(FILE *);\n"
                 "extern int ferror(FILE *);\n"
                 "extern void clearerr(FILE *);\n"
                 "extern int ungetc(int, FILE *);\n"
                 "extern FILE *fopen(const char *, const char *);\n"
+                "extern FILE *_fdopen(int, const char *);\n"
                 "extern FILE *freopen(const char *, const char *, FILE *);\n"
                 "extern size_t fread(void *, size_t, size_t, FILE *);\n"
                 "extern size_t fwrite(const void *, size_t, size_t, FILE *);\n"
@@ -1161,7 +1164,9 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern long labs(long);\n"
                 "extern long long llabs(long long);\n"
                 "extern void qsort(void *, size_t, size_t, int (*)(const void *, const void *));\n"
-                "extern void *bsearch(const void *, const void *, size_t, size_t, int (*)(const void *, const void *));\n");
+                "extern void *bsearch(const void *, const void *, size_t, size_t, int (*)(const void *, const void *));\n"
+                "extern int _putenv_s(const char *, const char *);\n"
+                "extern char *_dupenv_s(char **, size_t *, const char *);\n");
         }
         return true;
     }
@@ -1194,7 +1199,9 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern char *strerror(int);\n"
                 "extern char *_strdup(const char *);\n"
                 "extern int _stricmp(const char *, const char *);\n"
-                "extern int _strnicmp(const char *, const char *, size_t);\n");
+                "extern int _strnicmp(const char *, const char *, size_t);\n"
+                "extern char *strtok_s(char *, const char *, char **);\n"
+                "extern char *strtok(char *, const char *);\n");
         }
         return true;
     }
@@ -1424,9 +1431,100 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "};\n"
                 "extern int stat(const char *, struct stat *);\n"
                 "extern int fstat(int, struct stat *);\n"
+                "extern int lstat(const char *, struct stat *);\n"
                 "extern int _mkdir(const char *);\n"
                 "extern int _chmod(const char *, int);\n"
                 "extern int _unlink(const char *);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("process.h"))) {
+        if (!s_vhdr_seen[VH_PROCESS]) {
+            s_vhdr_seen[VH_PROCESS] = 1;
+            DEFINE_MACRO("P_WAIT", "1");
+            DEFINE_MACRO("P_NOWAIT", "2");
+            DEFINE_MACRO("P_OVERLAY", "3");
+            cf_pp_emit_str("typedef long long intptr_t;\n"
+                           "extern int _getpid(void);\n"
+                           "extern intptr_t _spawnl(int, const char *, const char *, ...);\n"
+                           "extern intptr_t _spawnle(int, const char *, const char *, ...);\n"
+                           "extern intptr_t _spawnv(int, const char *, const char * const *);\n"
+                           "extern intptr_t _spawnve(int, const char *, const char * const *, const char * const *);\n"
+                           "extern intptr_t _spawnlp(int, const char *, const char *, ...);\n"
+                           "extern intptr_t _spawnlpe(int, const char *, const char *, ...);\n"
+                           "extern intptr_t _spawnvp(int, const char *, const char * const *);\n"
+                           "extern intptr_t _spawnvpe(int, const char *, const char * const *, const char * const *);\n"
+                           "extern int _execl(const char *, const char *, ...);\n"
+                           "extern int _execv(const char *, const char * const *);\n"
+                           "extern int _execlp(const char *, const char *, ...);\n"
+                           "extern int _execvp(const char *, const char * const *);\n"
+                           "extern int _execve(const char *, const char * const *, const char * const *);\n"
+                           "extern int _execvpe(const char *, const char * const *, const char * const *);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("io.h"))) {
+        if (!s_vhdr_seen[VH_IO]) {
+            s_vhdr_seen[VH_IO] = 1;
+            DEFINE_MACRO("F_OK", "0");
+            DEFINE_MACRO("X_OK", "1");
+            DEFINE_MACRO("W_OK", "2");
+            DEFINE_MACRO("R_OK", "4");
+            DEFINE_MACRO("_S_IREAD", "256");
+            DEFINE_MACRO("_S_IWRITE", "128");
+            cf_pp_emit_str("extern int _access(const char *, int);\n"
+                           "extern int _pipe(int *, unsigned int, int);\n"
+                           "extern int _dup(int);\n"
+                           "extern int _dup2(int, int);\n"
+                           "extern int _close(int);\n"
+                           "extern int _read(int, void *, unsigned int);\n"
+                           "extern int _write(int, const void *, unsigned int);\n"
+                           "extern int _setmode(int, int);\n"
+                           "extern int _chdir(const char *);\n"
+                           "extern char *_getcwd(char *, int);\n"
+                           "extern int _rmdir(const char *);\n"
+                           "extern int _unlink(const char *);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("dirent.h"))) {
+        /* Declaration surface only: implementations are provided by the
+         * program's compat layer (e.g. cfpkg's FindFirstFileA shim), as
+         * the UCRT has no dirent API. */
+        if (!s_vhdr_seen[VH_DIRENT]) {
+            s_vhdr_seen[VH_DIRENT] = 1;
+            cf_pp_emit_str("typedef struct DIR DIR;\n"
+                           "struct dirent { char d_name[260]; };\n"
+                           "DIR *opendir(const char *);\n"
+                           "struct dirent *readdir(DIR *);\n"
+                           "int closedir(DIR *);\n"
+                           "void rewinddir(DIR *);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("fnmatch.h"))) {
+        if (!s_vhdr_seen[VH_FNMATCH]) {
+            s_vhdr_seen[VH_FNMATCH] = 1;
+            DEFINE_MACRO("FNM_NOMATCH", "1");
+            DEFINE_MACRO("FNM_PATHNAME", "2");
+            DEFINE_MACRO("FNM_NOESCAPE", "4");
+            cf_pp_emit_str("extern int fnmatch(const char *, const char *, int);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("glob.h"))) {
+        /* Declaration surface only (see dirent.h note above). */
+        if (!s_vhdr_seen[VH_GLOB]) {
+            s_vhdr_seen[VH_GLOB] = 1;
+            DEFINE_MACRO("GLOB_NOMATCH", "3");
+            DEFINE_MACRO("GLOB_ABEND", "8");
+            cf_pp_emit_str("typedef struct {\n"
+                           "    unsigned long gl_pathc;\n"
+                           "    char **gl_pathv;\n"
+                           "} glob_t;\n"
+                           "extern int glob(const char *, int, int (*)(const char *, int), "
+                           "glob_t *);\n"
+                           "extern void globfree(glob_t *);\n");
         }
         return true;
     }
@@ -2378,6 +2476,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern char *strpbrk(const char *, const char *);\n"
                 "extern char *strncat(char *, const char *, size_t);\n"
                 "extern char *strdup(const char *);\n"
+                "extern char *strndup(const char *, size_t);\n"
                 "extern size_t strnlen(const char *, size_t);\n"
                 "extern char *strerror(int);\n"
                 "extern char *strtok(char *, const char *);\n"

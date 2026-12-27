@@ -820,6 +820,10 @@ static uint32_t alloc_label(void) {
  * the inlined callee body become writes to the result flop plus a jump to
  * s_inline_end_lbl in the caller. */
 static int s_inline_depth;
+/* Ancestor callee ids of the active synth-inline expansions, indexed by
+ * depth: expanding a callee that is already an ancestor (direct or mutual
+ * recursion) can never terminate on its own, so it falls back to a call. */
+static uint16_t s_inline_chain[24];
 static uint32_t s_inline_end_lbl;
 static uint16_t s_inline_result_slot;
 static CType s_inline_ret_type;
@@ -909,13 +913,15 @@ static void write_flop(uint16_t slot, uint16_t wire) {
  * ============================================================================ */
 static uint16_t convert_quad(uint16_t wire, CType from, CType to);
 static uint16_t convert_wide(uint16_t wire, CType from, CType to);
+static uint16_t convert_i128(uint16_t wire, CType from, CType to);
 
 static uint16_t coerce_wire(uint16_t w, CType from, CType to) {
     if (ty_is_128int(from) || ty_is_128int(to)) {
         if (ty_is_128int(from) && ty_is_128int(to)) return w;
         if (ty_is_128int(to)) {
-            if (from.ptr_depth || from.is_array || ty_is_float(from) || ty_is_struct(from))
+            if (from.ptr_depth || from.is_array || ty_is_struct(from))
                 cf_die((int)cur_line(), "conversion to __int128 from this type is not supported yet");
+            if (ty_is_float(from)) return convert_i128(w, from, to);
             uint32_t off = reserve_local_storage(to, 0);
             uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
             uint16_t lo = coerce_wire(w, from, make_type(TY_U64));
@@ -926,8 +932,9 @@ static uint16_t coerce_wire(uint16_t w, CType from, CType to) {
             emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), addr, WIRE_NONE, hi, 8);
             return addr;
         }
-        if (ty_is_float(to) || ty_is_struct(to))
+        if (ty_is_struct(to))
             cf_die((int)cur_line(), "conversion from __int128 to this type is not supported yet");
+        if (ty_is_float(to)) return convert_i128(w, from, to);
         if (to.ptr_depth || to.is_array) return w;
         uint16_t lo = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 0), w, WIRE_NONE, WIRE_NONE, 0);
         return coerce_wire(lo, make_type(TY_U64), to);
@@ -2809,6 +2816,16 @@ static void save_object_ir(FuncBodyInfo *body) {
     memcpy(s_object_ir + s_object_ir_used, g_cf.nodes, g_cf.node_count * sizeof(*g_cf.nodes));
     s_object_ir_used = required;
     g_cf.node_count = 0;
+}
+
+/* Park a synthesized core that has no FuncBodyInfo (an init chunk) in the
+ * saved-IR window so batched codegen emits it like an ordinary body. */
+static void save_synthetic_body(int core_id) {
+    FuncBodyInfo *ib = &s_func_bodies[s_func_body_count++];
+    memset(ib, 0, sizeof(*ib));
+    ib->core_id = core_id;
+    ib->reachable = true;
+    save_object_ir(ib);
 }
 
 #if defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
@@ -4858,7 +4875,7 @@ static bool fs_asm_block(CfStr asm_text) {
         /* Standalone prefix word (`rep`, `lock`, segment prefixes). */
         {
             static const struct { const char *n; uint8_t b; } pfx[] = {
-                {"rep", 0xF3}, {"repe", 0xF3}, {"repne", 0xF2}, {"lock", 0xF0},
+                {"rep", 0xF3}, {"repe", 0xF3}, {"repz", 0xF3}, {"repne", 0xF2}, {"repnz", 0xF2}, {"lock", 0xF0},
                 {"es", 0x26}, {"cs", 0x2E}, {"ss", 0x36}, {"ds", 0x3E}, {"fs", 0x64}, {"gs", 0x65},
             };
             bool is_pfx = false;
@@ -5204,17 +5221,28 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 FnNullability nullability = function_nullability(sig, &attrs);
                 if (cid >= 0) merge_function_nullability(&nullability, &g_cf.cores[cid].nullability);
                 if (eid >= 0) merge_function_nullability(&nullability, &g_cf.externs[eid].nullability);
+                /* Preservation below is for a same-TU redeclaration of an
+                 * already-registered core.  Capture existence before the
+                 * fresh-slot allocation: afterwards cid >= 0 always, and
+                 * the reused slot's stale flags (inline_hint etc. from a
+                 * previous TU in this process) would leak into this core. */
+                /* Preservation below is for a same-TU redeclaration of an
+                 * already-registered core.  Capture existence before the
+                 * fresh-slot allocation: afterwards cid >= 0 always, and
+                 * the reused slot's stale flags (inline_hint etc. from a
+                 * previous TU in this process) would leak into this core. */
+                bool existed = cid >= 0;
                 if (cid < 0) {
                     if (g_cf.core_count >= MAX_CORES) cf_die((int)cur_line(), "too many functions");
                     cid = (int)g_cf.core_count++;
                     sym_index_add(SYM_CORE, cid, name);
                 }
                 IPCore *c = &g_cf.cores[cid];
-                bool inline_hint = attrs.inline_hint || (cid >= 0 && c->inline_hint);
-                bool always_inline = attrs.always_inline || (cid >= 0 && c->always_inline);
-                bool is_pure = attrs.pure || (cid >= 0 && c->is_pure);
+                bool inline_hint = attrs.inline_hint || (existed && c->inline_hint);
+                bool always_inline = attrs.always_inline || (existed && c->always_inline);
+                bool is_pure = attrs.pure || (existed && c->is_pure);
                 uint32_t fn_alignment = attrs.alignment;
-                if (cid >= 0 && c->alignment > fn_alignment) fn_alignment = c->alignment;
+                if (existed && c->alignment > fn_alignment) fn_alignment = c->alignment;
                 if (eid >= 0 && g_cf.externs[eid].alignment > fn_alignment)
                     fn_alignment = g_cf.externs[eid].alignment;
                 cf_reset_core(c);
@@ -5488,24 +5516,52 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
     }
 
     /* ---- Emit __cf_init_globals core (covers globals + static function locals!) ---- */
-    if (dynamic_inits > 0 && !(g_cf.cli_flags & CLI_HOSTED_OBJ) &&
+    /* Object mode skips it (the ELF/Mach-O writer carries the initializers),
+     * but a JIT link with HOSTED_OBJ batching still executes in-process, so
+     * the init core must be emitted and run like in the unbatched path. */
+    if (dynamic_inits > 0 &&
+        (!(g_cf.cli_flags & CLI_HOSTED_OBJ) || cf_link_active()) &&
         !cf_function_gc_discovering()) {
-        if (g_cf.core_count >= MAX_CORES) cf_die(0, "too many functions for global initializer");
-        int icid = (int)g_cf.core_count++;
-        IPCore *ic = &g_cf.cores[icid];
-        cf_reset_core(ic);
-        CfStr name = CF_STR_LIT("__cf_init_globals");
-        cf_str_terminate(ic->name, name);
-        sym_index_add(SYM_CORE, icid, name);
-        ic->ret_type   = make_type(TY_VOID);
-        ic->is_defined = 1;
-        ic->state      = CF_CORE_SYNTHESIZED;
-        ic->start_node = g_cf.node_count;
+        /* A TU can carry tens of thousands of inits (header tables); in
+         * batched mode split into chunks that fit the 64K-node window,
+         * each saved as a synthetic body and run in order at startup. */
+        bool batched = cf_batches_object_ir();
+        int icid = -1, first_icid = -1, chunk = 0;
+        IPCore *ic = NULL;
         for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
             const GlobalInit *init = &g_cf.global_inits[i];
             if (preinit_scalars && init->sym_kind == INIT_VALUE) continue;
             if (!preinit_scalars && cf_init_is_tls(init->data_off)) continue;
             if (!cf_function_gc_init_live(init->data_off)) continue;
+            if (batched && icid >= 0 && g_cf.node_count > 60000) {
+                emit_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+                ic->end_node = g_cf.node_count;
+                save_synthetic_body(icid);
+                icid = -1;
+                chunk++;
+            }
+            if (icid < 0) {
+                if (g_cf.core_count >= MAX_CORES) cf_die(0, "too many functions for global initializer");
+                icid = (int)g_cf.core_count++;
+                ic = &g_cf.cores[icid];
+                cf_reset_core(ic);
+                CfStr name;
+                char nmbuf[32];
+                if (chunk == 0) {
+                    name = CF_STR_LIT("__cf_init_globals");
+                } else {
+                    snprintf(nmbuf, sizeof(nmbuf), "__cf_init_globals_%d", chunk);
+                    name = cf_str_cstr(nmbuf);
+                }
+                cf_str_terminate(ic->name, name);
+                sym_index_add(SYM_CORE, icid, name);
+                ic->ret_type   = make_type(TY_VOID);
+                ic->is_defined = 1;
+                ic->is_static  = 1; /* reached via noted offsets, never published */
+                ic->state      = CF_CORE_SYNTHESIZED;
+                ic->start_node = g_cf.node_count;
+                if (first_icid < 0) first_icid = icid;
+            }
             /* A discarded definition must only initialize its own storage.
              * Values used by the initializer still resolve through the linker. */
             uint16_t ga = emit_node(OP_GLOB_ADDR, FLAG_PURE, 1,
@@ -5552,9 +5608,12 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
             uint8_t fl = (mk == MEM_F64) ? FLAG_FLOAT : ((mk == MEM_F32) ? (FLAG_FLOAT | FLAG_F32) : 0);
             emit_node(OP_MEM_ST, fl, MEM_AUX(mk, 0), ga, WIRE_NONE, vw, 0);
         }
-        emit_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
-        ic->end_node = g_cf.node_count;
-        g_cf.init_core_id = icid;
+        if (icid >= 0) {
+            emit_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+            ic->end_node = g_cf.node_count;
+            if (batched) save_synthetic_body(icid);
+        }
+        g_cf.init_core_id = first_icid;
     }
 
     if (g_cf.cli_flags & CLI_HOSTED_OBJ) {

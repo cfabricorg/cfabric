@@ -1763,6 +1763,10 @@ static void emit_one_core_x64(IPCore *core) {
     total_below_rbp = (total_below_rbp + 15u) & ~15u;
     s_frame_below = total_below_rbp;
     s_sub_rsp = total_below_rbp - (uint32_t)(s_n_int_saved * 8);
+    if (cf_safe_getenv("CF_FRAME_DEBUG") && total_below_rbp >= 512)
+        fprintf(stderr, "[frame] %s total=%u saved=%d extra=%u spills=%u local_mem=%u call_stage=%u\n",
+                core->name, total_below_rbp, s_n_int_saved,
+                core->num_extra_flops, core->num_spills, core->local_mem_bytes, call_stage);
 
     bool frameless = (!core->has_calls && !has_any_tail && !has_large_block &&
                       !has_x87_scratch &&

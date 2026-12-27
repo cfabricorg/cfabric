@@ -414,6 +414,15 @@ static void x86_emit_mem(X86AsmInsn *out, uint8_t reg, const X86AsmArg *m) {
     if (mod == 1) x86_emit(out, (uint8_t)disp);
     else if (mod == 2) x86_emit32(out, (uint32_t)disp);
 }
+/* imm32 fit for a 32-bit operand immediate.  GAS truncates to 32 bits, so
+ * C-int semantics such as ~0xfa1e0ff3 (ibt.h endbr patch: -4195822836 as
+ * int64, 0x05e1f00c as u32) are accepted as their truncated value. */
+static bool x86_imm32_fits(int64_t v) {
+    if (v >= -2147483648LL && v <= 4294967295LL) return true;
+    int64_t se = (int64_t)(int32_t)(uint32_t)v;
+    return v == se - 4294967296LL;
+}
+
 /* Segment (per-operand) + operand-size + REX prefixes, in encoding order. */
 static void x86_prefix(X86AsmInsn *out, bool mode64, uint8_t size, uint8_t seg,
                        const X86AsmArg *regop, const X86AsmArg *rmop) {
@@ -919,7 +928,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             }
             if (size == 1 && (a0->imm64 < -128 || a0->imm64 > 255)) return false;
             if (size == 2 && (a0->imm64 < -32768 || a0->imm64 > 65535)) return false;
-            if (size == 0 && (a0->imm64 < -2147483648LL || a0->imm64 > 4294967295LL)) return false;
+            if (size == 0 && !x86_imm32_fits(a0->imm64)) return false;
             if (a1->reg == 0 && size == 0 && !mode64) { x86_emit(out, 0xB8); x86_emit32(out, (uint32_t)a0->imm); return true; }
             x86_prefix(out, mode64, size, 0, NULL, a1);
             x86_emit(out, (uint8_t)((size == 1 ? 0xB0 : 0xB8) + (a1->reg & 7)));
@@ -971,7 +980,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         if (a0->kind == X86A_IMM && a1->kind == X86A_MEM) {
             if (size == 1) { if (a0->imm64 < -128 || a0->imm64 > 255) return false; }
             else if (size == 2) { if (a0->imm64 < -32768 || a0->imm64 > 65535) return false; }
-            else if (a0->imm64 < -2147483648LL || a0->imm64 > 4294967295LL) return false;
+            else if (!x86_imm32_fits(a0->imm64)) return false;
             x86_prefix(out, mode64, size, a1->seg, NULL, a1);
             x86_emit(out, (uint8_t)(size == 1 ? 0xC6 : 0xC7));
             x86_emit_mem(out, 0, a1);
