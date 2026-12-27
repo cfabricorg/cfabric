@@ -9187,6 +9187,27 @@ print(y ?? fallback())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_contextual_array_chain():
+    source = r"""enum Value {
+    case array([Value])
+    case number(Int)
+}
+func count(_ fields: [String: Value], _ changed: Bool) -> Int {
+    let a = fields["a"] ?? .array(changed ? [fields["x"]].compactMap { $0 } : [])
+    if case .array(let items) = a { return items.count }
+    return -1
+}
+print(count(["x": .number(2)], true))
+print(count([:], true))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12601,6 +12622,7 @@ def run_fast_tier(s2_cases):
     check_group_counts()
     check_init_subscript()
     check_lazy_fallback()
+    check_contextual_array_chain()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

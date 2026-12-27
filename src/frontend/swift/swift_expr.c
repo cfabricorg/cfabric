@@ -2749,6 +2749,24 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 
 static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected);
 
+/* A postfix transform can change the element type. Its receiver must
+ * be inferred independently of the final result's contextual array type. */
+static int sw_transformed_literal(SwLexer look) {
+    int depth = 1;
+    while (depth) {
+        sw_next(&look);
+        if (look.t.kind == SW_EOF) return 0;
+        if (look.t.kind != SW_SYM) continue;
+        if (!strcmp(look.t.text, "[")) depth++;
+        if (!strcmp(look.t.text, "]")) depth--;
+    }
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
+    sw_next(&look);
+    return look.t.kind == SW_ID && (!strcmp(look.t.text, "compactMap") ||
+           !strcmp(look.t.text, "map") || !strcmp(look.t.text, "flatMap"));
+}
+
 SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && p->types[type].kind == SW_T_URL_ERROR_CODE && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, ".")) return sw_url_error_code(p, p->lex.t.line);
@@ -2787,6 +2805,9 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         int ci = sw_enum_case_index(p, en, member.text, member.line);
         return sw_enum_value(p, en, ci, member.line);
     }
+    if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, "[") && sw_transformed_literal(p->lex))
+        return sw_expr_expected(p, 1, type);
     if (type >= 0 && (p->types[type].kind == SW_T_DICT || p->types[type].kind == SW_T_VALUE_ARRAY) &&
         (sw_is_enum(p, p->types[type].inner) || sw_is_protocol(p, p->types[type].inner)) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
