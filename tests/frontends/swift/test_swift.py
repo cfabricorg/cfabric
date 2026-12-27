@@ -10486,6 +10486,22 @@ print(pair.n, pair.label)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_int_radix():
+    source = r"""print(Int("#aBc".dropFirst(), radix: 16) ?? 0)
+print(Int("-8000000000000000", radix: 16) ?? 0)
+print(Int("8000000000000000", radix: 16) == nil)
+print(Int(":", radix: 36) == nil)
+print(Int("z", radix: 36) ?? 0)
+print(Int("102", radix: 2) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2748\n-9223372036854775808\ntrue\ntrue\n35\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13968,6 +13984,7 @@ def run_fast_tier(s2_cases):
     check_pass_error()
     check_init_branches()
     check_whole_init()
+    check_int_radix()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

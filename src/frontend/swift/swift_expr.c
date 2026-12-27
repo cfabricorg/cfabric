@@ -2602,9 +2602,9 @@ static uint16_t sw_compare(uint8_t cc, uint16_t a, uint16_t b) {
     return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
 }
 
-/* Parse a signed decimal directly from Swift's counted character storage.
+/* Parse a signed integer directly from Swift's counted character storage.
  * Accumulate negative values so Int.min never needs a positive magnitude. */
-static SwVal sw_parse_decimal(SwiftParser *p, SwVal text, int json, int line) {
+static SwVal sw_parse_integer(SwiftParser *p, SwVal text, int radix, int json, int line) {
     unsigned index = sw_new_slot(p->core), value = sw_new_slot(p->core);
     unsigned valid = sw_new_slot(p->core), negative = sw_new_slot(p->core);
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
@@ -2635,16 +2635,28 @@ static SwVal sw_parse_decimal(SwiftParser *p, SwVal text, int json, int line) {
     uint16_t addr = sw_array_elem_addr(p, text.w[0], i, line);
     uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
     uint16_t digit = sw_node(OP_SUB, FLAG_PURE, 0, ch, sw_const('0'), WIRE_NONE, 0);
-    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LT, digit, sw_const(0)), WIRE_NONE, WIRE_NONE, done);
-    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_GT, digit, sw_const(9)), WIRE_NONE, WIRE_NONE, done);
+    if (radix > 10) {
+        uint16_t lower = sw_node(OP_OR, FLAG_PURE, 0, ch, sw_const(32), WIRE_NONE, 0);
+        uint16_t letter = sw_node(OP_SUB, FLAG_PURE, 0, lower, sw_const('a'), WIRE_NONE, 0);
+        uint16_t alpha = sw_compare(CC_LO, letter, sw_const(26));
+        letter = sw_node(OP_ADD, FLAG_PURE, 0, letter, sw_const(10), WIRE_NONE, 0);
+        digit = sw_node(OP_MUX, FLAG_PURE, 0, letter, digit, alpha, 0);
+        uint16_t numeric = sw_compare(CC_LO, digit, sw_const(10));
+        uint16_t valid_char = sw_node(OP_OR, FLAG_PURE, 0, numeric, alpha, WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, valid_char, WIRE_NONE, WIRE_NONE, done);
+    }
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, digit, sw_const(radix)), WIRE_NONE, WIRE_NONE, done);
     uint16_t acc = sw_read_slot(value);
-    uint16_t limit = sw_const(INT64_MIN / 10);
+    uint16_t neg = sw_read_slot(negative);
+    uint16_t limit = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(INT64_MIN / radix),
+                            sw_const(-INT64_MAX / radix), neg, 0);
     sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LT, acc, limit), WIRE_NONE, WIRE_NONE, done);
-    uint16_t last = sw_node(OP_ADD, FLAG_PURE, 0, sw_const(7), sw_read_slot(negative), WIRE_NONE, 0);
+    uint16_t last = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(-(INT64_MIN % radix)),
+                           sw_const(INT64_MAX % radix), neg, 0);
     uint16_t overflow = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
         sw_compare(CC_EQ, acc, limit), sw_compare(CC_GT, digit, last), WIRE_NONE, 0);
     sw_node(OP_BRNZ, 0, 0, overflow, WIRE_NONE, WIRE_NONE, done);
-    uint16_t scaled = sw_node(OP_MUL, FLAG_PURE, 0, acc, sw_const(10), WIRE_NONE, 0);
+    uint16_t scaled = sw_node(OP_MUL, FLAG_PURE, 0, acc, sw_const(radix), WIRE_NONE, 0);
     sw_write_slot(value, sw_node(OP_SUB, FLAG_PURE, 0, scaled, digit, WIRE_NONE, 0));
     uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
     sw_write_slot(index, next);
@@ -2673,6 +2685,17 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
         sw_expect_sym(p, ":");
     }
     SwVal text = sw_expr(p, 1);
+    int radix = 10;
+    if (!exact && sw_accept_sym(p, ",")) {
+        sw_expect_word(p, "radix");
+        sw_expect_sym(p, ":");
+        if (p->lex.t.kind != SW_INT || p->lex.t.value < 2 || p->lex.t.value > 36)
+            sw_die(line, "expected literal radix between 2 and 36");
+        radix = (int)p->lex.t.value;
+        sw_next(&p->lex);
+        if (!sw_is_string(p, text.type) && (text.type < 0 || p->types[text.type].kind != SW_T_SUBSTRING))
+            sw_die(line, "Int(_:radix:) expects String or Substring");
+    }
     sw_expect_sym(p, ")");
     int optional = exact ? sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT) : -1;
     if (exact && text.type >= 0 && (text.type == SW_TYPE_INT || p->types[text.type].kind == SW_T_INT64 ||
@@ -2713,7 +2736,7 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     if (exact) sw_die(line, "Int(exactly:) expects a numeric value");
     if (!sw_is_string(p, text.type) && (text.type < 0 || p->types[text.type].kind != SW_T_SUBSTRING))
         sw_die(line, "Int expects a String or Int");
-    return sw_parse_decimal(p, text, 0, line);
+    return sw_parse_integer(p, text, radix, 0, line);
 }
 
 #include "swift_decode.inc"
@@ -2757,7 +2780,7 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     data.type = sw_type_intern(p, SW_T_DATA, 0, 0);
     SwVal text = sw_trim_view(p, data, 1, 1, 1, line);
     SwVal result = {.n = 2};
-    if (type == SW_TYPE_INT) result = sw_parse_decimal(p, text, 1, line);
+    if (type == SW_TYPE_INT) result = sw_parse_integer(p, text, 10, 1, line);
     else {
         SwVal yes = sw_string_compare(p, text, sw_string_value(p, "true", 4, line), "==", line);
         SwVal no = sw_string_compare(p, text, sw_string_value(p, "false", 5, line), "==", line);
@@ -3811,7 +3834,7 @@ SwVal sw_primary(SwiftParser *p) {
             SwTKind kind = p->types[sw_named_type(p, tok.text)].kind;
             if (!exact && kind == SW_T_INT32 && (sw_is_string(p, arg.type) ||
                 (arg.type >= 0 && p->types[arg.type].kind == SW_T_SUBSTRING))) {
-                SwVal parsed = sw_parse_decimal(p, arg, 0, line);
+                SwVal parsed = sw_parse_integer(p, arg, 10, 0, line);
                 SwVal integer = {.type = SW_TYPE_INT, .n = 1, .w = {parsed.w[1]}};
                 SwVal narrowed = sw_exact_integer(p, integer, kind, line);
                 narrowed.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, parsed.w[0], narrowed.w[0], WIRE_NONE, 0);
