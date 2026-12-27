@@ -11766,6 +11766,22 @@ print(bad == nil, good.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_utf8_predicate():
+    source = r"""func valid(_ name: String) -> Bool {
+    !name.isEmpty && name.utf8.count <= 48 && name.utf8.allSatisfy {
+        (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+    }
+}
+print(valid("a-z_9"), valid("A"), valid("ç"), valid(""))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false false false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15308,6 +15324,7 @@ def run_fast_tier(s2_cases):
     check_deferred_optional_owner()
     check_foundation_rounding()
     check_keyed_corruption()
+    check_utf8_predicate()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

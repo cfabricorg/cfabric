@@ -5834,6 +5834,11 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_UTF8 && !strcmp(field, "allSatisfy")) {
+            v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
+            v = sw_array_transform(p, v, SW_ALL_SATISFY, line);
+            continue;
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA || p->types[v.type].kind == SW_T_UTF8 ||
                             p->types[v.type].kind == SW_T_SET ||
                             p->types[v.type].kind == SW_T_VALUE_ARRAY) && !strcmp(field, "count")) {
@@ -6098,7 +6103,13 @@ SwVal sw_postfix(SwiftParser *p) {
             sw_expect_sym(p, "(");
             SwVal key = sw_expr(p, 1);
             if (key.integer_literal) key = sw_convert(p, key, p->types[v.type].ref, line);
-            if (key.type != p->types[v.type].ref) sw_die(line, "range element type mismatch");
+            if (v.literal_range && key.type >= 0 && p->types[key.type].kind == SW_T_UINT8) {
+                for (int j = 0; j < 2; j++) {
+                    long long n;
+                    if (!sw_const_eval(v.w[j], &n, 0) || n < 0 || n > 255)
+                        sw_die(line, "range bound overflows UInt8");
+                }
+            } else if (key.type != p->types[v.type].ref) sw_die(line, "range element type mismatch");
             uint16_t x = key.w[0];
             sw_expect_sym(p, ")");
             uint16_t lo = sw_compare(CC_GE, x, v.w[0]);
@@ -6318,6 +6329,10 @@ SwVal sw_postfix(SwiftParser *p) {
                         }
                         v.w[1] = n;
                         v = sw_materialize_field_payload(p, v, type, line);
+                    } else if (!strcmp(p->lex.t.text, "allSatisfy")) {
+                        sw_next(&p->lex);
+                        v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
+                        v = sw_array_transform(p, v, SW_ALL_SATISFY, line);
                     } else {
                         sw_expect_word(p, "count");
                         v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
@@ -7000,6 +7015,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                                   !strcmp(op, "...") ? 1 : 0);
         SwVal r;
         memset(&r, 0, sizeof(r));
+        r.literal_range = bound == SW_TYPE_INT && left.integer_literal && right.integer_literal;
         r.type = type;
         r.n = 2;
         r.w[0] = lo;

@@ -373,6 +373,7 @@ typedef struct {
     uint16_t lv_base;       /* memory lvalue base pointer wire */
     int lv_byte_off;        /* byte offset from lv_base */
     int observer_owner, observer_field;
+    int literal_range; /* Both bounds can adopt the contains argument type. */
     int integer_literal; /* 0 for expressions, +1 or -1 for literal sign */
     int shifted_literal; /* a positive literal shifted in an unsigned context */
     int string_literal, scalar_literal, array_literal, float_literal;
