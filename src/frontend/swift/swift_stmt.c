@@ -1725,6 +1725,24 @@ static void sw_check_default_integer(SwiftParser *p, SwVal value, int line) {
         sw_die(line, "integer literal is too large for Int");
 }
 
+static void sw_transform_return(SwiftParser *p, SwTransformScope *transform, SwVal result, int type, int line) {
+    if (type < 0) type = result.type;
+    if (type < 0 || type == SW_TYPE_VOID) sw_die(line, "expected a transform result");
+    result = sw_convert(p, result, type, line);
+    if (!transform->returns) {
+        transform->type = type;
+        for (int i = 0; i < result.n; i++) transform->slots[i] = sw_new_slot(p->core);
+    }
+    transform->returns++;
+    if (sw_managed_type(p, type)) sw_retain_value(p, result, line);
+    for (int i = 0; i < result.n; i++) sw_write_slot(transform->slots[i], result.w[i]);
+    if (p->has_deinit)
+        for (SwCleanup *s = p->cleanup; s && s != transform->cleanup; s = s->outer)
+            sw_release_temps(p, s, line);
+    sw_release_locals(p, transform->first, line);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, transform->done);
+}
+
 static void sw_statement_body(SwiftParser *p, int implicit_return);
 
 static void sw_statement(SwiftParser *p, int implicit_return) {
@@ -1774,21 +1792,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             int type = transform->type;
             if (type < 0 && !strcmp(p->lex.t.text, ".")) type = transform->hint;
             SwVal result = sw_typed_expr(p, type);
-            if (type < 0) type = result.type;
-            if (type < 0 || type == SW_TYPE_VOID) sw_die(tok.line, "expected a transform result");
-            result = sw_convert(p, result, type, tok.line);
-            if (!transform->returns) {
-                transform->type = type;
-                for (int i = 0; i < result.n; i++) transform->slots[i] = sw_new_slot(p->core);
-            }
-            transform->returns++;
-            if (sw_managed_type(p, type)) sw_retain_value(p, result, tok.line);
-            for (int i = 0; i < result.n; i++) sw_write_slot(transform->slots[i], result.w[i]);
-            if (p->has_deinit)
-                for (SwCleanup *s = p->cleanup; s && s != transform->cleanup; s = s->outer)
-                    sw_release_temps(p, s, tok.line);
-            sw_release_locals(p, transform->first, tok.line);
-            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, transform->done);
+            sw_transform_return(p, transform, result, type, tok.line);
             (void)sw_accept_sym(p, ";");
             return;
         }
@@ -1924,6 +1928,22 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         p->var_count = saved;
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        return;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "func")) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID) sw_die(tok.line, "expected local function name");
+        if (p->var_count >= SW_MAX_VARS) sw_die(tok.line, "too many local bindings");
+        SwVar *local = &p->vars[p->var_count++];
+        memset(local, 0, sizeof(*local));
+        local->type = SW_TYPE_VOID;
+        snprintf(local->name, sizeof(local->name), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        local->local_function = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        SwGenMethod signature = {0};
+        sw_local_signature(p, &signature, tok.line);
+        sw_skip_block(p);
+        (void)sw_accept_sym(p, ";");
         return;
     }
     if (tok.kind == SW_ID && (!strcmp(tok.text, "let") || !strcmp(tok.text, "var"))) {
@@ -2508,7 +2528,10 @@ assigned:
     }
     SwVal value = implicit_return ? sw_typed_expr(p, p->cur_ret_type) : sw_expr(p, 1);
     (void)sw_accept_sym(p, ";");
-    if (implicit_return && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))
-        sw_emit_return(p, 1, value, tok.line);
+    if (implicit_return && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}")) {
+        if (p->transform && p->transform->core == p->core)
+            sw_transform_return(p, p->transform, value, p->transform->type, tok.line);
+        else sw_emit_return(p, 1, value, tok.line);
+    }
 }
 

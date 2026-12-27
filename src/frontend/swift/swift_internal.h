@@ -388,6 +388,8 @@ struct SwVar {
     enum { SW_LOCAL_READY, SW_LOCAL_EMPTY, SW_LOCAL_SET, SW_LOCAL_MAYBE } deferred;
     int is_pending;
     int pending_id;
+    SwSave local_function;
+    int expanding;
     int owns_refs, actor_field;
     int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
@@ -1192,6 +1194,7 @@ void sw_skip_definition(SwiftParser *p);
 int sw_current_def_is_generic_type(SwiftParser *p);
 void sw_parse_generic_skip(SwiftParser *p);
 int sw_inout_type(SwiftParser *p, int type);
+void sw_local_signature(SwiftParser *p, SwGenMethod *gm, int line);
 void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line);
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16], unsigned *out_nparams, int *out_ret, int line);
 void sw_store_callable(SwFunc *f, const char *name, unsigned core, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat);

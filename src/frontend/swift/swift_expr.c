@@ -2951,6 +2951,64 @@ static int sw_array_operation(const char *name, SwTransform *op) {
     return 1;
 }
 
+/* Direct, nonescaping local calls expand in the enclosing core. Bind
+ * arguments before hiding later declarations so captures resolve lexically. */
+static SwVal sw_local_call(SwiftParser *p, SwVar *local, int line) {
+    if (local->expanding) sw_die(line, "recursive local functions are unsupported");
+    SwLexer call = p->lex;
+    p->lex.pos = local->local_function.pos;
+    p->lex.line = local->local_function.line;
+    p->lex.t = local->local_function.t;
+    SwGenMethod fn = {0};
+    sw_local_signature(p, &fn, line);
+    SwLexer body = p->lex;
+    p->lex = call;
+    SwVal args[16];
+    sw_expect_sym(p, "(");
+    for (int i = 0; i < fn.nparams; i++) {
+        if (i) sw_expect_sym(p, ",");
+        if (strcmp(fn.labels[i], "_")) {
+            sw_expect_word(p, fn.labels[i]);
+            sw_expect_sym(p, ":");
+        }
+        args[i] = sw_convert(p, sw_typed_expr(p, fn.ptypes[i]), fn.ptypes[i], line);
+    }
+    sw_expect_sym(p, ")");
+    call = p->lex;
+    p->lex = body;
+    local->expanding = 1;
+    unsigned saved = p->var_count, first = (unsigned)(local - p->vars) + 1;
+    char hidden[SW_MAX_VARS];
+    for (unsigned j = first; j < saved; j++) {
+        hidden[j] = p->vars[j].name[0];
+        p->vars[j].name[0] = 0;
+    }
+    for (int i = 0; i < fn.nparams; i++)
+        sw_add_local(p, fn.pnames[i], fn.ptypes[i], args[i], line);
+    SwTransformScope *outer = p->transform;
+    SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = saved,
+                              .done = cf_new_label(line), .type = fn.ret_type};
+    p->transform = &scope;
+    int ret = p->cur_ret_type, floor = p->break_floor;
+    p->cur_ret_type = fn.ret_type;
+    p->break_floor = p->break_depth;
+    sw_function_block(p, 1);
+    if (!scope.returns) sw_die(line, "local function requires a result");
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
+    p->cur_ret_type = ret;
+    p->break_floor = floor;
+    p->transform = outer;
+    p->var_count = saved;
+    for (unsigned j = first; j < saved; j++) p->vars[j].name[0] = hidden[j];
+    local->expanding = 0;
+    p->lex = call;
+    SwVal result = {.type = fn.ret_type, .n = sw_type_nvals(p, fn.ret_type)};
+    for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(scope.slots[i]);
+    if (sw_managed_type(p, result.type)) sw_owned_result(p, result, line);
+    return result;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3624,6 +3682,7 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
+            if (local && local->local_function.line) return sw_local_call(p, local, line);
             if (local && local->type >= 0 && (p->types[local->type].kind == SW_T_CALLBACK ||
                                              p->types[local->type].kind == SW_T_C_CALLBACK ||
                                              p->types[local->type].kind == SW_T_MAIN_CALLBACK ||

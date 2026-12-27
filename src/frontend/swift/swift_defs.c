@@ -2713,6 +2713,18 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     return flat;
 }
 
+void sw_local_signature(SwiftParser *p, SwGenMethod *gm, int line) {
+    unsigned n;
+    unsigned mask = p->sig_inout_mask;
+    int result = p->sig_has_result;
+    sw_signature(p, gm->pnames, gm->ptypes, &n, &gm->ret_type, line, NULL, gm->labels, 0);
+    if (p->sig_inout_mask || !p->sig_has_result)
+        sw_die(line, "local functions require value parameters and a result");
+    gm->nparams = (int)n;
+    p->sig_inout_mask = mask;
+    p->sig_has_result = result;
+}
+
 void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line) {
     SwFunc defaults = {0};
     unsigned nparams;
