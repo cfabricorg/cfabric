@@ -1755,8 +1755,22 @@ static void sw_transform_binding(SwiftParser *p, const char *name, SwVal item, i
 /* Each explicit return joins the current iteration, including returns
  * from guard and switch arms inside nested transforms. */
 static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int line) {
+    int statements = 0;
+    if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "if") || !strcmp(p->lex.t.text, "switch"))) {
+        SwLexer look = p->lex;
+        int depth = 0;
+        while (look.t.kind != SW_EOF) {
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "{")) depth++;
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "}") && --depth < 0) break;
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "return")) {
+                statements = 1;
+                break;
+            }
+            sw_next(&look);
+        }
+    }
     if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "let") &&
-        strcmp(p->lex.t.text, "guard") && strcmp(p->lex.t.text, "switch"))) {
+        strcmp(p->lex.t.text, "guard") && !statements)) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
         SwVal value = sw_typed_expr(p, declared);
         (void)sw_accept_sym(p, ";");
