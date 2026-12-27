@@ -15,6 +15,20 @@ passing during migration. Preserve the file extension and CLI aliases.
 Report unsupported constructs with a Chapel source location. Never pass
 unknown source lines through as C in the new frontend.
 
+## Standard Chapel compatibility
+
+Target unmodified Chapel source. The numerical subset describes implementation
+order. Keep the upstream grammar, type rules, array semantics, task intents,
+synchronization and memory model. Track language features, standard modules
+and unstable upstream APIs separately. An unimplemented feature is a CFabric
+limitation. Give it a distinct diagnostic from an invalid Chapel program.
+
+Keep tensor encodings, tuning policies and completion handles in ordinary
+modules with explicit contracts. Reserve backend intrinsics for library
+implementations. Provide portable reference paths for conformance fixtures.
+Do not require CFabric annotations or Fab syntax in Chapel source. Extra
+ownership and race diagnostics are opt-in checks.
+
 ## First vertical slice
 
 Compile this proposed test, check every element against a serial oracle
@@ -47,10 +61,11 @@ demonstrate parallel lowering.
 
 Use the Chapel 2.11 specifications for [data parallelism](https://chapel-lang.org/docs/language/spec/data-parallelism.html)
 and [task synchronization](https://chapel-lang.org/docs/language/spec/task-parallelism-and-synchronization.html)
-as the initial compatibility baseline. Pin an upstream compiler for optional
+as the initial compatibility baseline. Pin the matching upstream compiler for
 differential tests outside the product build. Compare legal observable
 results, allowing unspecified task order. Publish a supported-feature table
-and mark stricter CFabric checks explicitly. Defer custom distributions,
+and track known differences. Test unchanged positive and negative programs
+with both compilers before claiming support for each feature. Defer custom distributions,
 general iterator protocols and broad module compatibility.
 
 ## Shared lowering with Fab
@@ -63,10 +78,13 @@ general iterator protocols and broad module compatibility.
   carries its identity, accumulator type and permitted evaluation orders.
   Never infer permission to reassociate a strict floating-point expression
   from the device or thread count.
-* For the first checked subset, prove disjoint writes or guard uncertain
-  overlap before dispatch. Diagnose unsupported dependencies. A serial
-  fallback is valid only when it preserves the source semantics. A task
-  join alone cannot release a buffer still referenced by a device event.
+* Keep optimization eligibility separate from program validity. Failure to
+  prove disjoint writes cannot by itself invalidate a Chapel loop. Guard
+  optimized paths where needed. Test a valid indirect permutation that the
+  affine analysis cannot prove. A serial implementation of a serializable
+  `forall` is permitted. Preserve task creation and synchronization for
+  `coforall`, including iterations that depend on each other for progress.
+  A task join alone cannot release a buffer still in use by a device.
 * Extract reusable scheduling and worker logic from the [C loop implementation](../c/c_synth_par.inc)
   behind a typed interface. Share the [dispatcher](../../ir/parallel_dispatch.inc)
   and a bounded executor with [Fab](../fab/PLAN.md). Keep syntax, task
