@@ -740,8 +740,8 @@ All notable changes to CFabric are recorded here. The format follows
   (maple_tree 430ms -> 367ms, page_alloc 165ms -> 145ms);
   sampled objects byte-identical, suite 257/257.
 - **Compile time: flop worklist, slot map, var-cache bounds**:
-  serial (`-j1`) kernel compile-tus dropped 67.85 s -> 51.89 s
-  (total cfpkg wall 73.7 s -> 57.7 s; `-j32` 10.9 s -> 9.8 s,
+  serial (`-j1`) kernel compile-tus dropped 67.85 s -> 49.30 s
+  (total cfpkg wall 73.7 s -> 55.2 s; `-j32` 10.9 s -> 9.3 s,
   CPU 145 s -> 106 s) with sampled objects byte-identical.
   `fold_flop_consts` now runs a worklist fixpoint (re-transfer
   only on IN change; analytic pop cap; epoch-tagged snapshots,

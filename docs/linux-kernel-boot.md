@@ -398,6 +398,7 @@ plus restored `.config` before each; wall / user+sys CPU):
 | CFabric via kbuild shim | 12.0 s (182 s CPU) | 99.8 s (100 s CPU) |
 | cfpkg pipeline | 10.9 s (145 s CPU) | 73.7 s (73 s CPU) |
 | cfpkg pipeline (flop worklist + var-cache bounds) | 9.8 s (106 s CPU) | 57.7 s (57 s CPU) |
+| cfpkg pipeline (+ flop lazy copies, synth hashes, DEFLATE) | 9.3 s (99 s CPU) | 55.2 s (55 s CPU) |
 
 The cfpkg pipeline is the fastest at both parallelisms; its
 serial CPU is also the lowest because it skips kbuild's per-TU
@@ -412,7 +413,7 @@ run at all — see Open issues). Per-phase breakdown
 | headers | 2.15 | 2.13 |
 | vdso-image | 0.13 | 0.13 |
 | realmode | 0.28 | 0.28 |
-| compile-tus (700 TUs) | 5.08 (3.85 after flop/var-cache) | 67.85 (51.89 after) |
+| compile-tus (700 TUs) | 5.08 (3.85 after flop/var-cache, 3.51 after lazy+DEFLATE) | 67.85 (51.89 after flop/var-cache, 49.30 after lazy) |
 | composites | 0.04 | 0.04 |
 | archive | 0.04 | 0.04 |
 | vmlinux-lds | 0.01 | 0.01 |
@@ -448,8 +449,8 @@ scans, a one-pass dead-write precomputation, and a two-pass
 condition-key collection. Speculative-parse variable-cache
 snapshots copy only the live slot prefix
 (`[0, s_cur_core->num_locals)`) instead of all 16384 slots.
-Together: serial compile-tus 67.85 s -> 51.89 s, `-j32` wall
-10.9 s -> 9.8 s (fixed header/image phases dominate there),
+Together: serial compile-tus 67.85 s -> 49.30 s, `-j32` wall
+10.9 s -> 9.3 s (fixed header/image phases dominate there),
 objects unchanged (sampled). The variable-cache reset at every
 branch (`flush_and_invalidate_flops`) and at function entry now
 also covers only the high-water mark of slots ever allocated
@@ -466,7 +467,16 @@ startup measured at ~0.5 ms (`cfabric --version`, exec+ld+init;
 ~1.2 ms for a trivial `-c` compile), i.e. ~0.35 s over 700 TUs
 serially — fork-based workers to save startup alone are not
 worthwhile; batch workers only pay if they share parsed header
-state. A
+state. Fork-template workers (template = forced-include prefix
+processed once, fork per TU) were evaluated and rejected:
+templates are per flag-signature (~382 directories, <2 TUs
+each), so an ~80 ms template build per signature does not
+amortize against ~35 ms/TU of forced-prefix lex+synth saved.
+Full in-process batch workers sharing header registries across
+TUs remain the principled option but need the synth state-reset
+audit (snapshot/truncate of append-only registries) that sank
+the earlier prototype; that is a dedicated follow-up, gated by
+byte-identity of all objects vs single-TU compiles. A
 preprocessed-include cache (per-file pp text + macro-delta replay,
 consulted-set agreement, on-disk) was implemented and reverted:
 exact-state entries almost never re-hit across TUs because entry
@@ -512,7 +522,8 @@ dominate, not the meets.)
   `.orc_unwind` sections in cfpkg-built objects; frame-pointer
   unwinding works, ORC unwinding is degraded), the sorttable pass
   is skipped, kallsyms uses identity tokens instead of compressed
-  tokens (larger image, same semantics), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), GNU `ld`/`objcopy` (one strip step)
+  tokens (larger image, same semantics; deferred -- the
+  kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), GNU `ld`/`objcopy` (one strip step)
   remain external, only x86_64 configs are supported, and a
   non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
   without Kbuild" above.
