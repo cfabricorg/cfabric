@@ -5809,8 +5809,23 @@ SwVal sw_postfix(SwiftParser *p) {
                             }
                         }
                     }
+                    int set_op = 0;
+                    if (fi >= 0 && p->types[sd->fields[fi].type].kind == SW_T_SET) {
+                        SwLexer member = look;
+                        sw_next(&member);
+                        if (!strcmp(member.t.text, ".")) {
+                            sw_next(&member);
+                            if (member.t.kind == SW_ID && (!strcmp(member.t.text, "insert") ||
+                                                           !strcmp(member.t.text, "remove"))) {
+                                if (sd->fields[fi].is_let || !sw_struct_setter_visible(p, sd, fi, line) || sd->did_set[fi])
+                                    sw_die(line, "nested Set mutation requires a writable unobserved field");
+                                set_op = !strcmp(member.t.text, "insert") ? 1 : -1;
+                                look = member;
+                            }
+                        }
+                    }
                     int mi = sw_struct_method_index(sd, look.t.text);
-                    if (mi >= 0 && sd->methods[mi].is_mutating) {
+                    if (set_op || (mi >= 0 && sd->methods[mi].is_mutating)) {
                         /* Give the method ordinary self slots, then publish its
                          * writeback through the original array binding. */
                         p->lex = look;
@@ -5821,7 +5836,15 @@ SwVal sw_postfix(SwiftParser *p) {
                             sw_write_slot(local.slots[j], out.w[j]);
                         }
                         out.lv_var = &local;
-                        SwVal result = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], out, line);
+                        SwVal result;
+                        if (set_op) {
+                            sw_expect_sym(p, "(");
+                            SwVal key = sw_expr(p, 1);
+                            sw_expect_sym(p, ")");
+                            result = sw_set_update(p, sw_struct_field(p, out, fi), key, set_op > 0, line);
+                        } else {
+                            result = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], out, line);
+                        }
                         sw_array_assign_lvalue(p, v, index, sw_read_var(p, &local), line);
                         v = result;
                         continue;
