@@ -3673,7 +3673,9 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     g_cf.dos_preload[0] = 0;
     if (g_cf.cli_flags & CLI_VERILOG) cf_hls_pragma_take(UINT32_MAX, CF_HLS_PRAGMA_NONE, NULL);
     if (CF_DEBUG) CF_DEBUG->mark_count = CF_DEBUG->next_mark = 0;
+    int64_t lex_t0 = cf_safe_getenv("CF_LEX_TRACE") ? cf_now_ns() : 0;
     preprocess_source(src, use_cli_defines);
+    int64_t lex_t1 = lex_t0 ? cf_now_ns() : 0;
     if (CF_DEBUG) cf_debug_token(0);
 #ifdef CF_EMBED
     uint32_t first_map_index = 0;
@@ -3695,6 +3697,10 @@ void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
     }
     cursor = tokenize_text(base, base + start, base + s_pp_output.len, cursor);
     concat_string_tokens();
+    if (lex_t0)
+        fprintf(stderr, "[lex] preprocess %.2f tokenize %.2f ms (pp %zu bytes, %u tokens)\n",
+                (double)(lex_t1 - lex_t0) / 1e6, (double)(cf_now_ns() - lex_t1) / 1e6,
+                s_pp_output.len, g_cf.tok_count);
     /* Errors found at the end of input belong to the last token's line, not
      * to the one after the final newline. */
     uint32_t eof_line = g_cf.tok_count ? g_cf.tokens[g_cf.tok_count - 1].line : cursor.line;

@@ -707,6 +707,18 @@ All notable changes to CFabric are recorded here. The format follows
   instructions — the kernel exec itself was correct). Fixed to
   `uint16_t` at both sites; regression coverage in the
   correctness suite (257 checks).
+- **Preprocessed-include cache experiment (reverted)**:
+  per-file pp-text caching with macro-delta replay and
+  consulted-set agreement was implemented behind
+  `CF_PP_CACHE_DIR`, including a variadic-index fix
+  (`macro_set_variadic_index`) and `CF_LEX_TRACE` phase timers
+  (kept). Exact-state entries were correct but cross-TU hit
+  rates were too low (entry state depends on per-TU include
+  history; ~24 variants per hot header, agreement + recording
+  overhead exceeded savings: warm builds slower than uncached),
+  and a canonical-segment variant (blanking already-seen nested
+  includes on replay) could not be made sound in reasonable
+  effort. The cache was removed; `CF_LEX_TRACE` remains.
 - **Compile time: flop worklist, slot map, var-cache bounds**:
   serial (`-j1`) kernel compile-tus dropped 67.85 s -> 51.89 s
   (total cfpkg wall 73.7 s -> 57.7 s; `-j32` 10.9 s -> 9.8 s,

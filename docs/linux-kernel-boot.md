@@ -462,7 +462,16 @@ are load-bearing — skipped folds leave calls to header-defined
 THP helpers whose definitions are never emitted
 (`undefined reference to copy_huge_pud` etc.), the same failure
 mode as the earlier reverted worklist attempt. `CF_FLOP_TRACE=1`
-prints per-core flop costs (>2 ms) for further work. (A sparse
+prints per-core flop costs (>2 ms) for further work. A
+preprocessed-include cache (per-file pp text + macro-delta replay,
+consulted-set agreement, on-disk) was implemented and reverted:
+exact-state entries almost never re-hit across TUs because entry
+state depends on each TU's include history (guard macros of
+headers included earlier in different orders), and the
+canonical-segment variant (blank already-seen nested includes on
+replay) proved too fragile to validate. `CF_LEX_TRACE=1` splits
+lex into preprocess (~82%) vs tokenize (~18%) for future work
+there. (A sparse
 meet over changed slots/cond keys was tried and reverted: no
 measurable gain — per-transfer IN/OUT copies and resets
 dominate, not the meets.)
