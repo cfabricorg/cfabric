@@ -6619,6 +6619,23 @@ print(late == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_session_disposition():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func disposition(_ d: URLSession.ResponseDisposition) -> Int { d.rawValue }
+func choice(_ c: URLSession.AuthChallengeDisposition) -> Int { c.rawValue }
+print(disposition(.allow), disposition(.cancel))
+print(choice(.performDefaultHandling), choice(.rejectProtectionSpace))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 0\n1 3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9879,6 +9896,7 @@ def run_fast_tier(s2_cases):
     check_actor_postings()
     check_throwing_class()
     check_throwing_cleanup()
+    check_session_disposition()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -51,8 +51,44 @@ static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
     return 0;
 }
 
+/* Both Foundation delegate disposition enums have consecutive NSInteger
+ * values. Intern on first reference so unrelated imports add no cases. */
+static void sw_session_disposition(SwiftParser *p, char *name, size_t cap) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_ID) return;
+    int auth = !strcmp(look.t.text, "AuthChallengeDisposition");
+    if (!auth && strcmp(look.t.text, "ResponseDisposition")) return;
+    static const char *const response[] = {"cancel", "allow", "becomeDownload", "becomeStream"};
+    static const char *const challenge[] = {"useCredential", "performDefaultHandling",
+                                            "cancelAuthenticationChallenge", "rejectProtectionSpace"};
+    snprintf(name, cap, "URLSession.%s", auth ? "AuthChallengeDisposition" : "ResponseDisposition");
+    if (!sw_enum_find(p, name)) {
+        if (p->enum_count == SW_MAX_ENUMS) sw_die(look.line, "too many enums");
+        int idx = p->enum_count++;
+        SwEnum *en = &p->enums[idx];
+        memset(en, 0, sizeof(*en));
+        snprintf(en->name, sizeof(en->name), "%s", name);
+        en->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
+        en->decl_line = look.line;
+        en->integer_raw = 1;
+        en->ncases = 4;
+        for (int i = 0; i < en->ncases; i++) {
+            strcpy(en->cases[i].name, auth ? challenge[i] : response[i]);
+            en->cases[i].value = i;
+        }
+    }
+    sw_next(&look);
+    p->lex = look;
+}
+
 /* Leave member accesses such as .self or .rawValue for their callers. */
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSession") &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        sw_session_disposition(p, name, cap);
+        return;
+    }
     char nested[48];
     if (sw_nested_name(p, name, nested)) snprintf(name, cap, "%s", nested);
     while ((sw_struct_find(p, name) || sw_enum_find(p, name) || sw_actor_find(p, name) || sw_class_find(p, name)) &&
