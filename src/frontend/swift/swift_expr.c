@@ -5255,25 +5255,15 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
             sw_next(&p->lex);
         } else delimiter = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
         omit = sw_const(0);
-    } else if (trailing || !strcmp(p->lex.t.text, "whereSeparator")) {
-        if (!trailing) {
+    } else {
+        int literal = !trailing && !strcmp(p->lex.t.text, "separator");
+        if (literal) {
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
+            SwVal ch = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_CHARACTER, 0, 0), line);
+            separator = sw_scalar_code(p, ch, line);
         }
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
-            predicate = p->lex;
-            sw_skip_block(p);
-        } else {
-            sw_expect_sym(p, "\\");
-            sw_expect_sym(p, ".");
-            sw_expect_word(p, "isWhitespace");
-        }
-    } else {
-        sw_expect_word(p, "separator");
-        sw_expect_sym(p, ":");
-        SwVal ch = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_CHARACTER, 0, 0), line);
-        separator = sw_scalar_code(p, ch, line);
-        while (sw_accept_sym(p, ",")) {
+        while (!trailing && (literal ? sw_accept_sym(p, ",") : strcmp(p->lex.t.text, "whereSeparator"))) {
             int max = !strcmp(p->lex.t.text, "maxSplits");
             sw_expect_word(p, max ? "maxSplits" : "omittingEmptySubsequences");
             sw_expect_sym(p, ":");
@@ -5282,6 +5272,24 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
                 limit = sw_int_wire(p, arg, "maxSplits", line);
                 sw_index_check(sw_compare(CC_GE, limit, sw_const(0)), line);
             } else omit = sw_bool_wire(p, arg, "omittingEmptySubsequences", line);
+            if (!literal) sw_expect_sym(p, ",");
+        }
+        if (!literal) {
+            if (!trailing) {
+                sw_expect_word(p, "whereSeparator");
+                sw_expect_sym(p, ":");
+            }
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                predicate = p->lex;
+                sw_skip_block(p);
+            } else {
+                sw_expect_sym(p, "\\");
+                sw_expect_sym(p, ".");
+                if (!strcmp(p->lex.t.text, "isNewline")) {
+                    lines = 1;
+                    sw_next(&p->lex);
+                } else sw_expect_word(p, "isWhitespace");
+            }
         }
     }
     if (!path && !trailing) sw_expect_sym(p, ")");
@@ -5310,6 +5318,8 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     uint32_t loop = cf_new_label(line), emit = cf_new_label(line), next = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t pos = sw_read_slot(cursor);
+    if (limit != WIRE_NONE)
+        pos = sw_node(OP_MUX, FLAG_PURE, 0, pos, s.w[1], sw_compare(CC_LO, sw_read_slot(count), limit), 0);
     uint16_t end = sw_compare(CC_EQ, pos, s.w[1]);
     sw_node(OP_BRNZ, 0, 0, end, WIRE_NONE, WIRE_NONE, emit);
     uint16_t addr = sw_array_elem_addr(p, s.w[0], pos, line);
@@ -5338,8 +5348,6 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
         uint16_t code = sw_scalar_code(p, scalar, line);
         match = separator == WIRE_NONE ? sw_whitespace(code, 1, 1, 0) : sw_compare(CC_EQ, code, separator);
     }
-    if (limit != WIRE_NONE)
-        match = sw_node(OP_AND, FLAG_PURE, 0, match, sw_compare(CC_LO, sw_read_slot(count), limit), WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, emit);
     uint16_t first = sw_read_slot(start);
