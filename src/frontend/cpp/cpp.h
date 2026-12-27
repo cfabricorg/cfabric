@@ -51,6 +51,7 @@ typedef struct CppField {
     uint32_t size;
     uint8_t access;       /* enum CppAccess */
     bool inherited;       /* copied in from a base class during layout */
+    CppExpr *def_init;    /* default member initializer, if any */
 } CppField;
 
 typedef struct CppBase {

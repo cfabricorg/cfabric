@@ -1083,6 +1083,7 @@ void cpp_lex_init(const char *source, const char *path) {
     }
     lex_frames[0].bol = true;
     macro_set("__cplusplus", "201703L", 0, NULL, false, false);
+    macro_set("NULL", "0", 0, NULL, false, false);
     macro_set("__STDC__", "1", 0, NULL, false, false);
     macro_set("__STDC_HOSTED__", "1", 0, NULL, false, false);
 #if defined(__x86_64__) || defined(_M_X64)

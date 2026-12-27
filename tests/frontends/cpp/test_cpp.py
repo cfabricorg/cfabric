@@ -409,6 +409,29 @@ CASES = [
      '  if (d) std::cout << "T" << std::endl;\n'
      '  return 0; }\n',
      "", "42 17 16 1\nT\n", 0),
+    ("nsmi-placement",
+     '#include <iostream>\n'
+     '#include <string>\n'
+     'struct S {\n'
+     '  int x = 5;\n'
+     '  int y{7};\n'
+     '  std::string s = "hi";\n'
+     '  S() {}\n'
+     '  S(int v) : x(v) {}\n'
+     '};\n'
+     'struct T { int a = 1; int b = 2; };\n'
+     'int main() {\n'
+     '  S s;\n'
+     '  std::cout << s.x << s.y << s.s << std::endl;\n'
+     '  S s2(9);\n'
+     '  std::cout << s2.x << s2.y << s2.s << std::endl;\n'
+     '  T t{3};\n'
+     '  std::cout << t.a << t.b << std::endl;\n'
+     '  char buf[64];\n'
+     '  S *p = new (buf) S(11);\n'
+     '  std::cout << p->x << p->s << std::endl;\n'
+     '  return 0; }\n',
+     "", "57hi\n97hi\n32\n11hi\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

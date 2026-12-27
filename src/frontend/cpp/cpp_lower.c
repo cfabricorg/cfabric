@@ -395,6 +395,7 @@ static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
                                      int nargs, int depth, int *owner_out);
 static uint16_t adjust_this(uint16_t addr, int sid, int owner);
 static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
+static void apply_default_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
 static void zero_fill(uint16_t addr, uint32_t size, int line);
 static uint16_t rvalue_of(CppValue v);
 
@@ -930,6 +931,8 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
                 CppField *f = &s->fields[i];
                 if (i < init->nargs)
                     store_init(add_off(addr, (int32_t)f->offset), &f->type, init->args[i], line);
+                else if (f->def_init)
+                    apply_default_init(add_off(addr, (int32_t)f->offset), &f->type, f->def_init, line);
             }
             return;
         }
@@ -985,7 +988,8 @@ static void global_init_recurse(const CppType *type, CppExpr *init, uint32_t off
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             CppStruct *s = &TU->structs[type->struct_id];
             for (int i = 0; i < s->nfields; i++)
-                global_init_recurse(&s->fields[i].type, NULL, off + s->fields[i].offset, line);
+                global_init_recurse(&s->fields[i].type, s->fields[i].def_init,
+                                    off + s->fields[i].offset, line);
             return;
         }
         if (type->ndims > 0) {
@@ -4256,6 +4260,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
         memset(&local_f, 0, sizeof(local_f));
         snprintf(local_f.name, sizeof(local_f.name), "%s", pf->name);
         local_f.type = subst_type(&pf->type, &sb);
+        local_f.def_init = pf->def_init;
         ns = &TU->structs[new_id];
         CppField *f = &ns->fields[ns->nfields++];
         *f = local_f;
@@ -4463,6 +4468,57 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
 
 
 /* Default-construct bases and members that have no explicit initializer. */
+/* apply a default member initializer at addr (storage already zeroed
+ * by the caller where applicable) */
+static void apply_default_init(uint16_t addr, const CppType *type, CppExpr *init, int line) {
+    if (!init) return;
+    if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
+        CppStruct *fs = &TU->structs[type->struct_id];
+        if (fs->is_string) {
+            cur_core_uses_vector = true;
+            CppType chart = str_elem_type();
+            noemit++;
+            CppValue probe = lower_expr(init);
+            noemit--;
+            if (type_is_string(&probe.type)) {
+                CppValue sv = lower_expr(init);
+                vec_copy_assign(addr, sv.lvalue ? sv.addr : sv.wire, &chart, line);
+            } else {
+                CppValue v = lower_expr(init);
+                str_assign_cstr(addr, rvalue_of(v), line);
+            }
+            return;
+        }
+        if (fs->is_vector || fs->is_list || fs->is_set || fs->is_map) {
+            cur_core_uses_vector = true;
+            CppType *elem = &fs->vec_elem;
+            if (init->kind == CE_INITLIST) {
+                for (int i = 0; i < init->nargs; i++) {
+                    CppValue av = lower_expr(init->args[i]);
+                    vec_push_back(addr, elem, &av, line);
+                }
+            } else {
+                CppValue sv = lower_expr(init);
+                vec_copy_assign(addr, sv.lvalue ? sv.addr : sv.wire, elem, line);
+            }
+            return;
+        }
+        if (init->kind != CE_INITLIST && type->struct_id >= 0) {
+            /* struct field copy-init from another struct value */
+            noemit++;
+            CppValue probe = lower_expr(init);
+            noemit--;
+            if (probe.type.struct_id == type->struct_id) {
+                CppValue sv = lower_expr(init);
+                uint16_t ssrc = sv.lvalue ? sv.addr : sv.wire;
+                node(OP_MEM_BLOCK, 0, 0, addr, ssrc, (int32_t)cpp_type_size(type));
+                return;
+            }
+        }
+    }
+    store_init(addr, type, init, line);
+}
+
 static void emit_default_construct_members(int sid, uint16_t addr, int line, int depth) {
     if (sid < 0 || depth > 8) return;
     emit_set_vptr(sid, addr, line); /* overwritten by a real ctor below if one runs */
@@ -4481,6 +4537,10 @@ static void emit_default_construct_members(int sid, uint16_t addr, int line, int
     for (int i = 0; i < s->nfields; i++) {
         CppField *f = &s->fields[i];
         if (f->inherited) continue;
+        if (f->def_init) {
+            apply_default_init(add_off(addr, (int32_t)f->offset), &f->type, f->def_init, line);
+            continue;
+        }
         if (f->type.struct_id < 0 || f->type.ptr > 0 || f->type.ndims > 0) continue;
         int fsid = f->type.struct_id;
         CppFunction *ffn = find_method_full(fsid, TU->structs[fsid].name, NULL, 0, 0, NULL);
@@ -5991,7 +6051,17 @@ static CppValue lower_expr(CppExpr *e) {
         uint16_t total = node(OP_MUL, FLAG_PURE, 0, countw, const_int((int64_t)esz), 0);
         uint16_t aws[2] = {const_int(1), total};
         CppType ats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
-        uint16_t addr = emit_extern_call("calloc", aws, ats, 2, e->line);
+        uint16_t addr;
+        if (e->c) {
+            /* placement new: construct in caller-provided storage;
+             * zero it first, matching calloc for ordinary new (member
+             * initializers assume zeroed slots) */
+            CppValue pv = lower_expr(e->c);
+            addr = rvalue_of(pv);
+            if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
+        } else {
+            addr = emit_extern_call("calloc", aws, ats, 2, e->line);
+        }
         bool ctor_handled = false;
         if (et.struct_id >= 0 && et.ptr == 0 && !e->b) {
             CppStruct *strct = &TU->structs[et.struct_id];
@@ -7213,8 +7283,12 @@ static void lower_function(CppFunction *fn) {
                 for (int ci2 = 0; ci2 < fn->nctor_inits; ci2++)
                     if (!strcmp(fn->ctor_inits[ci2].field, f->name)) initd = true;
                 if (initd) continue;
-                if (f->type.struct_id < 0 || f->type.ptr > 0 || f->type.ndims > 0) continue;
                 uint16_t faddr = add_off(taddr, (int32_t)f->offset);
+                if (f->def_init) {
+                    apply_default_init(faddr, &f->type, f->def_init, 0);
+                    continue;
+                }
+                if (f->type.struct_id < 0 || f->type.ptr > 0 || f->type.ndims > 0) continue;
                 CppFunction *ffn = find_default_ctor(f->type.struct_id);
                 if (ffn) {
                     (void)call_method_fn(ffn, faddr, NULL, 0, 0);

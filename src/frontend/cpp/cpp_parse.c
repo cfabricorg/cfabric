@@ -929,7 +929,10 @@ static CppExpr *parse_unary_expr(void) {
                 return e;
             }
             tok_pos = save;
-            cpp_die(line, "placement new is not supported");
+            advance(); /* '(' again */
+            e->c = parse_expr(true);
+            expect(TOP_RPAREN, "')' after placement arguments");
+            /* fall through to the type-id parse below */
         }
         bool ok = false;
         e->type = parse_type_name(&ok);
@@ -2249,17 +2252,16 @@ static void parse_aggregate_members(CppStruct *s) {
         if (cur()->kind == TOP_LPAREN)
             cpp_die(cur()->line, "member functions are not supported yet (class support is a later phase)");
         /* default member initializer */
-        if (accept(TOP_ASSIGN) || cur()->kind == TOP_LBRACE) {
-            if (cur()->kind == TOP_LBRACE) (void)parse_primary();
-            else (void)parse_assign_expr();
-            cpp_die(cur()->line, "default member initializers are not supported yet");
-        }
+        CppExpr *def_init = NULL;
+        if (accept(TOP_ASSIGN)) def_init = parse_assign_expr();
+        else if (cur()->kind == TOP_LBRACE) def_init = parse_primary();
         if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
         CppField *field = &s->fields[s->nfields++];
         memset(field, 0, sizeof(*field));
         snprintf(field->name, sizeof(field->name), "%s", mname);
         field->type = type;
         field->access = cur_access;
+        field->def_init = def_init;
         field->size = cpp_type_size(&type);
         uint32_t al = cpp_type_align(&type);
         if (!s->is_union) {
@@ -2295,12 +2297,15 @@ static void parse_aggregate_members(CppStruct *s) {
                     if (t2.ndims < CPP_MAX_DIMS) t2.dims[t2.ndims++] = (int32_t)v;
                     if (v < 0) t2.dims[t2.ndims - 1] = 1;
                 }
-                if (accept(TOP_ASSIGN)) (void)parse_assign_expr();
+                CppExpr *def_init2 = NULL;
+                if (accept(TOP_ASSIGN)) def_init2 = parse_assign_expr();
+                else if (cur()->kind == TOP_LBRACE) def_init2 = parse_primary();
                 if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
                 CppField *f2 = &s->fields[s->nfields++];
                 memset(f2, 0, sizeof(*f2));
                 snprintf(f2->name, sizeof(f2->name), "%s", n2);
                 f2->type = t2;
+                f2->def_init = def_init2;
                 f2->access = cur_access;
                 f2->size = cpp_type_size(&t2);
                 uint32_t al2 = cpp_type_align(&t2);
