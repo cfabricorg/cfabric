@@ -325,6 +325,33 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
 }
 
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
+    if (!strcmp(field, "attributesOfItem")) {
+        sw_expect_sym(p, "(");
+        sw_foundation_label(p, "atPath");
+        SwVal path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+        sw_expect_sym(p, "[");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "modificationDate");
+        sw_expect_sym(p, "]");
+        sw_expect_word(p, "as");
+        sw_expect_sym(p, "?");
+        sw_expect_word(p, "Date");
+        /* Project the attribute before draining the pool. The dictionary
+         * and NSDate never escape into Swift storage. */
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t args[] = {sw_nsstring_object(p, path, line), sw_const(0)};
+        uint16_t attrs = sw_objc_send(p, NULL, "attributesOfItemAtPath:error:", manager.w[0], args, 2);
+        uint16_t date = sw_objc_send(p, NULL, "fileModificationDate", attrs, NULL, 0);
+        uint16_t seconds = sw_date_seconds(p, date);
+        sw_objc_reference(p, args[0], 0);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, sw_type_intern(p, SW_T_DATE, 0, 0));
+        int effect = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, optional);
+        uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, attrs, sw_const(0), WIRE_NONE, 0);
+        uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, date, sw_const(0), WIRE_NONE, 0);
+        return sw_effect_result(p, (SwVal){.type = effect, .n = 3, .w = {ok, has, seconds}}, p->try_mode, line);
+    }
     if (!strcmp(field, "createDirectory")) {
         sw_expect_sym(p, "(");
         SwVal file = sw_file_argument(p, "at", line);

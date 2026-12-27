@@ -9487,6 +9487,24 @@ print("a b\tc".components(separatedBy: .whitespaces).joined(separator: "-"))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_modification_date():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func modified(_ path: String) -> Date? {
+    (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? nil
+}
+print(modified("/etc/hosts") != nil)
+print(modified("/dev/null/missing") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12919,6 +12937,7 @@ def run_fast_tier(s2_cases):
     check_contains_character()
     check_dict_sort()
     check_components_charset()
+    check_modification_date()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
