@@ -80,6 +80,22 @@ static void advance(void) { if (cur()->kind != TOP_EOF) tok_pos++; }
 static bool accept_gt(void);
 static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                                CppExpr **texprs, int *ntpl_out);
+static int tpl_active_count;
+static char tpl_active_names[16][128];
+static bool tpl_active_is_value[16];
+static bool trait_name_is_builtin(const char *n);
+static bool is_stl_name(const char *w);
+/* true when the (last segment of) name is an active value template
+ * parameter: `value<...>` then reads as a comparison, not a template-id */
+static bool tpl_name_is_value_param(const char *name) {
+    const char *last = name;
+    for (const char *q = name; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    for (int pi = 0; pi < tpl_active_count; pi++)
+        if (tpl_active_is_value[pi] && !strcmp(last, tpl_active_names[pi]))
+            return true;
+    return false;
+}
 static bool accept(int kind) {
     if (cur()->kind == kind) { advance(); return true; }
     return false;
@@ -104,6 +120,7 @@ static int tpl_arg_depth;    /* inside <...> template arguments */
 static int tpl_arg_paren_floor; /* expr_paren_depth when the innermost
                                    template argument list was entered */
 static int expr_paren_depth; /* inside () grouping/call arguments */
+static int tpl_defining_proto = -1; /* proto struct of enclosing class template */
 
 CppType cpp_type_scalar(uint16_t base) {
     CppType t;
@@ -815,7 +832,18 @@ static CppExpr *parse_primary(void) {
             CppExpr *texprs[16];
             int ntargs = 0;
             if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
-                if (cur()->kind == TOP_COLONCOLON) {
+                bool can_scope = cpp_find_class_template(name) >= 0 ||
+                    trait_name_is_builtin(name) || is_stl_name(name) ||
+                    struct_find_scoped(name) >= 0 ||
+                    (tpl_defining_proto >= 0 &&
+                     struct_find_scoped(name) == tpl_defining_proto) ||
+                    tpl_arg_depth == 0 ||
+                    !strncmp(name, "is_", 3) || !strncmp(name, "has_", 4);
+                if (tpl_name_is_value_param(name) &&
+                    cpp_find_class_template(name) < 0 &&
+                    !trait_name_is_builtin(name) &&
+                    strncmp(name, "is_", 3) && strncmp(name, "has_", 4)) can_scope = false;
+                if (can_scope && cur()->kind == TOP_COLONCOLON) {
                     advance();
                     if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
                     CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
@@ -971,7 +999,24 @@ static CppExpr *parse_primary(void) {
                             return te;
                         }
                     }
-                    if (have_targs3 &&
+                    bool can_scope3 = cpp_find_class_template(full) >= 0;
+                    {
+                        const char *lseg3 = full;
+                        for (const char *q4 = full; *q4; q4++)
+                            if (q4[0] == ':' && q4[1] == ':') lseg3 = q4 + 2;
+                        if (!can_scope3 && trait_name_is_builtin(lseg3)) can_scope3 = true;
+                        if (!can_scope3 && is_stl_name(lseg3)) can_scope3 = true;
+                        if (!can_scope3 && struct_find_qname(full) >= 0) can_scope3 = true;
+                        if (!can_scope3 && tpl_defining_proto >= 0 &&
+                            struct_find_scoped(lseg3) == tpl_defining_proto) can_scope3 = true;
+                        if (!can_scope3 && tpl_arg_depth == 0) can_scope3 = true;
+                        if (!can_scope3 && (!strncmp(lseg3, "is_", 3) || !strncmp(lseg3, "has_", 4))) can_scope3 = true;
+                        if (tpl_name_is_value_param(full) &&
+                            cpp_find_class_template(full) < 0 &&
+                            !trait_name_is_builtin(lseg3) &&
+                            strncmp(lseg3, "is_", 3) && strncmp(lseg3, "has_", 4)) can_scope3 = false;
+                    }
+                    if (can_scope3 && have_targs3 &&
                         cur()->kind == TOP_COLONCOLON &&
                         tok_at(1)->kind == TOP_IDENT) {
                         advance();
@@ -1573,9 +1618,6 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out);
 int cpp_make_vector_struct_for(CppType elem) { return make_vector_struct(elem); }
 int cpp_make_reviter_struct_for(CppType elem) { return make_reviter_struct(elem); }
 
-static int tpl_active_count;
-static char tpl_active_names[16][128];
-static bool tpl_active_is_value[16];
 
 int cpp_find_class_template(const char *qname) {
     const char *last = qname;
@@ -3622,7 +3664,6 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
     return false;
 }
 
-static int tpl_defining_proto = -1;
 
 /* Dependent instantiation of the class template currently being
  * defined (e.g. op<v2> inside op's own member template): clone the
@@ -4100,6 +4141,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             snprintf(qn2, sizeof(qn2), "%s::%s", last, tok_at(1)->text);
                             CppTypedef *ntd = typedef_find_qname(qn2);
                             if (!ntd) ntd = typedef_find_scoped(tok_at(1)->text);
+                            if (!ntd) {
+                                for (int ti9 = 0; ti9 < P->ntypedef; ti9++)
+                                    if (!strcmp(P->typedefs[ti9].name, qn2)) { ntd = &P->typedefs[ti9]; break; }
+                            }
                             if (ntd) {
                                 t = cpp_subst_template_type(ntd->type, tidx, targs, tvals, ntargs);
                                 advance();
@@ -4143,7 +4188,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 uint8_t isval[16];
                 CppExpr *texprs[16];
                 int ntargs = 0;
-                if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
+                bool atok = parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs);
+                if (atok) {
                     int tidx = cpp_find_class_template(qq);
                     if (tidx < 0 && tpl_defining_proto >= 0 &&
                         struct_find_scoped(qq) == tpl_defining_proto) {
@@ -4176,6 +4222,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             snprintf(qn2, sizeof(qn2), "%s::%s", last, tok_at(1)->text);
                             CppTypedef *ntd = typedef_find_qname(qn2);
                             if (!ntd) ntd = typedef_find_scoped(tok_at(1)->text);
+                            if (!ntd) {
+                                for (int ti9 = 0; ti9 < P->ntypedef; ti9++)
+                                    if (!strcmp(P->typedefs[ti9].name, qn2)) { ntd = &P->typedefs[ti9]; break; }
+                            }
                             if (ntd) {
                                 t = cpp_subst_template_type(ntd->type, tidx, targs, tvals, ntargs);
                                 advance();
