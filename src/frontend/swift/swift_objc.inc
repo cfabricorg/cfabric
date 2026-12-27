@@ -35,6 +35,56 @@ static SwVal sw_nsstring_length(SwiftParser *p, SwVal value, int line) {
     return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {length}};
 }
 
+static void sw_require_objc(uint16_t value, int line);
+
+/* Resolve IOKit in the target process so both the JIT and native linker
+ * can call the power management API without a host function address. */
+static SwVal sw_power_assertion(SwiftParser *p, const char *name, int line) {
+    int word = sw_type_intern(p, SW_T_UINT32, 0, 0);
+    uint16_t args[4];
+    SwVar *out = NULL;
+    sw_expect_sym(p, "(");
+    if (!strcmp(name, "IOPMAssertionCreateWithName")) {
+        for (int j = 0; j < 3; j++) {
+            SwVal arg = sw_expr(p, 1);
+            if (j == 1) args[j] = sw_convert(p, arg, word, line).w[0];
+            else {
+                if (arg.type < 0 || p->types[arg.type].kind != SW_T_NSSTRING)
+                    sw_die(line, "expected CFString assertion type or name");
+                arg.type = SW_TYPE_STRING;
+                args[j] = sw_nsstring_object(p, arg, line);
+            }
+            sw_expect_sym(p, ",");
+        }
+        sw_expect_sym(p, "&");
+        out = sw_var(p, p->lex.t.text, line);
+        if (!out->is_var || out->type != word) sw_die(line, "expected mutable IOPMAssertionID");
+        sw_next(&p->lex);
+        args[3] = sw_stack_buffer(p, 8);
+        sw_node(OP_MEM_ST, 0, MEM_I64, args[3], WIRE_NONE, sw_read_var(p, out).w[0], 0);
+    } else args[0] = sw_convert(p, sw_expr(p, 1), word, line).w[0];
+    sw_expect_sym(p, ")");
+    const char path[] = "/System/Library/Frameworks/IOKit.framework/IOKit";
+    uint16_t open[] = {sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                               cf_store_literal(path, sizeof(path))), sw_const(1)};
+    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
+    sw_require_objc(lib, line);
+    uint16_t lookup[] = {lib, sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                     cf_store_literal(name, strlen(name) + 1))};
+    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    sw_require_objc(fn, line);
+    SwVal status = sw_call_target(p, 0, fn, args, out ? 4 : 1, SW_TYPE_INT, NULL, 0, line);
+    status.w[0] = sw_actor_norm(status.w[0], 32, false);
+    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    if (out) {
+        sw_objc_reference(p, args[0], 0);
+        sw_objc_reference(p, args[2], 0);
+        uint16_t id = sw_node(OP_MEM_LD, 0, MEM_I64, args[3], WIRE_NONE, WIRE_NONE, 0);
+        sw_write_slot(out->slots[0], sw_actor_norm(id, 32, true));
+    }
+    return status;
+}
+
 static void sw_load_notifications(SwiftParser *p, int line) {
     /* Both JIT and standalone executables initially load only Foundation. */
     const char path[] = "/System/Library/Frameworks/UserNotifications.framework";
@@ -184,7 +234,6 @@ static SwVal sw_defaults_dictionary(SwiftParser *p, uint16_t defaults, int write
     return result;
 }
 
-static void sw_require_objc(uint16_t value, int line);
 
 /* Snapshot the immutable request fields before releasing the callback's
  * NSArray. Delivered notifications wrap the same request layout. */

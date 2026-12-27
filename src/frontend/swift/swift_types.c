@@ -227,7 +227,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_USER_INFO_KEY, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UUID"))
         return sw_type_intern(p, SW_T_UUID, 0, 0);
-    if (p->imports_foundation && !strcmp(name, "NSString"))
+    if ((p->imports_foundation && !strcmp(name, "NSString")) || (p->imports_power && !strcmp(name, "CFString")))
         return sw_type_intern(p, SW_T_NSSTRING, 0, 0);
     if (p->imports_foundation && (!strcmp(name, "NSLock") || !strcmp(name, "NSRecursiveLock")))
         return sw_type_intern(p, SW_T_LOCK, !strcmp(name, "NSRecursiveLock"), 0);

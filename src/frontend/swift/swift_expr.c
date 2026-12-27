@@ -4019,6 +4019,14 @@ SwVal sw_primary(SwiftParser *p) {
             if (strcmp(tok.text, p->c_constants[i].name) || sw_find_var(p, tok.text)) continue;
             return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(p->c_constants[i].value)}};
         }
+        if (p->imports_power && !sw_find_var(p, tok.text)) {
+            if (!strcmp(tok.text, "kIOPMAssertionTypePreventUserIdleSystemSleep")) {
+                const char text[] = "PreventUserIdleSystemSleep";
+                return sw_string_value(p, text, sizeof(text) - 1, line);
+            }
+            if (!strcmp(tok.text, "IOPMAssertionCreateWithName") || !strcmp(tok.text, "IOPMAssertionRelease"))
+                return sw_power_assertion(p, tok.text, line);
+        }
         if (p->imports_power && !sw_find_var(p, tok.text) &&
             (!strcmp(tok.text, "kIOPMAssertionLevelOff") || !strcmp(tok.text, "kIOPMAssertionLevelOn") ||
              !strcmp(tok.text, "kIOReturnSuccess"))) {

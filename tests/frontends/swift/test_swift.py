@@ -11868,6 +11868,27 @@ print(try! holder.call())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_power_calls():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+import IOKit.pwr_mgt
+func check() {
+    var id: IOPMAssertionID = 0
+    let result = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+        IOPMAssertionLevel(kIOPMAssertionLevelOn), "probe" as CFString, &id)
+    if result == kIOReturnSuccess { _ = IOPMAssertionRelease(id) }
+}
+print(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "PreventUserIdleSystemSleep 255\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15415,6 +15436,7 @@ def run_fast_tier(s2_cases):
     check_shared_owner()
     check_static_callback()
     check_class_callback()
+    check_power_calls()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
