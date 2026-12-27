@@ -2010,6 +2010,13 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         sw_assign_pattern(p, &pat, root, value, value.type, tok.line);
         return;
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "_")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, "=");
+        (void)sw_expr(p, 1);
+        (void)sw_accept_sym(p, ";");
+        return;
+    }
     /* S12: force-unwrapped/field/subscript lvalue chains. */
     int observed_path = 0;
     if (p->has_observers && tok.kind == SW_ID) {
