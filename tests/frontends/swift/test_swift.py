@@ -1873,6 +1873,22 @@ print(miss == nil, Storage.run(at: "d", value))
     r = compiler("--lang=swift", "-e", source.replace("return try body()", "throw CancellationError()"))
     assert r.returncode != 0 and "cannot throw independently" in r.stderr, r.stderr
 
+def check_range_window():
+    source = """struct Window: Equatable {
+    let range: Range<Int>
+    let totalCount: Int
+    var hasEarlier: Bool { range.lowerBound > 0 }
+    var hasLater: Bool { range.upperBound < totalCount }
+}
+let w = Window(range: 2..<5, totalCount: 6)
+let full: ClosedRange<Int> = 2...5
+print(w.hasEarlier, w.hasLater, w.range.contains(5), full.contains(5))
+print(w == Window(range: 2..<4, totalCount: 6), full.upperBound, full == (2...5))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true false true\nfalse 5 true\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4873,6 +4889,7 @@ def run_fast_tier(s2_cases):
     check_nested_class()
     check_recursive_access()
     check_rethrow_factory()
+    check_range_window()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -1081,6 +1081,13 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, kind, 0, 0);
             resolved = 1;
         }
+        if (!resolved && (!strcmp(name, "Range") || !strcmp(name, "ClosedRange"))) {
+            sw_expect_sym(p, "<");
+            if (sw_parse_type(p) != SW_TYPE_INT) sw_die(line, "only Int range bounds are supported");
+            sw_expect_sym(p, ">");
+            t = sw_type_intern(p, SW_T_RANGE, 0, !strcmp(name, "ClosedRange"));
+            resolved = 1;
+        }
         if (!resolved && !strcmp(name, "Set")) {
             sw_expect_sym(p, "<");
             t = sw_set_type(p, sw_parse_type(p), line);
@@ -1189,6 +1196,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
     else if (ty->kind == SW_T_DATE) snprintf(out, cap, "Date");
+    else if (ty->kind == SW_T_RANGE) snprintf(out, cap, "%sRange<Int>", ty->inner ? "Closed" : "");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
     else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");

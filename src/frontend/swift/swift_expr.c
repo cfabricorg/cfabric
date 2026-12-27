@@ -3003,6 +3003,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_lock_method(p, v, field, line);
             continue;
         }
+        if (sw_is_range(p, v.type) && (!strcmp(field, "lowerBound") || !strcmp(field, "upperBound"))) {
+            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[!strcmp(field, "upperBound")]}};
+            continue;
+        }
         if (sw_is_range(p, v.type) && !strcmp(field, "contains")) {
             sw_expect_sym(p, "(");
             uint16_t x = sw_int_wire(p, sw_expr(p, 1), "range element", line);
@@ -3654,7 +3658,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         sw_die(line, "invalid comparison between optional and non-optional");
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
-        (p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
+        (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
          p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
          p->types[left.type].kind == SW_T_VALUE_ARRAY ||
          (sw_is_enum(p, left.type) && p->enums[p->types[left.type].ref].equatable) ||
