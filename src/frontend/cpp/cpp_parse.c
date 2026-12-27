@@ -1401,6 +1401,7 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
     if (kind == 0) s->is_list = true;
     else if (kind == 1) s->is_set = true;
     else if (kind == 3) s->is_forward_list = true;
+    else if (kind == 4) s->is_initializer_list = true;
     else s->is_map = true;
     s->vec_elem = elem;
     /* same storage layout as vector: data/size/capacity slots */
@@ -1532,7 +1533,7 @@ static CppType parse_seq_type(int kind) {
         cpp_die(line, "unsupported nested type '%s' of container", suffix);
     }
     CppType t = cpp_type_scalar(TY_VOID);
-    t.struct_id = make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : "map", kind);
+    t.struct_id = make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : "map", kind);
     return t;
 }
 
@@ -1698,7 +1699,7 @@ int cpp_make_array_struct_for(CppType elem, int64_t n) {
     return make_array_struct(elem, NULL, n);
 }
 int cpp_make_pair_struct_for(CppType first, CppType second) { return make_pair_struct(first, second); }
-int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : "map", kind); }
+int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : "map", kind); }
 
 
 /* Parse `<Elem, N>` after a consumed `array` name, plus optional
@@ -1777,7 +1778,7 @@ static CppType parse_array_type(void) {
 static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
         "vector", "string", "wstring", "map", "set", "unordered_map",
-        "unordered_set", "list", "forward_list", "deque", "queue", "stack", "pair",
+        "unordered_set", "list", "forward_list", "initializer_list", "deque", "queue", "stack", "pair",
         "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
         "ostream", "istream", "iostream", "stringstream", "fstream",
         "ifstream", "ofstream", "function", "optional", "variant",
@@ -2407,7 +2408,7 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
     if (base.struct_id < 0 || base.struct_id >= P->nstruct) return false;
     CppStruct *s = &P->structs[base.struct_id];
     bool isseq = s->is_vector || s->is_list || s->is_set || s->is_map ||
-                 s->is_forward_list || s->is_string || s->is_array;
+                 s->is_forward_list || s->is_initializer_list || s->is_string || s->is_array;
     if (!isseq) return false;
     CppType elem = s->vec_elem;
     if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator")) {
@@ -2661,9 +2662,9 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
             if ((!strcmp(sub, "list") || !strcmp(sub, "set") || !strcmp(sub, "map") ||
-                 !strcmp(sub, "forward_list")) && cur()->kind == TOP_LT && !have_type) {
+                 !strcmp(sub, "forward_list") || !strcmp(sub, "initializer_list")) && cur()->kind == TOP_LT && !have_type) {
                 int kind = !strcmp(sub, "list") ? 0 : !strcmp(sub, "set") ? 1
-                           : !strcmp(sub, "forward_list") ? 3 : 2;
+                           : !strcmp(sub, "forward_list") ? 3 : !strcmp(sub, "initializer_list") ? 4 : 2;
                 t = parse_seq_type(kind);
                 seen = true;
                 have_type = true;
@@ -2855,10 +2856,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
             if (is_stl && (!strcmp(w, "list") || !strcmp(w, "set") || !strcmp(w, "map") ||
-                !strcmp(w, "forward_list")) && tok_at(1)->kind == TOP_LT && !have_type) {
+                !strcmp(w, "forward_list") || !strcmp(w, "initializer_list")) && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 int kind = !strcmp(w, "list") ? 0 : !strcmp(w, "set") ? 1
-                           : !strcmp(w, "forward_list") ? 3 : 2;
+                           : !strcmp(w, "forward_list") ? 3 : !strcmp(w, "initializer_list") ? 4 : 2;
                 t = parse_seq_type(kind);
                 seen = true;
                 have_type = true;
@@ -3365,7 +3366,7 @@ static bool is_decl_start(void) {
     if (!strcmp(t->text, "array") && tok_at(1)->kind == TOP_LT) return true;
     if ((!strcmp(t->text, "list") || !strcmp(t->text, "set") ||
          !strcmp(t->text, "map") || !strcmp(t->text, "pair") ||
-         !strcmp(t->text, "forward_list")) &&
+         !strcmp(t->text, "forward_list") || !strcmp(t->text, "initializer_list")) &&
         tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;

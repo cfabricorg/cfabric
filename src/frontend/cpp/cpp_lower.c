@@ -375,6 +375,7 @@ static void seq_lower_bound(uint16_t addr, const CppType *elem, const CppType *k
                             uint16_t key_addr, uint32_t idx_off, int line);
 static uint16_t seq_found_at(uint16_t addr, const CppType *elem, const CppType *kt,
                              uint16_t idx, uint16_t key_addr, int line);
+static void materialize_initializer_list(uint16_t addr, int sid, CppExpr *init, int line);
 static uint16_t seq_insert_sorted(uint16_t addr, const CppType *elem, const CppType *kt,
                                   uint16_t elem_temp_addr, uint32_t idx_off,
                                   uint32_t found_off, int line);
@@ -421,6 +422,18 @@ static uint16_t ref_arg_addr(const CppType *param, CppExpr *arg, int line) {
     if (sz == 0) sz = 8;
     uint32_t off = stack_alloc(sz, cpp_type_align(&rt));
     uint16_t addr = stack_addr(off);
+    if (rt.struct_id >= 0 && TU->structs[rt.struct_id].is_initializer_list &&
+        arg->kind == CE_INITLIST) {
+        zero_fill(addr, sz, line);
+        materialize_initializer_list(addr, rt.struct_id, arg, line);
+        return addr;
+    }
+    if (rt.struct_id >= 0 && TU->structs[rt.struct_id].is_initializer_list &&
+        arg->kind == CE_INITLIST) {
+        zero_fill(addr, sz, line);
+        materialize_initializer_list(addr, rt.struct_id, arg, line);
+        return addr;
+    }
     if (arg->kind == CE_INITLIST && (rt.ndims > 0 || (rt.struct_id >= 0 && rt.ptr == 0))) {
         store_init(addr, &rt, arg, line);
         return addr;
@@ -2079,8 +2092,18 @@ static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line) {
     uint16_t addr = stack_addr(off);
     if (arg->kind == CE_INITLIST) {
         zero_fill(addr, sz, line);
-        store_init(addr, &rt, arg, line);
-        return addr;
+        if (rt.struct_id >= 0 && TU->structs[rt.struct_id].is_initializer_list)
+            materialize_initializer_list(addr, rt.struct_id, arg, line);
+        else
+            store_init(addr, &rt, arg, line);
+        /* fresh temp + copy: reusing the store-base wire as the call
+         * argument misallocates in PnR (arg never reaches its register) */
+        {
+            uint32_t off2 = stack_alloc(sz, cpp_type_align(&rt));
+            uint16_t addr2 = stack_addr(off2);
+            node(OP_MEM_BLOCK, 0, 0, addr2, addr, (int32_t)sz);
+            return addr2;
+        }
     }
     CppValue v = lower_expr(arg);
     if (rt.struct_id >= 0 && rt.ptr == 0 && rt.ndims == 0) {
@@ -2830,6 +2853,30 @@ static uint16_t seq_erase_at(uint16_t addr, const CppType *elem, uint16_t idx, i
 }
 
 
+
+static void materialize_initializer_list(uint16_t addr, int sid, CppExpr *init, int line) {
+    CppType *elem = &TU->structs[sid].vec_elem;
+    uint32_t esz = cpp_type_size(elem);
+    int n = init && init->kind == CE_INITLIST ? init->nargs : 0;
+    uint32_t aoff = stack_alloc((uint32_t)(n > 0 ? n : 1) * (esz ? esz : 8),
+                                cpp_type_align(elem));
+    uint16_t aaddr = stack_addr(aoff);
+    if (n > 0) {
+        zero_fill(aaddr, (uint32_t)n * (esz ? esz : 8), line);
+        for (int i = 0; i < n; i++)
+            store_init(add_off(aaddr, (int32_t)((uint32_t)i * esz)), elem,
+                       init->args[i], line);
+    }
+    CppType pt = *elem;
+    pt.is_ref = 0;
+    pt.ptr++;
+    pt.ndims = 0;
+    pt.is_decayed = 0;
+    store_at(addr, &pt, 0, aaddr);
+    CppType u64 = cpp_type_scalar(TY_U64);
+    store_at(addr, &u64, 8, const_int(n));
+    store_at(addr, &u64, 16, const_int(n));
+}
 
 static uint16_t seq_equals(uint16_t aaddr, uint16_t baddr, const CppType *elem, int line) {
     CppType u64 = cpp_type_scalar(TY_U64);
@@ -4420,9 +4467,11 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
         CppType ns2 = subst_type(&s->vec_elem2, sb);
         return cpp_make_pair_struct_for(nf, ns2);
     }
-    if (s->is_list || s->is_set || s->is_map || s->is_forward_list) {
+    if (s->is_list || s->is_set || s->is_map || s->is_forward_list ||
+        s->is_initializer_list) {
         CppType ne = subst_type(&s->vec_elem, sb);
-        int kind = s->is_list ? 0 : s->is_set ? 1 : s->is_forward_list ? 3 : 2;
+        int kind = s->is_list ? 0 : s->is_set ? 1 : s->is_forward_list ? 3
+                   : s->is_initializer_list ? 4 : 2;
         return cpp_make_seq_struct_for(ne, kind);
     }
     if (s->is_array) {
@@ -4829,7 +4878,13 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
         CppStruct *ps = &TU->structs[pattern->struct_id];
         CppStruct *as = &TU->structs[actual->struct_id];
         if ((ps->is_vector && as->is_vector) || (ps->is_reviter && as->is_reviter) ||
-            (ps->is_array && as->is_array)) {
+            (ps->is_array && as->is_array) ||
+            (ps->is_initializer_list && as->is_initializer_list) ||
+            (ps->is_list && as->is_list) || (ps->is_set && as->is_set) ||
+            (ps->is_forward_list && as->is_forward_list)) {
+            return bind_tpl_pattern(&ps->vec_elem, &as->vec_elem, bound, has, tmpl);
+        }
+        if (ps->is_map && as->is_map) {
             return bind_tpl_pattern(&ps->vec_elem, &as->vec_elem, bound, has, tmpl);
         }
         if (ps->tpl_template >= 0 && as->tpl_template == ps->tpl_template) {
@@ -5177,6 +5232,19 @@ static CppValue lower_call(CppExpr *e) {
         if (TU->structs[sid].is_vector) {
             cur_core_uses_vector = true;
             return lower_vector_method_call(sid, addr, mname, e->args, e->nargs, e->line);
+        }
+        if (TU->structs[sid].is_initializer_list) {
+            CppType *elem = &TU->structs[sid].vec_elem;
+            CppType ept = vec_data_type(elem);
+            if ((!strcmp(mname, "begin") || !strcmp(mname, "cbegin")) && e->nargs == 0)
+                return make_value(vec_load_data(addr, elem), ept);
+            if ((!strcmp(mname, "end") || !strcmp(mname, "cend")) && e->nargs == 0) {
+                uint16_t off = scale_index(vec_load_size(addr), cpp_type_size(elem));
+                return make_value(node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem), off, 0), ept);
+            }
+            if (!strcmp(mname, "size") && e->nargs == 0)
+                return make_value(vec_load_size(addr), cpp_type_scalar(TY_U64));
+            cpp_die(e->line, "unsupported initializer_list method '%s'", mname);
         }
         if (TU->structs[sid].is_list || TU->structs[sid].is_set ||
             TU->structs[sid].is_map || TU->structs[sid].is_forward_list) {
@@ -5556,10 +5624,26 @@ static CppValue lower_call(CppExpr *e) {
         }
     }
     {
-        int tidx = cpp_find_function_template(plain);
-        if (tidx >= 0) {
+        /* try every function template with this name: arity must fit,
+         * all type params must bind, and (when a concrete overload
+         * exists) the deduction must be exact for every argument */
+        int best_tidx = -1;
+        int best_tscore = 1 << 28;
+        CppType best_bound[CPP_MAX_TPL_PARAMS];
+        int64_t best_bvals[CPP_MAX_TPL_PARAMS];
+        bool best_bound_val[CPP_MAX_TPL_PARAMS];
+        int best_lead = 0;
+        memset(best_bound, 0, sizeof(best_bound));
+        memset(best_bvals, 0, sizeof(best_bvals));
+        memset(best_bound_val, 0, sizeof(best_bound_val));
+        for (int tidx = 0; tidx < TU->ntemplate; tidx++) {
             const CppTemplate *tmpl = &TU->templates[tidx];
+            if (tmpl->is_class || strcmp(tmpl->name, plain)) continue;
             CppFunction *proto = (CppFunction *)&tmpl->proto_fn;
+            int min_req = proto->nparams;
+            while (min_req > 0 && proto->params[min_req - 1].deflt) min_req--;
+            if (!proto->variadic && (e->nargs < min_req || e->nargs > proto->nparams))
+                continue;
             CppType bound[CPP_MAX_TPL_PARAMS];
             bool has[CPP_MAX_TPL_PARAMS] = {0};
             int64_t bvals[CPP_MAX_TPL_PARAMS] = {0};
@@ -5580,52 +5664,51 @@ static CppValue lower_call(CppExpr *e) {
                 }
                 ok = bind_tpl_pattern(pat, &argt[i], bound, has, tmpl);
             }
-            if (ok) {
-                int provided = 0;
-                while (provided < tmpl->nparams) {
-                    int pi = provided;
-                    bool is_bound = tmpl->param_is_value[pi] ? bound_val[pi] : has[pi];
-                    if (!is_bound && !tmpl->has_param_default[pi]) break;
-                    provided++;
-                }
-                /* all type params must be bound or defaulted */
-                for (int pi = 0; pi < tmpl->nparams && ok; pi++) {
-                    if (!tmpl->param_is_value[pi] && !has[pi] && !tmpl->has_param_default[pi])
-                        ok = false;
-                }
-                if (ok && best) {
-                    /* A concrete overload already exists: only prefer the
-                     * deduced instantiation when it is an exact match for
-                     * every argument (better conversion rank). */
-                    Subst sbx;
-                    memset(&sbx, 0, sizeof(sbx));
-                    sbx.tmpl = tmpl;
-                    for (int pi = 0; pi < tmpl->nparams; pi++) {
-                        sbx.types[pi] = bound[pi];
-                        sbx.has_type[pi] = has[pi];
-                        sbx.vals[pi] = bvals[pi];
-                        sbx.has_val[pi] = bound_val[pi];
-                    }
-                    bool exact = true;
-                    for (int i = 0; i < e->nargs && i < proto->nparams; i++) {
-                        CppType sp = subst_type(&proto->params[i].type, &sbx);
-                        if (!type_same_key(&sp, &argt[i])) exact = false;
-                    }
-                    if (!exact || best_score == 0) ok = false;
-                }
-                if (ok) {
-                    /* leading provided count for default filling */
-                    int lead = 0;
-                    while (lead < tmpl->nparams) {
-                        bool is_bound = tmpl->param_is_value[lead] ? bound_val[lead] : has[lead];
-                        if (!is_bound) break;
-                        lead++;
-                    }
-                    int fidx = cpp_instantiate_function_template(tidx, bound, bvals, lead);
-                    uint16_t w = invoke_free_exprs(&TU->fns[fidx], e->args, e->nargs, 0, false, e->line);
-                    return wrap_call_result(&TU->fns[fidx], w, e->line);
-                }
+            if (!ok) continue;
+            for (int pi = 0; pi < tmpl->nparams && ok; pi++) {
+                if (!tmpl->param_is_value[pi] && !has[pi] && !tmpl->has_param_default[pi])
+                    ok = false;
             }
+            if (!ok) continue;
+            /* score: substituted params vs actual arg types */
+            Subst sbx;
+            memset(&sbx, 0, sizeof(sbx));
+            sbx.tmpl = tmpl;
+            for (int pi = 0; pi < tmpl->nparams; pi++) {
+                sbx.types[pi] = bound[pi];
+                sbx.has_type[pi] = has[pi];
+                sbx.vals[pi] = bvals[pi];
+                sbx.has_val[pi] = bound_val[pi];
+            }
+            int score = 0;
+            for (int i = 0; i < e->nargs && i < proto->nparams; i++) {
+                CppType sp = subst_type(&proto->params[i].type, &sbx);
+                score += arg_type_score(&sp, &argt[i]);
+            }
+            if (best) {
+                /* concrete overload exists: deduces must be exact */
+                if (score != 0) continue;
+            }
+            if (score < best_tscore) {
+                int lead = 0;
+                while (lead < tmpl->nparams) {
+                    bool is_bound = tmpl->param_is_value[lead] ? bound_val[lead] : has[lead];
+                    if (!is_bound) break;
+                    lead++;
+                }
+                best_tidx = tidx;
+                best_tscore = score;
+                best_lead = lead;
+                memcpy(best_bound, bound, sizeof(bound));
+                memcpy(best_bvals, bvals, sizeof(bvals));
+                memcpy(best_bound_val, bound_val, sizeof(bound_val));
+            }
+        }
+        if (best_tidx >= 0 && (!best || best_tscore == 0)) {
+            int fidx = cpp_instantiate_function_template(best_tidx, best_bound,
+                                                         best_bvals, best_lead);
+            uint16_t w = invoke_free_exprs(&TU->fns[fidx], e->args, e->nargs, 0, false, e->line);
+            return wrap_call_result(&TU->fns[fidx], w, e->line);
         }
     }
     if (best) {
@@ -6290,6 +6373,12 @@ static CppValue lower_expr(CppExpr *e) {
                 }
                 return make_value(lv.addr, lt);
             }
+            if (e->b->kind == CE_INITLIST && lt.struct_id >= 0 &&
+                TU->structs[lt.struct_id].is_initializer_list) {
+                zero_fill(lv.addr, cpp_type_size(&lt), e->line);
+                materialize_initializer_list(lv.addr, lt.struct_id, e->b, e->line);
+                return make_value(lv.addr, lt);
+            }
             if (e->b->kind == CE_INITLIST && lt.struct_id >= 0) {
                 store_init(lv.addr, &lt, e->b, e->line);
                 return make_value(lv.addr, lt);
@@ -6404,6 +6493,20 @@ static CppValue lower_expr(CppExpr *e) {
         if (e->type.is_ref) {
             CppValue lv = lower_lvalue(e);
             return lv;
+        }
+        if (type_is_class(&e->type) && !e->a && noemit == 0) {
+            /* value-initialization: Type() */
+            uint32_t sz = cpp_type_size(&e->type);
+            uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&e->type));
+            uint16_t addr = stack_addr(off);
+            zero_fill(addr, sz, e->line);
+            CppFunction *ctor = find_method(e->type.struct_id,
+                                            TU->structs[e->type.struct_id].name, NULL, 0);
+            if (ctor && ctor->is_ctor && (ctor->defined || ctor->defaulted))
+                (void)call_method_fn(ctor, addr, NULL, 0, e->line);
+            else
+                emit_default_construct_members(e->type.struct_id, addr, e->line, 0);
+            return make_value(addr, e->type);
         }
         if (type_is_class(&e->type) && e->a && noemit == 0) {
             CppExpr *cargs[64];
@@ -6595,6 +6698,17 @@ static CppValue lower_expr(CppExpr *e) {
         return make_value(const_int(0), cpp_type_scalar(TY_VOID));
     }
     case CE_INITLIST:
+        if (noemit > 0) {
+            /* probing only: synthesize the initializer_list<T> type */
+            CppType et = cpp_type_scalar(TY_I64);
+            if (e->nargs > 0) {
+                CppValue pv = lower_expr(e->args[0]);
+                et = pv.type;
+            }
+            CppType ilt = cpp_type_scalar(TY_VOID);
+            ilt.struct_id = cpp_make_seq_struct_for(et, 4);
+            return make_value(WIRE_NONE, ilt);
+        }
         cpp_die(e->line, "initializer list in this context is not supported yet");
     case CE_STMTEXPR: {
         scope_push();
@@ -6660,6 +6774,24 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
     }
     if (type.is_auto) {
         if (!cd->init) cpp_die(line, "'auto' variable requires an initializer");
+        if (cd->init->kind == CE_INITLIST) {
+            CppType et = cpp_type_scalar(TY_I64);
+            if (cd->init->nargs > 0) {
+                noemit++;
+                CppValue pv = lower_expr(cd->init->args[0]);
+                noemit--;
+                et = pv.type;
+            }
+            type = cpp_type_scalar(TY_VOID);
+            type.struct_id = cpp_make_seq_struct_for(et, 4);
+            uint32_t sz = cpp_type_size(&type);
+            uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&type));
+            CppVar *v = var_push(cd->name, type);
+            v->off = off;
+            zero_fill(stack_addr(off), sz, line);
+            materialize_initializer_list(stack_addr(off), type.struct_id, cd->init, line);
+            return;
+        }
         CppValue iv = lower_expr(cd->init);
         type = decay_type(&iv.type);
         type.is_auto = 0;
@@ -6712,6 +6844,21 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         return;
     }
     if (type.struct_id >= 0 && type.ptr == 0) {
+        if (TU->structs[type.struct_id].is_initializer_list) {
+            uint32_t sz = cpp_type_size(&type);
+            uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&type));
+            CppVar *v = var_push(cd->name, type);
+            v->off = off;
+            zero_fill(stack_addr(off), sz, line);
+            if (cd->init && cd->init->kind == CE_INITLIST)
+                materialize_initializer_list(stack_addr(off), type.struct_id, cd->init, line);
+            else if (cd->init) {
+                CppValue sv = lower_expr(cd->init);
+                uint16_t ssrc = sv.lvalue ? sv.addr : sv.wire;
+                node(OP_MEM_BLOCK, 0, 0, stack_addr(off), ssrc, (int32_t)sz);
+            }
+            return;
+        }
         if (TU->structs[type.struct_id].is_array)
             resolve_array_struct_dims(type.struct_id, line, true);
         uint32_t sz = cpp_type_size(&type);
@@ -7096,7 +7243,9 @@ static void lower_stmt(CppStmt *s) {
             CppType elem;
             uint16_t beginw, endw;
             uint16_t caddr = cv.lvalue ? cv.addr : cv.wire;
-            if (type_is_vector(&cv.type) || type_is_seq(&cv.type)) {
+            if (type_is_vector(&cv.type) || type_is_seq(&cv.type) ||
+                (cv.type.struct_id >= 0 &&
+                 TU->structs[cv.type.struct_id].is_initializer_list)) {
                 cur_core_uses_vector = true;
                 elem = TU->structs[cv.type.struct_id].vec_elem;
                 beginw = vec_load_data(caddr, &elem);

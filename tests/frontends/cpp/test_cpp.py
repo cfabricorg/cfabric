@@ -452,6 +452,21 @@ CASES = [
      '  std::cout << std::endl << (a == a2) << b.empty() << std::endl;\n'
      '  return 0; }\n',
      "", "9 3 1 2 \n10 20 30 1 2 3 4 5 6 \n11\n", 0),
+    ("initializer-list",
+     '#include <iostream>\n'
+     '#include <algorithm>\n'
+     '#include <initializer_list>\n'
+     'int main() {\n'
+     '  std::initializer_list<int> il = {3, 1, 4};\n'
+     '  std::cout << il.size() << " ";\n'
+     '  for (auto v : il) std::cout << v << " ";\n'
+     '  std::cout << std::endl;\n'
+     '  std::cout << std::max({2, 3, 1}) << std::min({2, 3, 1}) << std::endl;\n'
+     '  auto x = {5, 6};\n'
+     '  for (auto a : x) std::cout << a << " ";\n'
+     '  std::cout << std::endl;\n'
+     '  return 0; }\n',
+     "", "3 3 1 4 \n31\n5 6 \n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
