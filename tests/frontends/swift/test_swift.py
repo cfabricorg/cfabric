@@ -6455,6 +6455,37 @@ print(page!.range.lowerBound, page!.range.upperBound)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_async_handles():
+    if sys.platform != "darwin":
+        return
+    source = r"""actor Events {
+    func events() -> AsyncStream<Int> {
+        let pair = AsyncStream<Int>.makeStream()
+        pair.continuation.yield(7)
+        pair.continuation.finish()
+        return pair.stream
+    }
+    func echo(_ handle: Task<Int, Never>) -> Task<Int, Never>? { handle }
+}
+let source = Events()
+let events = await source.events()
+if true {
+var iter = events.makeAsyncIterator()
+let value = await iter.next()
+print(value!)
+}
+let task = Task { 42 }
+let result = await source.echo(task)
+print(await result!.value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9708,6 +9739,7 @@ def run_fast_tier(s2_cases):
     check_actor_handle_reply()
     check_generic_actor_effects()
     check_actor_window()
+    check_actor_async_handles()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -1485,6 +1485,9 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
         return !(g_cf.cli_flags & CLI_VERILOG) &&
                sw_actor_payload(p, p->types[type].ref, seen) &&
                sw_actor_payload(p, p->types[type].inner, seen);
+    case SW_T_TASK: case SW_T_STREAM: case SW_T_STREAM_WRITER:
+        if (!cf_target_darwin()) return 0;
+        /* fall through */
     case SW_T_SET: case SW_T_VALUE_ARRAY:
         if (g_cf.cli_flags & CLI_VERILOG) return 0;
         /* fall through */
