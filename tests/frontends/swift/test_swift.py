@@ -7200,6 +7200,25 @@ print(empty == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_uuid():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Row: Decodable { let id: UUID }
+let data = Data("{\"id\":\"ada46fbe-dead-4985-8e42-000000000001\"}".utf8)
+let row = try! JSONDecoder().decode(Row.self, from: data)
+let id = UUID(uuidString: "ADA46FBE-DEAD-4985-8E42-000000000001")!
+let invalid = try? JSONDecoder().decode(Row.self, from: Data("{\"id\":\"invalid\"}".utf8))
+print(row.id == id, invalid == nil, UUID(uuidString: "bad") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10483,6 +10502,7 @@ def run_fast_tier(s2_cases):
     check_json_keyed_decode()
     check_json_decoded_sets()
     check_json_unkeyed()
+    check_json_uuid()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

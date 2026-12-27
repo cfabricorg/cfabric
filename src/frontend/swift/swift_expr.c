@@ -2324,6 +2324,27 @@ SwVal sw_float_convert(SwiftParser *p, SwVal value, int type, int line) {
     return sw_fp_result(p, type, fp);
 }
 
+static SwVal sw_parse_uuid(SwiftParser *p, SwVal text, int line) {
+    if (!sw_is_string(p, text.type)) sw_die(line, "UUID requires a String");
+    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+    CType types[] = {ptr, ptr};
+    uint16_t length = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, text.w[1], sw_const(36), WIRE_NONE, 0);
+    text.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(36), sw_const(0), length, 0);
+    uint16_t args[] = {sw_packed_bytes(p, text, 0, line), sw_stack_buffer(p, 16)};
+    uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, args[0], text.w[1], WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), end, WIRE_NONE, sw_const(0), 0);
+    for (int i = 0; i < 2; i++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[1], WIRE_NONE, sw_const(0), i * 8);
+    uint16_t rc = sw_extern_call(p, "uuid_parse", (CType){.base = TY_I32}, args, 2, types, line);
+    uint16_t valid = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, rc, WIRE_NONE, WIRE_NONE, 0);
+    int uuid = sw_type_intern(p, SW_T_UUID, 0, 0);
+    SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, uuid), .n = 3};
+    result.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, valid, length, WIRE_NONE, 0);
+    for (int i = 0; i < 2; i++)
+        result.w[1+i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), args[1], WIRE_NONE, WIRE_NONE, i * 8);
+    return result;
+}
+
 SwVal sw_make_uuid(SwiftParser *p, int line) {
     CType ptr = {.base = TY_VOID, .ptr_depth = 1};
     uint16_t addr = sw_stack_buffer(p, 16);
@@ -3251,8 +3272,12 @@ SwVal sw_primary(SwiftParser *p) {
             return (SwVal){.type = opt, .n = 3, .w = {sw_const(1), raw.w[0], raw.w[1]}};
         }
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
+            if (sw_accept_sym(p, ")")) return sw_make_uuid(p, line);
+            sw_expect_word(p, "uuidString");
+            sw_expect_sym(p, ":");
+            SwVal text = sw_expr(p, 1);
             sw_expect_sym(p, ")");
-            return sw_make_uuid(p, line);
+            return sw_parse_uuid(p, text, line);
         }
         if (p->imports_foundation && !strcmp(tok.text, "NSString") && sw_accept_sym(p, "(")) {
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "string"))
