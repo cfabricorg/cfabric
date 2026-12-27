@@ -408,25 +408,148 @@ static void json_decode_any(SwiftParser *p, uint16_t obj, uint16_t target, uint3
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
 }
 
+/* Box the recursive JSON subset of Any. All results belong to the
+ * caller's autorelease pool, including partial containers on failure. */
+static void json_emit_object(SwiftParser *p, int line) {
+    IPCore *core = &g_cf.cores[p->json_object_core];
+    cf_reset_core(core);
+    strcpy(core->name, "__swift_json_object");
+    core->is_static = core->is_defined = true;
+    core->ret_type = (CType){.base = TY_I64};
+    core->num_params = 3;
+    core->param_offset = cf_reserve_param_types(3);
+    for (int j = 0; j < 3; j++) {
+        g_cf.param_types[core->param_offset+j] = (CType){.base = TY_I64};
+        (void)sw_new_slot(core);
+    }
+    p->core = core;
+    core->start_node = g_cf.node_count;
+    uint32_t fail = cf_new_label(line);
+    uint16_t tag = sw_read_slot(0), first = sw_read_slot(1), second = sw_read_slot(2);
+    int any = sw_type_intern(p, SW_T_ANY, 0, 0);
+    int types[] = {SW_TYPE_STRING, SW_TYPE_BOOL, SW_TYPE_INT, SW_TYPE_DOUBLE,
+                   sw_type_intern(p, SW_T_NSNULL, 0, 0), sw_array_type(p, any, line),
+                   sw_dict_type(p, SW_TYPE_STRING, any, line)};
+    for (unsigned k = 0; k < sizeof(types)/sizeof(types[0]); k++) {
+        uint32_t next = cf_new_label(line);
+        int type = types[k];
+        uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(type), WIRE_NONE, 0);
+        json_require(match, next);
+        uint16_t obj;
+        if (type == SW_TYPE_STRING) {
+            SwVal str = {.type = type, .n = 2, .w = {first, second}};
+            obj = sw_nsstring_object(p, str, line);
+            obj = sw_objc_send(p, NULL, "autorelease", obj, NULL, 0);
+        } else if (p->types[type].kind == SW_T_NSNULL) {
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSNull");
+            obj = sw_objc_send(p, "NSNull", "null", cls, NULL, 0);
+        } else if (type == SW_TYPE_BOOL || type == SW_TYPE_INT || type == SW_TYPE_DOUBLE) {
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+            const char *sel = type == SW_TYPE_INT ? "numberWithLong:" :
+                              type == SW_TYPE_BOOL ? "numberWithBool:" : "numberWithDouble:";
+            uint16_t number = type == SW_TYPE_DOUBLE ? sw_double_bits(p, first, 1) : first;
+            obj = sw_objc_send(p, "NSNumber", sel, cls, &number, 1);
+        } else {
+            int dict = p->types[type].kind == SW_T_DICT;
+            const char *name = dict ? "NSMutableDictionary" : "NSMutableArray";
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
+            obj = sw_objc_send(p, name, dict ? "dictionary" : "array", cls, NULL, 0);
+            unsigned index = sw_new_slot(core);
+            sw_write_slot(index, sw_const(0));
+            uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+            uint16_t i = sw_read_slot(index);
+            json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, second, WIRE_NONE, 0), done);
+            uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(dict ? 5 : 3), WIRE_NONE, 0);
+            uint16_t addr = sw_array_elem_addr(p, first, offset, line);
+            uint16_t args[3];
+            for (int j = 0; j < 3; j++)
+                args[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, (j + 2*dict)*8);
+            uint16_t item = sw_call_raw(p, p->json_object_core, args, 3, line);
+            json_require(item, fail);
+            if (dict) {
+                SwVal key = {.type = SW_TYPE_STRING, .n = 2};
+                for (int j = 0; j < 2; j++)
+                    key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, j*8);
+                uint16_t pair[] = {item, sw_nsstring_object(p, key, line)};
+                json_require(pair[1], fail);
+                sw_objc_send(p, NULL, "setObject:forKey:", obj, pair, 2);
+                sw_objc_send(p, NULL, "release", pair[1], NULL, 0);
+            } else sw_objc_send(p, NULL, "addObject:", obj, &item, 1);
+            sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        }
+        sw_node(OP_RET, 0, 0, obj, WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+    }
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+    sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+}
+
+static SwVal json_serialized_data(SwiftParser *p, SwVal input, int options, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "JSONSerialization requires native macOS");
+    if (!p->json_object_core) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many JSON functions");
+        p->json_object_core = g_cf.core_count++;
+    }
+    input = sw_convert(p, input, sw_type_intern(p, SW_T_ANY, 0, 0), line);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    unsigned result = sw_new_slot(p->core);
+    sw_write_slot(result, sw_const(0));
+    uint32_t done = cf_new_label(line);
+    uint16_t obj = sw_call_raw(p, p->json_object_core, input.w, 3, line);
+    json_require(obj, done);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSJSONSerialization");
+    if (!(options & 4))
+        json_require(sw_objc_send(p, "NSJSONSerialization", "isValidJSONObject:", cls, &obj, 1), done);
+    uint16_t args[] = {obj, sw_const(options), sw_const(0)};
+    sw_write_slot(result, sw_objc_send(p, "NSJSONSerialization", "dataWithJSONObject:options:error:", cls, args, 3));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t data = sw_read_slot(result);
+    uint16_t count = sw_objc_send(p, NULL, "length", data, NULL, 0);
+    uint16_t bytes = sw_objc_send(p, NULL, "bytes", data, NULL, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, count, sw_const(1), count, 0), line);
+    sw_unpack_bytes(p, dst, bytes, count, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    int type = sw_type_intern(p, SW_T_DATA, 0, 0);
+    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, data, sw_const(0), WIRE_NONE, 0);
+    SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 3, .w = {valid, dst, count}};
+    return sw_effect_result(p, out, p->try_mode, line);
+}
+
 static SwVal sw_json_serialization(SwiftParser *p, int line) {
     sw_expect_sym(p, ".");
-    sw_expect_word(p, "jsonObject");
+    int writing = !strcmp(p->lex.t.text, "data");
+    sw_expect_word(p, writing ? "data" : "jsonObject");
     sw_expect_sym(p, "(");
-    sw_expect_word(p, "with");
+    sw_expect_word(p, writing ? "withJSONObject" : "with");
     sw_expect_sym(p, ":");
     SwVal input = sw_expr(p, 1);
-    if (input.type < 0 || p->types[input.type].kind != SW_T_DATA) sw_die(line, "expected JSON Data");
+    if (!writing && (input.type < 0 || p->types[input.type].kind != SW_T_DATA)) sw_die(line, "expected JSON Data");
     int options = 0;
     if (sw_accept_sym(p, ",")) {
         sw_expect_word(p, "options");
         sw_expect_sym(p, ":");
         int list = sw_accept_sym(p, "[");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "fragmentsAllowed");
-        if (list) sw_expect_sym(p, "]");
-        options = 4;
+        if (!list || !sw_accept_sym(p, "]")) {
+            do {
+                sw_expect_sym(p, ".");
+                if (!strcmp(p->lex.t.text, "fragmentsAllowed")) options |= 4;
+                else if (writing && !strcmp(p->lex.t.text, "sortedKeys")) options |= 2;
+                else if (writing && !strcmp(p->lex.t.text, "prettyPrinted")) options |= 1;
+                else if (writing && !strcmp(p->lex.t.text, "withoutEscapingSlashes")) options |= 8;
+                else sw_die(line, "unsupported JSONSerialization option");
+                sw_next(&p->lex);
+            } while (list && sw_accept_sym(p, ","));
+            if (list) sw_expect_sym(p, "]");
+        }
     }
     sw_expect_sym(p, ")");
+    if (writing) return json_serialized_data(p, input, options, line);
     return json_checked_read(p, json_parse_options(p, input, options, line),
                              sw_type_intern(p, SW_T_ANY, 0, 0), line);
 }
@@ -435,6 +558,7 @@ static SwVal sw_json_serialization(SwiftParser *p, int line) {
  * through arrays. The caller only reads the destination after success. */
 void sw_emit_json_decoders(SwiftParser *p) {
     IPCore *saved = p->core;
+    if (p->json_object_core) json_emit_object(p, p->lex.t.line);
     unsigned char emitted[SW_MAX_TYPES] = {0};
     for (;;) {
         int type = 0;
