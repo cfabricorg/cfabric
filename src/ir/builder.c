@@ -215,6 +215,12 @@ uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
         }
         return va_base(VA_STACK, words * 2u);
     }
+    if (g_cf.target_arch == ARCH_LOONGARCH64) {
+        /* The emitter saves unused integer argument registers immediately
+         * below the incoming stack, after any named FP register arguments. */
+        core->uses_va_start = true;
+        return va_base(VA_STACK, 0);
+    }
     if (cf_target_windows() || g_cf.target_arch == ARCH_S390X) {
         /* Windows and s390x: va_list points at 8-byte argument slots, the
          * homed register arguments first and the caller's stack arguments

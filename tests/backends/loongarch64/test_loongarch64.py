@@ -32,6 +32,14 @@ int main(void) { return fp(15,27); }""", 42),
     "arguments": ("""int sum(int a,int b,int c,int d,int e,int f,int g,int h,int i,int j) {
 return a+b+c+d+e+f+g+h+i+j; }
 int main(void) { return sum(1,2,3,4,5,6,7,8,9,10); }""", 55),
+    "varargs": ("""#include <stdarg.h>
+int sum(int n, ...) {
+    va_list ap; va_start(ap, n); int s = 0;
+    for (int i=0; i<n; i++) s += va_arg(ap, int);
+    double tail = va_arg(ap, double);
+    va_end(ap); return s + (int)tail;
+}
+int main(void) { return sum(9,1,2,3,4,5,6,7,8,9,10.5); }""", 55),
     "double": ("""volatile double d=3.5;
 double f(double x, int n) { return x*n+0.5; }
 int main(void) { return d>2.0 ? (int)f(d, 12) : 0; }""", 42),

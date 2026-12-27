@@ -7,7 +7,7 @@
 enum { RA = 1, SP = 3, A0 = 4, X = 12, Y = 13, Z = 14, TMP = 20, FP = 22 };
 LaRef cf_la_refs[MAX_FIXUPS];
 unsigned cf_la_count;
-static unsigned pos, capacity, frame, locals;
+static unsigned pos, capacity, frame, locals, va_start_offset;
 static uint32_t labels[MAX_LABELS];
 
 static void put(unsigned at, uint32_t word) {
@@ -134,6 +134,7 @@ static void epilogue(void) {
 static void prologue(const IPCore *c) {
     locals = (slot(c->num_extra_flops + c->num_spills) + 15) & ~15u;
     frame = (locals + c->local_mem_bytes + 15) & ~15u;
+    if (c->uses_va_start) frame += 64;
     add(SP, SP, -(int64_t)frame);
     mem(LA_ST_D, FP, SP, 0);
     mem(LA_ST_D, RA, SP, 8);
@@ -148,6 +149,10 @@ static void prologue(const IPCore *c) {
             stack += 8;
         }
         mem(LA_ST_D, src, FP, slot(c->slots[p].spill_idx));
+    }
+    if (c->uses_va_start) {
+        va_start_offset = stack - 8 * (8 - gp);
+        for (; gp < 8; gp++) mem(LA_ST_D, A0 + gp, FP, frame - 8 * (8 - gp));
     }
 }
 
@@ -391,6 +396,7 @@ static void emit_core(IPCore *c) {
             emit(la_ins(LA_MASKNEZ, Z, Z, X));
             emit(la_ins(LA_OR, X, Y, Z));
             break;
+        case OP_VA_BASE: add(X, FP, va_start_offset + n->imm); break;
         case OP_STACK_ADDR: add(X, FP, locals + n->imm); break;
         case OP_ALLOCA:
             load(c, X, n->in0);
