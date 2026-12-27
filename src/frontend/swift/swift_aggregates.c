@@ -276,7 +276,8 @@ SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t po
 }
 
 SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
-    if (!v.lv_mem && (!sw_lv_direct_local(p, v) || !v.lv_var->is_var))
+    if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
+        !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))
         sw_die(line, "Data.append requires mutable storage");
     sw_expect_sym(p, "(");
     SwVal item = sw_expr(p, 1);

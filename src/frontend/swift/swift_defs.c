@@ -1589,7 +1589,8 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!parameter && declare && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwLexer look = p->lex;
             sw_next(&look);
-            if (look.t.kind != SW_SYM || strcmp(look.t.text, ")") || sw_is_struct(p, inferred)) {
+            if (look.t.kind != SW_SYM || strcmp(look.t.text, ")") || sw_is_struct(p, inferred) ||
+                (inferred >= 0 && p->types[inferred].kind == SW_T_DATA)) {
                 if (g_cf.core_count >= MAX_CORES) sw_die(token.line, "too many field initializers");
                 token.kind = SW_FIELD_INIT;
                 token.value = g_cf.core_count++;
