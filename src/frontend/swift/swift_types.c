@@ -609,7 +609,8 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
-    if ((wt->kind == SW_T_ANY || wt->kind == SW_T_PROTOCOL) && sw_managed_type(p, v.type))
+    if ((wt->kind == SW_T_ANY || (wt->kind == SW_T_PROTOCOL && !p->protocols[wt->ref].class_only)) &&
+        sw_managed_type(p, v.type))
         sw_die(line, "boxing values with managed references is unsupported");
     if (wt->kind == SW_T_URL_TASK && v.type >= 0 && p->types[v.type].kind == SW_T_URL_DATA_TASK)
         return (SwVal){.type = want, .n = 1, .w = {v.w[0]}};

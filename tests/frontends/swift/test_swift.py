@@ -4308,6 +4308,42 @@ check()
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_protocol_ownership():
+    source = r"""protocol Readable: AnyObject { func read() -> Int }
+protocol Source: Readable {}
+final class Pin: Source {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    func read() -> Int { return n }
+    deinit { print("released", n) }
+}
+final class Other: Source {
+    func read() -> Int { return 11 }
+    deinit { print("other") }
+}
+final class Holder {
+    let value: any Readable
+    init(_ value: any Source) { self.value = value }
+}
+func make() -> any Source { return Pin(7) }
+func run() {
+    var value: (any Readable)? = Other()
+    if let current = value { print(current.read()) }
+    value = nil
+    let owner = Holder(make())
+    print(owner.value.read())
+}
+run()
+print("done")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "11\nother\n7\nreleased 7\ndone\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7442,6 +7478,7 @@ def run_fast_tier(s2_cases):
     check_mutating_async()
     check_async_sequence()
     check_ns_subclass()
+    check_protocol_ownership()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

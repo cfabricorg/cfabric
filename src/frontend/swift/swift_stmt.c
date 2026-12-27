@@ -35,6 +35,15 @@ int sw_managed_type(SwiftParser *p, int type) {
     SwType t = p->types[type];
     if (sw_objc_kind(t.kind)) return 1;
     if (t.kind == SW_T_CLASS) return p->classes[t.ref].deinit.name[0] != 0;
+    if (t.kind == SW_T_PROTOCOL) {
+        /* Parent constraints may still be pending during owner discovery. */
+        if (p->protocols[t.ref].resolution == 2 && !p->protocols[t.ref].class_only) return 0;
+        for (int i = 0; i < p->class_count; i++) {
+            SwClass *cd = &p->classes[i];
+            if (cd->deinit.name[0] && sw_type_conforms(p, cd->type_id, t.ref)) return 1;
+        }
+        return 0;
+    }
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT)
         return sw_managed_type(p, t.inner);
     if (t.kind == SW_T_ENUM) {
@@ -58,6 +67,23 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT) {
         /* Absent optionals carry a zero-filled payload. */
         return sw_refs(p, t.inner, words + 1, op, line);
+    }
+    if (t.kind == SW_T_PROTOCOL && p->protocols[t.ref].class_only) {
+        /* The second word is the class reference. Match the concrete tag
+         * before touching its layout, including for nil optional payloads. */
+        int managed = 0;
+        for (int i = 0; i < p->class_count; i++) {
+            SwClass *cd = &p->classes[i];
+            if (!cd->deinit.name[0] || !sw_type_conforms(p, cd->type_id, t.ref)) continue;
+            uint32_t skip = cf_new_label(line);
+            uint16_t active = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, words[0],
+                                      sw_const(sw_type_tag(p, cd->type_id)), WIRE_NONE, 0);
+            sw_node(OP_BRZ, 0, 0, active, WIRE_NONE, WIRE_NONE, skip);
+            sw_refs(p, cd->type_id, words + 1, op, line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+            managed = 1;
+        }
+        return managed;
     }
     if (t.kind == SW_T_ENUM) {
         /* Cases share payload words. Only the active tag tells us which
