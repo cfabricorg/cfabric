@@ -4378,6 +4378,34 @@ static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
     return sw_materialize_field_payload(p, view, type, line);
 }
 
+static SwVal sw_character_index(SwiftParser *p, SwVal text, int last, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "of");
+    sw_expect_sym(p, ":");
+    int character = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+    SwVal needle = sw_convert(p, sw_expr(p, 1), character, line);
+    sw_expect_sym(p, ")");
+    unsigned cursor = sw_new_slot(p->core), found = sw_new_slot(p->core);
+    sw_write_slot(cursor, last ? text.w[1] : sw_const(0));
+    sw_write_slot(found, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t pos = sw_read_slot(cursor);
+    uint16_t end = last ? sw_const(0) : text.w[1];
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, pos, end), WIRE_NONE, WIRE_NONE, done);
+    uint16_t next = sw_index_step(p, text, pos, last, line);
+    SwVal item = sw_string_view(p, text, last ? next : pos, last ? pos : next, SW_T_CHARACTER, line);
+    uint16_t equal = sw_string_compare(p, item, needle, "==", line).w[0];
+    sw_write_slot(found, equal);
+    sw_write_slot(cursor, last ? next : sw_node(OP_MUX, FLAG_PURE, 0, pos, next, equal, 0));
+    sw_node(OP_BRZ, 0, 0, equal, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, index), .n = 2,
+                   .w = {sw_read_slot(found), sw_read_slot(cursor)}};
+}
+
+
 SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
     SwToken owner = p->lex.t;
     SwLexer look = p->lex;
@@ -5628,6 +5656,11 @@ SwVal sw_postfix(SwiftParser *p) {
         if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
             (!strcmp(field, "split") || (p->imports_foundation && !strcmp(field, "components")))) {
             v = sw_string_split(p, v, !strcmp(field, "components"), line);
+            continue;
+        }
+        if ((!strcmp(field, "firstIndex") || !strcmp(field, "lastIndex")) &&
+            (sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
+            v = sw_character_index(p, v, field[0] == 'l', line);
             continue;
         }
         if (!strcmp(field, "allSatisfy") && (sw_is_string(p, v.type) ||

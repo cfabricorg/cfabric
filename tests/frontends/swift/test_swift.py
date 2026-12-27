@@ -10351,6 +10351,21 @@ print(value(3))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_character_indices():
+    source = r"""let s = "_aébé".dropFirst()
+if let i = s.firstIndex(of: "é") { print(String(s[..<i])) }
+if let i = s.lastIndex(of: "é") { print(String(s[..<i])) }
+print(s.firstIndex(of: "x") == nil)
+print("".lastIndex(of: "é") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "a\naéb\ntrue\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13826,6 +13841,7 @@ def run_fast_tier(s2_cases):
     check_typed_catches()
     check_actor_case()
     check_trailing_callback()
+    check_character_indices()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
