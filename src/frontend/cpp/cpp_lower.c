@@ -1994,9 +1994,14 @@ static CppValue lower_lvalue(CppExpr *e) {
             base_addr = rvalue_of(pv);
             }
         } else {
-            CppValue bv = lower_lvalue(e->a);
+            int bk = e->a->kind;
+            bool base_lvalue_cap = bk == CE_IDENT || bk == CE_SCOPE_IDENT ||
+                                   bk == CE_INDEX || bk == CE_MEMBER ||
+                                   bk == CE_TERN ||
+                                   (bk == CE_UN && e->a->op == TOP_STAR);
+            CppValue bv = base_lvalue_cap ? lower_lvalue(e->a) : lower_expr(e->a);
             base_type = bv.type;
-            base_addr = bv.addr;
+            base_addr = bv.lvalue ? bv.addr : bv.wire;
             if (base_type.is_ref) base_type.is_ref = 0;
         }
         if (base_type.struct_id < 0)
@@ -9497,6 +9502,52 @@ static CppValue lower_expr(CppExpr *e) {
                         }
                         return wrap_call_result(chosen, w, e->line);
                     }
+                    {
+                        /* function-template operator: deduce + instantiate */
+                        int best_tidx = -1;
+                        int best_score = 1 << 28;
+                        CppType best_bound[CPP_MAX_TPL_PARAMS];
+                        int64_t best_bvals[CPP_MAX_TPL_PARAMS];
+                        memset(best_bvals, 0, sizeof(best_bvals));
+                        for (int ti = 0; ti < TU->ntemplate; ti++) {
+                            CppTemplate *tmpl = &TU->templates[ti];
+                            if (tmpl->is_class || tmpl->is_variable ||
+                                strcmp(tmpl->name, opname)) continue;
+                            CppFunction *proto = &tmpl->proto_fn;
+                            if (proto->nparams != 2 || proto->is_method) continue;
+                            Subst sb;
+                            memset(&sb, 0, sizeof(sb));
+                            sb.tmpl = tmpl;
+                            bool ok = bind_tpl_pattern(&proto->params[0].type, &lt2,
+                                                         sb.types, sb.has_type, tmpl) &&
+                                      bind_tpl_pattern(&proto->params[1].type, &rt2,
+                                                         sb.types, sb.has_type, tmpl);
+                            if (!ok) continue;
+                            subst_fill_defaults(tmpl, &sb, tmpl->nparams);
+                            int score = 0;
+                            for (int a = 0; a < 2; a++) {
+                                CppType sp = subst_type(&proto->params[a].type, &sb);
+                                score += arg_type_score(&sp, a == 0 ? &lt2 : &rt2);
+                            }
+                            if (score < best_score) {
+                                best_score = score;
+                                best_tidx = ti;
+                                memcpy(best_bound, sb.types, sizeof(sb.types));
+                                memcpy(best_bvals, sb.vals, sizeof(sb.vals));
+                            }
+                        }
+                        if (best_tidx >= 0 && best_score == 0) {
+                            int fidx = cpp_instantiate_function_template(
+                                best_tidx, best_bound, best_bvals,
+                                TU->templates[best_tidx].nparams);
+                            CppFunction *tfn = &TU->fns[fidx];
+                            if (saved_noemit > 0)
+                                return make_value(WIRE_NONE, approx_ret_type(tfn));
+                            CppExpr *xs[2] = {e->a, e->b};
+                            uint16_t w = invoke_free_exprs(tfn, xs, 2, 0, false, e->line);
+                            return wrap_call_result(tfn, w, e->line);
+                        }
+                    }
                     /* fall through: operands may re-lower to scalars
                      * (e.g. `1 + +obj`); the struct check below dies
                      * if they do not */
@@ -9591,6 +9642,33 @@ static CppValue lower_expr(CppExpr *e) {
                     CppExpr *xs[1] = {e->a};
                     uint16_t w = invoke_free_exprs(freefn, xs, 1, 0, false, e->line);
                     return wrap_call_result(freefn, w, e->line);
+                }
+                {
+                    /* function-template unary operator */
+                    for (int ti = 0; ti < TU->ntemplate; ti++) {
+                        CppTemplate *tmpl = &TU->templates[ti];
+                        if (tmpl->is_class || tmpl->is_variable ||
+                            strcmp(tmpl->name, opname)) continue;
+                        CppFunction *proto = &tmpl->proto_fn;
+                        if (proto->nparams != 1 || proto->is_method) continue;
+                        Subst sb;
+                        memset(&sb, 0, sizeof(sb));
+                        sb.tmpl = tmpl;
+                        if (!bind_tpl_pattern(&proto->params[0].type, &pv.type,
+                                              sb.types, sb.has_type, tmpl))
+                            continue;
+                        subst_fill_defaults(tmpl, &sb, tmpl->nparams);
+                        CppType sp = subst_type(&proto->params[0].type, &sb);
+                        if (arg_type_score(&sp, &pv.type) != 0) continue;
+                        int fidx = cpp_instantiate_function_template(
+                            ti, sb.types, sb.vals, tmpl->nparams);
+                        CppFunction *tfn = &TU->fns[fidx];
+                        if (noemit > 0)
+                            return make_value(WIRE_NONE, approx_ret_type(tfn));
+                        CppExpr *xs[1] = {e->a};
+                        uint16_t w = invoke_free_exprs(tfn, xs, 1, 0, false, e->line);
+                        return wrap_call_result(tfn, w, e->line);
+                    }
                 }
                 cpp_die(e->line, "no viable %s for this operand type", opname);
             }
@@ -10031,6 +10109,8 @@ static CppValue lower_expr(CppExpr *e) {
             CppValue lv = lower_lvalue(e);
             return lv;
         }
+        if (noemit > 0 && type_is_class(&e->type))
+            return make_value(WIRE_NONE, e->type);
         if (type_is_class(&e->type) && !e->a && noemit == 0) {
             /* value-initialization: Type() */
             uint32_t sz = cpp_type_size(&e->type);
