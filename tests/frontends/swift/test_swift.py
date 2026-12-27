@@ -6505,6 +6505,27 @@ print(check())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_generic_actor_writeback():
+    source = r"""actor Registry {
+    func record<T: Sendable>(_ value: T, into items: inout [String: Int]) throws {
+        items["key"] = 7
+    }
+}
+let registry = Registry()
+if true {
+    var items: [String: Int] = [:]
+    try! await registry.record("item", into: &items)
+    print(items["key"] ?? 0)
+}
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9760,6 +9781,7 @@ def run_fast_tier(s2_cases):
     check_actor_window()
     check_actor_async_handles()
     check_optional_enum_default()
+    check_generic_actor_writeback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

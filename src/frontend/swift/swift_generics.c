@@ -1184,12 +1184,14 @@ void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
     g->is_mutating = is_mutating;
     sw_parse_type_param_list(p, g, name, line);
     p->generic_decl = gi;
-    p->inout_allowed = 0;
+    int allowed = p->inout_allowed;
+    p->inout_allowed = owner_kind == SW_GENERIC_ACTOR && !(g_cf.cli_flags & CLI_VERILOG) ? 2 : 0;
     char params[16][48];
     int ptypes[16];
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    p->inout_allowed = allowed;
     sw_parse_where_clause(p, g->ntypes, 0, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
                           line);

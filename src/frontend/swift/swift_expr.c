@@ -1571,6 +1571,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
     *f = *m;
     f->is_generic = 0;
     f->has_result = g->has_result;
+    f->inout_mask = g->inout_mask;
     f->body_pos = g->body_pos;
     f->body_line = g->body_line;
     f->body_tok = g->body_tok;
