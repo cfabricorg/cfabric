@@ -6,7 +6,7 @@ Two layers:
   1. Smoke-compile the RV64-compatible programs in tests/programs/ with
      `--arch=rv64`. Those use printf/malloc, so they cannot run bare-metal.
 
-  2. Differential execution. tests/backends/rv64/rv64_bodies.h holds 24 deterministic
+  2. Differential execution. tests/backends/rv64/rv64_bodies.h holds deterministic
      checksum kernels. They are compiled twice: by CFabric into a bare-metal RV64
      ELF (output over the QEMU virt NS16550A UART) and by clang -O2 for the host
      (output over printf). The two outputs must match byte for byte.
@@ -101,7 +101,7 @@ def _differential_run(cc, tag, cf_extra, qemu_extra):
 
 
 def test_differential():
-    print("\n=== RV64 Bare-Metal Differential Suite (24 kernels) ===")
+    print("\n=== RV64 Bare-Metal Differential Suite ===")
     cc = host_cc()
     if not cc:
         print("  [SKIP] no host C compiler (clang/cc/gcc) for the reference build")
@@ -118,7 +118,7 @@ def test_differential():
     n = _differential_run(cc, "rv64gc_density", ["--density"], ["-cpu", "rv64,c=true"])
     print(f"[RV64+RVC] {n}/{n} checksums match clang -O2.")
 
-    # Same 24 kernels built for RV64GC + Zbb (cpop/ctz instead of the SWAR
+    # Same kernels built for RV64GC + Zbb (cpop/ctz instead of the SWAR
     # sequences). The ISA profile must not change a single result.
     print("\n=== RV64 + Zbb Differential Suite ===")
     n = _differential_run(cc, "rv64gc_zbb", ["--zbb"], ["-cpu", "rv64,zbb=true"])

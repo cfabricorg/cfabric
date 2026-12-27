@@ -22,6 +22,7 @@
 #define RV64_BODIES_H
 
 #include <stdint.h>
+#include <stdarg.h>
 #ifndef __CFABRIC__
 #include <math.h>
 #endif
@@ -476,11 +477,44 @@ static uint64_t t_bulkcopy(void) {
     return h;
 }
 
+static uint64_t t_atomics(void) {
+    unsigned char bytes[4] = {23, 254, 10, 34};
+    unsigned char expected = 0;
+    uint64_t h = __atomic_fetch_add(bytes + 1, 5, 5);
+    h = h * 31 + __atomic_compare_exchange_n(bytes + 1, &expected, 6, 0, 5, 5);
+    h = h * 31 + expected;
+    h = h * 31 + __atomic_compare_exchange_n(bytes + 1, &expected, 6, 0, 5, 5);
+    for (int i = 0; i < 4; i++) h = h * 31 + bytes[i];
+    unsigned short half[2] = {0x1234, 0x9876};
+    h = h * 31 + __atomic_fetch_xor(half + 1, 0xabcd, 5);
+    h = h * 31 + half[0] + half[1];
+    unsigned word = 0xf0000000;
+    h ^= __atomic_exchange_n(&word, 5, 5);
+    uint64_t wide = 0xffffffffffffffffULL;
+    h ^= __atomic_fetch_sub(&wide, word, 5);
+    return h + __atomic_load_n(&wide, 5);
+}
+
+static uint64_t variable_args(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    uint64_t sum = 0;
+    for (int i = 0; i < n; i++) sum = sum * 31 + va_arg(ap, int);
+    sum += (uint64_t)va_arg(ap, double);
+    va_end(ap);
+    return sum;
+}
+
+static uint64_t t_variadic(void) {
+    return variable_args(9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11.5);
+}
+
 static uint64_t (*const rv64_tests[])(void) = {
     t_arith,  t_divmod, t_mux,    t_loops,  t_rec,    t_mem,
     t_fp,     t_bits,   t_globals, t_fnptr, t_mandel, t_sieve,
     t_merge,  t_args,   t_fpargs, t_divconst, t_switch, t_strings,
-    t_widths, t_compound, t_ptrs, t_static, t_pressure, t_fpconv, t_bulkcopy
+    t_widths, t_compound, t_ptrs, t_static, t_pressure, t_fpconv, t_bulkcopy,
+    t_atomics, t_variadic
 };
 #define RV64_N_TESTS ((int)(sizeof(rv64_tests) / sizeof(rv64_tests[0])))
 
