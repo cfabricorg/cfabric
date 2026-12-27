@@ -12803,7 +12803,7 @@ def run_fast_tier(s2_cases):
         ("func mk() -> [Int] { return [1] }; mk().append(2)",
          "requires an array variable"),
         ("[1, 2].append(3)", "requires an array variable"),
-        ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
+        ("let a = [1]; a.sort()", "sort requires a mutable array"),
         ("actor A { func f() -> String { return \"x\" } }; let a = A(); async let r = a.f()",
          "async let requires a nonthrowing Int actor result"),
         ("print(\"\\(true)\")",
