@@ -8122,6 +8122,28 @@ for i in slice.indices { print(i, slice[i]) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_deferred_let():
+    source = r"""func choose(_ n: Int) -> String {
+    let name: String
+    if n == 1 { name = "first" }
+    else if n == 2 { name = "second" }
+    else { return "other" }
+    return name
+}
+print(choose(1), choose(2), choose(3))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "first second other\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for src, message in [("let x: Int; if true { x = 1 }; print(x)", "used before initialization"),
+                         ("let x: Int; x = 4; x = 5", "may only be initialized once")]:
+        bad = compiler("--lang=swift", "-e", src)
+        assert bad.returncode != 0 and message in bad.stderr, bad.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11474,6 +11496,7 @@ def run_fast_tier(s2_cases):
     check_sort_closure()
     check_values_predicate()
     check_array_indices()
+    check_deferred_let()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

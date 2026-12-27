@@ -1596,7 +1596,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
 
 
 SwVal sw_read_var(SwiftParser *p, SwVar *v) {
-    (void)p;
+    if (v->deferred == SW_LOCAL_EMPTY || v->deferred == SW_LOCAL_MAYBE)
+        sw_die(p->lex.t.line, "constant '%s' used before initialization", v->name);
     SwVal r;
     memset(&r, 0, sizeof(r));
     r.type = v->type;

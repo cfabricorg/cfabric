@@ -458,7 +458,8 @@ void sw_block(SwiftParser *p) {
     sw_function_block(p, 0);
 }
 
-void sw_function_block(SwiftParser *p, int has_result) {
+int sw_function_block(SwiftParser *p, int has_result) {
+    int exits = 0;
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     sw_expect_sym(p, "{");
@@ -466,6 +467,9 @@ void sw_function_block(SwiftParser *p, int has_result) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(p->lex.t.line, "unterminated block");
+        if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "return") ||
+            !strcmp(p->lex.t.text, "throw") || !strcmp(p->lex.t.text, "break") ||
+            !strcmp(p->lex.t.text, "continue"))) exits = 1;
         sw_statement(p, has_result);
         has_result = 0;
     }
@@ -473,6 +477,7 @@ void sw_function_block(SwiftParser *p, int has_result) {
     sw_release_locals(p, saved, line);
     p->var_count = saved;
     sw_nest_leave(p);
+    return exits;
 }
 
 
@@ -778,14 +783,20 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
 
 
 
-void sw_if(SwiftParser *p) {
+int sw_if(SwiftParser *p) {
     int line = p->lex.t.line;
     uint32_t else_label = cf_new_label(line);
     uint32_t end_label = cf_new_label(line);
     unsigned saved = p->var_count;
     sw_condition_clauses(p, else_label);
     uint64_t before = p->initialized_fields, possible = p->possible_fields;
-    sw_block(p);
+    unsigned char initial[SW_MAX_VARS], assigned[SW_MAX_VARS];
+    for (unsigned i = 0; i < saved; i++) initial[i] = p->vars[i].deferred;
+    int then_exits = sw_function_block(p, 0), else_exits = 0;
+    for (unsigned i = 0; i < saved; i++) {
+        assigned[i] = p->vars[i].deferred;
+        p->vars[i].deferred = initial[i];
+    }
     uint64_t then_fields = p->initialized_fields, then_possible = p->possible_fields;
     p->possible_fields = possible;
     p->initialized_fields = before;
@@ -797,9 +808,9 @@ void sw_if(SwiftParser *p) {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
             sw_next(&p->lex);
-            sw_if(p);
+            else_exits = sw_if(p);
         } else {
-            sw_block(p);
+            else_exits = sw_function_block(p, 0);
         }
         p->initialized_fields &= then_fields;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
@@ -807,6 +818,12 @@ void sw_if(SwiftParser *p) {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
     }
     p->possible_fields |= then_possible;
+    for (unsigned i = 0; i < saved; i++) {
+        if (initial[i] == SW_LOCAL_READY || then_exits) continue;
+        if (else_exits) p->vars[i].deferred = assigned[i];
+        else if (p->vars[i].deferred != assigned[i]) p->vars[i].deferred = SW_LOCAL_MAYBE;
+    }
+    return then_exits && else_exits;
 }
 
 
@@ -1817,6 +1834,14 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         int root = sw_parse_pattern(p, &pat);
         int declared = -1;
         if (sw_accept_sym(p, ":")) declared = sw_parse_type(p);
+        if (declared >= 0 && !strcmp(tok.text, "let") && pat.nodes[root].kind == 0 &&
+            strcmp(p->lex.t.text, "=")) {
+            if (sw_managed_type(p, declared)) sw_die(line, "deferred managed bindings are unsupported");
+            sw_add_local(p, pat.nodes[root].name, declared, (SwVal){.type = SW_TYPE_INVALID}, line);
+            p->vars[p->var_count-1].deferred = SW_LOCAL_EMPTY;
+            (void)sw_accept_sym(p, ";");
+            return;
+        }
         sw_expect_sym(p, "=");
         SwVal value = sw_typed_expr(p, declared);
         if (value.type == SW_TYPE_VOID)
@@ -1896,6 +1921,22 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         }
     }
     SwVar *receiver = tok.kind == SW_ID ? sw_find_var(p, tok.text) : NULL;
+    if (receiver && receiver->deferred != SW_LOCAL_READY) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+            if (receiver->deferred != SW_LOCAL_EMPTY || p->loop_depth)
+                sw_die(tok.line, "constant '%s' may only be initialized once", tok.text);
+            p->lex = look;
+            sw_next(&p->lex);
+            int type = receiver->type;
+            SwVal value = sw_convert(p, sw_typed_expr(p, type), type, tok.line);
+            sw_write_var(p, receiver, sw_copy_aggregate_field(p, value, type, tok.line));
+            receiver->deferred = SW_LOCAL_SET;
+            (void)sw_accept_sym(p, ";");
+            return;
+        }
+    }
     int typed_array = receiver && receiver->type >= 0 && p->types[receiver->type].kind == SW_T_VALUE_ARRAY;
     if (tok.kind == SW_ID && sw_assignment_ahead(&p->lex,
             observed_path || typed_array || (!receiver && sw_find_var(p, "self")))) {

@@ -385,6 +385,7 @@ struct SwVar {
     int type;
     int n;
     int is_var;
+    enum { SW_LOCAL_READY, SW_LOCAL_EMPTY, SW_LOCAL_SET, SW_LOCAL_MAYBE } deferred;
     int is_pending;
     int pending_id;
     int owns_refs, actor_field;
@@ -1129,7 +1130,7 @@ int sw_managed_type(SwiftParser *p, int type);
 void sw_owned_result(SwiftParser *p, SwVal value, int line);
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);
 void sw_block(SwiftParser *p);
-void sw_function_block(SwiftParser *p, int has_result);
+int sw_function_block(SwiftParser *p, int has_result);
 void sw_unpack_bytes(SwiftParser *p, uint16_t dst, uint16_t buf, uint16_t len, int line);
 void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int line);
 int sw_array_const_count(uint16_t count, long long *out);
@@ -1141,7 +1142,7 @@ void sw_bind_pattern(SwiftParser *p, const SwPat *pat, int node, SwVal value, in
 int sw_pattern_assign_ahead(const SwLexer *lex);
 void sw_assign_pattern(SwiftParser *p, const SwPat *pat, int node, SwVal value, int type, int line);
 void sw_condition_clauses(SwiftParser *p, uint32_t fail_label);
-void sw_if(SwiftParser *p);
+int sw_if(SwiftParser *p);
 int sw_spat_add(SwSPat *sp, SwSKind kind, int line);
 int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode);
 uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx, int type, SwVal value, SwBindings *binds);
