@@ -3236,6 +3236,18 @@ print(Store().copy("saved"))
     assert r.returncode == 0 and r.stdout == "42\nsaved\n", (r.stdout, r.stderr)
 
 
+def check_effects_generic():
+    source = r"""struct Store {
+    func change<Result>(_ value: Result) async throws -> Result { value }
+}
+let item = Store()
+print(try await item.change(42))
+print(try await item.change("saved"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\nsaved\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6319,6 +6331,7 @@ def run_fast_tier(s2_cases):
     check_enum_methods()
     check_filesetter()
     check_implicit_generic()
+    check_effects_generic()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

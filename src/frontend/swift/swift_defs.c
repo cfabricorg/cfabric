@@ -2015,7 +2015,9 @@ void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line) {
 
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
-    int effects = p->generic_decl >= 0 && !p->generics[p->generic_decl].owner_kind;
+    SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
+    int effects = generic && (!generic->owner_kind ||
+        (!generic->is_mutating && (generic->owner_kind == 1 || generic->owner_kind == 2)));
     return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL, effects);
 }
 
