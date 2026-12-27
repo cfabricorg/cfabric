@@ -1,0 +1,87 @@
+# Chapel numerical frontend
+
+**Status — proposed.** The current [.chpl translator](../../micro/micro_chapel.c)
+is a line-oriented integer subset that emits C internally. The following
+commands reproduce the starting point from the repository root.
+
+```sh
+./cfabric examples/micro/chapel/sum_sq.chpl
+./cfabric --lang=chapel -e 'forall i in 1..4 do writeln(i);'
+```
+
+The first prints 385. The second fails on `forall`. Keep the existing
+[conformance fixtures](../../../tests/frontends/micro/test_micro_conformance.py)
+passing during migration. Preserve the file extension and CLI aliases.
+Report unsupported constructs with a Chapel source location. Never pass
+unknown source lines through as C in the new frontend.
+
+## First vertical slice
+
+Compile this proposed test, check every element against a serial oracle
+and link a callable kernel to a C harness using CFabric alone.
+
+```chapel
+const n = 1048579;
+const D = {0..<n};
+var x, y: [D] real(32);
+forall i in D do x[i] = (i % 31 - 15):real(32);
+forall i in D do y[i] = max(x[i], 0.0:real(32));
+```
+
+Use the same finite inputs as the Fab ReLU experiment. Measure initialization
+and kernel time separately. Repeat with zero, one, odd and vector-sized
+extents, runtime bounds and one and four workers. Inspect dispatch and
+generated code. An accepted loop that always runs serially does not
+demonstrate parallel lowering.
+
+## Implementation order
+
+| Stage | Implement | Evidence before expanding |
+|---|---|---|
+| 1. Typed core | Tokenizer, source spans, scopes, procedures, scalar types, casts, `param`, inclusive and half-open ranges | Existing integer examples, shadowing, empty ranges and signed boundary cases. Reject unsupported types and capture intents. |
+| 2. Arrays | Rectangular local domains, rank, lower bounds, contiguous storage, indexed reads and writes, checked C views | Serial ReLU, nonzero origins, mismatched domains and checked byte offsets. Reject unsupported slices explicitly. |
+| 3. Data parallelism | `forall` over rectangular domains, read-only captures, disjoint writes, `+ reduce`, then slices and scalar promotion | Parallel ReLU, dot, RMSNorm and FP32 projection. Check tails, overlapping views, empty identities, reduction accuracy and temporary bytes. |
+| 4. Tasks | `cobegin`, `coforall`, scoped joins and explicit task intents, then atomics, `sync` variables and asynchronous tasks | Match join scope and capture behavior. Stress bounded pools, blocking, shutdown and cancellation through runtime calls. |
+| 5. Devices | GPU placement, buffer residency, copies, launch geometry, events and device capability queries | Execute the same projection on each supported device. Record emitted, loaded, run and benchmarked separately. |
+| 6. Multiple locales | Placement, transport, remote access and distributions only after local execution is useful | Measure communication and prove placement and data ownership across processes. Keep HTTP providers outside the locale model. |
+
+Use the Chapel 2.11 specifications for [data parallelism](https://chapel-lang.org/docs/language/spec/data-parallelism.html)
+and [task synchronization](https://chapel-lang.org/docs/language/spec/task-parallelism-and-synchronization.html)
+as the initial compatibility baseline. Pin an upstream compiler for optional
+differential tests outside the product build. Compare legal observable
+results, allowing unspecified task order. Publish a supported-feature table
+and mark stricter CFabric checks explicitly. Defer custom distributions,
+general iterator protocols and broad module compatibility.
+
+## Shared lowering with Fab
+
+* Keep a typed representation of ranges, domains, views, access regions,
+  captures, reductions, task joins and placement before generating scalar
+  loops. Give each view an owner, offset, extents, strides and memory space.
+  Preserve logical lower bounds when converting to zero-based offsets.
+* Distinguish data-parallel iteration from a task per iteration. A reduction
+  carries its identity, accumulator type and permitted evaluation orders.
+  Never infer permission to reassociate a strict floating-point expression
+  from the device or thread count.
+* For the first checked subset, prove disjoint writes or guard uncertain
+  overlap before dispatch. Diagnose unsupported dependencies. A serial
+  fallback is valid only when it preserves the source semantics. A task
+  join alone cannot release a buffer still referenced by a device event.
+* Extract reusable scheduling and worker logic from the [C loop implementation](../c/c_synth_par.inc)
+  behind a typed interface. Share the [dispatcher](../../ir/parallel_dispatch.inc)
+  and a bounded executor with [Fab](../fab/PLAN.md). Keep syntax, task
+  intents and defaults in each frontend. Show rejected optimizations in
+  diagnostics with the original source location.
+* Reuse the [GPU paths](../../../docs/gpu-targets.md). Upstream
+  [GPU support](https://chapel-lang.org/docs/technotes/gpu.html) does not
+  establish CFabric support. Track vendor compilation separately from
+  direct binary loading, including in-process compilation on Metal.
+
+## Decision point
+
+After stage 3, compare Chapel, Fab and C on identical layouts, inputs,
+math policies, schedules and worker budgets. Inspect generated instructions,
+allocations and intermediate traffic. Keep shape contracts, packed weights
+and kernel selection in shared libraries or IR where possible. Add Fab
+syntax when an actual operation or safety check justifies the difference.
+Do not require full Chapel compatibility to ship local inference.

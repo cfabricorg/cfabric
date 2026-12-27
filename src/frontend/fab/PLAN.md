@@ -6,6 +6,8 @@ This is a design and implementation order. Examples below show proposed syntax. 
 
 ## Current boundary and inference priority
 
+Run the [Chapel numerical pilot](../chapel/PLAN.md) before committing to general Fab task syntax. Share the representation of domains, reductions, worker budgets and completion events. Use ReLU and projection to compare readability, diagnostics and generated code against C. The concurrency examples below remain proposals.
+
 Classic Fab accepts `0..<n`, scoped `if` and `else` blocks and typed initializers such as `v: f32 = sum(k in K, x[k] * w[k])`. These lower to ordinary loops. The shared CPU compiler can dispatch proven independent array loops with i64 indices over zero-based unit ranges bounded by i32 extents. It uses contiguous chunks for these ranges. The [Fab tests](../../../tests/frontends/fab/test_fab.py) exercise indexed sums, parallel ReLU and conservative fallback.
 
 For inference, implement typed views and the portable projection below before general task syntax. Keep output axes, reduction order, read effects and layout constraints visible until scheduling. Model code calls an `op`. A `kernel ... implements linear` declaration may refine its execution under checked guards. Compare direct and contiguous schedules in both Fab and C before adding device-specific syntax.
