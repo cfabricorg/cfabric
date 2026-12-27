@@ -398,7 +398,7 @@ plus restored `.config` before each; wall / user+sys CPU):
 | CFabric via kbuild shim | 12.0 s (182 s CPU) | 99.8 s (100 s CPU) |
 | cfpkg pipeline | 10.9 s (145 s CPU) | 73.7 s (73 s CPU) |
 | cfpkg pipeline (flop worklist + var-cache bounds) | 9.8 s (106 s CPU) | 57.7 s (57 s CPU) |
-| cfpkg pipeline (+ flop lazy copies, synth hashes, DEFLATE) | 9.3 s (99 s CPU) | 55.2 s (55 s CPU) |
+| cfpkg pipeline (+ flop lazy copies, synth hashes, DEFLATE) | 9.3 s (99 s CPU) | 54.8 s (55 s CPU) |
 
 The cfpkg pipeline is the fastest at both parallelisms; its
 serial CPU is also the lowest because it skips kbuild's per-TU
@@ -449,7 +449,7 @@ scans, a one-pass dead-write precomputation, and a two-pass
 condition-key collection. Speculative-parse variable-cache
 snapshots copy only the live slot prefix
 (`[0, s_cur_core->num_locals)`) instead of all 16384 slots.
-Together: serial compile-tus 67.85 s -> 49.30 s, `-j32` wall
+Together: serial compile-tus 67.85 s -> 48.95 s, `-j32` wall
 10.9 s -> 9.3 s (fixed header/image phases dominate there),
 objects unchanged (sampled). The variable-cache reset at every
 branch (`flush_and_invalidate_flops`) and at function entry now

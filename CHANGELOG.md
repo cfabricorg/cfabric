@@ -733,6 +733,11 @@ All notable changes to CFabric are recorded here. The format follows
   ~30 MB -> 4.8 MB; roundtrip verified with system gzip and
   the kernel decompressor (boot to VFS panic) on random, empty
   and kernel inputs. cfpkg tests 82/82.
+- **Flop propagation: sparse meets**: successor meets iterate only
+  slots/cond-keys changed since the block's last transfer
+  (bitsets) or touched by it, instead of all nslots/ncond per
+  edge. Verified byte-identical across all 768 non-timestamp
+  kernel objects; serial compile-tus 49.30 s -> 48.95 s.
 - **Flop propagation: lazy IN->OUT copy-on-write**: block transfers
   alias OUT to the IN row until the first write materializes the
   copy (same for cond state), skipping the per-transfer memcpy on

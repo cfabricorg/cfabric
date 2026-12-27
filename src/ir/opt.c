@@ -2321,6 +2321,13 @@ static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
     return 0;
 }
 
+/* When non-NULL, cond_set_edge records every key it modifies into this
+ * bitset (sparse cond meets in fold_flop_consts). */
+static uint64_t *s_cond_touch_words;
+static void cond_touch_mark(uint32_t key) {
+    if (s_cond_touch_words) s_cond_touch_words[key >> 6] |= UINT64_C(1) << (key & 63);
+}
+
 static void cond_set_edge(uint16_t w, uint8_t *cond,
                           const FlopConstSlot *slots, uint32_t nslots,
                           const int32_t *bc_idx, uint32_t start, uint32_t end,
@@ -2333,19 +2340,23 @@ static void cond_set_edge(uint16_t w, uint8_t *cond,
         int idx = flop_slot_index(slots, nslots, n->imm);
         if (idx >= 0 && w >= flop_effective_since(slots, idx)) {
             cond[idx] = want_zero ? 1 : 2;
+            cond_touch_mark(idx);
             /* The knowledge also describes the wire currently held in
              * the slot (same SSA value), which later blocks may read
              * through a different slot. */
             uint16_t sw = (slot_wire && s_slotwire_epoch[idx] == s_transfer_epoch)
                           ? slot_wire[idx] : WIRE_NONE;
             if (sw != WIRE_NONE && sw >= start && sw < end &&
-                bc_idx && bc_idx[sw - start] >= 0)
+                bc_idx && bc_idx[sw - start] >= 0) {
                 cond[nslots + (uint32_t)bc_idx[sw - start]] = want_zero ? 1 : 2;
+                cond_touch_mark(nslots + (uint32_t)bc_idx[sw - start]);
+            }
         }
         return;
     }
     if (bc_idx && bc_idx[w - start] >= 0) {
         cond[nslots + (uint32_t)bc_idx[w - start]] = want_zero ? 1 : 2;
+        cond_touch_mark(nslots + (uint32_t)bc_idx[w - start]);
         /* fall through: structural ops also refine their inputs */
     }
     if (n->op == OP_LNOT) {
@@ -2817,6 +2828,28 @@ static void fold_flop_consts(IPCore *core) {
             wl_inq[b] = 1;
             wl_queue[wl_tail++ % nbb] = b;
         }
+    /* Sparse meets: per-block bitsets of IN slots/keys changed since
+     * the block's last transfer, plus sets touched by the current
+     * transfer.  Only those can have a different OUT than last time.
+     * Entry block seeds are the initial changed set (cond: full row,
+     * since entry cond_in is all-zero against top in successors). */
+    uint32_t words_f = (nslots + 63) / 64, words_c = (ncond + 63) / 64;
+    uint64_t *in_chg_f = calloc((size_t)nbb * words_f, sizeof(uint64_t));
+    uint64_t *in_chg_c = cond_on ? calloc((size_t)nbb * words_c, sizeof(uint64_t)) : NULL;
+    uint64_t *touch_f = calloc(words_f, sizeof(uint64_t));
+    uint64_t *touch_c = cond_on ? calloc(words_c, sizeof(uint64_t)) : NULL;
+    uint64_t *eff_f = malloc(words_f * sizeof(uint64_t));
+    uint64_t *eff_c = cond_on ? malloc(words_c * sizeof(uint64_t)) : NULL;
+    uint64_t *edge_touch = cond_on ? malloc(words_c * sizeof(uint64_t)) : NULL;
+    if (!in_chg_f || !touch_f || !eff_f ||
+        (cond_on && (!in_chg_c || !touch_c || !eff_c || !edge_touch)))
+        cf_die(0, "out of memory in flop const propagation");
+    if (bb_reach[0]) {
+        for (uint32_t k = 0; k < nslots; k++)
+            if (in_state[k].st != 0)
+                in_chg_f[k >> 6] |= UINT64_C(1) << (k & 63);
+        if (cond_on) memset(in_chg_c, 0xFF, words_c * sizeof(uint64_t));
+    }
     uint64_t wl_cap = (uint64_t)nbb * (2 * ((uint64_t)nslots + (cond_on ? ncond : 0)) + 2) + 16;
     uint64_t wl_pops = 0;
     s_rd_epoch_on = true;
@@ -2842,6 +2875,11 @@ static void fold_flop_consts(IPCore *core) {
             uint8_t *cout = cond_in_row;
             bool cout_copied = false;
             flop_transfer_begin(bs);
+            memset(touch_f, 0, words_f * sizeof(uint64_t));
+            if (cond_on) {
+                memset(touch_c, 0, words_c * sizeof(uint64_t));
+                s_cond_touch_words = touch_c;
+            }
             const Node *bn2 = NULL;
             uint32_t taken_bb = UINT32_MAX;
             for (uint32_t i = bs; i < be; i++) {
@@ -2868,6 +2906,7 @@ static void fold_flop_consts(IPCore *core) {
                             cout_copied = true;
                         }
                         cout[nslots + (uint32_t)pure_call_keys[pk]] = 0;
+                        cond_touch_mark(nslots + (uint32_t)pure_call_keys[pk]);
                     }
                 if (cond_on && n->op != OP_FFLOP_RD && bc_idx[i - start] >= 0 &&
                     !(is_pure_key && bc_idx[i - start] < (int32_t)(ncond - nslots) &&
@@ -2878,6 +2917,7 @@ static void fold_flop_consts(IPCore *core) {
                         cout_copied = true;
                     }
                     cout[nslots + (uint32_t)bc_idx[i - start]] = 0;
+                    cond_touch_mark(nslots + (uint32_t)bc_idx[i - start]);
                 }
                 if (n->op != OP_FFLOP_WR || n->imm < 0) continue;
                 if (wr_dead[i - start]) continue;
@@ -2893,6 +2933,7 @@ static void fold_flop_consts(IPCore *core) {
                         out_copied = true;
                     }
                     out[idx] = nv;
+                    touch_f[idx >> 6] |= UINT64_C(1) << (idx & 63);
                     slot_wire[idx] = n->in0 != WIRE_NONE ? resolve_copy(n->in0) : WIRE_NONE;
                     s_slotwire_epoch[idx] = s_transfer_epoch;
                     if (cond_on) {
@@ -2903,9 +2944,9 @@ static void fold_flop_consts(IPCore *core) {
                             cout_copied = true;
                         }
                         cout[idx] = nc;
+                        cond_touch_mark((uint32_t)idx);
                     }
                     s_flop_slots[idx].since = i + 1;
-                        s_since_epoch[idx] = s_transfer_epoch;
                     s_since_epoch[idx] = s_transfer_epoch;
                 }
             }
@@ -2922,42 +2963,72 @@ static void fold_flop_consts(IPCore *core) {
                     if (pos >= start && pos < end) taken_bb = bb_of[pos - start];
                 }
             }
+            /* Effective changed set: IN changes since last transfer plus
+             * slots/keys touched by this one.  Consume the IN row now so
+             * self-loop meets below can set fresh bits. */
+            s_cond_touch_words = NULL;
+            for (uint32_t wi = 0; wi < words_f; wi++) {
+                eff_f[wi] = in_chg_f[(size_t)b * words_f + wi] | touch_f[wi];
+                in_chg_f[(size_t)b * words_f + wi] = 0;
+            }
+            if (cond_on)
+                for (uint32_t wi = 0; wi < words_c; wi++) {
+                    eff_c[wi] = in_chg_c[(size_t)b * words_c + wi] | touch_c[wi];
+                    in_chg_c[(size_t)b * words_c + wi] = 0;
+                }
             for (uint32_t s2 = succ_off[b]; s2 < succ_off[b + 1]; s2++) {
                 if (succ[s2] == UINT32_MAX) continue;
                 FlopVal *sin = in_state + (size_t)succ[s2] * nslots;
-                for (uint32_t k = 0; k < nslots; k++) {
-                    FlopVal meet;
-                    if (sin[k].st == 0) meet = out[k];
-                    else if (out[k].st == 0) meet = sin[k];
-                    else if (sin[k].st == 2 || out[k].st == 2) { meet.st = 2; meet.v = 0; }
-                    else if (sin[k].v == out[k].v) meet = out[k];
-                    else { meet.st = 2; meet.v = 0; }
-                    if (meet.st != sin[k].st || (meet.st == 1 && meet.v != sin[k].v)) {
-                        sin[k] = meet;
-                        if (!wl_inq[succ[s2]]) {
-                            wl_inq[succ[s2]] = 1;
-                            wl_queue[wl_tail++ % nbb] = succ[s2];
+                for (uint32_t wi = 0; wi < words_f; wi++) {
+                    uint64_t word = eff_f[wi];
+                    while (word) {
+                        uint32_t k = wi * 64 + (uint32_t)__builtin_ctzll(word);
+                        word &= word - 1;
+                        if (k >= nslots) continue;
+                        FlopVal meet;
+                        if (sin[k].st == 0) meet = out[k];
+                        else if (out[k].st == 0) meet = sin[k];
+                        else if (sin[k].st == 2 || out[k].st == 2) { meet.st = 2; meet.v = 0; }
+                        else if (sin[k].v == out[k].v) meet = out[k];
+                        else { meet.st = 2; meet.v = 0; }
+                        if (meet.st != sin[k].st || (meet.st == 1 && meet.v != sin[k].v)) {
+                            sin[k] = meet;
+                            in_chg_f[(size_t)succ[s2] * words_f + (k >> 6)] |= UINT64_C(1) << (k & 63);
+                            if (!wl_inq[succ[s2]]) {
+                                wl_inq[succ[s2]] = 1;
+                                wl_queue[wl_tail++ % nbb] = succ[s2];
+                            }
                         }
                     }
                 }
                 if (cond_on) {
                     memcpy(cond_adj, cout, ncond);
+                    memset(edge_touch, 0, words_c * sizeof(uint64_t));
+                    s_cond_touch_words = edge_touch;
                     if (bn2 && taken_bb != UINT32_MAX && taken_bb != b + 1) {
                         if (succ[s2] == taken_bb)
                             cond_set_edge(bn2->in0, cond_adj, s_flop_slots, nslots, bc_idx, start, end, bn2->op == OP_BRZ, 0, slot_wire);
                         else if (succ[s2] == b + 1)
                             cond_set_edge(bn2->in0, cond_adj, s_flop_slots, nslots, bc_idx, start, end, bn2->op == OP_BRNZ, 0, slot_wire);
                     }
+                    s_cond_touch_words = NULL;
                     uint8_t *cin = cond_in + (size_t)succ[s2] * ncond;
-                    for (uint32_t k = 0; k < ncond; k++) {
-                        uint8_t adj = cond_adj[k];
-                        uint8_t cur = cin[k];
-                        uint8_t meet = cur == 3 ? adj : adj == 3 ? cur : (cur == adj ? cur : 0);
-                        if (meet != cur) {
-                            cin[k] = meet;
-                            if (!wl_inq[succ[s2]]) {
-                                wl_inq[succ[s2]] = 1;
-                                wl_queue[wl_tail++ % nbb] = succ[s2];
+                    for (uint32_t wi = 0; wi < words_c; wi++) {
+                        uint64_t word = eff_c[wi] | edge_touch[wi];
+                        while (word) {
+                            uint32_t k = wi * 64 + (uint32_t)__builtin_ctzll(word);
+                            word &= word - 1;
+                            if (k >= ncond) continue;
+                            uint8_t adj = cond_adj[k];
+                            uint8_t cur = cin[k];
+                            uint8_t meet = cur == 3 ? adj : adj == 3 ? cur : (cur == adj ? cur : 0);
+                            if (meet != cur) {
+                                cin[k] = meet;
+                                in_chg_c[(size_t)succ[s2] * words_c + (k >> 6)] |= UINT64_C(1) << (k & 63);
+                                if (!wl_inq[succ[s2]]) {
+                                    wl_inq[succ[s2]] = 1;
+                                    wl_queue[wl_tail++ % nbb] = succ[s2];
+                                }
                             }
                         }
                     }
@@ -3051,6 +3122,9 @@ static void fold_flop_consts(IPCore *core) {
     free(s_rd_snap); free(s_rd_snap_ok); free(s_rd_snap_cond); free(s_rd_snap_epoch);
     s_rd_snap = NULL; s_rd_snap_ok = NULL; s_rd_snap_cond = NULL; s_rd_snap_epoch = NULL;
     free(wl_queue); free(wl_inq); free(wr_dead);
+    free(in_chg_f); free(in_chg_c); free(touch_f); free(touch_c);
+    free(eff_f); free(eff_c); free(edge_touch);
+    s_cond_touch_words = NULL;
     free(s_flop_slot_map); s_flop_slot_map = NULL; s_flop_slot_map_n = 0;
 }
 
