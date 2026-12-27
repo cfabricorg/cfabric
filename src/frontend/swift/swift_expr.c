@@ -3106,6 +3106,8 @@ static SwVal sw_rebase_slice(SwiftParser *p, SwVal v, int line) {
     return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, size}};
 }
 
+static SwVal sw_decode_utf8_view(SwiftParser *p, int line);
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3396,6 +3398,12 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "String") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "String")) {
             int sline = p->lex.t.line;
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "decoding")) {
+                p->lex = look;
+                return sw_decode_utf8_view(p, sline);
+            }
             SwVal args[64];
             unsigned nargs = 0;
             char labels[16][48];
@@ -4121,6 +4129,50 @@ static SwVal sw_string_walk(SwiftParser *p, SwVal text, int distance, int line) 
     if (limited) return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, index), .n = 2,
                                 .w = {reached, sw_node(OP_MUX, FLAG_PURE, 0, pos, sw_const(0), reached, 0)}};
     return (SwVal){.type = distance ? SW_TYPE_INT : index, .n = 1, .w = {distance ? n : pos}};
+}
+
+/* A prefix of a Swift UTF-8 view is valid except possibly at its last
+ * scalar. Decode an incomplete trailing sequence as one U+FFFD. */
+static SwVal sw_decode_utf8_view(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    SwVal bytes = sw_expr(p, 1);
+    if (bytes.type < 0 || p->types[bytes.type].kind != SW_T_UTF8)
+        sw_die(line, "expected a String UTF-8 view");
+    sw_expect_sym(p, ",");
+    sw_expect_word(p, "as");
+    sw_expect_sym(p, ":");
+    sw_expect_word(p, "UTF8");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "self");
+    sw_expect_sym(p, ")");
+    unsigned length = sw_new_slot(p->core);
+    sw_write_slot(length, bytes.w[1]);
+    uint32_t done = cf_new_label(line), loop = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, bytes.w[1], WIRE_NONE, WIRE_NONE, done);
+    unsigned start = sw_new_slot(p->core);
+    sw_write_slot(start, bytes.w[1]);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t pos = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(start), sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(start, pos);
+    uint16_t lead = sw_index_byte(p, bytes, pos, line);
+    sw_node(OP_BRZ, 0, 0, sw_scalar_boundary(lead), WIRE_NONE, WIRE_NONE, loop);
+    uint16_t full = sw_compare(CC_EQ, sw_utf8_next(pos, lead), bytes.w[1]);
+    sw_node(OP_BRNZ, 0, 0, full, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(length, sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(3), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t size = sw_read_slot(length);
+    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, size, sw_const(1), size, 0), line);
+    sw_array_copy_dynamic(p, base, bytes.w[0], bytes.w[1], line);
+    uint32_t ready = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, bytes.w[1], WIRE_NONE, WIRE_NONE, ready);
+    sw_node(OP_BRNZ, 0, 0, full, WIRE_NONE, WIRE_NONE, ready);
+    uint16_t tail = sw_array_elem_addr(p, base, pos, line);
+    const int replacement[] = {0xef, 0xbf, 0xbd};
+    for (int j = 0; j < 3; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), tail, WIRE_NONE, sw_const(replacement[j]), j*8);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {base, size}};
 }
 
 static SwVal sw_string_view(SwiftParser *p, SwVal s, uint16_t lo, uint16_t hi,
@@ -5315,15 +5367,19 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             if (!strcmp(field, "utf8")) {
-                if (p->imports_foundation && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) {
-                    v = sw_materialize_field_payload(p, v, sw_type_intern(p, SW_T_UTF8, 0, 0), line);
-                    continue;
-                }
-                sw_expect_sym(p, ".");
-                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "count"))
-                    sw_die(line, "expected utf8.count");
-                sw_next(&p->lex);
-                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+                int type = sw_type_intern(p, SW_T_UTF8, 0, 0);
+                if (sw_accept_sym(p, ".")) {
+                    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "prefix")) {
+                        sw_next(&p->lex);
+                        uint16_t count = sw_slice_count(p, 0, line);
+                        uint16_t less = sw_compare(CC_LO, count, v.w[1]);
+                        v.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, count, v.w[1], less, 0);
+                        v = sw_materialize_field_payload(p, v, type, line);
+                    } else {
+                        sw_expect_word(p, "count");
+                        v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+                    }
+                } else v = sw_materialize_field_payload(p, v, type, line);
                 continue;
             }
             if (!strcmp(field, "isEmpty")) {
