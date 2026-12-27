@@ -2127,6 +2127,25 @@ typedef struct { uint8_t st; int64_t v; } FlopVal;   /* st: 0 undef, 1 const, 2 
  * block since the most recent write to that slot. */
 typedef struct { uint16_t slot; uint32_t since; } FlopConstSlot;
 static CF_SCRATCH(FlopConstSlot, s_flop_slots, MAX_LOCALS);
+/* Epoch-tagged since/slot_wire: per-transfer resets used to clear all
+ * nslots entries; now only slots written in the current transfer have
+ * a matching epoch, readers fall back to the transfer's block start
+ * (since) / WIRE_NONE (slot_wire) for stale entries. */
+static uint32_t s_since_epoch[4096];
+static uint32_t s_slotwire_epoch[4096];
+static uint32_t s_transfer_epoch;
+static uint32_t s_transfer_bs;
+static inline uint32_t flop_effective_since(const FlopConstSlot *slots, int idx) {
+    return s_since_epoch[idx] == s_transfer_epoch ? slots[idx].since : s_transfer_bs;
+}
+static inline void flop_transfer_begin(uint32_t bs) {
+    if (++s_transfer_epoch >= UINT32_MAX) {
+        memset(s_since_epoch, 0, sizeof(s_since_epoch));
+        memset(s_slotwire_epoch, 0, sizeof(s_slotwire_epoch));
+        s_transfer_epoch = 1;
+    }
+    s_transfer_bs = bs;
+}
 /* Direct slot -> slot-index map for the core being propagated (linear
  * flop_slot_index scans dominated large cores).  NULL when inactive. */
 static int32_t *s_flop_slot_map;
@@ -2183,7 +2202,7 @@ static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
                    ? s_rd_snap[rw] : r;
         }
         int idx = flop_slot_index(slots, nslots, n->imm);
-        if (idx >= 0 && rw >= slots[idx].since) return state[idx];
+        if (idx >= 0 && rw >= flop_effective_since(slots, idx)) return state[idx];
         return r;
     }
     /* Only pure operations propagate values through their inputs; anything
@@ -2277,7 +2296,7 @@ static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
             return s_rd_snap_cond[w];
         if (s_rd_snap) return 0;
         int idx = flop_slot_index(slots, nslots, n->imm);
-        if (idx < 0 || w < slots[idx].since) return 0;
+        if (idx < 0 || w < flop_effective_since(slots, idx)) return 0;
         uint8_t c = cond[idx];
         return c == 3 ? 0 : c;
     }
@@ -2312,15 +2331,16 @@ static void cond_set_edge(uint16_t w, uint8_t *cond,
     const Node *n = &g_cf.nodes[w];
     if (n->op == OP_FFLOP_RD && n->imm >= 0) {
         int idx = flop_slot_index(slots, nslots, n->imm);
-        if (idx >= 0 && w >= slots[idx].since) {
+        if (idx >= 0 && w >= flop_effective_since(slots, idx)) {
             cond[idx] = want_zero ? 1 : 2;
             /* The knowledge also describes the wire currently held in
              * the slot (same SSA value), which later blocks may read
              * through a different slot. */
-            if (slot_wire && slot_wire[idx] != WIRE_NONE &&
-                slot_wire[idx] >= start && slot_wire[idx] < end &&
-                bc_idx && bc_idx[slot_wire[idx] - start] >= 0)
-                cond[nslots + (uint32_t)bc_idx[slot_wire[idx] - start]] = want_zero ? 1 : 2;
+            uint16_t sw = (slot_wire && s_slotwire_epoch[idx] == s_transfer_epoch)
+                          ? slot_wire[idx] : WIRE_NONE;
+            if (sw != WIRE_NONE && sw >= start && sw < end &&
+                bc_idx && bc_idx[sw - start] >= 0)
+                cond[nslots + (uint32_t)bc_idx[sw - start]] = want_zero ? 1 : 2;
         }
         return;
     }
@@ -2821,10 +2841,7 @@ static void fold_flop_consts(IPCore *core) {
             uint8_t *cout_row = cond_on ? cond_out + (size_t)b * ncond : NULL;
             uint8_t *cout = cond_in_row;
             bool cout_copied = false;
-            for (uint32_t k = 0; k < nslots; k++) {
-                slot_wire[k] = WIRE_NONE;
-                s_flop_slots[k].since = bs;
-            }
+            flop_transfer_begin(bs);
             const Node *bn2 = NULL;
             uint32_t taken_bb = UINT32_MAX;
             for (uint32_t i = bs; i < be; i++) {
@@ -2877,6 +2894,7 @@ static void fold_flop_consts(IPCore *core) {
                     }
                     out[idx] = nv;
                     slot_wire[idx] = n->in0 != WIRE_NONE ? resolve_copy(n->in0) : WIRE_NONE;
+                    s_slotwire_epoch[idx] = s_transfer_epoch;
                     if (cond_on) {
                         uint8_t nc = cond_of_wire(n->in0, cout, s_flop_slots, nslots, bc_idx, start, end, 0);
                         if (!cout_copied) {
@@ -2887,6 +2905,8 @@ static void fold_flop_consts(IPCore *core) {
                         cout[idx] = nc;
                     }
                     s_flop_slots[idx].since = i + 1;
+                        s_since_epoch[idx] = s_transfer_epoch;
+                    s_since_epoch[idx] = s_transfer_epoch;
                 }
             }
             if (cond_on) {
@@ -2952,7 +2972,7 @@ static void fold_flop_consts(IPCore *core) {
             if (!bb_reach[b]) continue;
             uint32_t bs = leaders[b], be = (b + 1 < nbb) ? leaders[b + 1] : end;
             memcpy(work, in_state + (size_t)b * nslots, nslots * sizeof(*work));
-            for (uint32_t k = 0; k < nslots; k++) s_flop_slots[k].since = bs;
+            flop_transfer_begin(bs);
             if (cond_on) {
                 memcpy(cond_work, cond_in + (size_t)b * ncond, ncond);
                 for (uint32_t k = 0; k < ncond; k++)
