@@ -483,6 +483,12 @@ static void lex_directive(LexFrame *f) {
             }
             break;
         }
+        /* <bitset> transitively provides std::hash in libstdc++ */
+        if (!strcmp(hdr, "bitset") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {
+            char *fcopy = strdup(cf_prelude_functional);
+            lex_push_frame(fcopy, fcopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
         /* <algorithm>/<vector>/<string> transitively provide std::swap
          * and std::move in libstdc++; mirror that with <utility> */
         if ((!strcmp(hdr, "algorithm") || !strcmp(hdr, "vector") ||

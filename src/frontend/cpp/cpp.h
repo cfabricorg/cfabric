@@ -274,6 +274,14 @@ typedef struct CppTemplate {
     CppExpr *param_value_exprs[CPP_MAX_TPL_PARAMS];
     int nparams;
     int proto_struct;     /* class templates: prototype struct index */
+    /* partial/explicit specializations of this class template */
+    int spec_protos[8];
+    CppType spec_patterns[8][4];
+    int spec_npatterns[8];
+    int spec_nparams[8];
+    bool spec_is_value[8][4];
+    char spec_param_names[8][4][128];
+    int nspecs;
     CppFunction proto_fn; /* function templates: prototype signature+body */
 } CppTemplate;
 

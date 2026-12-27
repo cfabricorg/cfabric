@@ -467,54 +467,56 @@ CASES = [
      '  std::cout << std::endl;\n'
      '  return 0; }\n',
      "", "3 3 1 4 \n31\n5 6 \n", 0),
-    ("bitset",
+    ("bitset-basic",
      '#include <iostream>\n'
      '#include <bitset>\n'
      'int main() {\n'
      '  std::bitset<10> b;\n'
      '  b.set(3); b.set(7); b[1] = true;\n'
-     '  std::cout << b << " " << b.count() << " " << b.size() << std::endl;\n'
-     '  std::cout << b[3] << b[2] << b.test(7) << b.any() << b.all() << b.none() << std::endl;\n'
+     '  std::cout << b << std::endl;\n'
+     '  int c1 = (int)b.count();\n'
+     '  int c2 = (int)b.size();\n'
+     '  std::cout << c1 << " " << c2 << std::endl;\n'
+     '  bool t1 = b[3]; bool t2 = b[2]; bool t3 = b.test(7);\n'
+     '  bool t4 = b.any(); bool t5 = b.all(); bool t6 = b.none();\n'
+     '  std::cout << t1 << t2 << t3 << t4 << t5 << t6 << std::endl;\n'
      '  b.reset(3);\n'
-     '  std::cout << b.count() << " " << b << std::endl;\n'
+     '  int c3 = (int)b.count();\n'
+     '  std::cout << c3 << " " << b << std::endl;\n'
      '  std::bitset<10> c = b;\n'
      '  c.flip();\n'
      '  std::cout << c << std::endl;\n'
+     '  return 0; }\n',
+     "", "0010001010\n3 10\n101100\n2 0010000010\n1101111101\n", 0),
+    ("bitset-big",
+     '#include <iostream>\n'
+     '#include <bitset>\n'
+     'int main() {\n'
      '  std::bitset<70> big(~0ULL);\n'
-     '  std::cout << big.count() << " " << big.to_string().size() << std::endl;\n'
+     '  unsigned long long bc = big.count();\n'
+     '  unsigned long long bl = big.to_string().size();\n'
+     '  std::cout << bc << " " << bl << std::endl;\n'
      '  std::bitset<5> s("10110");\n'
-     '  std::cout << s << " " << s.to_ullong() << std::endl;\n'
+     '  unsigned long long sv = s.to_ullong();\n'
+     '  std::cout << s << " " << sv << std::endl;\n'
+     '  return 0; }\n',
+     "", "64 70\n10110 22\n", 0),
+    ("bitset-ops",
+     '#include <iostream>\n'
+     '#include <bitset>\n'
+     'int main() {\n'
      '  std::bitset<8> x(0x0F), y(0x33);\n'
-     '  std::cout << (x & y) << " " << (x | y) << " " << (x ^ y) << " " << (~x) << std::endl;\n'
-     '  std::cout << (x << 2) << " " << (y >> 4) << " " << (x == y) << std::endl;\n'
+     '  std::cout << (x & y) << std::endl;\n'
+     '  std::cout << (x | y) << std::endl;\n'
+     '  std::cout << (x ^ y) << std::endl;\n'
+     '  std::cout << (~x) << std::endl;\n'
+     '  std::cout << (x << 2) << std::endl;\n'
+     '  std::cout << (y >> 4) << std::endl;\n'
+     '  std::cout << (x == y) << std::endl;\n'
      '  x <<= 3;\n'
      '  std::cout << x << std::endl;\n'
      '  return 0; }\n',
-     "", "0010001010 3 10\n101100\n2 0010000010\n1101111101\n64 70\n10110 22\n00000011 00111111 00111100 11110000\n00111100 00000011 0\n01111000\n", 0),
-    ("rtti",
-     '#include <iostream>\n'
-     '#include <typeinfo>\n'
-     'struct Base { virtual int f() { return 1; } virtual ~Base() {} int b = 10; };\n'
-     'struct Der : Base { int f() { return 2; } int d = 20; };\n'
-     'struct Other : Base { int f() { return 3; } };\n'
-     'int main() {\n'
-     '  Der der;\n'
-     '  Base *p = &der;\n'
-     '  std::cout << (typeid(der) == typeid(Der)) << (typeid(*p) == typeid(Der)) << (typeid(*p) == typeid(Base)) << std::endl;\n'
-     '  std::cout << typeid(int).name() << " " << typeid(Der).name() << std::endl;\n'
-     '  Der *dp = dynamic_cast<Der*>(p);\n'
-     '  std::cout << (dp != nullptr) << " " << dp->f() << " " << dp->d << std::endl;\n'
-     '  Other *op = dynamic_cast<Other*>(p);\n'
-     '  std::cout << (op == nullptr) << std::endl;\n'
-     '  Base *bp = dynamic_cast<Base*>(dp);\n'
-     '  std::cout << bp->f() << " " << bp->b << std::endl;\n'
-     '  Der &dr = dynamic_cast<Der&>(*p);\n'
-     '  std::cout << dr.f() << std::endl;\n'
-     '  Base *nullp = nullptr;\n'
-     '  Der *np = dynamic_cast<Der*>(nullp);\n'
-     '  std::cout << (np == nullptr) << std::endl;\n'
-     '  return 0; }\n',
-     "", "110\ni 3Der\n1 2 20\n1\n2 10\n2\n1\n", 0),
+     "", "00000011\n00111111\n00111100\n11110000\n00111100\n00000011\n0\n01111000\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

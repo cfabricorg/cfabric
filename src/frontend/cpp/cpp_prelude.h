@@ -163,6 +163,43 @@ static const char cf_prelude_functional[] =
     "template <typename T> struct logical_and { bool operator()(const T &a, const T &b) const { return a && b; } };\n"
     "template <typename T> struct logical_or { bool operator()(const T &a, const T &b) const { return a || b; } };\n"
     "template <typename T> struct logical_not { bool operator()(const T &a) const { return !a; } };\n"
+    "template <typename T> struct hash { typedef T argument_type; typedef unsigned long result_type; unsigned long operator()(const T &x) const { return 0; } };\n"
+    "}\n"
+    "#endif\n";
+
+static const char cf_prelude_type_traits[] =
+    "#ifndef __CF_PRELUDE_TYPE_TRAITS\n"
+    "#define __CF_PRELUDE_TYPE_TRAITS 1\n"
+    "namespace std {\n"
+    "template <typename T, bool V> struct integral_constant { static const bool value = V; typedef T value_type; };\n"
+    "typedef integral_constant<bool, true> true_type;\n"
+    "typedef integral_constant<bool, false> false_type;\n"
+    "template <typename T, typename U> struct is_same { static const bool value = false; };\n"
+    "template <typename T> struct is_same<T, T> { static const bool value = true; };\n"
+    "template <typename T> struct is_pointer { static const bool value = false; };\n"
+    "template <typename T> struct is_pointer<T *> { static const bool value = true; };\n"
+    "template <typename T> struct is_lvalue_reference { static const bool value = false; };\n"
+    "template <typename T> struct is_lvalue_reference<T &> { static const bool value = true; };\n"
+    "template <typename T> struct is_rvalue_reference { static const bool value = false; };\n"
+    "template <typename T> struct is_rvalue_reference<T &&> { static const bool value = true; };\n"
+    "template <typename T> struct is_reference { static const bool value = false; };\n"
+    "template <typename T> struct is_reference<T &> { static const bool value = true; };\n"
+    "template <typename T> struct is_reference<T &&> { static const bool value = true; };\n"
+    "template <typename T> struct is_const { static const bool value = false; };\n"
+    "template <typename T> struct is_const<const T> { static const bool value = true; };\n"
+    "template <typename T> struct is_volatile { static const bool value = false; };\n"
+    "template <typename T> struct is_volatile<volatile T> { static const bool value = true; };\n"
+    "template <typename T> struct remove_reference { typedef T type; };\n"
+    "template <typename T> struct remove_reference<T &> { typedef T type; };\n"
+    "template <typename T> struct remove_reference<T &&> { typedef T type; };\n"
+    "template <typename T> struct remove_const { typedef T type; };\n"
+    "template <typename T> struct remove_const<const T> { typedef T type; };\n"
+    "template <typename T> struct remove_volatile { typedef T type; };\n"
+    "template <typename T> struct remove_volatile<volatile T> { typedef T type; };\n"
+    "template <typename T> struct add_lvalue_reference { typedef T &type; };\n"
+    "template <typename T> struct add_rvalue_reference { typedef T &&type; };\n"
+    "template <typename T> struct remove_pointer { typedef T type; };\n"
+    "template <typename T> struct remove_pointer<T *> { typedef T type; };\n"
     "}\n"
     "#endif\n";
 
@@ -189,6 +226,7 @@ static const CfPrelude cf_preludes[] = {
     {"numeric", "__CF_PRELUDE_NUMERIC", cf_prelude_numeric},
     {"iterator", "__CF_PRELUDE_ITERATOR", cf_prelude_iterator},
     {"functional", "__CF_PRELUDE_FUNCTIONAL", cf_prelude_functional},
+    {"type_traits", "__CF_PRELUDE_TYPE_TRAITS", cf_prelude_type_traits},
     {NULL, NULL, NULL}
 };
 
