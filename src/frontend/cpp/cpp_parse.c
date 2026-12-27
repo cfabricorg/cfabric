@@ -1360,6 +1360,168 @@ static CppType parse_vector_type(void) {
 }
 
 
+/* ---- builtin std::list/set/map/pair synthetic types ---- */
+static int make_seq_struct(CppType elem, const char *prefix, int kind) {
+    /* kind: 0 list, 1 set, 2 map */
+    char key[256];
+    elem_key(&elem, key, sizeof(key));
+    char name[320];
+    snprintf(name, sizeof(name), "__cf_%s_%s", prefix, key);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    if (kind == 0) s->is_list = true;
+    else if (kind == 1) s->is_set = true;
+    else s->is_map = true;
+    s->vec_elem = elem;
+    /* same storage layout as vector: data/size/capacity slots */
+    struct { const char *n; CppType t; } fields[3];
+    CppType data_t = elem;
+    data_t.is_ref = 0;
+    data_t.ptr++;
+    data_t.ndims = 0;
+    fields[0].n = "data"; fields[0].t = data_t;
+    fields[1].n = "size"; fields[1].t = cpp_type_scalar(TY_U64);
+    fields[2].n = "capacity"; fields[2].t = cpp_type_scalar(TY_U64);
+    s->nfields = 3;
+    s->align = 8;
+    for (int i = 0; i < 3; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fields[i].n);
+        f->type = fields[i].t;
+        f->size = 8;
+        f->offset = (uint32_t)i * 8;
+    }
+    s->size = 24;
+    register_struct_ir(s);
+    return id;
+}
+
+static int make_pair_struct(CppType first, CppType second) {
+    char k1[128], k2[128], name[320];
+    elem_key(&first, k1, sizeof(k1));
+    elem_key(&second, k2, sizeof(k2));
+    snprintf(name, sizeof(name), "__cf_pair_%s_%s", k1, k2);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_pair = true;
+    s->vec_elem = first;
+    s->vec_elem2 = second;
+    CppType comps[2] = {first, second};
+    const char *fnames[2] = {"first", "second"};
+    uint32_t off = 0, maxal = 1;
+    s->nfields = 2;
+    for (int i = 0; i < 2; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fnames[i]);
+        f->type = comps[i];
+        f->size = cpp_type_size(&comps[i]);
+        uint32_t al = cpp_type_align(&comps[i]);
+        if (al > maxal) maxal = al;
+        off = align_up(off, al);
+        f->offset = off;
+        off += f->size;
+    }
+    s->align = maxal;
+    s->size = align_up(off, maxal);
+    register_struct_ir(s);
+    return id;
+}
+
+static CppType parse_tpl_component_type(int line) {
+    SpecFlags flags;
+    memset(&flags, 0, sizeof(flags));
+    bool defined = false;
+    CppType t = parse_decl_type(&flags, &defined);
+    while (accept(TOP_STAR)) { t.ptr++; accept_ident("const"); }
+    if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; }
+    else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
+    if (t.base == 0xFFFE)
+        cpp_die(line, "unsupported template component type");
+    return t;
+}
+
+/* Parse `<Elem>` (or `<K, V>` for kind=2) after a consumed container
+ * name, plus optional ::nested suffixes. kind: 0 list, 1 set, 2 map. */
+static CppType parse_seq_type(int kind) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after container name");
+    CppType elem = parse_tpl_component_type(line);
+    CppType kt = elem, vt;
+    memset(&vt, 0, sizeof(vt));
+    if (kind == 2) {
+        expect(TOP_COMMA, "',' between map key and value types");
+        vt = parse_tpl_component_type(line);
+        kt = elem;
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.struct_id = make_pair_struct(elem, vt);
+        elem = pt;
+    }
+    if (!accept_gt()) cpp_die(line, "expected '>' after container element type");
+    if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+        char suffix[128];
+        snprintf(suffix, sizeof(suffix), "%s", tok_at(1)->text);
+        if (!strcmp(suffix, "iterator") || !strcmp(suffix, "const_iterator")) {
+            advance(); advance();
+            CppType it = elem;
+            it.is_ref = 0; it.ptr++; it.ndims = 0;
+            return it;
+        }
+        if (!strcmp(suffix, "value_type")) {
+            advance(); advance();
+            return elem;
+        }
+        if (!strcmp(suffix, "key_type")) {
+            advance(); advance();
+            return kt;
+        }
+        if (!strcmp(suffix, "mapped_type") && kind == 2) {
+            advance(); advance();
+            return vt;
+        }
+        if (!strcmp(suffix, "size_type") || !strcmp(suffix, "difference_type")) {
+            advance(); advance();
+            return cpp_type_scalar(TY_U64);
+        }
+        if (!strcmp(suffix, "reference")) {
+            advance(); advance();
+            CppType r = elem;
+            r.is_ref = 1; r.ref_kind = 1;
+            return r;
+        }
+        if (!strcmp(suffix, "pointer")) {
+            advance(); advance();
+            CppType p = elem;
+            p.ptr++;
+            return p;
+        }
+        cpp_die(line, "unsupported nested type '%s' of container", suffix);
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : "map", kind);
+    return t;
+}
+
+static CppType parse_pair_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after 'pair'");
+    CppType first = parse_tpl_component_type(line);
+    expect(TOP_COMMA, "',' between pair types");
+    CppType second = parse_tpl_component_type(line);
+    if (!accept_gt()) cpp_die(line, "expected '>' after pair types");
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_pair_struct(first, second);
+    return t;
+}
+
+
 static int make_reviter_struct(CppType elem) {
     char key[256];
     elem_key(&elem, key, sizeof(key));
@@ -2388,6 +2550,20 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if ((!strcmp(sub, "list") || !strcmp(sub, "set") || !strcmp(sub, "map")) &&
+                cur()->kind == TOP_LT && !seen) {
+                int kind = !strcmp(sub, "list") ? 0 : !strcmp(sub, "set") ? 1 : 2;
+                t = parse_seq_type(kind);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "pair") && cur()->kind == TOP_LT && !seen) {
+                t = parse_pair_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "string") && !seen) {
                 t = parse_string_type();
                 seen = true;
@@ -2553,6 +2729,22 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (is_stl && !strcmp(w, "vector") && tok_at(1)->kind == TOP_LT && !seen) {
                 advance(); /* name */
                 t = parse_vector_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "list") || !strcmp(w, "set") || !strcmp(w, "map")) &&
+                tok_at(1)->kind == TOP_LT && !seen) {
+                advance(); /* name */
+                int kind = !strcmp(w, "list") ? 0 : !strcmp(w, "set") ? 1 : 2;
+                t = parse_seq_type(kind);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "pair") && tok_at(1)->kind == TOP_LT && !seen) {
+                advance(); /* name */
+                t = parse_pair_type();
                 seen = true;
                 have_type = true;
                 continue;
@@ -2987,6 +3179,9 @@ static bool is_decl_start(void) {
     }
     if (!strcmp(t->text, "vector") && tok_at(1)->kind == TOP_LT) return true;
     if (!strcmp(t->text, "array") && tok_at(1)->kind == TOP_LT) return true;
+    if ((!strcmp(t->text, "list") || !strcmp(t->text, "set") ||
+         !strcmp(t->text, "map") || !strcmp(t->text, "pair")) &&
+        tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;
     if (tok_at(1)->kind == TOP_COLONCOLON) {

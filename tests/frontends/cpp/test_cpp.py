@@ -364,6 +364,32 @@ CASES = [
      '  delete p;\n'
      '  return 0; }\n',
      "", "9 7.5\nDerived dtor tag=9\nBase dtor\n", 0),
+    ("seq-containers",
+     '#include <iostream>\n'
+     '#include <list>\n'
+     '#include <set>\n'
+     '#include <map>\n'
+     '#include <string>\n'
+     'int main() {\n'
+     '  std::list<int> lis;\n'
+     '  lis.push_back(3); lis.push_back(1); lis.push_back(2);\n'
+     '  int s = 0;\n'
+     '  for (auto it = lis.begin(); it != lis.end(); ++it) s = s * 10 + *it;\n'
+     '  std::cout << "list " << s << " " << lis.size() << std::endl;\n'
+     '  std::set<int> st;\n'
+     '  st.insert(3); st.insert(1); st.insert(2); st.insert(2);\n'
+     '  s = 0;\n'
+     '  for (auto it = st.begin(); it != st.end(); ++it) s = s * 10 + *it;\n'
+     '  std::cout << "set " << s << " " << st.size() << " " << st.count(2) << st.count(9) << std::endl;\n'
+     '  std::map<int, std::string> m;\n'
+     '  m.insert(std::map<int, std::string>::value_type(2, "b"));\n'
+     '  m.insert(std::map<int, std::string>::value_type(1, "a"));\n'
+     '  m[3] = "c";\n'
+     '  s = 0;\n'
+     '  for (auto it = m.begin(); it != m.end(); ++it) s = s * 10 + (*it).first;\n'
+     '  std::cout << "map " << s << " " << m.size() << " " << m[1] << m[2] << m[3] << std::endl;\n'
+     '  return 0; }\n',
+     "", "list 312 3\nset 123 3 10\nmap 123 3 abc\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

@@ -78,7 +78,12 @@ typedef struct CppStruct {
     CppType tpl_args[8];
     int64_t tpl_vals[8];
     bool is_string;       /* builtin std::string (data/size/capacity) */
+    bool is_list;         /* builtin std::list (array-backed) */
+    bool is_set;          /* builtin std::set (sorted array-backed) */
+    bool is_map;          /* builtin std::map (sorted pair array) */
+    bool is_pair;         /* builtin std::pair (first/second) */
     CppType vec_elem;
+    CppType vec_elem2;    /* pair second / map mapped type */
     int ns_id;            /* declaring namespace node */
     CppBase bases[16];
     int nbases;
