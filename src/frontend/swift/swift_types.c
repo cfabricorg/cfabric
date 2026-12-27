@@ -1071,11 +1071,21 @@ int sw_parse_base_type(SwiftParser *p) {
         char labels[SW_MAX_FIELDS][48];
         int byref = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "inout");
         if (byref) sw_next(&p->lex);
+        int named_parameter = 0;
         int n = 0;
         if (!sw_accept_sym(p, ")")) {
             do {
                 if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
-                sw_tuple_label(p, labels, n);
+                /* Function types may document local parameter names, but
+                 * those names do not participate in calls or type identity. */
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "_")) {
+                    sw_next(&p->lex);
+                    if (p->lex.t.kind != SW_ID) sw_die(line, "expected callback parameter name");
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, ":");
+                    snprintf(labels[n], 48, "%d", n);
+                    named_parameter = 1;
+                } else sw_tuple_label(p, labels, n);
                 parts[n++] = sw_parse_type(p);
             } while (sw_accept_sym(p, ","));
             sw_expect_sym(p, ")");
@@ -1106,6 +1116,7 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, byref ? SW_T_INOUT_CALLBACK : isolated ? SW_T_MAIN_CALLBACK : SW_T_CALLBACK,
                                sw_callback_parameters(p, parts, n), result);
         } else {
+            if (named_parameter) sw_die(line, "local parameter names require a function type");
             if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {
                 for (int i = 0; i < n; i++)
                     if (sw_is_param(p, parts[i]))
