@@ -6,6 +6,7 @@ from itertools import product
 from collections import Counter
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from uuid import UUID
 
@@ -213,6 +214,23 @@ print(absent ?? "missing")
     if result != reference or result != ["help!", "missing"]:
         raise SystemExit(f"Command host mismatch: {reference!r} vs {result!r}")
     print("PmaiCommandHost with cancellation substituted for noRunner matched swiftc", flush=True)
+
+
+def compare_launch_gate(sources, tmp):
+    tools = (sources / "AgentRuntime+Tools.swift").read_text()
+    start = tools.index("private final class LaunchGate")
+    end = tools.index("\n  }", start) + 4
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + tools[start:end] + """
+private let gate = LaunchGate()
+gate.open()
+await gate.wait()
+print("open")
+""")
+    reference, result = compare_output(main, tmp, "launch-gate")
+    if result != reference or result != ["open"]:
+        raise SystemExit(f"LaunchGate mismatch: {reference!r} vs {result!r}")
+    print("Already-open LaunchGate matched swiftc", flush=True)
 
 
 def compare_chat_records(sources, tmp):
@@ -693,6 +711,8 @@ def main():
         compare_command_host(core, tmp)
         compare_tool_names(core, tmp)
         compare_chat_records(core, tmp)
+        if sys.platform == "darwin":
+            compare_launch_gate(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 
