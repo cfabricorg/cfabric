@@ -8865,12 +8865,24 @@ static int kernel_gen_images(const char *srcdir) {
             return -1;
         }
         for (size_t v = 0; v < sizeof(comp_objs_s) / sizeof(comp_objs_s[0]); v++) {
-            char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX];
+            char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX], tmps[CFPKG_PATH_MAX];
             char define[CFPKG_PATH_MAX];
+            char *cfp = kernel_find_cfabric_path();
+            if (!cfp) {
+                fprintf(stderr, "cfpkg kernel: cannot locate cfabric for compressed assembly\n");
+                return -1;
+            }
             snprintf(src, sizeof(src), "%s/%s.S", cdir, comp_objs_s[v]);
             snprintf(obj, sizeof(obj), "%s/%s.o", cdir, comp_objs_s[v]);
+            snprintf(tmps, sizeof(tmps), "%s/.cfpkg-%s.s", cdir, comp_objs_s[v]);
             int argc = 0;
-            argv[argc++] = "gcc";
+            argv[argc++] = cfp;
+            argv[argc++] = "--grow-buffers";
+            argv[argc++] = "-E";
+            argv[argc++] = "-P";
+            argv[argc++] = "-D__GNUC__=14";
+            argv[argc++] = "-D__GNUC_MINOR__=2";
+            argv[argc++] = "-D__GNUC_PATCHLEVEL__=0";
             for (size_t i = 0; i < X86_ASM_BASE_FLAGS_COUNT; i++)
                 argv[argc++] = (char *)g_x86_asm_base_flags[i];
             argv[argc++] = "-m64";
@@ -8881,7 +8893,6 @@ static int kernel_gen_images(const char *srcdir) {
             argv[argc++] = "-mno-red-zone";
             argv[argc++] = "-mno-mmx";
             argv[argc++] = "-mno-sse";
-            argv[argc++] = "-Wa,-mrelax-relocations=no";
             argv[argc++] = "-include";
             argv[argc++] = "./include/linux/hidden.h";
             argv[argc++] = "-D__ASSEMBLY__";
@@ -8893,15 +8904,29 @@ static int kernel_gen_images(const char *srcdir) {
             snprintf(define, sizeof(define), "-D__KBUILD_MODNAME=kmod_%s", san);
             argv[argc++] = xstrdup(define);
             free(san);
-            argv[argc++] = "-c";
             argv[argc++] = src;
+            argv[argc] = NULL;
+            if (run_in_dir_capture(argv, srcdir, tmps) != 0) {
+                fprintf(stderr, "cfpkg kernel: preprocessing %s failed\n", src);
+                free(cfp);
+                return -1;
+            }
+            argc = 0;
+            argv[argc++] = cfp;
+            argv[argc++] = "--arch=x64";
+            argv[argc++] = "--grow-buffers";
+            argv[argc++] = "-c";
+            argv[argc++] = tmps;
             argv[argc++] = "-o";
             argv[argc++] = obj;
             argv[argc] = NULL;
             if (run_in_dir(argv, srcdir) != 0) {
                 fprintf(stderr, "cfpkg kernel: assembling %s failed\n", src);
+                free(cfp);
                 return -1;
             }
+            free(cfp);
+            remove(tmps);
         }
     }
     /* 5. compressed vmlinux.lds + link */
@@ -8992,8 +9017,22 @@ static int kernel_gen_images(const char *srcdir) {
             int is_asm = !file_exists_under(src_c);
             char *src = is_asm ? src_s : src_c;
             int argc = 0;
-            argv[argc++] = "gcc";
             if (is_asm) {
+                /* setup .S via cfabric -E + standalone assembler */
+                char tmps[CFPKG_PATH_MAX];
+                char *cfabric_path = kernel_find_cfabric_path();
+                if (!cfabric_path) {
+                    fprintf(stderr, "cfpkg kernel: cannot locate cfabric for setup assembly\n");
+                    return -1;
+                }
+                snprintf(tmps, sizeof(tmps), "%s/.cfpkg-%s.s", bdir, setup_objs[v]);
+                argv[argc++] = cfabric_path;
+                argv[argc++] = "--grow-buffers";
+                argv[argc++] = "-E";
+                argv[argc++] = "-P";
+                argv[argc++] = "-D__GNUC__=14";
+                argv[argc++] = "-D__GNUC_MINOR__=2";
+                argv[argc++] = "-D__GNUC_PATCHLEVEL__=0";
                 for (size_t i = 0; i < X86_ASM_BASE_FLAGS_COUNT; i++)
                     argv[argc++] = (char *)g_x86_asm_base_flags[i];
                 argv[argc++] = "-std=gnu11";
@@ -9009,10 +9048,34 @@ static int kernel_gen_images(const char *srcdir) {
                 argv[argc++] = "-mno-sse";
                 argv[argc++] = "-D_SETUP";
                 argv[argc++] = "-D__ASSEMBLY__";
-            } else {
-                for (size_t i = 0; i < sizeof(setup_cflags) / sizeof(setup_cflags[0]); i++)
-                    argv[argc++] = (char *)setup_cflags[i];
+                argv[argc++] = src;
+                argv[argc] = NULL;
+                if (run_in_dir_capture(argv, srcdir, tmps) != 0) {
+                    fprintf(stderr, "cfpkg kernel: preprocessing %s failed\n", src);
+                    free(cfabric_path);
+                    return -1;
+                }
+                argc = 0;
+                argv[argc++] = cfabric_path;
+                argv[argc++] = "--arch=i386";
+                argv[argc++] = "--grow-buffers";
+                argv[argc++] = "-c";
+                argv[argc++] = tmps;
+                argv[argc++] = "-o";
+                argv[argc++] = obj;
+                argv[argc] = NULL;
+                if (run_in_dir(argv, srcdir) != 0) {
+                    fprintf(stderr, "cfpkg kernel: assembling %s failed\n", src);
+                    free(cfabric_path);
+                    return -1;
+                }
+                free(cfabric_path);
+                remove(tmps);
+                continue;
             }
+            argv[argc++] = "gcc";
+            for (size_t i = 0; i < sizeof(setup_cflags) / sizeof(setup_cflags[0]); i++)
+                argv[argc++] = (char *)setup_cflags[i];
             char *san = sanitize_stem(setup_objs[v]);
             snprintf(define, sizeof(define), "-DKBUILD_MODFILE=\"%s/%s\"", bdir, setup_objs[v]);
             argv[argc++] = xstrdup(define);
@@ -9894,6 +9957,60 @@ static int kernel_linux_build(int argc, char **argv, int first) {
                     continue;
                 }
             }
+            if (is_asm) {
+                /* standalone .S via cfabric -E + assembler (serial; the
+                 * fork pool below only handles C TUs) */
+                char tmps[CFPKG_PATH_MAX];
+                {
+                    const char *slash = strrchr(tu->src, '/');
+                    const char *base = slash ? slash + 1 : tu->src;
+                    char stem[CFPKG_PATH_MAX];
+                    snprintf(stem, sizeof(stem), "%s", base);
+                    size_t sl = strlen(stem);
+                    if (sl > 2 && !strcmp(stem + sl - 2, ".S")) stem[sl - 2] = '\0';
+                    if (slash)
+                        snprintf(tmps, sizeof(tmps), "%.*s/.cfpkg-%s.s", (int)(slash - tu->src), tu->src, stem);
+                    else
+                        snprintf(tmps, sizeof(tmps), ".cfpkg-%s.s", stem);
+                }
+                char *argv[96];
+                int argc = 0;
+                argv[argc++] = cfabric_path;
+                argv[argc++] = "--grow-buffers";
+                argv[argc++] = "-E";
+                argv[argc++] = "-P";
+                argv[argc++] = "-D__GNUC__=14";
+                argv[argc++] = "-D__GNUC_MINOR__=2";
+                argv[argc++] = "-D__GNUC_PATCHLEVEL__=0";
+                for (int f = 0; f < tu->nflags; f++) {
+                    if (!strncmp(tu->flags[f], "-Wa,", 4)) continue;
+                    if (argc < 90) argv[argc++] = tu->flags[f];
+                }
+                argv[argc++] = tu->src;
+                argv[argc] = NULL;
+                if (run_in_dir_capture(argv, srcdir, tmps) != 0) {
+                    fprintf(stderr, "cfpkg kernel: FAILED %s\n", tu->src);
+                    failures++;
+                    built++;
+                    continue;
+                }
+                argc = 0;
+                argv[argc++] = cfabric_path;
+                argv[argc++] = "--arch=x64";
+                argv[argc++] = "--grow-buffers";
+                argv[argc++] = "-c";
+                argv[argc++] = tmps;
+                argv[argc++] = "-o";
+                argv[argc++] = tu->obj;
+                argv[argc] = NULL;
+                if (run_in_dir(argv, srcdir) != 0) {
+                    fprintf(stderr, "cfpkg kernel: FAILED %s\n", tu->src);
+                    failures++;
+                }
+                remove(tmps);
+                built++;
+                continue;
+            }
 #ifndef _WIN32
             while (n_running >= jobs) {
                 int status = 0;
@@ -9915,17 +10032,13 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             char **cargv = (char **)malloc((size_t)(tu->nflags + 16) * sizeof(char *));
             if (!cargv) exit(1);
             int cargc = 0;
-            if (is_asm) {
-                cargv[cargc++] = "gcc";
-            } else {
-                cargv[cargc++] = cfabric_path;
-                cargv[cargc++] = "--arch=x64";
-                cargv[cargc++] = "--target=x86_64-linux";
-                cargv[cargc++] = "--grow-buffers";
-                cargv[cargc++] = "-D__GNUC__=14";
-                cargv[cargc++] = "-D__GNUC_MINOR__=2";
-                cargv[cargc++] = "-D__GNUC_PATCHLEVEL__=0";
-            }
+            cargv[cargc++] = cfabric_path;
+            cargv[cargc++] = "--arch=x64";
+            cargv[cargc++] = "--target=x86_64-linux";
+            cargv[cargc++] = "--grow-buffers";
+            cargv[cargc++] = "-D__GNUC__=14";
+            cargv[cargc++] = "-D__GNUC_MINOR__=2";
+            cargv[cargc++] = "-D__GNUC_PATCHLEVEL__=0";
             for (int f = 0; f < tu->nflags; f++) cargv[cargc++] = tu->flags[f];
             cargv[cargc++] = "-c";
             cargv[cargc++] = tu->src;
@@ -9961,8 +10074,7 @@ static int kernel_linux_build(int argc, char **argv, int first) {
             }
             if (pid == 0) {
                 if (chdir(srcdir) != 0) _exit(127);
-                if (is_asm) execvp("gcc", cargv);
-                else execv(cfabric_path, cargv);
+                execv(cfabric_path, cargv);
                 _exit(127);
             }
             free(cargv);
