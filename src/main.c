@@ -5358,8 +5358,8 @@ static int run_cli(int argc, char **argv) {
     /* Native single-file builds can use the C target pipeline directly.
      * JIT and mixed-language linking retain their host-specific paths. */
     if (rt_lang == CF_LANG_OBJC && g_native_objc && !link_mode && !special_output &&
-        (cf_linker || g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS) &&
-        (out_path || (g_cf.cli_flags & CLI_HOSTED)) &&
+        !g_linker_force_system &&
+        (out_path || (g_cf.cli_flags & CLI_HOSTED)) && !shared && !has_package_libs() &&
         (self_contained_macho_exe() || self_contained_macho_x64_exe())) {
         g_cf.objc_mode = true;
         if (g_objc_arc) add_define("__CF_OBJC_ARC__");

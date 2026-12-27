@@ -1190,14 +1190,21 @@ static void *cf_resolve_internal(const char *name, int loud) {
 #ifdef __APPLE__
     /* Foundation must register its classes even when libobjc is already
      * loaded by another JIT client. Keep its handle alive for generated code. */
-    if (!g_cf.safe_mode && (!strcmp(name, "objc_getClass") || !strcmp(name, "sel_registerName") ||
+    if (!g_cf.safe_mode && (g_cf.objc_mode || !strcmp(name, "objc_getClass") || !strcmp(name, "sel_registerName") ||
         !strcmp(name, "objc_msgSend") || !strcmp(name, "objc_autoreleasePoolPush") ||
         !strcmp(name, "objc_autoreleasePoolPop"))) {
-        static void *foundation;
+        static void *foundation, *appkit, *webkit;
+        if (g_cf.objc_appkit && !appkit)
+            appkit = dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY | RTLD_LOCAL);
+        if (g_cf.objc_webkit && !webkit)
+            webkit = dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY | RTLD_LOCAL);
         if (!foundation)
             foundation = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation",
                                 RTLD_LAZY | RTLD_LOCAL);
-        if (foundation) return dlsym(foundation, name);
+        if (foundation) {
+            void *symbol = dlsym(foundation, name);
+            if (symbol) return symbol;
+        }
     }
 #endif
     /* 3. Dynamic lookup in host libc/libSystem/libm via dlsym */
