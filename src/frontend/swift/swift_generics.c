@@ -15,6 +15,8 @@ int sw_generic_infer_actual(SwiftParser *p, int actual) {
 int sw_type_has_param(SwiftParser *p, int type) {
     if (type < 0) return 0;
     if (sw_is_param(p, type)) return 1;
+    if (p->types[type].kind == SW_T_KEY_PATH)
+        return sw_type_has_param(p, p->types[type].ref) || sw_type_has_param(p, p->types[type].inner);
     if (p->types[type].kind == SW_T_ASSOC ||
         p->types[type].kind == SW_T_ASSOC_PARAM) return 1;
     if (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_OPTIONAL ||
@@ -109,6 +111,7 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     if (type_id < 0) return 0;
     const char *name = p->protocols[proto_idx].name;
     SwTKind kind = p->types[type_id].kind;
+    if (!strcmp(name, "Hashable")) return sw_hashable_field(p, type_id);
     if (!strcmp(name, "StringProtocol") && (kind == SW_T_STRING || kind == SW_T_SUBSTRING))
         return 1;
     if (!strcmp(name, "FixedWidthInteger") && (kind == SW_T_INT || kind == SW_T_UINT8 ||
@@ -171,6 +174,11 @@ int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs) {
         if (at < 0)
             sw_die(0, "type does not provide associated type '%s'", aname);
         return at;
+    }
+    if (p->types[t].kind == SW_T_KEY_PATH) {
+        int root = sw_subst_type(p, p->types[t].ref, args, nargs);
+        int value = sw_subst_type(p, p->types[t].inner, args, nargs);
+        return sw_type_intern(p, SW_T_KEY_PATH, root, value);
     }
     if (p->types[t].kind == SW_T_VALUE_ARRAY && sw_is_param(p, p->types[t].inner)) {
         int elem = sw_subst_type(p, p->types[t].inner, args, nargs);
@@ -662,6 +670,14 @@ static int sw_inference_pattern(SwiftParser *p, int type) {
     return result;
 }
 
+static int sw_infers_parameter(SwiftParser *p, int type, int k) {
+    if (type >= 0 && p->types[type].kind == SW_T_KEY_PATH)
+        return sw_infers_parameter(p, p->types[type].ref, k) ||
+               sw_infers_parameter(p, p->types[type].inner, k);
+    int pat = sw_inference_pattern(p, type);
+    return sw_is_param(p, pat) && p->types[pat].ref == k;
+}
+
 void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
                                    unsigned nargs, int line, int *types) {
     if ((int)nargs != g->nparams)
@@ -674,6 +690,10 @@ void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
     }
     for (int i = 0; i < g->nparams; i++) {
         int pat = sw_inference_pattern(p, g->ptypes[i]);
+        if (pat >= 0 && p->types[pat].kind == SW_T_KEY_PATH) {
+            sw_infer_bind(p, pat, args[i].type, bound, types, g->ntypes, g->tnames, g->name, line);
+            continue;
+        }
         if (!sw_is_param(p, pat)) continue;
         int k = p->types[pat].ref;
         int actual = args[i].type;
@@ -813,6 +833,11 @@ void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound,
                    "conflicting inferred types for generic parameter '%s' of '%s'",
                    tnames[k], name);
         }
+        return;
+    }
+    if (p->types[pat].kind == SW_T_KEY_PATH && actual >= 0 && p->types[actual].kind == SW_T_KEY_PATH) {
+        sw_infer_bind(p, p->types[pat].ref, p->types[actual].ref, bound, types, ntypes, tnames, name, line);
+        sw_infer_bind(p, p->types[pat].inner, p->types[actual].inner, bound, types, ntypes, tnames, name, line);
         return;
     }
     if (p->types[pat].kind == SW_T_VALUE_ARRAY && actual >= 0 &&
@@ -1027,7 +1052,7 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
         if (!pr && (!strcmp(pn, "CodingKey") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
-                    !strcmp(pn, "StringProtocol") || !strcmp(pn, "FixedWidthInteger") || !strcmp(pn, "Sendable"))) {
+                    !strcmp(pn, "StringProtocol") || !strcmp(pn, "FixedWidthInteger") || !strcmp(pn, "Sendable") || !strcmp(pn, "Hashable"))) {
             /* The first use may be a constraint before any conformances. */
             pr = sw_new_protocol(p, pn, pline);
             if (!strcmp(pn, "Collection"))
@@ -1161,8 +1186,7 @@ void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
     for (int k = 0; k < g->ntypes; k++) {
         int used = 0;
         for (unsigned i = 0; i < nparams; i++) {
-            int pat = sw_inference_pattern(p, ptypes[i]);
-            if (sw_is_param(p, pat) && p->types[pat].ref == k) used = 1;
+            if (sw_infers_parameter(p, ptypes[i], k)) used = 1;
         }
         if (!used)
             sw_die(line, "cannot infer generic type parameter '%s' for '%s'",
@@ -1274,8 +1298,7 @@ void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt,
     for (int k = gt->ntypes; k < g->ntypes; k++) {
         int used = 0;
         for (unsigned i = 0; i < nparams; i++) {
-            int pat = sw_inference_pattern(p, ptypes[i]);
-            if (sw_is_param(p, pat) && p->types[pat].ref == k) used = 1;
+            if (sw_infers_parameter(p, ptypes[i], k)) used = 1;
         }
         if (!used)
             sw_die(line, "cannot infer generic type parameter '%s' for 'init'",
@@ -2021,8 +2044,7 @@ void sw_declare_generic_protocol_requirement(
     for (int k = 0; k < g->ntypes; k++) {
         int used = 0;
         for (unsigned i = 0; i < nparams; i++) {
-            int pat = sw_inference_pattern(p, ptypes[i]);
-            if (sw_is_param(p, pat) && p->types[pat].ref == k) used = 1;
+            if (sw_infers_parameter(p, ptypes[i], k)) used = 1;
         }
         if (!used)
             sw_die(line, "cannot infer generic type parameter '%s' for '%s'",
@@ -2080,8 +2102,7 @@ int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr,
     for (int k = 0; k < g->ntypes; k++) {
         int used = 0;
         for (unsigned i = 0; i < nparams; i++) {
-            int pat = sw_inference_pattern(p, ptypes[i]);
-            if (sw_is_param(p, pat) && p->types[pat].ref == k) used = 1;
+            if (sw_infers_parameter(p, ptypes[i], k)) used = 1;
         }
         if (!used)
             sw_die(line, "cannot infer generic type parameter '%s' for '%s'",
@@ -2136,8 +2157,7 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) {
     for (int k = 0; k < g->ntypes; k++) {
         int used = 0;
         for (int i = 0; i < g->nparams; i++) {
-            int pat = sw_inference_pattern(p, g->ptypes[i]);
-            if (sw_is_param(p, pat) && p->types[pat].ref == k) used = 1;
+            if (sw_infers_parameter(p, g->ptypes[i], k)) used = 1;
         }
         if (!used)
             sw_die(line, "cannot infer generic type parameter '%s' for '%s'",

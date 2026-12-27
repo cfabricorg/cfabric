@@ -1137,7 +1137,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
         sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
         !strcmp(token.text, "AsyncStream") || !strcmp(token.text, "AsyncThrowingStream") ||
-        (!strcmp(token.text, "Result") && look.t.kind == SW_SYM && !strcmp(look.t.text, "<")) ||
+        ((!strcmp(token.text, "Result") || !strcmp(token.text, "KeyPath")) && look.t.kind == SW_SYM && !strcmp(look.t.text, "<")) ||
         !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Task") || !strcmp(token.text, "Set"))
         return sw_parse_type(p);
     if (strlen(token.text) >= sizeof(deferred->name))

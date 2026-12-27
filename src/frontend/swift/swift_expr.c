@@ -2451,6 +2451,17 @@ static int sw_callable_field(SwiftParser *p, int type);
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
+    if (sw_accept_sym(p, "\\")) {
+        SwStruct *sd = p->lex.t.kind == SW_ID ? sw_struct_find(p, p->lex.t.text) : NULL;
+        if (!sd) sw_die(line, "key path requires a concrete struct root");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ".");
+        int fi = p->lex.t.kind == SW_ID ? sw_struct_field_index(sd, p->lex.t.text) : -1;
+        if (fi < 0) sw_die(line, "expected a stored property in key path");
+        sw_next(&p->lex);
+        int type = sw_type_intern(p, SW_T_KEY_PATH, sd->type_id, sd->fields[fi].type);
+        return (SwVal){.type = type, .n = 1, .w = {sw_const(fi)}};
+    }
     if (tok.kind == SW_REGEX) {
         sw_next(&p->lex);
         return sw_regex_literal(p, tok);
@@ -3388,6 +3399,34 @@ SwVal sw_postfix(SwiftParser *p) {
             }
             if (sw_is_struct(p, v.type)) {
                 SwStruct *sd = &p->structs[p->types[v.type].ref];
+                SwLexer look = p->lex;
+                sw_next(&look);
+                if (look.t.kind == SW_ID && !strcmp(look.t.text, "keyPath")) {
+                    sw_next(&look);
+                    if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+                        p->lex = look;
+                        sw_next(&p->lex);
+                        SwVal key = sw_expr(p, 1);
+                        sw_expect_sym(p, "]");
+                        if (key.type < 0 || p->types[key.type].kind != SW_T_KEY_PATH ||
+                            p->types[key.type].ref != v.type) sw_die(line, "key path root mismatch");
+                        int type = p->types[key.type].inner;
+                        SwVal out = {.type = type, .n = sw_type_nvals(p, type)};
+                        int found = 0;
+                        for (int i = 0; i < sd->nfields; i++) {
+                            if (sd->fields[i].type != type) continue;
+                            uint16_t match = sw_compare(CC_EQ, key.w[0], sw_const(i));
+                            for (int j = 0; j < out.n; j++) {
+                                uint16_t field = v.w[sd->field_off[i] + j];
+                                out.w[j] = found ? sw_node(OP_MUX, FLAG_PURE, 0, field, out.w[j], match, 0) : field;
+                            }
+                            found = 1;
+                        }
+                        if (!found) sw_die(line, "no matching stored property for key path");
+                        v = out;
+                        continue;
+                    }
+                }
                 int mi = sw_struct_method_index(sd, "[]");
                 if (mi < 0) sw_die(line, "struct '%s' has no subscript", sd->name);
                 v = sw_value_call_method(p, v.type, sd->name, &sd->methods[mi], v, line);

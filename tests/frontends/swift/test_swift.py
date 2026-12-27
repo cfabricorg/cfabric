@@ -3898,6 +3898,27 @@ print(result.count, copy.count, result[0].text, result[2].text)
     r = compiler("--lang=swift", "-e", source.replace("var result", "let result"))
     assert r.returncode != 0 and "mutable" in r.stderr, r.stderr
 
+def check_keypath():
+    source = r"""struct Record {
+    let name: String
+    let id: String
+}
+struct Store {
+    static func read<Value, ID: Hashable>(_ items: [Value], id: KeyPath<Value, ID>) -> ID {
+        items[0][keyPath: id]
+    }
+}
+let items = [Record(name: "alpha", id: "key")]
+print(Store.read(items, id: \Record.id), Store.read(items, id: \Record.name))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "key alpha\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7014,6 +7035,7 @@ def run_fast_tier(s2_cases):
     check_protocol_trailing()
     check_coding_info()
     check_value_inout()
+    check_keypath()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
