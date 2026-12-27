@@ -1816,6 +1816,26 @@ static void sw_do_catch(SwiftParser *p, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
 
+/* A switch can be the sole expression of a getter or function. Keep
+ * explicit return/throw arms on the ordinary statement path. */
+static int sw_implicit_switch(SwLexer look) {
+    int depth = 0;
+    while (look.t.kind != SW_EOF) {
+        if (depth == 1 && look.t.kind == SW_ID &&
+            (!strcmp(look.t.text, "return") || !strcmp(look.t.text, "throw") ||
+             !strcmp(look.t.text, "break") || !strcmp(look.t.text, "continue"))) return 0;
+        if (look.t.kind == SW_SYM) {
+            if (!strcmp(look.t.text, "{")) depth++;
+            if (!strcmp(look.t.text, "}") && --depth == 0) {
+                sw_next(&look);
+                return look.t.kind == SW_SYM && !strcmp(look.t.text, "}");
+            }
+        }
+        sw_next(&look);
+    }
+    return 0;
+}
+
 static void sw_statement_body(SwiftParser *p, int implicit_return);
 
 static void sw_statement(SwiftParser *p, int implicit_return) {
@@ -1977,6 +1997,13 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "switch")) {
+        if (implicit_return && sw_implicit_switch(p->lex)) {
+            int type = p->cur_ret_type;
+            if (type >= 0 && p->types[type].kind == SW_T_EFFECT_RESULT) type = p->types[type].inner;
+            SwVal result = sw_switch_expression(p, type);
+            sw_emit_return(p, 1, result, tok.line);
+            return;
+        }
         uint64_t before = p->initialized_fields;
         sw_switch(p);
         p->initialized_fields = before;

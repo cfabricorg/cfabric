@@ -8700,6 +8700,28 @@ print(Problem.bad("test").errorDescription ?? "none")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_getter_switch():
+    source = r"""enum Example {
+    case name(String)
+    case none
+    var description: String? {
+        switch self {
+        case .name(let text): text
+        case .none: nil
+        }
+    }
+}
+print(Example.name("ok").description ?? "none")
+print(Example.none.description ?? "none")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "ok\nnone\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12086,6 +12108,7 @@ def run_fast_tier(s2_cases):
     check_actor_parameter()
     check_string_switch()
     check_caught_error()
+    check_getter_switch()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
