@@ -9877,6 +9877,32 @@ if case .none = Choice(nil) { print(3) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_decoder_context():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+enum Choice: Decodable {
+    case automatic
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let text = try c.decode(String.self)
+        switch text {
+        case "auto": self = .automatic
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown \(text)"))
+        }
+    }
+}
+if let value = try? JSONDecoder().decode(Choice.self, from: Data(#""auto""#.utf8)) { print(1) }
+if let value = try? JSONDecoder().decode(Choice.self, from: Data(#""bad""#.utf8)) { print(2) } else { print(3) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13328,6 +13354,7 @@ def run_fast_tier(s2_cases):
     check_overload_literal()
     check_element_case()
     check_enum_init_switch()
+    check_decoder_context()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

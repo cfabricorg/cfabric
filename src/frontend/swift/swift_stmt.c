@@ -1916,19 +1916,39 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             !sw_find_var(p, "DecodingError")) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
-            sw_expect_word(p, "dataCorruptedError");
+            int context = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "dataCorrupted");
+            sw_expect_word(p, context ? "dataCorrupted" : "dataCorruptedError");
             sw_expect_sym(p, "(");
-            sw_expect_word(p, "in");
-            sw_expect_sym(p, ":");
-            SwVal container = sw_expr(p, 1);
-            if (container.type < 0 || (p->types[container.type].kind != SW_T_SINGLE_DECODING &&
-                p->types[container.type].kind != SW_T_UNKEYED_DECODING))
-                sw_die(tok.line, "expected a decoding container");
+            if (context) {
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "init");
+                sw_expect_sym(p, "(");
+                sw_expect_word(p, "codingPath");
+                sw_expect_sym(p, ":");
+                if (sw_accept_sym(p, "[")) sw_expect_sym(p, "]");
+                else {
+                    if (p->lex.t.kind != SW_ID) sw_die(tok.line, "expected a decoder");
+                    SwVar *decoder = sw_var(p, p->lex.t.text, tok.line);
+                    if (decoder->type < 0 || p->types[decoder->type].kind != SW_T_DECODER)
+                        sw_die(tok.line, "expected a decoder");
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, ".");
+                    sw_expect_word(p, "codingPath");
+                }
+            } else {
+                sw_expect_word(p, "in");
+                sw_expect_sym(p, ":");
+                SwVal container = sw_expr(p, 1);
+                if (container.type < 0 || (p->types[container.type].kind != SW_T_SINGLE_DECODING &&
+                    p->types[container.type].kind != SW_T_UNKEYED_DECODING))
+                    sw_die(tok.line, "expected a decoding container");
+            }
             sw_expect_sym(p, ",");
             sw_expect_word(p, "debugDescription");
             sw_expect_sym(p, ":");
             if (sw_expr(p, 1).type != SW_TYPE_STRING) sw_die(tok.line, "expected String debug description");
             sw_expect_sym(p, ")");
+            if (context) sw_expect_sym(p, ")");
             sw_propagate(p, sw_const(0), tok.line);
             return;
         }
