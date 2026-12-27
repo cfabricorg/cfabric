@@ -5972,6 +5972,11 @@ static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
             return value;
         }
     }
+    if (minprec == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "switch")) {
+        SwVal value = sw_switch_expression(p, expected);
+        sw_nest_leave(p);
+        return value;
+    }
     if (minprec == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
         sw_next(&p->lex);
         SwVal value = sw_ternary(p, (SwVal){.type = SW_TYPE_INVALID}, expected, nest_line);

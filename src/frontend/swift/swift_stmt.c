@@ -1130,7 +1130,35 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
 
 
 
-void sw_switch(SwiftParser *p) {
+static void sw_switch_arm(SwiftParser *p, int expression, int expected, SwVal *result,
+                          unsigned *slots, int line) {
+    if (expression) {
+        int type = result->type >= 0 ? result->type : expected;
+        SwVal value = sw_typed_expr(p, type);
+        if (type < 0) type = value.type;
+        if (type < 0) sw_die(line, "cannot infer switch expression type");
+        value = sw_convert(p, value, type, line);
+        if (result->type < 0) {
+            result->type = type;
+            result->n = value.n;
+            for (int i = 0; i < value.n; i++) slots[i] = sw_new_slot(p->core);
+        }
+        if (sw_managed_type(p, type)) sw_retain_value(p, value, line);
+        for (int i = 0; i < value.n; i++) sw_write_slot(slots[i], value.w[i]);
+        (void)sw_accept_sym(p, ";");
+        return;
+    }
+    while (!(p->lex.t.kind == SW_ID &&
+             (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
+           !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated switch arm");
+        sw_stmt(p);
+    }
+}
+
+static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
+    unsigned slots[SW_MAX_WIRES];
+    SwVal result = {.type = SW_TYPE_INVALID};
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* switch */
     SwVal scrut = sw_expr(p, 1);
@@ -1177,8 +1205,9 @@ void sw_switch(SwiftParser *p) {
                     sw_die(cline, "too many patterns in one case");
                 int root = sw_switch_pattern(p, &spat, scrut.type, 0);
                 SwSPatNode *pattern = &spat.nodes[root];
-                if (pattern->kind == SW_SK_ENUM) seen[pattern->case_idx] = 1;
-                if (pattern->kind == SW_SK_BIND || pattern->kind == SW_SK_WILD) catch_all = 1;
+                int guarded = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where");
+                if (!guarded && pattern->kind == SW_SK_ENUM) seen[pattern->case_idx] = 1;
+                if (!guarded && (pattern->kind == SW_SK_BIND || pattern->kind == SW_SK_WILD)) catch_all = 1;
                 SwBindings pb;
                 memset(&pb, 0, sizeof(pb));
                 uint16_t cond = sw_match_pattern(p, &spat, root, scrut.type,
@@ -1193,7 +1222,6 @@ void sw_switch(SwiftParser *p) {
                 npats++;
                 if (!sw_accept_sym(p, ",")) break;
             }
-            sw_expect_sym(p, ":");
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
             unsigned saved_vars = p->var_count;
@@ -1203,13 +1231,17 @@ void sw_switch(SwiftParser *p) {
                     sw_add_local(p, b->name, b->type, b->val, cline);
                 }
             }
-            while (!(p->lex.t.kind == SW_ID &&
-                     (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
-                   !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-                if (p->lex.t.kind == SW_EOF)
-                    sw_die(cline, "unterminated case");
-                sw_stmt(p);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
+                if (npats != 1) sw_die(cline, "where requires a single case pattern");
+                sw_next(&p->lex);
+                SwCleanup scope;
+                sw_cleanup_begin(p, &scope);
+                uint16_t test = sw_bool_wire(p, sw_expr(p, 1), "case where", cline);
+                sw_cleanup_end(p, &scope, cline);
+                sw_condition_check(p, test, next, saved_vars, cline);
             }
+            sw_expect_sym(p, ":");
+            sw_switch_arm(p, expression, expected, &result, slots, cline);
             sw_release_locals(p, saved_vars, cline);
             p->var_count = saved_vars;
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
@@ -1222,13 +1254,7 @@ void sw_switch(SwiftParser *p) {
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
             unsigned before_default = p->var_count;
-            while (!(p->lex.t.kind == SW_ID &&
-                     (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
-                   !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-                if (p->lex.t.kind == SW_EOF)
-                    sw_die(line, "unterminated default");
-                sw_stmt(p);
-            }
+            sw_switch_arm(p, expression, expected, &result, slots, line);
             sw_release_locals(p, before_default, line);
             p->var_count = before_default;
             continue;
@@ -1242,6 +1268,21 @@ void sw_switch(SwiftParser *p) {
     sw_expect_sym(p, "}");
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
     p->break_depth--;
+    if (expression) {
+        if (result.type < 0 || (!en && !saw_default && !catch_all))
+            sw_die(line, "switch expression requires exhaustive cases");
+        for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(slots[i]);
+        if (sw_managed_type(p, result.type)) sw_owned_result(p, result, line);
+    }
+    return result;
+}
+
+void sw_switch(SwiftParser *p) {
+    (void)sw_lower_switch(p, 0, SW_TYPE_INVALID);
+}
+
+SwVal sw_switch_expression(SwiftParser *p, int expected) {
+    return sw_lower_switch(p, 1, expected);
 }
 
 
