@@ -80,8 +80,7 @@
 #endif
 
 /* x86-64 SysV `long double` is x87 80-bit extended precision, stored in 16
- * bytes.  The host's strtold supplies the bytes for literals, so this is only
- * sound when the host itself is x86-64. */
+ * bytes. Native execution requires matching host and target formats. */
 #if defined(__x86_64__) && !defined(_WIN32) && CF_HOST_LDBL_MANT_DIG == 64
 #define CF_NATIVE_X87_QUAD 1
 #else
@@ -1787,7 +1786,9 @@ static inline bool cf_uses_quad(void) {
     if (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)) return false;
     if (cf_target_windows()) return false;
     if (g_cf.target_arch == ARCH_ARM64) return CF_NATIVE_ARM_QUAD != 0;
-    if (g_cf.target_arch == ARCH_X64) return CF_NATIVE_X87_QUAD != 0;
+    if (g_cf.target_arch == ARCH_X64)
+        return CF_NATIVE_X87_QUAD != 0 ||
+               (g_cf.target_os == CF_OS_LINUX && (g_cf.cli_flags & CLI_HOSTED_OBJ));
     if (g_cf.target_arch == ARCH_X86) return true; /* IA-32 always has the x87 FPU */
     return false;
 }

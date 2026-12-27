@@ -7,6 +7,7 @@
  *   - Tokenization with line tracking
  * ============================================================================ */
 #include "c_preprocess.h"
+#include "c_extended.h"
 #ifndef CF_EMBED
 #include "frontend/analysis.h"
 #endif
@@ -3536,11 +3537,9 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                     break;
                 }
                 if (suffix_l && cf_uses_quad()) {
-                    long double value = strtold(num_st, NULL);
-                    uint32_t offset = cf_store_literal(&value, sizeof(value));
-                    /* x87 stores leave the six padding bytes undefined. */
-                    if (cf_uses_x87_quad())
-                        memset(g_cf.str_pool + offset + 10, 0, sizeof(value) - 10);
+                    unsigned char bits[16];
+                    cf_pack_extended(bits, strtold(num_st, NULL));
+                    uint32_t offset = cf_store_literal(bits, sizeof(bits));
                     emit_tok(imaginary ? TOK_IMAG : TOK_FLOAT, TOKEN_FLOAT128, line, offset);
                     continue;
                 }

@@ -16,6 +16,7 @@
 #include "frontend/analysis.h"
 #endif
 #include "c_preprocess.h"
+#include "c_extended.h"
 #include "c_virtual_decls.h"
 #include "rt_caps.h"
 #include "rt_core.h"
@@ -1225,9 +1226,7 @@ static uint64_t ptrauth_string_discriminator(uint32_t line);
 
 static long double token_float_value(const Token *token) {
     if (token->len == TOKEN_FLOAT128) {
-        long double value;
-        memcpy(&value, g_cf.str_pool + token->val, sizeof(value));
-        return value;
+        return cf_unpack_extended(g_cf.str_pool + token->val);
     }
     double value;
     memcpy(&value, &token->val, sizeof(value));
@@ -2548,8 +2547,7 @@ static void parse_glob_scalar_init(uint32_t off, CType ty) {
                 record_glob_init(off + (uint32_t)k * esz, MEM_F32, bits);
             } else if (ty_is_quad(elem)) {
                 int64_t bits[2] = {0, 0};
-                memcpy(bits, &parts[k], sizeof(long double));
-                if (cf_uses_x87_quad()) bits[1] &= 0xFFFF;
+                cf_pack_extended(bits, parts[k]);
                 record_glob_init(off + (uint32_t)k * esz, MEM_I64, bits[0]);
                 record_glob_init(off + (uint32_t)k * esz + 8, MEM_I64, bits[1]);
             } else {
@@ -2565,8 +2563,7 @@ static void parse_glob_scalar_init(uint32_t off, CType ty) {
         int line = (int)cur_line();
         long double value = convert_const(parse_const_cond(true), ty, true, line).fp;
         int64_t bits[2] = {0, 0};
-        memcpy(bits, &value, sizeof(value));
-        if (cf_uses_x87_quad()) bits[1] &= 0xFFFF;   /* exponent+sign; zero padding */
+        cf_pack_extended(bits, value);
         record_glob_init(off, MEM_I64, bits[0]);
         record_glob_init(off + 8, MEM_I64, bits[1]);
         return;
