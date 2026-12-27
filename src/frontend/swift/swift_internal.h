@@ -538,6 +538,14 @@ typedef struct {
 } SwLockScope;
 
 typedef struct {
+    IPCore *core;
+    SwCleanup *cleanup;
+    unsigned first, slots[SW_MAX_WIRES];
+    uint32_t done;
+    int type, hint, returns;
+} SwTransformScope;
+
+typedef struct {
     SwLexer lex;
     IPCore *core;
     SwVar vars[SW_MAX_VARS];
@@ -702,7 +710,7 @@ typedef struct {
     SwCleanup *break_cleanup[SW_MAX_BREAK];
     int break_depth, break_floor;
     int nest_depth;
-    IPCore *transform_core;
+    SwTransformScope *transform;
     int cur_ret_type;
     int in_value_method;
     int has_observers;

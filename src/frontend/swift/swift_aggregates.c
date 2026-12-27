@@ -1752,23 +1752,36 @@ static void sw_transform_binding(SwiftParser *p, const char *name, SwVal item, i
     sw_write_var(p, &p->vars[p->var_count - 1], item);
 }
 
-/* A single-expression closure needs no statement scope. For a block
- * with local declarations, leave the final return to the transform so it
- * yields one element instead of returning from the surrounding function. */
-static SwVal sw_transform_body(SwiftParser *p, int line) {
-    if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
-        while (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return"))) {
-            if (p->lex.t.kind == SW_EOF || !strcmp(p->lex.t.text, "}"))
-                sw_die(line, "expected final return in transform closure");
-            IPCore *outer = p->transform_core;
-            p->transform_core = p->core;
-            sw_stmt(p);
-            p->transform_core = outer;
-        }
+/* Each explicit return joins the current iteration, including returns
+ * from guard and switch arms inside nested transforms. */
+static SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int line) {
+    if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "let") &&
+        strcmp(p->lex.t.text, "guard") && strcmp(p->lex.t.text, "switch"))) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
+        SwVal value = sw_typed_expr(p, declared);
+        (void)sw_accept_sym(p, ";");
+        return value;
     }
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
-    SwVal value = sw_expr(p, 1);
-    (void)sw_accept_sym(p, ";");
+    SwTransformScope *outer = p->transform;
+    SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = p->var_count,
+                              .done = cf_new_label(line), .type = declared, .hint = elem};
+    p->transform = &scope;
+    int floor = p->break_floor;
+    p->break_floor = p->break_depth;
+    while (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "}")) {
+        if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated transform");
+        sw_stmt(p);
+    }
+    if (!scope.returns) sw_die(line, "expected return in transform closure");
+    /* Falling through a value-producing closure cannot produce a value. */
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
+    p->break_floor = floor;
+    p->transform = outer;
+    p->var_count = scope.first;
+    SwVal value = {.type = scope.type, .n = sw_type_nvals(p, scope.type)};
+    for (int i = 0; i < value.n; i++) value.w[i] = sw_read_slot(scope.slots[i]);
+    if (sw_managed_type(p, value.type)) sw_owned_result(p, value, line);
     return value;
 }
 
@@ -1950,7 +1963,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
             sw_expect_word(p, all ? "false" : "nil");
             sw_expect_sym(p, "}");
         }
-        value = sw_transform_body(p, line);
+        value = sw_transform_body(p, declared, elem, line);
         if (declared >= 0) value = sw_convert(p, value, declared, line);
         sw_expect_sym(p, "}");
     }

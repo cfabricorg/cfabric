@@ -1768,8 +1768,30 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
-        if (p->transform_core == p->core)
-            sw_die(tok.line, "nested return in transform closure is unsupported");
+        SwTransformScope *transform = p->transform;
+        if (transform && transform->core == p->core) {
+            sw_next(&p->lex);
+            int type = transform->type;
+            if (type < 0 && !strcmp(p->lex.t.text, ".")) type = transform->hint;
+            SwVal result = sw_typed_expr(p, type);
+            if (type < 0) type = result.type;
+            if (type < 0 || type == SW_TYPE_VOID) sw_die(tok.line, "expected a transform result");
+            result = sw_convert(p, result, type, tok.line);
+            if (!transform->returns) {
+                transform->type = type;
+                for (int i = 0; i < result.n; i++) transform->slots[i] = sw_new_slot(p->core);
+            }
+            transform->returns++;
+            if (sw_managed_type(p, type)) sw_retain_value(p, result, tok.line);
+            for (int i = 0; i < result.n; i++) sw_write_slot(transform->slots[i], result.w[i]);
+            if (p->has_deinit)
+                for (SwCleanup *s = p->cleanup; s && s != transform->cleanup; s = s->outer)
+                    sw_release_temps(p, s, tok.line);
+            sw_release_locals(p, transform->first, tok.line);
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, transform->done);
+            (void)sw_accept_sym(p, ";");
+            return;
+        }
         if (p->in_locked_body) {
             SwLockScope *lock = p->in_locked_body;
             sw_next(&p->lex);
@@ -1799,7 +1821,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "guard")) {
-        if (p->in_top_level && !p->in_locked_body) sw_die(tok.line, "guard requires a function");
+        if (p->in_top_level && !p->in_locked_body && !p->transform) sw_die(tok.line, "guard requires a function");
         sw_next(&p->lex);
         uint32_t fail = cf_new_label(tok.line);
         uint32_t success = cf_new_label(tok.line);
