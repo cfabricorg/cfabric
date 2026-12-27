@@ -2146,15 +2146,17 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     /* Actor messages have no function ABI. Their wire counts are checked
      * when emitting the dispatcher and send sites after field layout. */
     if (p->generic_decl < 0 && p->generic_type_decl < 0 && !mailbox) {
+        int free_function = defaults && p->inout_allowed == 1;
         int value_method = defaults && !strchr(defaults->name, '.') &&
                            (sw_is_struct(p, p->type_scope) || sw_is_enum(p, p->type_scope));
         int operands = 0;
         for (unsigned i = 0; i < nparams; i++) {
             int width = sw_type_nvals(p, ptypes[i]);
             flat += width;
-            operands += (value_method || (!defaults && p->protocol_decl >= 0)) ? sw_value_arg_count(width) : width;
+            operands += (free_function || value_method || (!defaults && p->protocol_decl >= 0)) ? sw_value_arg_count(width) : width;
         }
         if (operands > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
+        if (free_function) flat = operands;
     }
     *out_nparams = nparams;
     *out_ret = ret_type;
@@ -4719,6 +4721,20 @@ static void sw_bind_inout(SwiftParser *p, SwVar *v, int line) {
         p->inout_slots[p->ninout_count++] = v->slots[j];
 }
 
+static int sw_bind_value_slots(SwiftParser *p, SwVar *v, int slot) {
+    if (!sw_indirect_value(v->n)) {
+        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        return slot;
+    }
+    uint16_t address = sw_read_slot(slot);
+    for (int j = 0; j < v->n; j++) {
+        v->slots[j] = sw_new_slot(p->core);
+        sw_write_slot(v->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), address,
+                                          WIRE_NONE, WIRE_NONE, j * 8));
+    }
+    return slot + 1;
+}
+
 static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                                        const char *core_name, unsigned core_id,
                                        char params[][48], int ptypes[],
@@ -4764,7 +4780,7 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
         snprintf(v->name, sizeof(v->name), "%s", params[i]);
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
-        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
+        slot = sw_bind_value_slots(p, v, slot);
         if (!initializer && ((inout_mask >> i) & 1u)) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }
@@ -5225,20 +5241,6 @@ void sw_class_functions(SwiftParser *p) {
 }
 
 
-
-static int sw_bind_value_slots(SwiftParser *p, SwVar *v, int slot) {
-    if (!sw_indirect_value(v->n)) {
-        for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
-        return slot;
-    }
-    uint16_t address = sw_read_slot(slot);
-    for (int j = 0; j < v->n; j++) {
-        v->slots[j] = sw_new_slot(p->core);
-        sw_write_slot(v->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), address,
-                                          WIRE_NONE, WIRE_NONE, j * 8));
-    }
-    return slot + 1;
-}
 
 void sw_emit_value_callable(SwiftParser *p, const char *type_name,
                                    int type_id, SwFunc *f, char params[16][48],

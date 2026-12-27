@@ -3565,9 +3565,11 @@ let result = Store<Wide>(count: 1).echo(wide, plus: 3)
 print(Reader(offset: 2).inspect(result, 3))
 let inspector: any Inspector = Reader(offset: 4)
 print(inspector.inspect(copy, 5))
+func delta(_ a: Wide, _ b: Wide, _ extra: Int) -> Int { a.d.n41 - b.d.n41 + extra }
+print(delta(wide, copy, 2))
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "90 42 91\n93\n50\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "90 42 91\n93\n50\n49\n", (r.stdout, r.stderr)
 
 
 def check_generic_nil():

@@ -1096,10 +1096,9 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
             args[i] = a;
             continue;
         }
-        for (int j = 0; j < a.n; j++) {
-            if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
-            flat[nf++] = a.w[j];
-        }
+        if (nf + sw_value_arg_count(a.n) > MAX_CALL_ARGS)
+            sw_die(line, "too many flattened arguments");
+        nf += sw_value_args(p, &a, flat + nf, line);
     }
     if (f->is_extern) return sw_native_call(p, f, args, line);
     SwVal r = sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
