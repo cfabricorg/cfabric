@@ -11511,7 +11511,7 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
                         /* deduced type carried by the instantiation */
                         if (sb->has_type[i] &&
                             (sb->types[i].base != TY_VOID || sb->types[i].fn_sig > 0 ||
-                             sb->types[i].struct_id >= 0)) {
+                             sb->types[i].struct_id >= 0 || sb->types[i].is_nullptr_t)) {
                             c->type = sb->types[i].dt_expr
                                           ? resolve_decltype_type(sb->types[i], NULL, c->line)
                                           : sb->types[i];
@@ -11531,7 +11531,7 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
                         else
                             c->type = cpp_type_scalar(TY_I64);
                     } else if (pt9.base != TY_VOID || pt9.struct_id >= 0 ||
-                               pt9.ptr || pt9.ndims) {
+                               pt9.ptr || pt9.ndims || pt9.is_nullptr_t) {
                         c->type = pt9;
                     } else {
                         c->type = cpp_type_scalar(TY_I64);
@@ -18266,6 +18266,16 @@ static CppValue lower_expr(CppExpr *e) {
             countw = convert_wire(rvalue_of(cv), &cv.type, &u64, e->line);
         }
         uint16_t total = node(OP_MUL, FLAG_PURE, 0, countw, const_int((int64_t)esz), 0);
+        /* array cookie: element count stored before the elements when
+         * the element type has a destructor (delete[] needs it) */
+        bool need_cookie9 = e->b && !e->c && et.struct_id >= 0 && et.ptr == 0 &&
+                            struct_has_dtor(et.struct_id, 0);
+        uint32_t cookie_off9 = 0;
+        if (need_cookie9) {
+            uint32_t al9 = cpp_type_align(&et);
+            cookie_off9 = al9 > 8 ? al9 : 8;
+            total = node(OP_ADD, FLAG_PURE, 0, total, const_int((int64_t)cookie_off9), 0);
+        }
         uint16_t aws[2] = {const_int(1), total};
         CppType ats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
         uint16_t addr;
@@ -18292,6 +18302,11 @@ static CppValue lower_expr(CppExpr *e) {
             } else {
                 addr = emit_extern_call("calloc", aws, ats, 2, e->line);
             }
+        }
+        if (need_cookie9) {
+            CppType u64c9 = cpp_type_scalar(TY_U64);
+            store_at(addr, &u64c9, 0, countw);
+            addr = add_off(addr, (int32_t)cookie_off9);
         }
         bool ctor_handled = false;
         if (et.struct_id >= 0 && et.ptr == 0 && !e->b) {
@@ -18395,16 +18410,43 @@ static CppValue lower_expr(CppExpr *e) {
             if (et.struct_id >= 0 && et.ptr == 0 && et.ndims == 0 && daddr != WIRE_NONE) {
                 CppStruct *ds = &TU->structs[et.struct_id];
                 CppFunction *dfn = ds->dtor_fn >= 0 ? &TU->fns[ds->dtor_fn] : NULL;
-                bool dispatched = false;
-                if (dfn && dfn->defined && !dfn->defaulted &&
-                    virt_dispatch_ok(dfn, et.struct_id)) {
-                    /* most-derived dtor body via the slot; its body
-                     * self-chains members and bases */
-                    (void)call_method_fn_sid(dfn, daddr, NULL, 0, e->line, et.struct_id);
-                    dispatched = true;
+                uint32_t cookie_off9 = 0;
+                if (e->extra != 0 && struct_has_dtor(et.struct_id, 0)) {
+                    uint32_t al9 = cpp_type_align(&et);
+                    cookie_off9 = al9 > 8 ? al9 : 8;
                 }
-                if (!dispatched && struct_has_dtor(et.struct_id, 0))
-                    emit_dtor_chain(et.struct_id, daddr, e->line, 0);
+                if (cookie_off9) {
+                    CppType u64t9 = cpp_type_scalar(TY_U64);
+                    uint16_t cnt9 = load_at(add_off(daddr, -(int32_t)cookie_off9), &u64t9, 0);
+                    uint32_t idx9 = stack_alloc(8, 8);
+                    store_at(stack_addr(idx9), &u64t9, 0, const_int(0));
+                    uint32_t loop9 = cf_new_label(e->line), done9 = cf_new_label(e->line);
+                    emit_label(loop9);
+                    uint16_t iv9 = load_at(stack_addr(idx9), &u64t9, 0);
+                    uint16_t cnd9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iv9, cnt9, 0);
+                    node(OP_BRZ, 0, 0, cnd9, WIRE_NONE, (int32_t)done9);
+                    uint16_t eaddr9 = node(OP_ADD, FLAG_PURE, 0, daddr,
+                                           scale_index(iv9, cpp_type_size(&et)), 0);
+                    if (dfn && dfn->defined && !dfn->defaulted &&
+                        virt_dispatch_ok(dfn, et.struct_id)) {
+                        (void)call_method_fn_sid(dfn, eaddr9, NULL, 0, e->line, et.struct_id);
+                    } else {
+                        emit_dtor_chain(et.struct_id, eaddr9, e->line, 0);
+                    }
+                    store_at(stack_addr(idx9), &u64t9, 0,
+                             node(OP_ADD, FLAG_PURE, 0, iv9, const_int(1), 0));
+                    emit_jump(loop9);
+                    emit_label(done9);
+                } else {
+                    bool dispatched = false;
+                    if (dfn && dfn->defined && !dfn->defaulted &&
+                        virt_dispatch_ok(dfn, et.struct_id)) {
+                        (void)call_method_fn_sid(dfn, daddr, NULL, 0, e->line, et.struct_id);
+                        dispatched = true;
+                    }
+                    if (!dispatched && struct_has_dtor(et.struct_id, 0))
+                        emit_dtor_chain(et.struct_id, daddr, e->line, 0);
+                }
             }
         }
         {
@@ -18415,6 +18457,12 @@ static CppValue lower_expr(CppExpr *e) {
             bool known_size = !(et2.base == TY_VOID && et2.ptr == 0 && et2.struct_id < 0);
             bool is_array_del = e->extra != 0;
             uint16_t ptrw_ = rvalue_of(v);
+            if (is_array_del && et2.struct_id >= 0 && et2.ptr == 0 &&
+                struct_has_dtor(et2.struct_id, 0)) {
+                uint32_t al9 = cpp_type_align(&et2);
+                uint32_t coff9 = al9 > 8 ? al9 : 8;
+                ptrw_ = node(OP_SUB, FLAG_PURE, 0, ptrw_, const_int((int64_t)coff9), 0);
+            }
             bool done_del = false;
             /* delete[] on void* calls no deallocation function under the
              * host compiler (undefined behaviour, observed in the
