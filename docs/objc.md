@@ -1,9 +1,10 @@
-# Objective-C on macOS
+# Objective-C for macOS
 
 CFabric supports two compilers for Objective-C. The default uses the host
 Clang and Apple SDK for ordinary source files. The experimental native mode
 extends CFabric's C parser and emits typed calls to the Apple runtime.
-Both can produce Mach-O objects for the system linker.
+Both can produce Mach-O objects for the system linker. Native single-file
+builds can also emit ad-hoc signed Mach-O executables on Linux and macOS.
 
 ## Run a file
 
@@ -48,8 +49,29 @@ and Swift `NSString` with Objective-C `NSString *` on macOS.
 The driver adds Foundation and libobjc for Objective-C sources and mixed
 Swift links on macOS. For C with prebuilt Objective-C objects, pass
 `-framework Foundation -lobjc` explicitly. Add other frameworks as needed.
-Use a separate Clang invocation for special compilation flags such as
-`-fobjc-arc`. The built-in static linker does not import these Mach-O files.
+Pass `-fobjc-arc` to enable ARC. The built-in static linker does not import
+precompiled Mach-O objects.
+
+## Build a macOS executable without an SDK
+
+```sh
+./cfabric --target=arm64-macos --objc-compiler=cfabric --linker=cfabric \
+  -fobjc-arc -o /tmp/demo tests/frontends/objc/arc.m
+./cfabric --target=x86_64-macos --objc-compiler=cfabric --linker=cfabric \
+  -o /tmp/demo-intel tests/frontends/objc/cocoa.m
+```
+
+The native writer embeds install names for libSystem, libobjc and Foundation.
+Importing `<Cocoa/Cocoa.h>` or `<AppKit/AppKit.h>` adds AppKit. Importing
+`<WebKit/WebKit.h>` adds AppKit and WebKit. These are required dynamic libraries
+on the destination Mac. The build host needs no framework binaries, headers,
+stub files or Apple linker for these single-file examples. Use the system linker
+on macOS for multiple translation units and explicit `-framework` arguments.
+
+The built-in [Cocoa declarations](../src/frontend/objc/cocoa.inc) cover a
+subset of application, window, menu, task and web view operations. They do
+not import arbitrary SDK headers. The executable signature is for local use.
+Distribution signing and notarization are separate steps.
 
 ## Native subset
 
@@ -62,8 +84,8 @@ continue. Labels and goto inside pools are rejected.
 The Foundation import uses built-in declarations. The shared
 [method table](../src/frontend/objc/abi.h) supplies the ABI for each
 built-in selector. Declare additional class and instance methods with
-`@interface Name : NSObject ... @end`. These declarations describe an existing
-runtime class. They do not implement it. Pointer arguments and results, int,
+`@interface Name : NSObject ... @end`. An interface can describe an existing
+runtime class or precede a local implementation. Pointer arguments and results, int,
 long, their unsigned variants, float, double and void results are supported.
 Variadic methods use a trailing `, ...` after the last named parameter.
 Instance methods sharing a selector must agree on their signature.
@@ -79,13 +101,60 @@ check the dynamic class of an instance receiver.
 | NSNumber instance | `longValue`, `doubleValue` |
 | Objects | `description`, `retain`, `release`, `autorelease` |
 
-Local noncapturing `void (^callback)(void) = ^{ ... };` blocks support direct
-calls such as `callback();`. The compiler lifts the body into a private
-function. Captures, block arguments and escaping blocks require Clang.
+## Native classes and ownership
 
-Native string literals create autoreleased strings. Use a pool and avoid
-embedded NULs in these literals. Use Clang for full headers, class implementations,
-protocols, properties, ARC and arbitrary message signatures.
+```objc
+#import <Foundation/Foundation.h>
+
+@protocol Scoring
+- (int)points;
+@end
+
+@interface Player : NSObject <Scoring>
+@property(nonatomic, assign) int score;
+@end
+
+@implementation Player
+- (int)points { return self.score * 2; }
+@end
+
+int main(void) {
+    @autoreleasepool {
+        Player *player = [Player new];
+        player.score = 21;
+        return [player points] != 42;
+    }
+}
+```
+
+Compile this example with `-fobjc-arc`. The runtime registers classes and
+protocols on entry to a C function in the translation unit. Declare the base
+class before its subclasses. The native compiler supports instance and class
+methods, `self`, `_cmd`, `super`, ivars, synthesized accessors, `@synthesize`
+and `@dynamic` before method bodies, and required and optional protocol methods.
+Properties support assign, copy, retain, strong, weak and readonly. Accessors
+are nonatomic. Object types and lightweight generics are erased, and the
+compiler does not check every protocol requirement at compile time.
+
+Array and dictionary literals, numeric boxing, indexed and keyed subscripts,
+and fast enumeration use Foundation methods. Geometry sends support NSPoint,
+NSSize, NSRect and NSRange through Foundation invocation or arm64 register
+arguments. Callback implementations support a single NSPoint parameter.
+Other structure layouts and variadic structure messages are unsupported.
+
+Native ARC covers simple initialized or uninitialized strong locals, standalone
+assignments, direct returns of locals and lexical cleanup. Use Clang for full
+ownership inference, complex control flow, autoreleasing out parameters,
+bridging, categories, exception handling and arbitrary SDK code. Native string
+literals are autoreleased UTF-8 strings. Avoid embedded NULs.
+
+Typed local blocks can capture simple scalar and object locals by value.
+The [block interoperability test](../tests/frontends/objc/block_producer.m)
+passes a native block to a separately compiled Clang consumer. Inline void
+completion handlers and Boolean block parameters cover the WebKit confirmation
+callback. Simple noncapturing `void (^)(void)` locals use direct calls only.
+General block signatures, mutable `__block` captures and nested block literals
+remain limited.
 
 ## Use NSString in Swift
 
