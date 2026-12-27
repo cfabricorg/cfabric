@@ -910,6 +910,7 @@ SwVal sw_date_init(SwiftParser *p, int line);
 SwVal sw_date_member(SwiftParser *p, SwVal date, const char *field, int line);
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right, int line);
 SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op, int prec, int line);
+SwVal sw_native_call(SwiftParser *p, SwFunc *f, SwVal *args, int line);
 SwVal sw_expr(SwiftParser *p, int minprec);
 SwVal sw_typed_expr(SwiftParser *p, int type);
 int sw_is_option_set(SwiftParser *p, int type);

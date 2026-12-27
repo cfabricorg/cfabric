@@ -3194,6 +3194,15 @@ void sw_access_modifier(SwiftParser *p) {
     }
 }
 
+static int sw_native_type(SwiftParser *p) {
+    if (p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSString")) {
+        sw_next(&p->lex);
+        return sw_type_intern(p, SW_T_NSSTRING, 0, 0);
+    }
+    sw_expect_word(p, "Int");
+    return SW_TYPE_INT;
+}
+
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
     int main_line = 0;
@@ -3269,13 +3278,12 @@ int sw_native_decl(SwiftParser *p, int declare) {
             if (p->lex.t.kind != SW_ID) sw_die(line, "expected a parameter name");
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
-            sw_expect_word(p, "Int");
-            fn.ptypes[fn.nparams++] = SW_TYPE_INT;
+            fn.ptypes[fn.nparams++] = sw_native_type(p);
         } while (sw_accept_sym(p, ","));
         sw_expect_sym(p, ")");
     }
     sw_expect_sym(p, "->");
-    sw_expect_word(p, "Int");
+    fn.ret_type = sw_native_type(p);
     if (sw_accept_sym(p, "{")) sw_die(line, "C declarations cannot have a body");
     (void)sw_accept_sym(p, ";");
     if (declare) {

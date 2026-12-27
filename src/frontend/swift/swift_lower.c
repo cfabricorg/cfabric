@@ -961,7 +961,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
 /* S9a/S9b: detach a returned String or array from the callee's per-site
  * storage so repeated calls in one expression keep their own values. */
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
-    if (sw_is_string(p, ret_type)) {
+    if (sw_is_string(p, ret_type) || (ret_type >= 0 && p->types[ret_type].kind == SW_T_NSSTRING)) {
         if (r->n != 2) sw_die(line, "malformed String return");
         uint32_t off = sw_string_alloc_site(p, p->string_limit, "string return",
                                             line);
@@ -1052,19 +1052,16 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
         SwVal a = sw_call_argument(p, f, i, args[i], borrowed, &nborrow, line);
         if (a.n != sw_type_nvals(p, f->ptypes[i]))
             sw_die(line, "argument %u of '%s' has the wrong shape", i, f->name);
+        if (f->is_extern) {
+            args[i] = a;
+            continue;
+        }
         for (int j = 0; j < a.n; j++) {
             if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
             flat[nf++] = a.w[j];
         }
     }
-    if (f->is_extern) {
-        CType i64 = {.base = TY_I64};
-        CType params[16];
-        for (unsigned i = 0; i < nf; i++) params[i] = i64;
-        SwVal result = {.type = SW_TYPE_INT, .n = 1};
-        result.w[0] = sw_extern_call(p, f->name, i64, flat, nf, params, line);
-        return result;
-    }
+    if (f->is_extern) return sw_native_call(p, f, args, line);
     SwVal r = sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
                            nborrow, line);
     r = sw_effect_result(p, r, p->try_mode, line);

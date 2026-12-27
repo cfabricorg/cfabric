@@ -107,3 +107,27 @@ for compiler in clang cfabric; do
         examples/objc/bridge.m examples/objc/adjust.c
     [ "$("$dir/example")" = "$(printf '4\n5')" ]
 done
+cat > "$dir/values.swift" <<'EOF'
+import Foundation
+@_extern(c) func swap(_ text: NSString, _ n: Int, _ replacement: NSString) -> NSString
+@_extern(c) func sizeOfText(_ text: NSString) -> Int
+let a = NSString(string: "A.é")
+let b = swap(a, 1, NSString(string: "😀"))
+print(b.length)
+print(sizeOfText(b))
+print(swap(a, 0, b).length)
+EOF
+cat > "$dir/values.m" <<'EOF'
+#import <Foundation/Foundation.h>
+NSString *swap(NSString *text, long n, NSString *replacement) {
+    if (!n) return text;
+    return [text stringByReplacingOccurrencesOfString:@"." withString:replacement];
+}
+long sizeOfText(NSString *text) {
+    return [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+}
+EOF
+for compiler in clang cfabric; do
+    "$cf" --objc-compiler="$compiler" -o "$dir/values" "$dir/values.swift" "$dir/values.m"
+    [ "$("$dir/values")" = "$(printf '4\n7\n3')" ]
+done

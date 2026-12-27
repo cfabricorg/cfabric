@@ -37,8 +37,8 @@ description. Add `--objc-compiler=cfabric` to compile all three files with
 CFabric. The system linker still produces the executable.
 
 Swift sources form one compilation unit in command-line order. C and
-Objective-C sources compile separately. Use the same signed 64-bit C ABI
-on both sides of `@_extern(c)` (`long` on macOS and Swift `Int`).
+Objective-C sources compile separately. Match Swift `Int` with C `long`
+and Swift `NSString` with Objective-C `NSString *` on macOS.
 
 ```sh
 ./cfabric -c examples/objc/bridge.m -o /tmp/bridge.o
@@ -76,11 +76,32 @@ Native string literals create autoreleased strings. Use a pool and avoid
 embedded NULs in these literals. Use Clang for full headers, custom classes,
 protocols, properties, blocks, ARC and arbitrary message signatures.
 
-Swift supports `import Foundation`, `NSString(string:)` and `.length` on
-macOS. It keeps UTF-8 bytes in Swift storage and creates a temporary
-NSString for the message send. It does not expose a persistent Objective-C
-object pointer or import user-defined interfaces. Use C wrappers for other
-APIs.
+## Pass strings through a Swift wrapper declaration
+
+With `import Foundation`, CFabric accepts nonoptional `NSString` parameters
+and results in `@_extern(c)` declarations. For example, compile these two
+files together with `./cfabric -o /tmp/app main.swift bridge.m`.
+
+```swift
+import Foundation
+@_extern(c) func shout(_ text: NSString) -> NSString
+let reply = shout(NSString(string: "hello"))
+print(reply.length)
+```
+
+```objc
+#import <Foundation/Foundation.h>
+NSString *shout(NSString *text) {
+    return [text uppercaseString];
+}
+```
+
+Swift stores UTF-8 bytes and lends each argument to the wrapper for the
+duration of the call. Return a nonnull, unowned (+0) string. Returning an
+argument or an autoreleased object works because Swift copies the bytes
+before releasing the arguments and draining its pool. A nil result, failed
+UTF-8 conversion or result exceeding the Swift string byte limit traps.
+Object identity is not preserved. User-defined interfaces still need wrappers.
 
 ## Packages and tests
 

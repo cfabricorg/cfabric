@@ -18,15 +18,67 @@ static uint16_t sw_objc_send(SwiftParser *p, const char *cls, const char *select
 
 /* Keep the immutable UTF-8 value in Swift storage. Materialize a temporary
  * NSString for dispatch so no borrowed pointer escapes the expression. */
-static SwVal sw_nsstring_length(SwiftParser *p, SwVal value, int line) {
+static uint16_t sw_nsstring_object(SwiftParser *p, SwVal value, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "NSString requires native macOS");
     uint16_t bytes = sw_packed_bytes(p, value, 0, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSString");
     uint16_t object = sw_objc_send(p, "NSString", "alloc", cls, NULL, 0);
     uint16_t args[] = {bytes, value.w[1], sw_const(4)}; /* NSUTF8StringEncoding */
-    object = sw_objc_send(p, NULL, "initWithBytes:length:encoding:", object, args, 3);
+    return sw_objc_send(p, NULL, "initWithBytes:length:encoding:", object, args, 3);
+}
+
+static SwVal sw_nsstring_length(SwiftParser *p, SwVal value, int line) {
+    uint16_t object = sw_nsstring_object(p, value, line);
     uint16_t length = sw_objc_send(p, NULL, "length", object, NULL, 0);
     sw_objc_send(p, NULL, "release", object, NULL, 0);
     return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {length}};
+}
+
+static SwVal sw_nsstring_copy(SwiftParser *p, uint16_t object, int type, int line) {
+    uint16_t encoding = sw_const(4);
+    uint16_t len = sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", object, &encoding, 1);
+    uint16_t bytes = sw_objc_send(p, NULL, "UTF8String", object, NULL, 0);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, len,
+                            sw_const(p->string_limit), WIRE_NONE, 0);
+    uint32_t ok = cf_new_label(line);
+    uint32_t fail = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, bytes, WIRE_NONE, WIRE_NONE, fail);
+    sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    uint16_t dst = sw_glob_addr(sw_string_alloc_site(p, p->string_limit, "NSString result", line));
+    sw_unpack_bytes(p, dst, bytes, len, line);
+    return (SwVal){.type = type, .n = 2, .w = {dst, len}};
+}
+
+SwVal sw_native_call(SwiftParser *p, SwFunc *f, SwVal *args, int line) {
+    bool strings = f->ret_type != SW_TYPE_INT;
+    for (int i = 0; i < f->nparams; i++) strings |= f->ptypes[i] != SW_TYPE_INT;
+    uint16_t pool = WIRE_NONE;
+    if (strings) {
+        if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+            sw_die(line, "NSString requires native macOS");
+        pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    }
+    CType params[16];
+    uint16_t wires[16];
+    for (int i = 0; i < f->nparams; i++) {
+        bool integer = f->ptypes[i] == SW_TYPE_INT;
+        params[i] = cf_objc_type(integer ? 'q' : '@');
+        wires[i] = integer ? args[i].w[0] : sw_nsstring_object(p, args[i], line);
+    }
+    CType ret = cf_objc_type(f->ret_type == SW_TYPE_INT ? 'q' : '@');
+    uint16_t wire = sw_extern_call(p, f->name, ret, wires, f->nparams, params, line);
+    SwVal result = {.type = f->ret_type, .n = 1, .w = {wire}};
+    /* The +0 result may alias an argument or belong to this pool. */
+    if (f->ret_type != SW_TYPE_INT) result = sw_nsstring_copy(p, wire, f->ret_type, line);
+    if (strings) {
+        for (int i = 0; i < f->nparams; i++)
+            if (f->ptypes[i] != SW_TYPE_INT)
+                sw_objc_send(p, NULL, "release", wires[i], NULL, 0);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    }
+    return result;
 }

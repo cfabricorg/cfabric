@@ -470,7 +470,9 @@ overlays and arbitrary Objective-C method calls remain unsupported.
 
 For a separate C implementation, CFabric also accepts Apple's experimental
 `@_extern(c) func add(_ x: Int, _ y: Int) -> Int` syntax. Use an exact C
-symbol name and signed 64-bit parameters and result. Build both files with
+symbol name. Swift `Int` maps to a signed 64-bit integer. On macOS, CFabric
+also accepts [NSString parameters and results](objc.md) with Foundation.
+Build both files with
 `./cfabric -o /tmp/app main.swift add.c`. Apple Swift requires
 `-enable-experimental-feature Extern` and a linked C implementation for
 this declaration. The dice app needs neither.

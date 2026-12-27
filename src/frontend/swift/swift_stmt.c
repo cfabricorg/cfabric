@@ -201,7 +201,7 @@ void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
                             value.w[1], SW_MAX_ARRAY, line);
         return;
     }
-    if (sw_is_string(p, type)) {
+    if (sw_is_string(p, type) || (type >= 0 && p->types[type].kind == SW_T_NSSTRING)) {
         uint32_t off = sw_string_alloc_site(p, p->string_limit, "string local", line);
         value = sw_convert(p, value, type, line);
         if (value.n != 2) sw_die(line, "malformed String value");
@@ -1518,7 +1518,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
             SwVar *v = sw_var(p, name.text, name.line);
             if (v->is_pending)
                 sw_die(name.line, "cannot assign to async let value '%s'", v->name);
-            if (sw_is_string(p, v->type)) {
+            if (sw_is_string(p, v->type) || (v->type >= 0 && p->types[v->type].kind == SW_T_NSSTRING)) {
                 if (path_n != 0)
                     sw_die(path_line, "String members are not assignable in S7a");
                 value = sw_convert(p, value, v->type, path_line);
