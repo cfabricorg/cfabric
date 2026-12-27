@@ -7084,7 +7084,7 @@ static bool apply_seq_suffix(CppType base, const char *suffix, CppType *out) {
         return true;
     }
     if ((!strcmp(suffix, "reverse_iterator") || !strcmp(suffix, "const_reverse_iterator")) &&
-        s->is_vector) {
+        isseq) {
         CppType it = cpp_type_scalar(TY_VOID);
         it.struct_id = make_reviter_struct(elem);
         *out = it;
