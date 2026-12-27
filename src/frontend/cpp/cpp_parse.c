@@ -194,7 +194,7 @@ uint32_t cpp_type_size(const CppType *t) {
         return P->structs[t->struct_id].size;
     if (t->ndims > 0) {
         uint64_t n = 1;
-        for (int i = 0; i < t->ndims; i++) n *= t->dims[i] > 0 ? (uint32_t)t->dims[i] : 1;
+        for (int i = 0; i < t->ndims; i++) n *= t->dims[i] >= 0 ? (uint32_t)t->dims[i] : 1;
         uint32_t esz;
         if (t->struct_id >= 0 && t->ptr == 0 && P && t->struct_id < P->nstruct)
             esz = P->structs[t->struct_id].size;

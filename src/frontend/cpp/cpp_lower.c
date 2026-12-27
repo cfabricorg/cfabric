@@ -3234,8 +3234,9 @@ static CppValue lower_lvalue(CppExpr *e) {
                  * (assignment to it performs the insertion/write) */
                 return make_lvalue(oaddr9, p.type);
             }
-            if (!(p.type.ptr > 0 || p.type.ndims > 0))
+            if (!(p.type.ptr > 0 || p.type.ndims > 0)) {
                 cpp_die(e->line, "cannot dereference a non-pointer");
+            }
             CppType et = elem_type(&p.type);
             return make_lvalue(rvalue_of(p), et);
         }
@@ -12792,6 +12793,14 @@ static bool bind_tpl_pattern_v(const CppType *pattern, const CppType *actual,
                 for (int di = 0; di < actual2.ndims; di++)
                     actual2.dims[di] = actual->dims[di + strip];
                 if (actual2.ndims == 0) actual2.dims[0] = 0;
+            }
+            if (pattern->ndims == 0 && !pattern->is_ref && actual2.ndims > 0 &&
+                actual2.struct_id < 0) {
+                /* by-value parameter: array argument decays to pointer */
+                actual2.ndims = 0;
+                actual2.dims[0] = 0;
+                actual2.ptr++;
+                actual2.is_decayed = 1;
             }
             if (has[idx] && arg_type_score(&bound[idx], &actual2) >= 100) return false;
             bound[idx] = actual2;
