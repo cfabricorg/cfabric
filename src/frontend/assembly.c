@@ -2683,7 +2683,7 @@ static void asm_x86_statement(CfStr text, AsmX86Ctx *ctx, int line) {
                                 if (width != 1 && width != 2 && width != 4 && width != 8)
                                     cf_die(line, "symbol in %d-byte data directive is unsupported", width);
                                 if (ctx->object_mode) {
-                                    if (width == 2)
+                                    if (width == 1)
                                         asm_obj_reloc_add_w(s_asm_cursec, (uint32_t)sec->data.len, sym, -1, 0,
                                                           X86_RELOC_ABS8, add, 1);
                                     else if (width == 2)
