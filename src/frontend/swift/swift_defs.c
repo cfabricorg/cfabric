@@ -5689,6 +5689,14 @@ void sw_access_modifier(SwiftParser *p) {
 }
 
 static int sw_native_type(SwiftParser *p) {
+    if (p->lex.t.kind == SW_ID && cf_target_darwin() &&
+        ((p->imports_notifications && !strcmp(p->lex.t.text, "UNUserNotificationCenter")) ||
+         (p->imports_foundation && (!strcmp(p->lex.t.text, "FileManager") ||
+                                    !strcmp(p->lex.t.text, "UserDefaults"))))) {
+        int type = sw_named_type(p, p->lex.t.text);
+        sw_next(&p->lex);
+        return type;
+    }
     if (p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "NSString")) {
         sw_next(&p->lex);
         return sw_type_intern(p, SW_T_NSSTRING, 0, 0);

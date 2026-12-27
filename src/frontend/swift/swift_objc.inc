@@ -740,8 +740,10 @@ static SwVal sw_foundation_regex(SwiftParser *p, int line) {
 }
 
 SwVal sw_native_call(SwiftParser *p, SwFunc *f, SwVal *args, int line) {
-    bool strings = f->ret_type != SW_TYPE_INT;
-    for (int i = 0; i < f->nparams; i++) strings |= f->ptypes[i] != SW_TYPE_INT;
+    /* Process-wide Foundation services cross the C boundary as borrowed
+     * object pointers. Only NSString needs conversion and a local pool. */
+    bool strings = p->types[f->ret_type].kind == SW_T_NSSTRING;
+    for (int i = 0; i < f->nparams; i++) strings |= p->types[f->ptypes[i]].kind == SW_T_NSSTRING;
     uint16_t pool = WIRE_NONE;
     if (strings) {
         if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
@@ -753,16 +755,16 @@ SwVal sw_native_call(SwiftParser *p, SwFunc *f, SwVal *args, int line) {
     for (int i = 0; i < f->nparams; i++) {
         bool integer = f->ptypes[i] == SW_TYPE_INT;
         params[i] = cf_objc_type(integer ? 'q' : '@');
-        wires[i] = integer ? args[i].w[0] : sw_nsstring_object(p, args[i], line);
+        wires[i] = p->types[f->ptypes[i]].kind == SW_T_NSSTRING ? sw_nsstring_object(p, args[i], line) : args[i].w[0];
     }
     CType ret = cf_objc_type(f->ret_type == SW_TYPE_INT ? 'q' : '@');
     uint16_t wire = sw_extern_call(p, f->name, ret, wires, f->nparams, params, line);
     SwVal result = {.type = f->ret_type, .n = 1, .w = {wire}};
     /* The +0 result may alias an argument or belong to this pool. */
-    if (f->ret_type != SW_TYPE_INT) result = sw_nsstring_copy(p, wire, f->ret_type, line);
+    if (p->types[f->ret_type].kind == SW_T_NSSTRING) result = sw_nsstring_copy(p, wire, f->ret_type, line);
     if (strings) {
         for (int i = 0; i < f->nparams; i++)
-            if (f->ptypes[i] != SW_TYPE_INT)
+            if (p->types[f->ptypes[i]].kind == SW_T_NSSTRING)
                 sw_objc_send(p, NULL, "release", wires[i], NULL, 0);
         sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     }

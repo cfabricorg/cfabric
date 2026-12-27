@@ -1407,6 +1407,39 @@ print(alerts.count, owns("pmai.reminder.1"), owns("test"))
         r = compiler("--lang=swift", "-e", source + bad)
         assert r.returncode != 0 and "requires main actor isolation" in r.stderr, r.stderr
 
+def check_notification_bridge():
+    if sys.platform != "darwin":
+        return
+    # A process-local test double avoids touching the system notification center.
+    with tempfile.TemporaryDirectory() as tmp:
+        swift = Path(tmp) / "main.swift"
+        bridge = Path(tmp) / "center.c"
+        exe = Path(tmp) / "app"
+        swift.write_text(r"""import Foundation
+import UserNotifications
+@_extern(c) func testCenter() -> UNUserNotificationCenter
+let center = testCenter()
+print(center.supportsContentExtensions)
+""")
+        bridge.write_text(r"""extern void *objc_getClass(const char *);
+extern void *objc_allocateClassPair(void *, const char *, unsigned long);
+extern void objc_registerClassPair(void *);
+extern void *class_createInstance(void *, unsigned long);
+extern int class_addMethod(void *, void *, void *, const char *);
+extern void *sel_registerName(const char *);
+static int supported(void *self, void *cmd) { return 1; }
+void *testCenter(void) {
+    void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestCenter", 0);
+    class_addMethod(cls, sel_registerName("supportsContentExtensions"), (void *)supported, "B@:");
+    objc_registerClassPair(cls);
+    return class_createInstance(cls, 0);
+}
+""")
+        r = compiler("-o", exe, swift, bridge)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\n"
+
+
 def check_native_singletons():
     if sys.platform != "darwin":
         return
@@ -14526,6 +14559,7 @@ def run_fast_tier(s2_cases):
     check_nested_turns()
     check_authorization_status()
     check_main_actor_class()
+    check_notification_bridge()
     check_native_singletons()
     check_forward_class_field()
     check_class_status()
