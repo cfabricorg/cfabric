@@ -837,49 +837,9 @@ unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int l
     return sw_pack_value(p, value, args, sw_indirect_value(value->n), line);
 }
 
-SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
-                                   SwFunc *m, SwVal self, int line) {
-    int self_n = sw_type_nvals(p, type_id);
-    if (self.n != self_n)
-        sw_die(line, "malformed %s self value", type_name);
-    SwVal args[64];
-    unsigned nargs = 0;
-    if (!strcmp(m->name, "[]")) {
-        sw_expect_sym(p, "[");
-        args[nargs++] = sw_typed_expr(p, m->ptypes[0]);
-        sw_expect_sym(p, "]");
-    } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
-        char labels[16][48];
-        SwStruct *sd = &p->structs[p->types[type_id].ref];
-        sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods);
-        m = sw_select_method(p, sd->methods, sd->method_labels, sd->nmethods, sd->name, m, args, nargs, labels, line);
-        nargs = sw_labeled_defaults(p, m, sd->method_labels[m - sd->methods], labels, args, nargs, line);
-    } else if (!m->is_getter && !m->is_generic && sw_is_enum(p, type_id)) {
-        char labels[16][48];
-        SwEnum *en = &p->enums[p->types[type_id].ref];
-        sw_contextual_args(p, args, &nargs, line, labels, m, en->methods, en->method_labels, en->nmethods);
-        m = sw_select_method(p, en->methods, en->method_labels, en->nmethods, en->name, m, args, nargs, labels, line);
-        nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
-    } else if (!m->is_getter && !m->is_generic) {
-        char labels[16][48];
-        sw_labeled_args(p, args, &nargs, line, labels);
-        m = sw_select_method(p, p->builtin_methods, p->builtin_method_labels, p->builtin_method_count,
-                             type_name, m, args, nargs, labels, line);
-        char (*expected)[48] = p->builtin_method_labels[m - p->builtin_methods];
-        int positions[16];
-        if (!sw_match_labels(m, expected, labels, nargs, positions))
-            sw_die(line, "missing or mislabeled argument to '%s.%s'", type_name, m->name);
-        nargs = sw_labeled_defaults(p, m, expected, labels, args, nargs, line);
-    } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
-    if (m->is_mutating && p->in_value_method && !p->in_mutating_method && self.lv_var == &p->vars[0])
-        sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
-               type_name, m->name);
-    if (m->is_generic) {
-        SwGeneric *generic = &p->generics[m->gen_index];
-        while (nargs < (unsigned)generic->nparams && (generic->nil_defaults & (1u << nargs)))
-            args[nargs++] = (SwVal){.type = SW_TYPE_NIL};
-        m = sw_generic_instantiate(p, generic, args, nargs, line);
-    }
+static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFunc *m,
+                                    SwVal self, SwVal *args, unsigned nargs, int line) {
+    int type_id = self.type, self_n = self.n;
     if ((int)nargs != m->nparams)
         sw_die(line, "method '%s.%s' expects %d arguments, got %u",
                type_name, m->name, m->nparams, nargs);
@@ -931,6 +891,52 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     out = sw_effect_result(p, out, p->try_mode, line);
     if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
+}
+
+SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
+                                   SwFunc *m, SwVal self, int line) {
+    int self_n = sw_type_nvals(p, type_id);
+    if (self.n != self_n)
+        sw_die(line, "malformed %s self value", type_name);
+    SwVal args[64];
+    unsigned nargs = 0;
+    if (!strcmp(m->name, "[]")) {
+        sw_expect_sym(p, "[");
+        args[nargs++] = sw_typed_expr(p, m->ptypes[0]);
+        sw_expect_sym(p, "]");
+    } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
+        char labels[16][48];
+        SwStruct *sd = &p->structs[p->types[type_id].ref];
+        sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods);
+        m = sw_select_method(p, sd->methods, sd->method_labels, sd->nmethods, sd->name, m, args, nargs, labels, line);
+        nargs = sw_labeled_defaults(p, m, sd->method_labels[m - sd->methods], labels, args, nargs, line);
+    } else if (!m->is_getter && !m->is_generic && sw_is_enum(p, type_id)) {
+        char labels[16][48];
+        SwEnum *en = &p->enums[p->types[type_id].ref];
+        sw_contextual_args(p, args, &nargs, line, labels, m, en->methods, en->method_labels, en->nmethods);
+        m = sw_select_method(p, en->methods, en->method_labels, en->nmethods, en->name, m, args, nargs, labels, line);
+        nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
+    } else if (!m->is_getter && !m->is_generic) {
+        char labels[16][48];
+        sw_labeled_args(p, args, &nargs, line, labels);
+        m = sw_select_method(p, p->builtin_methods, p->builtin_method_labels, p->builtin_method_count,
+                             type_name, m, args, nargs, labels, line);
+        char (*expected)[48] = p->builtin_method_labels[m - p->builtin_methods];
+        int positions[16];
+        if (!sw_match_labels(m, expected, labels, nargs, positions))
+            sw_die(line, "missing or mislabeled argument to '%s.%s'", type_name, m->name);
+        nargs = sw_labeled_defaults(p, m, expected, labels, args, nargs, line);
+    } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
+    if (m->is_mutating && p->in_value_method && !p->in_mutating_method && self.lv_var == &p->vars[0])
+        sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
+               type_name, m->name);
+    if (m->is_generic) {
+        SwGeneric *generic = &p->generics[m->gen_index];
+        while (nargs < (unsigned)generic->nparams && (generic->nil_defaults & (1u << nargs)))
+            args[nargs++] = (SwVal){.type = SW_TYPE_NIL};
+        m = sw_generic_instantiate(p, generic, args, nargs, line);
+    }
+    return sw_invoke_value_method(p, type_name, m, self, args, nargs, line);
 }
 
 
@@ -4357,6 +4363,22 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
                 if (init->nparams == 1 && init->types[0] == item.type && !strcmp(init->labels[0], label.text))
                     return sw_call_initializer(p, type, 0, line, list, init, owner.text, &item, 1);
             sw_die(line, "no matching unary initializer for '%s'", owner.text);
+        }
+    }
+    SwVar *receiver = sw_find_var(p, "self");
+    if (receiver && sw_is_struct(p, receiver->type) && !strcmp(look.t.text, ")")) {
+        SwStruct *sd = &p->structs[p->types[receiver->type].ref];
+        SwFunc *match = NULL;
+        for (int i = 0; i < sd->nmethods; i++) {
+            SwFunc *method = &sd->methods[i];
+            if (strcmp(method->name, owner.text) || method->is_generic || method->is_mutating ||
+                method->inout_mask || method->nparams != 1 || method->ptypes[0] != item.type) continue;
+            if (match) sw_die(line, "ambiguous transform method '%s'", owner.text);
+            match = method;
+        }
+        if (match) {
+            sw_next(&p->lex);
+            return sw_invoke_value_method(p, sd->name, match, sw_read_var(p, receiver), &item, 1, line);
         }
     }
     SwFunc *f = sw_transform_function(p, line);
