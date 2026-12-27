@@ -1277,7 +1277,7 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* switch */
     SwVal scrut = sw_expr(p, 1);
-    if (scrut.type >= 0 && (p->types[scrut.type].kind == SW_T_CHARACTER ||
+    if (scrut.type >= 0 && (p->types[scrut.type].kind == SW_T_CHARACTER || p->types[scrut.type].kind == SW_T_SCALAR ||
         p->types[scrut.type].kind == SW_T_SUBSTRING)) scrut.type = SW_TYPE_STRING;
     if (scrut.type < 0)
         sw_die(line, "switch value has no type");
@@ -1685,7 +1685,9 @@ void sw_for(SwiftParser *p) {
     if (backwards && p->types[p->types[iter.type].ref].kind == SW_T_ENUMERATED) enumerated = 1;
     int typed = backwards || enumerated || dict || slice || (iter.type >= 0 && (p->types[iter.type].kind == SW_T_VALUE_ARRAY ||
                                    p->types[iter.type].kind == SW_T_SET));
-    int text = indices || sw_is_string(p, iter.type) || (iter.type >= 0 && p->types[iter.type].kind == SW_T_SUBSTRING);
+    int scalars = iter.type >= 0 && (p->types[iter.type].kind == SW_T_SCALAR_VIEW ||
+        p->types[iter.type].kind == SW_T_SCALAR_ARRAY || p->types[iter.type].kind == SW_T_SCALAR_SLICE);
+    int text = scalars || indices || sw_is_string(p, iter.type) || (iter.type >= 0 && p->types[iter.type].kind == SW_T_SUBSTRING);
     if (sw_is_array(p, iter.type) || keys || values || data || typed || text) {
         if (iter.n != (slice ? 3 : 2)) sw_die(line, "malformed array in for loop");
         unsigned idx_slot = sw_new_slot(p->core);
@@ -1712,7 +1714,7 @@ void sw_for(SwiftParser *p) {
             uint16_t lead = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
             after = sw_utf8_next(idx, lead);
             if (pat.nodes[root].kind != 2) {
-                int type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+                int type = sw_type_intern(p, scalars ? SW_T_SCALAR : SW_T_CHARACTER, 0, 0);
                 uint16_t count = sw_node(OP_SUB, FLAG_PURE, 0, after, idx, WIRE_NONE, 0);
                 SwVal item = {.type = type, .n = 2, .w = {addr, count}};
                 if (indices) item = (SwVal){.type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0),

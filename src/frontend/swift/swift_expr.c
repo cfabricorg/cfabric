@@ -6943,7 +6943,33 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_scalar_member(p, v, field, line);
             continue;
         }
-        if (sw_is_string(p, v.type) && !strcmp(field, "unicodeScalars")) {
+        if (sw_is_string(p, v.type) && (!strcmp(field, "unicodeScalars") || !strcmp(field, "append"))) {
+            int scalar = !strcmp(field, "unicodeScalars");
+            int append = !scalar;
+            if (scalar && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+                SwLexer look = p->lex;
+                sw_next(&look);
+                if (look.t.kind == SW_ID && !strcmp(look.t.text, "append")) {
+                    p->lex = look;
+                    sw_next(&p->lex);
+                    append = 1;
+                }
+            }
+            if (append) {
+                int mutable_self = v.lv_var && p->in_mutating_method && !strcmp(v.lv_var->name, "self");
+                if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
+                    sw_die(line, "append requires a mutable String");
+                sw_expect_sym(p, "(");
+                SwVal item = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (scalar) item = sw_convert(p, item, sw_type_intern(p, SW_T_SCALAR, 0, 0), line);
+                else if (item.type < 0 || p->types[item.type].kind != SW_T_CHARACTER)
+                    item = sw_convert(p, item, SW_TYPE_STRING, line);
+                item.type = SW_TYPE_STRING;
+                sw_lv_store_value(p, v, sw_string_concat(p, v, item, line), line);
+                v = sw_void_value();
+                continue;
+            }
             v = sw_materialize_field_payload(p, v, sw_type_intern(p, SW_T_SCALAR_VIEW, 0, 0), line);
             continue;
         }
