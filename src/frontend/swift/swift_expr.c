@@ -3713,12 +3713,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 sw_next(&p->lex);
                 SwVal index = sw_expr(p, 1);
                 sw_expect_sym(p, "]");
-                uint16_t i = sw_int_wire(p, index, "array subscript", line);
-                uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, v.w[1], WIRE_NONE, 0);
-                uint32_t ok = cf_new_label(line);
-                sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
-                sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
-                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+                uint16_t i = sw_value_array_index(p, v, index, line);
                 int elem = p->types[v.type].inner;
                 SwVal out = {.type = elem, .n = sw_type_nvals(p, elem)};
                 uint16_t pos = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(out.n), WIRE_NONE, 0);

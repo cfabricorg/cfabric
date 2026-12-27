@@ -1281,6 +1281,34 @@ void sw_for(SwiftParser *p) {
  * with fields/subscripts) need the lvalue descriptor before evaluating the
  * RHS. A small lexer lookahead selects that path without disturbing the
  * existing direct-variable assignment fast paths. */
+/* Value arrays share snapshots. Copy the live words once, then use the
+ * ordinary field store on the new element before publishing the array. */
+static void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line) {
+    int elem = p->types[array.type].inner;
+    if (!sw_is_struct(p, elem)) sw_die(line, "expected a struct array element");
+    if (!array.lv_var || (!array.lv_var->is_var &&
+        !(p->in_mutating_method && !strcmp(array.lv_var->name, "self"))))
+        sw_die(line, "element assignment requires a mutable array");
+    SwStruct *sd = &p->structs[p->types[elem].ref];
+    int fi = sw_struct_field_index(sd, p->lex.t.text);
+    if (fi < 0 || sd->fields[fi].is_let || !sw_struct_setter_visible(p, sd, fi, line))
+        sw_die(line, "expected a writable array element field");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "=");
+    SwVal value = sw_typed_expr(p, sd->fields[fi].type);
+    uint16_t i = sw_value_array_index(p, array, index, line);
+    uint16_t width = sw_const(sw_type_nvals(p, elem));
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, array.w[1], width, WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    sw_array_copy_dynamic(p, base, array.w[0], words, line);
+    uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
+    SwVal item = {.type = elem, .lv_mem = 1, .lv_base = sw_array_elem_addr(p, base, off, line)};
+    sw_lv_store_value(p, sw_struct_field(p, item, fi), value, line);
+    SwVal updated = {.type = array.type, .n = 2, .w = {base, array.w[1]}};
+    sw_lv_store_wires(p, array, updated, line);
+    (void)sw_accept_sym(p, ";");
+}
+
 int sw_assignment_ahead(const SwLexer *lex, int direct) {
     SwLexer tmp = *lex;
     if (tmp.t.kind != SW_ID) return 0;
@@ -1682,6 +1710,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             sw_next(&p->lex);
             SwVal index = sw_expr(p, 1);
             sw_expect_sym(p, "]");
+            if (lv.type >= 0 && p->types[lv.type].kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, ".")) {
+                sw_assign_element_field(p, lv, index, line);
+                return;
+            }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
                 sw_next(&p->lex);
                 SwVal value = sw_expr(p, 1);

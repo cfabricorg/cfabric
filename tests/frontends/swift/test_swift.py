@@ -5422,6 +5422,28 @@ print(chat.id, number)
     assert r.returncode != 0 and "unsupported specialized inout" in r.stderr, r.stderr
 
 
+def check_element_write():
+    source = r"""struct Row { let id: Int; var flag: Bool }
+var items = [Row(id: 1, flag: false), Row(id: 2, flag: false)]
+let original = items
+items[1].flag = true
+print(items[0].flag, items[1].flag, original[1].flag, items[1].id)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false true false 2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid, error in [
+        (source.replace("var items", "let items"), "mutable array"),
+        (source.replace("var flag", "let flag"), "writable array element field"),
+    ]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8626,6 +8648,7 @@ def run_fast_tier(s2_cases):
     check_opt_ext()
     check_array_ext()
     check_inout_param()
+    check_element_write()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

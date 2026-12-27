@@ -88,6 +88,16 @@ void sw_array_mut_commit(SwiftParser *p, SwArrayMut *m, int line) {
 
 /* S12: element assignment through a field or optional aggregate lvalue uses
  * the same private field-arena copy as the mutating array methods. */
+uint16_t sw_value_array_index(SwiftParser *p, SwVal v, SwVal index, int line) {
+    uint16_t i = sw_int_wire(p, index, "array subscript", line);
+    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, v.w[1], WIRE_NONE, 0);
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    return i;
+}
+
 void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index,
                                    SwVal value, int line) {
     if (recv.n != 2 || !sw_is_array(p, recv.type))
