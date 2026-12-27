@@ -2136,6 +2136,10 @@ static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
     return result;
 }
 
+void sw_cancel_url_task(SwiftParser *p, uint16_t task) {
+    sw_objc_send(p, NULL, "cancel", task, NULL, 0);
+}
+
 void sw_task_delegate_set(SwiftParser *p, SwVal task, SwVal value, int line) {
     int proto = sw_protocol_requirement(p, "URLSessionTaskDelegate", line)->type_id;
     SwVal box = sw_convert(p, value, sw_type_intern(p, SW_T_OPTIONAL, 0, proto), line);
@@ -2143,6 +2147,11 @@ void sw_task_delegate_set(SwiftParser *p, SwVal task, SwVal value, int line) {
 }
 
 static SwVal sw_session_task_member(SwiftParser *p, SwVal task, const char *field, int line) {
+    if (!strcmp(field, "state")) {
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "rawValue");
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, field, task.w[0], NULL, 0)}};
+    }
     if (!strcmp(field, "taskIdentifier"))
         return (SwVal){.type = SW_TYPE_INT, .n = 1,
                        .w = {sw_objc_send(p, NULL, field, task.w[0], NULL, 0)}};

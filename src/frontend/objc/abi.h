@@ -192,6 +192,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"invalidateAndCancel", NULL, 'v', "", false},
         {"finishTasksAndInvalidate", NULL, 'v', "", false},
         {"setDelegate:", NULL, 'v', "@", false},
+        {"state", NULL, 'q', "", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

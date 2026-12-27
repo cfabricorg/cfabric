@@ -2728,6 +2728,31 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             return;
         }
     }
+    if (receiver && receiver->type >= 0) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        int type = receiver->type, fi = -1;
+        if (!strcmp(look.t.text, ".") && sw_is_struct(p, type)) {
+            sw_next(&look);
+            SwStruct *sd = &p->structs[p->types[type].ref];
+            fi = sw_struct_field_index(sd, look.t.text);
+            if (fi >= 0) type = sd->fields[fi].type;
+            sw_next(&look);
+        }
+        if (type >= 0 && p->types[type].kind == SW_T_STREAM_WRITER && !strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            if (!strcmp(look.t.text, "onTermination")) {
+                p->lex = look;
+                sw_next(&p->lex);
+                sw_expect_sym(p, "=");
+                SwVal writer = sw_read_var(p, receiver);
+                if (fi >= 0) writer = sw_struct_field(p, writer, fi);
+                sw_stream_termination(p, writer, tok.line);
+                (void)sw_accept_sym(p, ";");
+                return;
+            }
+        }
+    }
     int typed_array = receiver && receiver->type >= 0 && p->types[receiver->type].kind == SW_T_VALUE_ARRAY;
     int subscript_setter = 0;
     if (receiver && sw_is_struct(p, receiver->type)) {
