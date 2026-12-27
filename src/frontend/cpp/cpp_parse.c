@@ -392,6 +392,21 @@ static int struct_find_scoped(const char *name) {
 }
 
 /* find a struct by canonical qualified path ("a::b::S" or "S") */
+static CppTypedef *typedef_find_qname(const char *qname) {
+    const char *last = qname;
+    for (const char *p = qname; *p; p++)
+        if (p[0] == ':' && p[1] == ':') last = p + 2;
+    if (last == qname) return typedef_find_scoped(qname);
+    char prefix[192];
+    size_t plen = (size_t)(last - qname) - 2;
+    if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+    memcpy(prefix, qname, plen);
+    prefix[plen] = '\0';
+    int ns = cpp_ns_resolve(P, prefix, P->parse_cur_ns);
+    if (ns < 0) return NULL;
+    return typedef_find_in_ns(ns, last, 0);
+}
+
 static int struct_find_qname(const char *qname) {
     const char *last = qname;
     for (const char *p = qname; *p; p++)
@@ -545,6 +560,21 @@ static CppExpr *parse_primary(void) {
             if (!accept(TOP_COMMA)) break;
         }
         expect(TOP_RBRACE, "'}' in initializer list");
+        return e;
+    }
+    if (t->kind == TOP_COLONCOLON) {
+        advance();
+        if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
+        CppExpr *e = new_expr(CE_SCOPE_IDENT, line);
+        snprintf(e->name, sizeof(e->name), "::%s", cur()->text);
+        advance();
+        while (cur()->kind == TOP_COLONCOLON) {
+            advance();
+            if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
+            strncat(e->name, "::", sizeof(e->name) - strlen(e->name) - 1);
+            strncat(e->name, cur()->text, sizeof(e->name) - strlen(e->name) - 1);
+            advance();
+        }
         return e;
     }
     if (t->kind == TOP_IDENT) {
@@ -1617,6 +1647,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 /* underlying type `enum E : int` */
                 if (accept(TOP_COLON)) (void)parse_decl_type(flags, defined_something);
                 if (accept(TOP_LBRACE)) parse_enum_body(name, scoped_enum);
+                if (name[0]) typedef_add(name, cpp_type_scalar(TY_I32));
                 t.base = TY_I32;
                 seen = true;
                 continue;
@@ -1648,6 +1679,33 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             t.base = 0xFFFE;
             seen = true;
             continue;
+        }
+        if (tok_at(1)->kind == TOP_COLONCOLON) {
+            /* qualified type name: ns::...::Type */
+            char qq[256] = "";
+            const CppTok *tt = cur();
+            int ntok = 0;
+            while (tt->kind == TOP_IDENT && ntok < 24) {
+                if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
+                strncat(qq, tt->text, sizeof(qq) - strlen(qq) - 1);
+                ntok++;
+                tt = tok_at(ntok);
+                if (tt->kind == TOP_COLONCOLON) { ntok++; tt = tok_at(ntok); }
+                else break;
+            }
+            int qsid = struct_find_qname(qq);
+            CppTypedef *qtd = qsid < 0 ? typedef_find_qname(qq) : NULL;
+            if (qsid >= 0 || qtd) {
+                if (qsid >= 0) {
+                    t = cpp_type_scalar(TY_VOID);
+                    t.struct_id = qsid;
+                } else {
+                    t = qtd->type;
+                }
+                for (int k = 0; k < ntok; k++) advance();
+                seen = true;
+                continue;
+            }
         }
         int sid = struct_find_scoped(w);
         if (sid >= 0 && !seen) {
@@ -1922,6 +1980,20 @@ static bool is_decl_start(void) {
     if (!strcmp(t->text, "vector") && tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
         (tok_at(1)->kind == TOP_IDENT || tok_at(1)->kind == TOP_STAR)) return true;
+    if (tok_at(1)->kind == TOP_COLONCOLON) {
+        char qq[256] = "";
+        const CppTok *tt = t;
+        int off = 0;
+        while (tt->kind == TOP_IDENT && off < 24) {
+            if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
+            strncat(qq, tt->text, sizeof(qq) - strlen(qq) - 1);
+            off++;
+            tt = tok_at(off);
+            if (tt->kind == TOP_COLONCOLON) { off++; tt = tok_at(off); }
+            else break;
+        }
+        if (struct_find_qname(qq) >= 0 || typedef_find_qname(qq)) return true;
+    }
     return false;
 }
 

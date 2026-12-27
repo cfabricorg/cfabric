@@ -152,6 +152,45 @@ CASES = [
      '  std::cout << m << " sz=" << v.size() << std::endl;\n'
      '  return m == 10 && v.size() == 4 ? 0 : 1; }\n',
      "", "10 sz=4\n", 0),
+    ("namespaces",
+     '#include <iostream>\n'
+     'namespace a { int x = 1; int f() { return 10; } struct S { int v; }; }\n'
+     'namespace a { int g() { return 20; } }\n'
+     'namespace b { int x = 2; int f() { return 30; } }\n'
+     'int gx = 3;\n'
+     'int main() {\n'
+     '  using namespace a;\n'
+     '  int r = ::gx + a::x + b::x;\n'
+     '  a::S s; s.v = 5;\n'
+     '  std::cout << r << " " << f() << " " << g() << " " << b::f() << " " << s.v << std::endl;\n'
+     '  return r == 6 && f() == 10 ? 0 : 1; }\n',
+     "", "6 10 20 30 5\n", 0),
+    ("anonymous-alias-inline",
+     '#include <iostream>\n'
+     'namespace { int hidden() { return 7; } int hv = 1; }\n'
+     'inline namespace v2 { int inl() { return 8; } }\n'
+     'namespace old { int val() { return 9; } }\n'
+     'namespace alias = old;\n'
+     'enum class Colour { Red, Green };\n'
+     'int main() {\n'
+     '  using old::val;\n'
+     '  Colour c = Colour::Green;\n'
+     '  std::cout << hidden() << " " << hv << " " << inl() << " " << alias::val() '
+     '<< " " << val() << " " << (c == Colour::Green ? 1 : 0) << std::endl;\n'
+     '  return hidden() == 7 && val() == 9 ? 0 : 1; }\n',
+     "", "7 1 8 9 9 1\n", 0),
+    ("adl",
+     '#include <iostream>\n'
+     'namespace mine {\n'
+     '  struct Box { int v; };\n'
+     '  int get(Box &b) { return b.v; }\n'
+     '  int get(int x) { return x + 100; }\n'
+     '}\n'
+     'int main() {\n'
+     '  mine::Box b; b.v = 4;\n'
+     '  std::cout << get(b) << " " << mine::get(1) << std::endl;\n'
+     '  return get(b) == 4 ? 0 : 1; }\n',
+     "", "4 101\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

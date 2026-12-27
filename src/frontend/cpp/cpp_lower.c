@@ -32,6 +32,17 @@ static int scope_base[128];
 static int nscopes;
 static CppType cur_ret;
 static bool cur_core_uses_vector;
+static int cur_fn_ns;
+
+/* active using-directives/declarations for the current function scope */
+typedef struct {
+    int target_ns;
+    bool is_namespace;
+    char qname[256];
+} ActiveUsing;
+static ActiveUsing active_usings[64];
+static int nactive_usings;
+static int using_dir_base[128];
 static int cur_this_struct = -1;
 static bool cur_ret_is_ref;
 static bool cur_is_main;
@@ -315,12 +326,16 @@ static CppVar *var_push(const char *name, CppType type) {
 
 static void scope_push(void) {
     if (nscopes >= 128) cpp_die(0, "cpp: scope nesting too deep");
-    scope_base[nscopes++] = nvars;
+    scope_base[nscopes] = nvars;
+    using_dir_base[nscopes] = nactive_usings;
+    nscopes++;
 }
 
 static void scope_pop(void) {
     if (nscopes <= 0) return;
-    nvars = scope_base[--nscopes];
+    nscopes--;
+    nvars = scope_base[nscopes];
+    nactive_usings = using_dir_base[nscopes];
 }
 
 static CppVar *var_lookup(const char *name) {
@@ -336,14 +351,90 @@ static CppVar *var_lookup(const char *name) {
     return NULL;
 }
 
+static CppVar *var_lookup_exact(const char *name) {
+    for (int i = nvars - 1; i >= 0; i--)
+        if (!strcmp(vars[i].name, name)) return &vars[i];
+    return NULL;
+}
+
+static bool ns_in_chain(int from_ns, int target) {
+    for (int id = from_ns; id >= 0; id = id > 0 ? TU->namespaces[id].parent : -1)
+        if (id == target) return true;
+    return false;
+}
+
+static CppVar *var_lookup_scoped(const char *name) {
+    if (name[0] == ':' && name[1] == ':') return var_lookup_exact(name + 2);
+    if (strstr(name, "::")) return var_lookup_exact(name);
+    CppVar *v = var_lookup_exact(name);
+    if (v) return v;
+    char fullname[384];
+    for (int ns = cur_fn_ns; ns > 0; ns = TU->namespaces[ns].parent) {
+        char path[256];
+        cpp_ns_path(TU, ns, path, sizeof(path), false);
+        snprintf(fullname, sizeof(fullname), "%s::%s", path, name);
+        v = var_lookup_exact(fullname);
+        if (v) return v;
+    }
+    for (int u = 0; u < nactive_usings; u++) {
+        if (active_usings[u].is_namespace && active_usings[u].target_ns > 0) {
+            char path[256];
+            cpp_ns_path(TU, active_usings[u].target_ns, path, sizeof(path), false);
+            snprintf(fullname, sizeof(fullname), "%s::%s", path, name);
+            v = var_lookup_exact(fullname);
+            if (v) return v;
+        } else if (!active_usings[u].is_namespace) {
+            const char *last = active_usings[u].qname;
+            for (const char *q = last; *q; q++)
+                if (q[0] == ':' && q[1] == ':') last = q + 2;
+            if (!strcmp(last, name)) {
+                v = var_lookup_exact(active_usings[u].qname);
+                if (v) return v;
+            }
+        }
+    }
+    return var_lookup(name); /* legacy any-namespace fallback */
+}
+
+static int64_t const_lookup_scoped(const char *name, bool *found) {
+    *found = false;
+    if (name[0] == ':' && name[1] == ':') name += 2;
+    if (!strstr(name, "::")) {
+        for (int ns = cur_fn_ns; ns >= 0; ns = ns > 0 ? TU->namespaces[ns].parent : -1) {
+            for (int i = 0; i < TU->nconst; i++)
+                if (TU->consts[i].ns_id == ns && !strcmp(TU->consts[i].name, name)) {
+                    *found = true;
+                    return TU->consts[i].value;
+                }
+        }
+        for (int u = 0; u < nactive_usings; u++) {
+            if (active_usings[u].is_namespace && active_usings[u].target_ns >= 0) {
+                for (int i = 0; i < TU->nconst; i++)
+                    if (TU->consts[i].ns_id == active_usings[u].target_ns &&
+                        !strcmp(TU->consts[i].name, name)) {
+                        *found = true;
+                        return TU->consts[i].value;
+                    }
+            } else if (!active_usings[u].is_namespace) {
+                for (int i = 0; i < TU->nconst; i++)
+                    if (!strcmp(TU->consts[i].name, active_usings[u].qname)) {
+                        *found = true;
+                        return TU->consts[i].value;
+                    }
+            }
+        }
+    }
+    return cpp_const_lookup(TU, name, found);
+}
+
 static bool const_eval_local(CppExpr *e, int64_t *out) {
     /* TU consts first (handled by caller fallback), then local const vars */
     if (!e) return false;
     if (e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) {
         bool found;
-        *out = cpp_const_lookup(TU, e->name, &found);
+        *out = const_lookup_scoped(e->name, &found);
         if (found) return true;
-        CppVar *v = var_lookup(e->name);
+        CppVar *v = var_lookup_scoped(e->name);
         if (v && v->const_known) {
             *out = v->const_value;
             return true;
@@ -901,7 +992,7 @@ static CppValue lower_lvalue(CppExpr *e) {
     switch (e->kind) {
     case CE_IDENT:
     case CE_SCOPE_IDENT: {
-        CppVar *v = var_lookup(e->name);
+        CppVar *v = var_lookup_scoped(e->name);
         if (v) {
             CppType t = v->type;
             uint16_t addr = v->is_global ? glob_addr(v->goff) : stack_addr(v->off);
@@ -918,7 +1009,7 @@ static CppValue lower_lvalue(CppExpr *e) {
             return make_lvalue(addr, t);
         }
         bool found;
-        cpp_const_lookup(TU, e->name, &found);
+        const_lookup_scoped(e->name, &found);
         if (found) cpp_die(e->line, "'%s' is a constant, not assignable", e->name);
         if (cur_this_struct >= 0 && !strstr(e->name, "::")) {
             CppStruct *s = &TU->structs[cur_this_struct];
@@ -1494,6 +1585,24 @@ static void vec_check_index(uint16_t addr, uint16_t idx, int line) {
     emit_label(ok);
 }
 
+static void collect_type_ns(const CppType *t, int *out, int *n, int maxout) {
+    if (*n >= maxout) return;
+    if (t->struct_id >= 0 && t->struct_id < TU->nstruct) {
+        int ns = TU->structs[t->struct_id].ns_id;
+        for (int i = 0; i < *n; i++)
+            if (out[i] == ns) return;
+        out[(*n)++] = ns;
+    }
+    if (t->ptr > 0) {
+        CppType e = *t;
+        e.ptr--;
+        collect_type_ns(&e, out, n, maxout);
+    } else if (t->ndims > 0) {
+        CppType e = elem_type(t);
+        collect_type_ns(&e, out, n, maxout);
+    }
+}
+
 static CppValue lower_call(CppExpr *e) {
     CppExpr *callee = e->a;
     if (callee->kind == CE_MEMBER) {
@@ -1922,19 +2031,113 @@ static CppValue lower_call(CppExpr *e) {
         argt[i] = v.type;
         if (v.lvalue) argt[i] = v.type;
     }
-    /* user function candidates */
+    /* user function candidates, namespace-tiered:
+     * qualified calls match exactly; unqualified calls prefer the
+     * enclosing-namespace chain, using-directives/declarations, then ADL
+     * (argument-type namespaces); legacy any-namespace match is the
+     * fallback only when no strict candidate exists. */
+    bool qualified_call = strstr(full, "::") != NULL;
+    char canon_full[512];
+    snprintf(canon_full, sizeof(canon_full), "%s", full);
+    if (qualified_call) {
+        const char *last = full;
+        for (const char *q = full; *q; q++)
+            if (q[0] == ':' && q[1] == ':') last = q + 2;
+        if (last != full) {
+            char prefix[256];
+            size_t plen = (size_t)(last - full) - 2;
+            if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+            memcpy(prefix, full, plen);
+            prefix[plen] = '\0';
+            int pns = cpp_ns_resolve(TU, prefix, cur_fn_ns);
+            if (pns >= 0) {
+                char path[256];
+                cpp_ns_path(TU, pns, path, sizeof(path), false);
+                if (path[0]) snprintf(canon_full, sizeof(canon_full), "%s::%s", path, last);
+                else snprintf(canon_full, sizeof(canon_full), "%s", last);
+            } else if (full[0] == ':' && full[1] == ':') {
+                snprintf(canon_full, sizeof(canon_full), "%s", full + 2);
+            }
+        }
+    }
+    int adl_ns[32];
+    int nadl = 0;
+    for (int i = 0; i < e->nargs; i++) collect_type_ns(&argt[i], adl_ns, &nadl, 32);
+    /* visibility predicate via a small local macro-like inline check */
+    bool any_strict = false;
+    for (int pass = 0; pass < 2 && !any_strict; pass++) {
+        for (int i = 0; i < TU->nfn; i++) {
+            CppFunction *fn = &TU->fns[i];
+            if (fn->is_method || strcmp(fn->name, plain)) continue;
+            if (qualified_call) {
+                char fname[512];
+                if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
+                else snprintf(fname, sizeof(fname), "%s", fn->name);
+                /* anonymous-namespace members are found as if in the parent */
+                if (!strcmp(fname, canon_full)) { any_strict = true; break; }
+                char alt[512];
+                snprintf(alt, sizeof(alt), "%s", fname);
+                if (!strcmp(alt, canon_full)) { any_strict = true; break; }
+                continue;
+            }
+            bool vis = ns_in_chain(cur_fn_ns, fn->ns_id);
+            for (int u = 0; u < nactive_usings && !vis; u++) {
+                if (active_usings[u].is_namespace && active_usings[u].target_ns == fn->ns_id)
+                    vis = true;
+                else if (!active_usings[u].is_namespace) {
+                    const char *dq = active_usings[u].qname;
+                    const char *dlast = dq;
+                    for (const char *q = dq; *q; q++)
+                        if (q[0] == ':' && q[1] == ':') dlast = q + 2;
+                    if (!strcmp(dlast, plain)) {
+                        char dprefix[256];
+                        size_t dplen = dlast == dq ? 0 : (size_t)(dlast - dq) - 2;
+                        if (dplen >= sizeof(dprefix)) dplen = sizeof(dprefix) - 1;
+                        memcpy(dprefix, dq, dplen);
+                        dprefix[dplen] = '\0';
+                        if (!strcmp(dprefix, fn->ns)) vis = true;
+                    }
+                }
+            }
+            for (int a = 0; a < nadl && !vis; a++)
+                if (adl_ns[a] == fn->ns_id) vis = true;
+            if (vis) { any_strict = true; break; }
+        }
+        (void)pass;
+    }
     CppFunction *best = NULL;
     int best_score = 1 << 28;
     for (int i = 0; i < TU->nfn; i++) {
         CppFunction *fn = &TU->fns[i];
-        if (strcmp(fn->name, plain)) continue;
-        /* namespace match: qualified call must match fn ns, plain call matches
-         * any ns (using-directives are flattened at parse time) */
-        if (strstr(full, "::") && strcmp(full, fn->ns[0] ? fn->ns : "")) {
+        if (fn->is_method || strcmp(fn->name, plain)) continue;
+        if (qualified_call) {
             char fname[512];
             if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
             else snprintf(fname, sizeof(fname), "%s", fn->name);
-            if (strcmp(fname, full)) continue;
+            if (strcmp(fname, canon_full)) continue;
+        } else if (any_strict) {
+            bool vis = ns_in_chain(cur_fn_ns, fn->ns_id);
+            for (int u = 0; u < nactive_usings && !vis; u++) {
+                if (active_usings[u].is_namespace && active_usings[u].target_ns == fn->ns_id)
+                    vis = true;
+                else if (!active_usings[u].is_namespace) {
+                    const char *dq = active_usings[u].qname;
+                    const char *dlast = dq;
+                    for (const char *q = dq; *q; q++)
+                        if (q[0] == ':' && q[1] == ':') dlast = q + 2;
+                    if (!strcmp(dlast, plain)) {
+                        char dprefix[256];
+                        size_t dplen = dlast == dq ? 0 : (size_t)(dlast - dq) - 2;
+                        if (dplen >= sizeof(dprefix)) dplen = sizeof(dprefix) - 1;
+                        memcpy(dprefix, dq, dplen);
+                        dprefix[dplen] = '\0';
+                        if (!strcmp(dprefix, fn->ns)) vis = true;
+                    }
+                }
+            }
+            for (int a = 0; a < nadl && !vis; a++)
+                if (adl_ns[a] == fn->ns_id) vis = true;
+            if (!vis) continue;
         }
         int min_args = fn->nparams;
         while (min_args > 0 && fn->params[min_args - 1].deflt) min_args--;
@@ -2100,7 +2303,7 @@ static CppValue lower_expr(CppExpr *e) {
         return make_value(str_addr(e->name, e->slen), e->type);
     case CE_IDENT:
     case CE_SCOPE_IDENT: {
-        CppVar *v = var_lookup(e->name);
+        CppVar *v = var_lookup_scoped(e->name);
         if (v) {
             CppValue lv = lower_lvalue(e);
             if (lv.type.ndims > 0) {
@@ -2113,7 +2316,7 @@ static CppValue lower_expr(CppExpr *e) {
             return make_value(w, lv.type);
         }
         bool found;
-        int64_t cv = cpp_const_lookup(TU, e->name, &found);
+        int64_t cv = const_lookup_scoped(e->name, &found);
         if (found) return make_value(const_int(cv), cpp_type_scalar(TY_I32));
         if (cur_this_struct >= 0 && !strstr(e->name, "::")) {
             /* unqualified member field of the enclosing struct */
@@ -2923,6 +3126,36 @@ static void lower_stmt(CppStmt *s) {
         node(OP_RET, 0, 0, w, WIRE_NONE, 0);
         return;
     }
+    case CS_USING: {
+        if (nactive_usings < 64) {
+            ActiveUsing *au = &active_usings[nactive_usings++];
+            au->is_namespace = s->using_is_namespace;
+            au->target_ns = cpp_ns_resolve(TU, s->using_qname, cur_fn_ns);
+            snprintf(au->qname, sizeof(au->qname), "%s", s->using_qname);
+            if (!s->using_is_namespace && au->target_ns >= 0) {
+                /* canonicalize a using-declaration target when it resolves
+                 * fully as a namespace path plus a final symbol segment */
+                const char *last = s->using_qname;
+                for (const char *q = last; *q; q++)
+                    if (q[0] == ':' && q[1] == ':') last = q + 2;
+                if (last != s->using_qname) {
+                    char prefix[192];
+                    size_t plen = (size_t)(last - s->using_qname) - 2;
+                    if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+                    memcpy(prefix, s->using_qname + (s->using_qname[0] == ':' ? 2 : 0),
+                           plen - (s->using_qname[0] == ':' ? 2 : 0));
+                    prefix[plen - (s->using_qname[0] == ':' ? 2 : 0)] = '\0';
+                    int pns = cpp_ns_resolve(TU, prefix, cur_fn_ns);
+                    if (pns >= 0) {
+                        char path[256];
+                        cpp_ns_path(TU, pns, path, sizeof(path), false);
+                        snprintf(au->qname, sizeof(au->qname), "%s::%s", path, last);
+                    }
+                }
+            }
+        }
+        return;
+    }
     case CS_LABEL:
         return;
     default:
@@ -2937,12 +3170,7 @@ static void push_global_vars(void) {
         char full[384];
         if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
         else snprintf(full, sizeof(full), "%s", g->name);
-        if (strcmp(full, g->name)) {
-            CppVar *v = var_push(full, g->type);
-            v->is_global = true;
-            v->goff = g->off;
-        }
-        CppVar *v = var_push(g->name, g->type);
+        CppVar *v = var_push(full, g->type);
         v->is_global = true;
         v->goff = g->off;
         int64_t cv;
@@ -3004,6 +3232,17 @@ static void lower_function(CppFunction *fn) {
     cur_is_main = is_main;
     (void)cur_is_main;
     cur_core_uses_vector = false;
+    cur_fn_ns = fn->ns_id;
+    nactive_usings = 0;
+    for (int u = 0; u < TU->nusing && nactive_usings < 64; u++) {
+        if (!ns_in_chain(cur_fn_ns, TU->usings[u].in_ns)) continue;
+        ActiveUsing *au = &active_usings[nactive_usings++];
+        au->is_namespace = TU->usings[u].is_namespace;
+        au->target_ns = TU->usings[u].is_namespace
+                            ? cpp_ns_resolve(TU, TU->usings[u].qname, TU->usings[u].in_ns)
+                            : -1;
+        snprintf(au->qname, sizeof(au->qname), "%s", TU->usings[u].qname);
+    }
     c->start_node = g_cf.node_count;
     nvars = 0;
     nscopes = 0;
