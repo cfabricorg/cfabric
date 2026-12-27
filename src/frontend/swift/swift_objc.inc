@@ -329,6 +329,68 @@ static void sw_foundation_label(SwiftParser *p, const char *name) {
     sw_expect_sym(p, ":");
 }
 
+static SwVal sw_owned_calendar_object(SwiftParser *p, int kind, uint16_t obj, int line) {
+    sw_require_objc(obj, line);
+    SwVal value = {.type = sw_type_intern(p, kind, 0, 0), .n = 1, .w = {obj}};
+    sw_owned_result(p, value, line);
+    return value;
+}
+
+static SwVal sw_gregorian_calendar(SwiftParser *p, int line) {
+    sw_foundation_label(p, "identifier");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "gregorian");
+    sw_expect_sym(p, ")");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCalendar");
+    uint16_t cal = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    uint16_t id = sw_nsstring_object(p, sw_string_value(p, "gregorian", 9, line), line);
+    cal = sw_objc_send(p, NULL, "initWithCalendarIdentifier:", cal, &id, 1);
+    sw_objc_reference(p, id, 0);
+    return sw_owned_calendar_object(p, SW_T_CALENDAR, cal, line);
+}
+
+static SwVal sw_fixed_zone(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "secondsFromGMT");
+    SwVal offset = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    sw_expect_sym(p, ")");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSTimeZone");
+    uint16_t obj = sw_objc_send(p, "NSTimeZone", "timeZoneForSecondsFromGMT:", cls, offset.w, 1);
+    sw_objc_reference(p, obj, 1);
+    int zone = sw_type_intern(p, SW_T_TIME_ZONE, 0, 0);
+    SwVal value = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, zone), .n = 2,
+                   .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0), obj}};
+    sw_owned_result(p, value, line);
+    return value;
+}
+
+SwVal sw_calendar_zone(SwiftParser *p, SwVal cal, SwVal zone, int line) {
+    if (zone.type < 0 || p->types[zone.type].kind != SW_T_TIME_ZONE) sw_die(line, "expected TimeZone");
+    /* Calendar is a Swift value even though its backing object is mutable. */
+    uint16_t copy = sw_objc_send(p, NULL, "copy", cal.w[0], NULL, 0);
+    sw_objc_send(p, NULL, "setTimeZone:", copy, zone.w, 1);
+    return sw_owned_calendar_object(p, SW_T_CALENDAR, copy, line);
+}
+
+static SwVal sw_calendar_trigger(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "dateMatching");
+    SwVal components = sw_expr(p, 1);
+    if (components.type < 0 || p->types[components.type].kind != SW_T_DATE_COMPONENTS)
+        sw_die(line, "expected DateComponents");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "repeats");
+    SwVal repeats = sw_convert(p, sw_expr(p, 1), SW_TYPE_BOOL, line);
+    sw_expect_sym(p, ")");
+    uint16_t args[] = {components.w[0], repeats.w[0]};
+    sw_load_notifications(p, line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "UNCalendarNotificationTrigger");
+    uint16_t obj = sw_objc_send(p, "UNCalendarNotificationTrigger",
+                                "triggerWithDateMatchingComponents:repeats:", cls, args, 2);
+    sw_objc_reference(p, obj, 1);
+    return sw_owned_calendar_object(p, SW_T_NOTIFICATION_TRIGGER, obj, line);
+}
+
 SwVal sw_current_calendar(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "Calendar.current requires native macOS");
@@ -352,7 +414,7 @@ static uint16_t sw_nsdate(SwiftParser *p, SwVal value, int line) {
 /* NSCalendarUnit bit positions from CFCalendar.h. */
 static uint16_t sw_calendar_unit(SwiftParser *p, int line) {
     static const char *names[] = {[2] = "year", "month", "day", "hour", "minute", "second",
-                                  [13] = "weekOfYear"};
+                                  [13] = "weekOfYear", [20] = "calendar", [21] = "timeZone"};
     sw_expect_sym(p, ".");
     for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
         if (names[i] && !strcmp(names[i], p->lex.t.text)) {
@@ -378,6 +440,26 @@ static SwVal sw_calendar_member(SwiftParser *p, SwVal cal, const char *name, int
         SwVal value = {.type = sw_type_intern(p, SW_T_TIME_ZONE, 0, 0), .n = 1, .w = {zone}};
         sw_owned_result(p, value, line);
         return value;
+    }
+    if (!strcmp(name, "dateComponents")) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, "[");
+        uint16_t units = sw_const(0);
+        while (!sw_accept_sym(p, "]")) {
+            units = sw_node(OP_OR, FLAG_PURE, 0, units, sw_calendar_unit(p, line), WIRE_NONE, 0);
+            if (!sw_accept_sym(p, ",")) {
+                sw_expect_sym(p, "]");
+                break;
+            }
+        }
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "from");
+        SwVal date = sw_expr(p, 1);
+        sw_expect_sym(p, ")");
+        uint16_t args[] = {units, sw_nsdate(p, date, line)};
+        uint16_t obj = sw_objc_send(p, NULL, "components:fromDate:", cal.w[0], args, 2);
+        sw_objc_reference(p, obj, 1);
+        return sw_owned_calendar_object(p, SW_T_DATE_COMPONENTS, obj, line);
     }
     if (!strcmp(name, "dateInterval")) {
         sw_expect_sym(p, "(");

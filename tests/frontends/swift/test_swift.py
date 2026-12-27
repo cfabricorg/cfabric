@@ -1449,6 +1449,15 @@ content.title = "Hi"
 content.threadIdentifier = "test"
 content.userInfo = ["due": 2.5, "alert": "alarm"]
 content.sound = .default
+var calendar = Calendar(identifier: .gregorian)
+calendar.timeZone = TimeZone(secondsFromGMT: 3600)!
+let earlier = calendar
+calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+let date = Date(timeIntervalSince1970: 12345.0)
+print(earlier.component(.hour, from: date), calendar.component(.hour, from: date))
+let components = calendar.dateComponents([.calendar, .timeZone, .year, .month, .day, .hour, .minute, .second], from: date)
+let trigger: UNNotificationTrigger? = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+print(trigger != nil)
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);
@@ -1531,7 +1540,7 @@ void *testCenter(void) {
 """)
         r = compiler("-o", exe, swift, bridge)
         assert r.returncode == 0, r.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n1 sample 2\ntrue\n21\n"
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n1 sample 2\ntrue\n21\n4 3\ntrue\n"
 
 
 def check_native_singletons():

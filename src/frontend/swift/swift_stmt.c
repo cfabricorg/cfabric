@@ -2721,6 +2721,13 @@ assigned:
             (void)sw_accept_sym(p, ";");
             if (v->is_pending)
                 sw_die(name.line, "cannot assign to async let value '%s'", v->name);
+            if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_CALENDAR &&
+                !strcmp(path[0], "timeZone")) {
+                if (!v->is_var) sw_die(path_line, "cannot change an immutable calendar");
+                SwVal cal = sw_read_var(p, v);
+                sw_store_binding(p, cal, sw_calendar_zone(p, cal, value, path_line), path_line);
+                return;
+            }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_DATE_FORMATTER) {
                 sw_formatter_set(p, sw_read_var(p, v), path[0], value, path_line);
                 return;

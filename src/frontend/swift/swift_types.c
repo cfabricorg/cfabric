@@ -189,6 +189,10 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_USER_DEFAULTS, 0, 0);
     if (p->imports_notifications && !strcmp(name, "UNNotificationSettings"))
         return sw_type_intern(p, SW_T_NOTIFICATION_SETTINGS, 0, 0);
+    if (p->imports_notifications && (!strcmp(name, "UNNotificationTrigger") || !strcmp(name, "UNCalendarNotificationTrigger")))
+        return sw_type_intern(p, SW_T_NOTIFICATION_TRIGGER, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "DateComponents"))
+        return sw_type_intern(p, SW_T_DATE_COMPONENTS, 0, 0);
     if (p->imports_notifications && !strcmp(name, "UNMutableNotificationContent"))
         return sw_type_intern(p, SW_T_NOTIFICATION_CONTENT, 0, 0);
     if (p->imports_notifications && !strcmp(name, "UNUserNotificationCenter"))

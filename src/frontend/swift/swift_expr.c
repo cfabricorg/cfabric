@@ -3787,7 +3787,12 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_foundation_new(p, SW_T_NOTIFICATION_CONTENT, line);
         if (p->imports_foundation && !strcmp(tok.text, "DateFormatter") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_DATE_FORMATTER, line);
+        if (p->imports_notifications && !strcmp(tok.text, "UNCalendarNotificationTrigger") && !sw_find_var(p, tok.text))
+            return sw_calendar_trigger(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "TimeZone") && !sw_find_var(p, tok.text))
+            return sw_fixed_zone(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Calendar") && !sw_find_var(p, tok.text)) {
+            if (sw_accept_sym(p, "(")) return sw_gregorian_calendar(p, line);
             sw_expect_sym(p, ".");
             if (strcmp(p->lex.t.text, "current")) sw_die(line, "expected Calendar.current");
             sw_next(&p->lex);
