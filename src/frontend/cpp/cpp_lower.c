@@ -4400,8 +4400,13 @@ static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
                 CppValue v = lower_expr(args[ai]);
                 CppType pt = p->type;
                 uint16_t w = rvalue_of(v);
-                if (pt.ptr == 0 && pt.ndims == 0)
-                    w = convert_wire(w, &v.type, &pt, line);
+                {
+                    uint16_t dw;
+                    if (lambda_to_fnptr_designator(&v.type, &pt, &dw, line))
+                        w = dw;
+                    else if (pt.ptr == 0 && pt.ndims == 0)
+                        w = convert_wire(w, &v.type, &pt, line);
+                }
                 wires[nw] = w;
                 types[nw] = pt;
             }
@@ -8354,8 +8359,16 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
                 }
                 if (has_tpl)
                     ok = bind_tpl_pattern(pat, &argt[i], sb.types, sb.has_type, &synth);
-                else
+                else {
                     ok = arg_type_score(pat, &argt[i]) < 100;
+                    if (!ok && pat->fn_sig > 0 && pat->ptr > 0 &&
+                        argt[i].struct_id >= 0 && argt[i].ptr == 0 && !argt[i].is_ref) {
+                        /* captureless lambda converts to a function pointer */
+                        CppStruct *as9 = &TU->structs[argt[i].struct_id];
+                        if (!strncmp(as9->name, "__cf_lambda_", 12) && as9->nfields == 0)
+                            ok = true;
+                    }
+                }
             }
         }
         if (!ok) continue;
