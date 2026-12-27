@@ -2216,6 +2216,21 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
     if (init->kind == CE_INITLIST) {
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
             CppStruct *s = &TU->structs[type->struct_id];
+            if (s->is_tuple && init->nargs >= 2) {
+                CppExpr *a09 = init->args[0];
+                const char *an9 = NULL;
+                if (a09->kind == CE_IDENT || a09->kind == CE_SCOPE_IDENT) {
+                    an9 = a09->name;
+                    for (const char *q9 = an9; *q9; q9++)
+                        if (q9[0] == ':' && q9[1] == ':') an9 = q9 + 2;
+                }
+                if (an9 && !strcmp(an9, "allocator_arg")) {
+                    CppExpr shifted9 = *init;
+                    shifted9.args = init->args + 2;
+                    shifted9.nargs -= 2;
+                    init = &shifted9;
+                }
+            }
             if (init->nargs == 0) {
                 /* value-initialization: default ctor if one exists */
                 CppFunction *dctor9 = find_default_ctor(type->struct_id);
@@ -19255,6 +19270,20 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         if (init && init->kind == CE_CAST && init->a && init->a->kind == CE_INITLIST)
             init = init->a;
         bool init_is_list = init && init->kind == CE_INITLIST;
+        if ((strct->is_pair || strct->is_tuple) && ncargs >= 2) {
+            /* allocator-extended construction: (allocator_arg, alloc, elems...) */
+            CppExpr *a09 = cargs[0];
+            const char *an9 = NULL;
+            if (a09->kind == CE_IDENT || a09->kind == CE_SCOPE_IDENT) {
+                an9 = a09->name;
+                for (const char *q9 = an9; *q9; q9++)
+                    if (q9[0] == ':' && q9[1] == ':') an9 = q9 + 2;
+            }
+            if (an9 && !strcmp(an9, "allocator_arg")) {
+                cargs += 2;
+                ncargs -= 2;
+            }
+        }
         if ((strct->is_pair || strct->is_tuple) && ncargs >= 0) {
             zero_fill(addr, sz, line);
             bool elemwise = false;

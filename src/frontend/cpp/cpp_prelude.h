@@ -259,6 +259,8 @@ static const char cf_prelude_memory[] =
     "  T *allocate(unsigned long) { return (T *)0; }\n"
     "  void deallocate(T *, unsigned long) {}\n"
     "};\n"
+    "struct allocator_arg_t {};\n"
+    "static const allocator_arg_t allocator_arg;\n"
     "template <typename T> T *declare_reachable(T *p) { return p; }\n"
     "template <typename T> void declare_no_pointers(T *p, unsigned long n) { (void)p; (void)n; }\n"
     "template <typename T> void undeclare_no_pointers(T *p, unsigned long n) { (void)p; (void)n; }\n"
