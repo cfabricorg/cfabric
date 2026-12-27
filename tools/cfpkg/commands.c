@@ -2430,10 +2430,97 @@ static int hash_directory(CfPkgSha256 *ctx, const char *root, const DirList *ign
     return status;
 }
 
+/* Explicit package inputs use filename globs, never recursive discovery. */
+static int expand_input(const char *root, const char *pattern, DirList *files,
+                        char *error, size_t error_size) {
+    const char *name = base_name(pattern);
+    if (!strpbrk(name, "*?")) return dirlist_append(files, pattern);
+    size_t prefix = (size_t)(name - pattern);
+    char *relative = dup_text(pattern, prefix);
+    char *dir = relative ? join_path(root, relative) : NULL;
+    if (!dir) { free(relative); return -1; }
+    DIR *stream = opendir(dir);
+    int status = 0;
+    if (!stream && errno != ENOENT) {
+        snprintf(error, error_size, "cannot list '%s': %s", dir, strerror(errno));
+        status = -1;
+    }
+    struct dirent *entry;
+    while (stream && (entry = readdir(stream))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") ||
+            !wildcard_match(name, entry->d_name)) continue;
+        char *path = prefix ? join_path(relative, entry->d_name)
+                            : dup_text(entry->d_name, strlen(entry->d_name));
+        if (!path || dirlist_append(files, path) != 0) status = -1;
+        free(path);
+        if (status) break;
+    }
+    if (stream) closedir(stream);
+    free(relative);
+    free(dir);
+    return status;
+}
+
+static int hash_declared_inputs(CfPkgSha256 *ctx, const char *root,
+                                const CfPkgManifest *m, int watch,
+                                char *error, size_t error_size) {
+    DirList files = {0};
+    int status = -1;
+    if (dirlist_append(&files, cfpkg_manifest_name(root)) ||
+        (m->lib_path && dirlist_append(&files, m->lib_path)) ||
+        (m->build_script_path && dirlist_append(&files, m->build_script_path))) goto done;
+    for (size_t i = 0; i < m->bin_count; i++)
+        if (dirlist_append(&files, m->bins[i].path)) goto done;
+    for (size_t i = 0; i < m->input_count; i++)
+        if (expand_input(root, m->inputs[i], &files, error, error_size)) goto done;
+    dirlist_sort(&files);
+    sha_update_text(ctx, "cfpkg-inputs-v1");
+    for (size_t i = 0; i < files.count; i++) {
+        const char *rel = files.items[i];
+        if ((i && !strcmp(rel, files.items[i-1])) || !strcmp(rel, "cfpkg.lock")) continue;
+        char *path = join_path(root, rel);
+        if (!path) goto done;
+        struct stat st;
+        if (stat(path, &st) != 0) {
+            if (errno == ENOENT) { free(path); continue; }
+            snprintf(error, error_size, "cannot stat '%s': %s", path, strerror(errno));
+            free(path);
+            goto done;
+        }
+        if (!S_ISREG(st.st_mode)) { free(path); continue; }
+        sha_update_text(ctx, rel);
+        if (watch) sha_hash_stat(ctx, &st);
+        else {
+            CfPkgSha256 file;
+            unsigned char digest[32];
+            cfpkg_sha256_init(&file);
+            if (sha_hash_file(&file, path, error, error_size)) { free(path); goto done; }
+            cfpkg_sha256_final(&file, digest);
+            cfpkg_sha256_update(ctx, digest, sizeof(digest));
+        }
+        free(path);
+    }
+    status = 0;
+done:
+    dirlist_free(&files);
+    return status;
+}
+
 /* Prune literal package-relative paths before opening directories.
  * The ignore file itself remains an input, including in watch mode. */
 static int sha_hash_tree(CfPkgSha256 *ctx, const char *root, int watch,
                          char *error, size_t error_size) {
+    /* Scans also cover non-package paths such as build script output. */
+    CfPkgManifest *m = NULL;
+    char ignored[256];
+    if (load_manifest_at(root, &m, ignored, sizeof(ignored)) == 0) {
+        if (m->input_count) {
+            int result = hash_declared_inputs(ctx, root, m, watch, error, error_size);
+            cfpkg_manifest_free(m);
+            return result;
+        }
+        cfpkg_manifest_free(m);
+    }
     char *path = join_path(root, ".cfpkgignore");
     DirList ignore = {0};
     char *data = NULL;

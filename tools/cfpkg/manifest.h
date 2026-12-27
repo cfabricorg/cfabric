@@ -73,6 +73,8 @@ typedef struct CfPkgManifest {
     char *version;
     char *language;
     char *kind;
+    char **inputs;
+    size_t input_count;
     char **pkg_config;
     size_t pkg_config_count;
     char **frameworks;

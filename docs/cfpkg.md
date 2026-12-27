@@ -813,6 +813,14 @@ and trailing slashes are optional. Lines beginning with `#` are comments.
 Globs are unsupported. Keep all source inputs tracked. Changing
 `.cfpkgignore` itself invalidates the package fingerprint.
 
+For a package with a known set of sources, `[package]` can declare
+`inputs = ["v.mod", "lib/v3d/*.v"]`. This replaces the recursive scan and
+`.cfpkgignore` for lockfile, build and watch checks. Paths are relative to the
+package root. Only the filename can contain `*` or `?`. Directories are
+never traversed. The manifest, primary binary and library entries, and any
+explicit build script are always included. List every other input, including
+headers, embedded assets, extra sources and implicit build scripts.
+
 ## Build scripts
 
 `build.rs` is detected automatically, or configured with

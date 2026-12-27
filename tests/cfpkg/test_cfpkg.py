@@ -1783,6 +1783,31 @@ fn main() -> i32 {
             assert res.stdout == "wasm says 42\n", res.stdout
 
 
+def test_declared_inputs():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_project(root, simple_manifest() + '\ninputs = ["src/*.rs", "config.txt"]\n')
+        def build(expected):
+            res = run(["build"], cwd=root)
+            assert res.returncode == 0 and expected in res.stderr, res.stderr
+            return (root / "cfpkg.lock").read_text()
+        initial = build("Compiling")
+        (root / "unrelated.rs").write_text("outside")
+        assert build("Fresh") == initial
+        sibling = root / "src/other.rs"
+        sibling.write_text("first")
+        changed = build("Compiling")
+        assert changed != initial
+        before = sibling.stat()
+        sibling.write_text("other")
+        os.utime(sibling, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert build("Compiling") != changed
+        sibling.unlink()
+        assert build("Compiling") == initial
+        (root / "config.txt").write_text("new")
+        assert build("Compiling") != initial
+
+
 def test_ignored_build_outputs():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -5530,6 +5555,7 @@ def main():
         test_check_features,
         test_test_harness,
         test_targets_wasm_and_verilog,
+        test_declared_inputs,
         test_ignored_build_outputs,
         test_cache_lockfile_and_dep_rebuild,
         test_graph_and_check_cache,

@@ -220,7 +220,7 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
     }
     const CfPkgTomlValue *package = package_entry->value;
     static const char *allowed[] = {"name", "version", "language", "kind",
-                                    "build", "toolchain", "pkg-config", "frameworks", NULL};
+                                    "build", "toolchain", "pkg-config", "frameworks", "inputs", NULL};
     for (size_t i = 0; i < package->as.table.count; i++) {
         CfPkgTomlEntry *entry = &package->as.table.entries[i];
         int ok = 0;
@@ -235,6 +235,25 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
             fail(ctx, entry->line, entry->column,
                  "unknown key 'package.%.*s'", (int)entry->key_len, entry->key);
             return 0;
+        }
+    }
+    CfPkgTomlEntry *inputs = find_entry(package, "inputs");
+    if (inputs) {
+        if (!extract_string_array(ctx, inputs->value, "package.inputs",
+                                  &manifest->inputs, &manifest->input_count)) return 0;
+        if (!manifest->input_count) {
+            fail(ctx, inputs->line, inputs->column, "package.inputs cannot be empty");
+            return 0;
+        }
+        for (size_t i = 0; i < manifest->input_count; i++) {
+            const char *path = manifest->inputs[i];
+            const char *wild = strpbrk(path, "*?");
+            if (!valid_relative_path(path) || strpbrk(path, ":\\") ||
+                (wild && strchr(wild, '/')) || strstr(path, "**")) {
+                fail(ctx, inputs->line, inputs->column,
+                     "package.inputs requires relative paths with wildcards only in filenames");
+                return 0;
+            }
         }
     }
     int pkg_line = package_entry->line;
@@ -1592,6 +1611,8 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     free(manifest->version);
     free(manifest->language);
     free(manifest->kind);
+    for (size_t i = 0; i < manifest->input_count; i++) free(manifest->inputs[i]);
+    free(manifest->inputs);
     for (size_t i = 0; i < manifest->pkg_config_count; i++)
         free(manifest->pkg_config[i]);
     free(manifest->pkg_config);
