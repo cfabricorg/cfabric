@@ -10705,6 +10705,21 @@ print(entries.filter(keys.contains).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_reversed_enumerated():
+    source = r"""let names = ["a","b","c"]
+let indexed = names.enumerated().reversed()
+for (i, name) in indexed where i != 1 { print(i, name) }
+let pairs = Array(indexed)
+print(pairs[1].offset, pairs[1].element)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 c\n0 a\n1 b\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14201,6 +14216,7 @@ def run_fast_tier(s2_cases):
     check_empty_constructor()
     check_lazy_filter_path()
     check_set_contains_function()
+    check_reversed_enumerated()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -3255,23 +3255,37 @@ static SwVal sw_decode_utf8_view(SwiftParser *p, int line);
 
 SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {
     SwType type = p->types[view.type];
+    int enumerated = p->types[type.ref].kind == SW_T_ENUMERATED;
     int width = sw_type_nvals(p, type.inner);
-    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, view.w[1], sw_const(width), WIRE_NONE, 0);
+    int result = type.ref;
+    if (enumerated) {
+        int types[] = {SW_TYPE_INT, type.inner};
+        char labels[][48] = {"offset", "element"};
+        result = sw_array_type(p, sw_tuple_type(p, types, labels, 2, line), line);
+    }
+    int stride = width + enumerated;
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, view.w[1], sw_const(stride), WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0), line);
     unsigned offset = sw_new_slot(p->core);
     sw_write_slot(offset, sw_const(0));
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t pos = sw_read_slot(offset);
-    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, words), WIRE_NONE, WIRE_NONE, done);
-    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(width), WIRE_NONE, 0);
-    uint16_t from = sw_node(OP_SUB, FLAG_PURE, 0, words, next, WIRE_NONE, 0);
-    sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, pos, line),
-                          sw_array_elem_addr(p, view.w[0], from, line), sw_const(width), line);
+    sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, view.w[1]), WIRE_NONE, WIRE_NONE, done);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(1), WIRE_NONE, 0);
+    uint16_t from = sw_node(OP_SUB, FLAG_PURE, 0, view.w[1], next, WIRE_NONE, 0);
+    uint16_t dst = sw_node(OP_MUL, FLAG_PURE, 0, pos, sw_const(stride), WIRE_NONE, 0);
+    uint16_t src = sw_node(OP_MUL, FLAG_PURE, 0, from, sw_const(width), WIRE_NONE, 0);
+    if (enumerated) {
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_array_elem_addr(p, base, dst, line), WIRE_NONE, from, 0);
+        dst = sw_node(OP_ADD, FLAG_PURE, 0, dst, sw_const(1), WIRE_NONE, 0);
+    }
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, dst, line),
+                          sw_array_elem_addr(p, view.w[0], src, line), sw_const(width), line);
     sw_write_slot(offset, next);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    return (SwVal){.type = type.ref, .n = 2, .w = {base, view.w[1]}};
+    return (SwVal){.type = result, .n = 2, .w = {base, view.w[1]}};
 }
 
 SwVal sw_primary(SwiftParser *p) {
@@ -5424,7 +5438,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[v.type].kind == SW_T_VALUE_SLICE) && !strcmp(field, "reversed")) {
+                            p->types[v.type].kind == SW_T_VALUE_SLICE || p->types[v.type].kind == SW_T_ENUMERATED) && !strcmp(field, "reversed")) {
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
             if (v.n == 3) v = sw_rebase_slice(p, v, line);

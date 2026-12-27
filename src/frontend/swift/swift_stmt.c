@@ -1526,6 +1526,7 @@ void sw_for(SwiftParser *p) {
     int slice = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUE_SLICE;
     int enumerated = iter.type >= 0 && p->types[iter.type].kind == SW_T_ENUMERATED;
     int backwards = iter.type >= 0 && p->types[iter.type].kind == SW_T_REVERSED_ARRAY;
+    if (backwards && p->types[p->types[iter.type].ref].kind == SW_T_ENUMERATED) enumerated = 1;
     int typed = backwards || enumerated || dict || slice || (iter.type >= 0 && (p->types[iter.type].kind == SW_T_VALUE_ARRAY ||
                                    p->types[iter.type].kind == SW_T_SET));
     int text = sw_is_string(p, iter.type) || (iter.type >= 0 && p->types[iter.type].kind == SW_T_SUBSTRING);
@@ -1587,7 +1588,7 @@ void sw_for(SwiftParser *p) {
                 char labels[][48] = {"offset", "element"};
                 type = sw_tuple_type(p, types, labels, 2, line);
                 memmove(item.w + 1, item.w, item.n * sizeof(item.w[0]));
-                item.w[0] = idx;
+                item.w[0] = source;
                 item.n++;
                 item.type = type;
             }
