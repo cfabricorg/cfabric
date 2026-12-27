@@ -21,7 +21,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | MIPS | **MIPS32**, **PlayStation 1**, **Nintendo 64** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)); the PS1 flavour is little-endian MIPS I and emits PS-X EXE (see [`ps1-target.md`](ps1-target.md)); the N64 flavour is big-endian MIPS III and emits a cartridge ROM (see [`n64-target.md`](n64-target.md)) |
 | s390x | **s390x (Linux and z/OS)** | experimental - ELF64 objects and linking for Linux and simulated z/OS, integer subset (see [`s390x-target.md`](s390x-target.md)) |
 | SPARC32 / SPARC64 | - | not started |
-| LoongArch | - | not started |
+| LoongArch | **LoongArch64** | [LA64 LP64D](loongarch64-target.md), QEMU virt images, standalone Linux executables and ELF64 objects |
 | OpenRISC | **OpenRISC 1000 (or1k)** | experimental - bare-metal, FP, object output, atomics (see [`or1k-target.md`](or1k-target.md)) |
 | AVR | **AVR5 (ATmega328P)** | [Raw flash and Intel HEX firmware](avr-target.md), tested on QEMU |
 | RX | - | not started |
@@ -174,8 +174,7 @@ reports.
    atomics).
 4. **OpenRISC 1000** - done for the first pass (bare-metal, FP, object
    output, atomics); **s390x** - done for the first pass (Linux/z/OS ELF64
-   images and objects, EBCDIC literals); next **MIPS64, PPC64, SPARC32/64,
-   LoongArch64**.
+   images and objects, EBCDIC literals); next **MIPS64, PPC64, SPARC32/64**.
 5. **SH4** and the legacy targets only when a concrete use case appears.
 
 ## Adding a target - the checklist
