@@ -516,6 +516,7 @@ typedef struct {
     unsigned func_count;
     unsigned empty_callback_core[MAX_CALL_ARGS + 1];
     SwSave pending_noop[SW_MAX_TYPES];
+    unsigned predicate_core[2];
     SwGeneric generics[SW_MAX_GENERICS];
     int generic_count;
     /* S8a: monomorphized generic function instances, memoized by

@@ -122,6 +122,18 @@ void swift_compile_pipeline(const char *source, const char *path) {
             sw_die(pr->existential_line, "protocol '%s' has associated types and cannot be used as an existential type", pr->name);
     }
     sw_validate_all_conformers(&p);
+    /* Constant predicates share one implementation per result. */
+    for (int truth = 0; truth < 2; truth++) {
+        if (!p.predicate_core[truth]) continue;
+        IPCore *core = &g_cf.cores[p.predicate_core[truth]];
+        cf_reset_core(core);
+        snprintf(core->name, sizeof(core->name), "__swift_predicate_%d", truth);
+        core->is_defined = core->is_static = true;
+        core->ret_type = (CType){.base = TY_I64};
+        core->start_node = g_cf.node_count;
+        sw_node(OP_RET, 0, 0, sw_const(truth), WIRE_NONE, WIRE_NONE, 0);
+        core->end_node = g_cf.node_count;
+    }
     sw_actor_discover_instances(&p);
     int defer_dispatch = 0;
     for (int i = 0; i < p.generic_count; i++)

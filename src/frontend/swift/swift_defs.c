@@ -3,6 +3,7 @@
 
 
 static void sw_expect_word(SwiftParser *p, const char *word);
+static void sw_skip_parameters(SwiftParser *p);
 
 static int sw_encoding_protocol(const char *name) {
     return !strcmp(name, "Codable") || !strcmp(name, "Encodable");
@@ -823,7 +824,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             m->body_pos = p->lex.pos;
             m->body_line = p->lex.line;
             m->body_tok = p->lex.t;
-            sw_expect_sym(p, "(");
+            sw_skip_parameters(p);
             sw_parse_generic_skip(p);
             continue;
         }
@@ -1072,8 +1073,6 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     sd->pending_layout = sd->laying_out = 0;
     p->type_scope = outer;
 }
-
-static void sw_skip_parameters(SwiftParser *p);
 
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
@@ -1439,7 +1438,7 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
         SwFunc *m = &sd->methods[sd->nmethods++];
         sw_store_callable(m, mname, g_cf.core_count++, NULL, NULL, 0, 0, 0);
         m->is_mutating = is_mutating;
-        sw_expect_sym(p, "(");
+        sw_skip_parameters(p);
         while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
             sw_next(&p->lex);
         sw_skip_block(p);
@@ -1733,6 +1732,18 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_next(&p->lex);
                 sw_expect_sym(p, "(");
                 sw_expect_sym(p, ")");
+            } else if (defaults && !is_inout && param.kind == SW_T_CALLBACK &&
+                       !param.ref && param.inner == SW_TYPE_BOOL && sw_accept_sym(p, "{")) {
+                if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "true") && strcmp(p->lex.t.text, "false")))
+                    sw_die(line, "expected a Boolean literal in the default predicate");
+                int truth = !strcmp(p->lex.t.text, "true");
+                if (!p->predicate_core[truth]) {
+                    if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
+                    p->predicate_core[truth] = g_cf.core_count++;
+                }
+                defaults->default_int[nparams] = p->predicate_core[truth];
+                sw_next(&p->lex);
+                sw_expect_sym(p, "}");
             } else if (defaults && allow_effects && (labels || sw_is_actor(p, p->type_scope)) &&
                        param.kind == SW_T_CALLBACK && p->types[param.inner].kind == SW_T_EFFECT_RESULT &&
                        p->types[param.inner].ref == SW_ASYNC &&
@@ -2304,7 +2315,7 @@ static void sw_defer_class_member(SwiftParser *p, SwFunc *m, const char *name, i
     m->body_pos = p->lex.pos;
     m->body_line = p->lex.line;
     m->body_tok = p->lex.t;
-    sw_expect_sym(p, "(");
+    sw_skip_parameters(p);
     while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
         sw_next(&p->lex);
     sw_skip_block(p);

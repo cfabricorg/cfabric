@@ -2405,6 +2405,19 @@ print(String(slice))
     r = compiler("--lang=swift", "-e", 'let s = "a"; let a = ["a"]; print(a[s.startIndex])')
     assert r.returncode != 0 and "requires an Int" in r.stderr, r.stderr
 
+def check_default_predicate():
+    source = r"""struct Store {
+    func accepted(valid: @escaping @Sendable () -> Bool = { true }) -> Bool { valid() }
+}
+final class Test {
+    func accepts(_ valid: () -> Bool = { false }) -> Bool { valid() }
+}
+print(Store().accepted(), Test().accepts())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5442,6 +5455,7 @@ def run_fast_tier(s2_cases):
     check_actor_string_fields()
     check_record_field_calls()
     check_string_index()
+    check_default_predicate()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
