@@ -3169,7 +3169,7 @@ static uint16_t io_rdbuf_slot_addr(const char *sname, int line) {
 }
 
 static void io_printf(uint16_t *aws, CppType *ats, int n, int line) {
-    if (!io_redir_active) {
+    if (!io_redir_active || (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL))) {
         emit_extern_call("printf", aws, ats, n, line);
         return;
     }
