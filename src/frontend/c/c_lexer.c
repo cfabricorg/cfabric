@@ -2974,6 +2974,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
 
     if (g_cf.objc_mode) {
         DEFINE_MACRO("__OBJC__", "1");
+        DEFINE_MACRO("NSUTF8StringEncoding", "4UL");
         DEFINE_MACRO("nil", "((void *)0)");
         cf_pp_emit_str("typedef void *id; typedef void *Class; typedef void *SEL; "
                        "typedef void NSString; typedef void NSNumber; "

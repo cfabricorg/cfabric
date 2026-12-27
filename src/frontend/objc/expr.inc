@@ -22,20 +22,40 @@ static void objc_identifier(char *buf, size_t size) {
     cf_token_pos++;
 }
 
+/* A selector literal has the same keywords as a send, without expressions. */
+static unsigned objc_selector(char *selector, size_t size, ExprVal *args) {
+    unsigned count = 0;
+    size_t used = 0;
+    do {
+        objc_identifier(selector + used, size - used);
+        if (peek_kind() != TOK_COLON) {
+            if (count) cf_die(cur_line(), "expected ':' after Objective-C keyword");
+            break;
+        }
+        cf_token_pos++;
+        used = strlen(selector);
+        if (used + 1 >= size) cf_die(cur_line(), "Objective-C selector too long");
+        selector[used++] = ':';
+        selector[used] = 0;
+        if (args) {
+            if (count == MAX_CALL_ARGS - 2) cf_die(cur_line(), "too many Objective-C arguments");
+            args[count] = synth_assign();
+        }
+        count++;
+    } while (peek_kind() == TOK_IDENT);
+    return count;
+}
+
 static ExprVal objc_expression(void) {
     char cls[64] = "", selector[128] = "";
-    ExprVal args[3];
-    bool has_arg = false;
+    ExprVal args[MAX_CALL_ARGS];
+    unsigned count;
     if (peek_kind() == TOK_OBJC_AT) {
         cf_token_pos++;
         if (peek_kind() == TOK_IDENT && cf_str_eq(tok_name(cur_tok()), CF_STR_LIT("selector"))) {
             cf_token_pos++;
             expect_tok(TOK_LPAREN, "'(' after @selector");
-            objc_identifier(selector, sizeof(selector) - 1);
-            if (peek_kind() == TOK_COLON) {
-                cf_token_pos++;
-                strcat(selector, ":");
-            }
+            objc_selector(selector, sizeof(selector), NULL);
             expect_tok(TOK_RPAREN, "')' after selector");
             return objc_lookup("sel_registerName", selector);
         }
@@ -44,7 +64,7 @@ static ExprVal objc_expression(void) {
         strcpy(selector, "stringWithUTF8String:");
         args[0] = objc_lookup("objc_getClass", cls);
         args[2] = synth_postfix(NULL, false);
-        has_arg = true;
+        count = 1;
     } else {
         expect_tok(TOK_LBRACK, "'[' before message");
         if (peek_kind() == TOK_IDENT &&
@@ -56,17 +76,11 @@ static ExprVal objc_expression(void) {
             args[0] = synth_assign();
             if (!args[0].type.ptr_depth) cf_die(cur_line(), "expected Objective-C object receiver");
         }
-        objc_identifier(selector, sizeof(selector) - 1);
-        if (peek_kind() == TOK_COLON) {
-            cf_token_pos++;
-            strcat(selector, ":");
-            args[2] = synth_assign();
-            has_arg = true;
-        }
+        count = objc_selector(selector, sizeof(selector), args + 2);
         expect_tok(TOK_RBRACK, "']' after Objective-C message");
     }
     const CfObjcMethod *method = cf_objc_method(selector, *cls ? cls : NULL);
-    if (!method || strlen(method->arguments) != (size_t)has_arg)
+    if (!method || strlen(method->arguments) != count)
         cf_die(cur_line(), "unsupported Objective-C selector '%s'", selector);
     args[1] = objc_lookup("sel_registerName", selector);
     return objc_call(cf_objc_dispatch(method), args);

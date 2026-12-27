@@ -55,7 +55,7 @@ Use a separate Clang invocation for special compilation flags such as
 
 The C parser handles C declarations and expressions. Objective-C support
 includes `id`, `Class`, `SEL`, `nil`, `NSInteger`, `NSUInteger`, nested
-messages, UTF-8 string literals, zero- and one-argument selectors, and
+messages, UTF-8 string literals, multi-part selectors and `@selector(...)`, and
 `@autoreleasepool`. Pool cleanup covers fallthrough, return, break and
 continue. Labels and goto inside pools are rejected.
 
@@ -67,7 +67,7 @@ check the dynamic class of an instance receiver.
 | Receiver | Supported messages |
 | --- | --- |
 | NSString class | `alloc`, `stringWithUTF8String:` |
-| NSString instance | `length`, `UTF8String`, `substringFromIndex:`, `stringByAppendingString:` |
+| NSString instance | `initWithBytes:length:encoding:`, `length`, `lengthOfBytesUsingEncoding:`, `UTF8String`, `uppercaseString`, `lowercaseString`, `stringByReplacingOccurrencesOfString:withString:`, `substringFromIndex:`, `stringByAppendingString:` |
 | NSNumber class | `numberWithLong:`, `numberWithDouble:` |
 | NSNumber instance | `longValue`, `doubleValue` |
 | Objects | `description`, `retain`, `release`, `autorelease` |

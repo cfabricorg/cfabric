@@ -48,6 +48,20 @@ OBJC
 [ "$("$cf" --objc-compiler=cfabric "$dir/native.m")" = '5 Hello! 42 3.25' ]
 "$cf" --objc-compiler=cfabric -c "$dir/native.m" -o "$dir/native.o"
 nm -u "$dir/native.o" | grep -q '_objc_msgSend'
+cat > "$dir/keywords.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+#include <stdio.h>
+int main(void) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:"a.b" length:3 encoding:NSUTF8StringEncoding];
+        NSString *r = [s stringByReplacingOccurrencesOfString:@"." withString:@"é"];
+        printf("%s %lu\n", [[r uppercaseString] UTF8String], [r lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+        [s release];
+        return @selector(initWithBytes:length:encoding:) != @selector(initWithBytes:length:encoding:);
+    }
+}
+OBJC
+[ "$("$cf" --objc-compiler=cfabric "$dir/keywords.m")" = 'AÉB 4' ]
 echo 'int main(void) { return [@"x" mystery]; }' > "$dir/bad.m"
 if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi
 grep -q 'unsupported Objective-C selector' "$dir/error"
