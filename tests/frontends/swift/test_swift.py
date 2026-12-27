@@ -5833,6 +5833,24 @@ FileHandle.standardOutput.write(data)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_signed64():
+    source = r"""func allocated(_ blocks: Int64, _ extra: Int) -> Int64? {
+    var bytes: Int64 = 0
+    bytes += blocks * 512
+    return bytes + Int64(extra)
+}
+print(allocated(10000000, -1)!)
+print(Int64.min, Int64.max)
+print(Int(Int64("-42")!))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5119999999\n-9223372036854775808 9223372036854775807\n-42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9056,6 +9074,7 @@ def run_fast_tier(s2_cases):
     check_calendar_locale()
     check_iso_style()
     check_custom_date()
+    check_signed64()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

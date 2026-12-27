@@ -1774,13 +1774,13 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 sw_lv_store_value(p, lv, sum, line);
                 return;
             }
-            if (lv.type == SW_TYPE_INT) {
+            if (lv.type == SW_TYPE_INT || (lv.type >= 0 && p->types[lv.type].kind == SW_T_INT64)) {
                 uint16_t a = sw_int_wire(p, lv, op, line);
-                SwVal rv = sw_convert(p, rhs, SW_TYPE_INT, line);
+                SwVal rv = sw_convert(p, rhs, lv.type, line);
                 uint16_t b = sw_int_wire(p, rv, op, line);
                 SwVal result;
                 memset(&result, 0, sizeof(result));
-                result.type = SW_TYPE_INT;
+                result.type = lv.type;
                 result.n = 1;
                 if (!strcmp(op, "+="))
                     result.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
