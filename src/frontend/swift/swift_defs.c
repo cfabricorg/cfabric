@@ -2147,6 +2147,8 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
     for (int i = 0; i < pr->nparents; i++) {
         SwProtocol *base = &p->protocols[pr->parents[i]];
         sw_resolve_parent(p, base);
+        pr->main_actor |= base->main_actor;
+        pr->class_only |= base->class_only;
         pr->inherits[pr->parents[i]] = 1;
         for (int j = 0; j < p->protocol_count; j++)
             pr->inherits[j] |= base->inherits[j];
@@ -2203,6 +2205,11 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
 static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_struct, SwClass *cd) {
     for (int i = 0; i < *count; i++) {
         SwProtocol *pr = &p->protocols[ids[i]];
+        if (pr->class_only && !cd) sw_die(pr->decl_line, "protocol '%s' requires a class", pr->name);
+        if (pr->main_actor) {
+            if (!cd) sw_die(pr->decl_line, "@MainActor conformance requires a class in this subset");
+            cd->main_actor = 1;
+        }
         if (cd && !strcmp(pr->name, "Equatable")) {
             if (!cd->equality_core) sw_die(pr->decl_line, "class '%s' requires static func ==", cd->name);
         } else if (!is_struct && (!strcmp(pr->name, "Equatable") || sw_encoding_protocol(pr->name)))
@@ -2884,8 +2891,14 @@ void sw_protocol_def(SwiftParser *p) {
     pr->decl_line = line;
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
-    if (sw_accept_sym(p, ":"))
-        sw_parse_proto_list(p, pr->parents, &pr->nparents, "protocol", pname, line);
+    pr->main_actor = p->main_actor_protocol;
+    p->main_actor_protocol = 0;
+    if (sw_accept_sym(p, ":")) {
+        pr->class_only = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "AnyObject");
+        if (pr->class_only) sw_next(&p->lex);
+        if (!pr->class_only || sw_accept_sym(p, ","))
+            sw_parse_proto_list(p, pr->parents, &pr->nparents, "protocol", pname, line);
+    }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
         sw_next(&p->lex);
         do {
@@ -4355,6 +4368,11 @@ int sw_native_decl(SwiftParser *p, int declare) {
             sw_die(p->lex.line, "@dynamicMemberLookup requires a non-generic struct");
         if (declare) p->dynamic_lookup = 1;
     }
+    if (isolated && !observable && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "protocol") &&
+        !(g_cf.cli_flags & CLI_VERILOG)) {
+        if (declare) p->main_actor_protocol = 1;
+        return 0;
+    }
     if (isolated || observable) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class") ||
             sw_current_def_is_generic_type(p) || (g_cf.cli_flags & CLI_VERILOG))
@@ -4710,6 +4728,8 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     IPCore *saved_core = p->core;
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
+    int saved_main_actor = p->in_main_actor;
+    p->in_main_actor = pr->main_actor;
     int saved_top = p->in_top_level;
     p->core = core;
     p->var_count = 0;
@@ -4741,6 +4761,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
     p->core = saved_core;
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
+    p->in_main_actor = saved_main_actor;
     p->in_top_level = saved_top;
 }
 

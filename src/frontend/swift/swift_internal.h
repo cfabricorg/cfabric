@@ -422,6 +422,7 @@ typedef struct {
     int nmethods;
     SwFunc methods[SW_MAX_PROTO_METHODS];
     int signature_end[SW_MAX_PROTO_METHODS];
+    int main_actor, class_only;
     int unresolved_line, decl_line, resolution, existential_line;
     int parents[SW_MAX_PROTOCOLS], nparents;
     unsigned char inherits[SW_MAX_PROTOCOLS];
@@ -596,7 +597,7 @@ typedef struct {
     uint32_t actor_done_label;
     int imports_foundation;
     int dynamic_lookup;
-    int main_actor_class, in_main_actor, observable_class;
+    int main_actor_class, main_actor_protocol, in_main_actor, observable_class;
     int imports_security;
     int imports_notifications, imports_observation, imports_power;
     int in_top_level;

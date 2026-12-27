@@ -724,6 +724,8 @@ SwFunc *sw_proto_default_impl(SwiftParser *p, SwFunc *orig, SwVal *args,
 
 SwVal sw_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
                            SwVal receiver, SwVal *args, unsigned nargs, int line) {
+    if (pr->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     int mi = sw_methods_find(pr->methods, pr->nmethods, req->name, (int)nargs);
     if (mi >= 0) req = &pr->methods[mi];
     SwFunc *orig_req = req;
@@ -970,6 +972,8 @@ SwVal sw_concrete_proto_call(SwiftParser *p, SwProtocol *pr, SwFunc *req,
 
 SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
                                    SwVal receiver, int line) {
+    if (pr->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     if (receiver.n != 2 || !sw_is_protocol(p, receiver.type))
         sw_die(line, "malformed protocol value");
     int n = sw_type_nvals(p, prop->type);
@@ -1077,6 +1081,8 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
 
 uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop,
                                       SwVal receiver, SwVal value, int line) {
+    if (pr->main_actor && !p->in_top_level && !p->in_main_actor)
+        sw_die(line, "access to @MainActor protocol '%s' requires main actor isolation", pr->name);
     if (receiver.n != 2 || !sw_is_protocol(p, receiver.type))
         sw_die(line, "malformed protocol value");
     int n = sw_type_nvals(p, prop->type);
