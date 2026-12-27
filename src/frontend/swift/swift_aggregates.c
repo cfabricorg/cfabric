@@ -654,7 +654,8 @@ uint16_t sw_utf8_next(uint16_t i, uint16_t lead) {
 
 /* Snapshot the first scalar before a mutable source can be overwritten. */
 SwVal sw_string_first(SwiftParser *p, SwVal value, int line) {
-    int type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+    int snapshot = sw_is_string(p, value.type);
+    int type = sw_type_intern(p, snapshot ? SW_T_CHARACTER : SW_T_SCALAR, 0, 0);
     int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
     uint16_t present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
                                value.w[1], sw_const(0), WIRE_NONE, 0);
@@ -670,7 +671,7 @@ SwVal sw_string_first(SwiftParser *p, SwVal value, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     value.w[1] = sw_read_slot(count);
     present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, value.w[1], sw_const(0), WIRE_NONE, 0);
-    SwVal copy = sw_materialize_field_payload(p, value, type, line);
+    SwVal copy = snapshot ? sw_materialize_field_payload(p, value, type, line) : value;
     return (SwVal){.type = optional, .n = 3, .w = {present, copy.w[0], copy.w[1]}};
 }
 
@@ -1501,7 +1502,7 @@ static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
         uint16_t dir = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, a.w[2], b.w[2], WIRE_NONE, 0);
         return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, same, dir, WIRE_NONE, 0);
     }
-    if (sw_is_string(p, type) || p->types[type].kind == SW_T_CHARACTER)
+    if (sw_is_string(p, type) || p->types[type].kind == SW_T_CHARACTER || p->types[type].kind == SW_T_SCALAR)
         return sw_string_compare(p, a, b, "==", line).w[0];
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY ||
         p->types[type].kind == SW_T_SET || p->types[type].kind == SW_T_DICT)

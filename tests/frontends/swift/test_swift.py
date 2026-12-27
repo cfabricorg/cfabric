@@ -2478,6 +2478,26 @@ struct Page { let pin: Pin }
         r = compiler("--lang=swift", "-e", source + statement)
         assert r.returncode != 0 and "managed references" in r.stderr, r.stderr
 
+def check_scalar_slice():
+    source = r"""struct Cursor {
+    var input: ArraySlice<Unicode.Scalar>
+    mutating func take() -> Unicode.Scalar? { return input.popFirst() }
+}
+var text = "é🚀a"
+var cursor = Cursor(input: Array(text.unicodeScalars)[...])
+text = "x"
+let copy = cursor.input
+print(copy.count, cursor.take()!, cursor.input.count)
+cursor.input = cursor.input.dropFirst()
+let a: Unicode.Scalar = "a"
+print(cursor.take()! == a, copy.first!, cursor.input.isEmpty)
+print(cursor.take() == nil, cursor.input.dropFirst().isEmpty)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 é 2\ntrue é true\ntrue true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", 'let s = Array("abc".unicodeScalars)[...]; print(s.popFirst()!)')
+    assert r.returncode != 0 and "mutable scalar slice" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5519,6 +5539,7 @@ def run_fast_tier(s2_cases):
     check_class_implicit_release()
     check_class_enum_release()
     check_managed_escape()
+    check_scalar_slice()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

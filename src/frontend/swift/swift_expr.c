@@ -2417,6 +2417,9 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {
             SwVal values = sw_expr(p, 1);
             sw_expect_sym(p, ")");
+            if (values.type >= 0 && p->types[values.type].kind == SW_T_SCALAR_VIEW)
+                return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0),
+                               .n = 2, .w = {values.w[0], values.w[1]}};
             if (values.type < 0 || p->types[values.type].kind != SW_T_VALUES)
                 sw_die(line, "Array conversion requires dictionary values");
             return values;
@@ -2430,7 +2433,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_parse_call_args(p, args, &nargs, sline);
             if (nargs != 1)
                 sw_die(sline, "String(...) expects 1 argument, got %u", nargs);
-            if (args[0].type >= 0 && (p->types[args[0].type].kind == SW_T_SUBSTRING ||
+            if (args[0].type >= 0 && (p->types[args[0].type].kind == SW_T_SCALAR ||
+                                      p->types[args[0].type].kind == SW_T_SUBSTRING ||
                                       p->types[args[0].type].kind == SW_T_CHARACTER))
                 return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {args[0].w[0], args[0].w[1]}};
             SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
@@ -2965,6 +2969,35 @@ static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
     return sw_materialize_field_payload(p, view, type, line);
 }
 
+/* Scalar sequences share an immutable UTF-8 snapshot. Advancing a slice
+ * changes its pointer and remaining byte count, never the source buffer. */
+static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (!strcmp(field, "count"))
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, v, 0, line)}};
+    if (!strcmp(field, "isEmpty"))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_compare(CC_EQ, v.w[1], sw_const(0))}};
+    int pop = !strcmp(field, "popFirst");
+    int drop = !strcmp(field, "dropFirst");
+    if (pop || drop) {
+        if (p->types[v.type].kind != SW_T_SCALAR_SLICE)
+            sw_die(line, "expected a Unicode scalar slice");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        int mutable_self = v.lv_var && !strcmp(v.lv_var->name, "self") && p->in_mutating_method;
+        if (pop && !v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
+            sw_die(line, "popFirst requires a mutable scalar slice");
+    } else if (strcmp(field, "first")) sw_die(line, "unsupported scalar sequence member '%s'", field);
+    SwVal head = sw_string_first(p, v, line);
+    if (pop || drop) {
+        SwVal tail = {.type = v.type, .n = 2,
+                      .w = {sw_array_elem_addr(p, v.w[0], head.w[2], line),
+                            sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], head.w[2], WIRE_NONE, 0)}};
+        if (drop) return tail;
+        sw_lv_store_wires(p, v, tail, line);
+    }
+    return head;
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     SwVal v = sw_primary(p);
     for (;;) {
@@ -2979,6 +3012,14 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             int line = p->lex.t.line;
+            if (v.type >= 0 && p->types[v.type].kind == SW_T_SCALAR_ARRAY) {
+                sw_expect_sym(p, "[");
+                sw_expect_sym(p, "...");
+                sw_expect_sym(p, "]");
+                v = (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0),
+                            .n = 2, .w = {v.w[0], v.w[1]}};
+                continue;
+            }
             if (sw_is_string(p, v.type)) {
                 v = sw_string_subscript(p, v, line);
                 continue;
@@ -3235,6 +3276,16 @@ SwVal sw_postfix(SwiftParser *p) {
             uint16_t hi = sw_compare(p->types[v.type].inner ? CC_LE : CC_LT, x, v.w[1]);
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1};
             v.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_SCALAR_SLICE ||
+                            p->types[v.type].kind == SW_T_SCALAR_VIEW ||
+                            p->types[v.type].kind == SW_T_SCALAR_ARRAY)) {
+            v = sw_scalar_member(p, v, field, line);
+            continue;
+        }
+        if (sw_is_string(p, v.type) && !strcmp(field, "unicodeScalars")) {
+            v = sw_materialize_field_payload(p, v, sw_type_intern(p, SW_T_SCALAR_VIEW, 0, 0), line);
             continue;
         }
         if (sw_is_string(p, v.type)) {
@@ -3573,6 +3624,7 @@ SwVal sw_postfix(SwiftParser *p) {
         int fi = sw_struct_field_index(sd, field);
         if (fi >= 0 && (sw_callable_field(p, sd->fields[fi].type) || !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
             v = sw_struct_field(p, v, fi);
+            if (sd->fields[fi].is_let) { v.lv_var = NULL; v.lv_mem = 0; }
             continue;
         }
         int calling = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
@@ -3753,6 +3805,13 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     int has_opt_operand = sw_is_optional(p, left.type) ||
                           sw_is_optional(p, right.type) ||
                           left.type == -1 || right.type == -1;
+    if (!has_opt_operand && left.type >= 0 && right.type >= 0 &&
+        (p->types[left.type].kind == SW_T_SCALAR || p->types[right.type].kind == SW_T_SCALAR)) {
+        int type = sw_type_intern(p, SW_T_SCALAR, 0, 0);
+        left = sw_convert(p, left, type, line);
+        right = sw_convert(p, right, type, line);
+        return sw_string_compare(p, left, right, op, line);
+    }
     if (!has_opt_operand && left.type >= 0 && right.type >= 0 &&
         (p->types[left.type].kind == SW_T_CHARACTER || p->types[right.type].kind == SW_T_CHARACTER)) {
         int type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);

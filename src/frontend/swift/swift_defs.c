@@ -957,7 +957,8 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
             if (!strcmp(token.text, gt->tnames[i])) return sw_parse_type(p);
     }
     int array = bracketed && dict_key < 0;
-    if (!strcmp(token.text, "any") || !strcmp(token.text, "Range") || !strcmp(token.text, "ClosedRange") ||
+    if (!strcmp(token.text, "Unicode") || !strcmp(token.text, "ArraySlice") ||
+        !strcmp(token.text, "any") || !strcmp(token.text, "Range") || !strcmp(token.text, "ClosedRange") ||
         sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
         !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Task") || !strcmp(token.text, "Set"))

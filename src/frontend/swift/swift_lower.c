@@ -815,7 +815,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_print_text(p, "]");
         return;
     }
-    if (t->kind == SW_T_STRING || t->kind == SW_T_CHARACTER) {
+    if (t->kind == SW_T_STRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_SCALAR) {
         unsigned i_slot = sw_new_slot(p->core);
         sw_write_slot(i_slot, sw_const(0));
         uint32_t loop = cf_new_label(line);

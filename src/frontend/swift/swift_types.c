@@ -151,6 +151,8 @@ int sw_type_nvals(SwiftParser *p, int type) {
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS) return 2;
     if (t->kind == SW_T_URL) return 3; /* path, byte count, directory flag */
+    if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
+        t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;
     if (t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
@@ -560,8 +562,9 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         v.type = want;
         return v;
     }
-    if (wt->kind == SW_T_CHARACTER && v.type == SW_TYPE_STRING) {
-        if (!v.scalar_literal) sw_die(line, "Character requires a single Unicode scalar literal");
+    if ((wt->kind == SW_T_CHARACTER || wt->kind == SW_T_SCALAR) && v.type == SW_TYPE_STRING) {
+        if (!v.scalar_literal) sw_die(line, "%s requires a single Unicode scalar literal",
+                                     wt->kind == SW_T_SCALAR ? "Unicode.Scalar" : "Character");
         v.type = want;
         v.string_literal = v.scalar_literal = 0;
         return v;
@@ -1086,6 +1089,22 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, kind, 0, 0);
             resolved = 1;
         }
+        if (!resolved && !strcmp(name, "Unicode") && sw_accept_sym(p, ".")) {
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Scalar"))
+                sw_die(line, "expected Unicode.Scalar");
+            sw_next(&p->lex);
+            t = sw_type_intern(p, SW_T_SCALAR, 0, 0);
+            resolved = 1;
+        }
+        if (!resolved && !strcmp(name, "ArraySlice")) {
+            sw_expect_sym(p, "<");
+            int elem = sw_parse_type(p);
+            sw_expect_sym(p, ">");
+            if (p->types[elem].kind != SW_T_SCALAR)
+                sw_die(line, "ArraySlice currently requires Unicode.Scalar elements");
+            t = sw_type_intern(p, SW_T_SCALAR_SLICE, 0, 0);
+            resolved = 1;
+        }
         if (!resolved && !strcmp(name, "String") && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Index"))
                 sw_die(line, "expected String.Index");
@@ -1219,6 +1238,10 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
+    else if (ty->kind == SW_T_SCALAR) snprintf(out, cap, "Unicode.Scalar");
+    else if (ty->kind == SW_T_SCALAR_ARRAY) snprintf(out, cap, "[Unicode.Scalar]");
+    else if (ty->kind == SW_T_SCALAR_VIEW) snprintf(out, cap, "String.UnicodeScalarView");
+    else if (ty->kind == SW_T_SCALAR_SLICE) snprintf(out, cap, "ArraySlice<Unicode.Scalar>");
     else if (ty->kind == SW_T_CHARACTER) snprintf(out, cap, "Character");
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
     else if (ty->kind == SW_T_JSON_DECODER) snprintf(out, cap, "JSONDecoder");
