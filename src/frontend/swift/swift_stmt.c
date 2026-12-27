@@ -1011,6 +1011,9 @@ void sw_switch(SwiftParser *p) {
     p->continue_labels[p->break_depth] = 0;
     p->break_labels[p->break_depth++] = end_label;
     sw_expect_sym(p, "{");
+    SwEnum *en = sw_is_enum(p, scrut.type) ? &p->enums[p->types[scrut.type].ref] : NULL;
+    unsigned char seen[SW_MAX_ENUM_CASES] = {0};
+    int catch_all = 0;
     int saw_default = 0;
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
@@ -1030,6 +1033,9 @@ void sw_switch(SwiftParser *p) {
                 if (npats == SW_MAX_FIELDS)
                     sw_die(cline, "too many patterns in one case");
                 int root = sw_switch_pattern(p, &spat, scrut.type, 0);
+                SwSPatNode *pattern = &spat.nodes[root];
+                if (pattern->kind == SW_SK_ENUM) seen[pattern->case_idx] = 1;
+                if (pattern->kind == SW_SK_BIND || pattern->kind == SW_SK_WILD) catch_all = 1;
                 SwBindings pb;
                 memset(&pb, 0, sizeof(pb));
                 uint16_t cond = sw_match_pattern(p, &spat, root, scrut.type,
@@ -1086,6 +1092,10 @@ void sw_switch(SwiftParser *p) {
         }
         sw_die(p->lex.t.line, "expected 'case' or 'default' in switch");
     }
+    /* Check outer case coverage even when payload patterns are nested. */
+    if (en && !saw_default && !catch_all)
+        for (int i = 0; i < en->ncases; i++)
+            if (!seen[i]) sw_die(line, "non-exhaustive switch: missing case '.%s'", en->cases[i].name);
     sw_expect_sym(p, "}");
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
     p->break_depth--;

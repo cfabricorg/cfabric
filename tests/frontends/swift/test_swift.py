@@ -6986,6 +6986,39 @@ print(named == Data("{\"item\":{\"name\":\"x\"}}".utf8), both.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_enum_witness():
+    source = r"""import Foundation
+enum Mode: Codable {
+    case automatic
+    case lines(Int)
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .automatic: try c.encode("auto")
+        case .lines(let n): try c.encode(max(1, n))
+        }
+    }
+}
+enum Outer: Encodable {
+    case off
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .off: try Mode.automatic.encode(to: encoder)
+        }
+    }
+}
+let data = try! JSONEncoder().encode(Mode.lines(0))
+let text = try! JSONEncoder().encode(Outer.off)
+print(data == Data("1".utf8), text.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 6\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10262,6 +10295,7 @@ def run_fast_tier(s2_cases):
     check_json_float_array()
     check_json_constant_key()
     check_json_enum_payload()
+    check_json_enum_witness()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

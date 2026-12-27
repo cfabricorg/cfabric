@@ -338,8 +338,7 @@ typedef struct {
     int payload_nvals, pending_layout, laying_out;
     int string_raw, integer_raw, case_iterable, coding_key, codable, decodable, equatable, hashable, decl_line;
     int emitting_print;
-    SwSave encoder_body;
-    char encoder_name[48];
+    SwFunc *encoder;
     unsigned json_core;
     SwInitializer *initializers;
     SwEnumCase cases[SW_MAX_ENUM_CASES];

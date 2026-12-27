@@ -1019,8 +1019,6 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (!is_mutating && en->codable && !en->string_raw && !strcmp(mname, "encode") &&
-                sw_encoder_witness(p, &en->encoder_body, en->encoder_name, 1)) continue;
             int prior = sw_enum_method_index(en, mname);
             if (prior >= 0 && (en->methods[prior].is_generic || en->methods[prior].is_getter ||
                 (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
@@ -2821,74 +2819,27 @@ static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_str
     }
 }
 
-/* A single-value switch can forward exactly one payload, or encode nil
- * for a case without a payload. Validate every branch before lowering. */
+/* Compile explicit witnesses as ordinary methods so they can forward to
+ * another encoder, branch on payloads, and propagate thrown errors. */
 static void sw_resolve_enum_encoder(SwiftParser *p, SwEnum *en) {
-    SwSave body = en->encoder_body;
-    if (!body.line) {
-        for (int j = 0; j < en->ncases; j++) {
-            SwEnumCase *ec = &en->cases[j];
-            for (int k = 0; k < ec->nfields; k++)
-                if (!sw_derivable_field(p, ec->field_types[k], SW_DERIVE_ENCODE))
-                    sw_die(en->decl_line, "cannot synthesize Encodable for case '%s'", ec->name);
-        }
+    for (int i = 0; i < en->nmethods; i++) {
+        SwFunc *m = &en->methods[i];
+        if (strcmp(m->name, "encode") || m->is_mutating || m->is_generic || m->is_getter ||
+            m->nparams != 1 || strcmp(en->method_labels[i][0], "to") ||
+            p->types[m->ptypes[0]].kind != SW_T_ENCODER) continue;
+        SwType result = p->types[m->ret_type];
+        if (m->has_result || m->inout_mask ||
+            (result.kind == SW_T_EFFECT_RESULT && result.ref != SW_THROWS))
+            sw_die(en->decl_line, "invalid encode(to:) witness");
+        en->encoder = m;
         return;
     }
-    SwLexer saved = p->lex;
-    p->lex.pos = body.pos;
-    p->lex.line = body.line;
-    p->lex.t = body.t;
-    sw_expect_sym(p, "{");
-    sw_expect_word(p, "var");
-    SwToken container = p->lex.t;
-    if (container.kind != SW_ID) sw_die(container.line, "expected encoding container name");
-    sw_next(&p->lex);
-    sw_expect_sym(p, "=");
-    sw_expect_word(p, en->encoder_name);
-    sw_expect_sym(p, ".");
-    sw_expect_word(p, "singleValueContainer");
-    sw_expect_sym(p, "(");
-    sw_expect_sym(p, ")");
-    (void)sw_accept_sym(p, ";");
-    sw_expect_word(p, "switch");
-    sw_expect_word(p, "self");
-    sw_expect_sym(p, "{");
-    int seen[SW_MAX_ENUM_CASES] = {0};
-    while (!sw_accept_sym(p, "}")) {
-        sw_expect_word(p, "case");
-        sw_expect_sym(p, ".");
-        SwToken tag = p->lex.t;
-        if (tag.kind != SW_ID) sw_die(tag.line, "expected enum case");
-        int i = sw_enum_case_index(p, en, tag.text, tag.line);
-        if (seen[i]++) sw_die(tag.line, "duplicate encoding case '%s'", tag.text);
-        SwEnumCase *ec = &en->cases[i];
-        sw_next(&p->lex);
-        SwToken value = {0};
-        if (ec->nfields) {
-            if (ec->nfields != 1 || !sw_derivable_field(p, ec->field_types[0], 1))
-                sw_die(tag.line, "expected one encodable payload for '%s'", tag.text);
-            sw_expect_sym(p, "(");
-            sw_expect_word(p, "let");
-            value = p->lex.t;
-            if (value.kind != SW_ID || !strcmp(value.text, container.text) || !strcmp(value.text, "_"))
-                sw_die(value.line, "expected payload binding");
-            sw_next(&p->lex);
-            sw_expect_sym(p, ")");
-        }
-        sw_expect_sym(p, ":");
-        sw_expect_word(p, "try");
-        sw_expect_word(p, container.text);
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, ec->nfields ? "encode" : "encodeNil");
-        sw_expect_sym(p, "(");
-        if (ec->nfields) sw_expect_word(p, value.text);
-        sw_expect_sym(p, ")");
-        (void)sw_accept_sym(p, ";");
+    for (int j = 0; j < en->ncases; j++) {
+        SwEnumCase *ec = &en->cases[j];
+        for (int k = 0; k < ec->nfields; k++)
+            if (!sw_derivable_field(p, ec->field_types[k], SW_DERIVE_ENCODE))
+                sw_die(en->decl_line, "cannot synthesize Encodable for case '%s'", ec->name);
     }
-    for (int i = 0; i < en->ncases; i++)
-        if (!seen[i]) sw_die(body.line, "missing encoding case '%s'", en->cases[i].name);
-    sw_expect_sym(p, "}");
-    p->lex = saved;
 }
 
 SwInitializer *sw_decoder_initializer(SwiftParser *p, SwStruct *sd) {
@@ -6656,8 +6607,6 @@ void sw_enum_functions(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (!is_mutating && en->codable && !en->string_raw && !strcmp(mname, "encode") &&
-                sw_encoder_witness(p, &en->encoder_body, en->encoder_name, 0)) continue;
             int mi = sw_enum_method_index(en, mname);
             if (mi >= 0 && !en->methods[mi].is_generic)
                 while (mi < en->nmethods && en->method_pos[mi] != p->lex.pos) mi++;
