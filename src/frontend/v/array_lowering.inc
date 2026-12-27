@@ -534,7 +534,9 @@ static VValue array_end(VParser *p, VValue array, VToken method) {
         return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
     }
     VValue item = load_element(p, array, index);
-    if (record_type(item.type)) item = snapshot_record(p, item);
+    /* Project a borrowed field of first()/last() from the retained element. */
+    if (record_type(item.type) && (pop || !item.stable_record || p->pointer_argument_depth != p->depth))
+        item = snapshot_record(p, item);
     if (pop) shrink_array(p, array, index, false);
     item.writable = false;
     return item;
@@ -542,7 +544,9 @@ static VValue array_end(VParser *p, VValue array, VToken method) {
 
 static void replace_array_binding(VParser *p, VValue binding, VValue value) {
     VValue owner = array_binding_owner(p, binding);
-    store_array_binding(p, binding, transfer_array_value(p, value, owner), owner);
+    /* Slices with a sufficiently long-lived owner must keep sharing
+     * their backing even when assigned to separate fields. */
+    store_array_binding(p, binding, copy_array_value(p, value, owner, V_RECORD_SHARE), owner);
 }
 
 static void copy_array_descriptor(VParser *p, VValue to, VType to_type, VValue from, VType from_type, VValue size, int at) {

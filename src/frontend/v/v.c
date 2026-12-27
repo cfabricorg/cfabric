@@ -1866,6 +1866,7 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
         VValue value = stack_value(p, field->type, reserve_stack(p, V_ARRAY_HEADER, 8));
         VValue data = record_at(p, base, VT_POINTER, field->offset);
         init_array(p, value, data.wire, constant(p, VT_INT, array_of(field->type).length));
+        value.stable_record = base.stable_record;
         value.writable = base.writable && field->mutable;
         return value;
     }
@@ -2659,6 +2660,8 @@ static VValue local_value(VParser *p, int index) {
         value.element_owner = local->element_owner;
         value = load_field(p, value, &(VField){.type = local->type});
         if (local->iteration_ref && p->unsafe) value.iteration_address = address + 1;
+        if (local->iteration_ref && local->mutable && array_type(value.type) && array_of(value.type).length)
+            value.row_slot = address + 1;
         if (local->mutable && alias_type(local->type)) value.scalar_address = address + 1;
     } else if (local->mutable && enum_type(local->type)) {
         value.enum_slot = index + 1;
@@ -4567,6 +4570,8 @@ static VValue load_element(VParser *p, VValue list, VValue index) {
     }
     VValue address = element_address(p, list, index);
     VValue value = load_field(p, address, &(VField){.type = array_of(list.type).element, .mutable = true});
+    if (array_type(value.type) && array_of(value.type).length) value.row_slot = address.wire + 1;
+    if (array_type(value.type) || record_type(value.type)) value.stable_record = list.stable_record;
     if (underlying(value.type) == VT_STRING && binary_literals.count) {
         int id = string_helper(p, false, line(p));
         VValue size = call(p, OP_CORE_CALL, id, VT_INT, &value, 1, 1);
@@ -7558,8 +7563,20 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             value = record_type(value.type) ? retain_record_reference(p, type, value, at)
                                             : reference_argument(p, type, value, id, at);
         } else if (!mutable && array_reference_argument(target, value.type)) {
-            if (!short_record_borrow(p, borrow, i, 0))
-                value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
+            if (!short_record_borrow(p, borrow, i, 0)) {
+                VValue owner = application_allocations(p, at);
+                if (value.row_slot && array_of(value.type).length) {
+                    /* A nested fixed row is stored by descriptor pointer.
+                     * Promote it once and publish the new backing to the
+                     * original slot so later references see the same data. */
+                    VValue slot = {.type = VT_POINTER, .wire = value.row_slot - 1};
+                    value.type = array_tag(array_of(value.type).element, 0, at);
+                    value = transfer_array(p, value, owner, V_RECORD_SHARE, true);
+                    store_field(p, slot, &(VField){.type = VT_POINTER}, value);
+                } else if (value.stable_record && array_of(value.type).length)
+                    value = new_array_binding(p, value, owner);
+                else value = transfer_array(p, value, owner, V_RECORD_SHARE, true);
+            }
             value.type = type;
         } else if (!mutable && record_type(value.type) && !option_type(value.type) &&
                    underlying(single_pointer_target(type)) == underlying(value.type)) {
@@ -11970,6 +11987,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (owner->is_union && !p->unsafe) {
                 v_warning(p, member.line, "reading a union field requires unsafe");
             }
+            if (field.inline_array && record_type(target)) value.stable_record = true;
             value = read_selected_field(p, value, field);
             if (kind(p) == V_AS && option_type(value.type)) {
                 VToken cast = expect(p, V_AS, "'as'");
@@ -17028,6 +17046,14 @@ static void emit_iteration(VParser *p, VLoop *loop) {
         source = load_field(p, address, &(VField){.type = array_of(record->fields[1].type).element});
         source.writable = true;
     } else source = expression(p, 1);
+    if (mutable && binding < 0 && array_type(source.type) && array_of(source.type).length && has_runtime()) {
+        const VAddressedName *item_address = addressed_name(item.text);
+        if (item_address && item_address->explicit_address) {
+            bool writable = source.writable;
+            source = retain_local_array(p, source, at, true);
+            source.writable = writable;
+        }
+    }
     if (mutable && binding < 0 && iterable.token.kind == V_NAME && array_type(source.type) && !source.writable) {
         const VConstant *array = find_constant(current_module(p), iterable.token.text);
         if (array && array->type == source.type && c_abi_scalar(underlying(array_of(source.type).element))) {
@@ -17162,6 +17188,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
             p->locals[element].type = array_of(source.type).element;
             p->locals[element].element_ref = true;
             p->locals[element].iteration_ref = true;
+            p->locals[element].stable_record = source.stable_record;
             /* A mutable map iteration variable already denotes the stored entry. */
             if (keys.type && map_type(p->locals[element].type)) p->locals[element].addressable_record = true;
             if (owner.type) p->locals[element].element_owner = owner.wire + 1;
@@ -20223,6 +20250,12 @@ static bool borrows_method_receiver(VLexer path, bool *escapes_binding) {
     VToken member = path.token;
     if (member.kind != V_NAME) return false;
     v_advance(&path);
+    while (path.token.kind == '.') {
+        v_advance(&path);
+        member = path.token;
+        if (member.kind != V_NAME) return false;
+        v_advance(&path);
+    }
     bool call = path.token.kind == '(';
     if (call && cf_str_eq(member.text, CF_STR_LIT("map"))) {
         v_advance(&path);
@@ -20232,7 +20265,9 @@ static bool borrows_method_receiver(VLexer path, bool *escapes_binding) {
     for (uint16_t link = function_heads[cf_str_hash(member.text) % MAX_CORES]; link; link = function_next[link - 1]) {
         const VFunction *fn = &functions[link - 1];
         if (!fn->receiver || !cf_str_eq(member.text, fn->name)) continue;
-        if (call && !uses_mutable_cell(fn->receiver)) continue;
+        if (call && !uses_mutable_cell(fn->receiver) &&
+            !pointer_type(fn->result) && !(array_type(fn->result) && pointer_type(array_of(fn->result).element)))
+            continue;
         if (fn->borrow_receiver || parameter_bit(fn->mutable_params, 0)) return true;
     }
     return false;
@@ -20283,9 +20318,24 @@ static const char *send_operand_end(VLexer end) {
     return NULL;
 }
 
+typedef struct { CfStr item; VToken source; unsigned depth; } VIterationSource;
+
+static void retain_iteration_source(const VIterationSource *iteration, unsigned count, CfStr item) {
+    for (unsigned i = count; i; i--) {
+        if (!cf_str_eq(item, iteration[i - 1].item)) continue;
+        VToken source = iteration[i - 1].source;
+        mark_addressed_name(source)->escapes_binding = true;
+        if (!array_escapes(source.text)) {
+            V_RESERVE(escaping_arrays, escaping_arrays.count + 1, source.line, "V: cannot collect escaping arrays");
+            escaping_arrays.data[escaping_arrays.count++] = source.text;
+        }
+        break;
+    }
+}
+
 /* A call can implicitly take the address of a scalar, even through
  * several levels of indirection. Reserve its cell before the first use. */
-static void inspect_reference_arguments(CfStr name, VLexer open) {
+static void inspect_reference_arguments(CfStr name, VLexer open, const VIterationSource *iteration, unsigned count) {
     for (uint16_t link = function_heads[cf_str_hash(name) % MAX_CORES]; link; link = function_next[link - 1]) {
         const VFunction *fn = &functions[link - 1];
         if (!cf_str_eq(name, fn->name) || !has_mutable_parameters(fn->reference_params)) continue;
@@ -20294,6 +20344,21 @@ static void inspect_reference_arguments(CfStr name, VLexer open) {
             v_advance(&arg);
             VToken first = arg.token;
             VType type = underlying(fn->params[i]);
+            if (first.kind == V_NAME && array_pointer_target(type)) {
+                VLexer path = arg;
+                v_advance(&path);
+                while (path.token.kind == '[' && v_skip_group(&path, '[')) {}
+                if (path.token.kind == '.') {
+                    v_advance(&path);
+                    v_advance(&path);
+                    /* A row returned directly by first/last is promoted
+                     * through its slot. Only inline fields need the owner. */
+                    if (path.token.kind != '(' || (v_skip_group(&path, '(') && path.token.kind == '.')) {
+                        mark_addressed_name(first)->escapes_binding = true;
+                        retain_iteration_source(iteration, count, first.text);
+                    }
+                }
+            }
             if (first.kind == V_NAME && parameter_bit(fn->reference_params, i) && pointer_type(type) &&
                 uses_mutable_cell(pointer_types.data[type - VT_POINTER_BASE].target)) {
                 VLexer end = arg;
@@ -20313,12 +20378,16 @@ static void inspect_reference_arguments(CfStr name, VLexer open) {
 }
 
 static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *expression_end, const char **closing) {
-    unsigned depth = 0, count = 0;
+    unsigned depth = 0, count = 0, iterators = 0;
+    VIterationSource iteration[V_MAX_DEPTH];
     const char *interface_operand = NULL;
     const char *captures_end = NULL, *spawn_end = NULL, *send_end = NULL, *retained_end = NULL;
     do {
         if (lex.token.kind == '{') depth++;
-        if (lex.token.kind == '}') depth--;
+        if (lex.token.kind == '}') {
+            depth--;
+            while (iterators && iteration[iterators - 1].depth >= depth) iterators--;
+        }
         if (closing && !depth) {
             *closing = lex.next;
             break;
@@ -20359,7 +20428,7 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
             v_advance(&rhs);
             send_end = send_operand_end(rhs);
         } else if (previous.kind == V_NAME && lex.token.kind == '(') {
-            inspect_reference_arguments(previous.text, lex);
+            inspect_reference_arguments(previous.text, lex, iteration, iterators);
             static uint32_t visit;
             if ((!retained_end || previous.text.ptr >= retained_end) &&
                 may_retain_mutable_arguments(previous.text, 16, ++visit)) {
@@ -20376,6 +20445,25 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
             }
             if ((cast && cast->is_interface) || cf_str_eq(previous.text, CF_STR_LIT("try_push")))
                 send_end = send_operand_end(lex);
+        }
+        /* A mutable iteration variable aliases the source element.
+         * Retain its backing before the first write if its address escapes. */
+        if (mut_argument && lex.token.kind == V_NAME && iterators < V_MAX_DEPTH) {
+            VLexer path = lex;
+            v_advance(&path);
+            if (path.token.kind == V_IN) {
+                v_advance(&path);
+                VToken source = path.token;
+                if (source.kind == V_NAME) {
+                    v_advance(&path);
+                    if (path.token.kind == '[') v_skip_group(&path, '[');
+                    if (path.token.kind == '{') {
+                        iteration[iterators].item = lex.token.text;
+                        iteration[iterators].source = source;
+                        iteration[iterators++].depth = depth;
+                    }
+                }
+            }
         }
         if (previous.kind == V_NAME && lex.token.kind != ':' &&
             ((send_end && previous.text.ptr < send_end) || (captures_end && previous.text.ptr < captures_end)) &&
@@ -20407,8 +20495,10 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
                 }
             } else if (!receiver) {
                 v_advance(&after);
-                if (!capture && after.token.kind != ')' && after.token.kind != ',') continue;
+                if (after.token.kind == '[' && slice_path(after)) escapes_binding = true;
+                else if (!capture && after.token.kind != ')' && after.token.kind != ',') continue;
             }
+            if (address) retain_iteration_source(iteration, iterators, name.text);
             VAddressedName *known = mark_addressed_name(name);
             known->field |= field;
             known->explicit_address |= address;
