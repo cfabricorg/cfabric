@@ -17,6 +17,16 @@ cc -std=c99 -O2 tools/cfpkg/*.c src/lsp/json.c -o cfpkg
 `cfpkg` looks for `cfabric` via `--cfabric <path>`, `$CFABRIC`, a sibling of the
 `cfpkg` executable, or `PATH`.
 
+`cfpkg kernel` drives OS kernel builds (Linux today; Vinix/Darwin-style
+targets share the same umbrella). Phase 1 is the Kconfig compatibility
+layer — `cfpkg kernel linux config <srcdir>` turns `<srcdir>/.config`
+into `include/generated/autoconf.h` and `include/config/auto.conf`
+without invoking Kbuild — plus internal replacements for the binutils
+helpers the kernel image pipeline needs, so no external `ar`/`objcopy`/
+`gzip`/`mkpiggy` is required: `kernel tool ar` (deterministic GNU ar),
+`kernel tool objcopy-binary`, `kernel tool gzip` (stored blocks), and
+`kernel tool mkpiggy`. See `docs/linux-kernel-boot.md`.
+
 Use `b` for `build`, `r` for `run`, `c` for `check`, and `t` for `test`.
 `cfpkg new --lang <language>` accepts all 39 compiler frontend IDs and their aliases.
 Each package uses its language's source extension and a matching scaffold.

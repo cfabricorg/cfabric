@@ -4,6 +4,7 @@
 #include "commands.h"
 #include "feature_query.h"
 #include "import_cargo.h"
+#include "kernel.h"
 #include "import_pyproject.h"
 #include "import_requirements.h"
 #include "provider.h"
@@ -41,6 +42,7 @@ static void print_help(FILE *out) {
           "  import-cargo     Convert a Cargo.toml manifest to cfabric.toml\n"
           "  import-pyproject Convert a pyproject.toml manifest to cfabric.toml\n"
           "  import-requirements Fetch PyPI deps from requirements.txt into vendor/\n"
+          "  kernel           Build OS kernels (linux config, internal binary tools)\n"
           "  help             Show this help\n"
           "  version          Print the cfpkg version\n"
           "\n"
@@ -59,6 +61,12 @@ static int native_help(const char *command) {
         puts("Usage: cfpkg tasks");
     else if (!strcmp(command, "uninstall"))
         puts("Usage: cfpkg uninstall [--prefix DIR] [--destdir DIR] [--dry-run]");
+    else if (!strcmp(command, "kernel"))
+        puts("Usage: cfpkg kernel linux config <srcdir>\n"
+             "       cfpkg kernel tool ar <out.a> <obj>...\n"
+             "       cfpkg kernel tool objcopy-binary <in> <out> [section ...]\n"
+             "       cfpkg kernel tool gzip <in> <out>\n"
+             "       cfpkg kernel tool mkpiggy <piggy.gz> <out.S>");
     else return 0;
     return 1;
 }
@@ -160,6 +168,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && (!strcmp(argv[2], "--help") || !strcmp(argv[2], "-h")) &&
         native_help(arg)) return 0;
     if (!strcmp(arg, "fmt")) return cfpkg_cmd_fmt(argc, argv);
+    if (!strcmp(arg, "kernel")) return cfpkg_cmd_kernel(argc, argv);
     int native = cfpkg_native(argc, argv, arg);
     if (native >= 0) return native;
     if (!strcmp(arg, "task") || !strcmp(arg, "tasks") || !strcmp(arg, "uninstall")) {

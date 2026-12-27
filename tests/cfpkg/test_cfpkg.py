@@ -82,7 +82,7 @@ def test_help():
 
 
 def test_help_command():
-    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "package", "install", "import-cargo", "import-swiftpm"):
+    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "package", "install", "import-cargo", "import-swiftpm", "kernel"):
         res = run([command, "--help"])
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
@@ -108,6 +108,98 @@ def test_help_command():
     res = run(["help", "build", "extra"])
     assert res.returncode == 2
     assert "unexpected argument" in res.stderr
+
+
+def test_kernel_tools():
+    import gzip as gzip_mod
+    import struct as struct_mod
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        # linux config Phase 1: .config -> autoconf.h + auto.conf
+        src = td / "linux"
+        src.mkdir()
+        (src / "Makefile").write_text(
+            "VERSION = 6\nPATCHLEVEL = 12\nSUBLEVEL = 0\nEXTRAVERSION =\n")
+        (src / ".config").write_text(
+            "CONFIG_X86_64=y\n"
+            "CONFIG_MODULES=m\n"
+            'CONFIG_NAME_STR="hello \\"world\\""\n'
+            "CONFIG_COUNT=42\n"
+            "CONFIG_BASE=0x1000\n"
+            "# CONFIG_UNSET_THING is not set\n"
+        )
+        res = run(["kernel", "linux", "config", str(src)])
+        assert res.returncode == 0, res.stderr
+        autoconf = (src / "include/generated/autoconf.h").read_text()
+        assert "#define CONFIG_X86_64 1" in autoconf
+        assert "#define CONFIG_MODULES_MODULE 1" in autoconf
+        assert '#define CONFIG_NAME_STR "hello \\"world\\""' in autoconf
+        assert "#define CONFIG_COUNT 42" in autoconf
+        assert "#define CONFIG_BASE 0x1000" in autoconf
+        assert "UNSET_THING" not in autoconf
+        auto_conf = (src / "include/config/auto.conf").read_text()
+        assert "CONFIG_X86_64=y" in auto_conf
+        assert "CONFIG_MODULES=m" in auto_conf
+        assert 'CONFIG_NAME_STR=hello "world"' in auto_conf
+        assert "UNSET_THING" not in auto_conf
+
+        # ar / gzip / objcopy-binary / mkpiggy on a tiny cc-built program
+        cc = shutil.which("cc")
+        assert cc, "cc required for kernel tool test"
+        (td / "prog.c").write_text(
+            "int helper(void) { return 40; }\n"
+            "int main(void) { return helper() + 2; }\n")
+        obj = td / "prog.o"
+        assert subprocess.run([cc, "-c", str(td / "prog.c"), "-o", str(obj)]).returncode == 0
+        long_obj = td / "a_very_long_object_name.o"
+        shutil.copy(obj, long_obj)
+        archive = td / "test.a"
+        res = run(["kernel", "tool", "ar", str(archive), str(obj), str(long_obj)])
+        assert res.returncode == 0, res.stderr
+        raw = archive.read_bytes()
+        assert raw[:8] == b"!<arch>\n"
+        assert b"a_very_long_object_name.o" in raw  # string table
+        assert b"helper" in raw  # symbol index
+        assert b"prog.o/" in raw
+
+        data = (td / "prog.c").read_bytes() * 5000 + bytes(range(256)) * 10
+        (td / "blob.bin").write_bytes(data)
+        res = run(["kernel", "tool", "gzip", str(td / "blob.bin"), str(td / "blob.gz")])
+        assert res.returncode == 0, res.stderr
+        assert gzip_mod.decompress((td / "blob.gz").read_bytes()) == data
+
+        prog = td / "prog"
+        assert subprocess.run(
+            [cc, "-nostdlib", "-Wl,-e,main", "-o", str(prog), str(obj)]).returncode == 0
+        res = run(["kernel", "tool", "objcopy-binary", str(prog), str(td / "prog.bin")])
+        assert res.returncode == 0, res.stderr
+        elf = prog.read_bytes()
+        e_phoff = struct_mod.unpack_from("<Q", elf, 32)[0]
+        e_phentsize, e_phnum = struct_mod.unpack_from("<HH", elf, 54)
+        spans = []
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            (p_type,) = struct_mod.unpack_from("<I", elf, off)
+            if p_type != 1:
+                continue
+            p_offset, _p_vaddr, p_paddr, p_filesz = struct_mod.unpack_from(
+                "<QQQQ", elf, off + 8)
+            if p_filesz:
+                spans.append((p_paddr, p_offset, p_filesz))
+        base = min(s[0] for s in spans)
+        end = max(s[0] + s[2] for s in spans)
+        expect = bytearray(end - base)
+        for paddr, off, filesz in spans:
+            expect[paddr - base:paddr - base + filesz] = elf[off:off + filesz]
+        assert (td / "prog.bin").read_bytes() == bytes(expect)
+
+        res = run(["kernel", "tool", "mkpiggy", str(td / "blob.gz"), str(td / "piggy.S")])
+        assert res.returncode == 0, res.stderr
+        piggy = (td / "piggy.S").read_text()
+        assert f"z_input_len = {(td / 'blob.gz').stat().st_size}" in piggy
+        assert f"z_output_len = {len(data)}" in piggy
+        assert '.incbin "' in piggy
 
 
 def test_no_arguments():
@@ -4754,6 +4846,7 @@ def main():
         test_version,
         test_help,
         test_help_command,
+        test_kernel_tools,
         test_watch_providers,
         test_build_watch,
         test_watch_build_script_input,
