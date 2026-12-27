@@ -101,6 +101,8 @@ static void expect(int kind, const char *what) {
 
 static CppTU *P;
 static int tpl_arg_depth;    /* inside <...> template arguments */
+static int tpl_arg_paren_floor; /* expr_paren_depth when the innermost
+                                   template argument list was entered */
 static int expr_paren_depth; /* inside () grouping/call arguments */
 
 CppType cpp_type_scalar(uint16_t base) {
@@ -808,7 +810,27 @@ static CppExpr *parse_primary(void) {
                     uint8_t isval3[16];
                     CppExpr *texprs3[16];
                     int nt3 = 0;
-                    if (parse_tpl_arg_list(targs3, tvals3, isval3, texprs3, &nt3) &&
+                    bool have_targs3 = parse_tpl_arg_list(targs3, tvals3, isval3, texprs3, &nt3);
+                    if (have_targs3 && cur()->kind == TOP_LPAREN) {
+                        /* qualified template-id call: ns::func<args>(...) */
+                        CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
+                        snprintf(te->name, sizeof(te->name), "%s", full);
+                        te->ntpl = nt3;
+                        if (nt3 > 0) {
+                            te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)nt3);
+                            te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)nt3);
+                            te->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)nt3);
+                            te->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)nt3);
+                            for (int ai = 0; ai < nt3; ai++) {
+                                te->tpl_args[ai] = targs3[ai];
+                                te->tpl_vals[ai] = tvals3[ai];
+                                te->tpl_is_value[ai] = isval3[ai];
+                                te->tpl_exprs[ai] = texprs3[ai];
+                            }
+                        }
+                        return te;
+                    }
+                    if (have_targs3 &&
                         cur()->kind == TOP_COLONCOLON &&
                         tok_at(1)->kind == TOP_IDENT) {
                         advance();
@@ -1126,7 +1148,7 @@ static CppExpr *parse_binary(int min_prec) {
     for (;;) {
         int op = cur()->kind;
         if (!is_bin_op(op)) break;
-        if (tpl_arg_depth > 0 && expr_paren_depth == 0 &&
+        if (tpl_arg_depth > 0 && expr_paren_depth <= tpl_arg_paren_floor &&
             (op == TOP_GT || op == TOP_RSHIFT)) break;
         int prec = bin_prec(op);
         if (prec < min_prec) break;
@@ -1611,6 +1633,64 @@ static int make_pair_struct(CppType first, CppType second) {
     s->size = align_up(off, maxal);
     register_struct_ir(s);
     return id;
+}
+
+static int make_tuple_struct(CppType *elems, int n) {
+    char name[512];
+    snprintf(name, sizeof(name), "%s", "__cf_tuple");
+    for (int i = 0; i < n; i++) {
+        char k[128];
+        elem_key(&elems[i], k, sizeof(k));
+        strncat(name, "_", sizeof(name) - strlen(name) - 1);
+        strncat(name, k, sizeof(name) - strlen(name) - 1);
+    }
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_tuple = true;
+    uint32_t off = 0, maxal = 1;
+    s->nfields = n;
+    for (int i = 0; i < n; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "_%d", i);
+        f->type = elems[i];
+        f->size = cpp_type_size(&elems[i]);
+        uint32_t al = cpp_type_align(&elems[i]);
+        if (al > maxal) maxal = al;
+        off = align_up(off, al);
+        f->offset = off;
+        off += f->size;
+    }
+    s->align = maxal;
+    s->size = align_up(off, maxal);
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_tuple_struct_for(CppType *elems, int n) { return make_tuple_struct(elems, n); }
+
+static CppType parse_tpl_component_type(int line);
+
+static CppType parse_tuple_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after 'tuple'");
+    CppType elems[16];
+    int n = 0;
+    if (!accept_gt()) {
+        for (;;) {
+            if (n >= 16) cpp_die(line, "tuple with too many elements");
+            elems[n++] = parse_tpl_component_type(line);
+            if (accept(TOP_COMMA)) continue;
+            if (!accept_gt()) cpp_die(line, "expected '>' after tuple types");
+            break;
+        }
+    }
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_tuple_struct(elems, n);
+    return t;
 }
 
 static CppType parse_tpl_component_type(int line) {
@@ -3041,10 +3121,15 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
             n++;
         } else {
             tok_pos = save;
-            tpl_arg_depth++;
-            CppExpr *ve = parse_assign_expr();
-            tpl_arg_depth--;
-            texprs[n] = ve;
+            {
+                int saved_floor = tpl_arg_paren_floor;
+                tpl_arg_paren_floor = expr_paren_depth;
+                tpl_arg_depth++;
+                CppExpr *ve = parse_assign_expr();
+                tpl_arg_depth--;
+                tpl_arg_paren_floor = saved_floor;
+                texprs[n] = ve;
+            }
             isval[n] = 1;
             targs[n] = cpp_type_scalar(TY_I64);
             tvals[n] = 0;
@@ -3409,6 +3494,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "tuple") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_tuple_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if ((!strcmp(sub, "string") || !strcmp(sub, "wstring")) && !have_type) {
                 t = parse_string_type();
                 seen = true;
@@ -3657,6 +3748,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (is_stl && !strcmp(w, "pair") && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 t = parse_pair_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "tuple") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance(); /* name */
+                t = parse_tuple_type();
                 seen = true;
                 have_type = true;
                 continue;

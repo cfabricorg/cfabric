@@ -96,6 +96,7 @@ typedef struct CppStruct {
     int ndep;
     int64_t aux_n;        /* bitset<N>: the N, or -1 when dependent */
     bool is_pair;         /* builtin std::pair (first/second) */
+    bool is_tuple;        /* builtin std::tuple (indexed fields) */
     CppType vec_elem;
     CppType vec_elem2;    /* pair second / map mapped type */
     int ns_id;            /* declaring namespace node */
@@ -373,6 +374,7 @@ void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap);
 
 int cpp_make_vector_struct_for(CppType elem);
 int cpp_make_pair_struct_for(CppType first, CppType second);
+int cpp_make_tuple_struct_for(CppType *elems, int n);
 int cpp_make_seq_struct_for(CppType elem, int kind);
 int cpp_make_bitset_struct_for(int64_t n);
 int cpp_make_string_struct_for(void);

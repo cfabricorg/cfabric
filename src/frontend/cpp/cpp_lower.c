@@ -365,6 +365,7 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
 
 /* forward */
 static CppValue lower_expr(CppExpr *e);
+static CppValue lower_call(CppExpr *e);
 static void lower_stmt(CppStmt *s);
 static CppValue lower_lvalue(CppExpr *e);
 static uint16_t truth_wire(CppValue v, int line);
@@ -1943,6 +1944,12 @@ static CppValue lower_lvalue(CppExpr *e) {
         (void)cv;
         return make_lvalue(load_at(stack_addr(tmp_off), &pt, 0), rt);
     }
+    case CE_CALL: {
+        /* calls returning lvalues (std::get<I>, operator[], ...) */
+        CppValue v = lower_call(e);
+        if (v.lvalue) return v;
+        break;
+    }
     default:
         break;
     }
@@ -2887,6 +2894,15 @@ static void vec_copy_assign(uint16_t dst_addr, uint16_t src_addr,
     emit_extern_call("memcpy", maws, mats, 3, line);
     emit_label(done);
     vec_set_size(dst_addr, sz);
+    if (elem->base == TY_I8 && elem->ptr == 0 && elem->struct_id < 0 && elem->ndims == 0) {
+        /* string copies stay NUL-terminated */
+        uint16_t d2 = vec_load_data(dst_addr, elem);
+        uint32_t dn = cf_new_label(line);
+        uint16_t isn = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, d2, const_int(0), 0);
+        node(OP_BRNZ, 0, 0, isn, WIRE_NONE, (int32_t)dn);
+        store_at(node(OP_ADD, FLAG_PURE, 0, d2, sz, 0), elem, 0, const_int(0));
+        emit_label(dn);
+    }
     emit_label(done_all);
 }
 
@@ -3306,6 +3322,46 @@ static void seq_store_elem_at(uint16_t addr, const CppType *elem, uint16_t idx,
 }
 
 /* store one pair/product field, handling std::string fields */
+static bool type_is_pair_or_tuple(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 &&
+           (TU->structs[t->struct_id].is_pair || TU->structs[t->struct_id].is_tuple);
+}
+
+/* copy one pair/tuple field with conversion to the destination type */
+static void tuple_copy_field(uint16_t dst_field, const CppType *df_type,
+                             uint16_t src_field, const CppType *sf_type, int line) {
+    CppType de = *df_type;
+    de.is_ref = 0;
+    de.ref_kind = 0;
+    if (de.struct_id >= 0 && de.ptr == 0 && de.ndims == 0 &&
+        sf_type->struct_id == de.struct_id && sf_type->ptr == 0) {
+        node(OP_MEM_BLOCK, 0, 0, dst_field, src_field, (int32_t)cpp_type_size(&de));
+        return;
+    }
+    if (de.struct_id >= 0 && de.ptr == 0 && de.ndims == 0 &&
+        TU->structs[de.struct_id].is_string && type_is_string(sf_type)) {
+        CppType chart = str_elem_type();
+        vec_copy_assign(dst_field, src_field, &chart, line);
+        return;
+    }
+    uint16_t vw = load_at(src_field, sf_type, 0);
+    store_at(dst_field, &de, 0, convert_wire(vw, sf_type, &de, line));
+}
+
+/* elementwise converting construction pair/tuple -> pair/tuple */
+static void tuple_elementwise_init(uint16_t dst, const CppType *dt,
+                                   uint16_t src, const CppType *st, int line) {
+    CppStruct *ds = &TU->structs[dt->struct_id];
+    CppStruct *ss = &TU->structs[st->struct_id];
+    int n = ds->nfields < ss->nfields ? ds->nfields : ss->nfields;
+    for (int i = 0; i < n; i++) {
+        CppField *df = &ds->fields[i];
+        CppField *sf = &ss->fields[i];
+        tuple_copy_field(add_off(dst, (int32_t)df->offset), &df->type,
+                         add_off(src, (int32_t)sf->offset), &sf->type, line);
+    }
+}
+
 static void seq_store_field_init(uint16_t dest, const CppType *ft, CppExpr *expr, int line) {
     if (ft->struct_id >= 0 && ft->ptr == 0 && ft->ndims == 0 &&
         TU->structs[ft->struct_id].is_string) {
@@ -6132,6 +6188,12 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
         CppType ns2 = subst_type(&s->vec_elem2, sb);
         return cpp_make_pair_struct_for(nf, ns2);
     }
+    if (s->is_tuple) {
+        CppType ne[64];
+        int n = s->nfields < 64 ? s->nfields : 64;
+        for (int i = 0; i < n; i++) ne[i] = subst_type(&s->fields[i].type, sb);
+        return cpp_make_tuple_struct_for(ne, n);
+    }
     if (s->is_list || s->is_set || s->is_map || s->is_forward_list ||
         s->is_initializer_list) {
         CppType ne = subst_type(&s->vec_elem, sb);
@@ -7410,6 +7472,108 @@ static CppValue lower_call(CppExpr *e) {
             CppType qt = cpp_type_scalar(TY_VOID);
             qt.struct_id = cpp_make_quoted_struct_for();
             return make_value(addr, qt);
+        }
+    }
+    if ((callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT) &&
+        e->nargs >= 1) {
+        const char *nmq = callee->name;
+        const char *ql = nmq;
+        for (const char *q = nmq; *q; q++)
+            if (q[0] == ':' && q[1] == ':') ql = q + 2;
+        bool std_ok = !strstr(nmq, "::") || !strncmp(nmq, "std::", 5);
+        if (std_ok && !strcmp(ql, "get") && callee->ntpl == 1) {
+            int saved_noemit3 = noemit;
+            noemit++;
+            CppValue pv = lower_expr(e->args[0]);
+            noemit = saved_noemit3;
+            if (type_is_pair_or_tuple(&pv.type)) {
+                CppStruct *ts = &TU->structs[pv.type.struct_id];
+                int idx = -1;
+                if (callee->tpl_is_value && callee->tpl_is_value[0]) {
+                    int64_t vv;
+                    if (callee->tpl_exprs && callee->tpl_exprs[0] &&
+                        const_eval_local(callee->tpl_exprs[0], &vv))
+                        idx = (int)vv;
+                } else if (callee->tpl_args) {
+                    for (int i = 0; i < ts->nfields; i++) {
+                        CppType ft = ts->fields[i].type;
+                        CppType tt = callee->tpl_args[0];
+                        ft.is_ref = 0;
+                        tt.is_ref = 0;
+                        if (type_same_key(&ft, &tt)) { idx = i; break; }
+                    }
+                }
+                if (idx < 0 || idx >= ts->nfields)
+                    cpp_die(e->line, "std::get index/type out of range for tuple");
+                CppValue av = lower_expr(e->args[0]);
+                uint16_t base = av.lvalue ? av.addr : av.wire;
+                return make_lvalue(add_off(base, (int32_t)ts->fields[idx].offset),
+                                   ts->fields[idx].type);
+            }
+        } else if (std_ok && (!strcmp(ql, "make_tuple") ||
+                              !strcmp(ql, "forward_as_tuple"))) {
+            bool fwd = !strcmp(ql, "forward_as_tuple");
+            CppType elems[16];
+            int ne = e->nargs < 16 ? e->nargs : 16;
+            for (int i = 0; i < ne; i++) {
+                int saved_noemit4 = noemit;
+                noemit++;
+                CppValue pv = lower_expr(e->args[i]);
+                noemit = saved_noemit4;
+                CppType et = decay_type(&pv.type);
+                et.is_ref = 0;
+                et.template_param = -1;
+                if (fwd) { et.is_ref = 1; et.ref_kind = 1; }
+                elems[i] = et;
+            }
+            int sid2 = cpp_make_tuple_struct_for(elems, ne);
+            CppStruct *ts = &TU->structs[sid2];
+            CppType tt = cpp_type_scalar(TY_VOID);
+            tt.struct_id = sid2;
+            uint32_t tsz = cpp_type_size(&tt);
+            uint32_t toff = stack_alloc(tsz ? tsz : 8, cpp_type_align(&tt));
+            uint16_t taddr = stack_addr(toff);
+            zero_fill(taddr, tsz, e->line);
+            for (int i = 0; i < ne; i++)
+                seq_store_field_init(add_off(taddr, (int32_t)ts->fields[i].offset),
+                                     &ts->fields[i].type, e->args[i], e->line);
+            return make_value(taddr, tt);
+        } else if (std_ok && !strcmp(ql, "tuple_cat") && e->nargs >= 1) {
+            CppType elems[32];
+            int ne = 0;
+            bool okall = true;
+            for (int a = 0; a < e->nargs && okall; a++) {
+                int saved_noemit5 = noemit;
+                noemit++;
+                CppValue pv = lower_expr(e->args[a]);
+                noemit = saved_noemit5;
+                if (!type_is_pair_or_tuple(&pv.type)) { okall = false; break; }
+                CppStruct *ss2 = &TU->structs[pv.type.struct_id];
+                for (int i = 0; i < ss2->nfields && ne < 32; i++)
+                    elems[ne++] = ss2->fields[i].type;
+            }
+            if (okall) {
+                int sid2 = cpp_make_tuple_struct_for(elems, ne);
+                CppStruct *ts = &TU->structs[sid2];
+                CppType tt = cpp_type_scalar(TY_VOID);
+                tt.struct_id = sid2;
+                uint32_t tsz = cpp_type_size(&tt);
+                uint32_t toff = stack_alloc(tsz ? tsz : 8, cpp_type_align(&tt));
+                uint16_t taddr = stack_addr(toff);
+                zero_fill(taddr, tsz, e->line);
+                int di = 0;
+                for (int a = 0; a < e->nargs; a++) {
+                    CppValue av = lower_expr(e->args[a]);
+                    uint16_t sbase = av.lvalue ? av.addr : av.wire;
+                    CppStruct *ss2 = &TU->structs[av.type.struct_id];
+                    for (int i = 0; i < ss2->nfields; i++, di++)
+                        tuple_copy_field(add_off(taddr, (int32_t)ts->fields[di].offset),
+                                         &ts->fields[di].type,
+                                         add_off(sbase, (int32_t)ss2->fields[i].offset),
+                                         &ss2->fields[i].type, e->line);
+                }
+                return make_value(taddr, tt);
+            }
         }
     }
     if (callee->kind == CE_MEMBER) {
@@ -9140,12 +9304,26 @@ static CppValue lower_expr(CppExpr *e) {
                 (void)call_method_fn(ctor, addr, cargs, ncargs, e->line);
                 return make_value(addr, e->type);
             }
-            if (TU->structs[e->type.struct_id].is_pair) {
+            if (TU->structs[e->type.struct_id].is_pair ||
+                TU->structs[e->type.struct_id].is_tuple) {
                 CppStruct *ps = &TU->structs[e->type.struct_id];
                 for (int i = 0; i < ncargs && i < ps->nfields; i++)
                     seq_store_field_init(add_off(addr, (int32_t)ps->fields[i].offset),
                                          &ps->fields[i].type, cargs[i], e->line);
                 return make_value(addr, e->type);
+            }
+            if (TU->structs[e->type.struct_id].is_string ||
+                TU->structs[e->type.struct_id].is_stringstream) {
+                if (ncargs == 1) {
+                    CppValue av = lower_expr(cargs[0]);
+                    if (type_is_string(&av.type)) {
+                        CppType chart9 = str_elem_type();
+                        vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart9, e->line);
+                    } else {
+                        str_assign_cstr(addr, rvalue_of(av), e->line);
+                    }
+                    return make_value(addr, e->type);
+                }
             }
             if (TU->structs[e->type.struct_id].is_bitset) {
                 bitset_construct(addr, e->type.struct_id, cargs, ncargs, e->line);
@@ -9767,11 +9945,26 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         if (init && init->kind == CE_CAST && init->a && init->a->kind == CE_INITLIST)
             init = init->a;
         bool init_is_list = init && init->kind == CE_INITLIST;
-        if (strct->is_pair && ncargs >= 0) {
+        if ((strct->is_pair || strct->is_tuple) && ncargs >= 0) {
             zero_fill(addr, sz, line);
-            for (int i = 0; i < ncargs && i < strct->nfields; i++)
-                seq_store_field_init(add_off(addr, (int32_t)strct->fields[i].offset),
-                                     &strct->fields[i].type, cargs[i], line);
+            bool elemwise = false;
+            if (ncargs == 1) {
+                int saved_noemit2 = noemit;
+                noemit++;
+                CppValue pv = lower_expr(cargs[0]);
+                noemit = saved_noemit2;
+                if (type_is_pair_or_tuple(&pv.type))
+                    elemwise = true;
+            }
+            if (elemwise) {
+                CppValue sv = lower_expr(cargs[0]);
+                tuple_elementwise_init(addr, &type,
+                                       sv.lvalue ? sv.addr : sv.wire, &sv.type, line);
+            } else {
+                for (int i = 0; i < ncargs && i < strct->nfields; i++)
+                    seq_store_field_init(add_off(addr, (int32_t)strct->fields[i].offset),
+                                         &strct->fields[i].type, cargs[i], line);
+            }
             return;
         }
         if (strct->is_stringstream && ncargs <= 1) {
@@ -9828,7 +10021,15 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     init->kind == CE_TERN ||
                     (init->kind == CE_UN && init->op == TOP_STAR) ||
                     (init->kind == CE_CAST && init->type.is_ref);
-                if (type.struct_id >= 0 && iv.type.struct_id >= 0 &&
+                if (type_is_pair_or_tuple(&type) && type_is_pair_or_tuple(&iv.type) &&
+                    iv.type.struct_id != type.struct_id &&
+                    TU->structs[type.struct_id].nfields ==
+                        TU->structs[iv.type.struct_id].nfields) {
+                    /* pair/tuple elementwise converting construction */
+                    tuple_elementwise_init(addr, &type,
+                                           iv.lvalue ? iv.addr : iv.wire, &iv.type, line);
+                    converted = true;
+                } else if (type.struct_id >= 0 && iv.type.struct_id >= 0 &&
                     iv.type.ptr == 0 &&
                     (iv.type.struct_id != type.struct_id || src_lvalue)) {
                     /* converting ctor, or a user-declared copy/move ctor

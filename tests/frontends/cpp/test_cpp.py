@@ -578,6 +578,23 @@ CASES = [
      '  std::cout << c.v << std::endl;\n'
      '  return 0; }\n',
      "", "3 6\n3\n5 5\n2\n", 0),
+    ("tuple-basic",
+     '#include <tuple>\n'
+     '#include <string>\n'
+     '#include <iostream>\n'
+     'int main(){\n'
+     '  std::tuple<int, double, char> t(8, 2.5, \'a\');\n'
+     '  std::get<0>(t) = 42;\n'
+     '  std::cout << std::get<0>(t) << " " << std::get<1>(t) << " " << std::get<2>(t) << std::endl;\n'
+     '  auto t2 = std::make_tuple(1, 2.5, std::string("hi"));\n'
+     '  std::cout << std::get<0>(t2) << " " << std::get<std::string>(t2) << std::endl;\n'
+     '  std::pair<double,int> p(1.5, 9);\n'
+     '  std::tuple<int,int> t3 = p;\n'
+     '  std::cout << std::get<0>(t3) << " " << std::get<1>(t3) << std::endl;\n'
+     '  auto tc = std::tuple_cat(t, std::pair<int,int>(3,4));\n'
+     '  std::cout << std::get<3>(tc) << " " << std::get<4>(tc) << std::endl;\n'
+     '  return 0; }\n',
+     "", "42 2.5 a\n1 hi\n1 9\n3 4\n", 0),
     ("stringstream-quoted",
      '#include <sstream>\n'
      '#include <iomanip>\n'
