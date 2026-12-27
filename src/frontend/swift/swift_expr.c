@@ -4436,6 +4436,12 @@ SwVal sw_primary(SwiftParser *p) {
                 }
             }
             SwVar *self = sw_find_var(p, "self");
+            if (self && sw_is_protocol(p, self->type)) {
+                SwProtocol *pr = &p->protocols[p->types[self->type].ref];
+                int pi = sw_protocol_prop_index(pr, tok.text);
+                if (pi >= 0)
+                    return sw_proto_get_property(p, pr, &pr->props[pi], sw_read_var(p, self), line);
+            }
             if (self && self->type == SW_TYPE_STRING && !strcmp(tok.text, "isEmpty")) {
                 SwVal value = sw_read_var(p, self);
                 return (SwVal){.type = SW_TYPE_BOOL, .n = 1,
