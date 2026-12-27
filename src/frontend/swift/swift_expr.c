@@ -2861,6 +2861,17 @@ static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected);
 
 /* A postfix transform can change the element type. Its receiver must
  * be inferred independently of the final result's contextual array type. */
+static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected, int nest_line);
+
+static SwVal sw_contextual_literal(SwiftParser *p, int type) {
+    int line = p->lex.t.line;
+    sw_nest_enter(p, line);
+    SwVal literal = sw_array_literal(p, type);
+    SwVal value = sw_expr_tail(p, literal, 1, type, line);
+    sw_nest_leave(p);
+    return value;
+}
+
 static int sw_transformed_literal(SwLexer look) {
     int depth = 1;
     while (depth) {
@@ -2929,17 +2940,17 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (type >= 0 && (p->types[type].kind == SW_T_DICT || p->types[type].kind == SW_T_VALUE_ARRAY) &&
         (sw_is_enum(p, p->types[type].inner) || sw_is_protocol(p, p->types[type].inner)) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
-        return sw_array_literal(p, type);
+        return sw_contextual_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
         (p->types[type].inner == SW_TYPE_FLOAT || sw_is_struct(p, p->types[type].inner) ||
          p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY) &&
-        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
-        !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
+        !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type);
     if (type >= 0 && sw_any_payload(p, type) && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                                         p->types[type].kind == SW_T_DICT))
-        return sw_array_literal(p, type);
+        return sw_contextual_literal(p, type);
     if (!sw_is_option_set(p, type)) return sw_expr_expected(p, 1, type);
     int line = p->lex.t.line;
     if (!sw_accept_sym(p, "[")) return sw_option_element(p, type, line);
@@ -6931,6 +6942,12 @@ static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
         return value;
     }
     SwVal left = sw_unary(p);
+    left = sw_expr_tail(p, left, minprec, expected, nest_line);
+    sw_nest_leave(p);
+    return left;
+}
+
+static SwVal sw_expr_tail(SwiftParser *p, SwVal left, int minprec, int expected, int nest_line) {
     int shifted = 0;
     for (;;) {
         if (minprec <= 5 && p->lex.t.kind == SW_ID &&
@@ -6978,14 +6995,15 @@ static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
             left = sw_coalesce(p, left, prec, op.line);
             continue;
         }
-        SwVal right = enum_case ? sw_typed_expr(p, comparison_type) :
+        int array = !strcmp(op.text, "+") && left.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY &&
+                    p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex);
+        SwVal right = array ? sw_array_literal(p, left.type) : enum_case ? sw_typed_expr(p, comparison_type) :
                       error_code ? sw_url_error_code(p, op.line) : duration ? sw_duration(p, op.line) :
                       sw_expr(p, prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
     if (minprec == 1 && sw_accept_sym(p, "?"))
         left = sw_ternary(p, left, expected, nest_line);
-    sw_nest_leave(p);
     return left;
 }
 
