@@ -76,6 +76,21 @@ Native string literals create autoreleased strings. Use a pool and avoid
 embedded NULs in these literals. Use Clang for full headers, custom classes,
 protocols, properties, blocks, ARC and arbitrary message signatures.
 
+## Use NSString in Swift
+
+With `import Foundation`, use `NSString(string: text)` or `text as NSString`
+and convert back with `as String`. The `length` property counts UTF-16 code
+units. The properties `uppercased` and `lowercased` and the methods
+`appending(_:)` and `replacingOccurrences(of:with:)` dispatch to Foundation
+and return Swift strings.
+
+```swift
+import Foundation
+let text = "A😀é" as NSString
+print(text.length)                                      // 4
+print(text.replacingOccurrences(of: "😀", with: "."))   // A.é
+```
+
 ## Pass strings through a Swift wrapper declaration
 
 With `import Foundation`, CFabric accepts nonoptional `NSString` parameters
@@ -86,7 +101,7 @@ files together with `./cfabric -o /tmp/app main.swift bridge.m`.
 import Foundation
 @_extern(c) func shout(_ text: NSString) -> NSString
 let reply = shout(NSString(string: "hello"))
-print(reply.length)
+print(reply as String)
 ```
 
 ```objc

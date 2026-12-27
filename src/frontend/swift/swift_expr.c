@@ -2697,8 +2697,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NSSTRING) {
-            if (strcmp(field, "length")) sw_die(line, "unsupported NSString member '%s'", field);
-            v = sw_nsstring_length(p, v, line);
+            v = sw_nsstring_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK) {
@@ -3531,6 +3530,10 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
     int conditional = !test && sw_accept_sym(p, "?");
     /* A following ?? or ternary ? belongs to the expression. */
     int type = sw_parse_base_type(p);
+    if (!test && !conditional && value.type >= 0 &&
+        ((value.type == SW_TYPE_STRING && p->types[type].kind == SW_T_NSSTRING) ||
+         (p->types[value.type].kind == SW_T_NSSTRING && type == SW_TYPE_STRING)))
+        return (SwVal){.type = type, .n = 2, .w = {value.w[0], value.w[1]}};
     if (!test && !conditional && p->types[type].kind == SW_T_ANY)
         return sw_convert(p, value, type, line);
     if (value.type < 0 || p->types[value.type].kind != SW_T_ANY ||

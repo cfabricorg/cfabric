@@ -82,3 +82,42 @@ SwVal sw_native_call(SwiftParser *p, SwFunc *f, SwVal *args, int line) {
     }
     return result;
 }
+
+static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, int line) {
+    if (!strcmp(field, "length")) return sw_nsstring_length(p, value, line);
+    const char *selector;
+    SwVal args[2];
+    unsigned count = 0;
+    if (!strcmp(field, "uppercased")) selector = "uppercaseString";
+    else if (!strcmp(field, "lowercased")) selector = "lowercaseString";
+    else if (!strcmp(field, "appending")) {
+        selector = "stringByAppendingString:";
+        sw_expect_sym(p, "(");
+        args[count++] = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+    } else if (!strcmp(field, "replacingOccurrences")) {
+        selector = "stringByReplacingOccurrencesOfString:withString:";
+        sw_expect_sym(p, "(");
+        const char *labels[] = {"of", "with"};
+        for (; count < 2; count++) {
+            if (count) sw_expect_sym(p, ",");
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, labels[count]))
+                sw_die(line, "expected '%s:' in replacingOccurrences", labels[count]);
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            args[count] = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        }
+        sw_expect_sym(p, ")");
+    } else sw_die(line, "unsupported NSString member '%s'", field);
+
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t receiver = sw_nsstring_object(p, value, line);
+    uint16_t objects[2];
+    for (unsigned i = 0; i < count; i++) objects[i] = sw_nsstring_object(p, args[i], line);
+    uint16_t result = sw_objc_send(p, NULL, selector, receiver, objects, count);
+    SwVal text = sw_nsstring_copy(p, result, SW_TYPE_STRING, line);
+    for (unsigned i = 0; i < count; i++) sw_objc_send(p, NULL, "release", objects[i], NULL, 0);
+    sw_objc_send(p, NULL, "release", receiver, NULL, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return text;
+}

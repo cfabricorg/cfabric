@@ -89,8 +89,13 @@ import Foundation
 let s = NSString(string: "A😀é")
 print(s.length)
 print(NSString(string: "").length)
+print(s as String)
+print(s.uppercased)
+print(s.lowercased)
+print(s.appending("!"))
+print(s.replacingOccurrences(of: "😀", with: "."))
 SWIFT
-expected=$(printf '4\n0')
+expected=$(printf '4\n0\nA😀é\nA😀É\na😀é\nA😀é!\nA.é')
 [ "$("$cf" "$dir/string.swift")" = "$expected" ]
 "$cf" -o "$dir/string" "$dir/string.swift"
 [ "$("$dir/string")" = "$expected" ]
@@ -111,10 +116,11 @@ cat > "$dir/values.swift" <<'EOF'
 import Foundation
 @_extern(c) func swap(_ text: NSString, _ n: Int, _ replacement: NSString) -> NSString
 @_extern(c) func sizeOfText(_ text: NSString) -> Int
-let a = NSString(string: "A.é")
+let a = "A.é" as NSString
 let b = swap(a, 1, NSString(string: "😀"))
 print(b.length)
 print(sizeOfText(b))
+print(b as String)
 print(swap(a, 0, b).length)
 EOF
 cat > "$dir/values.m" <<'EOF'
@@ -129,5 +135,5 @@ long sizeOfText(NSString *text) {
 EOF
 for compiler in clang cfabric; do
     "$cf" --objc-compiler="$compiler" -o "$dir/values" "$dir/values.swift" "$dir/values.m"
-    [ "$("$dir/values")" = "$(printf '4\n7\n3')" ]
+    [ "$("$dir/values")" = "$(printf '4\n7\nA😀é\n3')" ]
 done
