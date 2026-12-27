@@ -18325,6 +18325,31 @@ static CppValue lower_expr(CppExpr *e) {
                 ctor_handled = true;
             }
         }
+        if (!ctor_handled && e->b && et.struct_id >= 0 && et.ptr == 0 && !e->a) {
+            /* array new: default-construct each element */
+            CppFunction *dctor9 = find_default_ctor(et.struct_id);
+            CppType u64t9 = cpp_type_scalar(TY_U64);
+            uint32_t idx9 = stack_alloc(8, 8);
+            store_at(stack_addr(idx9), &u64t9, 0, const_int(0));
+            uint32_t loop9 = cf_new_label(e->line), done9 = cf_new_label(e->line);
+            emit_label(loop9);
+            uint16_t iv9 = load_at(stack_addr(idx9), &u64t9, 0);
+            uint16_t cnd9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iv9, countw, 0);
+            node(OP_BRZ, 0, 0, cnd9, WIRE_NONE, (int32_t)done9);
+            uint16_t eaddr9 = node(OP_ADD, FLAG_PURE, 0, addr,
+                                   scale_index(iv9, esz), 0);
+            if (dctor9) {
+                (void)call_method_fn(dctor9, eaddr9, NULL, 0, e->line);
+            } else {
+                emit_default_construct_members(et.struct_id, eaddr9, e->line, 0);
+                emit_set_vptr(et.struct_id, eaddr9, e->line);
+            }
+            store_at(stack_addr(idx9), &u64t9, 0,
+                     node(OP_ADD, FLAG_PURE, 0, iv9, const_int(1), 0));
+            emit_jump(loop9);
+            emit_label(done9);
+            ctor_handled = true;
+        }
         if (e->a && !ctor_handled) {
             if (et.ndims > 0 || e->b) {
                 int64_t zv;
