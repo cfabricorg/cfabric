@@ -1674,13 +1674,19 @@ static void sw_transform_parameter(SwiftParser *p, char name[48]) {
     }
 }
 
+/* The input collection or optional owns the element throughout the
+ * nonescaping transform. Only a result that escapes needs its own retain. */
+static void sw_transform_binding(SwiftParser *p, const char *name, SwVal item, int line) {
+    sw_add_local(p, name, item.type, (SwVal){.type = SW_TYPE_INVALID}, line);
+    sw_write_var(p, &p->vars[p->var_count - 1], item);
+}
+
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     int parens = sw_accept_sym(p, "(");
     sw_expect_sym(p, "{");
     char name[48] = "$0";
     sw_transform_parameter(p, name);
     int elem = p->types[input.type].inner;
-    if (sw_managed_type(p, elem)) sw_die(line, "managed optional map elements are unsupported");
     uint32_t none = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, input.w[0], WIRE_NONE, WIRE_NONE, none);
     unsigned saved = p->var_count;
@@ -1688,13 +1694,13 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     sw_cleanup_begin(p, &scope);
     SwVal item = {.type = elem, .n = input.n - 1};
     for (int j = 0; j < item.n; j++) item.w[j] = input.w[j+1];
-    sw_add_local(p, name, elem, item, line);
+    sw_transform_binding(p, name, item, line);
     SwVal value = sw_expr(p, 1);
     p->var_count = saved;
     sw_expect_sym(p, "}");
     if (parens) sw_expect_sym(p, ")");
-    if (value.type < 0 || sw_managed_type(p, value.type))
-        sw_die(line, "expected an unmanaged optional transform result");
+    if (value.type < 0) sw_die(line, "expected an optional transform result");
+    if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
     sw_cleanup_end(p, &scope, line);
     int wrap = !flat || !sw_is_optional(p, value.type);
     if (value.n + wrap > SW_MAX_WIRES) sw_die(line, "optional transform result too wide");
@@ -1710,6 +1716,7 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     for (int i = 0; i < out.n; i++) sw_write_slot(slots[i], sw_const(0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     for (int i = 0; i < out.n; i++) out.w[i] = sw_read_slot(slots[i]);
+    if (sw_managed_type(p, out.type)) sw_owned_result(p, out, line);
     return out;
 }
 
@@ -1732,12 +1739,11 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
     }
-    int path = parens && op == SW_FILTER && sw_accept_sym(p, "\\");
+    int path = parens && (op == SW_FILTER || op == SW_MAP) && sw_accept_sym(p, "\\");
     if (!path) sw_expect_sym(p, "{");
     char name[48] = "$0";
     sw_transform_parameter(p, name);
     int elem = sw_is_array(p, input.type) ? SW_TYPE_INT : p->types[input.type].inner;
-    if (sw_managed_type(p, elem)) sw_die(line, "managed map elements are unsupported");
     unsigned index = sw_new_slot(p->core), count = 0, base = 0;
     sw_write_slot(index, sw_const(0));
     if (op != SW_FIRST_INDEX && op != SW_REDUCE) {
@@ -1762,18 +1768,18 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     SwVal value;
     if (path) {
         sw_expect_sym(p, ".");
-        if (!sw_is_struct(p, elem)) sw_die(line, "filter key path requires a struct");
+        if (!sw_is_struct(p, elem)) sw_die(line, "collection key path requires a struct");
         SwStruct *sd = &p->structs[p->types[elem].ref];
         int fi = sw_struct_field_index(sd, p->lex.t.text);
-        if (fi < 0) sw_die(line, "unknown filter key path");
+        if (fi < 0) sw_die(line, "unknown collection key path");
         value = sw_struct_field(p, item, fi);
         sw_next(&p->lex);
     } else {
         if (op == SW_REDUCE) {
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
             sw_add_local(p, "$0", accumulator, acc, line);
-            sw_add_local(p, "$1", elem, item, line);
-        } else sw_add_local(p, name, elem, item, line);
+            sw_transform_binding(p, "$1", item, line);
+        } else sw_transform_binding(p, name, item, line);
         value = sw_expr(p, 1);
         p->var_count = saved;
         sw_expect_sym(p, "}");
@@ -1810,7 +1816,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         memmove(value.w, value.w + 1, value.n * sizeof(value.w[0]));
     }
     int type = sw_array_type(p, value.type, line);
-    if (sw_managed_type(p, value.type)) sw_die(line, "managed map results are unsupported");
+    if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
     value = sw_copy_aggregate_field(p, value, value.type, line);
     uint16_t n = sw_read_slot(count);
     sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, store);
@@ -1825,7 +1831,9 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    return (SwVal){.type = type, .n = 2, .w = {sw_read_slot(base), sw_read_slot(count)}};
+    SwVal out = {.type = type, .n = 2, .w = {sw_read_slot(base), sw_read_slot(count)}};
+    if (sw_managed_type(p, type)) sw_owned_result(p, out, line);
+    return out;
 }
 
 

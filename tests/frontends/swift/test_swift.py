@@ -7677,6 +7677,33 @@ print(history("hello")[0].text)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_managed_transform():
+    source = r"""final class Ref {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
+}
+struct Entry { let ref: Ref; let id: Int }
+func run() {
+    var entries = [Entry(ref: Ref(7), id: 4)]
+    print(entries.contains { $0.id == 4 })
+    let ids = entries.map(\.id)
+    print(ids[0])
+    let kept = entries.filter { $0.id == 4 }
+    entries.removeAll()
+    print(kept[0].ref.n)
+    print(9)
+}
+run()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n4\n7\n9\n7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11004,6 +11031,7 @@ def run_fast_tier(s2_cases):
     check_optional_assignment()
     check_whitespace_split()
     check_ternary_array_context()
+    check_managed_transform()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

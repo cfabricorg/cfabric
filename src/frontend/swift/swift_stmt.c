@@ -236,6 +236,10 @@ void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line) {
     if (replacing) sw_refs(p, lv.type, old, SW_RELEASE, line);
 }
 
+void sw_retain_value(SwiftParser *p, SwVal value, int line) {
+    sw_refs(p, value.type, value.w, SW_RETAIN, line);
+}
+
 void sw_release_value(SwiftParser *p, SwVal value, int line) {
     sw_refs(p, value.type, value.w, SW_RELEASE, line);
 }
