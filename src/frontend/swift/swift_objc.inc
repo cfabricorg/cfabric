@@ -286,7 +286,7 @@ static SwVal sw_notification_add(SwiftParser *p, uint16_t center, int line) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "UNNotificationRequest");
     uint16_t args[] = {sw_nsstring_object(p, id, line), content.w[0],
-                       sw_node(OP_MUX, FLAG_PURE, 0, trigger.w[0], trigger.w[1], sw_const(0), 0)};
+                       sw_node(OP_MUX, FLAG_PURE, 0, trigger.w[1], sw_const(0), trigger.w[0], 0)};
     uint16_t request = sw_objc_send(p, "UNNotificationRequest", "requestWithIdentifier:content:trigger:", cls, args, 3);
     sw_objc_reference(p, args[0], 0);
     sw_require_objc(request, line);
