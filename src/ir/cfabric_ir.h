@@ -1298,6 +1298,8 @@ typedef struct {
     int       char_signedness; /* -funsigned-char=1 / -fsigned-char=-1 / 0 = target default */
     bool      kernel_model;    /* -mcmodel=kernel: non-PIC kernel address model */
     bool      no_sse;          /* -mno-sse/-mno-avx...: FP/vector codegen must not use XMM */
+    int       regparm;         /* -mregparm=N: first N integer args in eax/edx/ecx (i386) */
+    bool      code16gcc;       /* -m16: i386 .code16gcc mode (kernel setup/realmode C) */
     bool      no_opt;          /* skip optimization passes for the current input */
     bool      batch_child;     /* template-batch child: append tokens, keep registries */
     uint32_t  batch_tok_start, batch_pp_start, batch_pp_lines, batch_map_start;

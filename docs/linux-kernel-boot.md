@@ -395,7 +395,12 @@ Remaining external tools in this flow (documented hybrid-phase
 exceptions, same boundaries as the Kbuild+shim build): GNU `ld` for
 the linker-script and shared-object links (vdso64.so, realmode.elf,
 compressed vmlinux, setup.elf, kallsyms/final vmlinux), and gcc for
-`.S` assembly and the compressed/setup C objects. (The `relocs`
+`.S` assembly and the setup C objects. The compressed C objects are
+now compiled with cfabric (the `&sym±const` absolute fold is gated
+off under `-fPIE`, whose ABS64 relocs the `-pie` compressed link
+rejects). `-mregparm` is implemented in the IA-32 backend; `-m16`
+(code16gcc) is parsed but refused by the emitter until operand/
+address-size prefix emission lands. (The `relocs`
 hostprog is also reimplemented internally.) Not yet replicated:
 objtool (so `.orc_unwind` sections are absent — unwinding works via
 frame pointers at a degraded level), the sorttable pass, and a

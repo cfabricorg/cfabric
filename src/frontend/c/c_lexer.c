@@ -3200,6 +3200,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
          * is the 80-bit x87 type (12 bytes at 4-byte alignment). */
         DEFINE_MACRO("__i386__", "1");
         DEFINE_MACRO("__i386", "1");
+        if (g_cf.code16gcc) DEFINE_MACRO("__code16gcc__", "1");
         if (g_cf.target_cpu == CF_CPU_X86_I686) {
             DEFINE_MACRO("__i686__", "1");
             DEFINE_MACRO("__i686", "1");

@@ -4186,6 +4186,17 @@ static int run_cli(int argc, char **argv) {
             g_cf.no_sse = true;
             continue;
         }
+        if (!strncmp(a, "-mregparm=", 10)) {
+            int n = atoi(a + 10);
+            if (n < 0 || n > 3) cf_die(0, "unsupported -mregparm=%s (0..3)", a + 10);
+            g_cf.regparm = n;
+            continue;
+        }
+        if (!strcmp(a, "-m16")) {
+            g_cf.code16gcc = true;
+            if (g_cf.target_arch == ARCH_X64) g_cf.target_arch = ARCH_X86;
+            continue;
+        }
         if (!strncmp(a, "-fstack-protector", 17)) {
             /* No stack-protector codegen exists. Failing here lets Kbuild's
              * cc-option probes drop the flag instead of silently building

@@ -299,6 +299,16 @@ static void patch_short(uint32_t at) {
 
 /* --- Prologue / epilogue ---------------------------------------------------- */
 /* Stack bytes a cdecl argument occupies. */
+/* -mregparm: integer-class arguments arrive in eax/edx/ecx.  Floats,
+ * structs by value and 64-bit integers stay on the stack and do not
+ * consume a register (a subset of gcc's rule, covering kernel setup). */
+static const uint8_t s_regparm_regs[3] = { X_EAX, X_EDX, X_ECX };
+
+static bool x86_regparm_eligible(CType t) {
+    return !ty_is_struct(t) && !ty_is_wide_int(t) && !ty_is_float(t) &&
+           !ty_is_quad(t) && cf_type_size(t) <= 4;
+}
+
 static int32_t x86_arg_bytes(CType t) {
     if (ty_is_wide_int(t)) return 8;
     if (ty_is_quad(t)) return 12;
@@ -335,8 +345,10 @@ static void emit_prologue(IPCore *core) {
                core->name, s_local_base + core->local_mem_bytes, s_frame);
 
     /* Incoming arguments: [ebp+8], [ebp+12], ... (cdecl).  Each argument
-     * occupies its ABI size rounded to 4 bytes. */
+     * occupies its ABI size rounded to 4 bytes.  With -mregparm the first
+     * eligible integer arguments arrive in eax/edx/ecx instead. */
     int32_t src = 8;
+    int rp = 0;
     for (uint8_t p = 0; p < core->num_params; p++) {
         CType pty = g_cf.param_types[core->param_offset + p];
         if (ty_is_wide_int(pty)) {
@@ -352,6 +364,14 @@ static void emit_prologue(IPCore *core) {
             continue;
         }
         uint8_t phys = core->slots[p].phys;
+        if (g_cf.regparm > 0 && rp < g_cf.regparm && x86_regparm_eligible(pty)) {
+            uint8_t rr = s_regparm_regs[rp++];
+            if (phys == REG_SPILLED)
+                mov_mr(X_EBP, -1, 0, extra_disp(core->slots[p].spill_idx), rr);
+            else if (phys != REG_NONE && phys != rr)
+                mov_rr(phys, rr);
+            continue;
+        }
         if (ty_is_struct(pty)) {
             /* Struct by value occupies its padded size in the arg area.  The
              * callee's struct-param code expects an address to copy from, so
@@ -1201,6 +1221,18 @@ static void emit_core_code(IPCore *core) {
                 if (reg != X_EAX) mov_rr(X_EAX, (uint8_t)reg);
                 s_argc = 0;
             }
+            /* -mregparm: the first eligible integer arguments are loaded
+             * into eax/edx/ecx after the stack pushes below. */
+            int rp_assign[MAX_CALL_ARGS];
+            for (int k = 0; k < MAX_CALL_ARGS; k++) rp_assign[k] = -1;
+            if (g_cf.regparm > 0 && !(op == OP_EXTERN_CALL && dos_console)) {
+                int rp = 0;
+                for (int k = 0; k < s_argc && rp < g_cf.regparm; k++) {
+                    const Node *av = &g_cf.nodes[s_args[k].wire];
+                    if (s_args[k].bytes || s_args[k].wide || (av->flags & FLAG_FLOAT)) continue;
+                    rp_assign[k] = rp++;
+                }
+            }
             /* cdecl: push the padding first (higher addresses), then the
              * arguments in reverse order so arg0 ends up at [esp]. */
             /* Resolve each argument's stack width first: cdecl alignment
@@ -1213,12 +1245,14 @@ static void emit_core_code(IPCore *core) {
                     s_args[k].f32 = (av->flags & FLAG_F32) != 0;
                     s_args[k].wide = !s_args[k].f32;
                 }
+                if (rp_assign[k] >= 0) continue;
                 words += s_args[k].bytes ? (s_args[k].bytes + 3u) / 4u
                        : (s_args[k].wide ? 2u : 1u);
             }
             uint32_t pad = (4u - (words & 3u)) & 3u;
             for (uint32_t k = 0; k < pad; k++) eb(0x6A), eb(0); /* push 0 */
             for (int k = s_argc - 1; k >= 0; k--) {
+                if (rp_assign[k] >= 0) continue;
                 if (s_args[k].bytes) {
                     /* Struct by value: push its bytes (highest word first) so
                      * byte 0 lands at [esp], exactly as the cdecl ABI wants. */
@@ -1248,6 +1282,16 @@ static void emit_core_code(IPCore *core) {
                     eb(0xFF); modrm_mem(6, (int)r, -1, 0, 0);
                 } else {
                     push_r((uint8_t)r);
+                }
+            }
+            /* Load regparm registers last (ecx, edx, eax) so a value still
+             * living in eax/edx is not clobbered before its own load. */
+            for (int want = g_cf.regparm - 1; want >= 0; want--) {
+                for (int k = 0; k < s_argc; k++) {
+                    if (rp_assign[k] != want) continue;
+                    uint32_t rr = s_regparm_regs[want];
+                    uint32_t r = load_int_op(s_args[k].wire, rr);
+                    if (r != rr) mov_rr((uint8_t)rr, (uint8_t)r);
                 }
             }
             /* Count the words actually pushed: a 64-bit integer argument
@@ -1692,6 +1736,11 @@ static void patch_fixups(void) {
 }
 
 void cf_bitstream_emit_x86(void) {
+    /* -m16 needs operand/address-size prefixes and rel16 forms throughout
+     * this emitter; until that lands, fail loudly instead of emitting
+     * 32-bit-default encodings that decode wrongly in real mode. */
+    if (g_cf.code16gcc)
+        cf_die(0, "-m16 (code16gcc) code generation is not implemented yet in the IA-32 backend");
     /* Conservative for nonrecursive calls. Include startup and interrupt space. */
     g_cf.dos_stack_bytes = 1024;
     cf_fabric_write_enable();

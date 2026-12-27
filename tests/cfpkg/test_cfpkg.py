@@ -471,6 +471,98 @@ def test_kernel_tools():
         assert "C_ONLY_BRANCH" not in pp_text
 
 
+def _elf_rela_types(path):
+    """All relocation types (low 32 bits of r_info) in an ELF object."""
+    import struct as _s
+    data = Path(path).read_bytes()
+    assert data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1  # 64-bit LE
+    e_shoff, = _s.unpack_from("<Q", data, 0x28)
+    e_shentsize, e_shnum, _ = _s.unpack_from("<HHH", data, 0x3A)
+    types = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        # sh_name(I) sh_type(I) sh_flags(Q) sh_addr(Q) sh_offset(Q) sh_size(Q)
+        sh_type, = _s.unpack_from("<I", data, off + 4)
+        sh_offset, sh_size = _s.unpack_from("<QQ", data, off + 24)
+        if sh_type != 4:  # SHT_RELA
+            continue
+        for j in range(sh_size // 24):
+            r_info, = _s.unpack_from("<Q", data, sh_offset + j * 24 + 8)
+            types.append(r_info & 0xFFFFFFFF)
+    return types
+
+
+def test_pie_absolute_fold_and_regparm():
+    # `&sym +/- const` folds to an absolute materialization (movabs +
+    # R_X86_64_64) for absolute-linked early-boot code, but must stay
+    # PC-relative under -fPIE: the compressed -pie link rejects ABS64
+    # text relocations (misc.o vs __sl_ static locals).
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "fold.c"
+        src.write_text(
+            "static const unsigned short lbase[4] = {3,4,5,6};\n"
+            "int f(void){ const unsigned short *base = lbase; base -= 3;"
+            " return base[3]; }\n"
+            "int main(void){ return f()==3?0:1; }\n")
+        for extra, expect_abs, tag in ((["-fPIE"], False, "pie"), ([], True, "abs")):
+            obj = td / f"fold_{tag}.o"
+            res = subprocess.run([str(CFABRIC), *extra, "-c", str(src), "-o", str(obj)],
+                                 capture_output=True, text=True)
+            assert res.returncode == 0, res.stderr
+            types = _elf_rela_types(obj)
+            assert (1 in types) == expect_abs, (tag, types)  # 1 == R_X86_64_64
+
+        # -fPIE object is position-independent and runs correctly.
+        exe = td / "fold_pie"
+        res = subprocess.run([str(CFABRIC), "-fPIE", "--exe", str(src), "-o", str(exe)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert subprocess.run([str(exe)]).returncode == 0
+
+        # -m16 is accepted as a flag but the i386 backend must refuse it
+        # loudly until code16gcc emission exists (no silent bad objects).
+        res = subprocess.run([str(CFABRIC), "--arch=i386", "-m16", "-c", str(src),
+                              "-o", str(td / "x16.o")],
+                             capture_output=True, text=True)
+        assert res.returncode != 0
+        assert "not implemented" in res.stderr
+
+        # -mregparm=3 on i386: first integer arguments travel in
+        # eax/edx/ecx on both sides of the call (functional check via a
+        # nostdlib link when gcc -m32 is usable, disassembly-free).
+        a_src = td / "rp_a.c"
+        b_src = td / "rp_b.c"
+        a_src.write_text("int f3(int,int,int);"
+                         "int main(void){return f3(1,2,3)==321?0:1;}\n")
+        b_src.write_text("__attribute__((noinline)) int f3(int a,int b,int c)"
+                         "{return a+b*10+c*100;}\n")
+        objs = []
+        for sfx, s in (("a", a_src), ("b", b_src)):
+            o = td / f"rp_{sfx}.o"
+            res = subprocess.run([str(CFABRIC), "--arch=i386", "-mregparm=3",
+                                  "-c", str(s), "-o", str(o)],
+                                 capture_output=True, text=True)
+            assert res.returncode == 0, res.stderr
+            hdr = o.read_bytes()
+            assert hdr[4] == 1 and hdr[18:20] == b"\x03\x00"  # ELF32, EM_386
+            objs.append(o)
+        gcc = shutil.which("gcc")
+        if gcc:
+            start = td / "start32.S"
+            start.write_text(".globl _start\n_start:\n call main\n"
+                             " mov %eax,%ebx\n mov $1,%eax\n int $0x80\n")
+            so = td / "start32.o"
+            r = subprocess.run([gcc, "-m32", "-nostdlib", "-c", str(start), "-o", str(so)],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                exe32 = td / "rp32"
+                r = subprocess.run([gcc, "-m32", "-nostdlib", str(so), *[str(o) for o in objs],
+                                    "-o", str(exe32)], capture_output=True, text=True)
+                if r.returncode == 0:
+                    assert subprocess.run([str(exe32)]).returncode == 0
+
+
 def test_no_arguments():
     res = run([])
     assert res.returncode == 2, f"expected exit 2, got {res.returncode}"
@@ -5187,6 +5279,7 @@ def main():
         test_import_v,
         test_import_cpan,
         test_kernel_tools,
+        test_pie_absolute_fold_and_regparm,
         test_watch_providers,
         test_build_watch,
         test_watch_build_script_input,
