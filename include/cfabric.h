@@ -178,6 +178,13 @@ int cf_gpu_launch(const char *source, uint64_t *args, unsigned nargs,
                   unsigned char *globals, size_t globals_bytes,
                   unsigned blocks, unsigned threads);
 
+/* Compile a C or Fab kernel without a CUDA SDK or device. Select the entry
+ * with cf_gpu_set_kernel_filter(), or clear it with NULL for the first core.
+ * The optional include directory is scoped to this compilation. Returned PTX
+ * is compiler-owned until the next GPU compilation. NULL means failure. */
+const char *cf_compile_ptx(const char *source, const char *include_dir);
+const char *cf_compile_fab_ptx(const char *source, const char *include_dir);
+
 /* CUDA driver interop. Zero-initialize before loading. Keep the same CUDA
  * context current through unload. The caller owns all buffers and the
  * stream and must finish outstanding launches before unloading. */

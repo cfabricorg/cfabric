@@ -440,6 +440,47 @@ int cf_compile(const char *c_src) {
     return compile_jit(c_src, CF_LANG_C, 0);
 }
 
+static int compile_ptx_inner(const char *source, const char *include_dir, CfLanguage language) {
+    cf_result_kind = CF_RESULT_NONE;
+    active->initializer = NULL;
+    if (!source) {
+        strcpy(g_cf.last_err, "cfabric: NULL PTX input");
+        return -1;
+    }
+    g_cf.last_err[0] = '\0';
+    g_cf.lib_mode = 1;
+    g_cf.cli_flags = CLI_GPU_DUMP;
+    g_cf.target_arch = ARCH_CUDA;
+    g_cf.target_os = HOST_OS;
+    g_cf.jit_unit_data = NULL;
+    /* Share the library's slab with native compilation. PTX emission never
+     * publishes native code, runs initializers or advances the JIT cursor. */
+    if (cf_fabric_init() != 0) {
+        strcpy(g_cf.last_err, "cfabric: failed to initialize compiler storage");
+        return -1;
+    }
+    if (setjmp(g_cf.err_jmpbuf)) return -1;
+    if (include_dir) cf_add_include_dir(include_dir);
+    cf_frontend_compile(language, source, NULL);
+    return 0;
+}
+
+static const char *compile_ptx(const char *source, const char *include_dir, CfLanguage language) {
+    cf_diagnostic_begin(CF_DIAG_COMPILE, NULL);
+    uint32_t dirs = g_cf.inc_dir_count;
+    int rc = compile_ptx_inner(source, include_dir, language);
+    while (g_cf.inc_dir_count > dirs) free(g_cf.inc_dirs[--g_cf.inc_dir_count]);
+    return cf_diagnostic_finish(rc) ? NULL : cf_gpu_source();
+}
+
+const char *cf_compile_ptx(const char *source, const char *include_dir) {
+    return compile_ptx(source, include_dir, CF_LANG_C);
+}
+
+const char *cf_compile_fab_ptx(const char *source, const char *include_dir) {
+    return compile_ptx(source, include_dir, CF_LANG_FAB);
+}
+
 int cf_compile_fab(const char *fab_src) {
     return compile_jit(fab_src, CF_LANG_FAB, 0);
 }
