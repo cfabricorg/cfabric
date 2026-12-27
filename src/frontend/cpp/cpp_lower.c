@@ -14271,6 +14271,41 @@ static CppValue lower_call(CppExpr *e) {
             noemit++;
             CppValue pv = lower_expr(e->args[0]);
             noemit = saved_noemit3;
+            if (pv.type.struct_id >= 0 && TU->structs[pv.type.struct_id].is_array) {
+                /* std::get<I>(std::array) */
+                int aidx = -1;
+                if (callee->tpl_is_value && callee->tpl_is_value[0]) {
+                    int64_t vv = 0;
+                    if (callee->tpl_exprs && callee->tpl_exprs[0] &&
+                        const_eval_local(callee->tpl_exprs[0], &vv))
+                        aidx = (int)vv;
+                }
+                if (aidx < 0) cpp_die(e->line, "std::get index out of range for array");
+                CppType aelem = TU->structs[pv.type.struct_id].vec_elem;
+                CppValue av = lower_expr(e->args[0]);
+                uint16_t abase = av.lvalue ? av.addr : av.wire;
+                /* std::array stores elements inline at fields[0] */
+                uint16_t eaddr = add_off(abase, (int32_t)((uint32_t)aidx * cpp_type_size(&aelem)));
+                if (saved_noemit3 > 0) return make_lvalue(WIRE_NONE, aelem);
+                return make_lvalue(eaddr, aelem);
+            }
+            if (pv.type.ndims > 0 && pv.type.struct_id < 0) {
+                /* std::get<I>(C array) */
+                int aidx = -1;
+                if (callee->tpl_is_value && callee->tpl_is_value[0]) {
+                    int64_t vv = 0;
+                    if (callee->tpl_exprs && callee->tpl_exprs[0] &&
+                        const_eval_local(callee->tpl_exprs[0], &vv))
+                        aidx = (int)vv;
+                }
+                if (aidx < 0) cpp_die(e->line, "std::get index out of range for array");
+                CppType aelem = elem_type(&pv.type);
+                CppValue av = lower_expr(e->args[0]);
+                uint16_t abase = av.lvalue ? av.addr : av.wire;
+                uint16_t eaddr = add_off(abase, (int32_t)((uint32_t)aidx * cpp_type_size(&aelem)));
+                if (saved_noemit3 > 0) return make_lvalue(WIRE_NONE, aelem);
+                return make_lvalue(eaddr, aelem);
+            }
             if (type_is_pair_or_tuple(&pv.type)) {
                 CppStruct *ts = &TU->structs[pv.type.struct_id];
                 int idx = -1;
