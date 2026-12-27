@@ -84,12 +84,17 @@ static void objc_interface(void) {
             if (args[n - 1] == 'v') cf_die(cur_line(), "void Objective-C argument");
             expect_tok(TOK_IDENT, "Objective-C parameter name");
         } while (peek_kind() == TOK_IDENT);
+        bool variadic = n && peek_kind() == TOK_COMMA;
+        if (variadic) {
+            cf_token_pos++;
+            expect_tok(TOK_ELLIPSIS, "'...' after method parameters");
+        }
         args[n] = 0;
         expect_tok(TOK_SEMI, "';' after Objective-C method");
         const CfObjcMethod *prior = objc_method(sel, receiver);
-        if (prior && (prior->result != result || strcmp(prior->arguments, args)))
+        if (prior && (prior->result != result || prior->variadic != variadic || strcmp(prior->arguments, args)))
             cf_die(cur_line(), "conflicting Objective-C signature for '%s'", sel);
-        objc_methods[objc_method_count++].method = (CfObjcMethod){sel, receiver, result, args};
+        objc_methods[objc_method_count++].method = (CfObjcMethod){sel, receiver, result, args, variadic};
     }
     expect_tok(TOK_OBJC_AT, "@end after Objective-C methods");
     if (!tok_is_ident_eq(cur_tok(), CF_STR_LIT("end"))) cf_die(cur_line(), "expected @end");

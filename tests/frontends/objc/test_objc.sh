@@ -187,3 +187,23 @@ OBJC
 "$dir/array"
 echo 'int main(void) { id items = @[42]; }' > "$dir/bad.m"
 if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi
+
+
+cat > "$dir/variadic.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+@interface Formatter
+- (id)format:(id)text, ...;
+@end
+int main(void) {
+    @autoreleasepool {
+        Formatter *f = nil;
+        if ([f format:@"test", 42]) return 1;
+        return [[NSString stringWithFormat:@"%d-%@", 123, @"ab"] length] != 6;
+    }
+}
+OBJC
+"$cf" --objc-compiler=cfabric "$dir/variadic.m"
+"$cf" --objc-compiler=cfabric -o "$dir/variadic" "$dir/variadic.m"
+"$dir/variadic"
+echo 'int main(void) { return [@"x" substringFromIndex:0, 1] != nil; }' > "$dir/bad.m"
+if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi

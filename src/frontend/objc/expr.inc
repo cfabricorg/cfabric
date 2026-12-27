@@ -80,7 +80,8 @@ static ExprVal objc_expression(void) {
     char cls[64] = "", selector[128] = "";
     ExprVal args[MAX_CALL_ARGS];
     unsigned count;
-    if (peek_kind() == TOK_OBJC_AT) {
+    bool literal = peek_kind() == TOK_OBJC_AT;
+    if (literal) {
         cf_token_pos++;
         if (peek_kind() == TOK_IDENT && cf_str_eq(tok_name(cur_tok()), CF_STR_LIT("selector"))) {
             cf_token_pos++;
@@ -106,11 +107,19 @@ static ExprVal objc_expression(void) {
             if (!args[0].type.ptr_depth) cf_die(cur_line(), "expected Objective-C object receiver");
         }
         count = objc_selector(selector, sizeof(selector), args + 2);
-        expect_tok(TOK_RBRACK, "']' after Objective-C message");
     }
     const CfObjcMethod *method = objc_method(selector, *cls ? cls : NULL);
     if (!method || strlen(method->arguments) != count)
         cf_die(cur_line(), "unsupported Objective-C selector '%s'", selector);
     args[1] = objc_lookup("sel_registerName", selector);
-    return objc_call(cf_objc_dispatch(method), args);
+    int id = cf_objc_dispatch(method);
+    if (method->variadic) {
+        while (peek_kind() == TOK_COMMA) {
+            if (count == MAX_CALL_ARGS - 2) cf_die(cur_line(), "too many Objective-C arguments");
+            cf_token_pos++;
+            args[2 + count++] = synth_assign();
+        }
+    }
+    if (!literal) expect_tok(TOK_RBRACK, "']' after Objective-C message");
+    return emit_extern_call(CF_STR_LIT("objc_msgSend"), cur_line(), id, args, count + 2);
 }

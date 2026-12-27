@@ -10,38 +10,40 @@ typedef struct {
     const char *class_name; /* NULL for an instance method */
     char result;
     const char *arguments;
+    bool variadic;
 } CfObjcMethod;
 
 static inline const CfObjcMethod *cf_objc_method(const char *selector, const char *cls) {
     static const CfObjcMethod methods[] = {
-        {"standardUserDefaults", "NSUserDefaults", '@', ""},
-        {"boolForKey:", NULL, 'B', "@"},
-        {"bundleWithPath:", "NSBundle", '@', "@"},
-        {"load", NULL, 'B', ""},
-        {"currentNotificationCenter", "UNUserNotificationCenter", '@', ""},
-        {"supportsContentExtensions", NULL, 'B', ""},
-        {"arrayWithObjects:count:", "NSArray", '@', "@Q"},
-        {"count", NULL, 'Q', ""},
-        {"objectAtIndex:", NULL, '@', "Q"},
-        {"alloc", "NSString", '@', ""},
-        {"initWithBytes:length:encoding:", NULL, '@', "*QQ"},
-        {"stringWithUTF8String:", "NSString", '@', "*"},
-        {"numberWithLong:", "NSNumber", '@', "q"},
-        {"numberWithDouble:", "NSNumber", '@', "d"},
-        {"length", NULL, 'Q', ""},
-        {"lengthOfBytesUsingEncoding:", NULL, 'Q', "Q"},
-        {"stringByReplacingOccurrencesOfString:withString:", NULL, '@', "@@"},
-        {"uppercaseString", NULL, '@', ""},
-        {"lowercaseString", NULL, '@', ""},
-        {"UTF8String", NULL, '*', ""},
-        {"stringByAppendingString:", NULL, '@', "@"},
-        {"substringFromIndex:", NULL, '@', "Q"},
-        {"longValue", NULL, 'q', ""},
-        {"doubleValue", NULL, 'd', ""},
-        {"description", NULL, '@', ""},
-        {"retain", NULL, '@', ""},
-        {"release", NULL, 'v', ""},
-        {"autorelease", NULL, '@', ""}
+        {"standardUserDefaults", "NSUserDefaults", '@', "", false},
+        {"boolForKey:", NULL, 'B', "@", false},
+        {"bundleWithPath:", "NSBundle", '@', "@", false},
+        {"load", NULL, 'B', "", false},
+        {"currentNotificationCenter", "UNUserNotificationCenter", '@', "", false},
+        {"supportsContentExtensions", NULL, 'B', "", false},
+        {"arrayWithObjects:count:", "NSArray", '@', "@Q", false},
+        {"count", NULL, 'Q', "", false},
+        {"objectAtIndex:", NULL, '@', "Q", false},
+        {"stringWithFormat:", "NSString", '@', "@", true},
+        {"alloc", "NSString", '@', "", false},
+        {"initWithBytes:length:encoding:", NULL, '@', "*QQ", false},
+        {"stringWithUTF8String:", "NSString", '@', "*", false},
+        {"numberWithLong:", "NSNumber", '@', "q", false},
+        {"numberWithDouble:", "NSNumber", '@', "d", false},
+        {"length", NULL, 'Q', "", false},
+        {"lengthOfBytesUsingEncoding:", NULL, 'Q', "Q", false},
+        {"stringByReplacingOccurrencesOfString:withString:", NULL, '@', "@@", false},
+        {"uppercaseString", NULL, '@', "", false},
+        {"lowercaseString", NULL, '@', "", false},
+        {"UTF8String", NULL, '*', "", false},
+        {"stringByAppendingString:", NULL, '@', "@", false},
+        {"substringFromIndex:", NULL, '@', "Q", false},
+        {"longValue", NULL, 'q', "", false},
+        {"doubleValue", NULL, 'd', "", false},
+        {"description", NULL, '@', "", false},
+        {"retain", NULL, '@', "", false},
+        {"release", NULL, 'v', "", false},
+        {"autorelease", NULL, '@', "", false}
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
         const CfObjcMethod *m = &methods[i];
@@ -70,12 +72,12 @@ static inline CType cf_objc_type(char code) {
 
 /* The same objc_msgSend symbol needs distinct IR prototypes, especially
  * when one call uses FP registers and another uses integer registers. */
-static inline int cf_objc_extern(const char *symbol, char result, const char *args) {
+static inline int cf_objc_prototype(const char *symbol, char result, const char *args, bool variadic) {
     CType ret = cf_objc_type(result);
     size_t n = strlen(args);
     for (unsigned i = 0; i < g_cf.extern_count; i++) {
         const ExternFn *e = &g_cf.externs[i];
-        if (strcmp(e->name, symbol) || e->is_var || e->is_variadic || e->no_prototype ||
+        if (strcmp(e->name, symbol) || e->is_var || e->is_variadic != variadic || e->no_prototype ||
             e->num_params != n || e->ret_type.base != ret.base ||
             e->ret_type.ptr_depth != ret.ptr_depth) continue;
         size_t j = 0;
@@ -91,6 +93,7 @@ static inline int cf_objc_extern(const char *symbol, char result, const char *ar
     ExternFn *e = &g_cf.externs[id];
     memset(e, 0, sizeof(*e));
     cf_str_terminate(e->name, cf_str_cstr(symbol));
+    e->is_variadic = variadic;
     e->ret_type = ret;
     e->num_params = (uint8_t)n;
     e->param_offset = cf_reserve_param_types((uint8_t)n);
@@ -98,10 +101,14 @@ static inline int cf_objc_extern(const char *symbol, char result, const char *ar
     return id;
 }
 
+static inline int cf_objc_extern(const char *symbol, char result, const char *args) {
+    return cf_objc_prototype(symbol, result, args, false);
+}
+
 static inline int cf_objc_dispatch(const CfObjcMethod *method) {
     char args[MAX_CALL_ARGS + 1] = "@@"; /* self, _cmd */
     if (strlen(method->arguments) > MAX_CALL_ARGS - 2) cf_die(0, "too many Objective-C arguments");
     strcpy(args + 2, method->arguments);
-    return cf_objc_extern("objc_msgSend", method->result, args);
+    return cf_objc_prototype("objc_msgSend", method->result, args, method->variadic);
 }
 #endif

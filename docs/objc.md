@@ -65,6 +65,7 @@ built-in selector. Declare additional class and instance methods with
 `@interface Name : NSObject ... @end`. These declarations describe an existing
 runtime class. They do not implement it. Pointer arguments and results, int,
 long, their unsigned variants, float, double and void results are supported.
+Variadic methods use a trailing `, ...` after the last named parameter.
 Instance methods sharing a selector must agree on their signature.
 The compiler rejects unknown selectors. It does not
 check the dynamic class of an instance receiver.
@@ -72,7 +73,7 @@ check the dynamic class of an instance receiver.
 | Receiver | Supported messages |
 | --- | --- |
 | NSArray | Array literals including `@[]`, `arrayWithObjects:count:`, `count`, `objectAtIndex:` |
-| NSString class | `alloc`, `stringWithUTF8String:` |
+| NSString class | `alloc`, `stringWithUTF8String:`, `stringWithFormat:` |
 | NSString instance | `initWithBytes:length:encoding:`, `length`, `lengthOfBytesUsingEncoding:`, `UTF8String`, `uppercaseString`, `lowercaseString`, `stringByReplacingOccurrencesOfString:withString:`, `substringFromIndex:`, `stringByAppendingString:` |
 | NSNumber class | `numberWithLong:`, `numberWithDouble:` |
 | NSNumber instance | `longValue`, `doubleValue` |
