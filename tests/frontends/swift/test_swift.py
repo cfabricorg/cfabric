@@ -1671,6 +1671,18 @@ print(try! s.load(false), miss == nil)
     r = compiler("--lang=swift", "-e", source.replace("try! s.load(false)", "s.load(false)"))
     assert r.returncode != 0 and "requires try" in r.stderr, r.stderr
 
+def check_grouped_callback():
+    if sys.platform != "darwin":
+        return
+    source = """func emit(_ n: Int) { print(n) }
+func run(_ callback: ((Int) -> Void)?) { callback?(21) }
+run(nil)
+run(emit)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "21\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4660,6 +4672,7 @@ def run_fast_tier(s2_cases):
     check_generic_init()
     check_context_static_default()
     check_throwing_store()
+    check_grouped_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

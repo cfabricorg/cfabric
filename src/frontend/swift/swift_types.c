@@ -943,7 +943,7 @@ int sw_parse_base_type(SwiftParser *p) {
                     if (sw_is_param(p, parts[i]))
                         sw_die(line, "tuple with a generic type parameter is not in the S8a subset");
             }
-            t = sw_tuple_type(p, parts, labels, n, line);
+            t = n == 1 ? parts[0] : sw_tuple_type(p, parts, labels, n, line);
         }
     } else {
         if (p->lex.t.kind != SW_ID)
