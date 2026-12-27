@@ -122,7 +122,7 @@ typedef struct {
     int owner_index;
     int method_index;
     int is_mutating;
-    unsigned nil_defaults;
+    unsigned nil_defaults, escaping_mask;
     char param_labels[16][48];
     /* S8d: protocol constraints per type parameter. */
     int nconstraints[SW_MAX_GEN_PARAMS];
@@ -680,7 +680,7 @@ typedef struct {
     int in_top_level;
     int in_continuation;
     SwLockScope *in_locked_body;
-    int awaiting, try_mode;
+    int awaiting, try_mode, expression_type;
     int track_uniqueness;
     struct SwCatch *handler;
     int *task_failure;
@@ -964,6 +964,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
 void sw_parse_noop(SwiftParser *p, int type, int line);
 void sw_check_callback_defaults(SwiftParser *p);
+SwVal sw_argument_closure(SwiftParser *p, int type, int line);
 SwVal sw_return_closure(SwiftParser *p, int type, int line);
 SwVal sw_closure_value(SwiftParser *p, int type, int line);
 int sw_emit_default_closures(SwiftParser *p);

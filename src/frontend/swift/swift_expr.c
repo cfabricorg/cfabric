@@ -736,6 +736,22 @@ static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
     char labels[16][48];
     unsigned n = 0;
     sw_labeled_args(p, args, &n, line, labels);
+    /* A trailing () throws -> T argument can take its result type from
+     * the surrounding typed expression before the generic is specialized. */
+    if (g->rethrows_param == (int)n + 1 && g->nparams == (int)n + 1 &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{") && g->ntypes == 1) {
+        int result = p->expression_type;
+        SwType callback = p->types[g->ptypes[n]];
+        if (result >= 0 && result != SW_TYPE_VOID && !callback.ref &&
+            sw_is_param(p, p->types[callback.inner].inner)) {
+            int type = sw_subst_type(p, g->ptypes[n], &result, 1);
+            if (!p->try_mode) type = sw_type_intern(p, SW_T_CALLBACK, 0, result);
+            args[n] = (g->escaping_mask & (1u << n)) ? sw_closure_value(p, type, line) :
+                                                     sw_argument_closure(p, type, line);
+            strcpy(labels[n], g->param_labels[n]);
+            n++;
+        }
+    }
     if (g->static_owner && n == (unsigned)g->nparams)
         for (unsigned i = 0; i < n; i++)
             if (strcmp(labels[i], g->param_labels[i]))
@@ -7578,7 +7594,10 @@ static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
         sw_nest_leave(p);
         return value;
     }
+    int saved_type = p->expression_type;
+    p->expression_type = expected;
     SwVal left = sw_unary(p);
+    p->expression_type = saved_type;
     left = sw_expr_tail(p, left, minprec, expected, nest_line);
     sw_nest_leave(p);
     return left;

@@ -2391,7 +2391,7 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
 
 /* Keep function references thin. An escaping closure with captures uses
  * a negated arena address so the same Swift slot can hold either form. */
-static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning) {
+static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int borrowed) {
     SwLexer scan = p->lex;
     int count = 0, words = 1, depth = 1, member = 0;
     SwVar *vars[16], *shadowed[16];
@@ -2412,12 +2412,20 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
             if (!strcmp(scan.t.text, "}")) depth--;
         } else if (!member && scan.t.kind == SW_ID) {
             SwVar *v = sw_find_var(p, scan.t.text);
+            if (!v && borrowed) {
+                SwVar *self = sw_find_var(p, "self");
+                if (self && sw_is_struct(p, self->type)) {
+                    SwStruct *sd = &p->structs[p->types[self->type].ref];
+                    if (sw_struct_field_index(sd, scan.t.text) >= 0 ||
+                        sw_struct_method_index(sd, scan.t.text) >= 0) v = self;
+                }
+            }
             for (int j = 0; j < nparams; j++) if (v == shadowed[j]) v = NULL;
             int k = 0;
             while (k < count && vars[k] != v) k++;
             if (v && k == count) {
                 if (count == 16) sw_die(line, "too many closure captures");
-                if ((v->is_var && !returning) || v->is_inout || sw_managed_type(p, v->type))
+                if ((v->is_var && !returning) || v->is_inout || (!borrowed && sw_managed_type(p, v->type)))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
                 vars[count++] = v;
                 words += v->n;
@@ -2440,6 +2448,10 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
         strcpy(p->default_closures[index].captures[k].name, v->name);
         p->default_closures[index].captures[k].type = v->type;
         SwVal field = sw_copy_aggregate_field(p, sw_read_var(p, v), v->type, line);
+        if (borrowed && sw_managed_type(p, field.type)) {
+            sw_retain_value(p, field, line);
+            sw_owned_result(p, field, line);
+        }
         for (int j = 0; j < field.n; j++)
             sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, field.w[j], offset++ * 8);
     }
@@ -2447,8 +2459,12 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     return value;
 }
 
+SwVal sw_argument_closure(SwiftParser *p, int type, int line) {
+    return sw_capture_closure(p, type, line, 0, 1);
+}
+
 SwVal sw_closure_value(SwiftParser *p, int type, int line) {
-    return sw_capture_closure(p, type, line, 0);
+    return sw_capture_closure(p, type, line, 0, 0);
 }
 
 /* At a direct return, local scalar values have reached their last write
@@ -2457,7 +2473,7 @@ SwVal sw_closure_value(SwiftParser *p, int type, int line) {
 SwVal sw_return_closure(SwiftParser *p, int type, int line) {
     for (unsigned i = 0; i < p->var_count; i++)
         if (p->vars[i].is_defer) return sw_closure_value(p, type, line);
-    return sw_capture_closure(p, type, line, 1);
+    return sw_capture_closure(p, type, line, 1, 0);
 }
 
 /* Emit defaults outside the caller's node range, with their declaration
@@ -2586,6 +2602,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             sw_next(&p->lex);
         }
         int escaping = sw_escaping_attribute(p);
+        if (escaping && p->generic_decl >= 0)
+            p->generics[p->generic_decl].escaping_mask |= 1u << nparams;
         ptypes[nparams] = sw_parse_type(p);
         if (isolated && !sw_is_actor(p, ptypes[nparams])) sw_die(line, "isolated parameter requires an actor");
         if (sw_accept_sym(p, "...")) {
