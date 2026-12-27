@@ -4820,6 +4820,31 @@ print(values.count, values[2])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_outer_default():
+    source = r"""enum Tools {
+    static let start = "run"
+    static let count = 10
+    struct Args {
+        static let count = 2
+        let name: String
+        let n: Int
+        init(name: String = start, n: Int = count) {
+            self.name = name
+            self.n = n
+        }
+    }
+}
+let item = Tools.Args()
+print(item.name, item.n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "run 2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7972,6 +7997,7 @@ def run_fast_tier(s2_cases):
     check_shared_default()
     check_getter_callback()
     check_method_inout()
+    check_outer_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

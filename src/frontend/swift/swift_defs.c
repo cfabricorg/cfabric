@@ -1306,6 +1306,21 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
 
 /* Distinguish an already declared static binding from a constructor,
  * an enum case or a built-in property such as Date.now. */
+static SwStaticLet *sw_initializer_constant(SwiftParser *p, const char *name) {
+    SwStaticLet *item = sw_static_let(p, p->type_scope, name);
+    const char *scope = sw_scope_name(p);
+    if (item || !scope) return item;
+    char parent[48];
+    snprintf(parent, sizeof(parent), "%s", scope);
+    char *dot;
+    while ((dot = strrchr(parent, '.'))) {
+        *dot = 0;
+        int type = sw_named_type(p, parent);
+        if (type >= 0 && (item = sw_static_let(p, type, name))) return item;
+    }
+    return NULL;
+}
+
 static SwStaticLet *sw_qualified_default(SwiftParser *p, SwStruct *sd) {
     SwLexer look = p->lex;
     int owner = sd && !strcmp(look.t.text, "Self") ? sd->type_id : sw_named_type(p, look.t.text);
@@ -1393,7 +1408,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     SwStaticLet *binding = token.kind == SW_ID ? sw_qualified_default(p, sd) : NULL;
     int qualified = binding != NULL;
     if (!binding && parameter && token.kind == SW_ID)
-        binding = sw_static_let(p, p->type_scope, token.text);
+        binding = sw_initializer_constant(p, token.text);
     int inferred = -1;
     if (token.kind == SW_DOUBLE) {
         inferred = SW_TYPE_DOUBLE;
