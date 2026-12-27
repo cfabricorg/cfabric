@@ -7524,13 +7524,18 @@ fn (b &Batch) first() int {
 }
 const initial = initial_count()
 fn initial_count() int { return 7 }
-@[export: 'render_count']
-fn count() int {
+pub fn count() int {
     worker := spawn initial_count()
     return worker.wait() + initial
 }
 """)
-        run(CFABRIC, "-c", "-o", directory / "frame.o", entry)
+        obj = directory / "frame.o"
+        run(CFABRIC, "-c", "-o", obj, entry)
+        client = directory / "client.c"
+        client.write_text("extern int render__count(void);\nint main(void) { return render__count() != 14; }\n")
+        exe = directory / "client"
+        run(CFABRIC, "-o", exe, client, obj)
+        run(exe)
 
 
 def test_shared_library_runtime():

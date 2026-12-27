@@ -414,10 +414,24 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     core->inline_hint = attrs.inline_hint;
     core->no_inline = attrs.no_inline;
     core->no_profile = attrs.no_profile;
+    /* Standalone module objects need link-visible V names. Keep the V ABI:
+     * only an explicit export requests C argument and result conversion. */
+    CfStr module_name = p->program->modules[module].name;
+    bool module_api = cli_object && !module && public && !generic && !is_main &&
+                      module_name.len && !cf_str_eq(module_name, CF_STR_LIT("main"));
     if (export_name.len) cf_str_terminate(core->name, export_name);
-    else if (module == 0 && free_function && !generic) cf_str_terminate(core->name, name.text);
+    else if (module_api) {
+        CfStr owner = function.receiver ? cf_str_cstr(type_name(function.receiver)) : function.owner;
+        int n = snprintf(core->name, sizeof(core->name), "%.*s__%.*s%s%.*s",
+                         CF_STR_FMT(module_name), (int)owner.len, owner.len ? owner.ptr : "",
+                         owner.len ? "__" : "", CF_STR_FMT(name.text));
+        if (n < 0 || (size_t)n >= sizeof(core->name)) cf_die(name.line, "V: module symbol too long");
+        for (uint32_t i = 0; i < id; i++)
+            if (!g_cf.cores[i].is_static && !strcmp(g_cf.cores[i].name, core->name))
+                cf_die(name.line, "V: duplicate module symbol '%s'", core->name);
+    } else if (module == 0 && free_function && !generic) cf_str_terminate(core->name, name.text);
     else snprintf(core->name, sizeof(core->name), ".Lcf_v_%u_%u", module, id);
-    core->is_static = !is_main && !export_name.len;
+    core->is_static = !is_main && !export_name.len && !module_api;
     core->py_export = export_name.len != 0;
     uint8_t hidden = indirect_result(result);
     bool owns = owns_array_result(result);
