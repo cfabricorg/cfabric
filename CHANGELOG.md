@@ -707,6 +707,24 @@ All notable changes to CFabric are recorded here. The format follows
   instructions — the kernel exec itself was correct). Fixed to
   `uint16_t` at both sites; regression coverage in the
   correctness suite (257 checks).
+- **Compile time: flop worklist, slot map, var-cache prefixes**:
+  serial (`-j1`) kernel compile-tus dropped 67.85 s -> 56.07 s
+  (total cfpkg wall 73.7 s -> 61.9 s; `-j32` 10.9 s -> 9.8 s,
+  CPU 145 s -> 110 s) with sampled objects byte-identical.
+  `fold_flop_consts` now runs a worklist fixpoint (re-transfer
+  only on IN change; analytic pop cap; epoch-tagged snapshots,
+  rewrite pass unchanged), a direct slot->index map, one-pass
+  dead-write precomputation, and two-pass condition-key
+  collection. Speculative-parse variable-cache snapshots copy
+  only `[0, num_locals)` instead of all 16384 slots (~30% synth
+  time on sampled TUs). Per-phase/per-core diagnostics:
+  `CF_LINK_TRACE`, `CF_OPT_TRACE`, `CF_FLOP_TRACE`. Measured
+  phase profile (40-TU sample): lex 36%, synth 41%, opt 20%,
+  PnR 2%; header-only variants show most lex/synth is repeated
+  header processing — persistent batch workers sharing parsed
+  header state are the next structural step. Tightening the
+  flop size cap is not viable (skipped folds leave THP helper
+  references undefined).
 - **cfpkg kernel build: distclean completeness and phase timing**:
   building from a `make distclean` tree exposed generated files
   the oracle tree's leftovers had masked; the driver now also

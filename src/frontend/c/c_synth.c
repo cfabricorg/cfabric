@@ -125,6 +125,7 @@ static uint8_t  s_var_dirty[MAX_LOCALS];
 typedef struct {
     uint16_t wire[MAX_LOCALS];
     uint8_t  dirty[MAX_LOCALS];
+    uint32_t used; /* live slots at save time: only [0,used) is copied */
 } VarSnapshot;
 
 static VarSnapshot *s_var_snapshots;
@@ -139,14 +140,23 @@ static uint32_t save_var_cache(void) {
         s_var_snapshot_capacity = capacity;
     }
     VarSnapshot *snapshot = &s_var_snapshots[s_var_snapshot_count];
-    memcpy(snapshot->wire, s_var_wire, sizeof(snapshot->wire));
-    memcpy(snapshot->dirty, s_var_dirty, sizeof(snapshot->dirty));
+    /* Live slots are exactly [0, s_cur_core->num_locals): slot allocation
+     * bumps num_locals, and every rollback site truncates num_locals back
+     * to its saved value alongside restore_var_cache.  Copying all
+     * MAX_LOCALS entries (48 KiB) per speculative parse dominated synth
+     * on large functions; the used prefix is typically a few hundred. */
+    uint32_t used = s_cur_core ? (uint32_t)s_cur_core->num_locals : MAX_LOCALS;
+    if (used > MAX_LOCALS) used = MAX_LOCALS;
+    snapshot->used = used;
+    memcpy(snapshot->wire, s_var_wire, used * sizeof(snapshot->wire[0]));
+    memcpy(snapshot->dirty, s_var_dirty, used * sizeof(snapshot->dirty[0]));
     return s_var_snapshot_count++;
 }
 
 static void restore_var_cache(uint32_t index) {
-    memcpy(s_var_wire, s_var_snapshots[index].wire, sizeof(s_var_wire));
-    memcpy(s_var_dirty, s_var_snapshots[index].dirty, sizeof(s_var_dirty));
+    uint32_t used = s_var_snapshots[index].used;
+    memcpy(s_var_wire, s_var_snapshots[index].wire, used * sizeof(s_var_wire[0]));
+    memcpy(s_var_dirty, s_var_snapshots[index].dirty, used * sizeof(s_var_dirty[0]));
     s_var_snapshot_count = index;
 }
 

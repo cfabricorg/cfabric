@@ -398,6 +398,7 @@ plus restored `.config` before each; wall / user+sys CPU):
 | GCC via kbuild | 17.5 s (356 s CPU) | 151.4 s (152 s CPU) |
 | CFabric via kbuild shim | 12.0 s (182 s CPU) | 99.8 s (100 s CPU) |
 | cfpkg pipeline | 10.9 s (145 s CPU) | 73.7 s (73 s CPU) |
+| cfpkg pipeline (flop worklist + var-cache prefix) | 9.8 s (110 s CPU) | 61.9 s (61 s CPU) |
 
 The cfpkg pipeline is the fastest at both parallelisms; its
 serial CPU is also the lowest because it skips kbuild's per-TU
@@ -412,7 +413,7 @@ run at all — see Open issues). Per-phase breakdown
 | headers | 2.15 | 2.13 |
 | vdso-image | 0.13 | 0.13 |
 | realmode | 0.28 | 0.28 |
-| compile-tus (700 TUs) | 5.08 | 67.85 |
+| compile-tus (700 TUs) | 5.08 (3.91 after flop/var-cache) | 67.85 (56.07 after) |
 | composites | 0.04 | 0.04 |
 | archive | 0.04 | 0.04 |
 | vmlinux-lds | 0.01 | 0.01 |
@@ -431,6 +432,33 @@ crashes in `/init` signal delivery): both build systems produce
 byte-identical objects apart from timestamps, so this is a
 pre-existing nondeterministic kernel flake sensitive to layout,
 not a pipeline difference.
+
+Compile-time work (per-TU phase profile via `CF_LINK_TRACE` over a
+40-TU sample: lex 36%, synth 41%, opt 20%, PnR 2%, emit ~0%;
+header-only variants show ~95% of lex and 30-80% of synth is
+re-processing the same headers in every TU — the structural win
+left is sharing parsed header state across TUs in persistent
+batch workers, J workers for `-jJ`, so total header work is
+J-fold instead of 700-fold at any parallelism): the flop
+constant-propagation fixpoint is now a worklist (blocks are
+re-transferred only when their IN state changed, with an
+analytic pop cap from the lattice height) with epoch-tagged
+definition-point snapshots (the rewrite pass re-records in block
+order as before), a direct slot->index map instead of linear
+scans, a one-pass dead-write precomputation, and a two-pass
+condition-key collection. Speculative-parse variable-cache
+snapshots copy only the live slot prefix
+(`[0, s_cur_core->num_locals)`) instead of all 16384 slots.
+Together: serial compile-tus 67.85 s -> 56.07 s, `-j32` wall
+10.9 s -> 9.8 s, objects unchanged (sampled). Note tightening
+the flop size cap to skip large cores is NOT viable: the folds
+are load-bearing — skipped folds leave calls to header-defined
+THP helpers whose definitions are never emitted
+(`undefined reference to copy_huge_pud` etc.), the same failure
+mode as the earlier reverted worklist attempt. `CF_FLOP_TRACE=1`
+prints per-core flop costs (>2 ms) for further work; the sparse
+meet (only changed slots/cond keys per transfer) is the safe
+next step there since it preserves the folds.
 
 ## Open issues
 

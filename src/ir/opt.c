@@ -2127,8 +2127,14 @@ typedef struct { uint8_t st; int64_t v; } FlopVal;   /* st: 0 undef, 1 const, 2 
  * block since the most recent write to that slot. */
 typedef struct { uint16_t slot; uint32_t since; } FlopConstSlot;
 static CF_SCRATCH(FlopConstSlot, s_flop_slots, MAX_LOCALS);
+/* Direct slot -> slot-index map for the core being propagated (linear
+ * flop_slot_index scans dominated large cores).  NULL when inactive. */
+static int32_t *s_flop_slot_map;
+static uint32_t s_flop_slot_map_n;
 
 static int flop_slot_index(const FlopConstSlot *slots, uint32_t nslots, int32_t slot) {
+    if (s_flop_slot_map && slot >= 0 && (uint32_t)slot < s_flop_slot_map_n)
+        return s_flop_slot_map[slot];
     for (uint32_t i = 0; i < nslots; i++)
         if (slots[i].slot == (uint16_t)slot) return (int)i;
     return -1;
@@ -2144,6 +2150,15 @@ static int flop_slot_index(const FlopConstSlot *slots, uint32_t nslots, int32_t 
 static FlopVal *s_rd_snap;
 static uint8_t *s_rd_snap_ok;
 static uint8_t *s_rd_snap_cond;
+/* Worklist mode: a snapshot is only consulted during the block transfer
+ * that recorded it (epoch match).  Cross-block snapshot reuse from the
+ * old sweep order is dropped in the fixpoint (the rewrite pass below
+ * re-records in block order with epoch mode off, keeping its precision);
+ * slot IN/OUT states still carry values between blocks. */
+static uint32_t *s_rd_snap_epoch;
+static uint32_t s_rd_epoch_cur;
+static bool s_rd_epoch_on;
+/* (slot map globals are declared above flop_slot_index) */
 
 static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
                                      const FlopConstSlot *slots, uint32_t nslots, int depth) {
@@ -2161,8 +2176,11 @@ static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
         if (s_rd_snap) {
             /* Value at the read's definition point, recorded by the walk;
              * an unrecorded read is treated as NAC, never re-evaluated
-             * against a later slot state. */
-            return s_rd_snap_ok[rw] ? s_rd_snap[rw] : r;
+             * against a later slot state.  In worklist epoch mode only
+             * snapshots from the current block transfer count. */
+            return (s_rd_snap_ok[rw] &&
+                    (!s_rd_epoch_on || s_rd_snap_epoch[rw] == s_rd_epoch_cur))
+                   ? s_rd_snap[rw] : r;
         }
         int idx = flop_slot_index(slots, nslots, n->imm);
         if (idx >= 0 && rw >= slots[idx].since) return state[idx];
@@ -2254,7 +2272,9 @@ static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
     const Node *n = &g_cf.nodes[w];
     if (n->flags & FLAG_FLOAT) return 0;
     if (n->op == OP_FFLOP_RD && n->imm >= 0) {
-        if (s_rd_snap_ok && s_rd_snap_ok[w]) return s_rd_snap_cond[w];
+        if (s_rd_snap_ok && s_rd_snap_ok[w] &&
+            (!s_rd_epoch_on || s_rd_snap_epoch[w] == s_rd_epoch_cur))
+            return s_rd_snap_cond[w];
         if (s_rd_snap) return 0;
         int idx = flop_slot_index(slots, nslots, n->imm);
         if (idx < 0 || w < slots[idx].since) return 0;
@@ -2356,24 +2376,13 @@ static bool ir_node_may_write_mem(const Node *n, uint32_t start, uint32_t end) {
     }
 }
 
-/* A flop store overwritten later in the same block before any read is
-     * dead (DCE removes it later); ignoring it keeps its transient value
-     * from polluting the block transfer. */
-static bool flop_wr_is_dead(uint32_t i, uint32_t be, int32_t slot) {
-    for (uint32_t j = i + 1; j < be; j++) {
-        const Node *n = &g_cf.nodes[j];
-        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
-        if (n->op == OP_FFLOP_RD && n->imm == slot) return false;
-        if (n->op == OP_FFLOP_WR && n->imm == slot) return true;
-    }
-    return false;
-}
 
 static void fold_flop_consts(IPCore *core) {
     /* Duff-style case labels (case/default inside a loop or if arm) make
      * meet-over-predecessors fragile in the presence of the folds this
      * propagation enables downstream; leave such cores to CAS alone. */
     if (core->duff_label) return;
+    int64_t flop_t0 = cf_safe_getenv("CF_FLOP_TRACE") ? cf_now_ns() : 0;
     uint32_t start = core->start_node, end = core->end_node;
     if (end - start < 2) return;
     uint32_t total_slots = core->num_locals;
@@ -2390,6 +2399,15 @@ static void fold_flop_consts(IPCore *core) {
         }
     }
     if (!nslots) return;
+    /* Direct slot -> index map (complete for collected slots). */
+    s_flop_slot_map = malloc((total_slots ? total_slots : 1) * sizeof(*s_flop_slot_map));
+    if (!s_flop_slot_map) { s_flop_slot_map = NULL; s_flop_slot_map_n = 0; }
+    else {
+        for (uint32_t k = 0; k < total_slots; k++) s_flop_slot_map[k] = -1;
+        for (uint32_t k = 0; k < nslots; k++)
+            s_flop_slot_map[s_flop_slots[k].slot] = (int32_t)k;
+        s_flop_slot_map_n = total_slots;
+    }
     uint32_t nnodes = end - start;
     uint8_t *is_leader = calloc(nnodes, 1);
     uint32_t *bb_of = malloc(nnodes * sizeof(*bb_of));
@@ -2404,6 +2422,7 @@ static void fold_flop_consts(IPCore *core) {
         }
         if (n->op == OP_JMP_IND) {
             free(is_leader); free(bb_of); free(leaders);
+            free(s_flop_slot_map); s_flop_slot_map = NULL; s_flop_slot_map_n = 0;
             return;
         }
         if ((n->op == OP_JMP || n->op == OP_RET || n->op == OP_CORE_TAIL ||
@@ -2419,6 +2438,7 @@ static void fold_flop_consts(IPCore *core) {
     if (nbb > 8192 || nslots > 4096 ||
         (uint64_t)nbb * (uint64_t)nslots > UINT64_C(8000000)) {
         free(is_leader); free(bb_of); free(leaders);
+        free(s_flop_slot_map); s_flop_slot_map = NULL; s_flop_slot_map_n = 0;
         return;
     }
     /* Successor lists per block. */
@@ -2570,23 +2590,33 @@ static void fold_flop_consts(IPCore *core) {
         slot_wire = malloc(nslots * sizeof(*slot_wire));
         if (!bc_idx || !slot_wire) cf_die(0, "out of memory in flop const propagation");
         for (uint32_t i = 0; i < nnodes; i++) bc_idx[i] = -1;
-        for (uint32_t i = start; i < end; i++) {
-            const Node *n = &g_cf.nodes[i];
-            if ((n->flags & FLAG_DEAD) || (n->op != OP_BRZ && n->op != OP_BRNZ)) continue;
-            uint16_t w = resolve_copy(n->in0);
-            if (w < start || w >= end) continue;
-            if (bc_idx[w - start] < 0 && ncond < nslots + 8192)
-                bc_idx[w - start] = (int32_t)(ncond++ - nslots);
-            if (g_cf.nodes[w].op == OP_FFLOP_RD && g_cf.nodes[w].imm >= 0) {
-                int32_t slot = g_cf.nodes[w].imm;
-                for (uint32_t j = start; j < end; j++) {
-                    const Node *wn = &g_cf.nodes[j];
-                    if (wn->op != OP_FFLOP_WR || wn->imm != slot) continue;
-                    uint16_t w2 = resolve_copy(wn->in0);
-                    if (w2 >= start && w2 < end && bc_idx[w2 - start] < 0 && ncond < nslots + 8192)
-                        bc_idx[w2 - start] = (int32_t)(ncond++ - nslots);
-                }
+        /* Two passes: collect branch-fed slots first, then add their
+         * write wires in one scan (was a full-core rescan per slot).
+         * Key allocation order differs from the old per-branch scans;
+         * the key set is the same. */
+        {
+            uint8_t *need_slot = calloc(total_slots ? total_slots : 1, 1);
+            if (!need_slot) cf_die(0, "out of memory in flop const propagation");
+            for (uint32_t i = start; i < end; i++) {
+                const Node *n = &g_cf.nodes[i];
+                if ((n->flags & FLAG_DEAD) || (n->op != OP_BRZ && n->op != OP_BRNZ)) continue;
+                uint16_t w = resolve_copy(n->in0);
+                if (w < start || w >= end) continue;
+                if (bc_idx[w - start] < 0 && ncond < nslots + 8192)
+                    bc_idx[w - start] = (int32_t)(ncond++ - nslots);
+                if (g_cf.nodes[w].op == OP_FFLOP_RD && g_cf.nodes[w].imm >= 0 &&
+                    (uint32_t)g_cf.nodes[w].imm < total_slots)
+                    need_slot[g_cf.nodes[w].imm] = 1;
             }
+            for (uint32_t j = start; j < end; j++) {
+                const Node *wn = &g_cf.nodes[j];
+                if (wn->op != OP_FFLOP_WR || wn->imm < 0 ||
+                    (uint32_t)wn->imm >= total_slots || !need_slot[wn->imm]) continue;
+                uint16_t w2 = resolve_copy(wn->in0);
+                if (w2 >= start && w2 < end && bc_idx[w2 - start] < 0 && ncond < nslots + 8192)
+                    bc_idx[w2 - start] = (int32_t)(ncond++ - nslots);
+            }
+            free(need_slot);
         }
         /* Pure-call equivalence: branch-fed calls to the same pure core
          * with identical argument wires share one condition key, so an
@@ -2719,15 +2749,64 @@ static void fold_flop_consts(IPCore *core) {
     s_rd_snap = malloc((size_t)end * sizeof(*s_rd_snap));
     s_rd_snap_ok = calloc(end, 1);
     s_rd_snap_cond = calloc(end, 1);
-    if (!s_rd_snap || !s_rd_snap_ok || !s_rd_snap_cond)
+    s_rd_snap_epoch = calloc(end, sizeof(*s_rd_snap_epoch));
+    if (!s_rd_snap || !s_rd_snap_ok || !s_rd_snap_cond || !s_rd_snap_epoch)
         cf_die(0, "out of memory in flop const propagation");
-    /* Fixpoint: propagate OUT states into successor IN states (meet). */
-    bool converged = false;
-    for (uint32_t iter = 0; iter <= nbb + 1 && !converged; iter++) {
-        memset(s_rd_snap_ok, 0, end);
-        converged = true;
+    /* Dead-write precomputation: a FFLOP_WR overwritten later in the
+     * same block before any read is dead.  One backward scan per block
+     * with stamped slot marks replaces the per-write forward rescan in
+     * every transfer. */
+    uint8_t *wr_dead = calloc(nnodes, 1);
+    int32_t *wr_mark = calloc(nslots, sizeof(*wr_mark));
+    if (!wr_dead || !wr_mark) cf_die(0, "out of memory in flop const propagation");
+    {
+        uint32_t wr_cur = 0;
         for (uint32_t b = 0; b < nbb; b++) {
-            if (!bb_reach[b]) continue;
+            uint32_t bs = leaders[b], be = (b + 1 < nbb) ? leaders[b + 1] : end;
+            wr_cur++;
+            for (uint32_t i = be; i-- > bs;) {
+                const Node *n = &g_cf.nodes[i];
+                if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+                if (n->op == OP_FFLOP_RD && n->imm >= 0) {
+                    int idx = flop_slot_index(s_flop_slots, nslots, n->imm);
+                    if (idx >= 0) wr_mark[idx] = -(int32_t)wr_cur;
+                } else if (n->op == OP_FFLOP_WR && n->imm >= 0) {
+                    int idx = flop_slot_index(s_flop_slots, nslots, n->imm);
+                    if (idx >= 0) {
+                        if (wr_mark[idx] == (int32_t)wr_cur) wr_dead[i - start] = 1;
+                        wr_mark[idx] = (int32_t)wr_cur;
+                    }
+                }
+            }
+        }
+    }
+    free(wr_mark);
+    /* Fixpoint (worklist): propagate OUT states into successor IN
+     * states (meet).  A block is re-transferred only when its IN state
+     * changed since its last transfer.  Each IN element descends the
+     * lattice at most twice (undef->const->NAC, top->value->unknown),
+     * so pops are bounded by nbb*(2*(nslots+ncond)+2)+16; exceeding the
+     * cap means non-monotonicity and we bail without rewriting. */
+    bool converged = true;
+    uint32_t *wl_queue = malloc((size_t)nbb * sizeof(*wl_queue));
+    uint8_t *wl_inq = calloc(nbb, 1);
+    if (!wl_queue || !wl_inq) cf_die(0, "out of memory in flop const propagation");
+    uint32_t wl_head = 0, wl_tail = 0;
+    for (uint32_t b = 0; b < nbb; b++)
+        if (bb_reach[b]) {
+            wl_inq[b] = 1;
+            wl_queue[wl_tail++ % nbb] = b;
+        }
+    uint64_t wl_cap = (uint64_t)nbb * (2 * ((uint64_t)nslots + (cond_on ? ncond : 0)) + 2) + 16;
+    uint64_t wl_pops = 0;
+    s_rd_epoch_on = true;
+    s_rd_epoch_cur = 0;
+    while (wl_head != wl_tail) {
+        uint32_t b = wl_queue[wl_head++ % nbb];
+        wl_inq[b] = 0;
+        if (++wl_pops > wl_cap) { converged = false; break; }
+        s_rd_epoch_cur++;
+        {
             uint32_t bs = leaders[b], be = (b + 1 < nbb) ? leaders[b + 1] : end;
             FlopVal *out = out_state + (size_t)b * nslots;
             memcpy(out, in_state + (size_t)b * nslots, nslots * sizeof(*out));
@@ -2747,6 +2826,7 @@ static void fold_flop_consts(IPCore *core) {
                     if (ridx >= 0) {
                         s_rd_snap[i] = out[ridx];
                         s_rd_snap_ok[i] = 1;
+                        s_rd_snap_epoch[i] = s_rd_epoch_cur;
                         if (cond_on) s_rd_snap_cond[i] = cout[ridx] == 3 ? 0 : cout[ridx];
                     }
                 }
@@ -2762,7 +2842,7 @@ static void fold_flop_consts(IPCore *core) {
                       is_pure_key[bc_idx[i - start]]))
                     cout[nslots + (uint32_t)bc_idx[i - start]] = 0;
                 if (n->op != OP_FFLOP_WR || n->imm < 0) continue;
-                if (flop_wr_is_dead(i, be, n->imm)) continue;
+                if (wr_dead[i - start]) continue;
                 int idx = flop_slot_index(s_flop_slots, nslots, n->imm);
                 if (idx >= 0) {
                     /* A write of a not-yet-known value is NAC, not undef:
@@ -2800,7 +2880,10 @@ static void fold_flop_consts(IPCore *core) {
                     else { meet.st = 2; meet.v = 0; }
                     if (meet.st != sin[k].st || (meet.st == 1 && meet.v != sin[k].v)) {
                         sin[k] = meet;
-                        converged = false;
+                        if (!wl_inq[succ[s2]]) {
+                            wl_inq[succ[s2]] = 1;
+                            wl_queue[wl_tail++ % nbb] = succ[s2];
+                        }
                     }
                 }
                 if (cond_on) {
@@ -2818,13 +2901,17 @@ static void fold_flop_consts(IPCore *core) {
                         uint8_t meet = cur == 3 ? adj : adj == 3 ? cur : (cur == adj ? cur : 0);
                         if (meet != cur) {
                             cin[k] = meet;
-                            converged = false;
+                            if (!wl_inq[succ[s2]]) {
+                                wl_inq[succ[s2]] = 1;
+                                wl_queue[wl_tail++ % nbb] = succ[s2];
+                            }
                         }
                     }
                 }
             }
         }
     }
+    s_rd_epoch_on = false;
     if (converged && succ_complete) {
         memset(s_rd_snap_ok, 0, end);
         for (uint32_t b = 0; b < nbb; b++) {
@@ -2881,7 +2968,7 @@ static void fold_flop_consts(IPCore *core) {
                         g_cf.stat_const_fold++;
                     }
                 } else if (n->op == OP_FFLOP_WR && n->imm >= 0) {
-                    if (flop_wr_is_dead(i, be, n->imm)) continue;
+                    if (wr_dead[i - start]) continue;
                     int idx = flop_slot_index(s_flop_slots, nslots, n->imm);
                     if (idx >= 0) {
                         work[idx] = flop_wire_value(n->in0, work, s_flop_slots, nslots);
@@ -2894,13 +2981,23 @@ static void fold_flop_consts(IPCore *core) {
             }
         }
     }
+    if (flop_t0) {
+        int64_t el = cf_now_ns() - flop_t0;
+        if (el > 2000000)
+            fprintf(stderr, "[flop] core=%d %s nodes=%u nbb=%u nslots=%u ncond=%u pops=%llu %.2f ms\n",
+                    (int)(core - g_cf.cores), core->origin ? core->origin : "?",
+                    end - start, nbb, nslots, ncond, (unsigned long long)wl_pops,
+                    (double)el / 1e6);
+    }
     free(is_leader); free(bb_of); free(leaders); free(succ_off);
     free(succ); free(in_state); free(out_state); free(work); free(bb_reach);
     free(cond_in); free(cond_out); free(cond_work); free(cond_adj); free(bc_idx); free(slot_wire);
     free(pure_call_keys);
     free(is_pure_key);
-    free(s_rd_snap); free(s_rd_snap_ok); free(s_rd_snap_cond);
-    s_rd_snap = NULL; s_rd_snap_ok = NULL; s_rd_snap_cond = NULL;
+    free(s_rd_snap); free(s_rd_snap_ok); free(s_rd_snap_cond); free(s_rd_snap_epoch);
+    s_rd_snap = NULL; s_rd_snap_ok = NULL; s_rd_snap_cond = NULL; s_rd_snap_epoch = NULL;
+    free(wl_queue); free(wl_inq); free(wr_dead);
+    free(s_flop_slot_map); s_flop_slot_map = NULL; s_flop_slot_map_n = 0;
 }
 
 static void pass_fold_pure_consts(IPCore *core) {

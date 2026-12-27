@@ -301,8 +301,8 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
     uint16_t saved_locals  = s_cur_core ? s_cur_core->num_locals : 0;
     uint16_t save_vw[MAX_LOCALS];
     uint8_t  save_vd[MAX_LOCALS];
-    memcpy(save_vw, s_var_wire, sizeof(save_vw));
-    memcpy(save_vd, s_var_dirty, sizeof(save_vd));
+    memcpy(save_vw, s_var_wire, (size_t)saved_locals * sizeof(save_vw[0]));
+    memcpy(save_vd, s_var_dirty, (size_t)saved_locals * sizeof(save_vd[0]));
     cf_token_pos += 2; /* skip name and '(' */
     ExprVal args[MAX_CALL_ARGS];
     uint16_t nargs = 0;
@@ -373,8 +373,8 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
     s_cur_core->local_mem_bytes = 0;
     s_cur_core->local_mem_cursor = 0;
     if (s_cur_core) s_cur_core->num_locals = saved_locals;
-    memcpy(s_var_wire, save_vw, sizeof(save_vw));
-    memcpy(s_var_dirty, save_vd, sizeof(save_vd));
+    memcpy(s_var_wire, save_vw, (size_t)saved_locals * sizeof(save_vw[0]));
+    memcpy(s_var_dirty, save_vd, (size_t)saved_locals * sizeof(save_vd[0]));
     cf_token_pos = tail_pos;
     return false;
 }
