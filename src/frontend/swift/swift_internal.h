@@ -380,6 +380,7 @@ typedef struct {
     int64_t defaults[SW_MAX_FIELDS];
     SwSave deferred_fields[SW_MAX_FIELDS];
     int has_init;
+    int implicit_deinit;
     SwFunc deinit;
     SwFunc init;
     int nmethods;
@@ -963,6 +964,7 @@ int sw_is_option_set(SwiftParser *p, int type);
 SwVal sw_option_value(SwiftParser *p, int type, uint16_t bits, int line);
 void sw_cleanup_begin(SwiftParser *p, SwCleanup *scope);
 void sw_cleanup_end(SwiftParser *p, SwCleanup *scope, int line);
+int sw_managed_type(SwiftParser *p, int type);
 void sw_owned_result(SwiftParser *p, SwVal value, int line);
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);
 void sw_block(SwiftParser *p);

@@ -2065,6 +2065,38 @@ print("done")
         r = compiler("--lang=swift", "-e", "class X { " + body + " }")
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
+def check_class_field_release():
+    source = r"""final class Holder {
+    var page: Page
+    init(_ p: Page) { self.page = p }
+}
+struct Page {
+    let pin: Pin
+    init(_ id: Int) { self.pin = Pin(id) }
+}
+final class Pin {
+    let id: Int
+    init(_ id: Int) { self.id = id }
+    deinit { print("drop", id) }
+}
+final class Outer {
+    let inner: Holder
+    init(_ inner: Holder) { self.inner = inner }
+    deinit { print("outer", inner.page.pin.id) }
+}
+func make() -> Outer { Outer(Holder(Page(1))) }
+func run() {
+    let owner = make()
+    print(owner.inner.page.pin.id)
+    owner.inner.page = Page(2)
+    print("done")
+}
+run()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\ndrop 1\ndone\nouter 2\ndrop 2\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5075,6 +5107,7 @@ def run_fast_tier(s2_cases):
     check_actor_extension()
     check_class_release()
     check_class_deinit()
+    check_class_field_release()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

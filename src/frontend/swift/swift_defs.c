@@ -2962,6 +2962,22 @@ void sw_resolve_reference_fields(SwiftParser *p) {
             cd->total_nvals += width;
         }
     }
+    /* Propagate destruction through chains of owners in any source order. */
+    int changed = p->has_deinit;
+    while (changed) {
+        changed = 0;
+        for (int i = 0; i < p->class_count; i++) {
+            SwClass *cd = &p->classes[i];
+            if (cd->deinit.name[0]) continue;
+            for (int j = 0; j < cd->nfields; j++) {
+                if (!sw_managed_type(p, cd->fields[j].type)) continue;
+                if (g_cf.core_count >= MAX_CORES) sw_die(saved.line, "too many class methods");
+                sw_store_callable(&cd->deinit, "deinit", g_cf.core_count++, NULL, NULL, 0, SW_TYPE_VOID, 0);
+                cd->implicit_deinit = changed = 1;
+                break;
+            }
+        }
+    }
     for (int i = 0; i < p->actor_count; i++) {
         SwActor *ac = &p->actors[i];
         sw_resolve_actor_init(p, ac);
@@ -4299,7 +4315,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         if (explicit_get) sw_expect_sym(p, "}");
         sw_expect_sym(p, "}");
     } else {
-        sw_function_block(p, f->has_result);
+        if (f != &cd->deinit || !cd->implicit_deinit) sw_function_block(p, f->has_result);
     }
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
@@ -4412,6 +4428,8 @@ void sw_class_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+    if (cd->implicit_deinit)
+        sw_emit_class_callable(p, cd, &cd->deinit, NULL, NULL, 0, line, -1);
     p->type_scope = outer;
 }
 

@@ -18,6 +18,20 @@ static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain,
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
 
+int sw_managed_type(SwiftParser *p, int type) {
+    if (!p->has_deinit || type < 0) return 0;
+    SwType t = p->types[type];
+    if (t.kind == SW_T_CLASS) return p->classes[t.ref].deinit.name[0] != 0;
+    if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT)
+        return sw_managed_type(p, t.inner);
+    if (t.kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[t.ref];
+        for (int i = 0; i < sd->nfields; i++)
+            if (sw_managed_type(p, sd->fields[i].type)) return 1;
+    }
+    return 0;
+}
+
 enum SwOwnership { SW_RETAIN, SW_RELEASE, SW_TEMPORARY };
 
 static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwnership op, int line) {
@@ -104,6 +118,15 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
     for (SwCleanup *s = p->cleanup; s && s->core == p->core; s = s->outer)
         sw_release_temps(p, s, line);
     sw_release_locals(p, 0, line);
+    /* User code in deinit can still read or replace stored properties. */
+    if (!sw_is_class(p, p->type_scope)) return;
+    SwClass *cd = &p->classes[p->types[p->type_scope].ref];
+    if (!cd->deinit.name[0] || p->core != &g_cf.cores[cd->deinit.core]) return;
+    for (int i = 0; i < cd->nfields; i++) {
+        if (!sw_managed_type(p, cd->fields[i].type)) continue;
+        SwVal field = sw_class_load_field(p, cd, i, sw_read_slot(0), line);
+        sw_refs(p, field.type, field.w, SW_RELEASE, line);
+    }
 }
 
 /* Struct returns use a transient global return buffer: the callee stores the
@@ -339,7 +362,7 @@ void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
         return;
     }
     sw_write_var(p, v, value);
-    if (p->has_deinit) {
+    if (sw_managed_type(p, type)) {
         SwVal bound = sw_read_var(p, v);
         v->owns_refs = sw_refs(p, type, bound.w, SW_RETAIN, line);
     }
@@ -1838,9 +1861,15 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                     sw_die(path_line, "assigned value has the wrong shape");
                 value = sw_copy_aggregate_field(p, value, cur_type, path_line);
                 uint8_t aux = sw_mem_aux_i64();
+                uint16_t old[SW_MAX_WIRES];
+                int replacing = sw_refs(p, cur_type, value.w, SW_RETAIN, path_line);
+                if (replacing)
+                    for (int j = 0; j < vn; j++)
+                        old[j] = sw_node(OP_MEM_LD, 0, aux, base, WIRE_NONE, WIRE_NONE, byte_off + j * 8);
                 for (int j = 0; j < vn; j++)
                     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, value.w[j],
                             byte_off + j * 8);
+                if (replacing) sw_refs(p, cur_type, old, SW_RELEASE, path_line);
                 return;
             }
             int off = 0;
