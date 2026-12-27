@@ -2395,6 +2395,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         return;
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "lazy")) {
+        sw_lazy_local(p, tok.line);
+        return;
+    }
     if (tok.kind == SW_ID && !strcmp(tok.text, "struct")) {
         sw_local_struct(p);
         return;
@@ -2549,6 +2553,18 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 sw_store_binding(p, target, value, tok.line);
             } else sw_write_var(p, receiver, sw_copy_aggregate_field(p, value, type, tok.line));
             receiver->deferred = SW_LOCAL_SET;
+            (void)sw_accept_sym(p, ";");
+            return;
+        }
+    }
+    if (receiver && receiver->lazy_site) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (!strcmp(look.t.text, "=")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            SwVal value = sw_typed_expr(p, receiver->type);
+            sw_store_lazy(p, receiver, value, tok.line);
             (void)sw_accept_sym(p, ";");
             return;
         }

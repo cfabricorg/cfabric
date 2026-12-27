@@ -1691,7 +1691,45 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
 
 
 
+void sw_store_lazy(SwiftParser *p, SwVar *v, SwVal value, int line) {
+    if (v->type < 0) v->type = value.type;
+    if (v->type < 0 || sw_managed_type(p, v->type)) sw_die(line, "lazy local requires an unmanaged result");
+    if (!v->n) {
+        v->n = sw_type_nvals(p, v->type);
+        if (v->n > SW_MAX_WIRES) sw_die(line, "lazy value too wide");
+        for (int j = 0; j < v->n; j++) v->slots[j] = sw_new_slot(p->core);
+    }
+    sw_write_var(p, v, value);
+    sw_write_slot(v->lazy_ready, sw_const(1));
+}
+
+static void sw_force_lazy(SwiftParser *p, SwVar *v) {
+    int site = v->lazy_site - 1;
+    SwSave body = p->lazy[site].body;
+    if (p->core != p->lazy[site].core || v->expanding) sw_die(body.line, "invalid lazy capture");
+    uint32_t done = cf_new_label(body.line);
+    sw_node(OP_BRNZ, 0, 0, sw_read_slot(v->lazy_ready), WIRE_NONE, WIRE_NONE, done);
+    SwLexer resume = p->lex;
+    p->lex.pos = body.pos;
+    p->lex.line = body.line;
+    p->lex.t = body.t;
+    unsigned first = p->lazy[site].scope, count = p->var_count;
+    char hidden[SW_MAX_VARS];
+    for (unsigned j = first; j < count; j++) {
+        hidden[j] = p->vars[j].name[0];
+        p->vars[j].name[0] = 0;
+    }
+    v->expanding = 1;
+    SwVal value = sw_typed_expr(p, v->type);
+    v->expanding = 0;
+    for (unsigned j = first; j < count; j++) p->vars[j].name[0] = hidden[j];
+    p->lex = resume;
+    sw_store_lazy(p, v, value, body.line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+}
+
 SwVal sw_read_var(SwiftParser *p, SwVar *v) {
+    if (v->lazy_site) sw_force_lazy(p, v);
     if (v->deferred == SW_LOCAL_EMPTY || v->deferred == SW_LOCAL_MAYBE)
         sw_die(p->lex.t.line, "constant '%s' used before initialization", v->name);
     SwVal r;

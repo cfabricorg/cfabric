@@ -3034,6 +3034,41 @@ static SwLexer sw_after_delimiters(SwLexer look, const char *open, const char *c
     return look;
 }
 
+/* Keep the initializer's lexical scope, but evaluate the factory only
+ * on the first executed read. Each activation owns its own ready bit. */
+void sw_lazy_local(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_word(p, "var");
+    SwToken name = p->lex.t;
+    if (name.kind != SW_ID) sw_die(line, "expected lazy variable name");
+    sw_next(&p->lex);
+    int type = sw_accept_sym(p, ":") ? sw_parse_type(p) : SW_TYPE_INVALID;
+    sw_expect_sym(p, "=");
+    if (p->lazy_count == SW_MAX_FUNCS || p->var_count == SW_MAX_VARS) sw_die(line, "too many lazy locals");
+    int site = p->lazy_count++;
+    p->lazy[site].body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    p->lazy[site].core = p->core;
+    p->lazy[site].scope = p->var_count;
+    do {
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected lazy initializer function");
+        sw_next(&p->lex);
+    } while (sw_accept_sym(p, "."));
+    if (strcmp(p->lex.t.text, "(")) sw_die(line, "lazy local requires a factory call");
+    p->lex = sw_after_delimiters(p->lex, "(", ")");
+    if (p->lex.t.line == line && p->lex.t.kind != SW_EOF &&
+        strcmp(p->lex.t.text, ";") && strcmp(p->lex.t.text, "}"))
+        sw_die(line, "unsupported lazy initializer expression");
+    (void)sw_accept_sym(p, ";");
+    SwVar *v = &p->vars[p->var_count++];
+    memset(v, 0, sizeof(*v));
+    strcpy(v->name, name.text);
+    v->type = type;
+    v->is_var = 1;
+    v->lazy_site = site + 1;
+    v->lazy_ready = sw_new_slot(p->core);
+    sw_write_slot(v->lazy_ready, sw_const(0));
+}
+
 static int sw_collection_constructor(SwLexer look) {
     look = sw_after_delimiters(look, "[", "]");
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return 0;

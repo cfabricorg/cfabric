@@ -393,6 +393,7 @@ struct SwVar {
     SwSave local_function;
     int expanding, is_defer, local_type;
     unsigned capture_offset, capture_base;
+    unsigned lazy_site, lazy_ready;
     int owns_refs, actor_field;
     int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
@@ -922,6 +923,8 @@ void sw_emit_specialized_initializer(SwiftParser *p, SwStruct *sd);
 SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line);
 SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line);
 SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi);
+void sw_store_lazy(SwiftParser *p, SwVar *v, SwVal value, int line);
+void sw_lazy_local(SwiftParser *p, int line);
 SwVal sw_read_var(SwiftParser *p, SwVar *v);
 void sw_write_var(SwiftParser *p, SwVar *v, SwVal value);
 int sw_lv_valid(SwVal v);
