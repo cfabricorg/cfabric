@@ -51,6 +51,13 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         return out;
     }
     json_require(obj, fail);
+    if (t.kind == SW_T_URL) {
+        json_require(json_is_kind(p, obj, "NSString"), fail);
+        SwVal parsed = sw_parse_url_object(p, obj, line);
+        json_require(parsed.w[0], fail);
+        for (int j = 0; j < out.n; j++) out.w[j] = parsed.w[j + 1];
+        return out;
+    }
     if (t.kind == SW_T_UUID) {
         SwVal text = json_read_object(p, obj, SW_TYPE_STRING, fail, line);
         SwVal parsed = sw_parse_uuid(p, text, line);

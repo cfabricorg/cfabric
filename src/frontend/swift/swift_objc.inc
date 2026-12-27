@@ -682,7 +682,7 @@ static SwVal sw_home_directory(SwiftParser *p, int line) {
     return value;
 }
 
-static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line);
+static uint16_t sw_foundation_url(SwiftParser *p, SwVal value, int line);
 static SwVal sw_objc_throwing_unit(SwiftParser *p, uint16_t raw, int line);
 
 static SwVal sw_file_argument(SwiftParser *p, const char *label, int line) {
@@ -773,7 +773,7 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", text && !data ? "NSString" : "NSData");
-    uint16_t args[] = {sw_foundation_file_url(p, file, line), text && !data ? sw_const(4) : options, sw_file_error_out(p)};
+    uint16_t args[] = {sw_foundation_url(p, file, line), text && !data ? sw_const(4) : options, sw_file_error_out(p)};
     if (data) {
         uint16_t bytes[] = {sw_packed_bytes(p, *data, 0, line), data->w[1]};
         uint16_t obj = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
@@ -823,7 +823,7 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         }
         sw_expect_sym(p, ")");
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-        uint16_t args[] = {urls ? sw_foundation_file_url(p, path, line) : sw_nsstring_object(p, path, line),
+        uint16_t args[] = {urls ? sw_foundation_url(p, path, line) : sw_nsstring_object(p, path, line),
                            sw_const(0), sw_const(options), sw_const(0)};
         const char *selector = urls ? "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:" :
             link ? "destinationOfSymbolicLinkAtPath:error:" : "contentsOfDirectoryAtPath:error:";
@@ -885,8 +885,8 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         }
         sw_expect_sym(p, ")");
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-        uint16_t args[] = {sw_foundation_file_url(p, file, line), remove ? sw_const(0) : parents, sw_const(0), sw_const(0)};
-        if (transfer) args[1] = sw_foundation_file_url(p, destination, line);
+        uint16_t args[] = {sw_foundation_url(p, file, line), remove ? sw_const(0) : parents, sw_const(0), sw_const(0)};
+        if (transfer) args[1] = sw_foundation_url(p, destination, line);
         const char *selector = transfer ? (move ? "moveItemAtURL:toURL:error:" : "copyItemAtURL:toURL:error:") :
             remove ? "removeItemAtURL:error:" :
             "createDirectoryAtURL:withIntermediateDirectories:attributes:error:";
@@ -1486,37 +1486,84 @@ static uint16_t sw_string_array_object(SwiftParser *p, SwVal value, int line) {
     return array;
 }
 
-static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line) {
+/* Keep file paths directly usable by POSIX. Bit 0 records a trailing
+ * directory separator, bit 1 selects serialized URL text instead of a path. */
+static uint16_t sw_foundation_url(SwiftParser *p, SwVal value, int line) {
     uint16_t path = sw_nsstring_object(p, value, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
-    uint16_t url = sw_objc_send(p, "NSURL", "fileURLWithPath:", cls, &path, 1);
+    unsigned slot = sw_new_slot(p->core);
+    uint32_t file = cf_new_label(line), done = cf_new_label(line);
+    uint16_t serialized = sw_node(OP_AND, FLAG_PURE, 0, value.w[2], sw_const(2), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, serialized, WIRE_NONE, WIRE_NONE, file);
+    sw_write_slot(slot, sw_objc_send(p, "NSURL", "URLWithString:", cls, &path, 1));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, file);
+    uint16_t args[] = {path, value.w[2]};
+    sw_write_slot(slot, sw_objc_send(p, "NSURL", "fileURLWithPath:isDirectory:", cls, args, 2));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     sw_objc_reference(p, path, 0);
-    return url;
+    return sw_read_slot(slot);
+}
+
+static SwVal sw_url_text(SwiftParser *p, uint16_t obj, int line) {
+    uint16_t encoding = sw_const(4);
+    uint16_t len = sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", obj, &encoding, 1);
+    uint16_t bytes = sw_objc_send(p, NULL, "UTF8String", obj, NULL, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, len, line);
+    sw_unpack_bytes(p, dst, bytes, len, line);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
+}
+
+static SwVal sw_url_snapshot(SwiftParser *p, uint16_t url, int line) {
+    uint16_t file = sw_objc_send(p, NULL, "isFileURL", url, NULL, 0);
+    uint16_t dir = sw_objc_send(p, NULL, "hasDirectoryPath", url, NULL, 0);
+    uint16_t path = sw_objc_send(p, NULL, "path", url, NULL, 0);
+    uint16_t absolute = sw_objc_send(p, NULL, "absoluteString", url, NULL, 0);
+    SwVal text = sw_url_text(p, sw_node(OP_MUX, FLAG_PURE, 0, path, absolute, file, 0), line);
+    uint16_t tag = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0), sw_const(2), file, 0);
+    uint16_t flags = sw_node(OP_OR, FLAG_PURE, 0, tag, dir, WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_URL, 0, 0), .n = 3, .w = {text.w[0], text.w[1], flags}};
+}
+
+static SwVal sw_parse_url_object(SwiftParser *p, uint16_t str, int line) {
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
+    uint16_t url = sw_objc_send(p, "NSURL", "URLWithString:", cls, &str, 1);
+    SwVal v = sw_url_snapshot(p, url, line);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, url, sw_const(0), WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, v.type), .n = 4,
+                   .w = {ok, v.w[0], v.w[1], v.w[2]}};
+}
+
+SwVal sw_url_operation(SwiftParser *p, SwVal value, const char *selector, SwVal *suffix,
+                       uint16_t directory, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t url = sw_foundation_url(p, value, line);
+    uint16_t args[] = {suffix ? sw_nsstring_object(p, *suffix, line) : WIRE_NONE, directory};
+    int count = suffix ? (directory == WIRE_NONE ? 1 : 2) : 0;
+    uint16_t result = sw_objc_send(p, NULL, selector, url, args, count);
+    if (suffix) sw_objc_reference(p, args[0], 0);
+    SwVal out;
+    if (!strncmp(selector, "URLBy", 5)) {
+        out = sw_url_snapshot(p, sw_node(OP_MUX, FLAG_PURE, 0, result, url, result, 0), line);
+    } else {
+        out = sw_url_text(p, result, line);
+        if (!strcmp(selector, "scheme") || !strcmp(selector, "host")) {
+            uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, result, sw_const(0), WIRE_NONE, 0);
+            out = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), .n = 3,
+                          .w = {ok, out.w[0], out.w[1]}};
+        }
+    }
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return out;
 }
 
 static SwVal sw_url_path_operation(SwiftParser *p, SwVal value, const char *selector, int line) {
-    int append = !strcmp(selector, "URLByAppendingPathExtension:");
-    SwVal suffix = {0};
-    if (append) {
-        sw_expect_sym(p, "(");
-        suffix = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-        sw_expect_sym(p, ")");
-    }
-    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t url = sw_foundation_file_url(p, value, line);
-    int extension = !strcmp(selector, "pathExtension");
-    uint16_t arg = append ? sw_nsstring_object(p, suffix, line) : WIRE_NONE;
-    uint16_t result = sw_objc_send(p, NULL, selector, url, append ? &arg : NULL, append);
-    if (append) {
-        sw_objc_reference(p, arg, 0);
-        result = sw_node(OP_MUX, FLAG_PURE, 0, result, url, result, 0);
-    }
-    uint16_t path = extension ? result : sw_objc_send(p, NULL, "path", result, NULL, 0);
-    SwVal text = sw_nsstring_copy(p, path, SW_TYPE_STRING, line);
-    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    text = sw_copy_aggregate_field(p, text, SW_TYPE_STRING, line);
-    if (extension) return text;
-    return (SwVal){.type = value.type, .n = 3, .w = {text.w[0], text.w[1], value.w[2]}};
+    if (strcmp(selector, "URLByAppendingPathExtension:"))
+        return sw_url_operation(p, value, selector, NULL, WIRE_NONE, line);
+    sw_expect_sym(p, "(");
+    SwVal suffix = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    return sw_url_operation(p, value, selector, &suffix, WIRE_NONE, line);
 }
 
 static uint16_t sw_http_headers(SwiftParser *p, SwVal headers, int line) {
@@ -1613,7 +1660,7 @@ static SwVal sw_http_response(SwiftParser *p, int line) {
     SwVal headers = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t url = sw_foundation_file_url(p, input, line);
+    uint16_t url = sw_foundation_url(p, input, line);
     uint16_t protocol = version.type == SW_TYPE_NIL ? sw_const(0) : sw_nsstring_object(p, version, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSHTTPURLResponse");
     uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
@@ -1639,9 +1686,9 @@ static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
     if (input.type < 0 || (p->types[input.type].kind != SW_T_URL &&
                            p->types[input.type].kind != SW_T_URL_REQUEST))
         sw_die(line, "dataTask requires URL or URLRequest");
-    /* Supported requests carry only a file URL. The task starts suspended. */
+    /* The task starts suspended. */
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t url = sw_foundation_file_url(p, input, line);
+    uint16_t url = sw_foundation_url(p, input, line);
     uint16_t task = sw_objc_send(p, NULL, "dataTaskWithURL:", session.w[0], &url, 1);
     sw_objc_reference(p, task, 1);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
@@ -1667,7 +1714,7 @@ void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value
     if (!strcmp(name, "executableURL")) {
         if (value.type < 0 || p->types[value.type].kind != SW_T_URL)
             sw_die(line, "Process.executableURL requires a file URL");
-        uint16_t url = sw_foundation_file_url(p, value, line);
+        uint16_t url = sw_foundation_url(p, value, line);
         sw_objc_send(p, NULL, "setExecutableURL:", process.w[0], &url, 1);
     } else if (!strcmp(name, "arguments")) {
         uint16_t array = sw_string_array_object(p, value, line);

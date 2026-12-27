@@ -115,10 +115,16 @@ SwVal sw_file_handle(SwiftParser *p, int line) {
     sw_expect_sym(p, ")");
     if (url.type < 0 || p->types[url.type].kind != SW_T_URL) sw_die(line, "expected a file URL");
     uint16_t slot = sw_alloc_words(p, 1, "FileHandle", line);
+    unsigned descriptor = sw_new_slot(p->core);
+    sw_write_slot(descriptor, sw_const(-1));
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, compare(CC_LO, url.w[2], sw_const(2)), WIRE_NONE, WIRE_NONE, done);
     /* Darwin O_RDONLY or O_WRONLY with O_CLOEXEC. Open an existing file without truncation. */
     uint16_t args[] = {sw_packed_bytes(p, url, 1, line), sw_const(reading ? 0x1000000 : 0x1000001)};
     CType params[] = {pointer_type, fd_type};
-    uint16_t fd = sw_extern_call(p, "open", fd_type, args, 2, params, line);
+    sw_write_slot(descriptor, sw_extern_call(p, "open", fd_type, args, 2, params, line));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t fd = sw_read_slot(descriptor);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, fd, 0);
     return file_result(p, type, compare(CC_LO, fd, sw_const(0x80000000LL)), slot, line);
 }

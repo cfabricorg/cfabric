@@ -126,7 +126,8 @@ static SwVal file_absolute_string(SwiftParser *p, SwVal url, int line) {
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {out, length}};
 }
 
-SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
+static SwVal file_url_member(SwiftParser *p, SwVal url, const char *name, SwVal component,
+                             uint16_t directory, int line) {
     SwVal path = {.type = SW_TYPE_STRING, .n = 2, .w = {url.w[0], url.w[1]}};
     if (!strcmp(name, "scheme")) {
         SwVal scheme = sw_string_value(p, "file", 4, line);
@@ -134,10 +135,6 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     }
     if (!strcmp(name, "absoluteString")) return file_absolute_string(p, url, line);
     if (!strcmp(name, "path")) return path;
-    if (!strcmp(name, "hasDirectoryPath"))
-        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {url.w[2]}};
-    if (!strcmp(name, "isFileURL"))
-        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(1)}};
     if (!strcmp(name, "lastPathComponent")) {
         uint16_t start = path_end(p, path, 0, line);
         uint16_t root = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, path.w[1], sw_const(1), WIRE_NONE, 0);
@@ -147,17 +144,12 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
         return path;
     }
     if (!strcmp(name, "deletingLastPathComponent")) {
-        sw_expect_sym(p, "(");
-        sw_expect_sym(p, ")");
         path.w[1] = path_end(p, path, 0, line);
         finish_url(p, &path, sw_const(1), line);
         path.type = url.type;
         return path;
     }
     if (!strcmp(name, "appendingPathComponent")) {
-        sw_expect_sym(p, "(");
-        uint16_t directory;
-        SwVal component = path_argument(p, &directory, line);
         SwVal slash = sw_string_value(p, "/", 1, line);
         uint16_t leading = sw_string_has_affix(p, component, slash, 0, line).w[0];
         uint16_t root = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, path.w[1], sw_const(1), WIRE_NONE, 0);
@@ -181,6 +173,48 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     }
     sw_die(line, "unsupported URL member '%s'", name);
     return path;
+}
+
+SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
+    if (!strcmp(name, "hasDirectoryPath"))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1,
+                       .w = {sw_node(OP_AND, FLAG_PURE, 0, url.w[2], sw_const(1), WIRE_NONE, 0)}};
+    uint16_t file = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, url.w[2], sw_const(2), WIRE_NONE, 0);
+    if (!strcmp(name, "isFileURL")) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {file}};
+    SwVal component = {0};
+    uint16_t directory = WIRE_NONE;
+    int append = !strcmp(name, "appendingPathComponent");
+    const char *selector = name;
+    if (append) {
+        sw_expect_sym(p, "(");
+        component = path_argument(p, &directory, line);
+        selector = directory == WIRE_NONE ? "URLByAppendingPathComponent:" : "URLByAppendingPathComponent:isDirectory:";
+    } else if (!strcmp(name, "deletingLastPathComponent")) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        selector = "URLByDeletingLastPathComponent";
+    }
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        return file_url_member(p, url, name, component, directory, line);
+    if (!strcmp(name, "host") || !strcmp(name, "scheme"))
+        return sw_url_operation(p, url, selector, NULL, WIRE_NONE, line);
+
+    uint32_t serialized = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, file, WIRE_NONE, WIRE_NONE, serialized);
+    SwVal out = file_url_member(p, url, name, component, directory, line);
+    unsigned slots[3];
+    for (int i = 0; i < out.n; i++) {
+        slots[i] = sw_new_slot(p->core);
+        sw_write_slot(slots[i], out.w[i]);
+    }
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, serialized);
+    SwVal remote = !strcmp(name, "absoluteString") ? url :
+        sw_url_operation(p, url, selector, append ? &component : NULL, directory, line);
+    for (int i = 0; i < out.n; i++) sw_write_slot(slots[i], remote.w[i]);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    for (int i = 0; i < out.n; i++) out.w[i] = sw_read_slot(slots[i]);
+    return out;
 }
 
 /* URLResponse is an immutable reference. Keep an optional URL, optional

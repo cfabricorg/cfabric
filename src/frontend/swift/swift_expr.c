@@ -4096,8 +4096,21 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return sw_home_directory(p, line);
         }
-        if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
+        if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "(")) {
+            if (cf_target_darwin() && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "string")) {
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+                sw_expect_sym(p, ")");
+                uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+                uint16_t str = sw_nsstring_object(p, text, line);
+                SwVal parsed = sw_parse_url_object(p, str, line);
+                sw_objc_reference(p, str, 0);
+                sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+                return parsed;
+            }
             return sw_file_url(p, line);
+        }
         if (p->imports_foundation && !strcmp(tok.text, "CodingUserInfoKey") && sw_accept_sym(p, "(")) {
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "rawValue"))
                 sw_die(line, "CodingUserInfoKey requires rawValue:");
@@ -5249,8 +5262,7 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     int spaces = 0, lines = 0;
     if (path) {
         separator = sw_const('/');
-        s.type = SW_TYPE_STRING;
-        s.n = 2;
+        s = sw_url_member(p, s, "path", line);
     } else if (components) {
         sw_expect_word(p, "separatedBy");
         sw_expect_sym(p, ":");
