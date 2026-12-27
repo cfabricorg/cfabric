@@ -2097,6 +2097,27 @@ run()
     assert r.returncode == 0 and r.stdout == "1\ndrop 1\ndone\nouter 2\ndrop 2\n", (r.stdout, r.stderr)
 
 
+def check_class_equality():
+    source = r"""final class Changes: Equatable {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    static func == (lhs: Changes, rhs: Changes) -> Bool { lhs.n == rhs.n }
+}
+struct Snapshot: Equatable { let changes: Changes }
+let a = Changes(1)
+let b = Changes(1)
+let c = Changes(2)
+let d: Changes? = b
+print(a == b, a === b, a != c, a == d)
+print(Snapshot(changes: a) == Snapshot(changes: b))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false true true\ntrue\n", (r.stdout, r.stderr)
+    for body, error in (("", "requires static func =="),
+                        ("static func == (x: X, y: Int) -> Bool { true }", "two operands")):
+        r = compiler("--lang=swift", "-e", "final class X: Equatable { " + body + " }")
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5108,6 +5129,7 @@ def run_fast_tier(s2_cases):
     check_class_release()
     check_class_deinit()
     check_class_field_release()
+    check_class_equality()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

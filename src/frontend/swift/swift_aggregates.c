@@ -1371,6 +1371,12 @@ SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
  * are present and the payloads compare equal recursively. */
 static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
                                     int line) {
+    if (sw_is_class(p, type)) {
+        SwClass *cd = &p->classes[p->types[type].ref];
+        if (!cd->equality_core) sw_die(line, "class '%s' requires static func ==", cd->name);
+        uint16_t operands[] = {a.w[0], b.w[0]};
+        return sw_call_flat(p, cd->equality_core, operands, 2, SW_TYPE_BOOL, NULL, 0, line).w[0];
+    }
     if (type == SW_TYPE_DOUBLE || p->types[type].kind == SW_T_DATE) {
         uint16_t lhs = sw_double_bits(p, a.w[0], 1);
         uint16_t rhs = sw_double_bits(p, b.w[0], 1);

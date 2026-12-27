@@ -67,7 +67,8 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             en->case_iterable = derived = 1;
         } else if (en && sw_encoding_protocol(pname)) en->codable = 1;
         else if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
-        else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
+        else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol") &&
+                 (strcmp(kind, "class") || strcmp(pname, "Equatable")))
             sw_die(pline, "%s synthesis requires a struct", pname);
         SwProtocol *pr = sw_protocol_requirement(p, pname, pline);
         if (!pr) {
@@ -883,6 +884,7 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
     case SW_T_DATE: case SW_T_UUID: case SW_T_ARRAY: return 1;
     case SW_T_DOUBLE: return 1;
     case SW_T_URL: case SW_T_RANGE: return !coding;
+    case SW_T_CLASS: return !coding && p->classes[p->types[type].ref].equality_core;
     case SW_T_DICT:
         return (!coding || p->types[type].ref == SW_TYPE_STRING) &&
                sw_derivable_field(p, p->types[type].inner, coding);
@@ -1864,10 +1866,12 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
     pr->resolution = 2;
 }
 
-static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_struct) {
+static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_struct, SwClass *cd) {
     for (int i = 0; i < *count; i++) {
         SwProtocol *pr = &p->protocols[ids[i]];
-        if (!is_struct && (!strcmp(pr->name, "Equatable") || sw_encoding_protocol(pr->name)))
+        if (cd && !strcmp(pr->name, "Equatable")) {
+            if (!cd->equality_core) sw_die(pr->decl_line, "class '%s' requires static func ==", cd->name);
+        } else if (!is_struct && (!strcmp(pr->name, "Equatable") || sw_encoding_protocol(pr->name)))
             sw_die(pr->decl_line, "%s synthesis requires a struct", pr->name);
         for (int j = 0; j < pr->nparents; j++) {
             int k = 0;
@@ -2157,12 +2161,14 @@ static void sw_resolve_functions(SwiftParser *p) {
         f->has_result = f->is_getter || p->sig_has_result;
         SwType scope = p->types[p->type_scope];
         SwStruct *owner = scope.kind == SW_T_STRUCT ? &p->structs[scope.ref] : NULL;
-        if (owner && (owner->equality_core == f->core || owner->less_core == f->core)) {
-            if (nparams != 2 || f->ptypes[0] != owner->type_id || f->ptypes[1] != owner->type_id ||
+        SwClass *cd = scope.kind == SW_T_CLASS ? &p->classes[scope.ref] : NULL;
+        int less = owner && owner->less_core == f->core;
+        if (less || (owner && owner->equality_core == f->core) || (cd && cd->equality_core == f->core)) {
+            if (nparams != 2 || f->ptypes[0] != p->type_scope || f->ptypes[1] != p->type_scope ||
                 f->ret_type != SW_TYPE_BOOL || f->default_mask || f->inout_mask)
                 sw_die(sig.line, "static %s requires two operands of type '%s' and a Bool result",
-                       owner->less_core == f->core ? "<" : "==", owner->name);
-            if (owner->equality_core == f->core) owner->equatable = 1;
+                       less ? "<" : "==", sw_scope_name(p));
+            if (owner && !less) owner->equatable = 1;
         }
         /* Reuse the resolved signature and resume at the body in pass 2. */
         p->function_signatures[i] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
@@ -2354,7 +2360,7 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_resolve_struct_methods(p, sd);
         for (SwInitializer *init = sd->initializers; init; init = init->next)
             sw_resolve_initializer(p, sd->type_id, init);
-        sw_expand_protocols(p, sd->protos, &sd->nproto, 1);
+        sw_expand_protocols(p, sd->protos, &sd->nproto, 1, NULL);
         for (int j = 0; j < sd->nproto; j++) {
             const char *name = p->protocols[sd->protos[j]].name;
             if (!strcmp(name, "Comparable")) {
@@ -2464,12 +2470,12 @@ void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->struct_count; i++)
         sw_derive_struct(p, &p->structs[i]);
     for (int i = 0; i < p->class_count; i++)
-        sw_expand_protocols(p, p->classes[i].protos, &p->classes[i].nproto, 0);
+        sw_expand_protocols(p, p->classes[i].protos, &p->classes[i].nproto, 0, &p->classes[i]);
     for (int i = 0; i < p->enum_count; i++) {
         SwEnum *en = &p->enums[i];
         for (SwInitializer *init = en->initializers; init; init = init->next)
             sw_resolve_initializer(p, en->type_id, init);
-        sw_expand_protocols(p, en->protos, &en->nproto, en->string_raw || en->equatable || en->codable);
+        sw_expand_protocols(p, en->protos, &en->nproto, en->string_raw || en->equatable || en->codable, NULL);
         if (en->case_iterable && en->has_payload && !sw_static_let(p, en->type_id, "allCases"))
             sw_die(en->decl_line, "cannot synthesize CaseIterable for an enum with associated values");
         if (en->codable && !en->string_raw) sw_resolve_enum_encoder(p, en);
@@ -2482,7 +2488,7 @@ void sw_resolve_protocols(SwiftParser *p) {
         }
     }
     for (int i = 0; i < p->gen_type_count; i++)
-        sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, p->gen_types[i].kind == 1);
+        sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, p->gen_types[i].kind == 1, NULL);
 }
 
 void sw_protocol_def(SwiftParser *p) {
@@ -3919,9 +3925,10 @@ void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken
 
 static SwToken sw_function_name(SwiftParser *p, const char *owner) {
     SwToken name = p->lex.t;
-    if (name.kind != SW_ID && !(owner && p->types[p->type_scope].kind == SW_T_STRUCT &&
+    int record = sw_is_struct(p, p->type_scope);
+    if (name.kind != SW_ID && !(owner && (record || sw_is_class(p, p->type_scope)) &&
         !strcmp(owner, sw_scope_name(p)) && name.kind == SW_SYM &&
-        (!strcmp(name.text, "==") || !strcmp(name.text, "<"))))
+        (!strcmp(name.text, "==") || (record && !strcmp(name.text, "<")))))
         sw_die(name.line, "expected a function name");
     if (owner) sw_static_name(name.text, sizeof(name.text), owner, &p->lex.t);
     return name;
@@ -3947,7 +3954,11 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     snprintf(f->name, sizeof(f->name), "%s", name.text);
     if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
     f->core = g_cf.core_count++;
-    if (name.kind == SW_SYM) {
+    if (name.kind == SW_SYM && sw_is_class(p, p->type_scope)) {
+        SwClass *cd = &p->classes[p->types[p->type_scope].ref];
+        if (cd->equality_core) sw_die(line, "duplicate equality operator in class '%s'", cd->name);
+        cd->equality_core = f->core;
+    } else if (name.kind == SW_SYM) {
         SwStruct *sd = &p->structs[p->types[p->type_scope].ref];
         if (!strcmp(strrchr(name.text, '.') + 1, "<")) sd->less_core = f->core;
         else sd->equality_core = f->core;

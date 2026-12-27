@@ -3745,6 +3745,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         (sw_is_range(p, left.type) || p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
          p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
          p->types[left.type].kind == SW_T_VALUE_ARRAY ||
+         (sw_is_class(p, left.type) && p->classes[p->types[left.type].ref].equality_core) ||
          (sw_is_enum(p, left.type) && p->enums[p->types[left.type].ref].equatable) ||
          (sw_is_struct(p, left.type) && p->structs[p->types[left.type].ref].equatable))) {
         SwVal result = {.type = SW_TYPE_BOOL, .n = 1};

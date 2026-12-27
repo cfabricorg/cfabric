@@ -380,6 +380,7 @@ typedef struct {
     int64_t defaults[SW_MAX_FIELDS];
     SwSave deferred_fields[SW_MAX_FIELDS];
     int has_init;
+    unsigned equality_core;
     int implicit_deinit;
     SwFunc deinit;
     SwFunc init;
