@@ -10814,6 +10814,24 @@ print(answer())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_range_windows():
+    source = r"""func index(_ lines: [String]) -> Int {
+    return lines.indices.dropFirst().first(where: { lines[$0] == "---" }) ?? -1
+}
+print(index([]))
+print(index(["---"]))
+print(index(["---", "a", "---"]))
+print((4..<8).suffix(2).lowerBound)
+print((4..<8).dropLast(9).upperBound)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-1\n-1\n2\n6\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14315,6 +14333,7 @@ def run_fast_tier(s2_cases):
     check_init_array_field()
     check_control_scalar()
     check_defer_exit()
+    check_range_windows()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
