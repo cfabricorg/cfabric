@@ -1481,6 +1481,21 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         return SW_TYPE_STRING;
     } else if (token.kind == SW_ID) {
         inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, &sd->deferred[i], sd->fields[i].name);
+        if (parameter && type == SW_TYPE_STRING && p->types[inferred].kind == SW_T_UUID) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "uuidString");
+            token.kind = SW_UUID_DEFAULT;
+            token.value = sw_accept_sym(p, ".");
+            if (token.value) {
+                sw_expect_word(p, "lowercased");
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
+            }
+            *dest = token;
+            return type;
+        }
         if (parameter && !sw_default_constructible(p, inferred))
             sw_die(token.line, "constructor default requires a class, Date, UUID or JSONEncoder");
         if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");

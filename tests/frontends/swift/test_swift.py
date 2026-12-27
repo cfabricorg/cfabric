@@ -4648,6 +4648,33 @@ inspect(Entry(value: .empty).value)
         r = compiler("--lang=swift", "-e", source.replace(".object([:])", invalid))
         assert r.returncode != 0, r.stdout
 
+def check_uuid_default():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Message {
+    let id: String
+    init(id: String = UUID().uuidString) { self.id = id }
+}
+struct Reminder {
+    let id: String
+    init(id: String = UUID().uuidString.lowercased()) { self.id = id }
+}
+func make() -> Message { Message() }
+let first = make()
+let second = make()
+let reminder = Reminder()
+print(first.id.count, first.id != second.id, first.id == first.id.uppercased())
+print(reminder.id.count, reminder.id == reminder.id.lowercased(), Message(id: "fixed").id)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "36 true true\n36 true fixed\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7793,6 +7820,7 @@ def run_fast_tier(s2_cases):
     check_process_environment()
     check_failable_init()
     check_enum_collection()
+    check_uuid_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

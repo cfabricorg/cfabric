@@ -223,7 +223,11 @@ static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
     return value;
 }
 
+static SwVal sw_format_uuid(SwiftParser *p, SwVal uuid, int lower, int persistent, int line);
+
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
+    if (token->kind == SW_UUID_DEFAULT)
+        return sw_format_uuid(p, sw_make_uuid(p, line), token->value, 1, line);
     if (token->kind == SW_ENUM_DEFAULT) {
         SwVal value = {.type = type, .n = sw_type_nvals(p, type), .w = {sw_const(token->value)}};
         for (int i = 1; i < value.n; i++) value.w[i] = sw_const(0);
@@ -2062,14 +2066,19 @@ SwVal sw_make_uuid(SwiftParser *p, int line) {
 }
 
 SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line) {
+    return sw_format_uuid(p, uuid, 0, 0, line);
+}
+
+static SwVal sw_format_uuid(SwiftParser *p, SwVal uuid, int lower, int persistent, int line) {
     CType ptr = {.base = TY_VOID, .ptr_depth = 1};
     CType types[] = {ptr, ptr};
     uint16_t args[] = {sw_stack_buffer(p, 16), sw_stack_buffer(p, 37)};
     for (int i = 0; i < 2; i++)
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, uuid.w[i], i * 8);
-    sw_extern_call(p, "uuid_unparse_upper", (CType){.base = TY_VOID}, args, 2, types, line);
+    sw_extern_call(p, lower ? "uuid_unparse_lower" : "uuid_unparse_upper", (CType){.base = TY_VOID}, args, 2, types, line);
     SwVal result = {.type = SW_TYPE_STRING, .n = 2};
-    result.w[0] = sw_glob_addr(sw_string_alloc_site(p, 36, "UUID string", line));
+    result.w[0] = persistent ? sw_field_arena_alloc_words(p, sw_const(36), line)
+                             : sw_glob_addr(sw_string_alloc_site(p, 36, "UUID string", line));
     result.w[1] = sw_const(36);
     for (int i = 0; i < 36; i++) {
         uint16_t ch = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), args[1], WIRE_NONE, WIRE_NONE, i);
