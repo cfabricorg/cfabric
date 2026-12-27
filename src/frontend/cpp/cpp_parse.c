@@ -708,7 +708,38 @@ static bool find_variable_template(const char *qname) {
  * the class arguments already stored on the expression. */
 static void append_member_tpl_args(CppExpr *te, int line) {
     (void)line;
-    if (cur()->kind != TOP_LT || !find_variable_template(te->name)) return;
+    {
+        /* also consume <...> for member function templates used as
+         * designators (B<int>::fun<int> = &B<int>::fun<int>) */
+        const char *lseg9 = te->name;
+        for (const char *q9 = te->name; *q9; q9++)
+            if (q9[0] == ':' && q9[1] == ':') lseg9 = q9 + 2;
+        if (lseg9 != te->name) {
+            char pfx9[256];
+            size_t pl9 = (size_t)(lseg9 - te->name) - 2;
+            if (pl9 < sizeof(pfx9)) {
+                memcpy(pfx9, te->name, pl9);
+                pfx9[pl9] = '\0';
+                const char *pp9 = pfx9[0] == ':' ? pfx9 + 2 : pfx9;
+                int psid9 = struct_find_qname(pp9);
+                if (psid9 >= 0) {
+                    for (int ti9 = 0; ti9 < P->ntemplate; ti9++) {
+                        CppTemplate *mt9 = &P->templates[ti9];
+                        if (mt9->member_of == psid9 && !mt9->is_class &&
+                            !mt9->is_variable && !strcmp(mt9->name, lseg9)) {
+                            /* member function template: fall through to
+                             * the shared consumption below */
+                            goto have_member_tpl9;
+                        }
+                    }
+                }
+            }
+        }
+        if (cur()->kind != TOP_LT || !find_variable_template(te->name)) return;
+    have_member_tpl9:
+        ;
+    }
+    if (cur()->kind != TOP_LT) return;
     CppType targs4[16];
     int64_t tvals4[16] = {0};
     uint8_t isval4[16];
@@ -5183,6 +5214,40 @@ static bool expr_uses_tpl_value_param(CppExpr *e) {
     return false;
 }
 
+typedef struct {
+    char name[256];
+    CppType type;
+    bool is_function;
+    CppParam params[CPP_MAX_PARAMS];
+    int nparams;
+    bool variadic;
+    CppExpr *size_exprs[CPP_MAX_DIMS];
+    int nsize;
+    int fn_sig;        /* function-pointer signature id + 1, 0 = none */
+    CppType trail_ret;
+    bool has_trail_ret;
+    int fn_ret_ptr;    /* stars before the parenthesised declarator (return ptrs) */
+    int fn_ret_ref;    /* ref kind before the parens, for the return type */
+    bool is_conv;
+    bool is_noexcept;
+    CppType conv_type;
+    /* template-id arguments captured on the final declarator segment
+     * (variable-template partial specializations: vt<T, T>) */
+    CppType tpl_pat_args[8];
+    int64_t tpl_pat_vals[8];
+    uint8_t tpl_pat_isval[8];
+    CppExpr *tpl_pat_exprs[8];
+    int tpl_pat_n;
+    /* arguments of the first owner segment (Class<...>::member) */
+    CppType own_args[8];
+    int64_t own_vals[8];
+    uint8_t own_isval[8];
+    CppExpr *own_exprs[8];
+    int own_n;
+} Declarator;
+
+static void parse_declarator(Declarator *d, bool allow_function);
+
 static void parse_aggregate_members(int sidx) {
     int saved_parsing_struct = parsing_struct_id;
     parsing_struct_id = sidx;
@@ -5884,12 +5949,39 @@ static void parse_aggregate_members(int sidx) {
             }
             continue;
         }
+        char mname[256] = "";
         if (cur()->kind != TOP_IDENT) {
+            if (cur()->kind == TOP_LPAREN &&
+                (tok_at(1)->kind == TOP_STAR || tok_at(1)->kind == TOP_AMP ||
+                 tok_at(1)->kind == TOP_LAND)) {
+                /* parenthesized declarator: function-pointer data
+                 * member or typedef (void (*p)() noexcept{};) */
+                Declarator md9;
+                memset(&md9, 0, sizeof(md9));
+                parse_declarator(&md9, false);
+                snprintf(mname, sizeof(mname), "%s", md9.name);
+                CppType type2 = md9.type;
+                type2.base = type.base;
+                type2.struct_id = type.struct_id;
+                type2.template_param = type.template_param;
+                if (!md9.fn_sig) type2.ptr += type.ptr;
+                if (!md9.fn_sig && type.fn_sig) type2.fn_sig = type.fn_sig;
+                apply_fn_sig_ret(md9.fn_sig, type, md9.fn_ret_ptr, md9.fn_ret_ref);
+                type = type2;
+                if (flags.is_typedef) {
+                    typedef_add(mname, type);
+                    char qtd9[384];
+                    snprintf(qtd9, sizeof(qtd9), "%s::%s", s->name, mname);
+                    typedef_add(qtd9, type);
+                    expect(TOP_SEMI, "';' after member typedef");
+                    continue;
+                }
+                goto data_member9;
+            }
             if (cur()->kind == TOP_LPAREN)
                 cpp_die(cur()->line, "member function declarators are not supported yet");
             cpp_die(cur()->line, "expected member name");
         }
-        char mname[256];
         snprintf(mname, sizeof(mname), "%s", cur()->text);
         advance();
         bool is_conv_member = false;
@@ -6005,6 +6097,7 @@ static void parse_aggregate_members(int sidx) {
             }
             cpp_die(cur()->line, "expected member function body or ';'");
         }
+data_member9:
         /* data member */
         /* bit-field width */
         if (accept(TOP_COLON)) (void)parse_assign_expr();
@@ -9288,37 +9381,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
     return true;
 }
 
-typedef struct {
-    char name[256];
-    CppType type;
-    bool is_function;
-    CppParam params[CPP_MAX_PARAMS];
-    int nparams;
-    bool variadic;
-    CppExpr *size_exprs[CPP_MAX_DIMS];
-    int nsize;
-    int fn_sig;        /* function-pointer signature id + 1, 0 = none */
-    CppType trail_ret;
-    bool has_trail_ret;
-    int fn_ret_ptr;    /* stars before the parenthesised declarator (return ptrs) */
-    int fn_ret_ref;    /* ref kind before the parens, for the return type */
-    bool is_conv;
-    bool is_noexcept;
-    CppType conv_type;
-    /* template-id arguments captured on the final declarator segment
-     * (variable-template partial specializations: vt<T, T>) */
-    CppType tpl_pat_args[8];
-    int64_t tpl_pat_vals[8];
-    uint8_t tpl_pat_isval[8];
-    CppExpr *tpl_pat_exprs[8];
-    int tpl_pat_n;
-    /* arguments of the first owner segment (Class<...>::member) */
-    CppType own_args[8];
-    int64_t own_vals[8];
-    uint8_t own_isval[8];
-    CppExpr *own_exprs[8];
-    int own_n;
-} Declarator;
+
 
 /* Speculatively parse a conversion-operator target type at the cursor
  * (just after `operator`). On success the cursor sits at '(' and *out

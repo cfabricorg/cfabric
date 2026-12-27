@@ -287,6 +287,8 @@ static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
                                        uint16_t *out, int line);
 static CppFunction *find_fn_designator(CppExpr *e);
 static CppFunction *find_fn_by_qname(const char *qname);
+static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb,
+                                                const CppTemplate *synth);
 static bool type_same_key(const CppType *a, const CppType *b);
 static int arg_type_score(const CppType *param, const CppType *arg);
 static uint16_t call_method_fn_sid(CppFunction *fn, uint16_t this_addr,
@@ -2759,6 +2761,77 @@ static CppFunction *find_fn_designator(CppExpr *e) {
     if (e->ntpl > 0) {
         int tidx = cpp_find_function_template(last);
         if (tidx >= 0 && TU->templates[tidx].is_variable) tidx = -1;
+        if (tidx >= 0 && TU->templates[tidx].member_of >= 0) {
+            /* member function template designator: Class<args>::fun<args> */
+            CppTemplate *mt9 = &TU->templates[tidx];
+            int base9 = mt9->member_param_base;
+            const CppTemplate *ct9 = NULL;
+            int ctidx9 = -1;
+            if (last != nm) {
+                char pfx9[256];
+                size_t pl9 = (size_t)(last - nm) - 2;
+                if (pl9 < sizeof(pfx9)) {
+                    memcpy(pfx9, nm, pl9);
+                    pfx9[pl9] = '\0';
+                    ctidx9 = cpp_find_class_template(pfx9[0] == ':' ? pfx9 + 2 : pfx9);
+                }
+            }
+            if (ctidx9 >= 0) {
+                ct9 = &TU->templates[ctidx9];
+                int sid9 = cpp_instantiate_class_template(ctidx9, e->tpl_args, e->tpl_vals, base9);
+                CppTemplate synth9;
+                memset(&synth9, 0, sizeof(synth9));
+                synth9.is_class = false;
+                synth9.nparams = base9 + mt9->nparams;
+                for (int pi9 = 0; pi9 < mt9->nparams; pi9++) {
+                    int gi9 = base9 + pi9;
+                    if (gi9 >= CPP_MAX_TPL_PARAMS) break;
+                    synth9.param_is_value[gi9] = mt9->param_is_value[pi9];
+                    synth9.param_is_tpl[gi9] = mt9->param_is_tpl[pi9];
+                    synth9.param_is_pack[gi9] = mt9->param_is_pack[pi9];
+                    synth9.has_param_default[gi9] = mt9->has_param_default[pi9];
+                    synth9.param_defaults[gi9] = mt9->param_defaults[pi9];
+                    synth9.param_value_exprs[gi9] = mt9->param_value_exprs[pi9];
+                    snprintf(synth9.param_names[gi9], sizeof(synth9.param_names[0]),
+                             "%s", mt9->param_names[pi9]);
+                }
+                Subst sb9;
+                memset(&sb9, 0, sizeof(sb9));
+                sb9.tmpl = &synth9;
+                {
+                    CppStruct *cs9 = &TU->structs[sid9];
+                    for (int pi9 = 0; pi9 < base9 && pi9 < cs9->ntpl_args &&
+                         pi9 < CPP_MAX_TPL_PARAMS; pi9++) {
+                        if (ct9 && ct9->param_is_value[pi9]) {
+                            sb9.vals[pi9] = cs9->tpl_vals[pi9];
+                            sb9.has_val[pi9] = true;
+                        } else {
+                            sb9.types[pi9] = cs9->tpl_args[pi9];
+                            sb9.has_type[pi9] = true;
+                        }
+                    }
+                }
+                for (int pi9 = 0; pi9 < mt9->nparams; pi9++) {
+                    int gi9 = base9 + pi9;
+                    if (gi9 >= e->ntpl || gi9 >= CPP_MAX_TPL_PARAMS) break;
+                    if (synth9.param_is_value[gi9]) {
+                        int64_t vv9 = e->tpl_vals ? e->tpl_vals[gi9] : 0;
+                        if (e->tpl_is_value && e->tpl_is_value[gi9] && e->tpl_exprs &&
+                            e->tpl_exprs[gi9])
+                            const_eval_local(e->tpl_exprs[gi9], &vv9);
+                        sb9.vals[gi9] = vv9;
+                        sb9.has_val[gi9] = true;
+                        sb9.types[gi9] = e->tpl_args ? e->tpl_args[gi9] : cpp_type_scalar(TY_VOID);
+                        sb9.has_type[gi9] = true;
+                    } else if (e->tpl_args) {
+                        sb9.types[gi9] = e->tpl_args[gi9];
+                        sb9.has_type[gi9] = true;
+                    }
+                }
+                subst_fill_defaults(&synth9, &sb9, base9 + mt9->nparams);
+                return instantiate_member_template(tidx, sid9, &sb9, &synth9);
+            }
+        }
         if (tidx >= 0) {
             CppType targs[16];
             int64_t vals[16] = {0};
