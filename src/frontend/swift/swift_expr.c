@@ -1703,7 +1703,7 @@ SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
                         p->lex.t = save.t;
                     }
                 }
-                SwVal arg = sw_expr(p, 1);
+                SwVal arg = sw_typed_expr(p, ec->field_types[ai]);
                 arg = sw_convert(p, arg, ec->field_types[ai], line);
                 int fn = sw_type_nvals(p, ec->field_types[ai]);
                 if (arg.n != fn)
@@ -1832,10 +1832,11 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
             sw_die(line, "array literal exceeds the %d-element limit",
                    SW_MAX_ARRAY);
         SwVal item = context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY &&
-                     p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY
+                     (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY || sw_is_enum(p, p->types[context].inner))
             ? sw_typed_expr(p, p->types[context].inner) : sw_expr(p, 1);
         if (!n && sw_accept_sym(p, ":")) {
-            SwVal value = sw_expr(p, 1);
+            int expected = context >= 0 && p->types[context].kind == SW_T_DICT ? p->types[context].inner : -1;
+            SwVal value = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
             int type = context >= 0 && p->types[context].kind == SW_T_DICT ?
                        context : sw_dict_type(p, item.type, value.type, line);
             SwVar temp = {.type = type, .n = 2, .is_var = 1};
@@ -1848,7 +1849,7 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
                 if (!sw_accept_sym(p, ",") || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))) break;
                 item = sw_expr(p, 1);
                 sw_expect_sym(p, ":");
-                value = sw_expr(p, 1);
+                value = sw_typed_expr(p, p->types[type].inner);
             }
             sw_expect_sym(p, "]");
             SwVal dict = sw_read_var(p, &temp);
@@ -2214,6 +2215,17 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (sw_is_enum(p, type) && sw_accept_sym(p, ".")) {
+        SwEnum *en = &p->enums[p->types[type].ref];
+        SwToken member = p->lex.t;
+        if (member.kind != SW_ID) sw_die(member.line, "expected enum case");
+        sw_next(&p->lex);
+        int ci = sw_enum_case_index(p, en, member.text, member.line);
+        return sw_enum_value(p, en, ci, member.line);
+    }
+    if (type >= 0 && (p->types[type].kind == SW_T_DICT || p->types[type].kind == SW_T_VALUE_ARRAY) &&
+        sw_is_enum(p, p->types[type].inner) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
+        return sw_array_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
         p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);

@@ -3248,6 +3248,27 @@ print(try await item.change("saved"))
     assert r.returncode == 0 and r.stdout == "42\nsaved\n", (r.stdout, r.stderr)
 
 
+def check_static_enum():
+    source = r"""enum Value: Equatable {
+    case object([String: Value])
+    case string(String)
+    case null
+}
+enum Defaults {
+    static let missing: Value = .null
+    static let property: Value = .object([
+        "type": .string("string"),
+        "description": .string("hello"),
+        "missing": .null,
+    ])
+}
+print(Defaults.property == Value.object(["type": .string("string"), "description": .string("hello"), "missing": .null]))
+print(Defaults.missing == Value.null, Defaults.property == Value.object([:]))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue false\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6332,6 +6353,7 @@ def run_fast_tier(s2_cases):
     check_filesetter()
     check_implicit_generic()
     check_effects_generic()
+    check_static_enum()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -349,7 +349,8 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
     SwVal value = source ? sw_static_map(p, source, body, item->type, line)
                        : body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
-                       : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET
+                       : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
+                         (sw_is_enum(p, item->type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
                            ? sw_typed_expr(p, item->type) : sw_postfix(p);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
         value = sw_convert(p, value, item->type, line);
@@ -459,7 +460,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
-    int raw_map = 0;
+    int raw_map = 0, bare = 0;
     if (!minus && literal.kind == SW_ID && !strcmp(literal.text, "allCases") && sw_is_enum(p, owner)) {
         SwLexer start = p->lex;
         sw_next(&p->lex);
@@ -575,7 +576,9 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         literal.value = !strcmp(literal.text, "true");
     } else {
         int closure = literal.kind == SW_SYM && !strcmp(literal.text, "{");
-        if (minus || (!array && !closure && literal.kind != SW_ID))
+        int member_init = literal.kind == SW_SYM && !strcmp(literal.text, ".") &&
+                          (annotation >= 0 || deferred.line);
+        if (minus || (!array && !closure && !member_init && literal.kind != SW_ID))
             sw_die(literal.line, "expected a literal, call or immediate closure in static let");
         if (closure && annotation < 0 && !deferred.line)
             sw_die(literal.line, "static closure initializer requires a result type");
@@ -596,7 +599,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
         if (!array) {
             if (closure) sw_skip_block(p);
-            else sw_next(&p->lex);
+            else {
+                if (member_init) {
+                    sw_next(&p->lex);
+                    if (p->lex.t.kind != SW_ID) sw_die(literal.line, "expected enum case");
+                }
+                sw_next(&p->lex);
+            }
         }
         const char *open = array ? "[" : "(";
         const char *close = array ? "]" : ")";
@@ -604,10 +613,11 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             sw_expect_sym(p, ".");
             sw_expect_word(p, method);
         }
-        sw_expect_sym(p, open);
+        bare = member_init && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "("));
+        if (!bare) sw_expect_sym(p, open);
         if (closure && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")))
             sw_die(literal.line, "static initializer closure takes no arguments");
-        int depth = 1;
+        int depth = bare ? 0 : 1;
         while (depth) {
             if (p->lex.t.kind == SW_EOF) sw_die(literal.line, "unterminated static initializer");
             if (p->lex.t.kind == SW_SYM) {
@@ -657,7 +667,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             item->init_core = g_cf.core_count++;
         }
     }
-    if (!raw_map && !map_source[0]) sw_next(&p->lex);
+    if (!bare && !raw_map && !map_source[0]) sw_next(&p->lex);
     (void)sw_accept_sym(p, ";");
     return 1;
 }
