@@ -486,7 +486,9 @@ static void lex_directive(LexFrame *f) {
         /* <algorithm>/<vector>/<string> transitively provide std::swap
          * and std::move in libstdc++; mirror that with <utility> */
         if ((!strcmp(hdr, "algorithm") || !strcmp(hdr, "vector") ||
-             !strcmp(hdr, "string")) && !macro_find("__CF_PRELUDE_UTILITY")) {
+             !strcmp(hdr, "string") || !strcmp(hdr, "list") || !strcmp(hdr, "set") ||
+             !strcmp(hdr, "map") || !strcmp(hdr, "forward_list") ||
+             !strcmp(hdr, "array")) && !macro_find("__CF_PRELUDE_UTILITY")) {
             char *ucopy = strdup(cf_prelude_utility);
             lex_push_frame(ucopy, ucopy, "", f->line);
             lex_frames[lex_nframes - 1].bol = true;

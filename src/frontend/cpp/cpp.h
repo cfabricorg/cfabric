@@ -84,6 +84,7 @@ typedef struct CppStruct {
     bool is_list;         /* builtin std::list (array-backed) */
     bool is_set;          /* builtin std::set (sorted array-backed) */
     bool is_map;          /* builtin std::map (sorted pair array) */
+    bool is_forward_list; /* builtin std::forward_list (array-backed) */
     bool is_pair;         /* builtin std::pair (first/second) */
     CppType vec_elem;
     CppType vec_elem2;    /* pair second / map mapped type */

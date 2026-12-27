@@ -362,6 +362,7 @@ static void vec_reserve(uint16_t addr, const CppType *elem, uint16_t need, int l
 static uint16_t vec_load_data(uint16_t addr, const CppType *elem);
 static uint16_t str_ptr_of(CppValue v);
 static void str_assign_cstr(uint16_t addr, uint16_t src, int line);
+static bool type_is_forward_list(const CppType *t);
 static bool type_is_list(const CppType *t);
 static bool type_is_set(const CppType *t);
 static bool type_is_map(const CppType *t);
@@ -2624,8 +2625,13 @@ static bool type_is_map(const CppType *t) {
     return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
            TU->structs[t->struct_id].is_map;
 }
+static bool type_is_forward_list(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           TU->structs[t->struct_id].is_forward_list;
+}
 static bool type_is_seq(const CppType *t) {
-    return type_is_list(t) || type_is_set(t) || type_is_map(t);
+    return type_is_list(t) || type_is_set(t) || type_is_map(t) ||
+           type_is_forward_list(t);
 }
 
 static uint16_t seq_elem_addr(uint16_t addr, const CppType *elem, uint16_t idx) {
@@ -2707,7 +2713,8 @@ static void seq_lower_bound(uint16_t addr, const CppType *elem, const CppType *k
 }
 
 /* memmove elements [idx, size) one slot up; caller reserved capacity */
-static void seq_shift_up(uint16_t addr, const CppType *elem, uint16_t idx, int line) {
+static void seq_shift_up_n(uint16_t addr, const CppType *elem, uint16_t idx,
+                           uint16_t nshift, int line) {
     CppType u64 = cpp_type_scalar(TY_U64);
     uint32_t esz = cpp_type_size(elem);
     uint16_t sz = vec_load_size(addr);
@@ -2716,7 +2723,7 @@ static void seq_shift_up(uint16_t addr, const CppType *elem, uint16_t idx, int l
     uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, cnt, const_int(0), 0);
     node(OP_BRZ, 0, 0, nz, WIRE_NONE, (int32_t)done);
     uint16_t dst = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem),
-                        scale_index(node(OP_ADD, FLAG_PURE, 0, idx, const_int(1), 0), esz), 0);
+                        scale_index(node(OP_ADD, FLAG_PURE, 0, idx, nshift, 0), esz), 0);
     uint16_t src = seq_elem_addr(addr, elem, idx);
     uint16_t bytes = node(OP_MUL, FLAG_PURE, 0, cnt, const_int((int64_t)esz), 0);
     uint16_t aws[3] = {dst, src, bytes};
@@ -2725,6 +2732,10 @@ static void seq_shift_up(uint16_t addr, const CppType *elem, uint16_t idx, int l
     ats[1].ptr = 1;
     emit_extern_call("memmove", aws, ats, 3, line);
     emit_label(done);
+}
+
+static void seq_shift_up(uint16_t addr, const CppType *elem, uint16_t idx, int line) {
+    seq_shift_up_n(addr, elem, idx, const_int(1), line);
 }
 
 static void seq_store_elem_at(uint16_t addr, const CppType *elem, uint16_t idx,
@@ -2819,6 +2830,85 @@ static uint16_t seq_erase_at(uint16_t addr, const CppType *elem, uint16_t idx, i
 }
 
 
+
+static uint16_t seq_equals(uint16_t aaddr, uint16_t baddr, const CppType *elem, int line) {
+    CppType u64 = cpp_type_scalar(TY_U64);
+    uint32_t res_off = stack_alloc(8, 8), i_off = stack_alloc(8, 8);
+    store_at(stack_addr(res_off), &u64, 0, const_int(1));
+    store_at(stack_addr(i_off), &u64, 0, const_int(0));
+    uint32_t loop_lbl = cf_new_label(line), done_lbl = cf_new_label(line),
+             fail_lbl = cf_new_label(line);
+    uint16_t szsame = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                           vec_load_size(aaddr), vec_load_size(baddr), 0);
+    node(OP_BRZ, 0, 0, szsame, WIRE_NONE, (int32_t)fail_lbl);
+    emit_jump(loop_lbl);
+    emit_label(loop_lbl);
+    uint16_t iw = load_at(stack_addr(i_off), &u64, 0);
+    uint16_t cnd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iw, vec_load_size(aaddr), 0);
+    node(OP_BRZ, 0, 0, cnd, WIRE_NONE, (int32_t)done_lbl);
+    uint16_t ea = seq_elem_addr(aaddr, elem, iw);
+    uint16_t eb = seq_elem_addr(baddr, elem, iw);
+    uint16_t eqw = seq_key_compare(ea, eb, elem, TOP_EQ, line);
+    node(OP_BRZ, 0, 0, eqw, WIRE_NONE, (int32_t)fail_lbl);
+    store_at(stack_addr(i_off), &u64, 0, node(OP_ADD, FLAG_PURE, 0, iw, const_int(1), 0));
+    emit_jump(loop_lbl);
+    emit_label(fail_lbl);
+    store_at(stack_addr(res_off), &u64, 0, const_int(0));
+    emit_label(done_lbl);
+    uint16_t rv = load_at(stack_addr(res_off), &u64, 0);
+    return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, rv, const_int(1), 0);
+}
+
+static uint16_t seq_call_cmp2(CppFunction *fn, uint16_t this_addr, uint16_t a_addr,
+                              uint16_t b_addr, const CppType *elem, int line) {
+    uint16_t wires[4];
+    CppType types[4];
+    int nw = 0;
+    uint16_t out_addr = WIRE_NONE;
+    if (ret_by_value_struct(fn)) {
+        uint32_t sz = cpp_type_size(&fn->ret);
+        uint32_t ooff = stack_alloc(sz, cpp_type_align(&fn->ret));
+        out_addr = stack_addr(ooff);
+        wires[nw] = out_addr;
+        types[nw] = cpp_type_scalar(TY_VOID);
+        types[nw].ptr = 1;
+        nw++;
+    }
+    wires[nw] = this_addr;
+    types[nw] = fn->params[0].type;
+    nw++;
+    uint16_t addrs[2] = {a_addr, b_addr};
+    for (int i = 1; i < fn->nparams && nw < 4; i++) {
+        CppParam *p = &fn->params[i];
+        uint16_t ea = addrs[i - 1 < 2 ? i - 1 : 0];
+        (void)elem;
+        if (p->type.is_ref) {
+            wires[nw] = ea;
+            types[nw] = p->type;
+            types[nw].is_ref = 0;
+            types[nw].ref_kind = 0;
+            types[nw].ptr++;
+        } else if (param_by_value_struct(&p->type)) {
+            wires[nw] = ea;
+            types[nw] = p->type;
+            types[nw].ptr = 1;
+        } else {
+            wires[nw] = load_at(ea, &p->type, 0);
+            types[nw] = p->type;
+        }
+        nw++;
+    }
+    CppType rt = fn->ret;
+    if (ret_by_value_struct(fn)) rt = cpp_type_scalar(TY_VOID);
+    uint16_t cw;
+    if (fn->defined && fn->core >= 0 && !fn->defaulted) {
+        cw = emit_call(OP_CORE_CALL, fn->core, &rt, wires, types, nw, nw, false, line);
+    } else {
+        int ext = extern_for_function(fn);
+        cw = emit_call(OP_EXTERN_CALL, ext, &fn->ret, wires, types, nw, fn->nparams, fn->variadic, line);
+    }
+    return out_addr != WIRE_NONE ? out_addr : cw;
+}
 
 static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
                                       CppExpr **args, int nargs, int line) {
@@ -3011,6 +3101,298 @@ static CppValue lower_seq_method_call(int sid, uint16_t addr, const char *mname,
         vec_set_size(oaddr, s2);
         vec_set_cap(oaddr, c2);
         return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
+    /* ---- std::forward_list ---- */
+    if (cs->is_forward_list) {
+        uint32_t esz = cpp_type_size(elem);
+        if ((!strcmp(mname, "before_begin") || !strcmp(mname, "cbefore_begin")) && nargs == 0) {
+            uint16_t w = node(OP_SUB, FLAG_PURE, 0, vec_load_data(addr, elem),
+                              const_int((int64_t)esz), 0);
+            return make_value(w, ept);
+        }
+        if (!strcmp(mname, "push_front") && nargs == 1) {
+            CppValue v = lower_expr(args[0]);
+            uint16_t temp = seq_materialize(elem, &v, line);
+            uint16_t sz = vec_load_size(addr);
+            vec_reserve(addr, elem, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0), line);
+            seq_shift_up(addr, elem, const_int(0), line);
+            seq_store_elem_at(addr, elem, const_int(0), temp);
+            vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0));
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
+        if (!strcmp(mname, "emplace_front") && nargs >= 1) {
+            uint16_t temp;
+            if (elem->struct_id >= 0 && TU->structs[elem->struct_id].is_pair && nargs >= 2) {
+                CppStruct *ps = &TU->structs[elem->struct_id];
+                uint32_t pesz = cpp_type_size(elem);
+                uint32_t toff = stack_alloc(pesz ? pesz : 8, cpp_type_align(elem));
+                temp = stack_addr(toff);
+                zero_fill(temp, pesz, line);
+                for (int i = 0; i < nargs && i < ps->nfields; i++)
+                    seq_store_field_init(add_off(temp, (int32_t)ps->fields[i].offset),
+                                         &ps->fields[i].type, args[i], line);
+            } else {
+                CppValue v = lower_expr(args[0]);
+                temp = seq_materialize(elem, &v, line);
+            }
+            uint16_t sz = vec_load_size(addr);
+            vec_reserve(addr, elem, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0), line);
+            seq_shift_up(addr, elem, const_int(0), line);
+            seq_store_elem_at(addr, elem, const_int(0), temp);
+            vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0));
+            return make_value(seq_elem_addr(addr, elem, const_int(0)), ept);
+        }
+        if (!strcmp(mname, "pop_front") && nargs == 0) {
+            (void)seq_erase_at(addr, elem, const_int(0), line);
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
+        if (!strcmp(mname, "insert_after") && nargs == 2) {
+            CppValue pv = lower_expr(args[0]);
+            uint16_t pos = rvalue_of(pv);
+            CppValue v = lower_expr(args[1]);
+            uint16_t temp = seq_materialize(elem, &v, line);
+            uint16_t diff = node(OP_SUB, FLAG_PURE, 0, pos, vec_load_data(addr, elem), 0);
+            uint16_t pidx = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0) : diff;
+            uint16_t idx = node(OP_ADD, FLAG_PURE, 0, pidx, const_int(1), 0);
+            uint16_t sz = vec_load_size(addr);
+            vec_reserve(addr, elem, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0), line);
+            seq_shift_up(addr, elem, idx, line);
+            seq_store_elem_at(addr, elem, idx, temp);
+            vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, const_int(1), 0));
+            return make_value(seq_elem_addr(addr, elem, idx), ept);
+        }
+        if (!strcmp(mname, "erase_after") && nargs >= 1) {
+            CppValue pv = lower_expr(args[0]);
+            uint16_t pos = rvalue_of(pv);
+            uint16_t diff = node(OP_SUB, FLAG_PURE, 0, pos, vec_load_data(addr, elem), 0);
+            uint16_t pidx = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0) : diff;
+            uint16_t idx = node(OP_ADD, FLAG_PURE, 0, pidx, const_int(1), 0);
+            if (nargs == 1) {
+                (void)seq_erase_at(addr, elem, idx, line);
+                return make_value(seq_elem_addr(addr, elem, idx), ept);
+            }
+            CppValue lv2 = lower_expr(args[1]);
+            uint16_t lastd = node(OP_SUB, FLAG_PURE, 0, rvalue_of(lv2), vec_load_data(addr, elem), 0);
+            uint16_t cntb = node(OP_SUB, FLAG_PURE, 0, lastd, diff, 0);
+            uint16_t cnt = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, cntb, const_int((int64_t)esz), 0) : cntb;
+            uint16_t sz = vec_load_size(addr);
+            uint32_t done = cf_new_label(line);
+            uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, cnt, const_int(0), 0);
+            node(OP_BRZ, 0, 0, nz, WIRE_NONE, (int32_t)done);
+            uint16_t dst = seq_elem_addr(addr, elem, idx);
+            uint16_t src = node(OP_ADD, FLAG_PURE, 0, vec_load_data(addr, elem),
+                                scale_index(node(OP_ADD, FLAG_PURE, 0, idx, cnt, 0), esz), 0);
+            uint16_t tail = node(OP_SUB, FLAG_PURE, 0, sz, node(OP_ADD, FLAG_PURE, 0, idx, cnt, 0), 0);
+            uint16_t bytes = node(OP_MUL, FLAG_PURE, 0, tail, const_int((int64_t)esz), 0);
+            uint16_t aws[3] = {dst, src, bytes};
+            CppType ats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+            ats[0].ptr = 1; ats[1].ptr = 1;
+            emit_extern_call("memmove", aws, ats, 3, line);
+            vec_set_size(addr, node(OP_SUB, FLAG_PURE, 0, sz, cnt, 0));
+            emit_label(done);
+            return make_value(seq_elem_addr(addr, elem, idx), ept);
+        }
+        if (!strcmp(mname, "splice_after") && nargs >= 2) {
+            CppValue pv = lower_expr(args[0]);
+            uint16_t pos = rvalue_of(pv);
+            CppValue ov = lower_expr(args[1]);
+            uint16_t oaddr = ov.lvalue ? ov.addr : ov.wire;
+            uint16_t first = vec_load_data(oaddr, elem);
+            uint16_t last = 0;
+            uint16_t cnt = vec_load_size(oaddr);
+            if (nargs == 3) {
+                CppValue fv = lower_expr(args[2]);
+                first = rvalue_of(fv);
+                cnt = const_int(1);
+                last = node(OP_ADD, FLAG_PURE, 0, first, const_int((int64_t)esz), 0);
+            } else if (nargs == 4) {
+                CppValue fv = lower_expr(args[2]);
+                CppValue lv3 = lower_expr(args[3]);
+                first = rvalue_of(fv);
+                last = rvalue_of(lv3);
+                uint16_t diff = node(OP_SUB, FLAG_PURE, 0, last, first, 0);
+                cnt = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0) : diff;
+            }
+            (void)last;
+            /* copy the moved range to a temp heap buffer */
+            uint16_t bytes = node(OP_MUL, FLAG_PURE, 0, cnt, const_int((int64_t)esz), 0);
+            uint16_t maws[2] = {bytes, const_int(1)};
+            CppType mats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
+            uint16_t temp = emit_extern_call("calloc", maws, mats, 2, line);
+            {
+                uint16_t caws[3] = {temp, first, bytes};
+                CppType cats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                cats[0].ptr = 1; cats[1].ptr = 1;
+                emit_extern_call("memcpy", caws, cats, 3, line);
+            }
+            /* erase the range from the source */
+            {
+                uint16_t odiff = node(OP_SUB, FLAG_PURE, 0, first, vec_load_data(oaddr, elem), 0);
+                uint16_t oidx = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, odiff, const_int((int64_t)esz), 0) : odiff;
+                uint16_t osz = vec_load_size(oaddr);
+                uint16_t dst = seq_elem_addr(oaddr, elem, oidx);
+                uint16_t src = node(OP_ADD, FLAG_PURE, 0, vec_load_data(oaddr, elem),
+                                    scale_index(node(OP_ADD, FLAG_PURE, 0, oidx, cnt, 0), esz), 0);
+                uint16_t tail = node(OP_SUB, FLAG_PURE, 0, osz, node(OP_ADD, FLAG_PURE, 0, oidx, cnt, 0), 0);
+                uint16_t tbytes = node(OP_MUL, FLAG_PURE, 0, tail, const_int((int64_t)esz), 0);
+                uint32_t done = cf_new_label(line);
+                uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, tail, const_int(0), 0);
+                node(OP_BRZ, 0, 0, nz, WIRE_NONE, (int32_t)done);
+                uint16_t eaws[3] = {dst, src, tbytes};
+                CppType eats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                eats[0].ptr = 1; eats[1].ptr = 1;
+                emit_extern_call("memmove", eaws, eats, 3, line);
+                emit_label(done);
+                vec_set_size(oaddr, node(OP_SUB, FLAG_PURE, 0, osz, cnt, 0));
+            }
+            /* insert temp range after pos in this list */
+            {
+                uint16_t diff = node(OP_SUB, FLAG_PURE, 0, pos, vec_load_data(addr, elem), 0);
+                uint16_t pidx = esz > 1 ? node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0) : diff;
+                uint16_t idx = node(OP_ADD, FLAG_PURE, 0, pidx, const_int(1), 0);
+                uint16_t sz = vec_load_size(addr);
+                vec_reserve(addr, elem, node(OP_ADD, FLAG_PURE, 0, sz, cnt, 0), line);
+                /* (same-list splice with source before pos shifts the
+                 * insert index; recompute from the temp copy is not
+                 * possible here, so same-list backward splices keep the
+                 * pre-erase index -- documented simplification) */
+                seq_shift_up_n(addr, elem, idx, cnt, line);
+                uint16_t dst = seq_elem_addr(addr, elem, idx);
+                uint16_t caws[3] = {dst, temp, bytes};
+                CppType cats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                cats[0].ptr = 1; cats[1].ptr = 1;
+                emit_extern_call("memcpy", caws, cats, 3, line);
+                vec_set_size(addr, node(OP_ADD, FLAG_PURE, 0, sz, cnt, 0));
+            }
+            {
+                uint16_t faws[1] = {temp};
+                CppType fats[1] = {cpp_type_scalar(TY_VOID)};
+                fats[0].ptr = 1;
+                emit_extern_call("free", faws, fats, 1, line);
+            }
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
+        if (!strcmp(mname, "merge") && nargs >= 1) {
+            CppFunction *cmpfn = NULL;
+            uint16_t cmp_this = WIRE_NONE;
+            if (nargs > 1) {
+                noemit++;
+                CppValue ctp = lower_expr(args[1]);
+                noemit--;
+                if (!type_is_class(&ctp.type))
+                    cpp_die(line, "forward_list::merge comparator must be a functor object");
+                CppType cargt[2] = {*elem, *elem};
+                int cowner = -1;
+                cmpfn = find_method_full(ctp.type.struct_id, "operator()", cargt, 2, 0, &cowner);
+                if (!cmpfn)
+                    cpp_die(line, "merge comparator has no viable operator()");
+                CppValue cvv = lower_expr(args[1]);
+                cmp_this = adjust_this(cvv.lvalue ? cvv.addr : cvv.wire,
+                                       ctp.type.struct_id, cowner);
+            }
+            CppValue ov = lower_expr(args[0]);
+            uint16_t oaddr = ov.lvalue ? ov.addr : ov.wire;
+            uint16_t sz1 = vec_load_size(addr);
+            uint16_t sz2 = vec_load_size(oaddr);
+            uint16_t total = node(OP_ADD, FLAG_PURE, 0, sz1, sz2, 0);
+            uint16_t bytes = node(OP_MUL, FLAG_PURE, 0, total, const_int((int64_t)esz), 0);
+            uint16_t maws[2] = {bytes, const_int(1)};
+            CppType mats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
+            uint16_t temp = emit_extern_call("calloc", maws, mats, 2, line);
+            uint32_t i_off = stack_alloc(8, 8), j_off = stack_alloc(8, 8), k_off = stack_alloc(8, 8);
+            store_at(stack_addr(i_off), &u64t, 0, const_int(0));
+            store_at(stack_addr(j_off), &u64t, 0, const_int(0));
+            store_at(stack_addr(k_off), &u64t, 0, const_int(0));
+            uint32_t loop_lbl = cf_new_label(line), done_lbl = cf_new_label(line);
+            emit_label(loop_lbl);
+            uint16_t iw = load_at(stack_addr(i_off), &u64t, 0);
+            uint16_t jw = load_at(stack_addr(j_off), &u64t, 0);
+            uint16_t kw = load_at(stack_addr(k_off), &u64t, 0);
+            /* while i<sz1 && j<sz2 */
+            uint16_t c1 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iw, sz1, 0);
+            uint16_t c2 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, jw, sz2, 0);
+            uint16_t both = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                 node(OP_MUL, FLAG_PURE, 0, c1, c2, 0), const_int(0), 0);
+            node(OP_BRZ, 0, 0, both, WIRE_NONE, (int32_t)done_lbl);
+            uint16_t ea = seq_elem_addr(addr, elem, iw);
+            uint16_t eb = seq_elem_addr(oaddr, elem, jw);
+            uint16_t take_b = cmpfn ? seq_call_cmp2(cmpfn, cmp_this, eb, ea, elem, line)
+                                     : seq_key_compare(eb, ea, elem, TOP_LT, line);
+            uint32_t take_a_lbl = cf_new_label(line);
+            node(OP_BRZ, 0, 0, take_b, WIRE_NONE, (int32_t)take_a_lbl);
+            /* take from other (j) */
+            {
+                uint16_t dst = node(OP_ADD, FLAG_PURE, 0, temp, scale_index(kw, esz), 0);
+                node(OP_MEM_BLOCK, 0, 0, dst, eb, (int32_t)esz);
+                store_at(stack_addr(j_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, jw, const_int(1), 0));
+                store_at(stack_addr(k_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, kw, const_int(1), 0));
+                emit_jump(loop_lbl);
+            }
+            emit_label(take_a_lbl);
+            {
+                uint16_t dst = node(OP_ADD, FLAG_PURE, 0, temp, scale_index(kw, esz), 0);
+                node(OP_MEM_BLOCK, 0, 0, dst, ea, (int32_t)esz);
+                store_at(stack_addr(i_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, iw, const_int(1), 0));
+                store_at(stack_addr(k_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, kw, const_int(1), 0));
+                emit_jump(loop_lbl);
+            }
+            emit_label(done_lbl);
+            /* tail of a */
+            {
+                uint32_t tl = cf_new_label(line), td = cf_new_label(line);
+                emit_label(tl);
+                uint16_t iw2 = load_at(stack_addr(i_off), &u64t, 0);
+                uint16_t kw2 = load_at(stack_addr(k_off), &u64t, 0);
+                uint16_t cnd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, iw2, sz1, 0);
+                node(OP_BRZ, 0, 0, cnd, WIRE_NONE, (int32_t)td);
+                uint16_t src = seq_elem_addr(addr, elem, iw2);
+                uint16_t dst = node(OP_ADD, FLAG_PURE, 0, temp, scale_index(kw2, esz), 0);
+                node(OP_MEM_BLOCK, 0, 0, dst, src, (int32_t)esz);
+                store_at(stack_addr(i_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, iw2, const_int(1), 0));
+                store_at(stack_addr(k_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, kw2, const_int(1), 0));
+                emit_jump(tl);
+                emit_label(td);
+            }
+            /* tail of b */
+            {
+                uint32_t tl = cf_new_label(line), td = cf_new_label(line);
+                emit_label(tl);
+                uint16_t jw2 = load_at(stack_addr(j_off), &u64t, 0);
+                uint16_t kw2 = load_at(stack_addr(k_off), &u64t, 0);
+                uint16_t cnd = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, jw2, sz2, 0);
+                node(OP_BRZ, 0, 0, cnd, WIRE_NONE, (int32_t)td);
+                uint16_t src = seq_elem_addr(oaddr, elem, jw2);
+                uint16_t dst = node(OP_ADD, FLAG_PURE, 0, temp, scale_index(kw2, esz), 0);
+                node(OP_MEM_BLOCK, 0, 0, dst, src, (int32_t)esz);
+                store_at(stack_addr(j_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, jw2, const_int(1), 0));
+                store_at(stack_addr(k_off), &u64t, 0, node(OP_ADD, FLAG_PURE, 0, kw2, const_int(1), 0));
+                emit_jump(tl);
+                emit_label(td);
+            }
+            vec_reserve(addr, elem, total, line);
+            {
+                uint16_t caws[3] = {vec_load_data(addr, elem), temp, bytes};
+                CppType cats[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64t};
+                cats[0].ptr = 1; cats[1].ptr = 1;
+                emit_extern_call("memcpy", caws, cats, 3, line);
+            }
+            vec_set_size(addr, total);
+            vec_set_size(oaddr, const_int(0));
+            {
+                uint16_t faws[1] = {temp};
+                CppType fats[1] = {cpp_type_scalar(TY_VOID)};
+                fats[0].ptr = 1;
+                emit_extern_call("free", faws, fats, 1, line);
+            }
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
+    }
+
+
+    if (!strcmp(mname, "get_allocator") && nargs == 0) {
+        CppType vt = cpp_type_scalar(TY_VOID);
+        vt.ptr = 1;
+        return make_value(const_int(0), vt);
     }
     cpp_die(line, "unsupported %s method '%s' for this container",
             cs->is_list ? "list" : cs->is_set ? "set" : "map", mname);
@@ -4038,9 +4420,9 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
         CppType ns2 = subst_type(&s->vec_elem2, sb);
         return cpp_make_pair_struct_for(nf, ns2);
     }
-    if (s->is_list || s->is_set || s->is_map) {
+    if (s->is_list || s->is_set || s->is_map || s->is_forward_list) {
         CppType ne = subst_type(&s->vec_elem, sb);
-        int kind = s->is_list ? 0 : s->is_set ? 1 : 2;
+        int kind = s->is_list ? 0 : s->is_set ? 1 : s->is_forward_list ? 3 : 2;
         return cpp_make_seq_struct_for(ne, kind);
     }
     if (s->is_array) {
@@ -4797,7 +5179,7 @@ static CppValue lower_call(CppExpr *e) {
             return lower_vector_method_call(sid, addr, mname, e->args, e->nargs, e->line);
         }
         if (TU->structs[sid].is_list || TU->structs[sid].is_set ||
-            TU->structs[sid].is_map) {
+            TU->structs[sid].is_map || TU->structs[sid].is_forward_list) {
             return lower_seq_method_call(sid, addr, mname, e->args, e->nargs, e->line);
         }
         if (TU->structs[sid].is_array) {
@@ -4952,6 +5334,61 @@ static CppValue lower_call(CppExpr *e) {
         node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, 0);
         emit_label(ok);
         return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
+    if ((!strcmp(plain, "begin") || !strcmp(plain, "end")) && e->nargs == 1 &&
+        (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT)) {
+        bool want_end = !strcmp(plain, "end");
+        CppValue av;
+        if (e->args[0]->kind == CE_IDENT || e->args[0]->kind == CE_SCOPE_IDENT ||
+            e->args[0]->kind == CE_INDEX || e->args[0]->kind == CE_MEMBER ||
+            (e->args[0]->kind == CE_UN && e->args[0]->op == TOP_STAR))
+            av = lower_lvalue(e->args[0]);
+        else
+            av = lower_expr(e->args[0]);
+        CppType at = av.type;
+        if (at.ndims > 0 && !at.is_decayed) {
+            CppType et = elem_type(&at);
+            uint16_t base = av.lvalue ? av.addr : av.wire;
+            CppType ept2 = et;
+            ept2.ptr++;
+            ept2.ndims = 0;
+            ept2.is_decayed = 0;
+            if (!want_end) return make_value(base, ept2);
+            uint32_t tot = cpp_type_size(&at);
+            return make_value(add_off(base, (int32_t)tot), ept2);
+        }
+        if (at.ptr > 0 && !want_end) {
+            CppType et = elem_type(&at);
+            return make_value(rvalue_of(av), decay_type(&at));
+            (void)et;
+        }
+        if (at.struct_id >= 0 && at.ptr == 0 && type_is_seq(&at)) {
+            CppType *elem = &TU->structs[at.struct_id].vec_elem;
+            uint16_t vaddr = av.lvalue ? av.addr : av.wire;
+            CppType ept2 = vec_data_type(elem);
+            if (!want_end) return make_value(vec_load_data(vaddr, elem), ept2);
+            uint16_t off = scale_index(vec_load_size(vaddr), cpp_type_size(elem));
+            return make_value(node(OP_ADD, FLAG_PURE, 0, vec_load_data(vaddr, elem), off, 0), ept2);
+        }
+        if (at.struct_id >= 0 && at.ptr == 0 && TU->structs[at.struct_id].is_vector) {
+            CppType *elem = &TU->structs[at.struct_id].vec_elem;
+            uint16_t vaddr = av.lvalue ? av.addr : av.wire;
+            CppType ept2 = vec_data_type(elem);
+            cur_core_uses_vector = true;
+            if (!want_end) return make_value(vec_load_data(vaddr, elem), ept2);
+            uint16_t off = scale_index(vec_load_size(vaddr), cpp_type_size(elem));
+            return make_value(node(OP_ADD, FLAG_PURE, 0, vec_load_data(vaddr, elem), off, 0), ept2);
+        }
+        if (at.struct_id >= 0 && at.ptr == 0 && TU->structs[at.struct_id].is_array) {
+            CppStruct *as = &TU->structs[at.struct_id];
+            resolve_array_struct_dims(at.struct_id, e->line, true);
+            CppType *elem = &as->vec_elem;
+            uint16_t base = av.lvalue ? av.addr : av.wire;
+            CppType ept2 = vec_data_type(elem);
+            if (!want_end) return make_value(base, ept2);
+            return make_value(add_off(base, (int32_t)cpp_type_size(&at)), ept2);
+        }
+        cpp_die(e->line, "std::%s on this argument type is not supported yet", plain);
     }
     if (callee->ntpl > 0 && (callee->kind == CE_IDENT || callee->kind == CE_SCOPE_IDENT)) {
         const char *tplain = last_component(callee->name);
@@ -5544,6 +5981,20 @@ static CppValue lower_expr(CppExpr *e) {
                     uint16_t rp = reviter_ptr_of(vr, elemr);
                     return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lp, rp, 0),
                                       cpp_type_scalar(TY_BOOL));
+                }
+                if (type_is_seq(&lt2) && type_is_seq(&rt2) &&
+                    lt2.struct_id == rt2.struct_id &&
+                    (e->op == TOP_EQ || e->op == TOP_NE)) {
+                    if (saved_noemit > 0)
+                        return make_value(WIRE_NONE, cpp_type_scalar(TY_BOOL));
+                    CppValue vl = lower_expr(e->a);
+                    CppValue vr = lower_expr(e->b);
+                    CppType *elem3 = &TU->structs[lt2.struct_id].vec_elem;
+                    uint16_t eq = seq_equals(vl.lvalue ? vl.addr : vl.wire,
+                                             vr.lvalue ? vr.addr : vr.wire, elem3, e->line);
+                    if (e->op == TOP_NE)
+                        eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, eq, const_int(0), 0);
+                    return make_value(eq, cpp_type_scalar(TY_BOOL));
                 }
                 if (type_is_class(&lt2) || type_is_class(&rt2)) {
                     char opname[32];
@@ -6341,7 +6792,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             return;
         }
         if (TU->structs[type.struct_id].is_list || TU->structs[type.struct_id].is_set ||
-            TU->structs[type.struct_id].is_map) {
+            TU->structs[type.struct_id].is_map || TU->structs[type.struct_id].is_forward_list) {
             cur_core_uses_vector = true;
             CppStruct *cs2 = &TU->structs[type.struct_id];
             CppType *elem = &cs2->vec_elem;
@@ -6383,7 +6834,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                             CppValue av = lower_expr(ae);
                             temp = seq_materialize(elem, &av, line);
                         }
-                        if (cs2->is_list) {
+                        if (cs2->is_list || cs2->is_forward_list) {
                             CppValue tv = make_lvalue(temp, *elem);
                             vec_push_back(addr, elem, &tv, line);
                         } else {

@@ -432,6 +432,26 @@ CASES = [
      '  std::cout << p->x << p->s << std::endl;\n'
      '  return 0; }\n',
      "", "57hi\n97hi\n32\n11hi\n", 0),
+    ("forward-list",
+     '#include <iostream>\n'
+     '#include <forward_list>\n'
+     'int main() {\n'
+     '  std::forward_list<int> l = {3, 1, 2};\n'
+     '  l.push_front(0);\n'
+     '  l.insert_after(l.before_begin(), 9);\n'
+     '  l.erase_after(l.begin());\n'
+     '  for (auto it = l.begin(); it != l.end(); ++it) std::cout << *it << " ";\n'
+     '  std::cout << std::endl;\n'
+     '  std::forward_list<int> a = {1, 3, 5};\n'
+     '  std::forward_list<int> b = {2, 4, 6};\n'
+     '  a.merge(b);\n'
+     '  std::forward_list<int> c = {10, 20, 30};\n'
+     '  a.splice_after(a.before_begin(), c);\n'
+     '  std::forward_list<int> a2 = {10, 20, 30, 1, 2, 3, 4, 5, 6};\n'
+     '  for (auto it = a.begin(); it != a.end(); ++it) std::cout << *it << " ";\n'
+     '  std::cout << std::endl << (a == a2) << b.empty() << std::endl;\n'
+     '  return 0; }\n',
+     "", "9 3 1 2 \n10 20 30 1 2 3 4 5 6 \n11\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
