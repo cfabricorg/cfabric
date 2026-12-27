@@ -528,6 +528,13 @@ static void lex_directive(LexFrame *f) {
                 lex_frames[lex_nframes - 1].bol = true;
             }
         }
+        /* <future> provides std::function/bad_function_call via <functional>;
+         * push it before the type_traits frame below (stack order) */
+        if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {
+            char *fcopy = strdup(cf_prelude_functional);
+            lex_push_frame(fcopy, fcopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
         /* <algorithm>/<vector>/<string> transitively provide std::swap
          * and std::move in libstdc++; mirror that with <utility>, which
          * in turn transitively provides <type_traits> */
@@ -550,6 +557,11 @@ static void lex_directive(LexFrame *f) {
             if (!macro_find("__CF_PRELUDE_LIMITS")) {
                 char *lcopy = strdup(cf_prelude_limits);
                 lex_push_frame(lcopy, lcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "functional") && !macro_find("__CF_PRELUDE_STDEXCEPT")) {
+                char *ecopy = strdup(cf_prelude_stdexcept);
+                lex_push_frame(ecopy, ecopy, "", f->line);
                 lex_frames[lex_nframes - 1].bol = true;
             }
             if (!strcmp(hdr, "future") && !macro_find("__CF_PRELUDE_CHRONO")) {

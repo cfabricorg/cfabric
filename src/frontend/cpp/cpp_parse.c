@@ -101,6 +101,7 @@ int cpp_make_match_results_for(CppType iter);
 static int make_placeholder_struct(CppType arg);
 static int make_named_type_struct(const char *name, const char *tdname, CppType td);
 static CppType parse_tpl_component_type(int line);
+static bool try_parse_member_ptr_class(int *sid_out);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
 /* true when the (last segment of) name is an active value template
@@ -2292,6 +2293,159 @@ int cpp_make_smart_ptr_for(const char *kind, CppType elem) {
     return make_smart_ptr_struct(kind, elem);
 }
 
+/* extended elem key handling template params and fn-sig types */
+static void sig_elem_key(const CppType *t, char *out, size_t cap) {
+    out[0] = '\0';
+    if (t->template_param >= 0) {
+        snprintf(out, cap, "T%d", (int)t->template_param);
+        return;
+    }
+    if (t->fn_sig > 0 && t->fn_sig <= P->nfn_sig) {
+        CppFnSig *sg = &P->fn_sigs[t->fn_sig - 1];
+        strncat(out, "F", cap - strlen(out) - 1);
+        char b1[200];
+        sig_elem_key(&sg->ret, b1, sizeof(b1));
+        strncat(out, b1, cap - strlen(out) - 1);
+        for (int i = 0; i < sg->nparams; i++) {
+            sig_elem_key(&sg->params[i], b1, sizeof(b1));
+            strncat(out, b1, cap - strlen(out) - 1);
+        }
+        if (sg->variadic) strncat(out, "z", cap - strlen(out) - 1);
+        strncat(out, "E", cap - strlen(out) - 1);
+        return;
+    }
+    if (t->ptr > 0) {
+        CppType inner = *t;
+        inner.ptr--;
+        char b1[200];
+        sig_elem_key(&inner, b1, sizeof(b1));
+        snprintf(out, cap, "P%s", b1);
+        return;
+    }
+    if (t->is_ref) strncat(out, "R", cap - 1);
+    if (t->is_const) strncat(out, "K", cap - 1);
+    if (t->struct_id >= 0 && t->struct_id < P->nstruct) {
+        /* instantiation names carry their arguments, keeping same-named
+         * nested types of different enclosures distinct enough here */
+        snprintf(out + strlen(out), cap - strlen(out), "%s", P->structs[t->struct_id].name);
+        return;
+    }
+    if (t->dt_expr) { strncat(out, "D", cap - 1); return; }
+    char code = '?';
+    switch (t->base) {
+    case TY_VOID: code = 'v'; break;
+    case TY_BOOL: code = 'b'; break;
+    case TY_I8: code = 'c'; break;
+    case TY_U8: code = 'h'; break;
+    case TY_I16: code = 's'; break;
+    case TY_U16: code = 't'; break;
+    case TY_I32: code = 'i'; break;
+    case TY_U32: code = 'j'; break;
+    case TY_I64: code = 'l'; break;
+    case TY_U64: code = 'm'; break;
+    case TY_F32: code = 'f'; break;
+    case TY_F64: code = 'd'; break;
+    default: break;
+    }
+    char tmp[2] = {code, '\0'};
+    strncat(out, tmp, cap - strlen(out) - 1);
+}
+
+static bool fn_sigs_equal_parse(int a, int b) {
+    if (a == b) return true;
+    if (a <= 0 || b <= 0 || a > P->nfn_sig || b > P->nfn_sig) return false;
+    CppFnSig *sa = &P->fn_sigs[a - 1], *sb = &P->fn_sigs[b - 1];
+    if (sa->nparams != sb->nparams || sa->variadic != sb->variadic) return false;
+    char ka[512], kb[512];
+    sig_elem_key(&sa->ret, ka, sizeof(ka));
+    sig_elem_key(&sb->ret, kb, sizeof(kb));
+    if (strcmp(ka, kb)) return false;
+    for (int i = 0; i < sa->nparams; i++) {
+        sig_elem_key(&sa->params[i], ka, sizeof(ka));
+        sig_elem_key(&sb->params[i], kb, sizeof(kb));
+        if (strcmp(ka, kb)) return false;
+    }
+    return true;
+}
+
+static int make_function_struct_for(int fn_sig_id, bool packaged) {
+    for (int i = 0; i < P->nstruct; i++) {
+        CppStruct *e = &P->structs[i];
+        if (packaged ? !e->is_packaged_task : !e->is_function_builtin) continue;
+        if (fn_sigs_equal_parse(e->builtin_fn_sig, fn_sig_id)) return i;
+    }
+    /* packaged_task embeds the matching std::function maker */
+    int fn_sid = packaged ? make_function_struct_for(fn_sig_id, false) : -1;
+    char name[256];
+    snprintf(name, sizeof(name), packaged ? "__cf_packaged_task_%d" : "__cf_function_%d", fn_sig_id);
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    if (packaged) s->is_packaged_task = true;
+    else s->is_function_builtin = true;
+    s->builtin_fn_sig = fn_sig_id;
+    CppType vp = cpp_type_scalar(TY_VOID);
+    vp.ptr = 1;
+    vp.template_param = -1;
+    CppType i64t = cpp_type_scalar(TY_I64);
+    i64t.template_param = -1;
+    if (!packaged) {
+        static const char *fnames[6] = {"_M_data", "_M_invoker", "_M_kind",
+                                        "_M_size", "_M_target", "_M_tag"};
+        s->nfields = 6;
+        for (int i = 0; i < 6; i++) {
+            CppField *f = &s->fields[i];
+            memset(f, 0, sizeof(*f));
+            snprintf(f->name, sizeof(f->name), "%s", fnames[i]);
+            f->type = (i == 2 || i == 3 || i == 5) ? i64t : vp;
+            f->size = 8;
+            f->offset = (uint32_t)i * 8;
+        }
+        s->align = 8;
+        s->size = 48;
+    } else {
+        CppFnSig *sg = &P->fn_sigs[fn_sig_id - 1];
+        CppType fnt = cpp_type_scalar(TY_VOID);
+        fnt.struct_id = fn_sid;
+        fnt.template_param = -1;
+        CppField *f0 = &s->fields[0];
+        memset(f0, 0, sizeof(*f0));
+        snprintf(f0->name, sizeof(f0->name), "%s", "_M_fn");
+        f0->type = fnt;
+        f0->size = 48;
+        f0->offset = 0;
+        CppType prt = vp;
+        int ptmpl = cpp_find_class_template("std::promise");
+        if (ptmpl >= 0) {
+            CppType pa[1] = {sg->ret};
+            int64_t pv0 = 0;
+            int psid = cpp_instantiate_class_template(ptmpl, pa, &pv0, 1);
+            if (psid >= 0) {
+                prt = cpp_type_scalar(TY_VOID);
+                prt.struct_id = psid;
+                prt.template_param = -1;
+            }
+        }
+        CppField *f1 = &s->fields[1];
+        memset(f1, 0, sizeof(*f1));
+        snprintf(f1->name, sizeof(f1->name), "%s", "_M_promise");
+        f1->type = prt;
+        f1->size = cpp_type_size(&prt);
+        f1->offset = 48;
+        s->nfields = 2;
+        s->align = 8;
+        s->size = 48 + f1->size;
+    }
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_function_struct_for(int fn_sig_id, bool packaged) {
+    return make_function_struct_for(fn_sig_id, packaged);
+}
+
+
+
 static CppType parse_smart_ptr_type(const char *kind) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after smart pointer name");
@@ -2997,7 +3151,7 @@ static bool trait_name_is_builtin(const char *n) {
         "is_placeholder", "is_nothrow_default_constructible", "is_final",
         "is_assignable", "is_constructible", "is_copy_assignable",
         "is_move_assignable", "is_copy_constructible", "is_move_constructible",
-        "is_default_constructible", NULL
+        "is_default_constructible", "is_bind_expression", "is_callable", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -3992,7 +4146,7 @@ static bool is_stl_name(const char *w) {
         "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
         "ostream", "istream", "iostream", "stringstream", "wstringstream", "fstream",
         "istringstream", "ostringstream", "basic_istringstream", "basic_ostringstream", "basic_stringstream",
-        "ifstream", "ofstream", "function", "optional", "variant",
+        "ifstream", "ofstream", "function", "packaged_task", "optional", "variant",
         NULL
     };
     for (int i = 0; stl_names[i]; i++)
@@ -4162,6 +4316,33 @@ static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_r
     sig->ret.ptr += ret_ptr;
     sig->ret.fn_sig = 0;
     if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
+}
+
+static CppType parse_function_sig_type(bool packaged) {
+    int ln = cur()->line;
+    expect(TOP_LT, packaged ? "'<' after packaged_task" : "'<' after function");
+    CppType sigt = parse_tpl_component_type(ln);
+    if (cur()->kind == TOP_LPAREN) {
+        /* function type R(Args...): register the signature */
+        CppParam ps[CPP_MAX_PARAMS];
+        int np = 0;
+        bool var = false;
+        parse_params(ps, &np, &var);
+        int fs = register_fn_sig(ps, np, var);
+        apply_fn_sig_ret(fs, sigt, 0, 0);
+        sigt = cpp_type_scalar(TY_VOID);
+        sigt.fn_sig = fs;
+        sigt.template_param = -1;
+    }
+    if (!accept_gt())
+        cpp_die(ln, "expected '>' after function signature");
+    if (!sigt.fn_sig)
+        cpp_die(ln, packaged ? "packaged_task requires a function type"
+                             : "function requires a function type");
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_function_struct_for(sigt.fn_sig, packaged);
+    t.template_param = -1;
+    return t;
 }
 
 /* Does this expression mention an active value template parameter?
@@ -5084,6 +5265,22 @@ static bool try_resolve_dt_simple(CppType *t) {
     return t->dt_expr == NULL;
 }
 
+/* can this token start a function parameter? (speculation guard for
+ * function-type suffixes in template arguments: `(1.0)` is a cast) */
+static bool tok_can_start_param(const CppTok *t) {
+    if (t->kind == TOP_RPAREN || t->kind == TOP_ELLIPSIS ||
+        t->kind == TOP_STAR || t->kind == TOP_LAND)
+        return true;
+    if (t->kind != TOP_IDENT) return false;
+    if (is_type_start_word(t->text)) return true;
+    if (typedef_find_scoped(t->text)) return true;
+    if (struct_find_scoped(t->text) >= 0) return true;
+    for (int i = 0; i < tpl_active_count; i++)
+        if (!tpl_active_is_value[i] && !strcmp(t->text, tpl_active_names[i]))
+            return true;
+    return false;
+}
+
 static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                                CppExpr **texprs, int *ntpl_out) {
     advance(); /* '<' */
@@ -5116,6 +5313,77 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
                 }
                 expect(TOP_RBRACK, "']' in template argument array type");
                 if (tt.ndims < CPP_MAX_DIMS) tt.dims[tt.ndims++] = (int32_t)d;
+            }
+        }
+        if (ok) {
+            /* declarator suffixes in type arguments: function types
+             * R(Args...), function pointers R(*)(Args...), and member
+             * pointers R C::* / R (C::*)(Args...) */
+            int sv9 = tok_pos;
+            if (cur()->kind == TOP_LPAREN) {
+                advance();
+                if (cur()->kind == TOP_STAR) {
+                    advance();
+                    if (cur()->kind == TOP_IDENT) advance();
+                    if (accept(TOP_RPAREN) && cur()->kind == TOP_LPAREN &&
+                        tok_can_start_param(tok_at(1))) {
+                        CppParam ps9[CPP_MAX_PARAMS];
+                        int np9 = 0;
+                        bool var9 = false;
+                        parse_params(ps9, &np9, &var9);
+                        int fs9 = register_fn_sig(ps9, np9, var9);
+                        apply_fn_sig_ret(fs9, tt, 0, 0);
+                        tt.fn_sig = fs9;
+                        tt.ptr = 1;
+                        tt.base = TY_VOID;
+                        tt.struct_id = -1;
+                    } else {
+                        tok_seek(sv9);
+                    }
+                } else {
+                    int msid9;
+                    if (try_parse_member_ptr_class(&msid9)) {
+                        if (accept(TOP_RPAREN) && cur()->kind == TOP_LPAREN &&
+                            tok_can_start_param(tok_at(1))) {
+                            CppParam ps9[CPP_MAX_PARAMS];
+                            int np9 = 0;
+                            bool var9 = false;
+                            parse_params(ps9, &np9, &var9);
+                            int fs9 = register_fn_sig(ps9, np9, var9);
+                            apply_fn_sig_ret(fs9, tt, 0, 0);
+                            tt.fn_sig = fs9;
+                            tt.is_member_ptr = 2;
+                            tt.member_class = msid9;
+                            tt.ptr = 0;
+                        } else {
+                            tok_seek(sv9);
+                        }
+                    } else {
+                        tok_seek(sv9);
+                        if (cur()->kind == TOP_LPAREN &&
+                            tok_can_start_param(tok_at(1))) {
+                            CppParam ps9[CPP_MAX_PARAMS];
+                            int np9 = 0;
+                            bool var9 = false;
+                            parse_params(ps9, &np9, &var9);
+                            int fs9 = register_fn_sig(ps9, np9, var9);
+                            apply_fn_sig_ret(fs9, tt, 0, 0);
+                            tt.fn_sig = fs9;
+                            tt.base = TY_VOID;
+                            tt.struct_id = -1;
+                        }
+                    }
+                }
+            } else if (cur()->kind == TOP_IDENT) {
+                int msid9;
+                int sv10 = tok_pos;
+                if (try_parse_member_ptr_class(&msid9)) {
+                    tt.is_member_ptr = 1;
+                    tt.member_class = msid9;
+                    tt.ptr = 0;
+                } else {
+                    tok_seek(sv10);
+                }
             }
         }
         if (ok && cur()->kind == TOP_ELLIPSIS) {
@@ -5514,7 +5782,11 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (child9 < 0) {
                 /* nested typedef of an instantiation: Engine::result_type */
                 char base9[256];
-                snprintf(base9, sizeof(base9), "%s", P->structs[t.struct_id].name);
+                int base_sid9 = t.struct_id;
+                if (P->structs[base_sid9].tpl_template == -2 &&
+                    P->structs[base_sid9].dep_proto >= 0)
+                    base_sid9 = P->structs[base_sid9].dep_proto;
+                snprintf(base9, sizeof(base9), "%s", P->structs[base_sid9].name);
                 char *lt9 = strchr(base9, '<');
                 if (lt9) *lt9 = '\0';
                 char qn9[512];
@@ -5529,6 +5801,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 if (ntd9) {
                     CppType nt9 = ntd9->type;
                     int it9 = P->structs[t.struct_id].tpl_template;
+                    if (it9 == -2 && P->structs[t.struct_id].dep_proto >= 0) {
+                        for (int ti9 = 0; ti9 < P->ntemplate; ti9++)
+                            if (P->templates[ti9].is_class &&
+                                P->templates[ti9].proto_struct ==
+                                    P->structs[t.struct_id].dep_proto) { it9 = ti9; break; }
+                    }
                     if (it9 >= 0 && P->structs[t.struct_id].ntpl_args > 0)
                         nt9 = cpp_subst_template_type(nt9, it9,
                             P->structs[t.struct_id].tpl_args,
@@ -6024,6 +6302,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (trait_name_is_builtin(sub) && cur()->kind == TOP_LT && !have_type) {
                 t = parse_trait_type(sub);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "function") || !strcmp(sub, "packaged_task")) &&
+                cur()->kind == TOP_LT && !have_type) {
+                t = parse_function_sig_type(!strcmp(sub, "packaged_task"));
                 seen = true;
                 have_type = true;
                 continue;
@@ -6626,6 +6911,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 t = cpp_type_scalar(TY_VOID);
                 t.struct_id = make_wconv_struct(dn3, cvt);
                 t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "function") || !strcmp(w, "packaged_task")) &&
+                tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_function_sig_type(!strcmp(w, "packaged_task"));
                 seen = true;
                 have_type = true;
                 continue;

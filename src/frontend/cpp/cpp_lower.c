@@ -516,6 +516,38 @@ static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
 static uint16_t adjust_this(uint16_t addr, int sid, int owner);
 static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
 static void smart_construct(uint16_t addr, const CppType *type, CppExpr **args, int nargs, int line);
+static CppFunction *find_default_ctor(int sid);
+static uint32_t typeinfo_global_for(const CppType *t, int *gv_out);
+static void type_key_rec(const CppType *t, char *out, size_t cap, int depth);
+static int64_t type_tag_of_fwd(const CppType *t);
+static bool type_is_function_builtin(const CppType *t);
+static bool type_is_packaged_task_t(const CppType *t);
+static bool type_is_function_or_packaged(const CppType *t);
+static void function_construct_into(uint16_t addr, const CppType *type,
+                                    CppExpr **args, int nargs, int line);
+static void packaged_construct_into(uint16_t addr, const CppType *type,
+                                    CppExpr **args, int nargs, int line);
+static CppValue function_invoke(uint16_t addr, const CppType *type,
+                                CppExpr **args, int nargs, int line);
+static CppValue packaged_invoke(uint16_t addr, const CppType *type,
+                                CppExpr **args, int nargs, int line);
+static void function_swap_blocks(uint16_t aaddr, uint16_t baddr, uint32_t sz, int line);
+static void emit_function_destroy(uint16_t addr, int line);
+static int build_copy_thunk(int functor_sid, int line);
+static void function_deep_copy_into(uint16_t addr, uint16_t srcaddr, int line);
+static int build_destroy_thunk(int functor_sid, int line);
+static void register_struct_ir_lower(CppStruct *s);
+static CppFunction *try_member_template(int sid, const char *mname, CppType *argt,
+                                        int nargs, CppExpr **args, CppExpr *callee,
+                                        int line);
+static bool type_is_bind_builtin(const CppType *t);
+static bool type_is_memfn_builtin(const CppType *t);
+static CppValue bind_construct(CppExpr **args, int nargs, int line);
+static CppValue mem_fn_construct(CppExpr **args, int nargs, int line);
+static CppValue bind_invoke(uint16_t addr, const CppType *type,
+                            CppExpr **args, int nargs, int line);
+static CppValue mem_fn_invoke(uint16_t addr, const CppType *type,
+                              CppExpr **args, int nargs, int line);
 static void vec_copy_assign(uint16_t dst_addr, uint16_t src_addr, const CppType *elem, int line);
 static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line);
 static void apply_default_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
@@ -666,6 +698,12 @@ static uint16_t truth_wire(CppValue v, int line) {
     (void)line;
     if (v.type.struct_id >= 0 && v.type.ptr == 0 && v.type.ndims == 0) {
         CppStruct *ts9 = &TU->structs[v.type.struct_id];
+        if (ts9->is_function_builtin || ts9->is_packaged_task) {
+            uint16_t a9 = v.lvalue ? v.addr : v.wire;
+            CppType u64z = cpp_type_scalar(TY_U64);
+            return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                        load_at(add_off(a9, 16), &u64z, 0), const_int(0), 0);
+        }
         if (ts9->is_shared_ptr || ts9->is_unique_ptr || ts9->is_weak_ptr) {
             uint16_t a9 = v.lvalue ? v.addr : v.wire;
             CppType pt9 = cpp_type_scalar(TY_VOID);
@@ -1924,6 +1962,14 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
                 vec_copy_assign(addr, fv.lvalue ? fv.addr : fv.wire, &chart, line);
             else
                 str_assign_cstr(addr, rvalue_of(fv), line);
+            return;
+        }
+        if (type_is_function_or_packaged(type)) {
+            CppExpr *one[1] = {init};
+            if (type_is_packaged_task_t(type))
+                packaged_construct_into(addr, type, one, 1, line);
+            else
+                function_construct_into(addr, type, one, 1, line);
             return;
         }
         if (type_is_smart_ptr(type)) {
@@ -3330,6 +3376,7 @@ static bool struct_has_dtor(int sid, int depth) {
     if (sid < 0 || depth > 8) return false;
     CppStruct *s = &TU->structs[sid];
     if (s->is_shared_ptr || s->is_unique_ptr || s->is_weak_ptr) return true;
+    if (s->is_function_builtin || s->is_packaged_task) return true;
     if (s->dtor_fn >= 0 && TU->fns[s->dtor_fn].defined) return true;
     for (int i = 0; i < s->nbases; i++)
         if (struct_has_dtor(s->bases[i].struct_id, depth + 1)) return true;
@@ -3343,6 +3390,17 @@ static bool struct_has_dtor(int sid, int depth) {
 static void emit_dtor_chain(int sid, uint16_t addr, int line, int depth) {
     if (sid < 0 || sid >= TU->nstruct || depth > 8) return;
     CppStruct *s = &TU->structs[sid];
+    if (s->is_function_builtin || s->is_bind_builtin) {
+        emit_function_destroy(addr, line);
+        return;
+    }
+    if (s->is_packaged_task) {
+        emit_function_destroy(addr, line);
+        if (s->nfields > 1 && s->fields[1].type.struct_id >= 0 &&
+            struct_has_dtor(s->fields[1].type.struct_id, 0))
+            emit_dtor_chain(s->fields[1].type.struct_id, add_off(addr, 48), line, depth + 1);
+        return;
+    }
     if (s->is_shared_ptr) {
         CppType tt = cpp_type_scalar(TY_VOID);
         tt.struct_id = sid;
@@ -4314,6 +4372,1277 @@ static void smart_assign(uint16_t addr, const CppType *type, CppValue rv, CppExp
     cpp_die(line, "unsupported smart pointer assignment");
 }
 
+
+
+/* ---- builtin std::function / std::packaged_task ----
+ * function maker layout: {_M_data@0, _M_invoker@8, _M_kind@16, _M_size@24,
+ * _M_target@32 (typeinfo addr), _M_tag@40}; kind 0=empty, 1=functor copy
+ * (data=malloc'd copy, invoker=thunk designator), 2=function pointer
+ * (data=fnptr). Functor storage is intentionally never freed (leaked):
+ * byte copies of function objects alias the storage, and a free in the
+ * destructor would double-free. packaged_task layout: {_M_fn@0 (48B),
+ * _M_promise@48}. */
+static bool type_is_function_builtin(const CppType *t) {
+    return t->struct_id >= 0 && t->struct_id < TU->nstruct &&
+           TU->structs[t->struct_id].is_function_builtin;
+}
+static bool type_is_packaged_task_t(const CppType *t) {
+    return t->struct_id >= 0 && t->struct_id < TU->nstruct &&
+           TU->structs[t->struct_id].is_packaged_task;
+}
+static bool type_is_function_or_packaged(const CppType *t) {
+    return type_is_function_builtin(t) || type_is_packaged_task_t(t);
+}
+
+static CppExpr *fn_mk_expr(int kind, int line) {
+    CppExpr *e = cpp_alloc(sizeof(CppExpr));
+    memset(e, 0, sizeof(*e));
+    e->kind = kind;
+    e->line = line;
+    e->type.template_param = -1;
+    return e;
+}
+
+/* thunk: R __cf_fninv_<sid>_<sig>(void *erased, Args...) {
+ *   return ((F*)erased)->operator()(args...); } */
+static int build_invoker_thunk(int functor_sid, int fn_sig_id, int line) {
+    CppFnSig *sig = &TU->fn_sigs[fn_sig_id - 1];
+    CppType ret = sig->ret;
+    CppType params[CPP_MAX_PARAMS];
+    int np = sig->nparams;
+    for (int i = 0; i < np; i++) params[i] = sig->params[i];
+    char want[256];
+    snprintf(want, sizeof(want), "__cf_fninv_%d_%d", functor_sid, fn_sig_id);
+    for (int i = 0; i < TU->nfn; i++)
+        if (!strcmp(TU->fns[i].mangled, want)) return i;
+    if (TU->nfn == TU->fn_cap) {
+        TU->fn_cap = TU->fn_cap ? TU->fn_cap * 2 : 32;
+        TU->fns = realloc(TU->fns, (size_t)TU->fn_cap * sizeof(CppFunction));
+    }
+    int idx = TU->nfn++;
+    CppFunction *nf = &TU->fns[idx];
+    memset(nf, 0, sizeof(*nf));
+    nf->core = -1;
+    nf->extern_id = -1;
+    nf->tpl_template = -1;
+    nf->this_struct = -1;
+    nf->defined = true;
+    nf->ret = ret;
+    nf->nparams = np + 1;
+    {
+        CppType vp = cpp_type_scalar(TY_VOID);
+        vp.ptr = 1;
+        vp.template_param = -1;
+        nf->params[0].type = vp;
+        snprintf(nf->params[0].name, sizeof(nf->params[0].name), "%s", "__cf_erased");
+    }
+    for (int i = 0; i < np; i++) {
+        nf->params[i + 1].type = params[i];
+        snprintf(nf->params[i + 1].name, sizeof(nf->params[i + 1].name), "__cf_a%d", i);
+    }
+    /* body AST */
+    CppExpr *erased = fn_mk_expr(CE_IDENT, line);
+    snprintf(erased->name, sizeof(erased->name), "%s", "__cf_erased");
+    CppType ft = cpp_type_scalar(TY_VOID);
+    ft.struct_id = functor_sid;
+    ft.ptr = 1;
+    ft.template_param = -1;
+    CppExpr *cast = fn_mk_expr(CE_CAST, line);
+    cast->type = ft;
+    cast->a = erased;
+    CppExpr *mem = fn_mk_expr(CE_MEMBER, line);
+    mem->a = cast;
+    snprintf(mem->name, sizeof(mem->name), "%s", "->operator()");
+    CppExpr *call = fn_mk_expr(CE_CALL, line);
+    call->a = mem;
+    call->nargs = np;
+    if (np > 0) {
+        call->args = cpp_alloc(sizeof(CppExpr *) * (size_t)np);
+        for (int i = 0; i < np; i++) {
+            CppExpr *ae = fn_mk_expr(CE_IDENT, line);
+            snprintf(ae->name, sizeof(ae->name), "__cf_a%d", i);
+            call->args[i] = ae;
+        }
+    }
+    CppStmt *inner = cpp_alloc(sizeof(CppStmt));
+    memset(inner, 0, sizeof(*inner));
+    inner->kind = (ret.base == TY_VOID && ret.ptr == 0 && ret.struct_id < 0 && !ret.is_ref)
+                      ? CS_EXPR : CS_RETURN;
+    inner->expr = call;
+    CppStmt *blk = cpp_alloc(sizeof(CppStmt));
+    memset(blk, 0, sizeof(*blk));
+    blk->kind = CS_BLOCK;
+    blk->body = cpp_alloc(sizeof(CppStmt *));
+    blk->body[0] = inner;
+    blk->nbody = 1;
+    nf->body = blk;
+    snprintf(nf->mangled, sizeof(nf->mangled), "%s", want);
+    register_function_core(nf);
+    return idx;
+}
+
+static uint32_t fninfo_global_for(const CppType *t) {
+    return typeinfo_global_for(t, NULL);
+}
+
+/* conversion thunk for a function pointer whose signature differs from
+ * the std::function signature: R thunk(void *erased, Args...) {
+ *   FPtr fp = *(FPtr *)erased; return fp(args...); } */
+static int build_fnptr_thunk(CppType fnptr_type, int fn_sig_id, int line) {
+    CppFnSig *sig = &TU->fn_sigs[fn_sig_id - 1];
+    CppType ret = sig->ret;
+    CppType params[CPP_MAX_PARAMS];
+    int np = sig->nparams;
+    for (int i = 0; i < np; i++) params[i] = sig->params[i];
+    CppType fpt = fnptr_type;
+    fpt.is_ref = 0;
+    fpt.ref_kind = 0;
+    char key[512];
+    key[0] = '\0';
+    type_key_rec(&fpt, key, sizeof(key), 0);
+    char want[768];
+    snprintf(want, sizeof(want), "__cf_fpinv_%d_%s", fn_sig_id, key);
+    for (int i = 0; i < TU->nfn; i++)
+        if (!strcmp(TU->fns[i].mangled, want)) return i;
+    if (TU->nfn == TU->fn_cap) {
+        TU->fn_cap = TU->fn_cap ? TU->fn_cap * 2 : 32;
+        TU->fns = realloc(TU->fns, (size_t)TU->fn_cap * sizeof(CppFunction));
+    }
+    int idx = TU->nfn++;
+    CppFunction *nf = &TU->fns[idx];
+    memset(nf, 0, sizeof(*nf));
+    nf->core = -1;
+    nf->extern_id = -1;
+    nf->tpl_template = -1;
+    nf->this_struct = -1;
+    nf->defined = true;
+    nf->ret = ret;
+    nf->nparams = np + 1;
+    {
+        CppType vp = cpp_type_scalar(TY_VOID);
+        vp.ptr = 1;
+        vp.template_param = -1;
+        nf->params[0].type = vp;
+        snprintf(nf->params[0].name, sizeof(nf->params[0].name), "%s", "__cf_erased");
+    }
+    for (int i = 0; i < np; i++) {
+        nf->params[i + 1].type = params[i];
+        snprintf(nf->params[i + 1].name, sizeof(nf->params[i + 1].name), "__cf_a%d", i);
+    }
+    /* decl: FPtr __cf_fp = *(FPtr *)__cf_erased; */
+    CppExpr *erased = fn_mk_expr(CE_IDENT, line);
+    snprintf(erased->name, sizeof(erased->name), "%s", "__cf_erased");
+    CppType fpp = fpt;
+    fpp.ptr++;
+    CppExpr *cast = fn_mk_expr(CE_CAST, line);
+    cast->type = fpp;
+    cast->a = erased;
+    CppExpr *deref = fn_mk_expr(CE_UN, line);
+    deref->op = TOP_STAR;
+    deref->a = cast;
+    CppStmt *decls = cpp_alloc(sizeof(CppStmt));
+    memset(decls, 0, sizeof(*decls));
+    decls->kind = CS_DECL;
+    decls->decls = cpp_alloc(sizeof(CppDeclarator));
+    memset(decls->decls, 0, sizeof(CppDeclarator));
+    decls->ndecls = 1;
+    CppDeclarator *cd = decls->decls;
+    snprintf(cd->name, sizeof(cd->name), "%s", "__cf_fp");
+    cd->type = fpt;
+    cd->init = deref;
+    cd->nctor_args = -1;
+    /* return __cf_fp(args...); */
+    CppExpr *cid = fn_mk_expr(CE_IDENT, line);
+    snprintf(cid->name, sizeof(cid->name), "%s", "__cf_fp");
+    CppExpr *call = fn_mk_expr(CE_CALL, line);
+    call->a = cid;
+    call->nargs = np;
+    if (np > 0) {
+        call->args = cpp_alloc(sizeof(CppExpr *) * (size_t)np);
+        for (int i = 0; i < np; i++) {
+            CppExpr *ae = fn_mk_expr(CE_IDENT, line);
+            snprintf(ae->name, sizeof(ae->name), "__cf_a%d", i);
+            call->args[i] = ae;
+        }
+    }
+    CppStmt *inner = cpp_alloc(sizeof(CppStmt));
+    memset(inner, 0, sizeof(*inner));
+    inner->kind = (ret.base == TY_VOID && ret.ptr == 0 && ret.struct_id < 0 && !ret.is_ref)
+                      ? CS_EXPR : CS_RETURN;
+    inner->expr = call;
+    CppStmt *blk = cpp_alloc(sizeof(CppStmt));
+    memset(blk, 0, sizeof(*blk));
+    blk->kind = CS_BLOCK;
+    blk->body = cpp_alloc(sizeof(CppStmt *) * 2);
+    blk->body[0] = decls;
+    blk->body[1] = inner;
+    blk->nbody = 2;
+    nf->body = blk;
+    snprintf(nf->mangled, sizeof(nf->mangled), "%s", want);
+    register_function_core(nf);
+    return idx;
+}
+
+static bool fn_sigs_equal_lower(int a, int b) {
+    if (a == b) return true;
+    if (a <= 0 || b <= 0 || a > TU->nfn_sig || b > TU->nfn_sig) return false;
+    CppFnSig *sa = &TU->fn_sigs[a - 1], *sb = &TU->fn_sigs[b - 1];
+    if (sa->nparams != sb->nparams || sa->variadic != sb->variadic) return false;
+    if (!type_same_key(&sa->ret, &sb->ret)) return false;
+    for (int i = 0; i < sa->nparams; i++)
+        if (!type_same_key(&sa->params[i], &sb->params[i])) return false;
+    return true;
+}
+
+static void function_construct_into(uint16_t addr, const CppType *type,
+                                    CppExpr **args, int nargs, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    CppType u64z = cpp_type_scalar(TY_U64);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    emit_function_destroy(addr, line);
+    zero_fill(addr, 48, line);
+    {
+        CppType vt9 = cpp_type_scalar(TY_VOID);
+        vt9.template_param = -1;
+        store_at(add_off(addr, 32), &pt, 0, glob_addr(fninfo_global_for(&vt9)));
+    }
+    if (nargs == 0 || !args || !args[0]) return;
+    int saved_noemit = noemit;
+    noemit++;
+    CppValue probe = lower_expr(args[0]);
+    noemit = saved_noemit;
+    if (probe.type.is_nullptr_t) return;
+    if (type_is_function_builtin(&probe.type) && type_is_function_builtin(type)) {
+        /* copy construction from another std::function: deep-copy the
+         * stored functor so both objects can be destroyed safely */
+        CppValue sv = lower_expr(args[0]);
+        uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
+        function_deep_copy_into(addr, saddr, line);
+        return;
+    }
+    if (probe.type.fn_sig > 0 && probe.type.struct_id < 0) {
+        /* function designator or function pointer */
+        CppValue fv = lower_expr(args[0]);
+        CppType ft = probe.type;
+        ft.is_ref = 0;
+        ft.ref_kind = 0;
+        if (!fn_sigs_equal_lower(ft.fn_sig, s->builtin_fn_sig)) {
+            /* conversion thunk: store the fnptr in malloc'd storage */
+            uint16_t aws[1] = {const_int(8)};
+            CppType ats[1] = {u64z};
+            uint16_t blk = emit_extern_call("malloc", aws, ats, 1, line);
+            store_at(blk, &pt, 0, rvalue_of(fv));
+            int tidx = build_fnptr_thunk(ft, s->builtin_fn_sig, line);
+            CppFunction *th = &TU->fns[tidx];
+            uint16_t inv = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                                (int32_t)th->core);
+            store_at(addr, &pt, 0, blk);
+            store_at(add_off(addr, 8), &pt, 0, inv);
+            store_at(add_off(addr, 16), &u64z, 0, const_int(1));
+            store_at(add_off(addr, 24), &u64z, 0, const_int(8));
+            store_at(add_off(addr, 32), &pt, 0, glob_addr(fninfo_global_for(&ft)));
+            store_at(add_off(addr, 40), &u64z, 0, const_int(type_tag_of_fwd(&ft)));
+            return;
+        }
+        store_at(addr, &pt, 0, rvalue_of(fv));
+        store_at(add_off(addr, 16), &u64z, 0, const_int(2));
+        store_at(add_off(addr, 24), &u64z, 0, const_int(8));
+        store_at(add_off(addr, 32), &pt, 0, glob_addr(fninfo_global_for(&ft)));
+        store_at(add_off(addr, 40), &u64z, 0, const_int(type_tag_of_fwd(&ft)));
+        return;
+    }
+    {
+        CppType ft = probe.type;
+        ft.is_ref = 0;
+        ft.ref_kind = 0;
+        if (ft.struct_id >= 0 && ft.ptr == 0 && ft.ndims == 0 && !ft.is_member_ptr) {
+            /* decay-copy the functor/lambda into malloc'd storage */
+            CppValue sv = lower_expr(args[0]);
+            uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
+            uint32_t sz = cpp_type_size(&ft);
+            uint16_t aws[1] = {const_int((int64_t)(sz ? sz : 8))};
+            CppType ats[1] = {u64z};
+            uint16_t blk = emit_extern_call("malloc", aws, ats, 1, line);
+            if (sz) node(OP_MEM_BLOCK, 0, 0, blk, saddr, (int32_t)sz);
+            int tidx = build_invoker_thunk(ft.struct_id, s->builtin_fn_sig, line);
+            if (struct_has_dtor(ft.struct_id, 0))
+                (void)build_destroy_thunk(ft.struct_id, line);
+            (void)build_copy_thunk(ft.struct_id, line);
+            CppFunction *th = &TU->fns[tidx];
+            uint16_t inv = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                                (int32_t)th->core);
+            store_at(addr, &pt, 0, blk);
+            store_at(add_off(addr, 8), &pt, 0, inv);
+            store_at(add_off(addr, 16), &u64z, 0, const_int(1));
+            store_at(add_off(addr, 24), &u64z, 0, const_int((int64_t)sz));
+            store_at(add_off(addr, 32), &pt, 0, glob_addr(fninfo_global_for(&ft)));
+            store_at(add_off(addr, 40), &u64z, 0, const_int(type_tag_of_fwd(&ft)));
+            return;
+        }
+    }
+    cpp_die(line, "unsupported std::function construction argument");
+}
+
+static void packaged_construct_into(uint16_t addr, const CppType *type,
+                                    CppExpr **args, int nargs, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    uint32_t sz = cpp_type_size(type);
+    emit_function_destroy(addr, line);
+    if (s->nfields > 1 && s->fields[1].type.struct_id >= 0 &&
+        struct_has_dtor(s->fields[1].type.struct_id, 0))
+        emit_dtor_chain(s->fields[1].type.struct_id, add_off(addr, 48), line, 0);
+    zero_fill(addr, sz, line);
+    /* fresh promise */
+    CppField *pf = &s->fields[1];
+    if (pf->type.struct_id >= 0 && pf->type.ptr == 0) {
+        CppFunction *dctor = find_default_ctor(pf->type.struct_id);
+        if (dctor && dctor->defined)
+            (void)call_method_fn(dctor, add_off(addr, 48), NULL, 0, line);
+    }
+    if (nargs == 0 || !args || !args[0]) return;
+    int saved_noemit = noemit;
+    noemit++;
+    CppValue probe = lower_expr(args[0]);
+    noemit = saved_noemit;
+    if (type_is_packaged_task_t(&probe.type)) {
+        CppValue sv = lower_expr(args[0]);
+        uint16_t saddr = sv.lvalue ? sv.addr : sv.wire;
+        node(OP_MEM_BLOCK, 0, 0, addr, saddr, (int32_t)sz);
+        function_deep_copy_into(addr, addr, line);
+        deep_smart_incref(type, addr, line, 0);
+        if (sp_rhs_is_move(args[0]))
+            deep_smart_zero(type, saddr, 0);
+        return;
+    }
+    if (probe.type.is_nullptr_t) return;
+    /* decay-copy the callable into the embedded std::function */
+    CppType fnt = s->fields[0].type;
+    function_construct_into(addr, &fnt, args, 1, line);
+}
+
+/* emit one indirect call for function_invoke; fnw is the callable wire,
+ * datawire (or WIRE_NONE) is prepended for thunk calls. Result (scalar)
+ * is stored to res_slot when non-WIRE_NONE slots are used. */
+/* prepare call-argument wires/types from expressions (no out-slot or
+ * data prepend: fn_emit_call_prepared adds those) */
+static int fn_prep_expr_args(CppFnSig *sig, CppExpr **args, int nargs, int line,
+                             uint16_t *wires, CppType *types) {
+    int nw = 0;
+    for (int i = 0; i < nargs; i++) {
+        CppValue av = lower_expr(args[i]);
+        if (i < sig->nparams) {
+            CppType pt2 = sig->params[i];
+            if (pt2.is_ref) {
+                wires[nw] = ref_arg_addr(&pt2, args[i], line);
+                types[nw] = pt2;
+                types[nw].is_ref = 0;
+                types[nw].ref_kind = 0;
+                types[nw].ptr++;
+            } else if (pt2.struct_id >= 0 && pt2.ptr == 0 && pt2.ndims == 0) {
+                wires[nw] = copy_arg_addr(&pt2, args[i], line);
+                types[nw] = pt2;
+                types[nw].ptr = 1;
+            } else {
+                wires[nw] = convert_wire(rvalue_of(av), &av.type, &pt2, line);
+                types[nw] = pt2;
+            }
+        } else {
+            wires[nw] = rvalue_of(av);
+            types[nw] = av.type;
+        }
+        nw++;
+    }
+    return nw;
+}
+
+static uint16_t fn_emit_tail(CppFnSig *sig, uint16_t fnw, uint16_t *wires,
+                             CppType *types, int nw, uint16_t out_addr,
+                             uint32_t res_off) {
+    (void)out_addr;
+    uint8_t gp = 0, fp = 0;
+    for (int i = 0; i < nw; i++) {
+        uint8_t fl = 0;
+        uint8_t rg;
+        if (type_is_float(&types[i])) {
+            fl = FLAG_FLOAT | (types[i].base == TY_F32 ? FLAG_F32 : 0);
+            rg = fp++;
+        } else {
+            rg = gp++;
+        }
+        node(OP_ARG, fl, rg, wires[i], WIRE_NONE, (int32_t)cpp_type_size(&types[i]));
+    }
+    bool ret_struct = sig->ret.struct_id >= 0 && sig->ret.ptr == 0 &&
+                      sig->ret.ndims == 0 && !sig->ret.is_ref;
+    CppType rt2 = ret_struct ? cpp_type_scalar(TY_VOID) : sig->ret;
+    uint8_t rflags = type_is_float(&rt2) ? FLAG_FLOAT : 0;
+    if (rt2.base == TY_F32 && type_is_float(&rt2)) rflags |= FLAG_F32;
+    uint8_t ret_id = (rt2.base == TY_VOID && rt2.ptr == 0 && !rt2.is_ref)
+                         ? 0
+                         : type_is_float(&rt2) ? (rt2.base == TY_F32 ? 3 : 2) : 1;
+    uint16_t cw = node(OP_CALL_IND, rflags, (uint8_t)nw, fnw, WIRE_NONE, ret_id);
+    g_cf.nodes[cw].next = 0;
+    if (core) core->has_calls = true;
+    if (res_off != 0 && !ret_struct) {
+        CppType rt3 = sig->ret;
+        rt3.is_ref = 0;
+        rt3.ref_kind = 0;
+        store_at(stack_addr(res_off), &rt3, 0, cw);
+    }
+    return cw;
+}
+
+static uint16_t fn_emit_call_prepared(CppFnSig *sig, uint16_t fnw, uint16_t datawire,
+                                      uint16_t *pwires, CppType *ptypes, int np,
+                                      int line, uint16_t out_addr, uint32_t res_off) {
+    (void)line;
+    uint16_t wires[130];
+    CppType types[130];
+    int nw = 0;
+    if (out_addr != WIRE_NONE) {
+        wires[nw] = out_addr;
+        types[nw] = cpp_type_scalar(TY_VOID);
+        types[nw].ptr = 1;
+        nw++;
+    }
+    if (datawire != WIRE_NONE) {
+        wires[nw] = datawire;
+        types[nw] = cpp_type_scalar(TY_VOID);
+        types[nw].ptr = 1;
+        nw++;
+    }
+    for (int i = 0; i < np && nw < 129; i++) {
+        wires[nw] = pwires[i];
+        types[nw] = ptypes[i];
+        nw++;
+    }
+    return fn_emit_tail(sig, fnw, wires, types, nw, out_addr, res_off);
+}
+
+
+static CppValue function_invoke_prepared(uint16_t addr, const CppType *type,
+                                         uint16_t *pwires, CppType *ptypes, int np,
+                                         int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    CppFnSig sigs;
+    memset(&sigs, 0, sizeof(sigs));
+    {
+        CppFnSig *src = &TU->fn_sigs[s->builtin_fn_sig - 1];
+        sigs = *src;
+    }
+    CppType u64z = cpp_type_scalar(TY_U64);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    uint16_t kind = load_at(add_off(addr, 16), &u64z, 0);
+    uint16_t data = load_at(addr, &pt, 0);
+    uint16_t invoker = load_at(add_off(addr, 8), &pt, 0);
+    uint32_t res_off = stack_alloc(8, 8);
+    bool ret_struct = sigs.ret.struct_id >= 0 && sigs.ret.ptr == 0 &&
+                      sigs.ret.ndims == 0 && !sigs.ret.is_ref;
+    uint16_t out_addr = WIRE_NONE;
+    if (ret_struct) {
+        uint32_t rsz = cpp_type_size(&sigs.ret);
+        uint32_t ooff = stack_alloc(rsz ? rsz : 8, cpp_type_align(&sigs.ret));
+        out_addr = stack_addr(ooff);
+    }
+    /* empty -> bad_function_call */
+    uint32_t ok_lbl = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind, const_int(0), 0);
+    node(OP_BRZ, 0, 0, isnull, WIRE_NONE, (int32_t)ok_lbl);
+    throw_std_exception("bad_function_call", "bad_function_call", line);
+    emit_label(ok_lbl);
+    /* kind==1 thunk path, kind==2 fnptr path */
+    uint32_t thunk_lbl = cf_new_label(line);
+    uint32_t done_lbl = cf_new_label(line);
+    uint16_t isthunk = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind, const_int(1), 0);
+    node(OP_BRNZ, 0, 0, isthunk, WIRE_NONE, (int32_t)thunk_lbl);
+    fn_emit_call_prepared(&sigs, data, WIRE_NONE, pwires, ptypes, np, line, out_addr, res_off);
+    emit_jump(done_lbl);
+    emit_label(thunk_lbl);
+    fn_emit_call_prepared(&sigs, invoker, data, pwires, ptypes, np, line, out_addr, res_off);
+    emit_label(done_lbl);
+    if (ret_struct)
+        return make_value(out_addr, sigs.ret);
+    if (sigs.ret.base == TY_VOID && sigs.ret.ptr == 0 && !sigs.ret.is_ref)
+        return make_value(const_int(0), sigs.ret);
+    {
+        CppType rt3 = sigs.ret;
+        rt3.is_ref = 0;
+        rt3.ref_kind = 0;
+        return make_value(load_at(stack_addr(res_off), &rt3, 0), sigs.ret);
+    }
+}
+
+static CppValue function_invoke(uint16_t addr, const CppType *type,
+                                CppExpr **args, int nargs, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    CppFnSig sigs = TU->fn_sigs[s->builtin_fn_sig - 1];
+    uint16_t pwires[128];
+    CppType ptypes[128];
+    int np = fn_prep_expr_args(&sigs, args, nargs, line, pwires, ptypes);
+    return function_invoke_prepared(addr, type, pwires, ptypes, np, line);
+}
+
+static CppValue packaged_invoke(uint16_t addr, const CppType *type,
+                                CppExpr **args, int nargs, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    CppFnSig sigs;
+    memset(&sigs, 0, sizeof(sigs));
+    sigs = TU->fn_sigs[s->builtin_fn_sig - 1];
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint16_t kind = load_at(add_off(addr, 16), &u64z, 0);
+    uint32_t ok_lbl = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind, const_int(0), 0);
+    node(OP_BRZ, 0, 0, isnull, WIRE_NONE, (int32_t)ok_lbl);
+    throw_std_exception("bad_function_call", "bad_function_call", line);
+    emit_label(ok_lbl);
+    /* already-satisfied check: promise state ready flag */
+    CppField *pf = &s->fields[1];
+    uint16_t paddr = add_off(addr, 48);
+    int state_sid = -1;
+    uint32_t value_off = 0;
+    if (pf->type.struct_id >= 0) {
+        CppStruct *ps = &TU->structs[pf->type.struct_id];
+        if (ps->nfields > 0 && ps->fields[0].type.struct_id >= 0) {
+            CppStruct *shs = &TU->structs[ps->fields[0].type.struct_id];
+            if (shs->vec_elem.struct_id >= 0) {
+                state_sid = shs->vec_elem.struct_id;
+                CppField *vf = lookup_field(state_sid, "value", NULL, NULL, 0);
+                if (vf) value_off = vf->offset;
+            }
+        }
+    }
+    CppValue rv = function_invoke(addr, &s->fields[0].type, args, nargs, line);
+    if (state_sid >= 0) {
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.ptr = 1;
+        uint16_t state = load_at(paddr, &pt, 0);
+        uint32_t cont_lbl = cf_new_label(line);
+        uint16_t snull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, state, const_int(0), 0);
+        node(OP_BRNZ, 0, 0, snull, WIRE_NONE, (int32_t)cont_lbl);
+        if (value_off > 0 || sigs.ret.base != TY_VOID || sigs.ret.struct_id >= 0) {
+            if (rv.lvalue) {
+                node(OP_MEM_BLOCK, 0, 0, add_off(state, (int32_t)value_off),
+                     rv.addr, (int32_t)cpp_type_size(&sigs.ret));
+            } else if (!(sigs.ret.base == TY_VOID && sigs.ret.ptr == 0 && sigs.ret.struct_id < 0)) {
+                store_at(add_off(state, (int32_t)value_off), &sigs.ret, 0, rv.wire);
+            }
+        }
+        CppType b1 = cpp_type_scalar(TY_BOOL);
+        store_at(state, &b1, 0, const_int(1));
+        emit_label(cont_lbl);
+    }
+    return rv;
+}
+
+/* functor-type -> destroy-thunk registry, built at std::function
+ * construction time; tags stored in _M_tag dispatch at destruction */
+static int fn_destroy_sids[64];
+static int fn_destroy_thunks[64];
+static int n_fn_destroy;
+
+static int build_destroy_thunk(int functor_sid, int line) {
+    for (int i = 0; i < n_fn_destroy; i++)
+        if (fn_destroy_sids[i] == functor_sid) return fn_destroy_thunks[i];
+    if (TU->nfn == TU->fn_cap) {
+        TU->fn_cap = TU->fn_cap ? TU->fn_cap * 2 : 32;
+        TU->fns = realloc(TU->fns, (size_t)TU->fn_cap * sizeof(CppFunction));
+    }
+    int idx = TU->nfn++;
+    CppFunction *nf = &TU->fns[idx];
+    memset(nf, 0, sizeof(*nf));
+    nf->core = -1;
+    nf->extern_id = -1;
+    nf->tpl_template = -1;
+    nf->this_struct = -1;
+    nf->defined = true;
+    nf->ret = cpp_type_scalar(TY_VOID);
+    nf->nparams = 1;
+    {
+        CppType vp = cpp_type_scalar(TY_VOID);
+        vp.ptr = 1;
+        vp.template_param = -1;
+        nf->params[0].type = vp;
+        snprintf(nf->params[0].name, sizeof(nf->params[0].name), "%s", "__cf_erased");
+    }
+    CppExpr *erased = fn_mk_expr(CE_IDENT, line);
+    snprintf(erased->name, sizeof(erased->name), "%s", "__cf_erased");
+    CppType ft = cpp_type_scalar(TY_VOID);
+    ft.struct_id = functor_sid;
+    ft.ptr = 1;
+    ft.template_param = -1;
+    CppExpr *cast = fn_mk_expr(CE_CAST, line);
+    cast->type = ft;
+    cast->a = erased;
+    CppExpr *del = fn_mk_expr(CE_DELETE, line);
+    del->a = cast;
+    del->extra = (int64_t)cpp_type_size(&ft);
+    CppStmt *inner = cpp_alloc(sizeof(CppStmt));
+    memset(inner, 0, sizeof(*inner));
+    inner->kind = CS_EXPR;
+    inner->expr = del;
+    CppStmt *blk = cpp_alloc(sizeof(CppStmt));
+    memset(blk, 0, sizeof(*blk));
+    blk->kind = CS_BLOCK;
+    blk->body = cpp_alloc(sizeof(CppStmt *));
+    blk->body[0] = inner;
+    blk->nbody = 1;
+    nf->body = blk;
+    char want[128];
+    snprintf(want, sizeof(want), "__cf_fndestroy_%d", functor_sid);
+    snprintf(nf->mangled, sizeof(nf->mangled), "%s", want);
+    register_function_core(nf);
+    if (n_fn_destroy < 64) {
+        fn_destroy_sids[n_fn_destroy] = functor_sid;
+        fn_destroy_thunks[n_fn_destroy] = idx;
+        n_fn_destroy++;
+    }
+    return idx;
+}
+
+static void emit_function_destroy(uint16_t addr, int line) {
+    CppType u64z = cpp_type_scalar(TY_U64);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    uint16_t kind = load_at(add_off(addr, 16), &u64z, 0);
+    uint32_t done = cf_new_label(line);
+    uint16_t isthunk = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind, const_int(1), 0);
+    node(OP_BRZ, 0, 0, isthunk, WIRE_NONE, (int32_t)done);
+    uint16_t data = load_at(addr, &pt, 0);
+    uint16_t tag = load_at(add_off(addr, 40), &u64z, 0);
+    for (int i = 0; i < n_fn_destroy; i++) {
+        uint32_t next = cf_new_label(line);
+        uint16_t eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag,
+                           const_int((int64_t)fn_destroy_sids[i] + 1), 0);
+        node(OP_BRZ, 0, 0, eq, WIRE_NONE, (int32_t)next);
+        CppFunction *th = &TU->fns[fn_destroy_thunks[i]];
+        uint16_t fnw = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                            (int32_t)th->core);
+        node(OP_ARG, 0, 0, data, WIRE_NONE, 8);
+        uint16_t cw = node(OP_CALL_IND, 0, 1, fnw, WIRE_NONE, 0);
+        g_cf.nodes[cw].next = 0;
+        if (core) core->has_calls = true;
+        /* the destroy thunk's delete frees the storage */
+        emit_jump(done);
+        emit_label(next);
+    }
+    emit_label(done);
+}
+
+static void function_swap_blocks(uint16_t aaddr, uint16_t baddr, uint32_t sz, int line) {
+    uint32_t toff = stack_alloc(sz ? sz : 8, 8);
+    uint16_t taddr = stack_addr(toff);
+    node(OP_MEM_BLOCK, 0, 0, taddr, aaddr, (int32_t)sz);
+    node(OP_MEM_BLOCK, 0, 0, aaddr, baddr, (int32_t)sz);
+    node(OP_MEM_BLOCK, 0, 0, baddr, taddr, (int32_t)sz);
+    (void)line;
+}
+
+
+/* functor-type -> deep-copy thunk registry (copy-construct into dst) */
+static int fn_copy_sids[64];
+static int fn_copy_thunks[64];
+static int n_fn_copy;
+
+static int build_copy_thunk(int functor_sid, int line) {
+    for (int i = 0; i < n_fn_copy; i++)
+        if (fn_copy_sids[i] == functor_sid) return fn_copy_thunks[i];
+    if (TU->nfn == TU->fn_cap) {
+        TU->fn_cap = TU->fn_cap ? TU->fn_cap * 2 : 32;
+        TU->fns = realloc(TU->fns, (size_t)TU->fn_cap * sizeof(CppFunction));
+    }
+    int idx = TU->nfn++;
+    CppFunction *nf = &TU->fns[idx];
+    memset(nf, 0, sizeof(*nf));
+    nf->core = -1;
+    nf->extern_id = -1;
+    nf->tpl_template = -1;
+    nf->this_struct = -1;
+    nf->defined = true;
+    nf->ret = cpp_type_scalar(TY_VOID);
+    nf->nparams = 2;
+    {
+        CppType vp = cpp_type_scalar(TY_VOID);
+        vp.ptr = 1;
+        vp.template_param = -1;
+        nf->params[0].type = vp;
+        snprintf(nf->params[0].name, sizeof(nf->params[0].name), "%s", "__cf_dst");
+        nf->params[1].type = vp;
+        snprintf(nf->params[1].name, sizeof(nf->params[1].name), "%s", "__cf_src");
+    }
+    CppType ft = cpp_type_scalar(TY_VOID);
+    ft.struct_id = functor_sid;
+    ft.template_param = -1;
+    CppType fpt = ft;
+    fpt.ptr = 1;
+    /* F __cf_tmp = *(F *)__cf_src; */
+    CppExpr *srcid = fn_mk_expr(CE_IDENT, line);
+    snprintf(srcid->name, sizeof(srcid->name), "%s", "__cf_src");
+    CppExpr *cast1 = fn_mk_expr(CE_CAST, line);
+    cast1->type = fpt;
+    cast1->a = srcid;
+    CppExpr *deref1 = fn_mk_expr(CE_UN, line);
+    deref1->op = TOP_STAR;
+    deref1->a = cast1;
+    CppStmt *decls = cpp_alloc(sizeof(CppStmt));
+    memset(decls, 0, sizeof(*decls));
+    decls->kind = CS_DECL;
+    decls->decls = cpp_alloc(sizeof(CppDeclarator));
+    memset(decls->decls, 0, sizeof(CppDeclarator));
+    decls->ndecls = 1;
+    snprintf(decls->decls->name, sizeof(decls->decls->name), "%s", "__cf_tmp");
+    decls->decls->type = ft;
+    decls->decls->init = deref1;
+    decls->decls->nctor_args = -1;
+    /* *(F *)__cf_dst = __cf_tmp; */
+    CppExpr *dstid = fn_mk_expr(CE_IDENT, line);
+    snprintf(dstid->name, sizeof(dstid->name), "%s", "__cf_dst");
+    CppExpr *cast2 = fn_mk_expr(CE_CAST, line);
+    cast2->type = fpt;
+    cast2->a = dstid;
+    CppExpr *deref2 = fn_mk_expr(CE_UN, line);
+    deref2->op = TOP_STAR;
+    deref2->a = cast2;
+    CppExpr *tmpid = fn_mk_expr(CE_IDENT, line);
+    snprintf(tmpid->name, sizeof(tmpid->name), "%s", "__cf_tmp");
+    CppExpr *assign = fn_mk_expr(CE_ASSIGN, line);
+    assign->op = TOP_ASSIGN;
+    assign->a = deref2;
+    assign->b = tmpid;
+    CppStmt *exprs = cpp_alloc(sizeof(CppStmt));
+    memset(exprs, 0, sizeof(*exprs));
+    exprs->kind = CS_EXPR;
+    exprs->expr = assign;
+    CppStmt *blk = cpp_alloc(sizeof(CppStmt));
+    memset(blk, 0, sizeof(*blk));
+    blk->kind = CS_BLOCK;
+    blk->body = cpp_alloc(sizeof(CppStmt *) * 2);
+    blk->body[0] = decls;
+    blk->body[1] = exprs;
+    blk->nbody = 2;
+    nf->body = blk;
+    char want[128];
+    snprintf(want, sizeof(want), "__cf_fncopy_%d", functor_sid);
+    snprintf(nf->mangled, sizeof(nf->mangled), "%s", want);
+    register_function_core(nf);
+    if (n_fn_copy < 64) {
+        fn_copy_sids[n_fn_copy] = functor_sid;
+        fn_copy_thunks[n_fn_copy] = idx;
+        n_fn_copy++;
+    }
+    return idx;
+}
+
+/* deep-copy a std::function object (48B block at srcaddr) into addr,
+ * copying the stored functor storage when kind==1 */
+static void function_deep_copy_into(uint16_t addr, uint16_t srcaddr, int line) {
+    CppType u64z = cpp_type_scalar(TY_U64);
+    CppType pt = cpp_type_scalar(TY_VOID);
+    pt.ptr = 1;
+    node(OP_MEM_BLOCK, 0, 0, addr, srcaddr, 48);
+    uint16_t kind = load_at(add_off(srcaddr, 16), &u64z, 0);
+    uint32_t plain = cf_new_label(line);
+    uint32_t store_blk = cf_new_label(line);
+    uint16_t isthunk = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind, const_int(1), 0);
+    node(OP_BRZ, 0, 0, isthunk, WIRE_NONE, (int32_t)plain);
+    uint16_t sdata = load_at(srcaddr, &pt, 0);
+    uint16_t sz = load_at(add_off(srcaddr, 24), &u64z, 0);
+    uint16_t tag = load_at(add_off(srcaddr, 40), &u64z, 0);
+    uint16_t aws0[1] = {sz};
+    CppType ats0[1] = {u64z};
+    uint16_t blk = emit_extern_call("malloc", aws0, ats0, 1, line);
+    for (int i = 0; i < n_fn_copy; i++) {
+        uint32_t next = cf_new_label(line);
+        uint16_t eq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag,
+                           const_int((int64_t)fn_copy_sids[i] + 1), 0);
+        node(OP_BRZ, 0, 0, eq, WIRE_NONE, (int32_t)next);
+        CppFunction *th = &TU->fns[fn_copy_thunks[i]];
+        uint16_t fnw = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                            (int32_t)th->core);
+        node(OP_ARG, 0, 0, blk, WIRE_NONE, 8);
+        node(OP_ARG, 0, 1, sdata, WIRE_NONE, 8);
+        uint16_t cw = node(OP_CALL_IND, 0, 2, fnw, WIRE_NONE, 0);
+        g_cf.nodes[cw].next = 0;
+        if (core) core->has_calls = true;
+        emit_jump(store_blk);
+        emit_label(next);
+    }
+    {
+        uint16_t aws[3] = {blk, sdata, sz};
+        CppType ats[3] = {pt, pt, u64z};
+        (void)emit_extern_call("memcpy", aws, ats, 3, line);
+    }
+    emit_label(store_blk);
+    store_at(addr, &pt, 0, blk);
+    uint32_t after = cf_new_label(line);
+    emit_jump(after);
+    emit_label(plain);
+    emit_label(after);
+}
+
+
+
+/* ---- builtin std::bind / std::mem_fn ----
+ * bind maker layout: {_M_fn@0 (48B std::function object),
+ * _M_bound<i> slots..., _M_ph<i> i64 fields...}; the placeholder
+ * pattern is packed into aux_int (4 bits per bound arg). The maker
+ * builtin_fn_sig is the wrapped callable's signature.
+ * mem_fn maker: {_M_mp@0 i64}; aux_int holds the compile-time member
+ * pointer value (offset+1 for data, fn index+1 for functions) when
+ * constructed from a designator, else -1. */
+static bool type_is_bind_builtin(const CppType *t) {
+    return t->struct_id >= 0 && t->struct_id < TU->nstruct &&
+           TU->structs[t->struct_id].is_bind_builtin;
+}
+static bool type_is_memfn_builtin(const CppType *t) {
+    return t->struct_id >= 0 && t->struct_id < TU->nstruct &&
+           TU->structs[t->struct_id].is_memfn_builtin;
+}
+
+static int bind_placeholder_index(const CppType *t) {
+    CppType tt = *t;
+    tt.is_ref = 0;
+    tt.ref_kind = 0;
+    if (tt.struct_id < 0 || tt.ptr > 0 || tt.ndims > 0) return 0;
+    CppStruct *s = &TU->structs[tt.struct_id];
+    if (!strstr(s->name, "integral_constant")) return 0;
+    if (s->ntpl_args < 2) return 0;
+    if (s->tpl_args[0].base != TY_I32 && s->tpl_args[0].base != TY_I64) return 0;
+    int64_t k = s->tpl_vals[1];
+    return (k >= 1 && k <= 10) ? (int)k : 0;
+}
+
+static int make_bind_struct_in_lower(int fn_sig_id, CppType *bound_types,
+                                     int *ph, int nbound) {
+    /* dedup key in the maker name */
+    char key[512];
+    key[0] = '\0';
+    {
+        char one[128];
+        CppFnSig *sg = &TU->fn_sigs[fn_sig_id - 1];
+        type_key_rec(&sg->ret, one, sizeof(one), 0);
+        strncat(key, one, sizeof(key) - strlen(key) - 1);
+        for (int i = 0; i < sg->nparams; i++) {
+            type_key_rec(&sg->params[i], one, sizeof(one), 0);
+            strncat(key, ";", sizeof(key) - strlen(key) - 1);
+            strncat(key, one, sizeof(key) - strlen(key) - 1);
+        }
+    }
+    for (int i = 0; i < nbound; i++) {
+        char one[128];
+        type_key_rec(&bound_types[i], one, sizeof(one), 0);
+        strncat(key, ";", sizeof(key) - strlen(key) - 1);
+        strncat(key, one, sizeof(key) - strlen(key) - 1);
+        char pb[8];
+        snprintf(pb, sizeof(pb), "#%d", ph[i]);
+        strncat(key, pb, sizeof(key) - strlen(key) - 1);
+    }
+    char name[640];
+    snprintf(name, sizeof(name), "__cf_bind_%s", key);
+    for (int i = 0; i < TU->nstruct; i++)
+        if (!strcmp(TU->structs[i].name, name)) return i;
+    if (TU->nstruct == TU->struct_cap) {
+        TU->struct_cap = TU->struct_cap ? TU->struct_cap * 2 : 32;
+        TU->structs = realloc(TU->structs, (size_t)TU->struct_cap * sizeof(CppStruct));
+    }
+    int id = TU->nstruct++;
+    CppStruct *s = &TU->structs[id];
+    memset(s, 0, sizeof(*s));
+    snprintf(s->name, sizeof(s->name), "%s", name);
+    s->is_bind_builtin = true;
+    s->builtin_fn_sig = fn_sig_id;
+    s->vtable_off = -1;
+    s->dtor_fn = -1;
+    s->dep_proto = -1;
+    s->dep_tmpl_param = -1;
+    s->parent_struct = -1;
+    s->tpl_template = -1;
+    s->ir_id = (int)g_cf.struct_count++;
+    if (s->ir_id >= MAX_STRUCTS) cpp_die(0, "cpp: too many structs");
+    StructDef *def = &g_cf.structs[s->ir_id];
+    memset(def, 0, sizeof(*def));
+    snprintf(def->name, sizeof(def->name), "%s", s->name);
+    /* field 0: the embedded std::function object */
+    extern int cpp_make_function_struct_for(int fn_sig_id, bool packaged);
+    int fn_sid = cpp_make_function_struct_for(fn_sig_id, false);
+    CppType fnt = cpp_type_scalar(TY_VOID);
+    fnt.struct_id = fn_sid;
+    fnt.template_param = -1;
+    s->nfields = 0;
+    s->align = 8;
+    s->size = 0;
+    {
+        CppField *f = &s->fields[s->nfields++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "_M_fn");
+        f->type = fnt;
+        f->offset = 0;
+        f->size = 48;
+        s->size = 48;
+    }
+    int phmask = 0;
+    for (int i = 0; i < nbound; i++) {
+        CppField *f = &s->fields[s->nfields++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "_M_bound%d", i);
+        CppType bt = bound_types[i];
+        bt.is_ref = 0;
+        bt.ref_kind = 0;
+        if (ph[i]) bt = cpp_type_scalar(TY_I64);
+        f->type = bt;
+        f->size = cpp_type_size(&bt);
+        if (f->size == 0) f->size = 8;
+        uint32_t al = cpp_type_align(&bt);
+        if (al == 0) al = 1;
+        s->size = (s->size + al - 1) & ~(al - 1);
+        f->offset = s->size;
+        s->size += f->size;
+        if (al > s->align) s->align = al;
+        phmask |= (ph[i] & 0xF) << (4 * i);
+        CppField *pf2 = &s->fields[s->nfields++];
+        memset(pf2, 0, sizeof(*pf2));
+        snprintf(pf2->name, sizeof(pf2->name), "_M_ph%d", i);
+        pf2->type = cpp_type_scalar(TY_I64);
+        pf2->size = 8;
+        s->size = (s->size + 7) & ~7u;
+        pf2->offset = s->size;
+        s->size += 8;
+    }
+    s->size = (s->size + s->align - 1) & ~(s->align - 1);
+    s->aux_int = phmask;
+    register_struct_ir_lower(s);
+    return id;
+}
+
+static int bind_ph_of(CppStruct *s, int i) {
+    return (s->aux_int >> (4 * i)) & 0xF;
+}
+
+/* effective arg type for signature deduction: bind expressions
+ * contribute their wrapped callable's result type */
+static CppType bind_effective_type(CppType t) {
+    t.is_ref = 0;
+    t.ref_kind = 0;
+    if (type_is_bind_builtin(&t)) {
+        CppStruct *s = &TU->structs[t.struct_id];
+        CppFnSig *sg = &TU->fn_sigs[s->builtin_fn_sig - 1];
+        CppType r = sg->ret;
+        r.is_ref = 0;
+        r.ref_kind = 0;
+        return r;
+    }
+    return t;
+}
+
+static CppValue bind_invoke(uint16_t addr, const CppType *type,
+                            CppExpr **args, int nargs, int line);
+
+static CppValue bind_construct(CppExpr **args, int nargs, int line) {
+    if (nargs < 1) cpp_die(line, "std::bind requires a callable");
+    int saved_noemit = noemit;
+    noemit++;
+    CppValue fprobe = lower_expr(args[0]);
+    CppType bound_types[16];
+    int ph[16];
+    int nbound = nargs - 1;
+    for (int i = 0; i < nbound; i++) {
+        CppValue bv = lower_expr(args[1 + i]);
+        bound_types[i] = bv.type;
+        ph[i] = bind_placeholder_index(&bv.type);
+    }
+    noemit = saved_noemit;
+    CppType ft = fprobe.type;
+    ft.is_ref = 0;
+    ft.ref_kind = 0;
+    int sig_id = 0;
+    if (type_is_function_builtin(&ft)) {
+        sig_id = TU->structs[ft.struct_id].builtin_fn_sig;
+    } else if (type_is_bind_builtin(&ft)) {
+        sig_id = TU->structs[ft.struct_id].builtin_fn_sig;
+    } else if (ft.fn_sig > 0 && ft.struct_id < 0) {
+        sig_id = ft.fn_sig;
+    } else if (ft.struct_id >= 0 && ft.ptr == 0) {
+        /* functor: deduce the signature from operator() */
+        CppType argt[16];
+        for (int i = 0; i < nbound; i++)
+            argt[i] = ph[i] ? cpp_type_scalar(TY_I64)
+                            : bind_effective_type(bound_types[i]);
+        CppFunction *method = find_method_full(ft.struct_id, "operator()",
+                                               argt, nbound, 0, NULL);
+        if (!method)
+            method = try_member_template(ft.struct_id, "operator()", argt,
+                                         nbound, args + 1, NULL, line);
+        if (!method)
+            cpp_die(line, "std::bind: callable has no viable operator()");
+        CppFnSig nsig;
+        memset(&nsig, 0, sizeof(nsig));
+        nsig.ret = method->ret;
+        int off = method->is_static_member ? 0 : 1;
+        nsig.nparams = method->nparams - off;
+        if (nsig.nparams < 0) nsig.nparams = 0;
+        for (int i = 0; i < nsig.nparams && i < CPP_MAX_PARAMS; i++)
+            nsig.params[i] = method->params[i + off].type;
+        nsig.variadic = method->variadic;
+        if (TU->nfn_sig == TU->fn_sig_cap) {
+            TU->fn_sig_cap = TU->fn_sig_cap ? TU->fn_sig_cap * 2 : 16;
+            TU->fn_sigs = realloc(TU->fn_sigs, (size_t)TU->fn_sig_cap * sizeof(CppFnSig));
+        }
+        sig_id = TU->nfn_sig + 1;
+        TU->fn_sigs[TU->nfn_sig++] = nsig;
+    } else {
+        cpp_die(line, "std::bind: unsupported callable");
+    }
+    int msid = make_bind_struct_in_lower(sig_id, bound_types, ph, nbound);
+    CppStruct *ms = &TU->structs[msid];
+    CppType mtype = cpp_type_scalar(TY_VOID);
+    mtype.struct_id = msid;
+    mtype.template_param = -1;
+    uint32_t sz = cpp_type_size(&mtype);
+    uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&mtype));
+    uint16_t addr = stack_addr(off);
+    zero_fill(addr, sz, line);
+    /* embedded std::function<F-sig> constructed from F */
+    {
+        extern int cpp_make_function_struct_for(int fn_sig_id, bool packaged);
+        CppType fnt = cpp_type_scalar(TY_VOID);
+        fnt.struct_id = cpp_make_function_struct_for(sig_id, false);
+        fnt.template_param = -1;
+        CppExpr *one[1] = {args[0]};
+        function_construct_into(addr, &fnt, one, 1, line);
+    }
+    for (int i = 0; i < nbound && i < 16; i++) {
+        if (ph[i]) continue;
+        uint16_t slot = add_off(addr, (int32_t)ms->fields[1 + 2 * i].offset);
+        CppValue bv = lower_expr(args[1 + i]);
+        CppType bt = bound_types[i];
+        bt.is_ref = 0;
+        bt.ref_kind = 0;
+        uint32_t bsz = cpp_type_size(&bt);
+        if (bt.struct_id >= 0 && bt.ptr == 0 && bsz > 0) {
+            uint16_t ssrc = bv.lvalue ? bv.addr : bv.wire;
+            node(OP_MEM_BLOCK, 0, 0, slot, ssrc, (int32_t)bsz);
+        } else {
+            store_at(slot, &bt, 0, convert_wire(rvalue_of(bv), &bv.type, &bt, line));
+        }
+    }
+    return make_value(addr, mtype);
+}
+
+static CppValue bind_invoke(uint16_t addr, const CppType *type,
+                            CppExpr **args, int nargs, int line) {
+    CppStruct *s = &TU->structs[type->struct_id];
+    CppFnSig sigs = TU->fn_sigs[s->builtin_fn_sig - 1];
+    uint16_t pwires[128];
+    CppType ptypes[128];
+    int np = 0;
+    for (int i = 0; i < sigs.nparams; i++) {
+        CppType pt2 = sigs.params[i];
+        int phi = (i < 16) ? bind_ph_of(s, i) : 0;
+        if (phi > 0) {
+            if (phi > nargs)
+                cpp_die(line, "std::bind placeholder argument missing");
+            CppExpr *ae = args[phi - 1];
+            if (pt2.is_ref) {
+                pwires[np] = ref_arg_addr(&pt2, ae, line);
+                ptypes[np] = pt2;
+                ptypes[np].is_ref = 0;
+                ptypes[np].ref_kind = 0;
+                ptypes[np].ptr++;
+            } else if (pt2.struct_id >= 0 && pt2.ptr == 0 && pt2.ndims == 0) {
+                pwires[np] = copy_arg_addr(&pt2, ae, line);
+                ptypes[np] = pt2;
+                ptypes[np].ptr = 1;
+            } else {
+                CppValue av = lower_expr(ae);
+                pwires[np] = convert_wire(rvalue_of(av), &av.type, &pt2, line);
+                ptypes[np] = pt2;
+            }
+            np++;
+            continue;
+        }
+        /* stored bound argument (or nested bind expression) */
+        s = &TU->structs[type->struct_id];
+        CppField *bf = &s->fields[1 + 2 * i];
+        uint16_t slot = add_off(addr, (int32_t)bf->offset);
+        CppType bt = bf->type;
+        CppValue bv;
+        if (type_is_bind_builtin(&bt)) {
+            bv = bind_invoke(slot, &bt, args, nargs, line);
+        } else {
+            bv = make_value(load_at(slot, &bt, 0), bt);
+            bv.lvalue = true;
+            bv.addr = slot;
+        }
+        if (pt2.is_ref) {
+            if (bv.lvalue) {
+                pwires[np] = bv.addr;
+            } else {
+                uint32_t tsz = cpp_type_size(&pt2);
+                uint32_t toff = stack_alloc(tsz ? tsz : 8, cpp_type_align(&pt2));
+                uint16_t ta = stack_addr(toff);
+                if (pt2.struct_id >= 0 && pt2.ptr == 0 && bv.type.struct_id >= 0)
+                    node(OP_MEM_BLOCK, 0, 0, ta, bv.wire, (int32_t)tsz);
+                else
+                    store_at(ta, &pt2, 0, convert_wire(bv.wire, &bv.type, &pt2, line));
+                pwires[np] = ta;
+            }
+            ptypes[np] = pt2;
+            ptypes[np].is_ref = 0;
+            ptypes[np].ref_kind = 0;
+            ptypes[np].ptr++;
+        } else if (pt2.struct_id >= 0 && pt2.ptr == 0 && pt2.ndims == 0) {
+            if (bv.lvalue) {
+                pwires[np] = bv.addr;
+            } else {
+                pwires[np] = bv.wire;
+            }
+            ptypes[np] = pt2;
+            ptypes[np].ptr = 1;
+        } else {
+            uint16_t w = bv.lvalue ? load_at(bv.addr, &bv.type, 0) : bv.wire;
+            pwires[np] = convert_wire(w, &bv.type, &pt2, line);
+            ptypes[np] = pt2;
+        }
+        np++;
+    }
+    s = &TU->structs[type->struct_id];
+    CppType fnt = s->fields[0].type;
+    return function_invoke_prepared(addr, &fnt, pwires, ptypes, np, line);
+}
+
+/* ---- std::mem_fn ---- */
+static int make_memfn_struct_in_lower(int class_sid, int aux_val) {
+    char name[256];
+    snprintf(name, sizeof(name), "__cf_memfn_%d_%d", class_sid, aux_val);
+    for (int i = 0; i < TU->nstruct; i++)
+        if (!strcmp(TU->structs[i].name, name)) return i;
+    if (TU->nstruct == TU->struct_cap) {
+        TU->struct_cap = TU->struct_cap ? TU->struct_cap * 2 : 32;
+        TU->structs = realloc(TU->structs, (size_t)TU->struct_cap * sizeof(CppStruct));
+    }
+    int id = TU->nstruct++;
+    CppStruct *s = &TU->structs[id];
+    memset(s, 0, sizeof(*s));
+    snprintf(s->name, sizeof(s->name), "%s", name);
+    s->is_memfn_builtin = true;
+    s->aux_int = aux_val;
+    s->vtable_off = -1;
+    s->dtor_fn = -1;
+    s->dep_proto = -1;
+    s->dep_tmpl_param = -1;
+    s->parent_struct = -1;
+    s->tpl_template = -1;
+    CppType ct = cpp_type_scalar(TY_VOID);
+    ct.struct_id = class_sid;
+    ct.template_param = -1;
+    s->vec_elem = ct;
+    s->ir_id = (int)g_cf.struct_count++;
+    if (s->ir_id >= MAX_STRUCTS) cpp_die(0, "cpp: too many structs");
+    StructDef *def = &g_cf.structs[s->ir_id];
+    memset(def, 0, sizeof(*def));
+    snprintf(def->name, sizeof(def->name), "%s", s->name);
+    s->nfields = 1;
+    CppField *f = &s->fields[0];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", "_M_mp");
+    f->type = cpp_type_scalar(TY_I64);
+    f->size = 8;
+    f->offset = 0;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir_lower(s);
+    return id;
+}
+
+static CppValue mem_fn_construct(CppExpr **args, int nargs, int line) {
+    if (nargs != 1) cpp_die(line, "std::mem_fn requires one argument");
+    int64_t val = 0;
+    CppType mpt;
+    memset(&mpt, 0, sizeof(mpt));
+    bool have = false;
+    if (args[0]->kind == CE_UN && args[0]->op == TOP_AMP)
+        have = try_member_ptr_value(args[0]->a, &val, &mpt);
+    if (!have) {
+        int sn = noemit;
+        noemit++;
+        CppValue pv = lower_expr(args[0]);
+        noemit = sn;
+        if (pv.type.is_member_ptr) {
+            CppValue fv = lower_expr(args[0]);
+            val = 0;
+            (void)fv;
+            /* runtime member-pointer value: maker encodes class only */
+            int msid0 = make_memfn_struct_in_lower(pv.type.member_class, -1);
+            CppType mt0 = cpp_type_scalar(TY_VOID);
+            mt0.struct_id = msid0;
+            mt0.template_param = -1;
+            uint32_t off0 = stack_alloc(8, 8);
+            uint16_t addr0 = stack_addr(off0);
+            CppType i64t = cpp_type_scalar(TY_I64);
+            store_at(addr0, &i64t, 0, rvalue_of(fv));
+            return make_value(addr0, mt0);
+        }
+        cpp_die(line, "std::mem_fn requires a member pointer");
+    }
+    int enc = (mpt.is_member_ptr == 2) ? ((int)val | 0x40000000) : (int)val;
+    int msid = make_memfn_struct_in_lower(mpt.member_class, enc);
+    CppType mt = cpp_type_scalar(TY_VOID);
+    mt.struct_id = msid;
+    mt.template_param = -1;
+    uint32_t off = stack_alloc(8, 8);
+    uint16_t addr = stack_addr(off);
+    CppType i64t = cpp_type_scalar(TY_I64);
+    store_at(addr, &i64t, 0, const_int(val));
+    return make_value(addr, mt);
+}
+
+static CppValue mem_fn_invoke(uint16_t addr, const CppType *type,
+                              CppExpr **args, int nargs, int line) {
+    (void)addr;
+    CppStruct *s = &TU->structs[type->struct_id];
+    int class_sid = s->vec_elem.struct_id;
+    int aux = s->aux_int;
+    if (aux < 0 || nargs < 1)
+        cpp_die(line, "std::mem_fn on a runtime member pointer is not supported yet");
+    if (nargs < 1) cpp_die(line, "std::mem_fn requires an object argument");
+    CppValue ov = lower_expr(args[0]);
+    uint16_t objaddr;
+    if (ov.type.ptr > 0 && ov.type.struct_id == class_sid)
+        objaddr = rvalue_of(ov);
+    else
+        objaddr = ov.lvalue ? ov.addr : ov.wire;
+    if (aux & 0x40000000) {
+        int fnidx = (aux & 0x3fffffff) - 1;
+        if (fnidx >= 0 && fnidx < TU->nfn && TU->fns[fnidx].is_method) {
+            CppFunction *method = &TU->fns[fnidx];
+            uint16_t w = call_method_fn_sid(method,
+                                            adjust_this(objaddr, class_sid, method->this_struct),
+                                            args + 1, nargs - 1, line, class_sid);
+            return wrap_call_result(method, w, line);
+        }
+    }
+    /* data member: aux = offset + 1 */
+    {
+        uint32_t foff = (uint32_t)(aux - 1);
+        CppStruct *cs = &TU->structs[class_sid];
+        for (int i = 0; i < cs->nfields; i++) {
+            if (cs->fields[i].offset == foff) {
+                CppType ft2 = cs->fields[i].type;
+                uint16_t fa = add_off(objaddr, (int32_t)foff);
+                if (ft2.is_ref) {
+                    CppType pt2 = ft2;
+                    pt2.is_ref = 0;
+                    pt2.ref_kind = 0;
+                    pt2.ptr++;
+                    return make_lvalue(load_at(fa, &pt2, 0), ft2);
+                }
+                return make_lvalue(fa, ft2);
+            }
+        }
+    }
+    cpp_die(line, "std::mem_fn: member not found");
+    return make_value(WIRE_NONE, cpp_type_scalar(TY_VOID));
+}
 
 /* ---- builtin std::regex (POSIX regcomp/regexec) ---- */
 extern int cpp_make_regex_struct_for(void);
@@ -8605,7 +9934,10 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
         base.ndims = r.ndims;
         memcpy(base.dims, r.dims, sizeof(base.dims));
         base.size_expr = r.size_expr;
-        base.template_param = -1;
+        /* bound to another unbound parameter: stay dependent (only a
+         * memset-zeroed slot masquerades as parameter 0) */
+        if (base.template_param == 0 && base.struct_id == 0)
+            base.template_param = -1;
         if (r.member_class >= 0 && save_mc >= 0) {
             CppType fake = cpp_type_scalar(TY_VOID);
             fake.struct_id = save_mc;
@@ -8658,6 +9990,24 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
     if (s->is_reviter) {
         CppType ne = subst_type(&s->vec_elem, sb);
         return cpp_make_reviter_struct_for(ne);
+    }
+    if (s->is_function_builtin || s->is_packaged_task) {
+        extern int cpp_make_function_struct_for(int fn_sig_id, bool packaged);
+        CppFnSig os9 = TU->fn_sigs[s->builtin_fn_sig - 1];
+        CppFnSig ns9;
+        memset(&ns9, 0, sizeof(ns9));
+        ns9.ret = subst_type(&os9.ret, sb);
+        ns9.nparams = os9.nparams;
+        ns9.variadic = os9.variadic;
+        for (int i9 = 0; i9 < os9.nparams && i9 < CPP_MAX_PARAMS; i9++)
+            ns9.params[i9] = subst_type(&os9.params[i9], sb);
+        if (TU->nfn_sig == TU->fn_sig_cap) {
+            TU->fn_sig_cap = TU->fn_sig_cap ? TU->fn_sig_cap * 2 : 16;
+            TU->fn_sigs = realloc(TU->fn_sigs, (size_t)TU->fn_sig_cap * sizeof(CppFnSig));
+        }
+        int nid9 = TU->nfn_sig++;
+        TU->fn_sigs[nid9] = ns9;
+        return cpp_make_function_struct_for(nid9 + 1, s->is_packaged_task);
     }
     if (s->is_shared_ptr || s->is_unique_ptr || s->is_weak_ptr) {
         extern int cpp_make_smart_ptr_for(const char *kind, CppType elem);
@@ -10658,6 +12008,29 @@ static CppValue lower_call(CppExpr *e) {
                 }
             }
         }
+        if (std_ok && !strcmp(ql, "bind") && e->nargs >= 1) {
+            return bind_construct(e->args, e->nargs, e->line);
+        }
+        if (std_ok && !strcmp(ql, "mem_fn") && e->nargs == 1) {
+            return mem_fn_construct(e->args, e->nargs, e->line);
+        }
+        if (!strcmp(ql, "swap") && e->nargs == 2 && noemit == 0 &&
+            (!strstr(callee->name, "::") || std_ok)) {
+            int sn0 = noemit;
+            noemit++;
+            CppValue av0 = lower_expr(e->args[0]);
+            CppValue av1 = lower_expr(e->args[1]);
+            noemit = sn0;
+            if (type_is_function_or_packaged(&av0.type) &&
+                av0.type.struct_id == av1.type.struct_id && av0.type.ptr == 0) {
+                CppValue lv0 = lower_expr(e->args[0]);
+                CppValue lv1 = lower_expr(e->args[1]);
+                uint16_t a0 = lv0.lvalue ? lv0.addr : lv0.wire;
+                uint16_t a1 = lv1.lvalue ? lv1.addr : lv1.wire;
+                function_swap_blocks(a0, a1, cpp_type_size(&av0.type), e->line);
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+        }
         if (std_ok && !strcmp(ql, "make_exception_ptr") && e->nargs == 1) {
             CppValue av = lower_expr(e->args[0]);
             (void)av;
@@ -11562,6 +12935,82 @@ static CppValue lower_call(CppExpr *e) {
             }
             cpp_die(e->line, "array member '%s' is not supported yet", mname);
         }
+        if (TU->structs[sid].is_function_builtin || TU->structs[sid].is_packaged_task ||
+            TU->structs[sid].is_bind_builtin || TU->structs[sid].is_memfn_builtin) {
+            CppStruct *ms9 = &TU->structs[sid];
+            CppType bt9 = cpp_type_scalar(TY_VOID);
+            bt9.struct_id = sid;
+            bt9.template_param = -1;
+            CppType u64z9 = cpp_type_scalar(TY_U64);
+            CppType pt9 = cpp_type_scalar(TY_VOID);
+            pt9.ptr = 1;
+            if (!strcmp(mname, "operator()")) {
+                if (ms9->is_bind_builtin)
+                    return bind_invoke(addr, &bt9, e->args, e->nargs, e->line);
+                if (ms9->is_memfn_builtin)
+                    return mem_fn_invoke(addr, &bt9, e->args, e->nargs, e->line);
+                if (ms9->is_packaged_task)
+                    return packaged_invoke(addr, &bt9, e->args, e->nargs, e->line);
+                return function_invoke(addr, &bt9, e->args, e->nargs, e->line);
+            }
+            if (!strcmp(mname, "valid") && ms9->is_packaged_task && e->nargs == 0) {
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                        load_at(add_off(addr, 16), &u64z9, 0), const_int(0), 0),
+                                  cpp_type_scalar(TY_BOOL));
+            }
+            if (!strcmp(mname, "get_future") && ms9->is_packaged_task && e->nargs == 0) {
+                int psid9 = ms9->fields[1].type.struct_id;
+                CppFunction *gm9 = psid9 >= 0 ? find_method_full(psid9, "get_future", NULL, 0, 0, NULL) : NULL;
+                if (!gm9) cpp_die(e->line, "packaged_task::get_future: no promise");
+                uint16_t w9 = call_method_fn_sid(gm9, add_off(addr, 48), NULL, 0, e->line, psid9);
+                return wrap_call_result(gm9, w9, e->line);
+            }
+            if (!strcmp(mname, "reset") && e->nargs == 0) {
+                if (ms9->is_packaged_task) {
+                    int psid9 = ms9->fields[1].type.struct_id;
+                    if (psid9 >= 0 && struct_has_dtor(psid9, 0))
+                        emit_dtor_chain(psid9, add_off(addr, 48), e->line, 0);
+                    zero_fill(addr, cpp_type_size(&bt9), e->line);
+                    if (psid9 >= 0) {
+                        CppFunction *dctor9 = find_default_ctor(psid9);
+                        if (dctor9 && dctor9->defined)
+                            (void)call_method_fn(dctor9, add_off(addr, 48), NULL, 0, e->line);
+                    }
+                } else {
+                    zero_fill(addr, 48, e->line);
+                }
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+            if (!strcmp(mname, "swap") && e->nargs == 1) {
+                CppValue ov9 = lower_expr(e->args[0]);
+                uint16_t oaddr9 = ov9.lvalue ? ov9.addr : ov9.wire;
+                function_swap_blocks(addr, oaddr9, cpp_type_size(&bt9), e->line);
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+            if (!strcmp(mname, "target_type") && !ms9->is_packaged_task && e->nargs == 0) {
+                CppType tt9 = cpp_type_scalar(TY_VOID);
+                tt9.struct_id = cpp_make_typeinfo_struct_for();
+                tt9.ptr = 1;
+                tt9.template_param = -1;
+                uint16_t tw9 = load_at(add_off(addr, 32), &pt9, 0);
+                if (noemit > 0) tw9 = const_int(0);
+                return make_value(tw9, tt9);
+            }
+            if (!strcmp(mname, "target") && !ms9->is_packaged_task && callee->ntpl > 0) {
+                CppType want9 = callee->tpl_args[0];
+                uint16_t tag9 = load_at(add_off(addr, 40), &u64z9, 0);
+                uint16_t data9 = load_at(addr, &pt9, 0);
+                uint16_t eq9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag9,
+                                    const_int(type_tag_of_fwd(&want9)), 0);
+                uint16_t w9 = node(OP_MUL, FLAG_PURE, 0, data9, eq9, 0);
+                CppType rt9 = want9;
+                rt9.is_ref = 0;
+                rt9.ref_kind = 0;
+                rt9.ptr++;
+                return make_value(w9, rt9);
+            }
+            cpp_die(e->line, "unsupported std::function/packaged_task member '%s'", mname);
+        }
         int mowner = -1;
         CppFunction *method = NULL;
         /* Explicit template arguments (obj.f<double>()) can only be
@@ -11671,6 +13120,20 @@ static CppValue lower_call(CppExpr *e) {
             CppValue pv = lower_expr(callee);
             noemit = saved_noemit;
             if (type_is_class(&pv.type)) {
+                if (type_is_bind_builtin(&pv.type) || type_is_memfn_builtin(&pv.type)) {
+                    CppValue fv = lower_expr(callee);
+                    uint16_t faddr = fv.lvalue ? fv.addr : fv.wire;
+                    if (type_is_bind_builtin(&pv.type))
+                        return bind_invoke(faddr, &pv.type, e->args, e->nargs, e->line);
+                    return mem_fn_invoke(faddr, &pv.type, e->args, e->nargs, e->line);
+                }
+                if (type_is_function_or_packaged(&pv.type)) {
+                    CppValue fv = lower_expr(callee);
+                    uint16_t faddr = fv.lvalue ? fv.addr : fv.wire;
+                    if (type_is_packaged_task_t(&pv.type))
+                        return packaged_invoke(faddr, &pv.type, e->args, e->nargs, e->line);
+                    return function_invoke(faddr, &pv.type, e->args, e->nargs, e->line);
+                }
                 CppType argt9[128];
                 for (int i = 0; i < e->nargs; i++) {
                     noemit++;
@@ -12433,12 +13896,19 @@ static CppValue lower_call(CppExpr *e) {
             if (v.type.struct_id >= 0 && !v.lvalue)
                 cpp_die(e->line, "passing structs to C functions is not supported yet");
             wires[i] = rvalue_of(v);
-            /* varargs promotion for known printf-family */
+            /* varargs promotion for known printf-family; float->double
+             * promotion for libm functions (double prototypes) */
             const KnownExtern *spec = known_find(plain);
-            if (spec && spec->variadic && i >= spec->fixed) {
+            if (spec && ((t.base == TY_F32 && type_is_float(&t) &&
+                          (spec->ret == TY_F64 || (spec->variadic && i >= spec->fixed))) ||
+                         (spec->ret == TY_F64 && t.ptr == 0 && !t.is_ref &&
+                          type_is_integral(&t)))) {
+                CppType prom = cpp_type_scalar(TY_F64);
+                wires[i] = convert_wire(wires[i], &t, &prom, e->line);
+                t = prom;
+            } else if (spec && spec->variadic && i >= spec->fixed) {
                 CppType prom = t;
-                if (t.base == TY_F32 && type_is_float(&t)) prom = cpp_type_scalar(TY_F64);
-                else if (t.ptr == 0 && t.base != TY_I64 && t.base != TY_U64 && t.base != TY_F64)
+                if (t.ptr == 0 && t.base != TY_I64 && t.base != TY_U64 && t.base != TY_F64)
                     prom = cpp_type_scalar(type_is_unsigned(&t) ? TY_U32 : TY_I32);
                 wires[i] = convert_wire(wires[i], &t, &prom, e->line);
                 t = prom;
@@ -13881,6 +15351,19 @@ static CppValue lower_expr(CppExpr *e) {
                 r = make_value(cw, l.type);
             }
         }
+        if ((e->op == TOP_EQ || e->op == TOP_NE) &&
+            ((type_is_function_or_packaged(&l.type) && r.type.is_nullptr_t) ||
+             (type_is_function_or_packaged(&r.type) && l.type.is_nullptr_t))) {
+            CppValue fv9 = type_is_function_or_packaged(&l.type) ? l : r;
+            uint16_t a9 = fv9.lvalue ? fv9.addr : fv9.wire;
+            CppType u64z9 = cpp_type_scalar(TY_U64);
+            uint16_t kind9 = load_at(add_off(a9, 16), &u64z9, 0);
+            uint16_t isnull9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind9, const_int(0), 0);
+            uint16_t res9 = e->op == TOP_EQ
+                                ? isnull9
+                                : node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, kind9, const_int(0), 0);
+            return make_value(res9, cpp_type_scalar(TY_BOOL));
+        }
         if ((l.type.struct_id >= 0 && l.type.ptr == 0) ||
             (r.type.struct_id >= 0 && r.type.ptr == 0)) {
             if (noemit > 0)
@@ -13963,6 +15446,14 @@ static CppValue lower_expr(CppExpr *e) {
                 return make_value(naddr, pv.type);
             }
             if (type_is_class(&pv.type)) {
+                if (e->op == TOP_BANG && type_is_function_or_packaged(&pv.type)) {
+                    CppValue ov9 = lower_expr(e->a);
+                    uint16_t a9 = ov9.lvalue ? ov9.addr : ov9.wire;
+                    CppType u64z9 = cpp_type_scalar(TY_U64);
+                    uint16_t kind9 = load_at(add_off(a9, 16), &u64z9, 0);
+                    return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, kind9, const_int(0), 0),
+                                      cpp_type_scalar(TY_BOOL));
+                }
                 const char *opname =
                     e->op == TOP_MINUS ? "operator-" : e->op == TOP_PLUS ? "operator+" :
                     e->op == TOP_BANG ? "operator!" : e->op == TOP_TILDE ? "operator~" :
@@ -14269,6 +15760,14 @@ static CppValue lower_expr(CppExpr *e) {
                 return make_value(lv.addr, lt);
             }
             CppValue rv = lower_expr(e->b);
+            if (type_is_function_or_packaged(&lt)) {
+                CppExpr *one9[1] = {e->b};
+                if (type_is_packaged_task_t(&lt))
+                    packaged_construct_into(lv.addr, &lt, one9, 1, e->line);
+                else
+                    function_construct_into(lv.addr, &lt, one9, 1, e->line);
+                return make_value(lv.addr, lt);
+            }
             if (type_is_smart_ptr(&lt)) {
                 smart_assign(lv.addr, &lt, rv, e->b, e->line);
                 return make_value(lv.addr, lt);
@@ -14543,6 +16042,13 @@ static CppValue lower_expr(CppExpr *e) {
             zero_fill(addr, sz, e->line);
             if (type_is_smart_ptr(&e->type)) {
                 smart_construct(addr, &e->type, cargs, ncargs, e->line);
+                return make_value(addr, e->type);
+            }
+            if (type_is_function_or_packaged(&e->type)) {
+                if (type_is_packaged_task_t(&e->type))
+                    packaged_construct_into(addr, &e->type, cargs, ncargs, e->line);
+                else
+                    function_construct_into(addr, &e->type, cargs, ncargs, e->line);
                 return make_value(addr, e->type);
             }
             if (ctor && ctor->is_ctor) {
@@ -15289,6 +16795,11 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         return;
     }
     if (type.is_auto) {
+        if (!cd->init && cd->nctor_args == 1 && cd->ctor_args) {
+            /* direct-initialisation form: auto x(expr) */
+            cd->init = cd->ctor_args[0];
+            cd->nctor_args = -1;
+        }
         if (!cd->init) cpp_die(line, "'auto' variable requires an initializer");
         if (cd->init->kind == CE_INITLIST) {
             CppType et = cpp_type_scalar(TY_I64);
@@ -15467,6 +16978,27 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                 store_at(add_off(addr, 8), &pt9, 0, rvalue_of(av));
             }
             for (int ai = 0; ai < cd->nctor_args; ai++) (void)lower_expr(cd->ctor_args[ai]);
+            return;
+        }
+        if (type_is_function_or_packaged(&type)) {
+            zero_fill(addr, sz, line);
+            if (type_is_packaged_task_t(&type)) {
+                if (cd->nctor_args >= 0)
+                    packaged_construct_into(addr, &type, cd->ctor_args, cd->nctor_args, line);
+                else if (cd->init) {
+                    CppExpr *one9[1] = {cd->init};
+                    packaged_construct_into(addr, &type, one9, 1, line);
+                } else
+                    packaged_construct_into(addr, &type, NULL, 0, line);
+            } else {
+                if (cd->nctor_args >= 0)
+                    function_construct_into(addr, &type, cd->ctor_args, cd->nctor_args, line);
+                else if (cd->init) {
+                    CppExpr *one9[1] = {cd->init};
+                    function_construct_into(addr, &type, one9, 1, line);
+                } else
+                    function_construct_into(addr, &type, NULL, 0, line);
+            }
             return;
         }
         if (type_is_smart_ptr(&type)) {
@@ -15837,6 +17369,8 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                 if (!converted) {
                     uint16_t src = iv.lvalue ? iv.addr : iv.wire;
                     node(OP_MEM_BLOCK, 0, 0, addr, src, (int32_t)sz);
+                    if (type_is_bind_builtin(&type))
+                        function_deep_copy_into(addr, addr, line);
                     if (src_lvalue) {
                         if (sp_rhs_is_move(init))
                             deep_smart_zero(&type, src, 0);
@@ -16218,8 +17752,17 @@ static void lower_stmt(CppStmt *s) {
                 while (root9->kind == CE_MEMBER) root9 = root9->a;
                 if (root9->kind == CE_IDENT || root9->kind == CE_SCOPE_IDENT) {
                     CppVar *lv9 = var_lookup_scoped(root9->name);
-                    if (lv9 && !lv9->is_global)
-                        deep_smart_zero(&cur_ret, src, 0);
+                    if (lv9 && !lv9->is_global) {
+                        if (type_is_function_builtin(&cur_ret) ||
+                            type_is_packaged_task_t(&cur_ret)) {
+                            CppType u64z9 = cpp_type_scalar(TY_U64);
+                            store_at(add_off(src, 16), &u64z9, 0, const_int(0));
+                            if (type_is_packaged_task_t(&cur_ret))
+                                deep_smart_zero(&cur_ret, src, 0);
+                        } else {
+                            deep_smart_zero(&cur_ret, src, 0);
+                        }
+                    }
                 }
             }
             emit_return_dtors(s->line);
@@ -16853,6 +18396,11 @@ static void lower_function(CppFunction *fn) {
                                                      ci->nargs, ci->args, 0);
                     if (ctor && ctor->is_ctor && (ctor->defined || ctor->defaulted)) {
                         (void)call_method_fn(ctor, dest, ci->args, ci->nargs, 0);
+                    } else if (ci->nargs == 1 && type_is_function_or_packaged(&field->type)) {
+                        if (type_is_packaged_task_t(&field->type))
+                            packaged_construct_into(dest, &field->type, ci->args, 1, 0);
+                        else
+                            function_construct_into(dest, &field->type, ci->args, 1, 0);
                     } else if (ci->nargs == 1 && type_is_smart_ptr(&field->type) &&
                                at9[0].struct_id >= 0 && type_is_smart_ptr(&at9[0])) {
                         store_init(dest, &field->type, ci->args[0], 0);
@@ -17309,6 +18857,8 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
     (void)path;
     TU = tu;
     n_typeinfo_cache = 0;
+    n_fn_destroy = 0;
+    n_fn_copy = 0;
     {
         CppType ht = cpp_type_scalar(TY_I64);
         exc_head_off = alloc_global_storage("__cf_exc_head", &ht, NULL, 0, false);

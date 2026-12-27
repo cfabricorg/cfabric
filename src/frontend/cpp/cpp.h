@@ -93,6 +93,12 @@ typedef struct CppStruct {
     bool from_incomplete_proto; /* instantiated while the prototype was
                                    only forward-declared (empty): dedup
                                    must supersede it once defined */
+    bool is_function_builtin;   /* std::function<sig> maker */
+    bool is_packaged_task;      /* std::packaged_task<sig> maker */
+    bool is_bind_builtin;       /* std::bind result maker */
+    bool is_memfn_builtin;      /* std::mem_fn result maker */
+    int aux_int;                /* bind placeholder mask / mem_fn member value */
+    int builtin_fn_sig;         /* fn-sig index + 1 for the above */
     int tpl_template;      /* template index if this is a concrete instantiation */
     int ntpl_args;
     CppType tpl_args[16];
