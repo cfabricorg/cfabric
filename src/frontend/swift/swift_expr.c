@@ -7750,8 +7750,11 @@ SwVal sw_unary(SwiftParser *p) {
 /* Swift reverses direction for negative counts and saturates oversized
  * shifts. Mask the hardware count even when the result will be discarded. */
 static SwVal sw_shift(SwiftParser *p, SwVal value, SwVal count, int left, int line) {
-    int uns = value.type >= 0 && p->types[value.type].kind == SW_T_UINT64;
-    int count_uns = count.type >= 0 && p->types[count.type].kind == SW_T_UINT64;
+    SwTKind kind = value.type >= 0 ? p->types[value.type].kind : SW_T_INT;
+    SwTKind rhs = count.type >= 0 ? p->types[count.type].kind : SW_T_INT;
+    int uns = kind == SW_T_UINT64 || kind == SW_T_UINT32 || kind == SW_T_UINT8;
+    int count_uns = rhs == SW_T_UINT64 || rhs == SW_T_UINT32 || rhs == SW_T_UINT8;
+    int width = kind == SW_T_UINT32 ? 32 : kind == SW_T_UINT8 ? 8 : 64;
     if ((!uns && value.type != SW_TYPE_INT) || (!count_uns && count.type != SW_TYPE_INT))
         sw_die(line, "shift requires integer operands");
     uint16_t x = value.w[0], n = count.w[0], zero = sw_const(0);
@@ -7759,9 +7762,11 @@ static SwVal sw_shift(SwiftParser *p, SwVal value, SwVal count, int left, int li
         sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, n, zero, WIRE_NONE, 0);
     uint16_t opposite = sw_node(OP_SUB, FLAG_PURE, 0, zero, n, WIRE_NONE, 0);
     uint16_t mag = sw_node(OP_MUX, FLAG_PURE, 0, opposite, n, neg, 0);
-    uint16_t large = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, mag, sw_const(64), WIRE_NONE, 0);
-    uint16_t amount = sw_node(OP_AND, FLAG_PURE, 0, mag, sw_const(63), WIRE_NONE, 0);
+    uint16_t large = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, mag, sw_const(width), WIRE_NONE, 0);
+    uint16_t amount = sw_node(OP_AND, FLAG_PURE, 0, mag, sw_const(width - 1), WIRE_NONE, 0);
     uint16_t l = sw_node(OP_SHL, FLAG_PURE, 0, x, amount, WIRE_NONE, 0);
+    if (width < 64)
+        l = sw_node(OP_AND, FLAG_PURE, 0, l, sw_const(width == 8 ? UINT8_MAX : UINT32_MAX), WIRE_NONE, 0);
     uint16_t r = sw_node(uns ? OP_LSR : OP_ASR, FLAG_PURE, 0, x, amount, WIRE_NONE, 0);
     uint16_t sign = uns ? zero : sw_node(OP_ASR_IMM, FLAG_PURE, 63, x, WIRE_NONE, WIRE_NONE, 0);
     l = sw_node(OP_MUX, FLAG_PURE, 0, zero, l, large, 0);
