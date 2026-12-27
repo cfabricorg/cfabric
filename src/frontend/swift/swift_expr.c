@@ -3233,6 +3233,8 @@ SwVal sw_primary(SwiftParser *p) {
                 uint16_t base = sw_array_elem_addr(p, values.w[0], offset, line);
                 return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, size}};
             }
+            if (values.type >= 0 && (sw_is_array(p, values.type) || p->types[values.type].kind == SW_T_VALUE_ARRAY))
+                return (SwVal){.type = values.type, .n = 2, .w = {values.w[0], values.w[1]}};
             if (values.type < 0 || p->types[values.type].kind != SW_T_VALUES)
                 sw_die(line, "Array conversion requires dictionary values");
             return values;
