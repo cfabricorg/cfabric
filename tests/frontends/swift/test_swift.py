@@ -8928,6 +8928,25 @@ print(["z","ab","a"].sorted().joined(separator: ","))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_nested_constant():
+    source = r"""enum Outer {
+    private static let width = 8
+    struct Inner {
+        static func size() -> Int { width }
+        func add(_ width: Int) -> Int { width + 1 }
+    }
+}
+print(Outer.Inner.size())
+print(Outer.Inner().add(3))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12327,6 +12346,7 @@ def run_fast_tier(s2_cases):
     check_trim_charset()
     check_ternary_optional()
     check_natural_sort()
+    check_nested_constant()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

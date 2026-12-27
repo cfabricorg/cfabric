@@ -3871,6 +3871,19 @@ SwVal sw_primary(SwiftParser *p) {
                                            WIRE_NONE, WIRE_NONE, fn->core);
                 return (SwVal){.type = type, .n = 1, .w = {address}};
             }
+            const char *scope = sw_scope_name(p);
+            if (scope && strchr(scope, '.')) {
+                char owner[48];
+                snprintf(owner, sizeof(owner), "%s", scope);
+                char *dot;
+                while ((dot = strrchr(owner, '.'))) {
+                    *dot = 0;
+                    int type = sw_named_type(p, owner);
+                    if (type < 0) continue;
+                    SwStaticLet *item = sw_static_let(p, type, tok.text);
+                    if (item) return sw_static_value(p, item, line);
+                }
+            }
             sw_die(line, "unknown variable '%s'", tok.text);
         }
         if (plain->is_pending)
