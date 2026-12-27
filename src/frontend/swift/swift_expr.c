@@ -4307,11 +4307,17 @@ static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int lin
                    .w = {v.w[0], end, start}};
 }
 
-static SwVal sw_string_split(SwiftParser *p, SwVal s, int line) {
+static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) {
     sw_expect_sym(p, "(");
     uint16_t separator = WIRE_NONE, limit = WIRE_NONE, omit = WIRE_NONE;
     SwLexer predicate = {0};
-    if (!strcmp(p->lex.t.text, "whereSeparator")) {
+    SwVal delimiter = {0};
+    if (components) {
+        sw_expect_word(p, "separatedBy");
+        sw_expect_sym(p, ":");
+        delimiter = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        omit = sw_const(0);
+    } else if (!strcmp(p->lex.t.text, "whereSeparator")) {
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
@@ -4346,6 +4352,7 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int line) {
     else p->lex = look;
     uint16_t base = WIRE_NONE;
     if (!counting) {
+        if (components) s = sw_copy_aggregate_field(p, s, SW_TYPE_STRING, line);
         uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, s.w[1], sw_const(1), WIRE_NONE, 0);
         if (omit != WIRE_NONE) words = sw_node(OP_ADD, FLAG_PURE, 0, words, words, WIRE_NONE, 0);
         base = sw_field_arena_alloc_words(p, words, line);
@@ -4367,7 +4374,14 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int line) {
     sw_write_slot(cursor, after);
     SwVal scalar = {.n = 2, .w = {addr, width}};
     uint16_t match;
-    if (predicate.src) {
+    if (components) {
+        SwVal tail = sw_string_view(p, s, pos, s.w[1], SW_T_STRING, line);
+        uint16_t prefix = sw_string_has_affix(p, tail, delimiter, 0, line).w[0];
+        match = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, prefix,
+                        sw_compare(CC_NE, delimiter.w[1], sw_const(0)), WIRE_NONE, 0);
+        uint16_t skip = sw_node(OP_ADD, FLAG_PURE, 0, pos, delimiter.w[1], WIRE_NONE, 0);
+        sw_write_slot(cursor, sw_node(OP_MUX, FLAG_PURE, 0, skip, after, match, 0));
+    } else if (predicate.src) {
         SwLexer saved = p->lex;
         p->lex = predicate;
         match = sw_character_predicate(p, scalar, line);
@@ -4396,7 +4410,7 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int line) {
     sw_write_slot(start, sw_read_slot(cursor));
     sw_node(OP_BRZ, 0, 0, end, WIRE_NONE, WIRE_NONE, loop);
     if (counting) return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_read_slot(count)}};
-    int elem = sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
+    int elem = components ? SW_TYPE_STRING : sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
     return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, sw_read_slot(count)}};
 }
 
@@ -5188,8 +5202,8 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
-            !strcmp(field, "split")) {
-            v = sw_string_split(p, v, line);
+            (!strcmp(field, "split") || (p->imports_foundation && !strcmp(field, "components")))) {
+            v = sw_string_split(p, v, !strcmp(field, "components"), line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&

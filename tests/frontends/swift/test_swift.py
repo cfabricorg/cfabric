@@ -9033,6 +9033,23 @@ print(String(repeating: "", count: 100000).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_components():
+    source = r"""import Foundation
+var text = "::é::::a::"
+let parts = text.components(separatedBy: "::")
+text = "changed"
+print(parts.joined(separator: "/"))
+print("a".components(separatedBy: "").count)
+print("".components(separatedBy: ",").count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "/é//a/\n1\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12438,6 +12455,7 @@ def run_fast_tier(s2_cases):
     check_enum_factory()
     check_split_predicate()
     check_repeat_string()
+    check_string_components()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
