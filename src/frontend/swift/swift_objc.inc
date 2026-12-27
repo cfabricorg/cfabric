@@ -304,25 +304,30 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
         sw_die(line, "Data file access requires native macOS");
     if (data) sw_expect_sym(p, "(");
     SwVal file = sw_file_argument(p, data ? "to" : "contentsOf", line);
+    uint16_t options = sw_const(0);
     if (text) {
+        if (data) {
+            sw_expect_sym(p, ",");
+            sw_foundation_label(p, "atomically");
+            options = sw_bool_wire(p, sw_expr(p, 1), "atomically", line);
+        }
         sw_expect_sym(p, ",");
         sw_foundation_label(p, "encoding");
         sw_expect_sym(p, ".");
         sw_expect_word(p, "utf8");
     }
-    int atomic = 0;
-    if (data && sw_accept_sym(p, ",")) {
+    if (data && !text && sw_accept_sym(p, ",")) {
         sw_foundation_label(p, "options");
         int list = sw_accept_sym(p, "[");
         sw_expect_sym(p, ".");
         sw_expect_word(p, "atomic");
         if (list) sw_expect_sym(p, "]");
-        atomic = 1;
+        options = sw_const(1);
     }
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t cls = sw_objc_lookup(p, "objc_getClass", text ? "NSString" : "NSData");
-    uint16_t args[] = {sw_foundation_file_url(p, file, line), sw_const(text ? 4 : atomic), sw_const(0)};
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", text && !data ? "NSString" : "NSData");
+    uint16_t args[] = {sw_foundation_file_url(p, file, line), text && !data ? sw_const(4) : options, sw_const(0)};
     if (data) {
         uint16_t bytes[] = {sw_packed_bytes(p, *data, 0, line), data->w[1]};
         uint16_t obj = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);

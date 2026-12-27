@@ -5899,6 +5899,10 @@ SwVal sw_postfix(SwiftParser *p) {
              !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
              !strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
+            if (p->imports_foundation && !strcmp(field, "write")) {
+                v = sw_data_file(p, &v, 1, line);
+                continue;
+            }
             if (!strcmp(field, "insert")) {
                 if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
                     !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))

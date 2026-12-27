@@ -209,6 +209,9 @@ try! FileManager.default.createDirectory(at: url.deletingLastPathComponent(), wi
 let missing = try? Data(contentsOf: url)
 print(missing == nil)
 let bytes = try! Data(contentsOf: URL(fileURLWithPath: "ROOT/input"))
+let note = URL(fileURLWithPath: "ROOT/note")
+let atomic = true
+try! "café🌍".write(to: note, atomically: atomic, encoding: .utf8)
 let staging = URL(fileURLWithPath: "ROOT/staging")
 let copy = URL(fileURLWithPath: "ROOT/copy")
 try! bytes.write(to: staging, options: .atomic)
@@ -221,12 +224,14 @@ print(saved == bytes)
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
         output = path / "nested/file"
+        assert (path / "note").read_text() == "café🌍"
         assert output.read_bytes() == payload
         output.unlink()
         exe = path / "files"
         built = compiler("-o", exe, "--lang=swift", "-e", source)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+        assert (path / "note").read_text() == "café🌍"
         assert output.read_bytes() == payload
 
 
