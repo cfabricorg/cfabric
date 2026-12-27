@@ -626,6 +626,19 @@ typedef struct {
     bool is_auto;
 } SpecFlags;
 
+static void skip_template_args(void) {
+    /* cursor at '<' */
+    int depth = 0;
+    while (cur()->kind != TOP_EOF) {
+        if (cur()->kind == TOP_LT) depth++;
+        else if (cur()->kind == TOP_GT) depth--;
+        else if (cur()->kind == TOP_RSHIFT) depth -= 2;
+        advance();
+        if (depth <= 0) return;
+    }
+    cpp_die(cur()->line, "unterminated template argument list");
+}
+
 static void skip_balanced(int open_kind, int close_kind) {
     int depth = 0;
     while (cur()->kind != TOP_EOF) {
@@ -968,7 +981,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (td) { t = td->type; seen = true; continue; }
             /* std::string / std::vector<T> / ...: mark unsupported sentinel;
              * consume any template argument list. */
-            if (cur()->kind == TOP_LT) skip_balanced(TOP_LT, TOP_GT);
+            if (cur()->kind == TOP_LT) skip_template_args();
             t.base = 0xFFFE;
             seen = true;
             continue;
@@ -979,6 +992,33 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             advance();
             seen = true;
             continue;
+        }
+        /* known STL names imported by `using namespace std;` */
+        {
+            static const char *stl_names[] = {
+                "vector", "string", "wstring", "map", "set", "unordered_map",
+                "unordered_set", "list", "deque", "queue", "stack", "pair",
+                "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
+                "ostream", "istream", "iostream", "stringstream", "fstream",
+                "ifstream", "ofstream", "function", "optional", "variant",
+                NULL
+            };
+            bool is_stl = false;
+            for (int i = 0; stl_names[i]; i++)
+                if (!strcmp(w, stl_names[i])) is_stl = true;
+            if (is_stl && tok_at(1)->kind == TOP_LT) {
+                advance(); /* name */
+                skip_template_args();
+                t.base = 0xFFFE;
+                seen = true;
+                continue;
+            }
+            if (is_stl && !seen) {
+                advance();
+                t.base = 0xFFFE;
+                seen = true;
+                continue;
+            }
         }
         CppTypedef *td = typedef_find(w);
         if (td) {

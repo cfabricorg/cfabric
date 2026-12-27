@@ -785,10 +785,11 @@ CppTok cpp_next_token(void) {
                     while (isdigit((unsigned char)*f->p)) f->p++;
                 } else f->p = save;
             }
-            if (*f->p == 'f' || *f->p == 'F' || *f->p == 'l' || *f->p == 'L') {
-                if (*f->p == 'f' || *f->p == 'F') is_float = true;
+            if (*f->p == 'f' || *f->p == 'F') is_float = true;
+            for (int si = 0; si < 3 && (*f->p == 'u' || *f->p == 'U' || *f->p == 'l' ||
+                                       *f->p == 'L' || *f->p == 'f' || *f->p == 'F');
+                 si++)
                 f->p++;
-            }
             char buf[128];
             size_t blen = (size_t)(f->p - start) < sizeof(buf) - 1
                               ? (size_t)(f->p - start) : sizeof(buf) - 1;

@@ -1015,6 +1015,8 @@ static int extern_for_function(CppFunction *fn) {
     ex->param_offset = cf_reserve_param_types(fn->nparams > 0 ? fn->nparams : 1);
     for (int i = 0; i < fn->nparams; i++) {
         CppType pt = fn->params[i].type;
+        if (pt.base == 0xFFFE)
+            cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
         if (pt.is_ref) { pt.is_ref = 0; pt.ptr++; }
         else if (pt.ndims > 0) { pt.ndims = 0; pt.ptr++; }
         g_cf.param_types[ex->param_offset + i] = abi_type(&pt);
@@ -1142,6 +1144,7 @@ static void scan_operand(CppExpr *e) {
         fmt = io_format_for(&t, true, &promoted);
         if (!fmt) cpp_die(e->line, "stream input of this type is not supported yet");
         if (t.base == TY_F32) fmt = "%f";
+        else if (t.base == TY_F64) fmt = "%lf";
         arg = lv.addr;
     }
     uint16_t fmtw = str_addr(fmt, strlen(fmt));
@@ -2010,6 +2013,8 @@ static void register_function_core(CppFunction *fn) {
     c->is_defined = fn->defined;
     c->is_variadic = fn->variadic;
     bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
+    if (fn->ret.base == 0xFFFE)
+        cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
     if (is_main) {
         if (g_cf.main_core_id >= 0 && g_cf.main_core_id != id)
             cpp_die(0, "cpp: multiple definitions of 'main'");
@@ -2026,6 +2031,8 @@ static void register_function_core(CppFunction *fn) {
     c->param_offset = cf_reserve_param_types(fn->nparams > 0 ? fn->nparams : 1);
     for (int i = 0; i < fn->nparams; i++) {
         CppType pt = fn->params[i].type;
+        if (pt.base == 0xFFFE)
+            cpp_die(0, "cpp: function '%s' uses an unsupported std type (mini-STL types arrive in a later phase)", fn->name);
         if (pt.is_ref) { pt.is_ref = 0; pt.ptr++; }
         else if (pt.ndims > 0) { pt.ndims = 0; pt.ptr++; }
         else if (pt.struct_id >= 0 && pt.ptr == 0 && fn->defined) {
@@ -2121,6 +2128,8 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
     for (int i = 0; i < tu->nglobal; i++) {
         CppGlobal *g = &tu->globals[i];
         CppType *type = &g->type;
+        if (type->base == 0xFFFE)
+            cpp_die(0, "cpp: global '%s' has an unsupported std type (mini-STL types arrive in a later phase)", g->name);
         if (type->ndims > 0 && type->dims[0] < 0) {
             if (g->init && g->init->kind == CE_INITLIST) type->dims[0] = g->init->nargs;
             else if (g->init && g->init->kind == CE_STR) type->dims[0] = (int32_t)g->init->slen + 1;

@@ -1205,6 +1205,7 @@ test-portable: all
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py
+	$(if $(filter cpp,$(FRONTENDS)),python3 tests/frontends/cpp/test_cpp.py)
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	$(if $(filter rust,$(FRONTENDS)),python3 tests/frontends/micro/test_microrust.py)
 	python3 tests/frontends/ts/test_ts.py

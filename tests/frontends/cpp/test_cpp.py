@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""The C++ frontend (direct IR), end to end.
+
+Each case is compiled and run by CFabric and, when a host C++ compiler is
+available, differentially against it. Unsupported constructs must fail
+with a diagnostic naming the phase that will support them.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CFABRIC = ROOT / "cfabric"
+HOST_CXX = shutil.which("g++") or shutil.which("clang++") or shutil.which("c++")
+
+CASES = [
+    ("hello",
+     '#include <iostream>\nusing namespace std;\n'
+     'int main() { cout << "hello " << 42 << endl; return 0; }\n',
+     "", "hello 42\n", 0),
+    ("control",
+     '#include <iostream>\nint main() {\n'
+     '  int s = 0;\n'
+     '  for (int i = 1; i <= 4; i++) s += i;\n'
+     '  int j = 0; do { j++; } while (j < 3);\n'
+     '  int sw = 0; switch (s) { case 10: sw = 1; break; default: sw = 2; break; }\n'
+     '  std::cout << s << " " << (j == 3 ? 7 : 9) << " " << sw << std::endl;\n'
+     '  return 0; }\n',
+     "", "10 7 1\n", 0),
+    ("overloads",
+     '#include <iostream>\n'
+     'int f(int x) { return x + 1; }\n'
+     'int f(int x, int d) { return x + d; }\n'
+     'double f(double x) { return x * 2.0; }\n'
+     'int g(int x, int d = 10) { return x + d; }\n'
+     'int fact(int n) { return n <= 1 ? 1 : n * fact(n - 1); }\n'
+     'int main() { std::cout << f(1) << " " << f(1, 2) << " " << f(1.5) '
+     '<< " " << g(1) << " " << fact(5) << std::endl; return 0; }\n',
+     "", "2 3 3 11 120\n", 0),
+    ("refs-pointers",
+     '#include <iostream>\n'
+     'void bump(int &r) { r += 5; }\n'
+     'int main() {\n'
+     '  int x = 1; bump(x);\n'
+     '  int a[3] = {4, 5, 6};\n'
+     '  int *p = a;\n'
+     '  char msg[] = "hi";\n'
+     '  int *q = new int(7);\n'
+     '  std::cout << x << " " << *(p + 1) << " " << msg << " " << *q << std::endl;\n'
+     '  delete q;\n'
+     '  return x == 6 && a[2] == 6 ? 0 : 1; }\n',
+     "", "6 5 hi 7\n", 0),
+    ("struct-enum-globals",
+     '#include <iostream>\n'
+     '#define SQ(x) ((x) * (x))\n'
+     'enum E { A, B = 5 };\n'
+     'struct P { int x; int y; };\n'
+     'int shared = 3;\n'
+     'namespace mine { int twice(int v) { return v * 2; } }\n'
+     'int main() {\n'
+     '  P p; p.x = SQ(2); p.y = mine::twice(B);\n'
+     '  std::cout << p.x << " " << p.y << " " << shared << std::endl;\n'
+     '  return p.x == 4 && p.y == 10 ? 0 : 1; }\n',
+     "", "4 10 3\n", 0),
+    ("cin",
+     '#include <iostream>\n'
+     'int main() { int a; double d; std::cin >> a >> d; '
+     'std::cout << a + 1 << " " << d << std::endl; return 0; }\n',
+     "41 2.5\n", "42 2.5\n", 0),
+    ("c-library",
+     '#include <cstdio>\n#include <cstring>\n#include <cstdlib>\n'
+     'int main() {\n'
+     '  char buf[16];\n'
+     '  std::strcpy(buf, "abc");\n'
+     '  printf("%zu %d %d\\n", std::strlen(buf), std::atoi("17") + 1, 1 ? 5 : 6);\n'
+     '  return 0; }\n',
+     "", "3 18 5\n", 0),
+    ("floats-bool",
+     '#include <iostream>\n'
+     'int main() {\n'
+     '  double d = 1.5 * 2.0 + 0.5;\n'
+     '  bool b = d > 3.0;\n'
+     '  std::cout << d << " " << b << " " << (int)d << std::endl;\n'
+     '  return b ? 0 : 1; }\n',
+     "", "3.5 1 3\n", 0),
+]
+
+FAIL_CASES = [
+    ("member-function",
+     'struct S { int f() { return 1; } };\nint main() { S s; return s.f(); }\n',
+     "member functions are not supported yet"),
+    ("template",
+     'template <typename T> T id(T v) { return v; }\nint main() { return id(1); }\n',
+     "templates are not supported yet"),
+    ("exceptions",
+     'int main() { try { return 1; } catch (...) { return 2; } }\n',
+     "exceptions"),
+]
+
+
+def run(cmd, inp, timeout=60):
+    return subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout)
+
+
+def check_case(name, src, inp, expected_out, expected_exit, tmp):
+    path = tmp / f"{name}.cpp"
+    path.write_text(src)
+    # CFabric, JIT-run.
+    r = run([str(CFABRIC), str(path)], inp)
+    assert r.returncode == expected_exit, (name, "cfabric rc", r.returncode, r.stdout, r.stderr)
+    assert r.stdout == expected_out, (name, "cfabric stdout", r.stdout, expected_out)
+    # CFabric, native executable.
+    exe = tmp / f"{name}.exe"
+    r = run([str(CFABRIC), "-o", str(exe), str(path)], "")
+    assert r.returncode == 0, (name, "cfabric build", r.stderr)
+    r = run([str(exe)], inp)
+    assert r.returncode == expected_exit, (name, "exe rc", r.returncode, r.stdout)
+    assert r.stdout == expected_out, (name, "exe stdout", r.stdout, expected_out)
+    # Host compiler differential (when available).
+    if HOST_CXX:
+        hexe = tmp / f"{name}.host"
+        r = run([HOST_CXX, "-std=c++17", "-o", str(hexe), str(path)], "")
+        assert r.returncode == 0, (name, "host build", r.stderr)
+        r = run([str(hexe)], inp)
+        assert r.returncode == expected_exit, (name, "host rc", r.returncode)
+        assert r.stdout == expected_out, (name, "host stdout", r.stdout, expected_out)
+
+
+def main():
+    assert CFABRIC.is_file(), "run `make cfabric` first"
+    failures = 0
+    with tempfile.TemporaryDirectory(prefix="cf-cpp-") as td:
+        tmp = Path(td)
+        for name, src, inp, out, code in CASES:
+            try:
+                check_case(name, src, inp, out, code, tmp)
+                print(f"ok {name}")
+            except Exception as e:  # noqa: BLE001 - report and continue
+                failures += 1
+                print(f"FAIL {name}: {e}")
+        for name, src, needle in FAIL_CASES:
+            path = tmp / f"{name}.cpp"
+            path.write_text(src)
+            r = run([str(CFABRIC), str(path)], "")
+            try:
+                assert r.returncode != 0, (name, "expected failure", r.stdout)
+                assert needle in (r.stderr + r.stdout), (name, "diagnostic", r.stderr)
+                print(f"ok {name} (rejected)")
+            except Exception as e:  # noqa: BLE001
+                failures += 1
+                print(f"FAIL {name}: {e}")
+    if failures:
+        print(f"{failures} failure(s)")
+        return 1
+    print("all cpp frontend cases passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

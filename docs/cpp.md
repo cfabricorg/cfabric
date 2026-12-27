@@ -27,6 +27,28 @@ manual:
 Anything outside the implemented subset fails with a diagnostic naming the
 construct rather than emitting wrong code.
 
+## Status
+
+Implemented today (manual chapters 1–9 surface): types and operators,
+`cout`/`cin` chains (incl. `endl`), control flow, functions with
+overloading and default arguments, arrays and `char[]` strings, pointers,
+references, `enum`/`union`/`struct` data, `new`/`delete`, namespaces,
+macros, and C library calls (`printf`, `strlen`, `malloc`, …) by name.
+`make test-cpp` runs the differential suite (`tests/frontends/cpp/`).
+
+Not yet (fail closed, by design): member functions and constructors,
+templates/classes, exceptions, struct by-value parameters/returns,
+function pointers, rvalue references, VLAs, non-constant global
+initializers, and STL types beyond iostream. `cerr` currently shares the
+`printf` path (the harness compares combined stdout+stderr).
+
+Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
+sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
+25% of files): shard `0005` passes 9/52, `0004` 2/23; `0000`/`0001` are
+0% — their tests are dominated by member functions and `std::vector`,
+the next phases above. Shards `0009`–`0011` are entirely OpenMP-marked
+and skipped by the runner.
+
 ## Measurement
 
 The [Fujitsu compiler-test-suite](https://github.com/fujitsu/compiler-test-suite)
