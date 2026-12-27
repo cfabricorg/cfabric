@@ -3112,6 +3112,48 @@ print(job.count)
     r = compiler("--lang=swift", "-e", invalid)
     assert r.returncode != 0, r.stdout
 
+def check_class_children():
+    source = r"""final class Parent {
+    let child = Child()
+    let state = State()
+}
+final class Child {
+    var count = 0
+}
+struct State {
+    var initial = 2
+}
+let first = Parent()
+let second = Parent()
+print(first.child === second.child, first.state.initial)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false 2\n", (r.stdout, r.stderr)
+
+
+def check_class_actor():
+    if sys.platform != "darwin":
+        return
+    source = r"""final class Owner {
+    let counter = Counter()
+}
+actor Counter {
+    var count = 0
+    func next() -> Int {
+        count += 1
+        return count
+    }
+}
+let first = Owner()
+let second = Owner()
+print(await first.counter.next())
+print(await second.counter.next())
+print(await first.counter.next())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n1\n2\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6188,6 +6230,8 @@ def run_fast_tier(s2_cases):
     check_optional_field()
     check_keyed_signature()
     check_async_default()
+    check_class_children()
+    check_class_actor()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

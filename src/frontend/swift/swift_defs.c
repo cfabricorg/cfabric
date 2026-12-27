@@ -3151,6 +3151,22 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
             fields[i].type = sw_parse_type(p);
             continue;
         }
+        if (sw_is_class(p, owner) && p->lex.t.kind == SW_ID) {
+            SwClass *cd = &p->classes[p->types[owner].ref];
+            int type = sw_named_type(p, p->lex.t.text);
+            if (!sw_is_actor(p, type) && !sw_is_class(p, type) && !sw_is_struct(p, type))
+                sw_die(sites[i].line, "expected a class, actor or struct constructor '%s'", p->lex.t.text);
+            if (fields[i].type >= 0 && fields[i].type != type)
+                sw_die(sites[i].line, "class field initializer type mismatch");
+            fields[i].type = type;
+            if (sw_is_actor(p, type)) {
+                if (!fields[i].is_let) sw_die(sites[i].line, "child actor handles require let");
+            } else {
+                if (g_cf.core_count >= MAX_CORES) sw_die(sites[i].line, "too many field initializers");
+                cd->field_core[i] = g_cf.core_count++;
+            }
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && sw_is_actor(p, owner)) {
             SwActor *ac = &p->actors[p->types[owner].ref];
             int type = sw_named_type(p, p->lex.t.text);
@@ -3404,6 +3420,13 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
+    } else if (cd && p->lex.t.kind == SW_ID) {
+        cd->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        cd->default_mask |= 1u << fi;
+        return type;
     } else {
         sw_die(line, "unsupported %s field initializer", ac ? "actor" : "class");
     }
@@ -4804,6 +4827,11 @@ void sw_class_functions(SwiftParser *p) {
             int fi = sw_class_field_index(cd, field.text);
             if (fi >= 0 && cd->field_core[fi]) {
                 sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
+            } else if (fi >= 0 && sw_is_actor(p, cd->fields[fi].type) && (cd->default_mask & (1u << fi))) {
+                if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
+                sw_expect_sym(p, "=");
+                sw_next(&p->lex);
+                sw_skip_parameters(p);
             } else (void)sw_reference_field_type(p, NULL, NULL, 0, field.line);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 int mi = sw_class_method_index(cd, field.text);

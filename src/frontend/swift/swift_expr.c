@@ -96,6 +96,9 @@ static uint16_t sw_make_lock(SwiftParser *p, int type, int line) {
     return sw_objc_send(p, "NSRecursiveLock", "new", cls, NULL, 0);
 }
 
+static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
+                                    SwVal *args, unsigned nargs, int line);
+
 static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
     if (cd->url_protocol) sw_die(line, "URLProtocol instance construction requires Foundation runtime dispatch");
     sw_check_class_isolation(p, cd, line);
@@ -133,7 +136,15 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
             continue;
         }
         uint16_t initial;
-        if (kind == SW_T_LOCK) initial = sw_make_lock(p, cd->fields[i].type, line);
+        if (kind == SW_T_ACTOR) {
+            SwActor *child = &p->actors[p->types[cd->fields[i].type].ref];
+            if (!p->in_top_level || child->next_construct >= child->ninstances)
+                sw_die(line, "class with actor fields requires a top-level construction site");
+            int id = child->next_construct++;
+            SwVal empty[1];
+            (void)sw_actor_initialize(p, child, id, empty, 0, line);
+            initial = sw_const(id);
+        } else if (kind == SW_T_LOCK) initial = sw_make_lock(p, cd->fields[i].type, line);
         else if (kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER)
             initial = sw_system_singleton(p, kind, line);
         else initial = sw_const(cd->defaults[i]);
@@ -1327,9 +1338,6 @@ void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id,
 }
 
 
-
-static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
-                                    SwVal *args, unsigned nargs, int line);
 
 static void sw_actor_publish_shared(SwiftParser *p, SwActor *ac, int id, int line) {
     for (int i = 0; i < ac->nfields; i++) {
