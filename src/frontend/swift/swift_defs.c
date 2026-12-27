@@ -2908,7 +2908,8 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
                 sw_die(line, "actor initializer protocol must inherit Sendable");
             }
             if (f == &ac->init && (type == SW_TYPE_BOOL || sw_is_actor(p, type))) continue;
-            if (p->types[type].kind == SW_T_URL || type == SW_TYPE_STRING) continue;
+            if (p->types[type].kind == SW_T_URL || type == SW_TYPE_STRING ||
+                p->types[type].kind == SW_T_VALUE_ARRAY) continue;
             /* Struct fields may still refer to later declarations. Validate
              * their payloads when the call is lowered after layout. */
             if (sw_is_struct(p, type) || sw_is_enum(p, type)) continue;

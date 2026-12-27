@@ -1079,6 +1079,21 @@ print(await r.run(9, emit: observe))
     r = compiler("--lang=swift", "-e", source.replace("{ _ in }", "{ _ in print(1) }"))
     assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
+def check_actor_messages():
+    source = """struct Message: Sendable { var text: String }
+actor Runtime {
+    func count(_ messages: [Message]) -> Int { messages.count }
+    func first(_ messages: [Message]) -> String { messages[0].text }
+}
+let r = Runtime()
+let messages: [Message] = [Message(text: "hello"), Message(text: "world")]
+print(await r.count(messages), await r.first(messages))
+print(await r.count([]))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 hello\n0\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4033,6 +4048,7 @@ def run_fast_tier(s2_cases):
     check_runtime_labels()
     check_shared_capacity()
     check_actor_noop()
+    check_actor_messages()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

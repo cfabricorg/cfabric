@@ -1052,26 +1052,38 @@ uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
 
 
 /* Only immutable payloads can be shared with a queued actor handler. */
-static int actor_value_type(SwiftParser *p, int type) {
+static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
+    if (type < 0) return 0;
+    /* A recursive model can contain an immutable array of itself. */
+    if (seen[type]) return 1;
+    seen[type] = 1;
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_UINT64: return 1;
     case SW_T_STRING: case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
-    case SW_T_OPTIONAL: return actor_value_type(p, p->types[type].inner);
+    case SW_T_VALUE_ARRAY:
+        if (g_cf.cli_flags & CLI_VERILOG) return 0;
+        /* fall through */
+    case SW_T_OPTIONAL: return sw_actor_payload(p, p->types[type].inner, seen);
     case SW_T_ENUM: {
         SwEnum *en = &p->enums[p->types[type].ref];
         for (int i = 0; i < en->ncases; i++)
             for (int j = 0; j < en->cases[i].nfields; j++)
-                if (!actor_value_type(p, en->cases[i].field_types[j])) return 0;
+                if (!sw_actor_payload(p, en->cases[i].field_types[j], seen)) return 0;
         return 1;
     }
     case SW_T_STRUCT: {
         SwStruct *sd = &p->structs[p->types[type].ref];
         for (int i = 0; i < sd->nfields; i++)
-            if (!actor_value_type(p, sd->fields[i].type)) return 0;
+            if (!sw_actor_payload(p, sd->fields[i].type, seen)) return 0;
         return 1;
     }
     default: return 0;
     }
+}
+
+static int actor_value_type(SwiftParser *p, int type) {
+    unsigned char seen[SW_MAX_TYPES] = {0};
+    return sw_actor_payload(p, type, seen);
 }
 
 int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
@@ -1144,6 +1156,8 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                ac->name, expected, nargs);
     unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
+        if (p->types[f->ptypes[i]].kind == SW_T_VALUE_ARRAY && !actor_value_type(p, f->ptypes[i]))
+            sw_die(line, "unsupported actor array argument payload");
         if ((sw_is_struct(p, f->ptypes[i]) || sw_is_enum(p, f->ptypes[i])) &&
             !actor_value_type(p, f->ptypes[i]))
             sw_die(line, "unsupported actor %s argument payload", sw_is_enum(p, f->ptypes[i]) ? "enum" : "struct");
@@ -1586,10 +1600,6 @@ SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line) {
 
 static SwVal sw_array_literal(SwiftParser *p, int context) {
     int line = p->lex.t.line;
-    if (p->in_actor_method)
-        sw_die(line, "arrays in actor methods are not in the S6a subset");
-    if (sw_actor_total_instances(p) > 0)
-        sw_die(line, "arrays and actors in one program are not in the S6a subset");
     sw_next(&p->lex);                       /* [ */
     if (sw_accept_sym(p, ":")) {
         sw_expect_sym(p, "]");
@@ -1649,6 +1659,10 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
                         (i * stride + j) * 8);
         return (SwVal){.type = type, .n = 2, .array_literal = 1, .w = {base, sw_const(n)}};
     }
+    if (p->in_actor_method)
+        sw_die(line, "arrays in actor methods are not in the S6a subset");
+    if (sw_actor_total_instances(p) > 0)
+        sw_die(line, "arrays and actors in one program are not in the S6a subset");
     int type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, n);
     uint32_t off = sw_array_alloc_site(p, n, "array literal", line);
     uint16_t base = sw_glob_addr(off);
