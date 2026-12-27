@@ -3070,6 +3070,40 @@ static int make_regex_struct(void) {
     return id;
 }
 
+/* match_results index iterator: {match_results *base; size_t idx} */
+static int make_match_iter_struct(CppType iter) {
+    char k1[128], name[320];
+    elem_key(&iter, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_match_iter_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_match_iter = true;
+    s->vec_elem = iter;
+    s->nfields = 2;
+    CppField *f0 = &s->fields[0];
+    memset(f0, 0, sizeof(*f0));
+    snprintf(f0->name, sizeof(f0->name), "%s", "_M_base");
+    f0->type = cpp_type_scalar(TY_VOID);
+    f0->type.ptr = 1;
+    f0->size = 8;
+    f0->offset = 0;
+    CppField *f1 = &s->fields[1];
+    memset(f1, 0, sizeof(*f1));
+    snprintf(f1->name, sizeof(f1->name), "%s", "_M_idx");
+    f1->type = cpp_type_scalar(TY_U64);
+    f1->size = 8;
+    f1->offset = 8;
+    s->align = 8;
+    s->size = 16;
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_match_iter_for(CppType iter) { return make_match_iter_struct(iter); }
+
 static int make_match_results_struct(CppType iter) {
     char k1[128], name[320];
     elem_key(&iter, k1, sizeof(k1));
@@ -3135,6 +3169,16 @@ static int make_match_results_struct(CppType iter) {
         snprintf(qn2, sizeof(qn2), "%s::const_reference", name);
         typedef_add(qn2, cref_t);
         typedef_add(qn, val_nc);
+        {
+            CppType mit = cpp_type_scalar(TY_VOID);
+            mit.struct_id = make_match_iter_struct(iter);
+            mit.template_param = -1;
+            char qn3[384];
+            snprintf(qn3, sizeof(qn3), "%s::iterator", name);
+            typedef_add(qn3, mit);
+            snprintf(qn3, sizeof(qn3), "%s::const_iterator", name);
+            typedef_add(qn3, mit);
+        }
     }
     return id;
 }

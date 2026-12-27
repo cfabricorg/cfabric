@@ -148,6 +148,7 @@ typedef struct CppStruct {
     bool is_regex;        /* builtin std::regex */
     bool is_regex_traits; /* builtin std::regex_traits */
     bool is_match_results;/* builtin std::match_results */
+    bool is_match_iter;   /* builtin match_results index iterator */
     bool is_sub_match;    /* builtin std::sub_match */
     bool is_enum_type;    /* enum type placeholder (syntax_option_type) */
     bool is_tuple;        /* builtin std::tuple (indexed fields) */

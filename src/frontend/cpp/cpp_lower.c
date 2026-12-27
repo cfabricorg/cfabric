@@ -527,7 +527,9 @@ static int vec_method_id(const char *name);
 static int find_vector_struct_by_elem(const CppType *elem);
 static bool try_member_ptr_value(CppExpr *operand, int64_t *out_val, CppType *out_type);
 static bool type_is_reviter(const CppType *t);
+static bool type_is_match_iter(const CppType *t);
 static uint16_t reviter_ptr_of(CppValue v, const CppType *elem);
+static CppValue build_match_submatch(uint16_t maddr, uint16_t iw, CppType iter_t, int line);
 static CppField *lookup_field(int sid, const char *name, int *owner_out,
                               uint32_t *off_out, int depth);
 static bool access_allowed(int owner, uint8_t access);
@@ -3212,34 +3214,11 @@ static CppValue lower_lvalue(CppExpr *e) {
             return make_lvalue(saddr, proxy_t);
         }
         if (base.type.struct_id >= 0 && TU->structs[base.type.struct_id].is_match_results) {
-            CppType uchart = str_elem_type();
             CppType u64z = cpp_type_scalar(TY_U64);
             uint16_t maddr2 = base.lvalue ? base.addr : base.wire;
             CppValue idx = lower_expr(e->b);
             uint16_t iw = convert_wire(rvalue_of(idx), &idx.type, &u64z, e->line);
-            {
-                uint16_t sobase = add_off(maddr2, 32);
-                uint16_t eobase = add_off(maddr2, 160);
-                uint16_t so = load_at(node(OP_ADD, FLAG_PURE, 0, sobase, scale_index(iw, 8), 0), &u64z, 0);
-                uint16_t eo = load_at(node(OP_ADD, FLAG_PURE, 0, eobase, scale_index(iw, 8), 0), &u64z, 0);
-                extern int cpp_make_sub_match_for(CppType iter);
-                CppType sub_t = cpp_type_scalar(TY_VOID);
-                sub_t.struct_id = cpp_make_sub_match_for(TU->structs[base.type.struct_id].vec_elem);
-                sub_t.template_param = -1;
-                uint32_t toff = stack_alloc(32, 8);
-                uint16_t taddr = stack_addr(toff);
-                zero_fill(taddr, 32, e->line);
-                CppType pt9 = cpp_type_scalar(TY_VOID);
-                pt9.ptr = 1;
-                uint16_t sdata = vec_load_data(maddr2, &uchart);
-                store_at(taddr, &pt9, 0, node(OP_ADD, FLAG_PURE, 0, sdata, so, 0));
-                store_at(add_off(taddr, 8), &pt9, 0, node(OP_ADD, FLAG_PURE, 0, sdata, eo, 0));
-                uint16_t matched9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, so, const_int(-1), 0);
-                CppType boolt9 = cpp_type_scalar(TY_BOOL);
-                store_at(add_off(taddr, 16), &boolt9, 0, matched9);
-                store_at(add_off(taddr, 24), &u64z, 0, so);
-                return make_lvalue(taddr, sub_t);
-            }
+            return build_match_submatch(maddr2, iw, TU->structs[base.type.struct_id].vec_elem, e->line);
         }
         if (type_is_smart_ptr(&base.type)) {
             CppType et2 = smart_elem_type(&base.type);
@@ -3358,6 +3337,15 @@ static CppValue lower_lvalue(CppExpr *e) {
             if (type_is_smart_ptr(&p.type)) {
                 CppType et = smart_elem_type(&p.type);
                 return make_lvalue(sp_load_ptr_field(rvalue_of(p)), et);
+            }
+            if (type_is_match_iter(&p.type)) {
+                uint16_t iaddr = p.lvalue ? p.addr : p.wire;
+                CppType u64z9 = cpp_type_scalar(TY_U64);
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                uint16_t mbase = load_at(iaddr, &pt9, 0);
+                uint16_t midx = load_at(add_off(iaddr, 8), &u64z9, 0);
+                return build_match_submatch(mbase, midx, TU->structs[p.type.struct_id].vec_elem, e->line);
             }
             if (type_is_reviter(&p.type)) {
                 const CppType *elem = &TU->structs[p.type.struct_id].vec_elem;
@@ -7172,6 +7160,38 @@ static uint16_t reviter_ptr_of(CppValue v, const CppType *elem) {
     uint16_t addr = v.lvalue ? v.addr : v.wire;
     CppType pt = vec_data_type(elem);
     return load_at(addr, &pt, 0);
+}
+
+static bool type_is_match_iter(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 &&
+           TU->structs[t->struct_id].is_match_iter;
+}
+
+/* sub_match temporary for match_results[idx] (maddr = match_results addr) */
+static CppValue build_match_submatch(uint16_t maddr, uint16_t iw, CppType iter_t, int line) {
+    CppType uchart = str_elem_type();
+    CppType u64z = cpp_type_scalar(TY_U64);
+    uint16_t sobase = add_off(maddr, 32);
+    uint16_t eobase = add_off(maddr, 160);
+    uint16_t so = load_at(node(OP_ADD, FLAG_PURE, 0, sobase, scale_index(iw, 8), 0), &u64z, 0);
+    uint16_t eo = load_at(node(OP_ADD, FLAG_PURE, 0, eobase, scale_index(iw, 8), 0), &u64z, 0);
+    extern int cpp_make_sub_match_for(CppType iter);
+    CppType sub_t = cpp_type_scalar(TY_VOID);
+    sub_t.struct_id = cpp_make_sub_match_for(iter_t);
+    sub_t.template_param = -1;
+    uint32_t toff = stack_alloc(32, 8);
+    uint16_t taddr = stack_addr(toff);
+    zero_fill(taddr, 32, line);
+    CppType pt9 = cpp_type_scalar(TY_VOID);
+    pt9.ptr = 1;
+    uint16_t sdata = vec_load_data(maddr, &uchart);
+    store_at(taddr, &pt9, 0, node(OP_ADD, FLAG_PURE, 0, sdata, so, 0));
+    store_at(add_off(taddr, 8), &pt9, 0, node(OP_ADD, FLAG_PURE, 0, sdata, eo, 0));
+    uint16_t matched9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, so, const_int(-1), 0);
+    CppType boolt9 = cpp_type_scalar(TY_BOOL);
+    store_at(add_off(taddr, 16), &boolt9, 0, matched9);
+    store_at(add_off(taddr, 24), &u64z, 0, so);
+    return make_lvalue(taddr, sub_t);
 }
 
 
@@ -15146,6 +15166,24 @@ static CppValue lower_call(CppExpr *e) {
         }
         if (TU->structs[sid].is_match_results) {
             CppType u64z = cpp_type_scalar(TY_U64);
+            if ((!strcmp(mname, "begin") || !strcmp(mname, "cbegin") ||
+                 !strcmp(mname, "end") || !strcmp(mname, "cend")) && e->nargs == 0) {
+                extern int cpp_make_match_iter_for(CppType iter);
+                CppType it_t = cpp_type_scalar(TY_VOID);
+                it_t.struct_id = cpp_make_match_iter_for(TU->structs[sid].vec_elem);
+                it_t.template_param = -1;
+                uint32_t toff9 = stack_alloc(16, 8);
+                uint16_t taddr9 = stack_addr(toff9);
+                zero_fill(taddr9, 16, e->line);
+                CppType pt9 = cpp_type_scalar(TY_VOID);
+                pt9.ptr = 1;
+                store_at(taddr9, &pt9, 0, addr);
+                if (mname[0] == 'e') {
+                    uint16_t sz9 = load_at(add_off(addr, 24), &u64z, 0);
+                    store_at(add_off(taddr9, 8), &u64z, 0, sz9);
+                }
+                return make_lvalue(taddr9, it_t);
+            }
             if (!strcmp(mname, "size") && e->nargs == 0)
                 return make_value(load_at(add_off(addr, 24), &u64z, 0), u64z);
             if (!strcmp(mname, "empty") && e->nargs == 0) {
@@ -17825,6 +17863,47 @@ static CppValue lower_expr(CppExpr *e) {
         if (e->op == TOP_EQ || e->op == TOP_NE) {
             CppValue pl = probe_expr_type(e->a);
             CppValue pr = probe_expr_type(e->b);
+            if (pl.type.struct_id >= 0 && pr.type.struct_id >= 0 &&
+                TU->structs[pl.type.struct_id].is_sub_match &&
+                TU->structs[pr.type.struct_id].is_sub_match) {
+                if (noemit > 0)
+                    return make_value(WIRE_NONE, cpp_type_scalar(TY_BOOL));
+                CppValue vl = lower_expr(e->a);
+                CppValue vr = lower_expr(e->b);
+                uint16_t la = vl.lvalue ? vl.addr : vl.wire;
+                uint16_t ra = vr.lvalue ? vr.addr : vr.wire;
+                CppType u64z9 = cpp_type_scalar(TY_U64);
+                uint16_t lm = load_at(add_off(la, 16), &u64z9, 0);
+                uint16_t rm = load_at(add_off(ra, 16), &u64z9, 0);
+                uint16_t eqw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, lm, rm, 0);
+                uint32_t both_lab = cf_new_label(e->line);
+                uint32_t done_lab = cf_new_label(e->line);
+                uint16_t both9 = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+                                      node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, lm, const_int(0), 0),
+                                      node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, rm, const_int(0), 0), 0);
+                node(OP_BRNZ, 0, 0, both9, WIRE_NONE, (int32_t)both_lab);
+                emit_jump(done_lab);
+                emit_label(both_lab);
+                uint16_t lf = load_at(la, &u64z9, 0);
+                uint16_t ls = load_at(add_off(la, 8), &u64z9, 0);
+                uint16_t rf = load_at(ra, &u64z9, 0);
+                uint16_t rs = load_at(add_off(ra, 8), &u64z9, 0);
+                uint16_t llen = node(OP_SUB, FLAG_PURE, 0, ls, lf, 0);
+                uint16_t rlen = node(OP_SUB, FLAG_PURE, 0, rs, rf, 0);
+                uint16_t leq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, llen, rlen, 0);
+                eqw = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eqw, leq, 0);
+                uint16_t maws9[3] = {lf, rf, llen};
+                CppType mats9[3] = {cpp_type_scalar(TY_VOID), cpp_type_scalar(TY_VOID), u64z9};
+                mats9[0].ptr = 1;
+                mats9[1].ptr = 1;
+                uint16_t mc9 = emit_extern_call("memcmp", maws9, mats9, 3, e->line);
+                uint16_t meq9 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, mc9, const_int(0), 0);
+                eqw = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eqw, meq9, 0);
+                emit_label(done_lab);
+                if (e->op == TOP_NE)
+                    eqw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eqw, const_int(0), 0);
+                return make_value(eqw, cpp_type_scalar(TY_BOOL));
+            }
             if (type_is_smart_ptr(&pl.type) || type_is_smart_ptr(&pr.type)) {
                 if (noemit > 0)
                     return make_value(WIRE_NONE, cpp_type_scalar(TY_BOOL));
@@ -17953,6 +18032,27 @@ static CppValue lower_expr(CppExpr *e) {
                     if (e->op == TOP_NE)
                         eqw = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eqw, const_int(0), 0);
                     return make_value(eqw, cpp_type_scalar(TY_BOOL));
+                }
+                if (type_is_match_iter(&lt2) && type_is_match_iter(&rt2) &&
+                    (e->op == TOP_EQ || e->op == TOP_NE || e->op == TOP_LT ||
+                     e->op == TOP_GT || e->op == TOP_LE || e->op == TOP_GE ||
+                     e->op == TOP_MINUS)) {
+                    if (saved_noemit > 0)
+                        return make_value(WIRE_NONE, e->op == TOP_MINUS ? cpp_type_scalar(TY_I64) : cpp_type_scalar(TY_BOOL));
+                    CppValue vl = lower_expr(e->a);
+                    CppValue vr = lower_expr(e->b);
+                    uint16_t la = vl.lvalue ? vl.addr : vl.wire;
+                    uint16_t ra = vr.lvalue ? vr.addr : vr.wire;
+                    CppType u64z9 = cpp_type_scalar(TY_U64);
+                    uint16_t li = load_at(add_off(la, 8), &u64z9, 0);
+                    uint16_t ri = load_at(add_off(ra, 8), &u64z9, 0);
+                    if (e->op == TOP_MINUS)
+                        return make_value(node(OP_SUB, FLAG_PURE, 0, li, ri, 0), cpp_type_scalar(TY_I64));
+                    uint8_t cc9 = e->op == TOP_EQ ? CC_EQ : e->op == TOP_NE ? CC_NE :
+                                  e->op == TOP_LT ? CC_LO : e->op == TOP_GT ? CC_HI :
+                                  e->op == TOP_LE ? CC_LS : CC_HS;
+                    return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc9, li, ri, 0),
+                                      cpp_type_scalar(TY_BOOL));
                 }
                 if (type_is_reviter(&lt2) && type_is_reviter(&rt2)) {
                     uint8_t cc;
@@ -18268,6 +18368,16 @@ static CppValue lower_expr(CppExpr *e) {
         if (noemit == 0 && (e->op == TOP_MINUS || e->op == TOP_PLUS || e->op == TOP_BANG ||
                             e->op == TOP_TILDE || e->op == TOP_INC || e->op == TOP_DEC)) {
             CppValue pv = probe_expr_type(e->a);
+            if (type_is_match_iter(&pv.type) && (e->op == TOP_INC || e->op == TOP_DEC)) {
+                CppValue lv = lower_lvalue(e->a);
+                uint16_t iaddr = lv.lvalue ? lv.addr : lv.wire;
+                CppType u64z9 = cpp_type_scalar(TY_U64);
+                uint16_t cur9 = load_at(add_off(iaddr, 8), &u64z9, 0);
+                uint16_t nv9 = node(e->op == TOP_INC ? OP_ADD : OP_SUB, FLAG_PURE, 0,
+                                    cur9, const_int(1), 0);
+                store_at(add_off(iaddr, 8), &u64z9, 0, nv9);
+                return make_lvalue(iaddr, pv.type);
+            }
             if (type_is_reviter(&pv.type) && (e->op == TOP_INC || e->op == TOP_DEC)) {
                 const CppType *elem = &TU->structs[pv.type.struct_id].vec_elem;
                 CppValue lv = lower_lvalue(e->a);
