@@ -65,6 +65,10 @@ static bool objc_framework_header(CfStr name) {
     if (web && !g_cf.objc_webkit) {
         g_cf.objc_webkit = true;
         cf_pp_emit_str(
+            /* Some SDK protocols have no runtime object until an adopting
+             * image supplies one. Register the declaration before adoption. */
+            "@protocol WKScriptMessageHandler <NSObject> "
+            "- (void)userContentController:(id)controller didReceiveScriptMessage:(id)message; @end "
             "@interface WKFrameInfo : NSObject - (BOOL)mainFrame; @end "
             "@interface WKScriptMessage : NSObject - (id)frameInfo; - (id)body; @end "
             "@interface WKUserContentController : NSObject - (void)addScriptMessageHandler:(id)h name:(id)n; @end "

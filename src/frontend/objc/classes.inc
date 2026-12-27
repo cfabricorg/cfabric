@@ -218,7 +218,9 @@ static unsigned oc_implementation(unsigned i) {
     }
     for (unsigned j = first; j < oc_nmethod; j++) oc_install(j);
     for (unsigned j = 0; j < cls->nproto; j++)
-        oc_emit("if (!class_addProtocol(c,objc_getProtocol(\"%s\"))) abort();", cls->protocols[j]);
+        oc_emit("{ id proto = objc_getProtocol(\"%s\");"
+                "if (!proto || (!class_conformsToProtocol(c,proto) && !class_addProtocol(c,proto))) abort(); }",
+                cls->protocols[j]);
     oc_emit("objc_registerClassPair(c);");
     for (unsigned k = 0; k < cls->nfield; k++)
         oc_emit("__cf_offset_%s_%u = ivar_getOffset(class_getInstanceVariable(c, \"%s\"));",
@@ -237,7 +239,8 @@ static void objc_expand_classes(void) {
     oc_line = 1;
     oc_emit("extern void *objc_getProtocol(const char *); extern void *objc_allocateProtocol(const char *);"
             "extern void objc_registerProtocol(void *); extern int class_addProtocol(void *, void *);"
-            "extern void protocol_addProtocol(void *,void *);"
+            "extern int class_conformsToProtocol(void *,void *);"
+            "extern void protocol_addProtocol(void *,void *); extern void abort(void);"
             "extern void protocol_addMethodDescription(void *,void *,const char *,int,int);"
             "extern void *sel_registerName(const char *);");
     unsigned depth = 0;
