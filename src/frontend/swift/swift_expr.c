@@ -2644,6 +2644,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_clock_now(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "DispatchSource") && !sw_find_var(p, tok.text))
+            return sw_timer_new(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "DispatchQueue") && !sw_find_var(p, tok.text))
             return sw_queue_new(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Process") && !sw_find_var(p, tok.text))
@@ -3514,6 +3516,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_PIPE || p->types[v.type].kind == SW_T_PIPE_HANDLE)) {
             v = sw_pipe_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_TIMER) {
+            v = sw_timer_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_QUEUE && !strcmp(field, "label")) {

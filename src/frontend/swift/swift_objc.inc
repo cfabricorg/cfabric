@@ -203,6 +203,54 @@ static SwVal sw_queue_label(SwiftParser *p, SwVal queue, int line) {
     return text;
 }
 
+static SwVal sw_timer_new(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "DispatchSource requires native macOS");
+    sw_expect_sym(p, ".");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "makeTimerSource"))
+        sw_die(line, "expected DispatchSource.makeTimerSource");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    uint16_t queue = sw_const(0);
+    if (!sw_accept_sym(p, ")")) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "queue")) sw_die(line, "expected queue:");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        SwVal value = sw_expr(p, 1);
+        if (value.type < 0 || p->types[value.type].kind != SW_T_QUEUE) sw_die(line, "expected DispatchQueue");
+        queue = value.w[0];
+        sw_expect_sym(p, ")");
+    }
+    /* DISPATCH_SOURCE_TYPE_TIMER is the address of an exported data
+     * symbol. Resolve it in the target process (Darwin RTLD_DEFAULT). */
+    static const char name[] = "_dispatch_source_type_timer";
+    uint32_t off = cf_store_literal(name, sizeof(name));
+    uint16_t symbol = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+    uint16_t lookup[] = {sw_const(-2), symbol};
+    uint16_t type = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    uint16_t args[] = {type, sw_const(0), sw_const(0), queue};
+    uint16_t source = sw_call_import(p, cf_objc_extern("dispatch_source_create", '@', "@QQ@"), args, 4);
+    SwVal result = {.type = sw_type_intern(p, SW_T_TIMER, 0, 0), .n = 1, .w = {source}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_timer_member(SwiftParser *p, SwVal value, const char *field, int line) {
+    if (!strcmp(field, "isCancelled")) {
+        uint16_t raw = sw_call_import(p, cf_objc_extern("dispatch_source_testcancel", 'Q', "@"), value.w, 1);
+        uint16_t flag = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, raw, sw_const(0), WIRE_NONE, 0);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {flag}};
+    }
+    const char *symbol = !strcmp(field, "resume") ? "dispatch_resume" :
+                         !strcmp(field, "activate") ? "dispatch_activate" :
+                         !strcmp(field, "cancel") ? "dispatch_source_cancel" : NULL;
+    if (!symbol) sw_die(line, "unsupported DispatchSourceTimer member '%s'", field);
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    sw_call_import(p, cf_objc_extern(symbol, 'v', "@"), value.w, 1);
+    return sw_void_value();
+}
+
 static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "Process and Pipe require native macOS");
