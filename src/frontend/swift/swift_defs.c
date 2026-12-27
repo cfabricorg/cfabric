@@ -3668,8 +3668,8 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
                 if (!fields[i].is_let) sw_die(sites[i].line, "child actor handles require let");
                 sw_actor_shared_storage(p, ac, i);
                 ac->child_line[i] = sites[i].line;
-            } else if (!sw_is_struct(p, type)) {
-                sw_die(sites[i].line, "expected a child actor or struct type '%s'", p->lex.t.text);
+            } else if (!sw_is_struct(p, type) && !sw_is_class(p, type)) {
+                sw_die(sites[i].line, "expected a child actor, class or struct type '%s'", p->lex.t.text);
             }
             fields[i].type = type;
             continue;

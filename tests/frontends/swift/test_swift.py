@@ -4123,6 +4123,24 @@ print(await empty.path(), await local.path())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_isolated_class():
+    source = r"""actor Store {
+    private let counter = Counter()
+    func next() -> Int { counter.next() }
+}
+final class Counter {
+    var count = 0
+    func next() -> Int { count += 1; return count }
+}
+let left = Store()
+let right = Store()
+print(await left.next(), await left.next(), await right.next())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 2 1\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("var count = 0", "var count = 0; deinit { print(count) }"))
+    assert r.returncode == 0 and r.stdout == "1 2 1\n2\n1\n", (r.stdout, r.stderr)
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7249,6 +7267,7 @@ def run_fast_tier(s2_cases):
     check_closure_loop()
     check_continuation_array()
     check_actor_optional_url()
+    check_isolated_class()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

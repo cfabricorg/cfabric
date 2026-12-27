@@ -1330,6 +1330,7 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
                 field->actor_field = 1;
                 field->type = ac->fields[i].type;
                 field->is_var = !ac->fields[i].is_let;
+                field->owns_refs = sw_is_class(p, field->type) && sw_managed_type(p, field->type);
                 field->n = sw_type_nvals(p, field->type);
                 if (field->n > SW_MAX_WIRES)
                     sw_die(0, "actor field '%s.%s' exceeds the wire limit", ac->name, ac->fields[i].name);
@@ -1483,10 +1484,15 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
                 p->lex.pos = site.pos;
                 p->lex.line = site.line;
                 p->lex.t = site.t;
+                SwCleanup cleanup;
+                sw_cleanup_begin(p, &cleanup);
                 SwVal value = sw_primary(p);
                 if (value.type != ac->fields[i].type || value.n != inst->state[i].n)
                     sw_die(site.line, "actor field initializer type mismatch");
-                sw_write_var(p, &inst->state[i], value);
+                SwVar *field = &inst->state[i];
+                if (field->owns_refs) sw_store_binding(p, sw_read_var(p, field), value, site.line);
+                else sw_write_var(p, field, value);
+                sw_cleanup_end(p, &cleanup, site.line);
                 p->lex = saved;
                 p->type_scope = scope;
                 p->in_actor_method = actor;
@@ -1589,6 +1595,19 @@ void sw_actor_dispatch_end(SwiftParser *p) {
             p->lex.t = body.t;
             (void)sw_actor_body(p, ac, inst, NULL, body.line);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+        }
+    }
+    /* Keep fields alive through the actor's deinit. Unconstructed
+     * instances have zero slots, so their release is a no-op. */
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int k = 0; k < ac->ninstances; k++) {
+            for (int i = 0; i < ac->nfields; i++) {
+                SwVar *field = &ac->inst[k].state[i];
+                if (!field->owns_refs) continue;
+                SwVal empty = {.type = field->type, .n = 1, .w = {sw_const(0)}};
+                sw_store_binding(p, sw_read_var(p, field), empty, ac->deferred_fields[i].line);
+            }
         }
     }
     sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
