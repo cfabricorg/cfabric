@@ -2265,18 +2265,37 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
             pr->inherits[j] |= base->inherits[j];
         if (base->nassocs && base->nmethods)
             sw_die(pr->decl_line, "inherited associated method requirements are unsupported");
+        /* Map each parent property into the child's associated-type
+         * namespace. Unbound names remain inferable by each conformer. */
+        int mapped[SW_MAX_ASSOCS];
         for (int a = 0; a < base->nassocs; a++) {
+            const char *name = base->assoc_names[a];
             int k = 0;
-            while (k < pr->nbindings && strcmp(pr->binding_names[k], base->assoc_names[a])) k++;
-            if (k == pr->nbindings)
-                sw_die(pr->decl_line, "missing same-type constraint for '%s'", base->assoc_names[a]);
-            used[k] = 1;
+            while (k < pr->nbindings && strcmp(pr->binding_names[k], name)) k++;
+            if (k < pr->nbindings) {
+                used[k] = 1;
+                mapped[a] = pr->binding_types[k];
+                continue;
+            }
+            int slot = 0;
+            while (slot < pr->nassocs && strcmp(pr->assoc_names[slot], name)) slot++;
+            if (slot == pr->nassocs) {
+                if (slot == SW_MAX_ASSOCS) sw_die(pr->decl_line, "too many inherited associated types");
+                strcpy(pr->assoc_names[slot], name);
+                pr->assoc_proto[slot] = base->assoc_proto[a];
+                pr->nassocs++;
+            } else if (base->assoc_proto[a] >= 0) {
+                if (pr->assoc_proto[slot] >= 0 && pr->assoc_proto[slot] != base->assoc_proto[a])
+                    sw_die(pr->decl_line, "multiple constraints on inherited associated type '%s' are unsupported", name);
+                pr->assoc_proto[slot] = base->assoc_proto[a];
+            }
+            mapped[a] = sw_type_intern(p, SW_T_ASSOC, (int)(pr - p->protocols), slot);
         }
         for (int j = 0; j < base->nprops; j++) {
             SwProtoProp inherited = base->props[j];
             if (base->nassocs)
-                inherited.type = sw_subst_protocol_type(p, inherited.type, pr->nbindings,
-                                                        pr->binding_names, pr->binding_types, pr->decl_line);
+                inherited.type = sw_subst_protocol_type(p, inherited.type, base->nassocs,
+                                                        base->assoc_names, mapped, pr->decl_line);
             SwProtoProp *prop = &inherited;
             int k = sw_protocol_prop_index(pr, prop->name);
             if (k >= 0) {

@@ -4411,6 +4411,34 @@ run()
     r = compiler("--lang=swift", "-e", source.replace("Listener: NSObject,", "Listener:"))
     assert r.returncode != 0 and "requires an NSObject subclass" in r.stderr, r.stderr
 
+def check_inherited_id():
+    source = r"""protocol PinnableMessage: Identifiable {
+    var isPinned: Bool { get set }
+}
+protocol NamedMessage: PinnableMessage { var title: String { get } }
+struct Message: NamedMessage {
+    let id: String
+    var isPinned: Bool
+    let title: String
+}
+struct Numbered: PinnableMessage {
+    let id: Int
+    var isPinned: Bool
+}
+func show<T: PinnableMessage>(_ item: T) { print(item.id, item.isPinned) }
+show(Message(id: "abc", isPinned: true, title: "title"))
+show(Numbered(id: 12, isPinned: false))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "abc true\n12 false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", "protocol Row: Identifiable {}; struct Plain { let x: Int }; struct Wrong: Row { let id: Plain }")
+    assert r.returncode != 0 and "Hashable ID" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7548,6 +7576,7 @@ def run_fast_tier(s2_cases):
     check_ns_subclass()
     check_protocol_ownership()
     check_session_delegate()
+    check_inherited_id()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
