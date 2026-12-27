@@ -8912,6 +8912,22 @@ print(count("no"))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_natural_sort():
+    source = r"""let a = [3,-4,2,2]
+let b = a.sorted()
+print(b[0])
+print(b[3])
+print(a[0])
+print(["z","ab","a"].sorted().joined(separator: ","))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-4\n3\n3\na,ab,z\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12310,6 +12326,7 @@ def run_fast_tier(s2_cases):
     check_range_filter()
     check_trim_charset()
     check_ternary_optional()
+    check_natural_sort()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

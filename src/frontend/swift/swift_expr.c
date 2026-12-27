@@ -4121,7 +4121,17 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
     int width = sw_type_nvals(p, elem);
     int keys = p->types[v.type].kind == SW_T_VALUES ? sw_type_nvals(p, p->types[v.type].ref) : 0;
-    SwFunc *f = sw_accept_sym(p, "{") ? NULL : sw_sort_comparator(p, elem, line);
+    SwLexer look = p->lex;
+    int natural = look.t.kind == SW_SYM && !strcmp(look.t.text, "(");
+    if (natural) {
+        sw_next(&look);
+        natural = look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
+        if (natural) {
+            p->lex = look;
+            sw_next(&p->lex);
+        }
+    }
+    SwFunc *f = natural || sw_accept_sym(p, "{") ? NULL : sw_sort_comparator(p, elem, line);
     uint16_t size = v.w[1];
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, size, sw_const(width + 1), WIRE_NONE, 0);
     uint16_t order = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), size, 0), line);
@@ -4144,7 +4154,14 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     uint16_t ptr = sw_array_elem_addr(p, order, mid, line);
     uint16_t other = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, WIRE_NONE, 0);
     uint16_t before;
-    if (!f) before = sw_sort_closure(p, elem, item, other, line);
+    if (natural) {
+        SwVal lhs = {.type = elem, .n = width}, rhs = lhs;
+        for (int j = 0; j < width; j++) {
+            lhs.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), item, WIRE_NONE, WIRE_NONE, j*8);
+            rhs.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), other, WIRE_NONE, WIRE_NONE, j*8);
+        }
+        before = sw_binary(p, lhs, "<", rhs, line).w[0];
+    } else if (!f) before = sw_sort_closure(p, elem, item, other, line);
     else {
         uint16_t args[MAX_CALL_ARGS] = {item, other};
         int argc = 2;
