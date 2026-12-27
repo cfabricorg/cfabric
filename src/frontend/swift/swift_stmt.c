@@ -1602,6 +1602,7 @@ void sw_for(SwiftParser *p) {
         return;
     }
     int dict = iter.type >= 0 && p->types[iter.type].kind == SW_T_DICT;
+    int keys = iter.type >= 0 && p->types[iter.type].kind == SW_T_KEYS;
     int values = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUES;
     int utf8 = iter.type >= 0 && p->types[iter.type].kind == SW_T_UTF8;
     int data = utf8 || (iter.type >= 0 && p->types[iter.type].kind == SW_T_DATA);
@@ -1612,7 +1613,7 @@ void sw_for(SwiftParser *p) {
     int typed = backwards || enumerated || dict || slice || (iter.type >= 0 && (p->types[iter.type].kind == SW_T_VALUE_ARRAY ||
                                    p->types[iter.type].kind == SW_T_SET));
     int text = sw_is_string(p, iter.type) || (iter.type >= 0 && p->types[iter.type].kind == SW_T_SUBSTRING);
-    if (sw_is_array(p, iter.type) || values || data || typed || text) {
+    if (sw_is_array(p, iter.type) || keys || values || data || typed || text) {
         if (iter.n != (slice ? 3 : 2)) sw_die(line, "malformed array in for loop");
         unsigned idx_slot = sw_new_slot(p->core);
         sw_write_slot(idx_slot, slice ? iter.w[2] : sw_const(0));
@@ -1646,6 +1647,7 @@ void sw_for(SwiftParser *p) {
             }
         } else if (pat.nodes[root].kind != 2) {
             int type = data ? sw_type_intern(p, SW_T_UINT8, 0, 0) :
+                       keys ? p->types[iter.type].ref :
                        (values || typed) ? p->types[iter.type].inner : SW_TYPE_INT;
             if (dict) {
                 int types[] = {p->types[iter.type].ref, type};
@@ -1659,8 +1661,10 @@ void sw_for(SwiftParser *p) {
                 uint16_t last = sw_node(OP_SUB, FLAG_PURE, 0, iter.w[1], sw_const(1), WIRE_NONE, 0);
                 source = sw_node(OP_SUB, FLAG_PURE, 0, last, idx, WIRE_NONE, 0);
             }
-            uint16_t position = (values || typed) ? sw_node(OP_MUL, FLAG_PURE, 0, source,
-                sw_const(offset + item.n), WIRE_NONE, 0) : idx;
+            int stride = offset + item.n;
+            if (keys) stride += sw_type_nvals(p, p->types[iter.type].inner);
+            uint16_t position = stride == 1 ? source :
+                sw_node(OP_MUL, FLAG_PURE, 0, source, sw_const(stride), WIRE_NONE, 0);
             uint16_t addr = sw_array_elem_addr(p, iter.w[0], position, line);
             for (int j = 0; j < item.n; j++)
                 item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
