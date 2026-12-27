@@ -2119,16 +2119,30 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 /* No-op callbacks never load their arguments. Share a core per ABI width. */
-/* A concrete nonmutating getter already has the callback ABI. Its
- * result type may still be pending when a different type declares the
- * default, so check the signature after resolving forward references. */
-void sw_check_getter_defaults(SwiftParser *p) {
-    for (int i = 0; i < p->getter_default_count; i++) {
-        SwFunc *getter = p->getter_defaults[i].getter;
-        SwType callback = p->types[p->getter_defaults[i].callback];
-        if (getter->ret_type != callback.inner || getter->is_mutating ||
-            sw_type_nvals(p, callback.ref - 1) > MAX_CALL_ARGS)
-            sw_die(p->getter_defaults[i].line, "getter '%s' does not match callback type", getter->name);
+/* A concrete nonmutating getter and a free or static function already
+ * have the callback ABI. Check signatures after forward references resolve. */
+static unsigned sw_callback_default(SwiftParser *p, SwFunc *target, int type, int projection, int line) {
+    if (p->callback_default_count == SW_MAX_FUNCS) sw_die(line, "too many callback defaults");
+    int i = p->callback_default_count++;
+    p->callback_defaults[i].target = target;
+    p->callback_defaults[i].callback = type;
+    p->callback_defaults[i].line = line;
+    p->callback_defaults[i].projection = projection;
+    return target->core;
+}
+
+void sw_check_callback_defaults(SwiftParser *p) {
+    for (int i = 0; i < p->callback_default_count; i++) {
+        SwFunc *target = p->callback_defaults[i].target;
+        SwType callback = p->types[p->callback_defaults[i].callback];
+        int projection = p->callback_defaults[i].projection;
+        int valid = !target->is_mutating && !target->main_actor && !target->inout_mask &&
+                    target->ret_type == callback.inner;
+        if (projection) valid &= sw_type_nvals(p, callback.ref - 1) <= MAX_CALL_ARGS;
+        else valid &= target->has_result && !target->is_getter && !target->is_extern &&
+                      sw_callback_parameters(p, target->ptypes, target->nparams) == callback.ref;
+        if (!valid)
+            sw_die(p->callback_defaults[i].line, "'%s' does not match callback type", target->name);
     }
 }
 
@@ -2288,13 +2302,21 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 int mi = sw_struct_member_index(root, p->lex.t.text, 1);
                 if (mi < 0 || p->lex.t.kind != SW_ID)
                     sw_die(line, "expected a computed property of '%s'", root->name);
-                if (p->getter_default_count == SW_MAX_FUNCS) sw_die(line, "too many getter defaults");
-                int d = p->getter_default_count++;
-                p->getter_defaults[d].getter = &root->methods[mi];
-                p->getter_defaults[d].callback = ptypes[nparams];
-                p->getter_defaults[d].line = line;
-                defaults->default_int[nparams] = root->methods[mi].core;
+                defaults->default_int[nparams] = sw_callback_default(p, &root->methods[mi], ptypes[nparams], 1, line);
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_CALLBACK && p->lex.t.kind == SW_ID) {
+                SwToken name = p->lex.t;
+                sw_next(&p->lex);
+                if (sw_accept_sym(p, ".")) {
+                    if (p->lex.t.kind != SW_ID) sw_die(line, "expected a static function name");
+                    char qualified[SW_FUNCTION_NAME_SIZE];
+                    sw_static_name(qualified, sizeof(qualified), name.text, &p->lex.t);
+                    strcpy(name.text, qualified);
+                    sw_next(&p->lex);
+                }
+                SwFunc *target = sw_func(p, name.text);
+                if (!target) sw_die(line, "unknown callback default '%s'", name.text);
+                defaults->default_int[nparams] = sw_callback_default(p, target, ptypes[nparams], 0, line);
             } else if (defaults && !is_inout && param.kind == SW_T_CALLBACK &&
                        !param.ref && param.inner == SW_TYPE_BOOL && sw_accept_sym(p, "{")) {
                 if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "true") && strcmp(p->lex.t.text, "false")))

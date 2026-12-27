@@ -4869,6 +4869,31 @@ print(budget.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_named_default():
+    source = r"""struct Request { let count: Int }
+struct Tracker {
+    var used: Int
+    mutating func record(_ r: Request, estimate: (Request) -> Int = Costs.tokens) {
+        used += estimate(r)
+    }
+}
+enum Costs { static func tokens(_ r: Request) -> Int { r.count + 1 } }
+func exact(_ r: Request) -> Int { r.count }
+var tracker = Tracker(used: 0)
+tracker.record(Request(count: 4))
+tracker.record(Request(count: 4), estimate: exact)
+print(tracker.used)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "9\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source.replace("tokens(_ r: Request) -> Int { r.count + 1 }", "tokens(_ r: Int) -> Int { r + 1 }"))
+    assert r.returncode != 0 and "does not match callback type" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8023,6 +8048,7 @@ def run_fast_tier(s2_cases):
     check_method_inout()
     check_outer_default()
     check_numeric_default()
+    check_named_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
