@@ -375,7 +375,8 @@ static void print_usage(void) {
         "  --gpu-dump=<path>       Write GPU source to a file (default: stdout or -o)\n"
         "  --gpu-run               Launch the emitted kernel in-process and print args[255]\n"
         "  --gpu-arg=<int>         Kernel argument (repeatable, up to 16)\n"
-        "  --gpu-threads=<N>       Threads per kernel launch (default: 1)\n"
+        "  --gpu-threads=<N>       Threads per launch or CUDA block (default: 1)\n"
+        "  --gpu-blocks=<N>        CUDA blocks per grid (default: 1)\n"
         "  --gpu-persistent-dump   Emit the persistent kernel form (testing)\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
@@ -3992,7 +3993,7 @@ static int run_cli(int argc, char **argv) {
 
     uint64_t gpu_args[256];
     int      gpu_nargs = 0;
-    unsigned gpu_threads = 1;
+    unsigned gpu_threads = 1, gpu_blocks = 1;
     const char *input_arg = NULL;
     CfLanguage stdin_language = CF_LANG_AUTO;
     const char *out_path  = NULL;
@@ -4850,6 +4851,14 @@ static int run_cli(int argc, char **argv) {
             cf_gpu_set_kernel_filter(a + 13);
             continue;
         }
+        if (strncmp(a, "--gpu-blocks=", 13) == 0) {
+            char *end;
+            unsigned long count = strtoul(a + 13, &end, 0);
+            if (*end || !count || count > 2147483647UL)
+                cf_die(0, "invalid --gpu-blocks count");
+            gpu_blocks = (unsigned)count;
+            continue;
+        }
         if (strncmp(a, "--gpu-threads=", 14) == 0) {
             gpu_threads = (unsigned)strtoul(a + 14, NULL, 0);
             if (!gpu_threads) gpu_threads = 1;
@@ -4975,6 +4984,8 @@ static int run_cli(int argc, char **argv) {
     }
     bool stdin_source = input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && !strcmp(input_arg, "-");
     if (stdin_source && g_language == CF_LANG_AUTO) g_language = stdin_language;
+    if (gpu_blocks != 1 && g_cf.target_arch != ARCH_CUDA)
+        cf_die(0, "--gpu-blocks requires --gpu=cuda");
     bool gpu_mode = (g_cf.target_arch == ARCH_CUDA || g_cf.target_arch == ARCH_HIP ||
                      g_cf.target_arch == ARCH_METAL);
     if (g_cf.safe_mode) {
@@ -6077,8 +6088,8 @@ static int run_cli(int argc, char **argv) {
             memset(gpu_args + gpu_nargs, 0, sizeof(gpu_args) - gpu_nargs * sizeof(*gpu_args));
             if (cf_gpu_launch(text, gpu_args, 256,
                               g_cf.target_arch != ARCH_METAL && g_cf.data_used ? g_cf.data_arena : NULL,
-                              cf_gpu_device_extra_bytes(gpu_threads),
-                              1, gpu_threads) != 0) {
+                              g_cf.target_arch == ARCH_CUDA ? g_cf.data_used : cf_gpu_device_extra_bytes(gpu_threads),
+                              gpu_blocks, gpu_threads) != 0) {
                 fprintf(stderr, "cfabric: %s\n", g_cf.last_err);
                 return 1;
             }

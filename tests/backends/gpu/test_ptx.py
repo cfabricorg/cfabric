@@ -6,6 +6,14 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "live": ("""#include "cf_cuda.h"
+        int f(void) {
+            float *s = cf_cuda_shared();
+            unsigned i = cf_cuda_thread();
+            s[i] = cf_cuda_warp_sum((float)(__cf_tid() + 1));
+            cf_cuda_barrier();
+            return (int)s[63] + cf_cuda_grid_size();
+        }""", ["%nctaid.x", "bar.sync", "shfl.sync.bfly", "cvt.rzi"]),
     "shared": ("""#include "cf_cuda.h"
         void f(float *x) {
             float *s = cf_cuda_shared();
@@ -63,6 +71,14 @@ def test_ptx():
                 assert instruction in code, (name, instruction, code)
             if shutil.which("ptxas"):
                 subprocess.run(["ptxas", "-arch=sm_80", path, "-o", path.with_suffix(".cubin")], check=True)
+    run = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                          "--gpu-run", "--gpu-blocks=2", "--gpu-threads=64",
+                          "-e", cases["live"][0]], capture_output=True, text=True, timeout=60)
+    if "libcuda.so not available" in run.stderr or "no usable CUDA device" in run.stderr:
+        print("Skipping live PTX test (CUDA unavailable)")
+    else:
+        # Thread zero reads the second warp's sum, 33 + ... + 64, plus grid size.
+        assert run.returncode == 0 and run.stdout.strip() == "result=1554", (run.stdout, run.stderr)
     print("PTX kernels passed:", len(cases), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")
 
 
