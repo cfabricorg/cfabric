@@ -116,6 +116,12 @@ void cf_embed_release_state(void) {
     free(g_cf.body_params);
     free(g_cf.local_objects);
     free(g_cf.global_inits);
+    free(g_cf.asmsec_chunks);
+    free(g_cf.asmsec_relocs);
+    free(g_cf.asmsec_emitted);
+    free(g_cf.asmsec_lbl_off);
+    free(g_cf.fs_aliases);
+    free(g_cf.asm_label_syms);
     cf_embed_synth_release();
     cf_embed_scratch_release();
     cf_embed_pages_free(cf_embed_state, sizeof(CFState));

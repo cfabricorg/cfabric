@@ -332,6 +332,11 @@ static void asm_address(const ObjectAsm *obj, const ObjectRef *ref) {
         extern_name(obj, &g_cf.externs[ref->target], name);
         tlsgd = true;
         break;
+    case CF_OBJ_CORE_ABS64:
+    case CF_OBJ_GLOBAL_ABS64:
+    case CF_OBJ_EXTERN_ABS64:
+        cf_die(0, "native assembly output does not support absolute 64-bit references");
+        break;
     case CF_OBJ_TLSDESC_GLOBAL:
     case CF_OBJ_TLSDESC_EXTERN:
         cf_die(0, "native assembly output does not support TLSDESC");
