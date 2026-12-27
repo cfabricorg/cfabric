@@ -11539,7 +11539,7 @@ static void parse_general_decl(void) {
             d.is_conv = true;
             d.conv_type = ct;
             parse_params(d.params, &d.nparams, &d.variadic);
-            accept_ident("const");
+            if (accept_ident("const")) d.is_const_method = true;
             register_function_from(&d, base, &flags);
             return;
         }
