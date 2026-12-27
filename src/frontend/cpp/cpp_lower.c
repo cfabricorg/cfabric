@@ -253,7 +253,7 @@ static CppType elem_type(const CppType *t) {
 static CppType decay_type(const CppType *t) {
     CppType e = *t;
     e.is_ref = 0;
-    if (e.ptr_to_array) return e; /* already a pointer */
+    if (e.ptr_to_array && e.ptr > 0) return e; /* already a pointer */
     if (e.is_decayed) return e;
     if (e.ndims > 0) {
         /* pointer to first sub-array: trailing dimensions survive */
@@ -261,6 +261,7 @@ static CppType decay_type(const CppType *t) {
         e.ndims--;
         e.ptr = t->ptr + 1;
         e.is_decayed = 1;
+        if (e.ndims == 0) e.ptr_to_array = false;
     }
     return e;
 }
@@ -2379,6 +2380,27 @@ static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int li
             uint16_t src = str_addr(init->name, init->slen);
             node(OP_MEM_BLOCK, 0, 0, addr, src, (int32_t)bytes);
             return;
+        }
+        {
+            /* same-type array copy (e.g. structured-binding temporary
+             * initialized from an array-returning call) */
+            int sn9 = noemit;
+            noemit++;
+            CppValue pv9 = lower_expr(init);
+            noemit = sn9;
+            CppType pet9 = elem_type(&pv9.type);
+            CppType tet9 = elem_type(type);
+            if (pv9.type.ndims == type->ndims && type_same_key(&pet9, &tet9)) {
+                CppValue fv9 = lower_expr(init);
+                uint16_t src9 = fv9.lvalue ? fv9.addr : fv9.wire;
+                if (pv9.type.is_ref) {
+                    /* fv9 is the referent lvalue from wrap_call_result */
+                    src9 = fv9.lvalue ? fv9.addr : fv9.wire;
+                }
+                node(OP_MEM_BLOCK, 0, 0, addr, src9,
+                     (int32_t)cpp_type_size(type));
+                return;
+            }
         }
         CppType sub = elem_type(type);
         store_init(addr, &sub, init, line);
@@ -18481,9 +18503,11 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             et.dims[0] = 0;
             eaddr = add_off(taddr, (int32_t)((uint32_t)cd->sb_index * cpp_type_size(&et)));
         } else if (tt.ptr > 0 && tt.struct_id < 0 && tt.ndims == 0) {
-            /* decayed array temporary: pointer to the first element */
+            /* decayed array temporary: the slot holds a pointer to the
+             * first element; load it before indexing */
             et = elem_type(&tt);
-            eaddr = add_off(taddr, (int32_t)((uint32_t)cd->sb_index * cpp_type_size(&et)));
+            uint16_t parr9 = load_at(taddr, &tt, 0);
+            eaddr = add_off(parr9, (int32_t)((uint32_t)cd->sb_index * cpp_type_size(&et)));
         } else if (tt.struct_id >= 0 && tt.ptr == 0) {
             CppStruct *st9 = &TU->structs[tt.struct_id];
             int fi9 = -1;
