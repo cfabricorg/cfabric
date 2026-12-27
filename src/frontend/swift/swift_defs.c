@@ -22,6 +22,7 @@ static int sw_encoding_protocol(const char *name) {
 }
 
 const char *sw_delegate_protocol(const char *name) {
+    if (!strcmp(name, "URLProtocolClient")) return "NSURLProtocolClient";
     if (!strcmp(name, "URLSessionDelegate")) return "NSURLSessionDelegate";
     if (!strcmp(name, "URLSessionTaskDelegate")) return "NSURLSessionTaskDelegate";
     if (!strcmp(name, "URLSessionDataDelegate")) return "NSURLSessionDataDelegate";
@@ -34,6 +35,7 @@ SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) 
         pr = sw_new_protocol(p, name, line);
         pr->decl_line = line;
         pr->class_only = 1;
+        if (!strcmp(name, "URLProtocolClient")) return pr;
         const char *base = !strcmp(name, "URLSessionDataDelegate") ? "URLSessionTaskDelegate" :
                            !strcmp(name, "URLSessionTaskDelegate") ? "URLSessionDelegate" : "Sendable";
         SwProtocol *parent = sw_protocol_requirement(p, base, line);

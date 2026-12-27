@@ -151,6 +151,10 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_FILE_MANAGER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Process"))
         return sw_type_intern(p, SW_T_PROCESS, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLAuthenticationChallenge"))
+        return sw_type_intern(p, SW_T_URL_CHALLENGE, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLCredential"))
+        return sw_type_intern(p, SW_T_URL_CREDENTIAL, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSessionTask"))
         return sw_type_intern(p, SW_T_URL_TASK, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSessionDataTask"))
@@ -1535,6 +1539,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL_TASK) snprintf(out, cap, "URLSessionTask");
     else if (ty->kind == SW_T_URL_DATA_TASK) snprintf(out, cap, "URLSessionDataTask");
+    else if (ty->kind == SW_T_URL_CHALLENGE) snprintf(out, cap, "URLAuthenticationChallenge");
+    else if (ty->kind == SW_T_URL_CREDENTIAL) snprintf(out, cap, "URLCredential");
     else if (ty->kind == SW_T_URL_SESSION) snprintf(out, cap, "URLSession");
     else if (ty->kind == SW_T_URL_ERROR) snprintf(out, cap, "URLError");
     else if (ty->kind == SW_T_URL_ERROR_CODE) snprintf(out, cap, "URLError.Code");
