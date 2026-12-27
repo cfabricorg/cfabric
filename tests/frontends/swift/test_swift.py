@@ -1958,6 +1958,18 @@ print(render(words, "•"), words.joined())
     assert r.returncode == 0 and r.stdout == "0 one\nabc••é•d abcéd\n", (r.stdout, r.stderr)
 
 
+def check_wide_string():
+    source = """func echo(_ text: String?) -> String? { text }
+let word = "abcdefghijklmnopqrstuvwxyz0123456789"
+var text = word + word
+let keep = echo(text)
+text = "short"
+print(text, (keep ?? "").uppercased().count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "short 72\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3630,7 +3642,7 @@ print("éA19".wholeMatch(of: /[0-9]+/) == nil)
     assert r.returncode == 0 and r.stdout == "é—東京🚀\n5\n15\ntrue\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
     prefix = "a" * 63
     r = compiler("--lang=swift", "-e", f'func add(_ x: String) -> String {{ x + "🚀" }}; print(add("{prefix}"))')
-    assert r.returncode == 0 and r.stdout == prefix + "\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == prefix + "🚀\n", (r.stdout, r.stderr)
 
 
 def check_enum_encoder():
@@ -4963,6 +4975,7 @@ def run_fast_tier(s2_cases):
     check_localized_error()
     check_value_self()
     check_string_join()
+    check_wide_string()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -5061,12 +5074,12 @@ def run_fast_tier(s2_cases):
                  "print(a.remove(at: 0))\nprint(a.count)")
     assert r.returncode == 0 and r.stdout == "0\n0\n0\n", (r.returncode, r.stdout, r.stderr)
 
-    # S7a string concatenation clamps to the 64-character storage (Swift grows).
+    # Concatenation grows beyond the fixed buffer.
     forty = "a" * 40
     r = compiler("--lang=swift", "-e",
                  f'let a = "{forty}"\nlet b = "{forty}"\nlet c = a + b\n'
                  f'print(c.count)\nprint(c.hasPrefix(a))')
-    assert r.returncode == 0 and r.stdout == "64\ntrue\n", (r.returncode, r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "80\ntrue\n", (r.returncode, r.stdout, r.stderr)
 
     r = compiler("--lang=swift", "-e", "print(nope)")
     assert r.returncode != 0 and "unknown variable" in r.stderr, r.stderr
@@ -5348,8 +5361,6 @@ def run_fast_tier(s2_cases):
          "type mismatch"),
         ("let s = \"a\"; print(s.replacingOccurrences)",
          "String method 'replacingOccurrences' must be called"),
-        ("let c = \"" + "x" * 40 + "\" + \"" + "y" * 40 + "\"; print(1)",
-         "constant string concatenation exceeds"),
         ("var a = [1]; a.append(true)", "type mismatch"),
         ("var a = [1]; a.removeLast(1, 2)", "expects no arguments"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(&a[0])",

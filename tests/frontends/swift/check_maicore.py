@@ -55,6 +55,20 @@ def compare_output(main, tmp, label):
     return outputs
 
 
+def compare_provider_policy(sources, tmp):
+    main = tmp / "main.swift"
+    main.write_text((sources / "ProviderPolicyError.swift").read_text() + """
+let denied = ProviderPolicyError(code: "denied", message: "No")
+let quota = ProviderPolicyError(code: "insufficient_quota", message: "Limit", statusCode: 403, requestID: "123", parameter: "size")
+print(denied.isBillingFailure, denied.errorDescription ?? "")
+print(quota.isBillingFailure, quota.errorDescription ?? "")
+""")
+    reference, result = compare_output(main, tmp, "provider-policy")
+    if result != reference:
+        raise SystemExit(f"ProviderPolicyError mismatch: expected {reference!r}, got {result!r}")
+    print("ProviderPolicyError matched swiftc for minimal and detailed errors", flush=True)
+
+
 def compare_planning_prompts(sources, tmp):
     prompts = (sources / "AgentPrompts.swift").read_text()
     start = prompts.index("  private static let planningResearchInstructions")
@@ -534,6 +548,7 @@ def main():
             return
         core = sources / "MaiCore"
         compare(core, tmp)
+        compare_provider_policy(core, tmp)
         compare_fragments(core, tmp)
         compare_titles(core, tmp)
         compare_enums(core, tmp)

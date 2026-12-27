@@ -364,6 +364,7 @@ void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
         uint16_t src = sw_read_slot(v->slots[0]);
         uint16_t len = sw_read_slot(v->slots[1]);
         uint16_t dst = sw_glob_addr(off);
+        dst = sw_string_buffer(p, dst, len, line);
         sw_array_copy_dynamic(p, dst, src, len, line);
         sw_write_slot(v->slots[0], dst);
         return;
@@ -378,6 +379,7 @@ void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
         uint16_t src = sw_read_slot(v->slots[tags]);
         uint16_t safe = sw_optional_safe_count_slots(p, type, v, line);
         uint16_t dst = sw_glob_addr(off);
+        if (sw_is_string(p, leaf)) dst = sw_string_buffer(p, dst, safe, line);
         sw_array_copy_dynamic(p, dst, src, safe, line);
         sw_write_slot(v->slots[tags], dst);
         sw_write_slot(v->slots[tags + 1], safe);
@@ -395,6 +397,10 @@ void sw_store_optional_aggregate(SwiftParser *p, SwVar *v, SwVal value,
         sw_die(line, "optional aggregate has the wrong shape");
     uint16_t count = sw_optional_safe_count_wires(p, v->type, value, line);
     uint16_t dst = sw_read_slot(v->slots[tags]);
+    if (sw_is_string(p, sw_optional_aggregate_leaf(p, v->type))) {
+        dst = sw_string_buffer(p, dst, count, line);
+        sw_write_slot(v->slots[tags], dst);
+    }
     sw_array_copy_dynamic(p, dst, value.w[n - 2], count, line);
     for (int i = 0; i < tags; i++)
         sw_write_slot(v->slots[i], value.w[i]);

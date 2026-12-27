@@ -220,6 +220,7 @@ void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
             sw_die(line, "malformed optional aggregate value");
         uint16_t count = sw_optional_safe_count_wires(p, type, value, line);
         uint16_t dst = sw_glob_addr(off);
+        if (sw_is_string(p, opt_leaf)) dst = sw_string_buffer(p, dst, count, line);
         sw_array_copy_dynamic(p, dst, value.w[n - 2], count, line);
         for (int i = 0; i < tags; i++)
             sw_write_slot(v->slots[i], value.w[i]);

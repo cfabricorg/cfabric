@@ -591,8 +591,25 @@ SwVal sw_string_join(SwiftParser *p, SwVal array, SwVal sep, int line) {
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {base, sw_read_slot(length)}};
 }
 
+/* Reuse the fixed buffer on the common path. Oversized values need a
+ * checked allocation before any copy, including at call boundaries. */
+uint16_t sw_string_buffer(SwiftParser *p, uint16_t site, uint16_t count, int line) {
+    long long n;
+    if (sw_const_eval(count, &n, 0) && n <= p->string_limit) return site;
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, site);
+    uint32_t done = cf_new_label(line);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, count,
+                            sw_const(p->string_limit), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(slot, sw_field_arena_alloc_words(p, count, line));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_read_slot(slot);
+}
+
 void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
-    uint16_t dest = sw_read_slot(v->slots[0]);
+    uint16_t dest = sw_string_buffer(p, sw_read_slot(v->slots[0]), value.w[1], line);
+    sw_write_slot(v->slots[0], dest);
     sw_write_slot(v->slots[1], value.w[1]);
     sw_array_copy_dynamic(p, dest, value.w[0], value.w[1], line);
 }
@@ -661,43 +678,13 @@ uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line) {
  * overflow is diagnosed instead. */
 SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
     if (a.n != 2 || b.n != 2) sw_die(line, "malformed String value");
-    long long alen, blen;
-    if (sw_const_eval(a.w[1], &alen, 0) && sw_const_eval(b.w[1], &blen, 0) &&
-        alen + blen > p->string_limit)
-        sw_die(line, "constant string concatenation exceeds the "
-               "%d-character limit", p->string_limit);
-    uint32_t off = sw_string_alloc_site(p, p->string_limit,
-                                        "string concatenation", line);
-    uint16_t dst = sw_glob_addr(off);
+    uint16_t len = sw_node(OP_ADD, FLAG_PURE, 0, a.w[1], b.w[1], WIRE_NONE, 0);
+    uint32_t off = sw_string_alloc_site(p, p->string_limit, "string concatenation", line);
+    uint16_t dst = sw_string_buffer(p, sw_glob_addr(off), len, line);
     sw_array_copy_dynamic(p, dst, a.w[0], a.w[1], line);
-    uint16_t room = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(p->string_limit),
-                            a.w[1], WIRE_NONE, 0);
-    unsigned take_slot = sw_new_slot(p->core);
-    sw_write_slot(take_slot, b.w[1]);
-    uint32_t fit = cf_new_label(line);
-    uint32_t after = cf_new_label(line);
-    uint16_t over = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, b.w[1],
-                            room, WIRE_NONE, 0);
-    sw_node(OP_BRNZ, 0, 0, over, WIRE_NONE, WIRE_NONE, (int32_t)fit);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)after);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fit);
-    sw_write_slot(take_slot, room);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)after);
-    uint16_t take = sw_read_slot(take_slot);
-    uint16_t dst2 = sw_array_elem_addr(p, dst, a.w[1], line);
-    sw_array_copy_dynamic(p, dst2, b.w[0], take, line);
-    uint16_t len = sw_node(OP_ADD, FLAG_PURE, 0, a.w[1], take, WIRE_NONE, 0);
-    SwVal out;
-    memset(&out, 0, sizeof(out));
-    out.type = SW_TYPE_STRING;
-    out.n = 2;
-    out.w[0] = dst;
-    out.w[1] = len;
-    out.w[1] = sw_utf8_length(p, out, 1, line);
-    return out;
+    sw_array_copy_dynamic(p, sw_array_elem_addr(p, dst, a.w[1], line), b.w[0], b.w[1], line);
+    return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
 }
-
-
 
 /* S7d: decimal formatting for interpolation and String(Int). Digits are
  * written backwards into a 64-character buffer, then the returned value
@@ -1205,6 +1192,7 @@ SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line
     SwVal view = sw_trim_view(p, s, spaces, newlines, 0, line);
     SwVal out = {.type = SW_TYPE_STRING, .n = 2};
     out.w[0] = sw_glob_addr(sw_string_alloc_site(p, p->string_limit, "trimmed string", line));
+    out.w[0] = sw_string_buffer(p, out.w[0], view.w[1], line);
     out.w[1] = view.w[1];
     sw_array_copy_dynamic(p, out.w[0], view.w[0], out.w[1], line);
     return out;
@@ -1215,7 +1203,7 @@ SwVal sw_string_case(SwiftParser *p, SwVal s, int upper, int line) {
     uint32_t off = sw_string_alloc_site(p, p->string_limit,
                                         upper ? "String uppercased"
                                               : "String lowercased", line);
-    uint16_t dst = sw_glob_addr(off);
+    uint16_t dst = sw_string_buffer(p, sw_glob_addr(off), s.w[1], line);
     uint8_t aux = sw_mem_aux_i64();
     unsigned i_slot = sw_new_slot(p->core);
     sw_write_slot(i_slot, sw_const(0));

@@ -967,6 +967,7 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
         uint32_t off = sw_string_alloc_site(p, p->string_limit, "string return",
                                             line);
         uint16_t dst = sw_glob_addr(off);
+        dst = sw_string_buffer(p, dst, r->w[1], line);
         sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
         r->w[0] = dst;
     } else if (sw_is_array(p, ret_type)) {
@@ -986,6 +987,7 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
             : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array return", line);
         uint16_t count = sw_optional_safe_count_wires(p, ret_type, *r, line);
         uint16_t dst = sw_glob_addr(off);
+        if (sw_is_string(p, leaf)) dst = sw_string_buffer(p, dst, count, line);
         sw_array_copy_dynamic(p, dst, r->w[n - 2], count, line);
         r->w[n - 2] = dst;
         r->w[n - 1] = count;
