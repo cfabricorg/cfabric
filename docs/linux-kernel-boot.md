@@ -398,7 +398,7 @@ plus restored `.config` before each; wall / user+sys CPU):
 | GCC via kbuild | 17.5 s (356 s CPU) | 151.4 s (152 s CPU) |
 | CFabric via kbuild shim | 12.0 s (182 s CPU) | 99.8 s (100 s CPU) |
 | cfpkg pipeline | 10.9 s (145 s CPU) | 73.7 s (73 s CPU) |
-| cfpkg pipeline (flop worklist + var-cache prefix) | 9.8 s (110 s CPU) | 61.9 s (61 s CPU) |
+| cfpkg pipeline (flop worklist + var-cache bounds) | 9.8 s (106 s CPU) | 57.7 s (57 s CPU) |
 
 The cfpkg pipeline is the fastest at both parallelisms; its
 serial CPU is also the lowest because it skips kbuild's per-TU
@@ -413,7 +413,7 @@ run at all — see Open issues). Per-phase breakdown
 | headers | 2.15 | 2.13 |
 | vdso-image | 0.13 | 0.13 |
 | realmode | 0.28 | 0.28 |
-| compile-tus (700 TUs) | 5.08 (3.91 after flop/var-cache) | 67.85 (56.07 after) |
+| compile-tus (700 TUs) | 5.08 (3.85 after flop/var-cache) | 67.85 (51.89 after) |
 | composites | 0.04 | 0.04 |
 | archive | 0.04 | 0.04 |
 | vmlinux-lds | 0.01 | 0.01 |
@@ -449,16 +449,23 @@ scans, a one-pass dead-write precomputation, and a two-pass
 condition-key collection. Speculative-parse variable-cache
 snapshots copy only the live slot prefix
 (`[0, s_cur_core->num_locals)`) instead of all 16384 slots.
-Together: serial compile-tus 67.85 s -> 56.07 s, `-j32` wall
-10.9 s -> 9.8 s, objects unchanged (sampled). Note tightening
+Together: serial compile-tus 67.85 s -> 51.89 s, `-j32` wall
+10.9 s -> 9.8 s (fixed header/image phases dominate there),
+objects unchanged (sampled). The variable-cache reset at every
+branch (`flush_and_invalidate_flops`) and at function entry now
+also covers only the high-water mark of slots ever allocated
+(one-time seed, updated on every flush) instead of all 16384
+slots, and the per-callsite `CF_PARAM_DEBUG` env probe in
+`record_param_consts`/`finish_call_by_name` is cached. Note tightening
 the flop size cap to skip large cores is NOT viable: the folds
 are load-bearing — skipped folds leave calls to header-defined
 THP helpers whose definitions are never emitted
 (`undefined reference to copy_huge_pud` etc.), the same failure
 mode as the earlier reverted worklist attempt. `CF_FLOP_TRACE=1`
-prints per-core flop costs (>2 ms) for further work; the sparse
-meet (only changed slots/cond keys per transfer) is the safe
-next step there since it preserves the folds.
+prints per-core flop costs (>2 ms) for further work. (A sparse
+meet over changed slots/cond keys was tried and reverted: no
+measurable gain — per-transfer IN/OUT copies and resets
+dominate, not the meets.)
 
 ## Open issues
 
