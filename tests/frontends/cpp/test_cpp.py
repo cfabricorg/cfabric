@@ -191,6 +191,25 @@ CASES = [
      '  std::cout << get(b) << " " << mine::get(1) << std::endl;\n'
      '  return get(b) == 4 ? 0 : 1; }\n',
      "", "4 101\n", 0),
+    ("inheritance",
+     '#include <iostream>\n'
+     'struct Base { int a; int get() { return a; } int twice() { return a * 2; } };\n'
+     'struct Mid : Base { int b; };\n'
+     'struct Leaf : Mid { int c; };\n'
+     'struct Secret {\n'
+     'private:\n'
+     '  int x;\n'
+     'public:\n'
+     '  Secret(int v = 0) : x(v) {}\n'
+     '  int get() { return x; }\n'
+     '};\n'
+     'int main() {\n'
+     '  Leaf l; l.a = 3; l.b = 4; l.c = 5;\n'
+     '  l.a += l.b;\n'
+     '  Secret s(9);\n'
+     '  std::cout << l.get() << " " << l.twice() << " " << l.c << " " << s.get() << std::endl;\n'
+     '  return (l.get() == 7 && l.twice() == 14 && s.get() == 9) ? 0 : 1; }\n',
+     "", "7 14 5 9\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
@@ -225,6 +244,10 @@ CASES = [
 ]
 
 FAIL_CASES = [
+    ("private-access",
+     'struct S { private: int x; public: int get() { return x; } };\n'
+     'int main() { S s; return s.x; }\n',
+     "is private in 'S'"),
     ("struct-by-value-return",
      'struct S { int v; S operator+(S &o) { return o; } };\nint main() { return 0; }\n',
      "functions returning structs by value are not supported yet"),

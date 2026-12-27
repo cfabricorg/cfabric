@@ -41,13 +41,15 @@ typedef struct CppField {
     CppType type;
     uint32_t offset;
     uint32_t size;
-    uint8_t access;       /* enum CppAccess (recorded; enforcement is later) */
+    uint8_t access;       /* enum CppAccess */
+    bool inherited;       /* copied in from a base class during layout */
 } CppField;
 
 typedef struct CppBase {
     int struct_id;
     uint8_t access;
     bool is_virtual;
+    uint32_t offset;      /* subobject offset within the derived layout */
 } CppBase;
 
 typedef struct CppStruct {

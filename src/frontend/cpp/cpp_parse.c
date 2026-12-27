@@ -1643,6 +1643,32 @@ static void parse_aggregate_members(CppStruct *s) {
         expect(TOP_SEMI, "';' after member declaration");
     }
     expect(TOP_RBRACE, "'}' after aggregate definition");
+    /* Polymorphic layout decision: a vptr slot at offset 0, inserted
+     * after all members are known. Virtual dispatch itself is a later
+     * layer; the slot is zeroed by construction (calloc/zero-init). */
+    {
+        bool polymorphic = s->has_virtual;
+        for (int bi = 0; bi < s->nbases; bi++)
+            if (P->structs[s->bases[bi].struct_id].has_virtual) polymorphic = true;
+        if (polymorphic && !s->is_union && s->nfields < CPP_MAX_FIELDS) {
+            memmove(&s->fields[1], &s->fields[0], (size_t)s->nfields * sizeof(CppField));
+            CppField *vp = &s->fields[0];
+            memset(vp, 0, sizeof(*vp));
+            snprintf(vp->name, sizeof(vp->name), "__vptr");
+            vp->type = cpp_type_scalar(TY_VOID);
+            vp->type.ptr = 1;
+            vp->size = 8;
+            vp->offset = 0;
+            vp->access = CPP_ACC_PRIVATE;
+            s->nfields++;
+            for (int i = 1; i < s->nfields; i++)
+                s->fields[i].offset += 8;
+            for (int bi = 0; bi < s->nbases; bi++)
+                s->bases[bi].offset += 8;
+            s->size += 8;
+            if (s->align < 8) s->align = 8;
+        }
+    }
     register_struct_ir(s);
 }
 
@@ -1775,13 +1801,19 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     }
                 }
                 expect(TOP_LBRACE, "'{' in aggregate definition");
-                /* lay out base fields first (single-level data subset) */
+                /* lay out base fields first; record each base subobject
+                 * offset for this-adjustment during member lookup */
                 for (int bi = 0; bi < nbases; bi++) {
                     CppStruct *b = &P->structs[bases[bi]];
+                    {
+                        uint32_t boff = self->is_union ? 0 : align_up(self->size, b->align);
+                        if (bi < self->nbases) self->bases[bi].offset = boff;
+                    }
                     for (int fi = 0; fi < b->nfields; fi++) {
                         if (self->nfields >= CPP_MAX_FIELDS) break;
                         CppField *dst = &self->fields[self->nfields++];
                         *dst = b->fields[fi];
+                        dst->inherited = true;
                         uint32_t al = cpp_type_align(&dst->type);
                         if (!self->is_union) {
                             self->size = align_up(self->size, al);

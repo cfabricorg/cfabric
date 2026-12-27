@@ -286,7 +286,14 @@ static uint16_t truth_wire(CppValue v, int line);
 static bool type_is_vector(const CppType *t);
 static uint16_t vec_load_data(uint16_t addr, const CppType *elem);
 static bool type_is_class(const CppType *t);
+static CppField *lookup_field(int sid, const char *name, int *owner_out,
+                              uint32_t *off_out, int depth);
+static bool access_allowed(int owner, uint8_t access);
+static void access_die(int line, const char *name, int owner, uint8_t access);
 static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs);
+static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
+                                     int nargs, int depth, int *owner_out);
+static uint16_t adjust_this(uint16_t addr, int sid, int owner);
 static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
 static void zero_fill(uint16_t addr, uint32_t size, int line);
 static uint16_t rvalue_of(CppValue v);
@@ -1077,14 +1084,16 @@ static CppValue lower_lvalue(CppExpr *e) {
         const_lookup_scoped(e->name, &found);
         if (found) cpp_die(e->line, "'%s' is a constant, not assignable", e->name);
         if (cur_this_struct >= 0 && !strstr(e->name, "::")) {
-            CppStruct *s = &TU->structs[cur_this_struct];
-            for (int i = 0; i < s->nfields; i++) {
-                if (!strcmp(s->fields[i].name, e->name)) {
-                    CppVar *tv = var_lookup("this");
-                    if (!tv) break;
+            int fowner = -1;
+            uint32_t foff = 0;
+            CppField *field = lookup_field(cur_this_struct, e->name, &fowner, &foff, 0);
+            if (field) {
+                if (!access_allowed(fowner, field->access))
+                    access_die(e->line, e->name, fowner, field->access);
+                CppVar *tv = var_lookup("this");
+                if (tv) {
                     uint16_t base = load_at(stack_addr(tv->off), &tv->type, 0);
-                    return make_lvalue(add_off(base, (int32_t)s->fields[i].offset),
-                                       s->fields[i].type);
+                    return make_lvalue(add_off(base, (int32_t)foff), field->type);
                 }
             }
         }
@@ -1112,11 +1121,13 @@ static CppValue lower_lvalue(CppExpr *e) {
             CppValue pidx = lower_expr(e->b);
             noemit = saved_noemit;
             CppType argt1[1] = {pidx.type};
-            CppFunction *method = find_method(base.type.struct_id, "operator[]", argt1, 1);
+            int oowner = -1;
+            CppFunction *method = find_method_full(base.type.struct_id, "operator[]", argt1, 1, 0, &oowner);
             if (method) {
                 CppExpr *xs[1] = {e->b};
-                uint16_t w = call_method_fn(method, base.lvalue ? base.addr : base.wire,
-                                            xs, 1, e->line);
+                uint16_t w = call_method_fn(method,
+                    adjust_this(base.lvalue ? base.addr : base.wire, base.type.struct_id, oowner),
+                    xs, 1, e->line);
                 if (method->ret.is_ref) {
                     CppType lt = method->ret;
                     lt.is_ref = 0;
@@ -1178,10 +1189,15 @@ static CppValue lower_lvalue(CppExpr *e) {
             cpp_die(e->line, "member access on a non-struct value");
         strct = &TU->structs[base_type.struct_id];
         const char *mname = e->name + (arrow ? 2 : 1);
-        for (int i = 0; i < strct->nfields; i++)
-            if (!strcmp(strct->fields[i].name, mname)) field = &strct->fields[i];
-        if (!field) cpp_die(e->line, "struct '%s' has no member '%s'", strct->name, mname);
-        return make_lvalue(add_off(base_addr, (int32_t)field->offset), field->type);
+        {
+            int owner = -1;
+            uint32_t foff = 0;
+            field = lookup_field(base_type.struct_id, mname, &owner, &foff, 0);
+            if (!field) cpp_die(e->line, "struct '%s' has no member '%s'", strct->name, mname);
+            if (!access_allowed(owner, field->access))
+                access_die(e->line, mname, owner, field->access);
+            return make_lvalue(add_off(base_addr, (int32_t)foff), field->type);
+        }
     }
     case CE_THIS: {
         CppVar *v = var_lookup("this");
@@ -1488,7 +1504,7 @@ static bool lower_io_chain(CppExpr *e) {
     return true;
 }
 
-static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs) {
+static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, int nargs) {
     if (sid < 0) return NULL;
     CppStruct *s = &TU->structs[sid];
     CppFunction *best = NULL;
@@ -1509,6 +1525,112 @@ static CppFunction *find_method(int sid, const char *mname, CppType *argt, int n
         }
     }
     return best;
+}
+
+/* ---- inheritance-aware lookup ---- */
+static CppFunction *cur_fn;
+static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, int nargs);
+
+static int base_offset_to(int sid, int owner, int depth) {
+    if (sid == owner) return 0;
+    if (sid < 0 || depth > 8) return -1;
+    CppStruct *s = &TU->structs[sid];
+    for (int i = 0; i < s->nbases; i++) {
+        int bid = s->bases[i].struct_id;
+        if (bid == owner) return (int)s->bases[i].offset;
+        int sub = base_offset_to(bid, owner, depth + 1);
+        if (sub >= 0) return (int)s->bases[i].offset + sub;
+    }
+    return -1;
+}
+
+static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
+                                     int nargs, int depth, int *owner_out) {
+    if (sid < 0 || depth > 8) return NULL;
+    CppFunction *fn = find_method_own(sid, mname, argt, nargs);
+    if (fn) {
+        if (owner_out) *owner_out = sid;
+        return fn;
+    }
+    CppStruct *s = &TU->structs[sid];
+    for (int i = 0; i < s->nbases; i++) {
+        CppFunction *r = find_method_full(s->bases[i].struct_id, mname, argt, nargs,
+                                          depth + 1, owner_out);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static bool struct_derives_from(int sid, int ancestor, int depth) {
+    if (sid < 0 || depth > 8) return false;
+    CppStruct *s = &TU->structs[sid];
+    for (int i = 0; i < s->nbases; i++) {
+        int bid = s->bases[i].struct_id;
+        if (bid == ancestor) return true;
+        if (struct_derives_from(bid, ancestor, depth + 1)) return true;
+    }
+    return false;
+}
+
+static bool access_allowed(int owner, uint8_t access) {
+    if (access == CPP_ACC_PUBLIC || owner < 0) return true;
+    if (cur_fn) {
+        CppStruct *os = &TU->structs[owner];
+        for (int i = 0; i < os->nfriends; i++) {
+            if (!strcmp(os->friends[i], cur_fn->name)) return true;
+            if (cur_this_struct >= 0 &&
+                !strcmp(os->friends[i], TU->structs[cur_this_struct].name)) return true;
+        }
+    }
+    if (cur_this_struct == owner) return true;
+    if (access == CPP_ACC_PROTECTED && cur_this_struct >= 0 &&
+        struct_derives_from(cur_this_struct, owner, 0)) return true;
+    return false;
+}
+
+static void access_die(int line, const char *name, int owner, uint8_t access) {
+    cpp_die(line, "'%s' is %s in '%s'", name,
+            access == CPP_ACC_PRIVATE ? "private" : "protected",
+            owner >= 0 ? TU->structs[owner].name : "?");
+}
+
+static CppField *lookup_field(int sid, const char *name, int *owner_out,
+                              uint32_t *off_out, int depth) {
+    if (sid < 0 || depth > 8) return NULL;
+    CppStruct *s = &TU->structs[sid];
+    for (int i = 0; i < s->nfields; i++) {
+        if (!s->fields[i].inherited && !strcmp(s->fields[i].name, name)) {
+            if (owner_out) *owner_out = sid;
+            if (off_out) *off_out = s->fields[i].offset;
+            return &s->fields[i];
+        }
+    }
+    for (int bi = 0; bi < s->nbases; bi++) {
+        uint32_t sub = 0;
+        CppField *f = lookup_field(s->bases[bi].struct_id, name, owner_out, &sub, depth + 1);
+        if (f) {
+            if (off_out) *off_out = s->bases[bi].offset + sub;
+            return f;
+        }
+    }
+    for (int i = 0; i < s->nfields; i++) {
+        if (!strcmp(s->fields[i].name, name)) {
+            if (owner_out) *owner_out = sid;
+            if (off_out) *off_out = s->fields[i].offset;
+            return &s->fields[i];
+        }
+    }
+    return NULL;
+}
+
+static uint16_t adjust_this(uint16_t addr, int sid, int owner) {
+    if (owner < 0 || owner == sid) return addr;
+    int off = base_offset_to(sid, owner, 0);
+    return off > 0 ? add_off(addr, off) : addr;
+}
+
+static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs) {
+    return find_method_full(sid, mname, argt, nargs, 0, NULL);
 }
 
 static uint16_t call_method_fn(CppFunction *fn, uint16_t this_addr,
@@ -2293,11 +2415,14 @@ static CppValue lower_call(CppExpr *e) {
             }
             cpp_die(e->line, "vector member '%s' is not supported yet", mname);
         }
-        CppFunction *method = find_method(sid, mname, argt2, e->nargs);
+        int mowner = -1;
+        CppFunction *method = find_method_full(sid, mname, argt2, e->nargs, 0, &mowner);
         if (!method)
             cpp_die(e->line, "no member function '%s' in struct '%s'", mname,
                     TU->structs[sid].name);
-        uint16_t w = call_method_fn(method, addr, e->args, e->nargs, e->line);
+        if (!access_allowed(mowner, method->access))
+            access_die(e->line, mname, mowner, method->access);
+        uint16_t w = call_method_fn(method, adjust_this(addr, sid, mowner), e->args, e->nargs, e->line);
         return wrap_call_result(method, w, e->line);
     }
     {
@@ -2318,12 +2443,14 @@ static CppValue lower_call(CppExpr *e) {
                     noemit--;
                     argt9[i] = av.type;
                 }
-                CppFunction *method = find_method(pv.type.struct_id, "operator()", argt9, e->nargs);
+                int fowner = -1;
+                CppFunction *method = find_method_full(pv.type.struct_id, "operator()", argt9, e->nargs, 0, &fowner);
                 if (!method)
                     cpp_die(e->line, "no viable operator() for this object type");
                 CppValue lv = lower_lvalue(callee);
-                uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire,
-                                            e->args, e->nargs, e->line);
+                uint16_t w = call_method_fn(method,
+                    adjust_this(lv.lvalue ? lv.addr : lv.wire, pv.type.struct_id, fowner),
+                    e->args, e->nargs, e->line);
                 return wrap_call_result(method, w, e->line);
             }
         }
@@ -2475,12 +2602,14 @@ static CppValue lower_call(CppExpr *e) {
         }
     }
     if (!best && cur_this_struct >= 0 && !strstr(full, "::")) {
-        CppFunction *method = find_method(cur_this_struct, plain, argt, e->nargs);
+        int mowner2 = -1;
+        CppFunction *method = find_method_full(cur_this_struct, plain, argt, e->nargs, 0, &mowner2);
         if (method) {
             CppVar *tv = var_lookup("this");
             if (tv) {
                 uint16_t taddr = load_at(stack_addr(tv->off), &tv->type, 0);
-                uint16_t w = call_method_fn(method, taddr, e->args, e->nargs, e->line);
+                uint16_t w = call_method_fn(method, adjust_this(taddr, cur_this_struct, mowner2),
+                                            e->args, e->nargs, e->line);
                 return wrap_call_result(method, w, e->line);
             }
         }
@@ -2643,12 +2772,9 @@ static CppValue lower_expr(CppExpr *e) {
         if (found) return make_value(const_int(cv), cpp_type_scalar(TY_I32));
         if (cur_this_struct >= 0 && !strstr(e->name, "::")) {
             /* unqualified member field of the enclosing struct */
-            CppStruct *ms = &TU->structs[cur_this_struct];
-            for (int i = 0; i < ms->nfields; i++) {
-                if (!strcmp(ms->fields[i].name, e->name)) {
-                    CppValue lv = lower_lvalue(e);
-                    return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
-                }
+            if (lookup_field(cur_this_struct, e->name, NULL, NULL, 0)) {
+                CppValue lv = lower_lvalue(e);
+                return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
             }
         }
         cpp_die(e->line, "undeclared identifier '%s'", e->name);
@@ -2700,8 +2826,9 @@ static CppValue lower_expr(CppExpr *e) {
                     char opname[32];
                     snprintf(opname, sizeof(opname), "operator%s", sym);
                     CppType argt2[1] = {rt2};
+                    int bowner = -1;
                     CppFunction *method = type_is_class(&lt2)
-                        ? find_method(lt2.struct_id, opname, argt2, 1) : NULL;
+                        ? find_method_full(lt2.struct_id, opname, argt2, 1, 0, &bowner) : NULL;
                     CppType argt3[2] = {lt2, rt2};
                     CppFunction *freefn = method ? NULL : find_operator_free(opname, argt3, 2);
                     CppFunction *chosen = method ? method : freefn;
@@ -2712,7 +2839,9 @@ static CppValue lower_expr(CppExpr *e) {
                         if (method) {
                             CppValue lv = lower_lvalue(e->a);
                             CppExpr *xs[1] = {e->b};
-                            w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, xs, 1, e->line);
+                            w = call_method_fn(method,
+                                adjust_this(lv.lvalue ? lv.addr : lv.wire, lt2.struct_id, bowner),
+                                xs, 1, e->line);
                         } else {
                             CppExpr *xs[2] = {e->a, e->b};
                             w = invoke_free_exprs(freefn, xs, 2, 0, false, e->line);
@@ -2759,10 +2888,13 @@ static CppValue lower_expr(CppExpr *e) {
                     e->op == TOP_MINUS ? "operator-" : e->op == TOP_PLUS ? "operator+" :
                     e->op == TOP_BANG ? "operator!" : e->op == TOP_TILDE ? "operator~" :
                     e->op == TOP_INC ? "operator++" : "operator--";
-                CppFunction *method = find_method(pv.type.struct_id, opname, NULL, 0);
+                int uowner = -1;
+                CppFunction *method = find_method_full(pv.type.struct_id, opname, NULL, 0, 0, &uowner);
                 if (method) {
                     CppValue lv = lower_lvalue(e->a);
-                    uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, NULL, 0, e->line);
+                    uint16_t w = call_method_fn(method,
+                        adjust_this(lv.lvalue ? lv.addr : lv.wire, pv.type.struct_id, uowner),
+                        NULL, 0, e->line);
                     return wrap_call_result(method, w, e->line);
                 }
                 CppType argt1[1] = {pv.type};
@@ -2833,8 +2965,9 @@ static CppValue lower_expr(CppExpr *e) {
             if (type_is_class(&pv.type)) {
                 const char *opname = e->op == TOP_INC ? "operator++" : "operator--";
                 CppType intarg[1] = {cpp_type_scalar(TY_I32)};
-                CppFunction *method = find_method(pv.type.struct_id, opname, intarg, 1);
-                if (!method) method = find_method(pv.type.struct_id, opname, NULL, 0);
+                int pop_owner = -1;
+                CppFunction *method = find_method_full(pv.type.struct_id, opname, intarg, 1, 0, &pop_owner);
+                if (!method) method = find_method_full(pv.type.struct_id, opname, NULL, 0, 0, &pop_owner);
                 CppExpr *dummy = cpp_alloc(sizeof(CppExpr));
                 dummy->kind = CE_INT;
                 dummy->line = e->line;
@@ -2844,7 +2977,9 @@ static CppValue lower_expr(CppExpr *e) {
                     CppValue lv = lower_lvalue(e->a);
                     CppExpr *xs[1] = {dummy};
                     int use_n = (method->nparams - 1) >= 1 ? 1 : 0;
-                    uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, xs, use_n, e->line);
+                    uint16_t w = call_method_fn(method,
+                        adjust_this(lv.lvalue ? lv.addr : lv.wire, pv.type.struct_id, pop_owner),
+                        xs, use_n, e->line);
                     return wrap_call_result(method, w, e->line);
                 }
                 CppType argt2[2] = {pv.type, cpp_type_scalar(TY_I32)};
@@ -2883,11 +3018,14 @@ static CppValue lower_expr(CppExpr *e) {
                     e->op == TOP_RSHIFTEQ ? "operator>>=" : NULL;
                 if (opname) {
                     CppType argt1[1] = {prv.type};
-                    CppFunction *method = find_method(plv.type.struct_id, opname, argt1, 1);
+                    int aowner = -1;
+                    CppFunction *method = find_method_full(plv.type.struct_id, opname, argt1, 1, 0, &aowner);
                     if (method) {
                         CppValue lv = lower_lvalue(e->a);
                         CppExpr *xs[1] = {e->b};
-                        uint16_t w = call_method_fn(method, lv.lvalue ? lv.addr : lv.wire, xs, 1, e->line);
+                        uint16_t w = call_method_fn(method,
+                            adjust_this(lv.lvalue ? lv.addr : lv.wire, plv.type.struct_id, aowner),
+                            xs, 1, e->line);
                         return wrap_call_result(method, w, e->line);
                     }
                     CppType argt2[2] = {plv.type, prv.type};
@@ -3737,6 +3875,7 @@ static void lower_function(CppFunction *fn) {
     bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
     cur_ret = is_main ? cpp_type_scalar(TY_I32) : fn->ret;
     cur_this_struct = fn->this_struct;
+    cur_fn = fn;
     cur_ret_is_ref = fn->ret.is_ref && !is_main;
     cur_is_main = is_main;
     (void)cur_is_main;
