@@ -4541,6 +4541,13 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
     sw_next(&look);
     if (!strcmp(look.t.text, ".")) {
         sw_next(&look);
+        SwVar *bound = sw_find_var(p, owner.text);
+        if (bound && bound->type >= 0 && p->types[bound->type].kind == SW_T_SET &&
+            look.t.kind == SW_ID && !strcmp(look.t.text, "contains")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            return sw_dict_access(p, sw_read_var(p, bound), item, NULL, line);
+        }
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
             int type = sw_named_type(p, owner.text);
             SwInitializer *list = NULL;
