@@ -2546,6 +2546,17 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         p->lex.pos = sites[i].pos;
         p->lex.line = sites[i].line;
         p->lex.t = sites[i].t;
+        if (sites[i].t.kind == SW_SYM && !strcmp(sites[i].t.text, ":")) {
+            SwActor *ac = &p->actors[p->types[owner].ref];
+            sw_next(&p->lex);
+            int type = sw_parse_type(p);
+            sw_expect_sym(p, "=");
+            sw_expect_sym(p, ".");
+            sw_resolve_enum_default(p, type, &p->lex.t);
+            fields[i].type = type;
+            ac->defaults[i] = p->lex.t.value;
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && sw_is_actor(p, owner)) {
             SwActor *ac = &p->actors[p->types[owner].ref];
             int type = sw_named_type(p, p->lex.t.text);
@@ -2602,7 +2613,24 @@ void sw_resolve_reference_fields(SwiftParser *p) {
  * NSLock is constructed for each allocation, never shared by the class. */
 static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line) {
     int type = -1;
+    SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
     if (sw_accept_sym(p, ":")) {
+        if (ac && p->lex.t.kind == SW_ID) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) {
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                    sw_next(&look);
+                    if (look.t.kind != SW_ID) sw_die(line, "expected enum case");
+                    ac->deferred_fields[fi] = annotation;
+                    ac->has_default[fi] = 1;
+                    p->lex = look;
+                    sw_next(&p->lex);
+                    return SW_TYPE_INVALID;
+                }
+            }
+        }
         if ((ac || (cd && fi < SW_MAX_FIELDS)) && p->lex.t.kind == SW_SYM &&
             sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac != NULL)) {
             if (ac) ac->has_default[fi] = 1;

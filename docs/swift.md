@@ -658,7 +658,8 @@ S2 additions:
   fields are isolated from the caller; calling a method on `self`, actor
   inheritance/protocol conformance,
   and construction beyond the instance bounds are diagnosed. Integer and
-  Boolean literal defaults initialize each instance before its initializer
+  Boolean literal defaults and payload-free enum cases such as `.off`
+  initialize each instance before its initializer
   body runs. On native macOS, `ContinuousClock.now` defaults sample the
   clock during instance initialization. An actor with defaults for every
   field can omit `init`.

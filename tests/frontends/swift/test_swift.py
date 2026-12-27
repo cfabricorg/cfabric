@@ -818,6 +818,27 @@ print(await t.read())
     assert r.returncode == 0 and r.stdout == "empty\nnone\ntwo one\nempty\n", (r.stdout, r.stderr)
 
 
+def check_actor_enum_defaults():
+    source = """actor Runtime {
+    var strategy: SubagentStrategy = .balanced
+    func name() -> String { strategy.rawValue }
+    func change() { self.strategy = SubagentStrategy.parallel }
+}
+enum SubagentStrategy: String, Codable, Sendable {
+    case parallel, balanced
+}
+let r = Runtime()
+print(await r.name())
+await r.change()
+print(await r.name())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "balanced\nparallel\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace(".balanced", ".missing"))
+    assert r.returncode != 0 and "no case 'missing'" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "actor A { var e: E = .item }; enum E { case item(Int) }")
+    assert r.returncode != 0 and "requires a payload" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3760,6 +3781,7 @@ def run_fast_tier(s2_cases):
     check_optional_actor_caches()
     check_actor_struct_defaults()
     check_actor_optional_strings()
+    check_actor_enum_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
