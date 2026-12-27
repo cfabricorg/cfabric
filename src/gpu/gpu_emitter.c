@@ -1479,6 +1479,7 @@ static void emit_core(const IPCore *core) {
     } else if (s_ptx) {
         if (s_ptx_shared) gpu_printf(".shared .align 16 .b8 cf_scratch[16384];\n");
         gpu_printf(".entry cf_k_%u (.param .u64 cf_args, .param .u64 cf_globals) {\n", cid);
+        if (s_ptx_local) gpu_printf("  .local .align 16 .b8 cf_frame[%u];\n", s_local_frame_stride);
         gpu_printf("  .reg .b64 %%cf_args, %%cf_globals");
         for (uint32_t i = 0; i < g_cf.node_count; i++)
             if (s_used[i]) gpu_printf(", %%r%u", i);
@@ -1775,10 +1776,11 @@ void cf_gpu_emit_source(void) {
     select_entry_core();
     if (s_ptx) {
         unsigned sm = 70;
-        s_ptx_shared = false;
+        s_ptx_shared = s_ptx_local = false;
         const IPCore *entry = &g_cf.cores[s_entry_core];
         for (uint32_t i = entry->start_node; i < entry->end_node; i++) {
             const Node *n = &g_cf.nodes[i];
+            if (n->op == OP_STACK_ADDR && !(n->flags & FLAG_DEAD)) s_ptx_local = true;
             if (n->op != OP_EXTERN_CALL || (n->flags & FLAG_DEAD)) continue;
             const char *name = g_cf.externs[n->imm].name;
             if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;

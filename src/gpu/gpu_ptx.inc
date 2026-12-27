@@ -1,4 +1,4 @@
-static bool s_ptx_shared;
+static bool s_ptx_shared, s_ptx_local;
 
 /* PTX wires carry raw bits in .b64 registers. Typed narrow loads extend
  * directly, and narrow stores truncate the source register. */
@@ -25,9 +25,9 @@ static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core) {
         strcpy(base, "%addr");
     }
     if (n->op == OP_MEM_LD)
-        gpu_printf("  ld%s.%s %%r%u, [%s%+d];\n", s_ptx_shared ? "" : ".global", type, idx, base, n->imm);
+        gpu_printf("  ld%s.%s %%r%u, [%s%+d];\n", s_ptx_shared || s_ptx_local ? "" : ".global", type, idx, base, n->imm);
     else
-        gpu_printf("  st%s.%s [%s%+d], %%r%u;\n", s_ptx_shared ? "" : ".global", type, base, n->imm, n->in2);
+        gpu_printf("  st%s.%s [%s%+d], %%r%u;\n", s_ptx_shared || s_ptx_local ? "" : ".global", type, base, n->imm, n->in2);
 }
 
 /* Keep IEEE bit patterns across argument slots, locals and memory. ptxas
@@ -103,6 +103,21 @@ static void emit_ptx_float(uint32_t idx, const Node *n) {
 static bool emit_ptx_node(uint32_t idx, const Node *n) {
     unsigned a = n->in0, b = n->in1, c = n->in2;
     switch (n->op) {
+    case OP_STACK_ADDR:
+        gpu_printf("  mov.u64 %%addr, cf_frame;\n  cvta.local.u64 %%r%u, %%addr;\n", idx);
+        if (n->imm) gpu_printf("  add.u64 %%r%u, %%r%u, %d;\n", idx, idx, n->imm);
+        break;
+    case OP_MEM_BLOCK:
+        if (n->imm <= 0) break;
+        gpu_printf("  {\n    .reg .b64 dst, src;\n    mov.b64 dst, %%r%u;\n", a);
+        if (b != WIRE_NONE) gpu_printf("    mov.b64 src, %%r%u;\n", b);
+        else gpu_printf("    mov.u32 %%t1, 0;\n");
+        gpu_printf("    mov.u32 %%t0, %d;\n$copy%u:\n", n->imm, idx);
+        if (b != WIRE_NONE) gpu_printf("    ld.u8 %%t1, [src];\n    add.u64 src, src, 1;\n");
+        gpu_printf("    st.u8 [dst], %%t1;\n    add.u64 dst, dst, 1;\n"
+                   "    sub.u32 %%t0, %%t0, 1;\n    setp.ne.u32 %%p0, %%t0, 0;\n"
+                   "    @%%p0 bra $copy%u;\n  }\n", idx);
+        break;
     case OP_SHL: case OP_ASR: case OP_LSR:
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  and.b32 %%t0, %%t0, 63;\n"
                    "  %s %%r%u, %%r%u, %%t0;\n", b,
