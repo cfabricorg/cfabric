@@ -5015,6 +5015,29 @@ print(plain.0, plain.1)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_data_default():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Document {
+    let data: Data
+    let extra: Data
+    init(data: Data = Data("é{}".utf8), extra: Data = Data()) {
+        self.data = data
+        self.extra = extra
+    }
+}
+let item = Document()
+print(item.data.count, item.extra.count, Document(data: Data("x".utf8)).data.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 0 1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8182,6 +8205,7 @@ def run_fast_tier(s2_cases):
     check_dict_callback()
     check_enum_payload()
     check_string_tuple()
+    check_data_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

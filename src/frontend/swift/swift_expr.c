@@ -328,6 +328,11 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
     if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
+    if (p->types[type].kind == SW_T_DATA && token->kind == SW_STR) {
+        SwVal bytes = sw_literal_value(p, token, line);
+        bytes.type = sw_type_intern(p, SW_T_UTF8, 0, 0);
+        return sw_materialize_field_payload(p, bytes, type, line);
+    }
     if (sw_is_string(p, type))
         return sw_literal_value(p, token, line);
     if (token->kind == SW_STATIC_STRINGS)

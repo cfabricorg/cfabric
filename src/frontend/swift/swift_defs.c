@@ -1543,6 +1543,21 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         return SW_TYPE_STRING;
     } else if (token.kind == SW_ID) {
         inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, &sd->deferred[i], sd->fields[i].name);
+        if (parameter && inferred == type && p->types[type].kind == SW_T_DATA) {
+            sw_expect_sym(p, "(");
+            if (sw_accept_sym(p, ")")) {
+                *dest = (SwToken){.kind = SW_STR, .line = token.line};
+                return type;
+            }
+            if (p->lex.t.kind != SW_STR || p->lex.t.interp)
+                sw_die(token.line, "Data default requires a literal UTF-8 view");
+            *dest = p->lex.t;
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "utf8");
+            sw_expect_sym(p, ")");
+            return type;
+        }
         if (parameter && type == SW_TYPE_STRING && p->types[inferred].kind == SW_T_UUID) {
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
