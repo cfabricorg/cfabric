@@ -2461,10 +2461,63 @@ static int expand_input(const char *root, const char *pattern, DirList *files,
     return status;
 }
 
+/* Each record contains a path + stat identity and the content digest.
+ * A trailing checksum detects torn or corrupt cache files. Only content
+ * digests participate in the portable package checksum. */
+typedef struct {
+    unsigned char key[32], digest[32];
+} InputStamp;
+
+static int cfpkg_cache_disabled(void);
+
+static int compare_input_stamp(const void *a, const void *b) {
+    return memcmp(a, b, sizeof(((InputStamp *)0)->key));
+}
+
+static void stamp_checksum(const InputStamp *items, size_t count, unsigned char sum[32]) {
+    CfPkgSha256 hash;
+    cfpkg_sha256_init(&hash);
+    cfpkg_sha256_update(&hash, items, count * sizeof(*items));
+    cfpkg_sha256_final(&hash, sum);
+}
+
+static InputStamp *read_input_stamps(const char *path, size_t *count) {
+    char *data = NULL, ignored[128];
+    size_t size;
+    if (cfpkg_read_file(path, &data, &size, ignored, sizeof(ignored))) return NULL;
+    if (size >= 32 && (size - 32) % sizeof(InputStamp) == 0) {
+        size_t n = (size - 32) / sizeof(InputStamp);
+        unsigned char sum[32];
+        stamp_checksum((InputStamp *)data, n, sum);
+        if (!memcmp(sum, data + size - 32, 32)) {
+            *count = n;
+            return (InputStamp *)data;
+        }
+    }
+    free(data);
+    return NULL;
+}
+
+static void save_input_stamps(const char *root, const char *path,
+                              InputStamp *items, size_t count) {
+    char *dir = join_path(root, "target/cfg");
+    char ignored[128];
+    if (dir && !cfpkg_mkdir_p(dir, ignored, sizeof(ignored))) {
+        qsort(items, count, sizeof(*items), compare_input_stamp);
+        stamp_checksum(items, count, items[count].key);
+        cfpkg_write_file_atomic(path, (const char *)items, count * sizeof(*items) + 32,
+                                ignored, sizeof(ignored));
+    }
+    free(dir);
+}
+
 static int hash_declared_inputs(CfPkgSha256 *ctx, const char *root,
                                 const CfPkgManifest *m, int watch,
                                 char *error, size_t error_size) {
     DirList files = {0};
+    InputStamp *previous = NULL, *items = NULL;
+    size_t count = 0, old_count = 0, hits = 0;
+    char *cache = NULL;
     int status = -1;
     if (dirlist_append(&files, cfpkg_manifest_name(root)) ||
         (m->lib_path && dirlist_append(&files, m->lib_path)) ||
@@ -2474,6 +2527,16 @@ static int hash_declared_inputs(CfPkgSha256 *ctx, const char *root,
     for (size_t i = 0; i < m->input_count; i++)
         if (expand_input(root, m->inputs[i], &files, error, error_size)) goto done;
     dirlist_sort(&files);
+#ifndef _WIN32
+    /* Windows stat timestamps have only second resolution. */
+    if (!watch && !cfpkg_cache_disabled()) {
+        cache = join_path(root, "target/cfg/inputs-v1");
+        if (cache) {
+            previous = read_input_stamps(cache, &old_count);
+            items = calloc(files.count + 1, sizeof(*items));
+        }
+    }
+#endif
     sha_update_text(ctx, "cfpkg-inputs-v1");
     for (size_t i = 0; i < files.count; i++) {
         const char *rel = files.items[i];
@@ -2491,17 +2554,41 @@ static int hash_declared_inputs(CfPkgSha256 *ctx, const char *root,
         sha_update_text(ctx, rel);
         if (watch) sha_hash_stat(ctx, &st);
         else {
-            CfPkgSha256 file;
-            unsigned char digest[32];
-            cfpkg_sha256_init(&file);
-            if (sha_hash_file(&file, path, error, error_size)) { free(path); goto done; }
-            cfpkg_sha256_final(&file, digest);
-            cfpkg_sha256_update(ctx, digest, sizeof(digest));
+            InputStamp scratch;
+            InputStamp *item = items ? &items[count] : &scratch;
+            const InputStamp *hit = NULL;
+            CfPkgSha256 hash;
+            if (items) {
+                cfpkg_sha256_init(&hash);
+                sha_update_text(&hash, rel);
+                sha_hash_stat(&hash, &st);
+                cfpkg_sha256_final(&hash, item->key);
+                if (old_count)
+                    hit = bsearch(item, previous, old_count, sizeof(*previous), compare_input_stamp);
+            }
+            if (hit) {
+                memcpy(item->digest, hit->digest, sizeof(item->digest));
+                hits++;
+            } else {
+                cfpkg_sha256_init(&hash);
+                if (sha_hash_file(&hash, path, error, error_size)) { free(path); goto done; }
+                cfpkg_sha256_final(&hash, item->digest);
+            }
+            cfpkg_sha256_update(ctx, item->digest, sizeof(item->digest));
+            count++;
         }
         free(path);
     }
+    if (items && (hits != count || old_count != count))
+        save_input_stamps(root, cache, items, count);
+    if (!watch && getenv("CFPKG_TRACE_INPUTS"))
+        fprintf(stderr, "cfpkg: %s: %zu inputs, %zu reused, %zu hashed\n",
+                root, count, hits, count - hits);
     status = 0;
 done:
+    free(previous);
+    free(items);
+    free(cache);
     dirlist_free(&files);
     return status;
 }
@@ -5170,9 +5257,12 @@ static int compute_build_fingerprint(const LoadedPackage *pkg,
         else if (package_tree_checksum(node->root, checksum, error, error_size) != 0)
             return -1;
         fp_kv(&ctx, "node.checksum", checksum);
-        if (hash_file_hex(node->source_path, checksum, error, error_size) != 0)
-            return -1;
-        fp_kv(&ctx, "node.source.checksum", checksum);
+        /* Explicit input lists always cover the root target's entry. */
+        if (!manifest->input_count || i != graph->root_index || test_mode) {
+            if (hash_file_hex(node->source_path, checksum, error, error_size) != 0)
+                return -1;
+            fp_kv(&ctx, "node.source.checksum", checksum);
+        }
         char out_path[CFPKG_PATH_MAX];
         if (node->manifest && !node->manifest->build_disabled &&
             build_script_cache_path(out_path, sizeof(out_path), target_dir,

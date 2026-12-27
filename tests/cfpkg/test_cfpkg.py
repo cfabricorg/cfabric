@@ -1794,6 +1794,15 @@ def test_declared_inputs():
         initial = build("Compiling")
         (root / "unrelated.rs").write_text("outside")
         assert build("Fresh") == initial
+        if os.name != "nt":
+            env = dict(os.environ, CFPKG_TRACE_INPUTS="1", CFPKG_NO_CACHE="0")
+            res = run(["build"], cwd=root, env=env)
+            assert "2 reused, 0 hashed" in res.stderr, res.stderr
+            cache = root / "target/cfg/inputs-v1"
+            cache.write_bytes(b"corrupt")
+            res = run(["build"], cwd=root, env=env)
+            assert "0 reused, 2 hashed" in res.stderr, res.stderr
+            assert "Fresh demo" in res.stderr, res.stderr
         sibling = root / "src/other.rs"
         sibling.write_text("first")
         changed = build("Compiling")

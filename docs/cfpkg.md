@@ -821,6 +821,12 @@ never traversed. The manifest, primary binary and library entries, and any
 explicit build script are always included. List every other input, including
 headers, embedded assets, extra sources and implicit build scripts.
 
+On POSIX systems, declared inputs reuse file digests from
+`target/cfg/inputs-v1` when the path, device, inode, size, modification
+time and change time match. Set `CFPKG_TRACE_INPUTS=1` to see reuse counts.
+Use `CFPKG_NO_CACHE=1` to force a content read on filesystems with coarse
+or unreliable timestamps.
+
 ## Build scripts
 
 `build.rs` is detected automatically, or configured with
