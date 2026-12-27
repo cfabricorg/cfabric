@@ -559,6 +559,80 @@ static void store_int_dst(const Node *n, uint32_t r) {
     }
 }
 
+/* A extension. Use full fences for all memory orders and reserve the aligned
+ * containing word when changing a byte or halfword. No spills inside LR/SC. */
+static void rv_atomic(const Node *n) {
+    enum { ADDR = 10, VALUE = 11, EXPECT = 12, OLD = 13, MASK = 14, SHIFT = 15, KEEP = 16 };
+    unsigned width = cf_mem_width(n->aux);
+    unsigned size = width == 8 ? 3 : width == 4 ? 2 : width == 2 ? 1 : 0;
+    bool cas = n->op == OP_ATOMIC_CAS;
+    bool sign = n->aux == MEM_I8 || n->aux == MEM_I16 || n->aux == MEM_I32;
+    rv_mv(ADDR, load_int_op(n->in0, RV_T0));
+    if (cas) rv_mv(EXPECT, load_int_op(n->in1, RV_T0));
+    if (n->op != OP_ATOMIC_LD) rv_mv(VALUE, load_int_op(cas ? n->in2 : n->in1, RV_T0));
+    emit32(0x0330000f); /* fence rw,rw */
+    if (n->op == OP_ATOMIC_LD) {
+        emit32(enc_i(0, ADDR, size, OLD, 3));
+    } else if (n->op == OP_ATOMIC_ST) {
+        emit32(enc_s(0, VALUE, ADDR, size, 0x23));
+    } else {
+        /* a4-a6 can hold live wires. Save after staging all inputs. */
+        rv_addi(RV_SP, RV_SP, -32);
+        for (unsigned r = MASK; r <= KEEP; r++) rv_sd(r, RV_SP, (r - MASK) * 8);
+        rv_mov_imm64(MASK, width == 8 ? UINT64_MAX : (UINT64_C(1) << (width * 8)) - 1);
+        if (width < 4) {
+            rv_andi(SHIFT, ADDR, 3);
+            rv_slli(SHIFT, SHIFT, 3);
+            rv_andi(ADDR, ADDR, -4);
+            rv_sll(KEEP, MASK, SHIFT);
+            rv_xori(KEEP, KEEP, -1);
+        }
+        if (cas) emit32(enc_i(0, EXPECT, width == 8 ? 3 : size + 4, RV_T2, 3));
+        unsigned retry = s_off, fmt = width == 8 ? 3 : 2;
+        emit32(enc_r(2 << 2, 0, ADDR, fmt, RV_T0, 0x2f)); /* lr.w/d */
+        if (width < 4) rv_srl(OLD, RV_T0, SHIFT);
+        rv_and(OLD, width < 4 ? OLD : RV_T0, MASK);
+        unsigned fail = s_off;
+        if (cas) emit32(0);
+        unsigned rmw = cas ? ATOMIC_RMW_EXCHANGE : (unsigned)n->imm >> ATOMIC_ORDER_BITS;
+        switch (rmw) {
+        case ATOMIC_RMW_EXCHANGE: rv_mv(RV_T1, VALUE); break;
+        case ATOMIC_RMW_AND: rv_and(RV_T1, OLD, VALUE); break;
+        case ATOMIC_RMW_OR: rv_or(RV_T1, OLD, VALUE); break;
+        case ATOMIC_RMW_XOR: rv_xor(RV_T1, OLD, VALUE); break;
+        default: rv_add(RV_T1, OLD, VALUE); break;
+        }
+        if (width < 4) {
+            rv_and(RV_T1, RV_T1, MASK);
+            rv_sll(RV_T1, RV_T1, SHIFT);
+            rv_and(RV_T0, RV_T0, KEEP);
+            rv_or(RV_T1, RV_T1, RV_T0);
+        }
+        emit32(enc_r(3 << 2, RV_T1, ADDR, fmt, RV_T1, 0x2f)); /* sc.w/d */
+        emit32(enc_b((int32_t)retry - (int32_t)s_off, 0, RV_T1, 1));
+        if (cas) {
+            rv_addi(OLD, 0, 1);
+            emit32(enc_b(12, 0, 0, 0));
+            uint32_t mismatch = enc_b(s_off - fail, RV_T2, OLD, 1);
+            memcpy(g_cf.jit_buf + fail, &mismatch, 4);
+            emit32(enc_s(0, OLD, EXPECT, size, 0x23));
+            emit32(enc_i(0, 0, 0, OLD, 0x13));
+        }
+        for (unsigned r = MASK; r <= KEEP; r++) rv_ld(r, RV_SP, (r - MASK) * 8);
+        rv_addi(RV_SP, RV_SP, 32);
+    }
+    emit32(0x0330000f);
+    if (n->op == OP_ATOMIC_ST || n->reg == REG_NONE) return;
+    if (!cas && width < 8) {
+        rv_slli(OLD, OLD, 64 - width * 8);
+        if (sign) rv_srai(OLD, OLD, 64 - width * 8);
+        else rv_srli(OLD, OLD, 64 - width * 8);
+    }
+    unsigned rd = dst_int_reg(n, RV_T0);
+    rv_mv(rd, OLD);
+    store_int_dst(n, rd);
+}
+
 static uint32_t dst_fp_reg(const Node *n, uint32_t scratch_f) {
     return (n->reg == REG_SPILLED) ? scratch_f : (uint32_t)REG_FP_NUM(n->reg);
 }
@@ -1663,6 +1737,11 @@ static void emit_one_core_rv64(IPCore *core) {
             store_int_dst(n, rd);
             break;
         }
+        case OP_ATOMIC_FENCE: emit32(0x0330000f); break;
+        case OP_ATOMIC_LD: case OP_ATOMIC_ST: case OP_ATOMIC_ADD:
+        case OP_ATOMIC_RMW: case OP_ATOMIC_CAS:
+            rv_atomic(n);
+            break;
         case OP_ALLOCA: {
             uint32_t size = load_int_op(n->in0, RV_T0);
             rv_addi(RV_T1, size, 15);
