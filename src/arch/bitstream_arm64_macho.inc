@@ -26,7 +26,7 @@ typedef struct {
 } MachSection;
 
 typedef struct {
-    MachSection sections[M_SECTION_COUNT + DW_SECTIONS];
+    MachSection sections[M_SECTION_COUNT + DW_SECTIONS + 1];
     MachSection *current;
     struct nlist_64 *symbols;
     uint32_t *symbol_index;
@@ -323,8 +323,9 @@ static int macho_compare_symbol(const void *ap, const void *bp) {
 
 static uint32_t g_macho_platform = PLATFORM_MACOS;
 
-static unsigned macho_sections(void) {
-    return M_SECTION_COUNT + (CF_DEBUG ? DW_SECTIONS : 0);
+static unsigned macho_sections(const MachObject *obj) {
+    unsigned base = M_SECTION_COUNT + (CF_DEBUG ? DW_SECTIONS : 0);
+    return base + (obj->sections[base].header.size != 0);
 }
 
 static void macho_debug(MachObject *obj) {
@@ -350,7 +351,7 @@ static void macho_debug(MachObject *obj) {
 }
 
 static bool macho_write(FILE *out, MachObject *obj) {
-    unsigned section_count = macho_sections();
+    unsigned section_count = macho_sections(obj);
     /* Mark sections as splittable at symbol boundaries.  Besides enabling
      * dead-strip, ld64 (observed with ld-1167.5 in Xcode 16.4) only coalesces
      * a weak definition with a strong one from another object when this flag
@@ -474,7 +475,7 @@ bool cf_arm64_write_macho_platform(FILE *out, uint32_t platform) {
 }
 
 static void macho_free_object(MachObject *obj) {
-    for (unsigned i = 0; i < macho_sections(); i++) {
+    for (unsigned i = 0; i < macho_sections(obj); i++) {
         if (i != M_TEXT && i != M_CONST) free(obj->sections[i].contents);
         free(obj->sections[i].relocs);
     }
@@ -541,6 +542,13 @@ static bool macho_build_object(MachObject *obj) {
         const char *name = object_core_name(i, local, &prefix);
         macho_define(obj, prefix, name, M_TEXT, core->jit_offset,
                      !core->is_static, core->weak, core->visibility);
+        if (core->macho_initializer) {
+            MachSection *init = &obj->sections[M_SECTION_COUNT + (CF_DEBUG ? DW_SECTIONS : 0)];
+            if (!init->header.size)
+                init->header = (struct section_64){ .sectname = "__mod_init_func", .segname = "__DATA",
+                    .align = 3, .flags = 0x9 /* S_MOD_INIT_FUNC_POINTERS */ };
+            macho_pointer(init, macho_symbol(obj, prefix, name), 0);
+        }
     }
     bool ok = cf_object_write_globals(obj, &macho_global_writer);
     if (ok) {

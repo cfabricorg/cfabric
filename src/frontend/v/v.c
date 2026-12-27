@@ -20299,18 +20299,25 @@ static void lower_test_entry(VParser *p, uint32_t id) {
 
 /* The native loader runs these hooks once per library lifetime. Give each
  * input its own symbols when several V objects share a native link. */
+static bool native_object_hooks(void) {
+    return cli_object && g_cf.target_arch == ARCH_ARM64 && g_cf.target_os == CF_OS_DARWIN;
+}
+
 static void library_hook(VParser *p, IPCore *core, bool startup) {
     uint32_t key = cf_str_hash(cf_str_cstr(p->program->files[0].path));
     snprintf(core->name, sizeof(core->name), "__cf_v_%s_%08x", startup ? "init" : "fini", key);
     core->is_static = false;
     core->visibility = VIS_HIDDEN;
-    v_add_library_hook(core->name, startup);
+    if (native_object_hooks()) core->macho_initializer = startup;
+    else v_add_library_hook(core->name, startup);
 }
 
 static void lower_library(VParser *p) {
-    if (p->startup_core >= 0) library_hook(p, &g_cf.cores[p->startup_core], true);
-    if (p->allocations_offset == UINT32_MAX && p->strings_offset == UINT32_MAX &&
-        p->exit_callbacks_offset == UINT32_MAX) return;
+    bool cleanup = p->allocations_offset != UINT32_MAX || p->strings_offset != UINT32_MAX ||
+                   p->exit_callbacks_offset != UINT32_MAX;
+    if (p->startup_core >= 0 && (!cleanup || !native_object_hooks()))
+        library_hook(p, &g_cf.cores[p->startup_core], true);
+    if (!cleanup) return;
     if (g_cf.core_count == MAX_CORES) cf_die(0, "V: too many functions for library cleanup");
     p->core = &g_cf.cores[g_cf.core_count++];
     cf_reset_core(p->core);
@@ -20320,6 +20327,23 @@ static void lower_library(VParser *p) {
     run_exit_callbacks(p);
     if (p->strings_offset != UINT32_MAX) release_owned_strings(p);
     if (p->allocations_offset != UINT32_MAX) release_allocations(p, application_allocations(p, 0));
+    emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    p->core->end_node = g_cf.node_count;
+    p->core->is_defined = true;
+    if (!native_object_hooks()) return;
+
+    /* Modern Darwin registers destructors from an initializer. */
+    uint32_t fini = g_cf.core_count - 1;
+    if (g_cf.core_count == MAX_CORES) cf_die(0, "V: too many functions for library startup");
+    p->core = &g_cf.cores[g_cf.core_count++];
+    cf_reset_core(p->core);
+    library_hook(p, p->core, true);
+    p->core->ret_type = abi_type(VT_VOID);
+    p->core->start_node = g_cf.node_count;
+    if (p->startup_core >= 0) call(p, OP_CORE_CALL, p->startup_core, VT_VOID, NULL, 0, 0);
+    VValue callback = {.type = VT_POINTER,
+        .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fini)};
+    native_call(p, "atexit", VT_INT, &callback, 1, 1);
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     p->core->end_node = g_cf.node_count;
     p->core->is_defined = true;

@@ -7522,6 +7522,11 @@ fn (b &Batch) first() int {
     frame := &b.frames[0]
     return frame.stats.pixels
 }
+fn finish() { println('finished') }
+fn init() {
+    println('started')
+    at_exit(finish) or { panic(err.msg()) }
+}
 const initial = initial_count()
 fn initial_count() int { return 7 }
 pub fn count() int {
@@ -7530,12 +7535,15 @@ pub fn count() int {
 }
 """)
         obj = directory / "frame.o"
-        run(CFABRIC, "-c", "-o", obj, entry)
+        env = os.environ.copy()
+        if sys.platform == "darwin" and platform.machine() == "arm64":
+            env["PATH"] = str(directory)  # No host C compiler or V executable.
+        run(CFABRIC, "-c", "-o", obj, entry, env=env)
         client = directory / "client.c"
         client.write_text("extern int render__count(void);\nint main(void) { return render__count() != 14; }\n")
         exe = directory / "client"
         run(CFABRIC, "-o", exe, client, obj)
-        run(exe)
+        assert run(exe).stdout == "started\nfinished\n"
 
 
 def test_shared_library_runtime():

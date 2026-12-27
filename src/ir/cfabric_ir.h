@@ -1089,6 +1089,7 @@ typedef struct {
     bool     synth_inlined;    /* always_inline: synthesized at a call site */
     bool     is_pure;          /* __attribute__((pure)): result depends only on memory state */
     bool     no_profile;
+    bool     macho_initializer; /* Emit a loader entry in __mod_init_func. */
     bool     no_fp_contract;  /* Keep floating-point multiply and add separately rounded. */
     bool     weak;
     FnNullability nullability;
