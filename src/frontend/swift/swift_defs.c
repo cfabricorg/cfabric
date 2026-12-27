@@ -3113,7 +3113,20 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     int inferred;
     int64_t value = 0;
     if (sw_accept_sym(p, "-")) sw_negative_literal(p, type);
-    if (p->lex.t.kind == SW_DOUBLE) {
+    if (!ac && p->imports_foundation && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Data")) {
+        inferred = sw_type_intern(p, SW_T_DATA, 0, 0);
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        if (!sw_accept_sym(p, ")")) {
+            if (p->lex.t.kind != SW_STR || p->lex.t.interp)
+                sw_die(line, "Data field requires a literal UTF-8 view");
+            if (cd) cd->deferred_fields[fi].t = p->lex.t;
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "utf8");
+            sw_expect_sym(p, ")");
+        }
+    } else if (p->lex.t.kind == SW_DOUBLE) {
         inferred = SW_TYPE_DOUBLE;
         value = p->lex.t.value;
         sw_next(&p->lex);

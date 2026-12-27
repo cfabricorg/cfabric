@@ -894,6 +894,7 @@ SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line);
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int line);
 SwVal sw_array_contains(SwiftParser *p, SwVal v, int line);
 SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t pos, int line);
+SwVal sw_data_append(SwiftParser *p, SwVal v, int line);
 SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line);
 SwVal sw_array_append(SwiftParser *p, SwVal v, int line);
 SwVal sw_array_remove_last(SwiftParser *p, SwVal v, int line);

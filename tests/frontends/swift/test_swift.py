@@ -2176,6 +2176,34 @@ print(a.chunks.count, a.previous.count, b.chunks.count, b.previous[0].count)
     r = compiler("--lang=swift", "-e", 'class Box { let a: [String] = [] }; let b = Box(); b.a.append("x")')
     assert r.returncode != 0 and "append requires" in r.stderr, r.stderr
 
+def check_data_append():
+    source = r"""import Foundation
+final class Writer {
+    var pending = Data("[".utf8)
+    func add(_ data: Data) {
+        if pending.count > 1 { pending.append(44) }
+        pending.append(data)
+    }
+}
+let w = Writer()
+var text = "é"
+let bytes = Data(text.utf8)
+text = "xx"
+w.add(bytes)
+let first = w.pending
+w.add(Data("ok".utf8))
+w.pending.append(93)
+var other = Data()
+print(first.count, w.pending.count, other.isEmpty)
+var sum = 0
+for byte in w.pending { sum = sum + Int(byte) }
+print(sum)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 7 true\n810\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "import Foundation; var d = Data(); d.append(256)")
+    assert r.returncode != 0 and "0...255" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5191,6 +5219,7 @@ def run_fast_tier(s2_cases):
     check_negative_defaults()
     check_self_field_default()
     check_class_array_defaults()
+    check_data_append()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

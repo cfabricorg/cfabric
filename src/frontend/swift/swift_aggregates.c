@@ -271,6 +271,27 @@ SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t po
     return sw_void_value();
 }
 
+SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
+    if (!v.lv_mem && (!sw_lv_direct_local(p, v) || !v.lv_var->is_var))
+        sw_die(line, "Data.append requires mutable storage");
+    sw_expect_sym(p, "(");
+    SwVal item = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    int byte = item.type == SW_TYPE_INT && item.integer_literal;
+    long long n;
+    if (byte && (!sw_const_eval(item.w[0], &n, 0) || n < 0 || n > 255))
+        sw_die(line, "Data byte must be in 0...255");
+    if (!byte && item.type != v.type) sw_die(line, "Data.append expects Data or a byte literal");
+    uint16_t count = sw_node(OP_ADD, FLAG_PURE, 0, v.w[1], byte ? sw_const(1) : item.w[1], WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, count, line);
+    sw_array_copy_dynamic(p, base, v.w[0], v.w[1], line);
+    uint16_t tail = sw_array_elem_addr(p, base, v.w[1], line);
+    if (byte) sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), tail, WIRE_NONE, item.w[0], 0);
+    else sw_array_copy_dynamic(p, tail, item.w[0], item.w[1], line);
+    sw_lv_store_wires(p, v, (SwVal){.type = v.type, .n = 2, .w = {base, count}}, line);
+    return sw_void_value();
+}
+
 SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
     if (!v.lv_mem && (!sw_lv_direct_local(p, v) || !v.lv_var->is_var))
         sw_die(line, "append requires a mutable local or isolated array field");

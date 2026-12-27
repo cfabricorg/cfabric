@@ -116,7 +116,8 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         SwTKind kind = p->types[cd->fields[i].type].kind;
-        if (kind == SW_T_STRING) {
+        if (kind == SW_T_DATA && cd->deferred_fields[i].t.kind != SW_STR) continue;
+        if (kind == SW_T_STRING || kind == SW_T_DATA) {
             SwVal str = sw_literal_value(p, &cd->deferred_fields[i].t, line);
             for (int j = 0; j < str.n; j++)
                 sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, str.w[j], (cd->field_off[i] + j) * 8);
@@ -2407,12 +2408,14 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->imports_foundation && !strcmp(tok.text, "FileHandle") && !sw_find_var(p, tok.text))
             return sw_file_handle(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Data") && sw_accept_sym(p, "(")) {
+            int data = sw_type_intern(p, SW_T_DATA, 0, 0);
+            if (sw_accept_sym(p, ")"))
+                return (SwVal){.type = data, .n = 2, .w = {sw_const(0), sw_const(0)}};
             SwVal bytes = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             if (bytes.type < 0 || p->types[bytes.type].kind != SW_T_UTF8)
                 sw_die(line, "Data requires a String UTF-8 view");
-            return (SwVal){.type = sw_type_intern(p, SW_T_DATA, 0, 0), .n = 2,
-                           .w = {bytes.w[0], bytes.w[1]}};
+            return sw_materialize_field_payload(p, bytes, data, line);
         }
         if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
             return sw_file_url(p, line);
@@ -3010,7 +3013,12 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_dict_access(p, v, key, NULL, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "append")) {
+            v = sw_data_append(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_DATA ||
                             p->types[v.type].kind == SW_T_SET) && !strcmp(field, "isEmpty")) {
             uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.w[1], sw_const(0), WIRE_NONE, 0);
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
