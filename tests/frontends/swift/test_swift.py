@@ -11395,6 +11395,27 @@ print(Set(names.prefix(0)).isEmpty)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_element_store():
+    source = r"""struct Context { var replacement: String? }
+struct Entry { let name: String; var context: Context? }
+func update() -> String { print("called"); return "edit" }
+var entries = [Entry(name: "a", context: nil), Entry(name: "b", context: Context(replacement: "old"))]
+let before = entries
+entries[0].context?.replacement = update()
+entries[1].context?.replacement = update()
+print(entries[1].context?.replacement ?? "missing")
+entries[1].context?.replacement = nil
+print(entries[1].context?.replacement == nil)
+print(before[1].context?.replacement ?? "missing")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "called\nedit\ntrue\nold\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14925,6 +14946,7 @@ def run_fast_tier(s2_cases):
     check_dictionary_increment()
     check_set_sorted()
     check_set_window()
+    check_optional_element_store()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

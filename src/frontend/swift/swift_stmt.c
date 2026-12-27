@@ -1667,23 +1667,52 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
     if (!array.lv_var || (!array.lv_var->is_var &&
         !(p->in_mutating_method && !strcmp(array.lv_var->name, "self"))))
         sw_die(line, "element assignment requires a mutable array");
-    SwStruct *sd = &p->structs[p->types[elem].ref];
-    int fi = sw_struct_field_index(sd, p->lex.t.text);
-    if (fi < 0 || sd->fields[fi].is_let || !sw_struct_setter_visible(p, sd, fi, line))
-        sw_die(line, "expected a writable array element field");
-    sw_next(&p->lex);
-    sw_expect_sym(p, "=");
-    SwVal value = sw_typed_expr(p, sd->fields[fi].type);
     uint16_t i = sw_value_array_index(p, array, index, line);
     uint16_t width = sw_const(sw_type_nvals(p, elem));
+    uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
+    uint32_t missing = UINT32_MAX;
+    SwVal item = {.type = elem, .lv_mem = 1};
+    for (;;) {
+        if (!sw_is_struct(p, item.type)) sw_die(line, "expected a stored struct field");
+        SwStruct *sd = &p->structs[p->types[item.type].ref];
+        int fi = sw_struct_field_index(sd, p->lex.t.text);
+        if (fi < 0 || sd->fields[fi].is_let || !sw_struct_setter_visible(p, sd, fi, line))
+            sw_die(line, "expected a writable array element field");
+        item = sw_struct_field(p, item, fi);
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, "=")) break;
+        if (sd->did_set[fi]) sw_die(line, "nested assignment through an observed field is unsupported");
+        if (sw_accept_sym(p, "?")) {
+            if (!sw_is_optional(p, item.type)) sw_die(line, "expected an optional field");
+            if (missing == UINT32_MAX) missing = cf_new_label(line);
+            /* Test the original snapshot before evaluating the RHS or
+             * copying any element storage. All nil paths share one exit. */
+            uint16_t src = sw_array_elem_addr(p, array.w[0], off, line);
+            uint16_t present = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, item.lv_byte_off);
+            sw_node(OP_BRZ, 0, 0, present, WIRE_NONE, WIRE_NONE, missing);
+            item.type = p->types[item.type].inner;
+            item.lv_byte_off += 8;
+        }
+        sw_expect_sym(p, ".");
+    }
+    SwCleanup scope;
+    if (missing != UINT32_MAX) sw_cleanup_begin(p, &scope);
+    SwVal value = sw_typed_expr(p, item.type);
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, array.w[1], width, WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     sw_array_copy_dynamic(p, base, array.w[0], words, line);
-    uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
-    SwVal item = {.type = elem, .lv_mem = 1, .lv_base = sw_array_elem_addr(p, base, off, line)};
-    sw_lv_store_value(p, sw_struct_field(p, item, fi), value, line);
+    item.lv_base = sw_array_elem_addr(p, base, off, line);
+    if (item.observer_owner) {
+        for (int j = 0; j < item.n; j++)
+            item.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), item.lv_base, WIRE_NONE, WIRE_NONE, item.lv_byte_off + j*8);
+    }
+    sw_lv_store_value(p, item, value, line);
     SwVal updated = {.type = array.type, .n = 2, .w = {base, array.w[1]}};
     sw_lv_store_wires(p, array, updated, line);
+    if (missing != UINT32_MAX) {
+        sw_cleanup_end(p, &scope, line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, missing);
+    }
     (void)sw_accept_sym(p, ";");
 }
 
