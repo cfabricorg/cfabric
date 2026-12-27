@@ -10832,6 +10832,21 @@ print((4..<8).dropLast(9).upperBound)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_insert():
+    source = r"""var text = "é!"
+text.insert(contentsOf: "🥑", at: text.index(after: text.startIndex))
+text.insert(contentsOf: "*", at: text.startIndex)
+text.insert(contentsOf: ".", at: text.endIndex)
+print(text)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "*é🥑!.\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14334,6 +14349,7 @@ def run_fast_tier(s2_cases):
     check_control_scalar()
     check_defer_exit()
     check_range_windows()
+    check_string_insert()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

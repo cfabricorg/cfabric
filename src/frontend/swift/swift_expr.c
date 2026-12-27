@@ -5899,6 +5899,29 @@ SwVal sw_postfix(SwiftParser *p) {
              !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
              !strcmp(field, "dropFirst") || !strcmp(field, "dropLast"))) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
+            if (!strcmp(field, "insert")) {
+                if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
+                    !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))
+                    sw_die(line, "insert requires a mutable String");
+                sw_expect_sym(p, "(");
+                sw_expect_word(p, "contentsOf");
+                sw_expect_sym(p, ":");
+                SwVal content = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+                sw_expect_sym(p, ",");
+                sw_expect_word(p, "at");
+                sw_expect_sym(p, ":");
+                SwVal index = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (index.type < 0 || p->types[index.type].kind != SW_T_STRING_INDEX)
+                    sw_die(line, "expected String.Index");
+                sw_index_check(sw_compare(CC_LS, index.w[0], v.w[1]), line);
+                SwVal left = sw_string_view(p, v, sw_const(0), index.w[0], SW_T_STRING, line);
+                SwVal right = sw_string_view(p, v, index.w[0], v.w[1], SW_T_STRING, line);
+                SwVal prefix = sw_string_concat(p, left, content, line);
+                sw_lv_store_value(p, v, sw_string_concat(p, prefix, right, line), line);
+                v = sw_void_value();
+                continue;
+            }
             if (!strcmp(field, "removeFirst") || !strcmp(field, "removeLast")) {
                 if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
                     !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))
