@@ -3227,7 +3227,7 @@ void sw_actor_def(SwiftParser *p) {
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (ac->has_default[ac->nfields])
                     sw_die(fline, "computed property cannot have an initializer");
-                if (ac->nmethods == SW_MAX_METHODS)
+                if (ac->nmethods == SW_MAX_ACTOR_METHODS)
                     sw_die(fline, "too many methods in actor '%s'", ac->name);
                 SwFunc *getter = &ac->methods[ac->nmethods++];
                 sw_store_callable(getter, fname, 0, NULL, NULL, 0, ftype, 0);
@@ -3281,7 +3281,7 @@ void sw_actor_def(SwiftParser *p) {
                 (ac->methods[prev].is_getter || ac->methods[prev].is_generic ||
                  (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")))))
                 sw_die(mline, "duplicate actor method '%s'", mname);
-            if (ac->nmethods == SW_MAX_METHODS)
+            if (ac->nmethods == SW_MAX_ACTOR_METHODS)
                 sw_die(mline, "too many methods in actor '%s'", ac->name);
             SwFunc *m = &ac->methods[ac->nmethods++];
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {

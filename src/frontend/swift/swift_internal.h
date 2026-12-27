@@ -419,7 +419,7 @@ typedef struct {
     unsigned handle_slot;
     SwVar state[SW_MAX_ACTOR_FIELDS];
     uint32_t handler_label;
-    uint32_t method_labels[SW_MAX_METHODS + 1];
+    uint32_t method_labels[SW_MAX_ACTOR_METHODS + 1];
 } SwActorInstance;
 
 
@@ -442,11 +442,11 @@ typedef struct {
     int nnested;
     SwSave nested[SW_MAX_FIELDS];
     int nmethods;
-    SwFunc methods[SW_MAX_METHODS];
-    char method_labels[SW_MAX_METHODS][16][48];
+    SwFunc methods[SW_MAX_ACTOR_METHODS];
+    char method_labels[SW_MAX_ACTOR_METHODS][16][48];
     /* Each specialized method has its own mailbox ID and type bindings. */
-    int template_id[SW_MAX_METHODS]; /* one-based, zero for declarations */
-    int bindings[SW_MAX_METHODS][SW_MAX_GEN_PARAMS];
+    int template_id[SW_MAX_ACTOR_METHODS]; /* one-based, zero for declarations */
+    int bindings[SW_MAX_ACTOR_METHODS][SW_MAX_GEN_PARAMS];
     int ninstances;
     int next_construct;
     SwActorInstance inst[SW_MAX_ACTOR_INSTANCES];

@@ -1138,7 +1138,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
     for (int i = 0; i < ac->nmethods; i++)
         if (ac->template_id[i] == mi + 1 &&
             !memcmp(ac->bindings[i], types, sizeof(types))) return i;
-    if (ac->nmethods == SW_MAX_METHODS)
+    if (ac->nmethods == SW_MAX_ACTOR_METHODS)
         sw_die(line, "too many specialized methods in actor '%s'", ac->name);
     int id = ac->nmethods++;
     ac->template_id[id] = mi + 1;
