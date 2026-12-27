@@ -3013,6 +3013,16 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             int line = p->lex.t.line;
+            if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA) {
+                sw_expect_sym(p, "[");
+                SwVal index = sw_expr(p, 1);
+                sw_expect_sym(p, "]");
+                if (index.type != SW_TYPE_INT) sw_die(line, "Data index must be Int");
+                sw_index_check(sw_compare(CC_LO, index.w[0], v.w[1]), line);
+                v = (SwVal){.type = sw_type_intern(p, SW_T_UINT8, 0, 0), .n = 1,
+                            .w = {sw_index_byte(p, v, index.w[0], line)}};
+                continue;
+            }
             if (v.type >= 0 && p->types[v.type].kind == SW_T_SCALAR_ARRAY) {
                 sw_expect_sym(p, "[");
                 sw_expect_sym(p, "...");
@@ -3198,6 +3208,11 @@ SwVal sw_postfix(SwiftParser *p) {
             SwVal key = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             v = sw_dict_access(p, v, key, NULL, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA &&
+            (!strcmp(field, "startIndex") || !strcmp(field, "endIndex"))) {
+            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {field[0] == 's' ? sw_const(0) : v.w[1]}};
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "append")) {

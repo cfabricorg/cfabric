@@ -2510,6 +2510,23 @@ print(UInt8.min, UInt8(Int(byte)), UInt8(200) > 127)
     r = compiler("--lang=swift", "-e", "let b: UInt8 = 256; print(b)")
     assert r.returncode != 0 and "0...255" in r.stderr, r.stderr
 
+def check_data_bytes():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func read(_ chunk: Data, _ index: Int) -> UInt8 {
+    return chunk[chunk.startIndex + index]
+}
+var chunk = Data("é".utf8)
+let old = chunk
+chunk.append(read(old, 0))
+chunk.append(UInt8.max)
+print(old.count, chunk.endIndex, read(chunk, 1), chunk[2], chunk[3])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 4 169 195 255\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5553,6 +5570,7 @@ def run_fast_tier(s2_cases):
     check_managed_escape()
     check_scalar_slice()
     check_byte_integer()
+    check_data_bytes()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -283,7 +283,8 @@ SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
     long long n;
     if (byte && (!sw_const_eval(item.w[0], &n, 0) || n < 0 || n > 255))
         sw_die(line, "Data byte must be in 0...255");
-    if (!byte && item.type != v.type) sw_die(line, "Data.append expects Data or a byte literal");
+    if (item.type >= 0 && p->types[item.type].kind == SW_T_UINT8) byte = 1;
+    if (!byte && item.type != v.type) sw_die(line, "Data.append expects Data or a byte literal or UInt8");
     uint16_t count = sw_node(OP_ADD, FLAG_PURE, 0, v.w[1], byte ? sw_const(1) : item.w[1], WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, count, line);
     sw_array_copy_dynamic(p, base, v.w[0], v.w[1], line);
