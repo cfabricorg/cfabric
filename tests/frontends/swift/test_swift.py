@@ -3013,6 +3013,32 @@ print(request.url!.path)
     assert r.returncode == 0 and r.stdout == "file\n/tmp/example.txt\n", (r.stdout, r.stderr)
 
 
+def check_chain_test():
+    source = r"""import Foundation
+func inspect(_ request: URLRequest?) {
+    print(request?.url?.scheme?.lowercased() ?? "missing")
+}
+struct Box {
+    let name: String?
+    func read() -> String? {
+        print("read")
+        return name
+    }
+}
+func check(_ box: Box?) {
+    let name: String? = box?.read()
+    print(name ?? "empty")
+}
+inspect(nil)
+inspect(URLRequest(url: URL(fileURLWithPath: "/tmp/example")))
+check(nil)
+check(Box(name: nil))
+check(Box(name: "present"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "missing\nfile\nempty\nread\nempty\nread\npresent\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6084,6 +6110,7 @@ def run_fast_tier(s2_cases):
     check_process_test()
     check_pipe_test()
     check_request_test()
+    check_chain_test()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

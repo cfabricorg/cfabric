@@ -3140,6 +3140,8 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
 }
 
 SwVal sw_postfix(SwiftParser *p) {
+    int chain_line = 0;
+    uint32_t missing = 0;
     SwVal v = sw_primary(p);
     for (;;) {
         if (v.type >= 0 && p->lex.t.kind == SW_SYM) {
@@ -3272,23 +3274,23 @@ SwVal sw_postfix(SwiftParser *p) {
             v = out;
             continue;
         }
-        if (sw_is_optional(p, v.type) && p->types[p->types[v.type].inner].kind == SW_T_CONTINUATION &&
-            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "?")) {
+        /* All ?. operations in one postfix expression share the nil edge.
+         * Branch before evaluating any subsequent arguments or receivers. */
+        if (sw_is_optional(p, v.type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "?")) {
             SwLexer look = p->lex;
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
-                int line = look.t.line;
-                sw_next(&look);
-                if (look.t.kind != SW_ID || strcmp(look.t.text, "resume"))
-                    sw_die(line, "expected resume after optional continuation");
+                if (!chain_line) {
+                    chain_line = look.t.line;
+                    missing = cf_new_label(chain_line);
+                }
+                sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, missing);
+                int type = p->types[v.type].inner;
+                SwVal payload = {.type = type, .n = sw_type_nvals(p, type)};
+                if (payload.n + 1 != v.n) sw_die(chain_line, "invalid optional chain payload");
+                for (int i = 0; i < payload.n; i++) payload.w[i] = v.w[i + 1];
+                v = payload;
                 p->lex = look;
-                sw_next(&p->lex);
-                uint32_t done = cf_new_label(line);
-                sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, done);
-                SwVal handle = {.type = p->types[v.type].inner, .n = 1, .w = {v.w[1]}};
-                v = sw_resume(p, handle, line);
-                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-                continue;
             }
         }
         if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) break;
@@ -3879,6 +3881,28 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         sw_die(line, "struct '%s' has no member '%s'", sd->name, field);
+    }
+    if (chain_line) {
+        if (v.type == SW_TYPE_VOID) {
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, missing);
+            return sw_void_value();
+        }
+        if (v.type < 0) sw_die(chain_line, "expected a value after optional chaining");
+        if (!sw_is_optional(p, v.type))
+            v = sw_convert(p, v, sw_type_intern(p, SW_T_OPTIONAL, 0, v.type), chain_line);
+        uint32_t end = cf_new_label(chain_line);
+        unsigned slots[SW_MAX_WIRES];
+        for (int i = 0; i < v.n; i++) {
+            slots[i] = sw_new_slot(p->core);
+            sw_write_slot(slots[i], v.w[i]);
+        }
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, missing);
+        for (int i = 0; i < v.n; i++) sw_write_slot(slots[i], sw_const(0));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
+        SwVal result = {.type = v.type, .n = v.n};
+        for (int i = 0; i < v.n; i++) result.w[i] = sw_read_slot(slots[i]);
+        return result;
     }
     return v;
 }
