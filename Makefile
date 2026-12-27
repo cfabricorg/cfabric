@@ -840,6 +840,7 @@ test-oracles: all
 	@echo "oracle suites passed (optional tools may have skipped)"
 
 test-gpu: all
+	python3 tests/backends/gpu/test_ptx.py
 	python3 tests/backends/gpu/test_gpu_targets.py
 
 bench-gpu: all
