@@ -3577,6 +3577,17 @@ static void print_operand(CppExpr *e) {
         io_printf(aws, ats, 2, e->line);
         return;
     }
+    if (type_is_smart_ptr(&t)) {
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.ptr = 1;
+        uint16_t ssrc = v.lvalue ? v.addr : v.wire;
+        uint16_t fmtw = str_addr("%p", 2);
+        uint16_t aws[2] = {fmtw, load_at(ssrc, &pt, 0)};
+        CppType ats[2] = {cpp_type_scalar(TY_I8), pt};
+        ats[0].ptr = 1;
+        io_printf(aws, ats, 2, e->line);
+        return;
+    }
     if (e->kind == CE_STR) t = e->type;
     CppType promoted;
     const char *fmt = io_format_for(&t, false, &promoted);
@@ -9943,6 +9954,11 @@ static void ss_insert_append_impl(uint16_t ss, CppValue *v, int line) {
             uint16_t ch = node3(OP_MUX, FLAG_PURE, 0, const_int('1'), const_int('0'), bit, 0);
             ss_push_byte(ss, ch, line);
         }
+    } else if (type_is_smart_ptr(&v->type)) {
+        CppType pt = cpp_type_scalar(TY_VOID);
+        pt.ptr = 1;
+        uint16_t ssrc = v->lvalue ? v->addr : v->wire;
+        ss_append_fmt(ss, "%p", load_at(ssrc, &pt, 0), pt, line);
     } else if (type_is_float(&v->type)) {
         CppType f64t = cpp_type_scalar(TY_F64);
         uint16_t w = convert_wire(rvalue_of(*v), &v->type, &f64t, line);
