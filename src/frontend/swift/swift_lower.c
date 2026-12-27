@@ -1115,6 +1115,7 @@ static void sw_actor_resolve_children(SwiftParser *p, SwActor *ac, int *state) {
 
 static void sw_actor_reserve_children(SwiftParser *p, SwActor *ac, SwActorInstance *inst) {
     for (int i = 0; i < ac->init.nparams; i++) {
+        if (inst->supplied_mask & (1u << i)) continue;
         if (!ac->init_defaults[i].line || !sw_is_actor(p, ac->init.ptypes[i])) continue;
         SwActor *child = &p->actors[p->types[ac->init.ptypes[i]].ref];
         SwActorInstance *nested = sw_actor_reserve(p, child, ac->init_defaults[i].line);
@@ -1128,6 +1129,38 @@ static void sw_actor_reserve_children(SwiftParser *p, SwActor *ac, SwActorInstan
         inst->child_id[i] = (int)(nested - child->inst);
         sw_actor_reserve_children(p, child, nested);
     }
+}
+
+/* Discovery runs before lowering. Inspect only outer argument labels so
+ * explicit handles consume no mailbox for their unused default. */
+static unsigned sw_actor_supplied_mask(SwLexer look, SwActor *ac) {
+    unsigned mask = 0;
+    int next = 0;
+    sw_next(&look);
+    while (look.t.kind != SW_EOF && next < ac->init.nparams) {
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ")")) break;
+        const char *label = "_";
+        SwToken first = look.t;
+        if (first.kind == SW_ID) {
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) label = first.text;
+        }
+        while (next < ac->init.nparams && strcmp(ac->init_labels[next], label)) next++;
+        if (next == ac->init.nparams) break;
+        mask |= 1u << next++;
+        int depth = 0;
+        while (look.t.kind != SW_EOF) {
+            if (look.t.kind == SW_SYM) {
+                const char *t = look.t.text;
+                if (!depth && !strcmp(t, ")")) return mask;
+                if (!depth && !strcmp(t, ",")) { sw_next(&look); break; }
+                if (!strcmp(t, "(") || !strcmp(t, "[") || !strcmp(t, "{")) depth++;
+                if (!strcmp(t, ")") || !strcmp(t, "]") || !strcmp(t, "}")) depth--;
+            }
+            sw_next(&look);
+        }
+    }
+    return mask;
 }
 
 void sw_actor_discover_instances(SwiftParser *p) {
@@ -1155,7 +1188,9 @@ void sw_actor_discover_instances(SwiftParser *p) {
                 SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
                 sw_next(&p->lex);
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-                    sw_actor_reserve(p, ac, save.t.line);
+                    SwActorInstance *inst = sw_actor_reserve(p, ac, save.t.line);
+                    if (ac->init.default_mask)
+                        inst->supplied_mask = sw_actor_supplied_mask(p->lex, ac);
                 }
                 p->lex.pos = save.pos;
                 p->lex.line = save.line;

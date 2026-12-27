@@ -1247,6 +1247,8 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
             SwSave site = ac->init_defaults[index];
             if (site.line && sw_is_actor(p, f->ptypes[index])) {
                 int type = f->ptypes[index];
+                if (ac->inst[id].supplied_mask & (1u << index))
+                    sw_die(line, "actor default argument discovery mismatch");
                 int child = ac->inst[id].default_id[index];
                 SwVal empty[16];
                 (void)sw_actor_initialize(p, &p->actors[p->types[type].ref], child, empty, 0, site.line);
