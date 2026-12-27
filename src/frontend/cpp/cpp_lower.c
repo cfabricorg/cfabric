@@ -173,6 +173,7 @@ static void store_at(uint16_t addr, const CppType *t, int32_t off, uint16_t val)
 }
 
 static uint32_t stack_alloc(uint32_t size, uint32_t align) {
+    if (!core) return 0; /* registration-time probes have no active frame */
     if (align == 0) align = 1;
     uint32_t off = (core->local_mem_bytes + align - 1) & ~(align - 1);
     core->local_mem_bytes = off + size;
@@ -15876,9 +15877,20 @@ static int lambda_closure_struct(CppExpr *e, int line) {
         if (cap->mode == 2 || cap->mode == 3) {
             snprintf(lf->name, sizeof(lf->name), "%s", "__this");
             lf->type = cpp_type_scalar(TY_VOID);
-            lf->type.ptr = 1;
-            if (cur_this_struct >= 0) lf->type.struct_id = cur_this_struct;
-            continue;
+            /* enclosing object type: through a nested lambda's __this
+             * capture when already inside another lambda */
+            int enc9 = cur_this_struct;
+            if (enc9 >= 0) {
+                CppStruct *ecs9 = &TU->structs[enc9];
+                for (int fi9 = 0; fi9 < ecs9->nfields; fi9++)
+                    if (!strcmp(ecs9->fields[fi9].name, "__this") &&
+                        ecs9->fields[fi9].type.ptr > 0 &&
+                        ecs9->fields[fi9].type.struct_id >= 0)
+                        enc9 = ecs9->fields[fi9].type.struct_id;
+            }
+            if (enc9 >= 0) lf->type.struct_id = enc9;
+            if (cap->mode == 2) lf->type.ptr = 1; /* [this]: pointer */
+            continue; /* [*this] (mode 3): object copy by value */
         }
         snprintf(lf->name, sizeof(lf->name), "%s", cap->name);
         CppType ct;
@@ -16170,10 +16182,15 @@ static void lambda_construct_into(CppExpr *e, uint16_t addr) {
         if (cap->mode == 2 || cap->mode == 3) {
             CppVar *tv = var_lookup("this");
             if (tv) {
-                CppType pt3 = cpp_type_scalar(TY_VOID);
-                pt3.ptr = 1;
                 uint16_t pv2 = load_at(stack_addr(tv->off), &tv->type, 0);
-                store_at(dst, &pt3, 0, pv2);
+                if (cap->mode == 3) {
+                    uint32_t osz9 = cpp_type_size(&f->type);
+                    node(OP_MEM_BLOCK, 0, 0, dst, pv2, (int32_t)(osz9 ? osz9 : 8));
+                } else {
+                    CppType pt3 = cpp_type_scalar(TY_VOID);
+                    pt3.ptr = 1;
+                    store_at(dst, &pt3, 0, pv2);
+                }
             }
             continue;
         }
@@ -19786,7 +19803,7 @@ static void deduce_plain_auto_ret(CppFunction *fn) {
     for (int i = 0; i < fn->nparams; i++) {
         if (!fn->params[i].name[0]) continue;
         CppVar *dv = var_push(fn->params[i].name, fn->params[i].type);
-        dv->off = stack_alloc(8, 8);
+        dv->off = 0; /* probe only: no frame slot needed */
     }
     {
         int saved_noemit7 = noemit;
@@ -20119,7 +20136,9 @@ static void lower_function(CppFunction *fn) {
             for (int i = 0; i < TU->structs[fn->this_struct].nfields; i++) {
                 CppField *tf2 = &TU->structs[fn->this_struct].fields[i];
                 if (strcmp(tf2->name, "__this")) continue;
-                uint16_t pv3 = load_at(add_off(tbase, (int32_t)tf2->offset), &tf2->type, 0);
+                uint16_t pv3 = tf2->type.ptr > 0
+                                   ? load_at(add_off(tbase, (int32_t)tf2->offset), &tf2->type, 0)
+                                   : add_off(tbase, (int32_t)tf2->offset);
                 uint32_t slot3 = stack_alloc(8, 8);
                 CppVar *sv = var_push("this", tf2->type);
                 sv->off = slot3;
