@@ -726,6 +726,13 @@ All notable changes to CFabric are recorded here. The format follows
   and a canonical-segment variant (blanking already-seen nested
   includes on replay) could not be made sound in reasonable
   effort. The cache was removed; `CF_LEX_TRACE` remains.
+- **cfpkg kernel tool gzip: real DEFLATE**: fixed-Huffman
+  LZ77 compressor (hash chains) replaces stored blocks, with
+  stored fallback for incompressible input. `vmlinux.bin`
+  32.5 MB -> 4.8 MB (system `gzip -9`: 4.0 MB), bzImage
+  ~30 MB -> 4.8 MB; roundtrip verified with system gzip and
+  the kernel decompressor (boot to VFS panic) on random, empty
+  and kernel inputs. cfpkg tests 82/82.
 - **Flop propagation: lazy IN->OUT copy-on-write**: block transfers
   alias OUT to the IN row until the first write materializes the
   copy (same for cond state), skipping the per-transfer memcpy on

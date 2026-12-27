@@ -292,11 +292,10 @@ Implemented so far (Phase 1 + tools):
   laid out by `p_paddr` with zero-filled gaps, or named sections
   laid out by `sh_addr` (NOBITS spans zero-filled). Byte-identical
   to GNU objcopy on `vmlinux` and on `setup.elf`.
-* `cfpkg kernel tool gzip <in> <out>` — gzip stream of stored
+* `cfpkg kernel tool gzip <in> <out>` — gzip stream with fixed-Huffman
   DEFLATE blocks (MTIME 0). The boot decompressor accepts any valid
-  gzip; stored blocks make the payload the size of `vmlinux.bin`
-  instead of ~1/3 of it, which is fine functionally (the decompressor
-  copies it verbatim) but is not a size optimization. Roundtrips
+  gzip (32.5 MB vmlinux.bin -> 4.8 MB; system `gzip -9` gives
+  4.0 MB). Roundtrips
   through `gzip -d` (empty input, random data, 30 MB image).
 * `cfpkg kernel tool mkpiggy <piggy.gz> <out.S>` — same assembly
   output as `arch/x86/boot/compressed/mkpiggy.c` (lengths from the
@@ -373,9 +372,9 @@ exactly like the Kbuild+shim build):
    larger), `System.map` generation, and the final `vmlinux` link
    with a cpp-generated `vmlinux.lds`.
 6. bzImage assembly: inner stripped-ELF `vmlinux.bin` (+ relocs
-   appended when `CONFIG_X86_NEED_RELOCS=y`), stored-gzip
+   appended when `CONFIG_X86_NEED_RELOCS=y`), DEFLATE-gzip
    compression (the kernel decompressor accepts it; the image is
-   ~30 MB instead of ~4 MB), `piggy.S` via mkpiggy, compressed
+   ~4.8 MB), `piggy.S` via mkpiggy, compressed
    objects via gcc (`-fPIE` delegation as in the hybrid flow),
    compressed `vmlinux` link, `zoffset.h`, setup objects and
    `setup.elf` link, and the `tools/build` concatenation/CRC logic
@@ -424,7 +423,7 @@ run at all — see Open issues). Per-phase breakdown
 TU compilation dominates serial time (~92%); at `-j32` the
 fixed costs (headers 2.2 s — bounds/asm-offsets gcc compiles,
 hostprog builds, shipped-file copies — and images 2.1 s —
-compressed/setup object compiles plus the 30 MB stored-gzip
+compressed/setup object compiles plus the DEFLATE-gzip write
 write) are ~40% of wall. Note the cfpkg-built bzImage
 intermittently loses the `/dev/console` open race in
 `console_on_rootfs` (and the kbuild+shim build intermittently
@@ -513,8 +512,7 @@ dominate, not the meets.)
   `.orc_unwind` sections in cfpkg-built objects; frame-pointer
   unwinding works, ORC unwinding is degraded), the sorttable pass
   is skipped, kallsyms uses identity tokens instead of compressed
-  tokens (larger image, same semantics), gzip emits stored blocks
-  (~30 MB bzImage vs ~4 MB), GNU `ld`/`objcopy` (one strip step)
+  tokens (larger image, same semantics), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), GNU `ld`/`objcopy` (one strip step)
   remain external, only x86_64 configs are supported, and a
   non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
   without Kbuild" above.

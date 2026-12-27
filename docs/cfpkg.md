@@ -62,7 +62,7 @@ needed):
 ```sh
 cfpkg kernel tool ar <out.a> <obj>...              # deterministic GNU ar, with symbol index
 cfpkg kernel tool objcopy-binary <in> <out> [section ...]
-cfpkg kernel tool gzip <in> <out>                  # stored-block gzip stream
+cfpkg kernel tool gzip <in> <out>                  # fixed-Huffman DEFLATE gzip stream
 cfpkg kernel tool mkpiggy <piggy.gz> <out.S>       # boot payload assembly wrapper
 ```
 
@@ -73,9 +73,7 @@ compression, and the `piggy.S` wrapper. Each was verified
 byte-identical to its GNU/kernel counterpart on the tested inputs
 (`ar rcsD` archives including long member names, `vmlinux`,
 `setup.elf`, a 30 MB payload roundtrip through `gzip -d`).
-`gzip` emits stored blocks only: valid for the boot decompressor,
-but the payload is uncompressed in size — compression is a later
-optimization, not a correctness issue.
+`gzip` emits fixed-Huffman DEFLATE (stored fallback for incompressible input).
 
 Use `b` for `build`, `r` for `run`, `c` for `check`, and `t` for `test`.
 `cfpkg new --lang <language>` accepts all 39 compiler frontend IDs and their aliases.

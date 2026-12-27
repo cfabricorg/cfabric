@@ -9,7 +9,7 @@
  *   kernel linux config <srcdir>   .config -> autoconf.h + auto.conf
  *   kernel tool ar <out.a> <obj>...       deterministic GNU ar archive
  *   kernel tool objcopy-binary <in> <out> [section ...]
- *   kernel tool gzip <in> <out>           stored-block gzip stream
+ *   kernel tool gzip <in> <out>           fixed-Huffman gzip stream
  *   kernel tool mkpiggy <piggy.gz> <out.S>
  *
  * The ar/objcopy/gzip/mkpiggy tools replace the external binutils
@@ -715,7 +715,7 @@ static int kernel_tool_objcopy_binary(int argc, char **argv, int first) {
 }
 
 /* ------------------------------------------------------------------ */
-/* kernel tool gzip: stored (uncompressed) DEFLATE blocks              */
+/* kernel tool gzip: fixed-Huffman DEFLATE (stored fallback)           */
 
 static uint32_t gzip_crc_update(uint32_t crc, const unsigned char *data, size_t len) {
     static uint32_t table[256];
@@ -733,6 +733,160 @@ static uint32_t gzip_crc_update(uint32_t crc, const unsigned char *data, size_t 
     return ~crc;
 }
 
+/* ------------------------------------------------------------------ */
+/* DEFLATE (fixed Huffman, LZ77 hash chains) for kernel tool gzip      */
+
+typedef struct {
+    unsigned char *data;
+    size_t len, cap;
+    uint32_t bitbuf;
+    int bitcnt;
+} BitWriter;
+
+static void bw_put_bits(BitWriter *w, uint32_t val, int nbits) {
+    w->bitbuf |= val << w->bitcnt;
+    w->bitcnt += nbits;
+    while (w->bitcnt >= 8) {
+        if (w->len == w->cap) {
+            size_t nc = w->cap ? w->cap * 2 : 1 << 20;
+            unsigned char *na = realloc(w->data, nc);
+            if (!na) do { fprintf(stderr, "cfpkg kernel: out of memory in gzip tool\n"); exit(1); } while (0);
+            w->data = na;
+            w->cap = nc;
+        }
+        w->data[w->len++] = (unsigned char)w->bitbuf;
+        w->bitbuf >>= 8;
+        w->bitcnt -= 8;
+    }
+}
+static void bw_flush(BitWriter *w) {
+    if (w->bitcnt > 0) {
+        if (w->len == w->cap) {
+            size_t nc = w->cap ? w->cap * 2 : 1 << 20;
+            unsigned char *na = realloc(w->data, nc);
+            if (!na) do { fprintf(stderr, "cfpkg kernel: out of memory in gzip tool\n"); exit(1); } while (0);
+            w->data = na;
+            w->cap = nc;
+        }
+        w->data[w->len++] = (unsigned char)w->bitbuf;
+        w->bitbuf = 0;
+        w->bitcnt = 0;
+    }
+}
+/* Fixed Huffman codes are written most-significant-bit first within a
+ * multi-bit field; reverse the code bits accordingly. */
+static uint32_t bw_reverse_bits(uint32_t code, int nbits) {
+    uint32_t r = 0;
+    for (int i = 0; i < nbits; i++) {
+        r = (r << 1) | (code & 1);
+        code >>= 1;
+    }
+    return r;
+}
+static void bw_put_code(BitWriter *w, uint32_t code, int nbits) {
+    bw_put_bits(w, bw_reverse_bits(code, nbits), nbits);
+}
+static void bw_put_litlen(BitWriter *w, uint32_t sym) {
+    if (sym < 144) bw_put_code(w, 0x30 + sym, 8);
+    else if (sym < 256) bw_put_code(w, 0x190 + (sym - 144), 9);
+    else if (sym < 280) bw_put_code(w, sym - 256, 7);
+    else bw_put_code(w, 0xc0 + (sym - 280), 8);
+}
+static const uint16_t deflate_len_base[29] = {
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+};
+static const uint8_t deflate_len_extra[29] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+};
+static const uint16_t deflate_dist_base[30] = {
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193,
+    12289, 16385, 24577
+};
+static const uint8_t deflate_dist_extra[30] = {
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+};
+static uint32_t deflate_hash3(const unsigned char *p) {
+    uint32_t v = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+    return ((v * 2654435761u) >> 17) & 32767;
+}
+/* Compress src[0..n) into a fixed-Huffman DEFLATE stream (one block).
+ * Returns malloc'd buffer (caller frees) and its length via out_len. */
+static unsigned char *deflate_fixed(const unsigned char *src, size_t n, size_t *out_len) {
+    BitWriter w = {0};
+    /* BFINAL=1, BTYPE=01 (fixed Huffman), written LSB-first. */
+    bw_put_bits(&w, 1, 1);
+    bw_put_bits(&w, 1, 2);
+    int32_t *head = malloc(32768 * sizeof(*head));
+    int32_t *prev = malloc((n ? n : 1) * sizeof(*prev));
+    if (!head || !prev) do { fprintf(stderr, "cfpkg kernel: out of memory in gzip tool\n"); exit(1); } while (0);
+    for (int i = 0; i < 32768; i++) head[i] = -1;
+    size_t pos = 0;
+    while (pos < n) {
+        uint32_t best_len = 0, best_dist = 0;
+        if (pos + 3 <= n) {
+            uint32_t h = deflate_hash3(src + pos);
+            int32_t cand = head[h];
+            int chain = 0;
+            size_t window_start = pos > 32768 ? pos - 32768 : 0;
+            while (cand >= 0 && (size_t)cand >= window_start && chain < 64) {
+                const unsigned char *m = src + cand;
+                size_t maxlen = n - pos;
+                if (maxlen > 258) maxlen = 258;
+                size_t l = 0;
+                while (l < maxlen && m[l] == src[pos + l]) l++;
+                if (l >= 3 && l > best_len) {
+                    best_len = (uint32_t)l;
+                    best_dist = (uint32_t)(pos - (size_t)cand);
+                    if (l >= 258) break;
+                }
+                cand = prev[cand];
+                chain++;
+            }
+        }
+        if (best_len >= 3) {
+            uint32_t sym = 28;
+            while (sym > 0 && deflate_len_base[sym] > best_len) sym--;
+            /* len 258 must use code 285, not 284+extra 31. */
+            if (best_len == 258) sym = 28;
+            bw_put_litlen(&w, 257 + sym);
+            int eb = deflate_len_extra[sym];
+            if (eb) bw_put_bits(&w, best_len - deflate_len_base[sym], eb);
+            uint32_t dsym = 29;
+            while (dsym > 0 && deflate_dist_base[dsym] > best_dist) dsym--;
+            bw_put_code(&w, dsym, 5);
+            int db = deflate_dist_extra[dsym];
+            if (db) bw_put_bits(&w, best_dist - deflate_dist_base[dsym], db);
+            for (uint32_t k = 0; k < best_len; k++) {
+                if (pos + k + 3 <= n) {
+                    uint32_t h = deflate_hash3(src + pos + k);
+                    prev[pos + k] = head[h];
+                    head[h] = (int32_t)(pos + k);
+                }
+            }
+            pos += best_len;
+        } else {
+            bw_put_litlen(&w, src[pos]);
+            if (pos + 3 <= n) {
+                uint32_t h = deflate_hash3(src + pos);
+                prev[pos] = head[h];
+                head[h] = (int32_t)pos;
+            }
+            pos++;
+        }
+    }
+    bw_put_litlen(&w, 256);
+    bw_flush(&w);
+    free(head);
+    free(prev);
+    *out_len = w.len;
+    return w.data;
+}
+
+
 static int kernel_tool_gzip(int argc, char **argv, int first) {
     const char *in_path = argv[first];
     const char *out_path = argv[first + 1];
@@ -742,41 +896,58 @@ static int kernel_tool_gzip(int argc, char **argv, int first) {
         fprintf(stderr, "cfpkg kernel: cannot open '%s': %s\n", in_path, strerror(errno));
         return 1;
     }
+    unsigned char *data = NULL;
+    size_t len = 0, cap = 0;
+    for (;;) {
+        if (len == cap) {
+            size_t nc = cap ? cap * 2 : 1 << 20;
+            unsigned char *na = realloc(data, nc);
+            if (!na) { fclose(in); free(data); return 1; }
+            data = na;
+            cap = nc;
+        }
+        size_t got = fread(data + len, 1, cap - len, in);
+        if (got == 0) break;
+        len += got;
+    }
+    int read_err = ferror(in);
+    fclose(in);
+    if (read_err) { free(data); return 1; }
     FILE *out = fopen(out_path, "wb");
     if (!out) {
         fprintf(stderr, "cfpkg kernel: cannot create '%s': %s\n", out_path, strerror(errno));
-        fclose(in);
+        free(data);
         return 1;
     }
     static const unsigned char header[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
-    uint32_t crc = 0;
-    uint64_t total = 0;
+    size_t def_len = 0;
+    unsigned char *def = deflate_fixed(data, len, &def_len);
+    size_t stored_len = len + 5 * (len / 65535 + 1);
     int rc = 1;
-    unsigned char chunk[65535];
     if (fwrite(header, 1, sizeof(header), out) != sizeof(header)) goto done;
-    for (;;) {
-        size_t got = fread(chunk, 1, sizeof(chunk), in);
-        if (got == 0 && ferror(in)) goto done;
-        int peek = fgetc(in);
-        int last = peek == EOF;
-        if (!last) ungetc(peek, in);
-        unsigned char block_head[5];
-        block_head[0] = last ? 1 : 0;
-        block_head[1] = (unsigned char)got;
-        block_head[2] = (unsigned char)(got >> 8);
-        block_head[3] = (unsigned char)~got;
-        block_head[4] = (unsigned char)(~(got >> 8));
-        if (fwrite(block_head, 1, sizeof(block_head), out) != sizeof(block_head)) goto done;
-        if (got && fwrite(chunk, 1, got, out) != got) goto done;
-        crc = gzip_crc_update(crc, chunk, got);
-        total += got;
-        if (last) break;
+    if (def_len <= stored_len) {
+        if (fwrite(def, 1, def_len, out) != def_len) goto done;
+    } else {
+        /* Stored fallback (incompressible input). */
+        size_t off = 0;
+        do {
+            size_t chunk = len - off > 65535 ? 65535 : len - off;
+            int last = off + chunk >= len;
+            unsigned char bh[5];
+            bh[0] = last ? 1 : 0;
+            bh[1] = (unsigned char)chunk;
+            bh[2] = (unsigned char)(chunk >> 8);
+            bh[3] = (unsigned char)~chunk;
+            bh[4] = (unsigned char)(~(chunk >> 8));
+            if (fwrite(bh, 1, 5, out) != 5) goto done;
+            if (chunk && fwrite(data + off, 1, chunk, out) != chunk) goto done;
+            off += chunk;
+        } while (off < len);
     }
     {
         unsigned char trailer[8];
-        uint32_t crc_out = crc;
-        uint32_t size_out = (uint32_t)total;
-        memcpy(trailer, &crc_out, 4); /* host is little-endian for our targets */
+        uint32_t crc_out = gzip_crc_update(0, data, len);
+        uint32_t size_out = (uint32_t)len;
         trailer[0] = (unsigned char)crc_out;
         trailer[1] = (unsigned char)(crc_out >> 8);
         trailer[2] = (unsigned char)(crc_out >> 16);
@@ -785,11 +956,12 @@ static int kernel_tool_gzip(int argc, char **argv, int first) {
         trailer[5] = (unsigned char)(size_out >> 8);
         trailer[6] = (unsigned char)(size_out >> 16);
         trailer[7] = (unsigned char)(size_out >> 24);
-        if (fwrite(trailer, 1, sizeof(trailer), out) != sizeof(trailer)) goto done;
+        if (fwrite(trailer, 1, 8, out) != 8) goto done;
     }
     rc = 0;
 done:
-    if (fclose(in) != 0) rc = 1;
+    free(def);
+    free(data);
     if (fclose(out) != 0) rc = 1;
     if (rc != 0)
         fprintf(stderr, "cfpkg kernel: gzip failed for '%s'\n", in_path);
@@ -4801,7 +4973,7 @@ static int kernel_gen_images(const char *srcdir) {
             if (wrc != 0) return -1;
         }
     }
-    /* 2. gzip it (stored blocks) */
+    /* 2. gzip it (fixed-Huffman DEFLATE) */
     {
         char in_path[CFPKG_PATH_MAX], out_path[CFPKG_PATH_MAX];
         char *synthetic[8];
