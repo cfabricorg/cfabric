@@ -765,7 +765,7 @@ All notable changes to CFabric are recorded here. The format follows
   sampled objects byte-identical, suite 257/257.
 - **Compile time: flop worklist, slot map, var-cache bounds**:
   serial (`-j1`) kernel compile-tus dropped 67.85 s -> 49.30 s
-  (total cfpkg wall 73.7 s -> 55.2 s; `-j32` 10.9 s -> 9.3 s,
+  (total cfpkg wall 73.7 s -> 54.8 s; `-j32` 10.9 s -> 9.1 s,
   CPU 145 s -> 106 s) with sampled objects byte-identical.
   `fold_flop_consts` now runs a worklist fixpoint (re-transfer
   only on IN change; analytic pop cap; epoch-tagged snapshots,
@@ -777,14 +777,18 @@ All notable changes to CFabric are recorded here. The format follows
   function-entry resets now cover only the high-water mark of
   slots ever allocated (seeded once, updated on every flush);
   the per-callsite `CF_PARAM_DEBUG` env probe is cached. A
-  sparse-meet variant of the flop worklist was tried and
-  reverted (no measurable gain; per-transfer copies dominate).
+  sparse-meet variant of the flop worklist was tried first and
+  reverted when per-transfer copies dominated; it landed later
+  once copies/resets went lazy (see the sparse-meets entry).
   Per-phase/per-core diagnostics:
   `CF_LINK_TRACE`, `CF_OPT_TRACE`, `CF_FLOP_TRACE`. Measured
   phase profile (40-TU sample): lex 36%, synth 41%, opt 20%,
   PnR 2%; header-only variants show most lex/synth is repeated
   header processing — persistent batch workers sharing parsed
-  header state are the next structural step. Tightening the
+  header state are the remaining structural step (stage 2a
+  fork-batch plumbing has landed; stage 2b template sharing is
+  blocked on token-index coupling, see the batch-jobs entry).
+  Tightening the
   flop size cap is not viable (skipped folds leave THP helper
   references undefined).
 - **cfpkg kernel build: distclean completeness and phase timing**:

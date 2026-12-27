@@ -30,7 +30,7 @@ archives, kallsyms link, bzImage) ending at
 compile commands without writing anything. Set
 `CFPKG_KERNEL_TIMING=1` for a per-phase breakdown (compile,
 headers, images, link) on stderr. Measured clean builds on the
-allnoconfig tree: cfpkg 9.3 s wall at `-j32` / 55.2 s at `-j1`
+allnoconfig tree: cfpkg 9.1 s wall at `-j32` / 54.8 s at `-j1`
 (after the flop-worklist/var-cache-prefix round; previously
 10.9 s / 73.7 s),
 vs GCC/kbuild 17.5 s / 151.4 s and CFabric/kbuild-shim

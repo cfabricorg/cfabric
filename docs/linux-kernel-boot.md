@@ -387,7 +387,7 @@ assembly generation and the `vmlinux.lds` cpp steps, and GNU
 `objcopy` for the one ELF-strip step (`vdso64.so`). Not yet
 replicated: objtool (so `.orc_unwind` sections are absent —
 unwinding works via frame pointers at a degraded level), the
-sorttable pass, a real DEFLATE compressor, and an internal ld.
+sorttable pass, and an internal ld.
 
 Clean-build timing matrix (allnoconfig tree, `make distclean`
 plus restored `.config` before each; wall / user+sys CPU):
@@ -398,7 +398,7 @@ plus restored `.config` before each; wall / user+sys CPU):
 | CFabric via kbuild shim | 12.0 s (182 s CPU) | 99.8 s (100 s CPU) |
 | cfpkg pipeline | 10.9 s (145 s CPU) | 73.7 s (73 s CPU) |
 | cfpkg pipeline (flop worklist + var-cache bounds) | 9.8 s (106 s CPU) | 57.7 s (57 s CPU) |
-| cfpkg pipeline (+ flop lazy copies, synth hashes, DEFLATE) | 9.3 s (99 s CPU) | 54.8 s (55 s CPU) |
+| cfpkg pipeline (+ flop lazy copies, synth hashes, DEFLATE) | 9.1 s (99 s CPU) | 54.8 s (55 s CPU) |
 
 The cfpkg pipeline is the fastest at both parallelisms; its
 serial CPU is also the lowest because it skips kbuild's per-TU
@@ -410,10 +410,10 @@ run at all — see Open issues). Per-phase breakdown
 |---|---|---|
 | enumerate + collect | 0.04 | 0.04 |
 | config | 0.00 | 0.00 |
-| headers | 2.15 | 2.13 |
+| headers | 2.15 (1.85 after parallel generation) | 2.13 |
 | vdso-image | 0.13 | 0.13 |
 | realmode | 0.28 | 0.28 |
-| compile-tus (700 TUs) | 5.08 (3.85 after flop/var-cache, 3.51 after lazy+DEFLATE) | 67.85 (51.89 after flop/var-cache, 49.30 after lazy) |
+| compile-tus (700 TUs) | 5.08 (3.85 after flop/var-cache, 3.48 after lazy+DEFLATE+parallel) | 67.85 (51.89 after flop/var-cache, 49.30 after lazy, 48.95 after sparse meets) |
 | composites | 0.04 | 0.04 |
 | archive | 0.04 | 0.04 |
 | vmlinux-lds | 0.01 | 0.01 |
@@ -421,23 +421,19 @@ run at all — see Open issues). Per-phase breakdown
 | final-link | 0.12 | 0.12 |
 | images (compressed+setup+bzImage) | 2.09 | 2.12 |
 
-TU compilation dominates serial time (~92%); at `-j32` the
-fixed costs (headers 2.2 s — bounds/asm-offsets gcc compiles,
-hostprog builds, shipped-file copies — and images 2.1 s —
-compressed/setup object compiles plus the DEFLATE-gzip write
-write) are ~40% of wall. Note the cfpkg-built bzImage
-intermittently loses the `/dev/console` open race in
-`console_on_rootfs` (and the kbuild+shim build intermittently
-crashes in `/init` signal delivery): both build systems produce
-byte-identical objects apart from timestamps, so this is a
-Update: instrumenting `console_on_rootfs` shows the open
-fails with ENXIO (-6) in 3/4 CF boots (tty device present in
-the log but open still ENXIO), while a GCC build of the same
-config boots cleanly 3/3 -- so this is a CF-specific
+TU compilation dominates serial time (~89%); at `-j32` the
+fixed costs (headers ~1.9 s — bounds/asm-offsets gcc compiles,
+hostprog builds, shipped-file copies — and images 2.2 s —
+compressed/setup object compiles plus the DEFLATE-gzip write)
+are ~45% of wall. The cfpkg-built bzImage intermittently loses
+the `/dev/console` open in `console_on_rootfs` (and the
+kbuild+shim build intermittently crashes in `/init` signal
+delivery). Instrumenting `console_on_rootfs` shows the open
+fails with ENXIO (-6) in 3/4 CF boots (the ttyS0 registration
+line already printed), while a GCC build of the same config
+boots and prints cleanly 3/3 -- so this is a CF-specific
 timing/miscompile in the probe/tty path, not a generic kernel
 race. Still unrootcaused.
-pre-existing nondeterministic kernel flake sensitive to layout,
-not a pipeline difference.
 
 Compile-time work (per-TU phase profile via `CF_LINK_TRACE` over a
 40-TU sample: lex 36%, synth 41%, opt 20%, PnR 2%, emit ~0%;
@@ -456,7 +452,7 @@ condition-key collection. Speculative-parse variable-cache
 snapshots copy only the live slot prefix
 (`[0, s_cur_core->num_locals)`) instead of all 16384 slots.
 Together: serial compile-tus 67.85 s -> 48.95 s, `-j32` wall
-10.9 s -> 9.3 s (fixed header/image phases dominate there),
+10.9 s -> 9.1 s (fixed header/image phases dominate there),
 objects unchanged (sampled). The variable-cache reset at every
 branch (`flush_and_invalidate_flops`) and at function entry now
 also covers only the high-water mark of slots ever allocated
@@ -516,10 +512,17 @@ headers included earlier in different orders), and the
 canonical-segment variant (blank already-seen nested includes on
 replay) proved too fragile to validate. `CF_LEX_TRACE=1` splits
 lex into preprocess (~82%) vs tokenize (~18%) for future work
-there. (A sparse
-meet over changed slots/cond keys was tried and reverted: no
-measurable gain — per-transfer IN/OUT copies and resets
-dominate, not the meets.)
+there. Two later flop refinements landed on top: lazy
+copy-on-write IN->OUT transfer copies (alias until first write;
+maple_tree opt 430 ms -> 367 ms) with epoch-tagged
+since/slot_wire resets (367 -> 340 ms), and sparse meets over
+changed slots/cond keys (bitset-tracked; an earlier attempt at
+sparse meets was reverted when copies dominated, this one is
+after copies/resets went lazy). Sparse meets were verified
+byte-identical across all 768 non-timestamp kernel objects
+(full-build md5 comparison). Synth also gained hash indexes
+for `record_param_consts` and the empty-body func-body lookup
+(were linear scans per call site).
 
 ## Open issues
 
