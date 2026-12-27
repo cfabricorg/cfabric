@@ -2900,6 +2900,23 @@ print(await r.count(3), await r.count(other: true), await r.count(5))
     assert r.returncode == 0 and r.stdout == "1 8 1\n3 2 5\n", (r.stdout, r.stderr)
 
 
+def check_qualified_default():
+    source = r"""struct Kind: ExpressibleByStringLiteral {
+    let name: String
+    init(stringLiteral text: String) { self.name = text }
+    static let hello: Kind = "hello"
+}
+struct Factory { let kind = Kind.hello }
+struct Options {
+    let kind: Kind
+    init(kind: Kind = Kind.hello) { self.kind = kind }
+}
+print(Factory().kind.name, Options().kind.name)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "hello hello\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5966,6 +5983,7 @@ def run_fast_tier(s2_cases):
     check_actor_delegation()
     check_explicit_cases()
     check_mixed_actor()
+    check_qualified_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

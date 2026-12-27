@@ -1103,6 +1103,19 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     p->type_scope = outer;
 }
 
+/* Distinguish an already declared static binding from a constructor,
+ * an enum case or a built-in property such as Date.now. */
+static SwStaticLet *sw_qualified_default(SwiftParser *p, SwStruct *sd) {
+    SwLexer look = p->lex;
+    int owner = sd && !strcmp(look.t.text, "Self") ? sd->type_id : sw_named_type(p, look.t.text);
+    if (owner < 0) return NULL;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return NULL;
+    sw_next(&look);
+    if (look.t.kind != SW_ID) return NULL;
+    return sw_static_let(p, owner, look.t.text);
+}
+
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
@@ -1118,6 +1131,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     sw_contextual_number(&p->lex.t, type);
     if (negative) sw_negative_literal(p, type);
     SwToken token = p->lex.t;
+    SwStaticLet *binding = token.kind == SW_ID ? sw_qualified_default(p, sd) : NULL;
     int inferred = -1;
     if (token.kind == SW_DOUBLE) {
         inferred = SW_TYPE_DOUBLE;
@@ -1164,14 +1178,12 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         sw_expect_sym(p, "]");
         if (declare) *dest = token;
         return type;
-    } else if (token.kind == SW_ID && sd &&
-               (!strcmp(token.text, sd->name) || !strcmp(token.text, "Self"))) {
+    } else if (binding) {
         sw_next(&p->lex);
         sw_expect_sym(p, ".");
-        SwStaticLet *item = sw_static_let(p, sd->type_id, p->lex.t.text);
-        if (!item || item->task_local || p->lex.t.kind != SW_ID) sw_die(token.line, "expected a static constant");
-        token = item->literal;
-        inferred = item->type;
+        if (binding->task_local) sw_die(token.line, "expected a static constant");
+        token = binding->literal;
+        inferred = binding->type;
         if (!parameter && declare && token.kind == SW_STATIC_INIT) {
             /* The constructor or alias may be declared later in the module.
              * Check any explicit annotation when layout resolves both types. */
