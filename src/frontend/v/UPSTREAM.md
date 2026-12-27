@@ -18,6 +18,69 @@ The previous 30 fixes are in
 The 31 example programs for those findings produced matching output with
 Clang, native ARM64 and CFabric on macOS ARM64.
 
+## Reference checks on V `2893a7cc8c`
+
+On December 28 we reproduced the following issues on macOS ARM64 with
+[V `2893a7cc8c`](https://github.com/vlang/v/commit/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3).
+This checkout predates the December 27 review. These results establish
+behavior on the tested revision only. Check current upstream before filing
+a new report. Both examples use `v -gc none -cc clang run main.v` and
+`v -gc none -b arm64 run main.v`.
+
+### A generic equality overload can make both comparisons true
+
+Both reference backends print `true` twice. CFabric prints `true` and
+`false`. The two values have the same key, which is the only field the
+overload compares. The inequality operator should negate that result.
+The [option operator test](https://github.com/vlang/v/blob/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3/vlib/v/tests/options/option_operator_overload_test.v)
+expects inequality when only the ignored field differs.
+
+```v
+struct Pair[T] {
+    key string
+    value T
+}
+fn (a Pair[T]) == (b Pair[T]) bool {
+    return a.key == b.key
+}
+fn main() {
+    a := Pair[int]{'same', 1}
+    b := Pair[int]{'same', 2}
+    println(a == b)
+    println(a != b)
+}
+```
+
+### ARM64 loses the present option in a result tuple
+
+Clang and CFabric print `1` twice. Native ARM64 prints `1` then `0`.
+The fallback for an absent option would print `-1`. The native backend
+therefore reports a present option with the wrong payload. This reduces
+the last case in the [tuple option test](https://github.com/vlang/v/blob/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3/vlib/v/tests/options/option_concatexpr_test.v)
+without unwrapping any absent value.
+
+```v
+fn pair(n int) !(int, ?int) {
+    if n < 0 { return error('negative') }
+    if n > 0 { return 1, n }
+    return 0, none
+}
+fn main() {
+    a, b := pair(1) or { 2, 2 }
+    println(a)
+    println(b or { -1 })
+}
+```
+
+### Older test still expects a zero payload to print as nil
+
+Both reference backends printed `&nil` for the [narrowed sum alias
+example](#printing-a-narrowed-sum-alias-pointer-mistakes-zero-for-nil)
+with both `int | string` and `int | i64 | string`. The
+[test on this revision](https://github.com/vlang/v/blob/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3/vlib/v/tests/aliases/alias_smartcast_str_test.v)
+explicitly expects that output. This checkout predates the fix in
+[vlang/v#35836](https://github.com/vlang/v/pull/35836).
+
 ## Language suite on V `2893a7cc8c`
 
 On December 27, 2026, we ran the native language tests from
