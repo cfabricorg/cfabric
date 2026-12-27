@@ -7755,6 +7755,30 @@ print(rows.filter(\.enabled).map(\.code)[0])
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_projected_mutations():
+    source = r"""struct Box {
+ var items: [String]
+ var ids: Set<Int>
+ mutating func update() {
+   items[0] = "b"
+   items.append("c")
+   ids.insert(2)
+   ids.remove(1)
+ }
+}
+var box = Box(items: ["a"], ids: [1])
+let old = box
+box.update()
+print(box.items.joined(), box.ids.contains(2), old.items[0], old.ids.contains(1))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "bc true a true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11086,6 +11110,7 @@ def run_fast_tier(s2_cases):
     check_typed_first()
     check_stable_sorted()
     check_computed_keypath()
+    check_projected_mutations()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

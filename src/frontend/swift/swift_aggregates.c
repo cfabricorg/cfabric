@@ -98,8 +98,30 @@ uint16_t sw_value_array_index(SwiftParser *p, SwVal v, SwVal index, int line) {
     return i;
 }
 
+static int sw_mutable_collection(SwiftParser *p, SwVal v) {
+    return v.lv_mem || (v.lv_var && (v.lv_var->is_var ||
+           (p->in_mutating_method && !strcmp(v.lv_var->name, "self"))));
+}
+
 void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index,
                                    SwVal value, int line) {
+    if (recv.type >= 0 && p->types[recv.type].kind == SW_T_VALUE_ARRAY) {
+        if (!sw_mutable_collection(p, recv)) sw_die(line, "element assignment requires a mutable array");
+        int elem = p->types[recv.type].inner;
+        SwVal item = sw_copy_aggregate_field(p, sw_convert(p, value, elem, line), elem, line);
+        uint16_t pos = sw_value_array_index(p, recv, index, line);
+        uint16_t width = sw_const(item.n);
+        uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, recv.w[1], width, WIRE_NONE, 0);
+        uint16_t base = sw_field_arena_alloc_words(p, words, line);
+        sw_array_copy_dynamic(p, base, recv.w[0], words, line);
+        uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, pos, width, WIRE_NONE, 0);
+        uint16_t addr = sw_array_elem_addr(p, base, off, line);
+        for (int j = 0; j < item.n; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, item.w[j], j*8);
+        SwVal updated = {.type = recv.type, .n = 2, .w = {base, recv.w[1]}};
+        sw_lv_store_wires(p, recv, updated, line);
+        return;
+    }
     if (recv.n != 2 || !sw_is_array(p, recv.type))
         sw_die(line, "subscript requires an array value");
     if (!sw_lv_valid(recv))
@@ -310,7 +332,7 @@ SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
 }
 
 SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
-    if (!v.lv_mem && (!sw_lv_direct_local(p, v) || !v.lv_var->is_var))
+    if (!sw_mutable_collection(p, v))
         sw_die(line, "append requires a mutable local or isolated array field");
     SwVal updated = sw_appending_value(p, v, line);
     sw_lv_store_wires(p, v, updated, line);
@@ -1654,8 +1676,8 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line) {
     return type;
 }
 
-static void dict_mutable(SwVal dict, int line) {
-    if (!sw_lv_valid(dict) || (!dict.lv_mem && !dict.lv_var->is_var))
+static void dict_mutable(SwiftParser *p, SwVal dict, int line) {
+    if (!sw_mutable_collection(p, dict))
         sw_die(line, "dictionary mutation requires a variable");
 }
 
@@ -1888,7 +1910,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     if (!insert)
         for (int j = 0; j < saved; j++) old.w[j+1] = sw_read_slot(payload[j]);
     if (!update) return old;
-    dict_mutable(dict, line);
+    dict_mutable(p, dict, line);
     SwVal next = {.type = dict.type, .n = 2};
     uint16_t words = sw_element_offset(dict.w[1], stride);
     if (update->type == SW_TYPE_NIL) {
@@ -1939,7 +1961,7 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
 }
 
 SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) {
-    if (!sw_lv_direct_local(p, set) || !set.lv_var->is_var)
+    if (!sw_mutable_collection(p, set))
         sw_die(line, "Set mutation requires a mutable local or isolated field");
     SwVal nil = {.type = SW_TYPE_NIL};
     return sw_table_access(p, set, key, insert ? &key : &nil, line);
@@ -2007,8 +2029,7 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
 }
 
 SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
-    if (!sw_lv_valid(v) || (!v.lv_mem && !v.lv_var->is_var &&
-        !(p->in_mutating_method && !strcmp(v.lv_var->name, "self"))))
+    if (!sw_mutable_collection(p, v))
         sw_die(line, "removeAll requires a mutable collection");
     sw_expect_sym(p, "(");
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "keepingCapacity")) {
