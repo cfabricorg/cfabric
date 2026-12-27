@@ -2754,6 +2754,22 @@ print(Configuration.timeout == 180.0, Configuration().offset == -10.0, TaskDefau
     assert r.returncode == 0 and r.stdout == "true true true true\n", (r.stdout, r.stderr)
 
 
+def check_enum_set():
+    source = r"""enum Section: String, CaseIterable, Hashable { case files, notes, images }
+var sections: Set<Section> = []
+sections.insert(.files)
+print(sections.insert(.files).inserted, sections.contains(.notes))
+sections.insert(.images)
+let all = Set(Section.allCases)
+print(all.count, sections.count, sections.remove(.files) == .files)
+enum Key: Hashable { case id(Int), missing }
+var keys: Set<Key> = [.id(3), .missing, .id(3)]
+print(keys.count, keys.contains(.id(3)), keys.contains(.id(4)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false false\n3 2 true\n2 true false\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5812,6 +5828,7 @@ def run_fast_tier(s2_cases):
     check_metatype()
     check_generic_optional()
     check_integer_double_defaults()
+    check_enum_set()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

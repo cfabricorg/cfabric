@@ -70,6 +70,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             en->case_iterable = derived = 1;
         } else if (en && sw_encoding_protocol(pname)) en->codable = 1;
         else if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
+        else if (en && !strcmp(pname, "Hashable")) en->hashable = en->equatable = derived = 1;
         else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol") &&
                  (strcmp(kind, "class") || strcmp(pname, "Equatable")))
             sw_die(pline, "%s synthesis requires a struct", pname);
@@ -2121,7 +2122,7 @@ int sw_hashable_field(SwiftParser *p, int type) {
     case SW_T_DICT: return sw_hashable_field(p, t.inner);
     case SW_T_UINT32: return 1;
     case SW_T_STRUCT: return p->structs[t.ref].hashable;
-    case SW_T_ENUM: return !p->enums[t.ref].has_payload;
+    case SW_T_ENUM: return p->enums[t.ref].hashable || !p->enums[t.ref].has_payload;
     default: return sw_derivable_field(p, type, 0);
     }
 }
@@ -2597,8 +2598,10 @@ void sw_resolve_protocols(SwiftParser *p) {
         for (int j = 0; j < en->ncases; j++) {
             SwEnumCase *ec = &en->cases[j];
             for (int k = 0; k < ec->nfields; k++)
-                if (!sw_derivable_field(p, ec->field_types[k], 0))
-                    sw_die(en->decl_line, "cannot synthesize Equatable for case '%s'", ec->name);
+                if (en->hashable ? !sw_hashable_field(p, ec->field_types[k]) :
+                    !sw_derivable_field(p, ec->field_types[k], 0))
+                    sw_die(en->decl_line, "cannot synthesize %s for case '%s'",
+                           en->hashable ? "Hashable" : "Equatable", ec->name);
         }
     }
     for (int i = 0; i < p->gen_type_count; i++)

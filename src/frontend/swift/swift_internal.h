@@ -314,7 +314,7 @@ typedef struct {
     int ncases;
     int has_payload;
     int payload_nvals, pending_layout, laying_out;
-    int string_raw, integer_raw, case_iterable, coding_key, codable, equatable, decl_line;
+    int string_raw, integer_raw, case_iterable, coding_key, codable, equatable, hashable, decl_line;
     int emitting_print;
     SwSave encoder_body;
     char encoder_name[48];

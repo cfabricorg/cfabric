@@ -876,8 +876,9 @@ int sw_set_type(SwiftParser *p, int elem, int line) {
     if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_CHARACTER &&
                      p->types[elem].kind != SW_T_UUID &&
                      p->types[elem].kind != SW_T_URL &&
+                     !(sw_is_enum(p, elem) && sw_hashable_field(p, elem)) &&
                      !(sw_is_struct(p, elem) && p->structs[p->types[elem].ref].hashable)))
-        sw_die(line, "Set requires String, Character, UUID, URL or a Hashable struct");
+        sw_die(line, "Set requires String, Character, UUID, URL, a Hashable enum or a Hashable struct");
     return sw_type_intern(p, SW_T_SET, elem, elem);
 }
 
