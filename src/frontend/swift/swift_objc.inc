@@ -803,7 +803,68 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
 
 static SwVal sw_copy_foundation_entries(SwiftParser *p, uint16_t keys, uint16_t env, int urls, int line);
 
+static SwVal sw_create_file(SwiftParser *p, SwVal manager, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "atPath");
+    SwVal path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "contents");
+    SwVal data = sw_expr(p, 1);
+    int type = sw_type_intern(p, SW_T_DATA, 0, 0);
+    if (data.type != SW_TYPE_NIL && data.type != type && data.type != sw_type_intern(p, SW_T_OPTIONAL, 0, type))
+        sw_die(line, "createFile contents must be Data?");
+    uint16_t mode = WIRE_NONE;
+    if (sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "attributes");
+        if (sw_accept_sym(p, "[")) {
+            if (!sw_accept_sym(p, ":")) {
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "posixPermissions");
+                sw_expect_sym(p, ":");
+                mode = sw_int_wire(p, sw_expr(p, 1), "posixPermissions", line);
+            }
+            sw_expect_sym(p, "]");
+        } else sw_expect_word(p, "nil");
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    unsigned result = sw_new_slot(p->core);
+    sw_write_slot(result, sw_const(0));
+    uint32_t done = cf_new_label(line);
+    uint16_t attributes = sw_const(0);
+    if (mode != WIRE_NONE) {
+        /* Never fall back to default permissions when the key is unavailable. */
+        static const char name[] = "NSFilePosixPermissions";
+        uint32_t off = cf_store_literal(name, sizeof(name));
+        uint16_t lookup[] = {sw_const(-2), sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off)};
+        uint16_t symbol = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+        sw_node(OP_BRZ, 0, 0, symbol, WIRE_NONE, WIRE_NONE, done);
+        uint16_t key = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), symbol, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t num = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+        uint16_t pair[] = {sw_objc_send(p, "NSNumber", "numberWithLong:", num, &mode, 1), key};
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSDictionary");
+        attributes = sw_objc_send(p, "NSDictionary", "dictionaryWithObject:forKey:", cls, pair, 2);
+        sw_node(OP_BRZ, 0, 0, attributes, WIRE_NONE, WIRE_NONE, done);
+    }
+    uint16_t contents = sw_const(0);
+    if (data.type != SW_TYPE_NIL) {
+        int optional = data.type != type;
+        SwVal payload = optional ? sw_optional_payload(p, data, line) : data;
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
+        uint16_t bytes[] = {sw_packed_bytes(p, payload, 0, line), payload.w[1]};
+        contents = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
+        if (optional) contents = sw_node(OP_MUX, FLAG_PURE, 0, contents, sw_const(0), data.w[0], 0);
+    }
+    uint16_t args[] = {sw_nsstring_object(p, path, line), contents, attributes};
+    sw_write_slot(result, sw_objc_send(p, NULL, "createFileAtPath:contents:attributes:", manager.w[0], args, 3));
+    sw_objc_reference(p, args[0], 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_read_slot(result)}};
+}
+
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
+    if (!strcmp(field, "createFile")) return sw_create_file(p, manager, line);
     int link = !strcmp(field, "destinationOfSymbolicLink");
     if (link || !strcmp(field, "contentsOfDirectory")) {
         sw_expect_sym(p, "(");

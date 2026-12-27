@@ -148,6 +148,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"URLByDeletingLastPathComponent", NULL, '@', "", false},
         {"URLByAppendingPathComponent:isDirectory:", NULL, '@', "@B", false},
         {"URLByAppendingPathComponent:", NULL, '@', "@", false},
+        {"createFileAtPath:contents:attributes:", NULL, 'B', "@@@", false},
+        {"dictionaryWithObject:forKey:", "NSDictionary", '@', "@@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},
