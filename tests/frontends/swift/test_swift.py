@@ -7150,6 +7150,26 @@ print(read("{\"value\":false,\"ok\":true}") == nil, read("[]") == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_decoded_sets():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Tools: Decodable { let ids: Set<String>? }
+struct Summary: Decodable { let tools: [Tools] }
+let data = Data("{\"tools\":[{\"ids\":[\"a\",\"b\",\"a\"]},{}]}".utf8)
+let summary = try! JSONDecoder().decode(Summary.self, from: data)
+print(summary.tools.count, summary.tools[0].ids!.count, summary.tools[1].ids == nil)
+let bad = try? JSONDecoder().decode(Tools.self, from: Data("{\"ids\":[42]}".utf8))
+print(bad == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 2 true\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10431,6 +10451,7 @@ def run_fast_tier(s2_cases):
     check_deadline_wait()
     check_unique_reference()
     check_json_keyed_decode()
+    check_json_decoded_sets()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -284,6 +284,7 @@ typedef struct {
     SwInitializer *initializers, *string_literal_init;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
+    unsigned decode_core;
     int emitting_json;
     SwSave encoder_body;
     char encoder_name[48];
@@ -1075,6 +1076,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line);
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line);
 SwVal sw_unary(SwiftParser *p);
 void sw_emit_equalities(SwiftParser *p);
+void sw_emit_json_decoders(SwiftParser *p);
 void sw_emit_json_encoders(SwiftParser *p);
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);
 int sw_duration_unit(SwiftParser *p, int line);

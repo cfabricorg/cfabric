@@ -76,6 +76,56 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         }
         return out;
     }
+    if (t.kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[t.ref];
+        if (!sd->decodable) sw_die(line, "expected Decodable struct '%s'", sd->name);
+        if (sw_decoder_initializer(p, sd)) sw_die(line, "nested custom decoder requires a Decoder");
+        if (!sd->decode_core) {
+            if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many JSON decoders");
+            sd->decode_core = g_cf.core_count++;
+        }
+        uint16_t storage = sw_stack_buffer(p, 8 * out.n);
+        uint16_t args[] = {obj, storage};
+        SwVal ok = sw_call_flat(p, sd->decode_core, args, 2, SW_TYPE_BOOL, NULL, 0, line);
+        json_require(ok.w[0], fail);
+        for (int j = 0; j < out.n; j++)
+            out.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), storage, WIRE_NONE, WIRE_NONE, j*8);
+        return out;
+    }
+    if (t.kind == SW_T_ARRAY || t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_SET) {
+        json_require(json_is_kind(p, obj, "NSArray"), fail);
+        int elem = t.kind == SW_T_ARRAY ? SW_TYPE_INT : t.inner;
+        int stride = sw_type_nvals(p, elem);
+        if (stride <= 0 || sw_managed_type(p, elem)) sw_die(line, "unsupported decoded array element");
+        uint16_t count = sw_objc_send(p, NULL, "count", obj, NULL, 0);
+        json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, count,
+                             sw_const(SW_FIELD_ARENA_WORDS / stride), WIRE_NONE, 0), fail);
+        uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, count, sw_const(stride), WIRE_NONE, 0);
+        words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), count, 0);
+        out.w[0] = sw_field_arena_alloc_words(p, words, line);
+        out.w[1] = count;
+        unsigned index = sw_new_slot(p->core);
+        sw_write_slot(index, sw_const(0));
+        uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        uint16_t i = sw_read_slot(index);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, count, WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+        uint16_t item = sw_objc_send(p, NULL, "objectAtIndex:", obj, &i, 1);
+        SwVal value = json_read_object(p, item, elem, fail, line);
+        uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
+        uint16_t dest = sw_array_elem_addr(p, out.w[0], offset, line);
+        for (int j = 0; j < stride; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, value.w[j], j*8);
+        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        if (t.kind == SW_T_SET) {
+            out.type = sw_array_type(p, elem, line);
+            return sw_make_set(p, type, out, line);
+        }
+        return out;
+    }
     if (t.kind == SW_T_KEYED_DECODING) {
         json_require(json_is_kind(p, obj, "NSDictionary"), fail);
         out.w[0] = obj;
@@ -145,4 +195,63 @@ static SwVal json_keyed_member(SwiftParser *p, SwVal receiver, const char *field
     SwEnumCase *key = &keys->cases[k];
     uint16_t obj = json_lookup(p, receiver.w[0], key->raw, key->raw_len, line);
     return json_checked_read(p, obj, type, line);
+}
+
+/* A helper per requested struct bounds code growth and allows recursion
+ * through arrays. The caller only reads the destination after success. */
+void sw_emit_json_decoders(SwiftParser *p) {
+    IPCore *saved = p->core;
+    int emitted[SW_MAX_STRUCTS] = {0};
+    for (;;) {
+        int i = 0;
+        while (i < p->struct_count && (!p->structs[i].decode_core || emitted[i])) i++;
+        if (i == p->struct_count) break;
+        emitted[i] = 1;
+        SwStruct *sd = &p->structs[i];
+        int line = sd->decl_line;
+        IPCore *core = &g_cf.cores[sd->decode_core];
+        cf_reset_core(core);
+        snprintf(core->name, sizeof(core->name), "__swift_decode_%d", i);
+        core->is_static = core->is_defined = true;
+        core->ret_type = (CType){.base = TY_I64};
+        core->num_params = 2;
+        core->param_offset = cf_reserve_param_types(2);
+        for (int j = 0; j < 2; j++) {
+            g_cf.param_types[core->param_offset+j] = (CType){.base = TY_I64};
+            (void)sw_new_slot(core);
+        }
+        p->core = core;
+        core->start_node = g_cf.node_count;
+        uint32_t fail = cf_new_label(line);
+        uint16_t obj = sw_read_slot(0), target = sw_read_slot(1);
+        json_require(json_is_kind(p, obj, "NSDictionary"), fail);
+        for (int j = 0; j < sd->nfields; j++) {
+            SwField *field = &sd->fields[j];
+            SwVal value;
+            if ((field->is_let && sd->defaults[j].kind != SW_EOF) ||
+                (sd->coding_keys && sd->key_index[j] < 0)) {
+                if (sd->defaults[j].kind == SW_EOF && sw_is_optional(p, field->type))
+                    value = sw_optional_none(p, field->type, line);
+                else value = sw_struct_default(p, sd, j, line);
+            } else {
+                const char *name = field->name;
+                int len = (int)strlen(name);
+                if (sd->coding_keys) {
+                    SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
+                    SwEnumCase *key = &keys->cases[sd->key_index[j]];
+                    name = key->raw;
+                    len = key->raw_len;
+                }
+                uint16_t child = json_lookup(p, obj, name, len, line);
+                value = json_read_object(p, child, field->type, fail, line);
+            }
+            for (int k = 0; k < value.n; k++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), target, WIRE_NONE, value.w[k], (sd->field_off[j]+k)*8);
+        }
+        sw_node(OP_RET, 0, 0, sw_const(1), WIRE_NONE, WIRE_NONE, 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fail);
+        sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+        core->end_node = g_cf.node_count;
+    }
+    p->core = saved;
 }

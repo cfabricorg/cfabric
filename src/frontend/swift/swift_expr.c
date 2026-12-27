@@ -2509,9 +2509,8 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     if (sw_is_struct(p, type)) {
         SwStruct *sd = &p->structs[p->types[type].ref];
         init = sw_decoder_initializer(p, sd);
-        if (!sd->decodable || !init) sw_die(line, "expected a Decodable struct with init(from:)");
-    } else if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
-        sw_die(line, "JSONDecoder supports Int and Bool scalars");
+        if (!sd->decodable) sw_die(line, "expected a Decodable struct");
+    }
     sw_expect_sym(p, ".");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "self")) sw_die(line, "expected .self");
     sw_next(&p->lex);
@@ -2531,6 +2530,8 @@ static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
         SwVal value = sw_call_flat(p, init->core, data.w, 2, result, NULL, 0, line);
         return sw_effect_result(p, value, p->try_mode, line);
     }
+    if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
+        return json_checked_read(p, json_parse_data(p, data, line), type, line);
     data.type = sw_type_intern(p, SW_T_DATA, 0, 0);
     SwVal text = sw_trim_view(p, data, 1, 1, 1, line);
     SwVal result = {.n = 2};
