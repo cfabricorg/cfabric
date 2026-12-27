@@ -292,6 +292,26 @@ CASES = [
      '  std::cout << w[2] << " " << (std::find(w.begin(), w.end(), 12) - w.begin()) << std::endl;\n'
      '  return (s == 28 && v[0] == 1 && v[5] == 9) ? 0 : 1; }\n',
      "", "28 1 9 1\n12 2\n", 0),
+    ("raii",
+     '#include <iostream>\n'
+     'struct T {\n'
+     '  static int alive;\n'
+     '  T() { ++alive; }\n'
+     '  ~T() { --alive; }\n'
+     '  static int get() { return alive; }\n'
+     '};\n'
+     'int T::alive = 0;\n'
+     'struct Outer { T t; ~Outer() { std::cout << "outer " << T::get() << std::endl; } };\n'
+     'int main() {\n'
+     '  std::cout << T::get() << std::endl;\n'
+     '  { T a; std::cout << T::get() << std::endl;\n'
+     '    { T b; std::cout << T::get() << std::endl; }\n'
+     '    std::cout << T::get() << std::endl; }\n'
+     '  std::cout << T::get() << std::endl;\n'
+     '  { Outer o; std::cout << T::get() << std::endl; }\n'
+     '  std::cout << T::get() << std::endl;\n'
+     '  return 0; }\n',
+     "", "0\n1\n2\n1\n0\n1\nouter 1\n0\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

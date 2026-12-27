@@ -39,6 +39,8 @@ static int fn_nlabels;
 static bool cur_has_out;
 static bool cur_core_uses_vector;
 static int cur_fn_ns;
+static int cur_local_base;
+static void emit_dtors_from(int var_floor, int line);
 static char cur_stream_param[128];
 
 /* active using-directives/declarations for the current function scope */
@@ -432,6 +434,7 @@ static void scope_push(void) {
 static void scope_pop(void) {
     if (nscopes <= 0) return;
     nscopes--;
+    emit_dtors_from(scope_base[nscopes], 0);
     nvars = scope_base[nscopes];
     nactive_usings = using_dir_base[nscopes];
 }
@@ -490,6 +493,16 @@ static CppVar *var_lookup_scoped(const char *name) {
                 if (v) return v;
             }
         }
+    }
+    if (cur_this_struct >= 0 && !strstr(name, "::")) {
+        CppStruct *cs = &TU->structs[cur_this_struct];
+        char path[256];
+        cpp_ns_path(TU, cs->ns_id, path, sizeof(path), false);
+        char full2[384];
+        if (path[0]) snprintf(full2, sizeof(full2), "%s::%s::%s", path, cs->name, name);
+        else snprintf(full2, sizeof(full2), "%s::%s", cs->name, name);
+        v = var_lookup_exact(full2);
+        if (v) return v;
     }
     return var_lookup(name); /* legacy any-namespace fallback */
 }
@@ -1816,6 +1829,69 @@ static uint16_t adjust_this(uint16_t addr, int sid, int owner) {
     if (owner < 0 || owner == sid) return addr;
     int off = base_offset_to(sid, owner, 0);
     return off > 0 ? add_off(addr, off) : addr;
+}
+
+
+/* ---- RAII: destructor calls at scope exit ---- */
+static bool struct_has_dtor(int sid, int depth) {
+    if (sid < 0 || depth > 8) return false;
+    CppStruct *s = &TU->structs[sid];
+    if (s->dtor_fn >= 0 && TU->fns[s->dtor_fn].defined) return true;
+    for (int i = 0; i < s->nbases; i++)
+        if (struct_has_dtor(s->bases[i].struct_id, depth + 1)) return true;
+    for (int i = 0; i < s->nfields; i++)
+        if (s->fields[i].type.struct_id >= 0 && s->fields[i].type.ptr == 0 &&
+            s->fields[i].type.ndims == 0 &&
+            struct_has_dtor(s->fields[i].type.struct_id, depth + 1)) return true;
+    return false;
+}
+
+static void emit_dtor_chain(int sid, uint16_t addr, int line, int depth) {
+    if (sid < 0 || sid >= TU->nstruct || depth > 8) return;
+    CppStruct *s = &TU->structs[sid];
+    if (s->dtor_fn >= 0 && TU->fns[s->dtor_fn].defined) {
+        CppFunction *dfn = &TU->fns[s->dtor_fn];
+        (void)call_method_fn(dfn, addr, NULL, 0, line);
+    }
+    s = &TU->structs[sid];
+    for (int i = s->nfields - 1; i >= 0; i--) {
+        CppField *f = &s->fields[i];
+        if (f->type.struct_id >= 0 && f->type.ptr == 0 && f->type.ndims == 0 &&
+            struct_has_dtor(f->type.struct_id, 0)) {
+            emit_dtor_chain(f->type.struct_id, add_off(addr, (int32_t)f->offset),
+                            line, depth + 1);
+        }
+    }
+    for (int i = s->nbases - 1; i >= 0; i--) {
+        int bid = s->bases[i].struct_id;
+        if (struct_has_dtor(bid, 0))
+            emit_dtor_chain(bid, adjust_this(addr, sid, bid), line, depth + 1);
+    }
+}
+
+static void emit_dtor_for_var(CppVar *v, int line) {
+    if (v->type.is_ref || v->type.is_member_ptr) return;
+    if (v->type.ndims > 0) {
+        CppType et = elem_type(&v->type);
+        if (et.struct_id < 0 || et.ptr > 0) return;
+        if (!struct_has_dtor(et.struct_id, 0)) return;
+        uint32_t esz = cpp_type_size(&et);
+        uint32_t total = cpp_type_size(&v->type);
+        if (esz == 0) return;
+        uint32_t count = total / esz;
+        for (uint32_t i = count; i-- > 0;)
+            emit_dtor_chain(et.struct_id,
+                            add_off(stack_addr(v->off), (int32_t)(i * esz)), line, 0);
+        return;
+    }
+    if (v->type.struct_id < 0 || v->type.ptr > 0) return;
+    if (!struct_has_dtor(v->type.struct_id, 0)) return;
+    emit_dtor_chain(v->type.struct_id, stack_addr(v->off), line, 0);
+}
+
+static void emit_dtors_from(int var_floor, int line) {
+    for (int i = nvars - 1; i >= var_floor; i--)
+        emit_dtor_for_var(&vars[i], line);
 }
 
 static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs) {
@@ -3743,6 +3819,44 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
 }
 
 
+
+/* Default-construct bases and members that have no explicit initializer. */
+static void emit_default_construct_members(int sid, uint16_t addr, int line, int depth) {
+    if (sid < 0 || depth > 8) return;
+    CppStruct *s = &TU->structs[sid];
+    for (int bi = 0; bi < s->nbases; bi++) {
+        int bs = s->bases[bi].struct_id;
+        uint16_t baddr = add_off(addr, (int32_t)s->bases[bi].offset);
+        CppFunction *bfn = find_method_full(bs, TU->structs[bs].name, NULL, 0, 0, NULL);
+        if (bfn && bfn->is_ctor && (bfn->defined || bfn->defaulted)) {
+            (void)call_method_fn(bfn, adjust_this(baddr, bs, bs), NULL, 0, line);
+        } else {
+            emit_default_construct_members(bs, baddr, line, depth + 1);
+        }
+    }
+    s = &TU->structs[sid];
+    for (int i = 0; i < s->nfields; i++) {
+        CppField *f = &s->fields[i];
+        if (f->inherited) continue;
+        if (f->type.struct_id < 0 || f->type.ptr > 0 || f->type.ndims > 0) continue;
+        int fsid = f->type.struct_id;
+        CppFunction *ffn = find_method_full(fsid, TU->structs[fsid].name, NULL, 0, 0, NULL);
+        uint16_t faddr = add_off(addr, (int32_t)f->offset);
+        if (ffn && ffn->is_ctor && (ffn->defined || ffn->defaulted)) {
+            (void)call_method_fn(ffn, adjust_this(faddr, fsid, fsid), NULL, 0, line);
+        } else {
+            emit_default_construct_members(fsid, faddr, line, depth + 1);
+        }
+    }
+}
+
+static CppFunction *find_default_ctor(int sid) {
+    if (sid < 0) return NULL;
+    CppFunction *fn = find_method_full(sid, TU->structs[sid].name, NULL, 0, 0, NULL);
+    if (fn && fn->is_ctor && (fn->defined || fn->defaulted)) return fn;
+    return NULL;
+}
+
 static CppValue lower_call(CppExpr *e) {
     CppExpr *callee = e->a;
     if (callee->kind == CE_MEMBER) {
@@ -3814,6 +3928,10 @@ static CppValue lower_call(CppExpr *e) {
                     TU->structs[sid].name);
         if (!access_allowed(mowner, method->access))
             access_die(e->line, mname, mowner, method->access);
+        if (method->is_static_member) {
+            uint16_t w = invoke_free_exprs(method, e->args, e->nargs, 0, false, e->line);
+            return wrap_call_result(method, w, e->line);
+        }
         uint16_t w = call_method_fn(method, adjust_this(addr, sid, mowner), e->args, e->nargs, e->line);
         return wrap_call_result(method, w, e->line);
     }
@@ -3993,7 +4111,7 @@ static CppValue lower_call(CppExpr *e) {
     for (int pass = 0; pass < 2 && !any_strict; pass++) {
         for (int i = 0; i < TU->nfn; i++) {
             CppFunction *fn = &TU->fns[i];
-            if (fn->is_method || strcmp(fn->name, plain)) continue;
+            if ((fn->is_method && !fn->is_static_member) || strcmp(fn->name, plain)) continue;
             if (qualified_call) {
                 char fname[512];
                 if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
@@ -4034,7 +4152,7 @@ static CppValue lower_call(CppExpr *e) {
     int best_score = 1 << 28;
     for (int i = 0; i < TU->nfn; i++) {
         CppFunction *fn = &TU->fns[i];
-        if (fn->is_method || strcmp(fn->name, plain)) continue;
+        if ((fn->is_method && !fn->is_static_member) || strcmp(fn->name, plain)) continue;
         if (qualified_call) {
             char fname[512];
             if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
@@ -4899,6 +5017,8 @@ static CppValue lower_expr(CppExpr *e) {
                 store_at(addr, &et, 0, convert_wire(rvalue_of(iv), &iv.type, &et, e->line));
             }
         }
+        if (!ctor_handled && et.struct_id >= 0 && et.ptr == 0 && !e->b && !e->a)
+            emit_default_construct_members(et.struct_id, addr, e->line, 0);
         CppType pt = et;
         pt.ptr++;
         if (e->b) pt.ndims = 0;
@@ -4930,6 +5050,8 @@ static CppValue lower_expr(CppExpr *e) {
 static int nbreak_stack, ncontinue_stack;
 static uint32_t break_labels[64];
 static uint32_t continue_labels[64];
+static int break_floors[64];
+static int continue_floors[64];
 
 static void lower_stmt(CppStmt *s);
 
@@ -5197,9 +5319,11 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             }
         } else {
             CppFunction *ctor = find_method(type.struct_id, strct->name, NULL, 0);
+            zero_fill(addr, sz, line);
             if (ctor && ctor->is_ctor && (ctor->defined || ctor->defaulted)) {
-                zero_fill(addr, sz, line);
                 (void)call_method_fn(ctor, addr, NULL, 0, line);
+            } else {
+                emit_default_construct_members(type.struct_id, addr, line, 0);
             }
         }
         return;
@@ -5272,8 +5396,10 @@ static void lower_stmt(CppStmt *s) {
         uint16_t tw = truth_wire(cond, s->line);
         node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)end_label);
         if (nbreak_stack >= 64) cpp_die(s->line, "loop nesting too deep");
-        break_labels[nbreak_stack++] = end_label;
-        continue_labels[ncontinue_stack++] = loop_label;
+        break_labels[nbreak_stack] = end_label;
+        break_floors[nbreak_stack++] = nvars;
+        continue_labels[ncontinue_stack] = loop_label;
+        continue_floors[ncontinue_stack++] = nvars;
         lower_stmt(s->s1);
         nbreak_stack--;
         ncontinue_stack--;
@@ -5286,8 +5412,10 @@ static void lower_stmt(CppStmt *s) {
         uint32_t cond_label = cf_new_label(s->line);
         uint32_t end_label = cf_new_label(s->line);
         emit_label(body_label);
-        break_labels[nbreak_stack++] = end_label;
-        continue_labels[ncontinue_stack++] = cond_label;
+        break_labels[nbreak_stack] = end_label;
+        break_floors[nbreak_stack++] = nvars;
+        continue_labels[ncontinue_stack] = cond_label;
+        continue_floors[ncontinue_stack++] = nvars;
         lower_stmt(s->s1);
         nbreak_stack--;
         ncontinue_stack--;
@@ -5362,8 +5490,10 @@ static void lower_stmt(CppStmt *s) {
                 store_at(stack_addr(varoff), &vt, 0,
                          convert_wire(ev, &elem, &vt, s->line));
             }
-            break_labels[nbreak_stack++] = end_label;
-            continue_labels[ncontinue_stack++] = adv_label;
+            break_labels[nbreak_stack] = end_label;
+            break_floors[nbreak_stack++] = nvars - 1;
+            continue_labels[ncontinue_stack] = adv_label;
+            continue_floors[ncontinue_stack++] = nvars - 1;
             lower_stmt(s->s1);
             nbreak_stack--;
             ncontinue_stack--;
@@ -5389,8 +5519,10 @@ static void lower_stmt(CppStmt *s) {
             uint16_t tw = truth_wire(cond, s->line);
             node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)end_label);
         }
-        break_labels[nbreak_stack++] = end_label;
-        continue_labels[ncontinue_stack++] = step_label;
+        break_labels[nbreak_stack] = end_label;
+        break_floors[nbreak_stack++] = nvars;
+        continue_labels[ncontinue_stack] = step_label;
+        continue_floors[ncontinue_stack++] = nvars;
         lower_stmt(s->s1);
         nbreak_stack--;
         ncontinue_stack--;
@@ -5451,21 +5583,25 @@ static void lower_stmt(CppStmt *s) {
         return;
     case CS_BREAK:
         if (nbreak_stack <= 0) cpp_die(s->line, "'break' outside a loop or switch");
+        emit_dtors_from(break_floors[nbreak_stack - 1], s->line);
         emit_jump(break_labels[nbreak_stack - 1]);
         return;
     case CS_CONTINUE:
         if (ncontinue_stack <= 0) cpp_die(s->line, "'continue' outside a loop");
+        emit_dtors_from(continue_floors[ncontinue_stack - 1], s->line);
         emit_jump(continue_labels[ncontinue_stack - 1]);
         return;
     case CS_RETURN: {
         if (cur_ret_is_ref) {
             if (!s->expr) cpp_die(s->line, "reference-returning function must return a value");
             CppValue lv = lower_lvalue(s->expr);
+            emit_dtors_from(cur_local_base, s->line);
             node(OP_RET, 0, 0, lv.addr, WIRE_NONE, 0);
             return;
         }
         bool ret_void = cur_ret.base == TY_VOID && cur_ret.ptr == 0;
         if (!s->expr) {
+            emit_dtors_from(cur_local_base, s->line);
             if (ret_void)
                 node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
             else
@@ -5480,17 +5616,22 @@ static void lower_stmt(CppStmt *s) {
             ot.ptr = 1;
             uint16_t dest = load_at(stack_addr(ov->off), &ot, 0);
             node(OP_MEM_BLOCK, 0, 0, dest, src, (int32_t)cpp_type_size(&cur_ret));
+            emit_dtors_from(cur_local_base, s->line);
             node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
             return;
         }
         CppValue v = lower_expr(s->expr);
         if (ret_void) {
+            emit_dtors_from(cur_local_base, s->line);
             node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
             return;
         }
-        uint16_t w = convert_wire(rvalue_of(v), &v.type, &cur_ret, s->line);
-        node(OP_RET, 0, 0, w, WIRE_NONE, 0);
-        return;
+        {
+            uint16_t w = convert_wire(rvalue_of(v), &v.type, &cur_ret, s->line);
+            emit_dtors_from(cur_local_base, s->line);
+            node(OP_RET, 0, 0, w, WIRE_NONE, 0);
+            return;
+        }
     }
     case CS_USING: {
         if (nactive_usings < 64) {
@@ -5684,6 +5825,7 @@ static void lower_function(CppFunction *fn) {
     nbreak_stack = 0;
     ncontinue_stack = 0;
     push_global_vars();
+    cur_local_base = nvars;
     fn_nlabels = 0;
     collect_labels(fn->body);
     scope_push();
@@ -5756,7 +5898,7 @@ static void lower_function(CppFunction *fn) {
         }
     }
     /* constructor member initializers run before the body */
-    if (fn->is_ctor && !fn->defaulted && fn->nctor_inits > 0) {
+    if (fn->is_ctor && !fn->defaulted) {
         CppVar *tv = var_lookup("this");
         uint16_t taddr = tv ? load_at(stack_addr(tv->off), &tv->type, 0) : WIRE_NONE;
         CppStruct *strct = &TU->structs[fn->this_struct];
@@ -5794,6 +5936,39 @@ static void lower_function(CppFunction *fn) {
             }
             cpp_die(0, "constructor initializer '%s' is not a member of '%s'",
                     ci->field, strct->name);
+        }
+        /* default-construct bases/members absent from the init list */
+        if (tv) {
+            for (int bi = 0; bi < strct->nbases; bi++) {
+                int bs = strct->bases[bi].struct_id;
+                bool initd = false;
+                for (int ci2 = 0; ci2 < fn->nctor_inits; ci2++)
+                    if (!strcmp(fn->ctor_inits[ci2].field, TU->structs[bs].name)) initd = true;
+                if (initd) continue;
+                uint16_t baddr = add_off(taddr, (int32_t)strct->bases[bi].offset);
+                CppFunction *bfn = find_default_ctor(bs);
+                if (bfn) {
+                    (void)call_method_fn(bfn, baddr, NULL, 0, 0);
+                } else {
+                    emit_default_construct_members(bs, baddr, 0, 0);
+                }
+            }
+            for (int fi = 0; fi < strct->nfields; fi++) {
+                CppField *f = &strct->fields[fi];
+                if (f->inherited) continue;
+                bool initd = false;
+                for (int ci2 = 0; ci2 < fn->nctor_inits; ci2++)
+                    if (!strcmp(fn->ctor_inits[ci2].field, f->name)) initd = true;
+                if (initd) continue;
+                if (f->type.struct_id < 0 || f->type.ptr > 0 || f->type.ndims > 0) continue;
+                uint16_t faddr = add_off(taddr, (int32_t)f->offset);
+                CppFunction *ffn = find_default_ctor(f->type.struct_id);
+                if (ffn) {
+                    (void)call_method_fn(ffn, faddr, NULL, 0, 0);
+                } else {
+                    emit_default_construct_members(f->type.struct_id, faddr, 0, 0);
+                }
+            }
         }
     }
     lower_stmt(fn->body);

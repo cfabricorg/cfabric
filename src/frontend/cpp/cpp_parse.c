@@ -1653,6 +1653,7 @@ static void append_operator_name(char *buf, size_t cap) {
  * ptype is the (already parsed) return/base type, d the declarator pieces
  * collected by the caller. The implicit `this` parameter is prepended. */
 static CppFunction *fn_register(void);
+static CppGlobal *global_register(void);
 static bool parse_params(CppParam *params, int *nparams, bool *variadic);
 
 static CppFunction *register_member_function(CppStruct *self, CppType ret_type,
@@ -1679,13 +1680,19 @@ static CppFunction *register_member_function(CppStruct *self, CppType ret_type,
     fn->this_struct = (int)(self - P->structs);
     fn->ret = ret_type;
     if (is_ctor) fn->ret = cpp_type_scalar(TY_VOID);
-    /* prepend `this` */
-    fn->params[0].type = cpp_type_scalar(TY_VOID);
-    fn->params[0].type.struct_id = fn->this_struct;
-    fn->params[0].type.ptr = 1;
-    snprintf(fn->params[0].name, sizeof(fn->params[0].name), "this");
-    fn->nparams = nparams + 1;
-    for (int i = 0; i < nparams; i++) fn->params[i + 1] = params[i];
+    if (is_static_member) {
+        fn->nparams = nparams;
+        for (int i = 0; i < nparams; i++) fn->params[i] = params[i];
+    } else {
+        /* prepend `this` */
+        fn->params[0].type = cpp_type_scalar(TY_VOID);
+        fn->params[0].type.struct_id = fn->this_struct;
+        fn->params[0].type.ptr = 1;
+        snprintf(fn->name, sizeof(fn->name), "%s", name);
+        snprintf(fn->params[0].name, sizeof(fn->params[0].name), "this");
+        fn->nparams = nparams + 1;
+        for (int i = 0; i < nparams; i++) fn->params[i + 1] = params[i];
+    }
     fn->variadic = variadic;
     fn->body = body;
     fn->defined = defined;
@@ -1955,8 +1962,6 @@ static void parse_aggregate_members(CppStruct *s) {
             cpp_die(cur()->line, "expected member function body or ';'");
         }
         /* data member */
-        if (flags.is_static)
-            cpp_die(cur()->line, "static data members are not supported yet");
         /* bit-field width */
         if (accept(TOP_COLON)) (void)parse_assign_expr();
         if (type.is_ref)
@@ -1971,6 +1976,28 @@ static void parse_aggregate_members(CppStruct *s) {
                 cpp_die(cur()->line, "member array size is not a compile-time constant");
             if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)v;
             if (v < 0) type.dims[type.ndims - 1] = 1;
+        }
+        if (flags.is_static) {
+            CppExpr *sinit = NULL;
+            if (accept(TOP_ASSIGN)) sinit = parse_assign_expr();
+            else if (cur()->kind == TOP_LBRACE) sinit = parse_primary();
+            if (cur()->kind == TOP_COMMA)
+                cpp_die(cur()->line, "multiple static declarators are not supported yet");
+            {
+                CppGlobal *g = global_register();
+                char sq[256];
+                cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
+                if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
+                else snprintf(g->ns, sizeof(g->ns), "%s", s->name);
+                snprintf(g->name, sizeof(g->name), "%s", mname);
+                g->type = type;
+                g->init = sinit;
+                g->struct_id = (int)(s - P->structs);
+                g->ns_id = s->ns_id;
+                g->nctor_args = -1;
+            }
+            expect(TOP_SEMI, "';' after static member declaration");
+            continue;
         }
         if (cur()->kind == TOP_LPAREN)
             cpp_die(cur()->line, "member functions are not supported yet (class support is a later phase)");
@@ -3305,7 +3332,7 @@ static void mangle_ns_segments(int ns_id, char *out, size_t cap) {
 
 static void mangle_params(const CppFunction *fn, char *out, size_t cap) {
     out[0] = '\0';
-    int first = fn->is_method ? 1 : 0; /* skip implicit this */
+    int first = (fn->is_method && !fn->is_static_member) ? 1 : 0; /* skip implicit this */
     int nexplicit = fn->nparams - first;
     if (nexplicit <= 0 && !fn->variadic) {
         snprintf(out, cap, "v");
@@ -3358,6 +3385,16 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
 }
 
 void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap) {
+    if (g->struct_id >= 0 && !g->is_static) {
+        CppStruct *st = &P->structs[g->struct_id];
+        out[0] = '\0';
+        strncat(out, "_ZN", cap - strlen(out) - 1);
+        mangle_ns_segments(st->ns_id, out, cap);
+        mangle_seg(out, cap, st->name);
+        mangle_seg(out, cap, g->name);
+        strncat(out, "E", cap - strlen(out) - 1);
+        return;
+    }
     if (g->is_static) {
         snprintf(out, cap, "__cf_cpp_static_%d_%s", g->ns_id, g->name);
         return;
@@ -3432,6 +3469,7 @@ static CppGlobal *global_register(void) {
     CppGlobal *g = &P->globals[P->nglobal++];
     memset(g, 0, sizeof(*g));
     g->type = cpp_type_scalar(TY_I64);
+    g->struct_id = -1;
     return g;
 }
 
@@ -3672,6 +3710,28 @@ static void parse_general_decl(void) {
         }
         char qns[128], shortname[128];
         split_qualified(d.name, qns, sizeof(qns), shortname, sizeof(shortname));
+        if (qns[0]) {
+            int msid = struct_find_qname(qns);
+            if (msid >= 0) {
+                bool merged = false;
+                for (int gi = 0; gi < P->nglobal; gi++) {
+                    CppGlobal *eg = &P->globals[gi];
+                    if (eg->struct_id == msid && !strcmp(eg->name, shortname)) {
+                        if (init) eg->init = init;
+                        eg->type = type;
+                        merged = true;
+                        break;
+                    }
+                }
+                if (merged) {
+                    if (accept(TOP_COMMA)) {
+                        parse_declarator(&d, false);
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
         CppGlobal *g = global_register();
         snprintf(g->name, sizeof(g->name), "%s", shortname);
         if (qns[0]) snprintf(g->ns, sizeof(g->ns), "%s", qns);

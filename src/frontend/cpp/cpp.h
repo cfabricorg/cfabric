@@ -229,6 +229,7 @@ typedef struct CppGlobal {
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
     int ns_id;
+    int struct_id;        /* static data member: owning struct, else -1 */
     uint32_t off;
     uint32_t size;
     char mangled[256];
