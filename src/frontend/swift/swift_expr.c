@@ -6917,6 +6917,8 @@ SwVal sw_postfix(SwiftParser *p) {
                 if (nargs != 1)
                     sw_die(line, "'%s' expects 1 argument, got %u",
                            field, nargs);
+                if (args[0].type >= 0 && p->types[args[0].type].kind == SW_T_SUBSTRING)
+                    args[0].type = SW_TYPE_STRING;
                 SwVal affix = sw_convert(p, args[0], SW_TYPE_STRING, line);
                 v = sw_string_has_affix(p, v, affix,
                                         !strcmp(field, "hasSuffix"), line);
