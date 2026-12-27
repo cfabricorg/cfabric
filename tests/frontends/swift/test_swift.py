@@ -10447,6 +10447,27 @@ do { throw Problem.failed } catch { show(error) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_init_branches():
+    source = r"""struct Tint {
+    let name: String
+    init?(_ s: String) {
+        if s == "blue" { name = s; return }
+        if s == "" { return nil }
+        name = "custom"
+    }
+}
+print(Tint("blue")?.name ?? "-")
+print(Tint("other")?.name ?? "-")
+print(Tint("")?.name ?? "-")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "blue\ncustom\n-\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13927,6 +13948,7 @@ def run_fast_tier(s2_cases):
     check_task_throw()
     check_task_join_handler()
     check_pass_error()
+    check_init_branches()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

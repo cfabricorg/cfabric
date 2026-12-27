@@ -838,12 +838,19 @@ int sw_if(SwiftParser *p) {
         } else {
             else_exits = sw_function_block(p, 0);
         }
-        p->initialized_fields &= then_fields;
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
     } else {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)else_label);
     }
-    p->possible_fields |= then_possible;
+    /* A returning branch cannot initialize a field on the path that
+     * continues after the conditional. */
+    if (!then_exits && else_exits) {
+        p->initialized_fields = then_fields;
+        p->possible_fields = then_possible;
+    } else if (!then_exits) {
+        p->initialized_fields &= then_fields;
+        p->possible_fields |= then_possible;
+    }
     for (unsigned i = 0; i < saved; i++) {
         if (initial[i] == SW_LOCAL_READY || then_exits) continue;
         if (else_exits) p->vars[i].deferred = assigned[i];
