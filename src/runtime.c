@@ -1221,7 +1221,11 @@ static void *cf_resolve_internal(const char *name, int loud) {
         if (security) return dlsym(security, name);
     }
 #endif
-    if (!g_cf.safe_mode && cf_uses_arm_quad() && name[0] == '_' && name[1] == '_' && strstr(name, "tf")) {
+    /* Compiler-runtime helpers (__divti3, __fixunstfdi, ...) live in libgcc,
+     * which the host binary may link statically, so RTLD_DEFAULT misses them.
+     * libgcc exports only runtime helpers, so trying it for any "__*" name
+     * that missed elsewhere is safe. */
+    if (!g_cf.safe_mode && name[0] == '_' && name[1] == '_') {
         static void *libgcc;
         if (!libgcc) libgcc = dlopen("libgcc_s.so.1", RTLD_LAZY | RTLD_LOCAL);
         if (libgcc && (sym = dlsym(libgcc, name))) return sym;

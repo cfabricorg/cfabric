@@ -4,5 +4,3 @@
 # and is not listed here fails the gate.  Delete a line once its unit
 # compiles; `make test-selfhost` names the stale entries.  Regenerate with
 # the same arguments `make test-selfhost` uses plus --update.
-
-src/frontend/v/v.c  # cfabric: line 315: expected type specifier

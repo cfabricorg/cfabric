@@ -102,13 +102,44 @@ int cf_rt_core_available(void) {
  * produced by a macro in an included header) is loud rather than silent: the
  * extern is registered, the unit is not compiled, and emission reports the
  * unresolved symbol by name. */
+/* Word-boundary search that skips comments and literals: a capability name
+ * inside a string (e.g. lisp_frontend.c formatting the name into generated
+ * C) or a comment must not pull in the capability body, or the TU would
+ * define it and collide with the CORE unit at link time. */
 static bool source_mentions(const char *source, const char *name) {
+    enum { CODE, LINE_COMMENT, BLOCK_COMMENT, STRING, CHARACTER } state = CODE;
     size_t len = strlen(name);
-    for (const char *p = source; (p = strstr(p, name)) != NULL; p += len) {
-        bool starts_word = p == source ||
-            !(isalnum((unsigned char)p[-1]) || p[-1] == '_');
-        bool ends_word = !(isalnum((unsigned char)p[len]) || p[len] == '_');
-        if (starts_word && ends_word) return true;
+    for (size_t i = 0; source[i]; i++) {
+        char c = source[i];
+        switch (state) {
+        case CODE:
+            if (c == '/' && source[i + 1] == '/') { state = LINE_COMMENT; i++; }
+            else if (c == '/' && source[i + 1] == '*') { state = BLOCK_COMMENT; i++; }
+            else if (c == '"') state = STRING;
+            else if (c == '\'') state = CHARACTER;
+            else if (strncmp(source + i, name, len) == 0) {
+                bool starts = i == 0 ||
+                    !(isalnum((unsigned char)source[i - 1]) || source[i - 1] == '_');
+                char after = source[i + len];
+                bool ends = !(isalnum((unsigned char)after) || after == '_');
+                if (starts && ends) return true;
+            }
+            break;
+        case LINE_COMMENT:
+            if (c == '\n') state = CODE;
+            break;
+        case BLOCK_COMMENT:
+            if (c == '*' && source[i + 1] == '/') { state = CODE; i++; }
+            break;
+        case STRING:
+            if (c == '\\') i++;
+            else if (c == '"') state = CODE;
+            break;
+        case CHARACTER:
+            if (c == '\\') i++;
+            else if (c == '\'') state = CODE;
+            break;
+        }
     }
     return false;
 }

@@ -330,8 +330,12 @@ void cf_function_gc_prepare(bool c_initializers) {
 /* A batched frontend supplies the backing node array for each core. Walk
  * all bodies before emitting any batch so cross-batch calls remain live. */
 void cf_function_gc_prepare_batches(bool c_initializers, const Node *const *body_nodes) {
+    /* Hosted-object compiles keep every export (the object may link into an
+     * unknown program), unless roots are declared or this is a JIT link
+     * whose whole program is already known. */
     if (g_cf.function_gc_prepared || !(g_cf.cli_flags & CLI_GC_FUNCTIONS) ||
-        ((g_cf.cli_flags & CLI_HOSTED_OBJ) && !g_cf.runtime_roots) || cf_target_gpu()) return;
+        ((g_cf.cli_flags & CLI_HOSTED_OBJ) && !g_cf.runtime_roots && !cf_link_active()) ||
+        cf_target_gpu()) return;
     g_cf.function_gc_prepared = true;
     index_globals();
     bool single = !s_units;

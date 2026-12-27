@@ -52,11 +52,14 @@ void cf_link_reset_globals(void) {
 }
 
 /* One TU's contribution to the link, in absolute slab / arena offsets. */
+#define CF_INIT_CHUNKS_MAX 32
 typedef struct {
     uint32_t code_end;   /* end of this TU's emitted code */
     uint32_t data_end;   /* end of this TU's data (globals + string literals) */
     int32_t  main_off;   /* absolute offset of main() in this TU, or -1 */
     int32_t  init_off;   /* absolute offset of the global-init core, or -1 */
+    int32_t  extra_init_offs[CF_INIT_CHUNKS_MAX]; /* further __cf_init_globals_N chunks */
+    uint32_t extra_init_count;
 } TuLanded;
 
 static void link_add_define(const char *def) {
@@ -89,6 +92,7 @@ static int link_compile_tu(CfLanguage language, const char *path, const char *me
     cf_diagnostic_begin(CF_DIAG_COMPILE, path);
     out->main_off = -1;
     out->init_off = -1;
+    out->extra_init_count = 0;
 
     g_cf.jit_base_off = code_base;
     g_cf.data_base    = data_base;
@@ -151,6 +155,16 @@ static int link_compile_tu(CfLanguage language, const char *path, const char *me
         out->main_off = (int32_t)g_cf.cores[g_cf.main_core_id].jit_offset;
     if (g_cf.init_core_id >= 0)
         out->init_off = (int32_t)g_cf.cores[g_cf.init_core_id].jit_offset;
+    /* Batched synth splits oversized init cores into __cf_init_globals_N
+     * chunks; collect the extras so every chunk runs at startup. */
+    out->extra_init_count = 0;
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        IPCore *co = &g_cf.cores[c];
+        if (!co->is_defined || co->jit_offset == UINT32_MAX) continue;
+        if (strncmp(co->name, "__cf_init_globals_", 18) != 0) continue;
+        if (out->extra_init_count < CF_INIT_CHUNKS_MAX)
+            out->extra_init_offs[out->extra_init_count++] = (int32_t)co->jit_offset;
+    }
 
     /* Strings go into the arena after this TU's globals: the compiler's
      * str_pool is reset for the next TU, so they cannot stay there. */
@@ -223,6 +237,8 @@ typedef struct {
     uint32_t   data_end;
     int32_t    main_off;
     int32_t    init_off;
+    int32_t    extra_init_offs[CF_INIT_CHUNKS_MAX];
+    uint32_t   extra_init_count;
     uint32_t   sym_count;
     uint32_t   reloc_count;
     uint32_t   libraries;
@@ -332,6 +348,9 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         slot->data_end = landed.data_end;
         slot->main_off = landed.main_off;
         slot->init_off = landed.init_off;
+        slot->extra_init_count = landed.extra_init_count;
+        for (uint32_t k = 0; k < landed.extra_init_count; k++)
+            slot->extra_init_offs[k] = landed.extra_init_offs[k];
         slot->span_count = (uint32_t)cf_link_result->span_count;
         if (cf_link_result->span_count) memcpy(slot->spans, cf_link_result->spans, cf_link_result->span_count * sizeof(*cf_link_result->spans));
         slot->sym_count = syms;
@@ -424,6 +443,8 @@ static int link_compile_parallel(CfLanguage language, const char *const *paths, 
                 cf_link_record_reloc(slot->relocs[k].patch_off, slot->relocs[k].name);
             }
             if (slot->init_off >= 0) cf_link_note_init((uint32_t)slot->init_off);
+            for (uint32_t k = 0; k < slot->extra_init_count; k++)
+                cf_link_note_init((uint32_t)slot->extra_init_offs[k]);
         }
         g_cf.jit_len = code_end;
         cf_link_set_data_end(data_end);
@@ -484,9 +505,16 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
         !valid_strings(defs, n_defs, "definition")) return -1;
     g_cf.lib_mode  = 1;
     /* The pipeline must not inherit CLI modes (--bare-metal/--verilog); the
-     * caller's flags are restored on the way out so `--stats` etc. still work. */
+     * caller's flags are restored on the way out so `--stats` etc. still work.
+     * CLI_HOSTED_OBJ is kept so TU synthesis uses per-function object
+     * batching: without it a large TU (cfabric's own c_synth.c) accumulates
+     * every function in one 64K-node window and overflows mid-TU.  Batch
+     * emission still lands in the JIT slab (cf_codegen_object_batches
+     * handles cf_link_active()), and retention keeps every export. */
     uint32_t saved_cli_flags = g_cf.cli_flags;
-    g_cf.cli_flags &= CLI_GC_FUNCTIONS | CLI_TFORTH_UNSAFE | CLI_TFORTH_DIRECT;
+    g_cf.cli_flags = (g_cf.cli_flags &
+                      (CLI_GC_FUNCTIONS | CLI_TFORTH_UNSAFE | CLI_TFORTH_DIRECT)) |
+                     CLI_HOSTED_OBJ;
     if (g_cf.target_os != CF_OS_WINDOWS) {
         g_cf.target_arch = HOST_ARCH;
         g_cf.target_os   = HOST_OS;
@@ -560,6 +588,10 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
 
     bool gc = (g_cf.cli_flags & CLI_GC_FUNCTIONS) != 0;
     if (gc) {
+        /* Discovery compiles must run unbatched: GC collection walks the
+         * whole TU node window, which per-function batching resets.  The
+         * final compiles below keep HOSTED_OBJ batching and only prune. */
+        g_cf.cli_flags &= ~CLI_HOSTED_OBJ;
         cf_function_gc_begin(n);
         for (int i = 0; i < n; i++) {
             if (vala_count > 1 && i != first_vala && is_vala_path(language, paths[i])) continue;
@@ -574,6 +606,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                 return -1;
             }
         }
+        g_cf.cli_flags |= CLI_HOSTED_OBJ;
         cf_function_gc_solve();
         g_cf.jit_len = 0;
     }
@@ -611,6 +644,8 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
             libraries |= g_cf.required_libraries;
             if (landed.main_off >= 0) cf_link_result->main_off = landed.main_off;
             if (landed.init_off >= 0) cf_link_note_init((uint32_t)landed.init_off);
+            for (uint32_t k = 0; k < landed.extra_init_count; k++)
+                cf_link_note_init((uint32_t)landed.extra_init_offs[k]);
             cf_link_set_data_end(landed.data_end);
 
             if (trace_tu) {

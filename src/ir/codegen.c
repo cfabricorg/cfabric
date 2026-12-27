@@ -184,7 +184,18 @@ int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,
     int64_t opt_ns = 0, pnr_ns = 0, emit_ns = 0;
     bool arm = g_cf.target_arch == ARCH_ARM64;
     g_cf.object_ir_batched = true;
+    /* In a JIT link the batches land in the slab, not an object file: drop
+     * HOSTED_OBJ for the emit so externs resolve through link relocs/dlsym
+     * (x64_native_object would otherwise emit object-style address loads
+     * that nobody patches in this mode).  Synthesis already used the flag
+     * for per-function batching and retention. */
+    uint32_t saved_flags = g_cf.cli_flags;
+    if (cf_link_active()) g_cf.cli_flags &= ~CLI_HOSTED_OBJ;
     prepare_jit_unit_data();
+    /* Scalar global initializers are pre-applied to the data arena here
+     * (cf_codegen does the same); without this a JIT-linked program runs
+     * with zero-initialized scalar globals. */
+    if (cf_link_active()) apply_scalar_global_inits();
     cf_fabric_write_enable();
     if (arm) cf_arm64_emit_start();
     else cf_x64_emit_start();
@@ -209,8 +220,11 @@ int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,
     }
     if (arm) cf_arm64_emit_finish();
     else cf_x64_emit_finish();
+    g_cf.cli_flags = saved_flags;
     cf_unit_transition(CF_UNIT_EMITTED);
-    cf_fabric_exec_enable();
+    /* In a link the slab must stay writable for cf_link_finalize's reloc
+     * patching (mirrors cf_codegen); exec_enable here would fault it. */
+    if (!cf_link_active()) cf_fabric_exec_enable();
     if (!cf_link_active() && !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_BARE_METAL)) &&
         g_cf.target_arch == HOST_ARCH)
         cf_fabric_flush_icache(g_cf.jit_buf, g_cf.jit_len);

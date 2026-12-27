@@ -204,9 +204,11 @@
  * end, so these must agree with the emitter's address fixups. */
 #define CF_SH2_ELF_STUB_LEN     32u
 #define CF_SH2_SATURN_STUB_LEN  32u
-/* Lazy-paged global/static data. The Swift frontend's static tables
- * alone can exceed 128 MiB when compiling the compiler itself. */
-#define DATA_ARENA_SIZE   268435456
+/* Lazy-paged global/static data arena (address space only: untouched
+ * pages are never faulted in, and it is zero-filled by mmap).  The Swift
+ * frontend's static tables alone exceed 128 MiB when compiling the
+ * compiler itself; linking CFabric needs ~200 MB in total. */
+#define DATA_ARENA_SIZE   1073741824
 
 #define WIRE_NONE         0xFFFFu
 #define REG_NONE          0xFFu
@@ -1219,6 +1221,7 @@ typedef struct {
 #endif
     char      base_dir[256];
     uint32_t  cli_def_count;
+    uint32_t  cli_undef_count; /* -U<name>: macros to drop after built-ins */
 
     /* JIT & Data Fabric Arenas */
     uint8_t  *jit_slab_base;
@@ -1359,6 +1362,7 @@ typedef struct {
     UserSym   user_syms[MAX_USER_SYMS];
     char      cli_defs_name[64][64];
     char      cli_defs_val[64][128];
+    char      cli_undefs[64][64];
 } CFState;
 
 /* Called on entry to each function of a recursive cycle, so source that nests
@@ -1896,8 +1900,8 @@ static inline bool cf_standalone_asm(void) {
 uint32_t cf_grow_object_buffer(uint32_t used, uint32_t additional);
 
 /* --- Separate compilation / link mode (CLI_LINK) --- */
-#define CF_LINK_MAX_SYMS   8192
-#define CF_LINK_MAX_RELOCS 16384
+#define CF_LINK_MAX_SYMS   65536
+#define CF_LINK_MAX_RELOCS 262144
 void     cf_link_begin(void);
 uint8_t *cf_jit_data_ptr(void);
 /* Address of a defined thread-local global in the calling thread's private

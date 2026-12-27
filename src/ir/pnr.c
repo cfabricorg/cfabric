@@ -2317,6 +2317,111 @@ ppc_spill_only:;
             : false;
         if (callee) core->used_callee_mask |= (1u << phys);
     }
+
+    /* Compact spill slots by liveness: the allocators above hand out a
+     * fresh stack index per spilled slot and never reuse the index of a
+     * dead slot, so large functions (mm/page_alloc.o: get_page_from_
+     * freelist had 339 extra flops ≈ 2.7 KiB of frame) overflow the
+     * 16 KiB kernel stack in deep call chains where GCC needs ~150 B.
+     * Reassign indices by interval scheduling over the exact
+     * [slot_first, slot_last] ranges computed above: a slot may reuse
+     * an index only when the previous owner's interval has ended.
+     * Vector slots keep their 2-index width and even alignment.
+     * CF_NO_SPILL_COMPACT=1 disables this (A/B testing). */
+    if (!cf_safe_getenv("CF_NO_SPILL_COMPACT")) {
+        uint16_t order[MAX_LOCALS];
+        uint16_t active[MAX_LOCALS];
+        uint16_t active_idx[MAX_LOCALS];
+        uint16_t saved_spill_idx[MAX_LOCALS];
+        int n_active = 0;
+        uint32_t next_idx = 0;
+        int n_order = 0;
+        uint32_t orig_extra = core->num_extra_flops;
+        for (uint16_t s = 0; s < core->num_locals; s++)
+            saved_spill_idx[s] = core->slots[s].spill_idx;
+        for (uint16_t s = 0; s < core->num_locals; s++) {
+            if (core->slots[s].phys != REG_SPILLED) continue;
+            if (!slot_used[s]) continue;
+            order[n_order++] = s;
+        }
+        /* stable insertion sort by slot_first */
+        for (int i = 1; i < n_order; i++) {
+            uint16_t v = order[i];
+            int j = i - 1;
+            while (j >= 0 && slot_first[order[j]] > slot_first[v]) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = v;
+        }
+        for (int oi = 0; oi < n_order; oi++) {
+            uint16_t s = order[oi];
+            uint32_t width = core->slots[s].is_vec ? 2u : 1u;
+            uint32_t align = core->slots[s].is_vec ? 2u : 1u;
+            uint32_t chosen = UINT32_MAX;
+            for (uint32_t cand = 0;; cand += align) {
+                int conflict = 0;
+                for (int a = 0; a < n_active; a++) {
+                    uint16_t os = active[a];
+                    if (slot_last[os] < slot_first[s]) continue; /* expired */
+                    uint32_t oidx = active_idx[a];
+                    uint32_t owidth = core->slots[os].is_vec ? 2u : 1u;
+                    if (cand < oidx + owidth && oidx < cand + width) {
+                        conflict = 1;
+                        cand = oidx + owidth;
+                        if (align == 2 && (cand & 1u)) cand++;
+                        break;
+                    }
+                }
+                if (!conflict) {
+                    chosen = cand;
+                    break;
+                }
+            }
+            core->slots[s].spill_idx = (uint16_t)chosen;
+            /* drop expired actives, then register this slot */
+            int w = 0;
+            for (int a = 0; a < n_active; a++)
+                if (slot_last[active[a]] >= slot_first[s]) {
+                    active[w] = active[a];
+                    active_idx[w] = active_idx[a];
+                    w++;
+                }
+            n_active = w;
+            active[n_active] = s;
+            active_idx[n_active] = (uint16_t)chosen;
+            n_active++;
+            if (chosen + width > next_idx) next_idx = chosen + width;
+        }
+        /* Slots never marked used are never referenced by any node, so
+         * they can all share one trailing dummy index instead of
+         * consuming a fresh slot each (there can be ~1000 of them). */
+        for (uint16_t s = 0; s < core->num_locals; s++) {
+            if (core->slots[s].phys != REG_SPILLED || slot_used[s]) continue;
+            core->slots[s].spill_idx = (uint16_t)next_idx;
+        }
+        if (next_idx == 0) next_idx = 1; /* keep a valid dummy slot */
+        if (next_idx <= orig_extra) {
+            core->num_extra_flops = (uint16_t)next_idx;
+        } else {
+            /* Intervals were too conservative to help: restore. */
+            for (uint16_t s = 0; s < core->num_locals; s++)
+                core->slots[s].spill_idx = saved_spill_idx[s];
+        }
+        if (cf_safe_getenv("CF_FRAME_DEBUG") && orig_extra >= 64) {
+            int at_start = 0, span_sum = 0, maxspan = 0;
+            for (int i = 0; i < n_order; i++) {
+                uint16_t s = order[i];
+                if (slot_first[s] == start) at_start++;
+                int span = (int)(slot_last[s] >= slot_first[s] ? slot_last[s] - slot_first[s] : 0);
+                span_sum += span;
+                if (span > maxspan) maxspan = span;
+            }
+            fprintf(stderr, "[compact] %s orig=%u n_order=%d compacted=%u nodes=%u at_start=%d avgspan=%d maxspan=%d\n",
+                    core->name, orig_extra, n_order, next_idx, end - start, at_start,
+                    n_order ? span_sum / n_order : 0, maxspan);
+        }
+    }
 }
 
 void cf_pnr_allocate(int target_arch) {
