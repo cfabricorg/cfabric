@@ -8834,6 +8834,19 @@ print(String(s[s.endIndex...]).count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_interpolate_slice():
+    source = r"""let s = "hello"
+let part = s.prefix(2)
+print("[\(part)]")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "[he]\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12227,6 +12240,7 @@ def run_fast_tier(s2_cases):
     check_string_walk()
     check_foundation_range()
     check_string_partial()
+    check_interpolate_slice()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

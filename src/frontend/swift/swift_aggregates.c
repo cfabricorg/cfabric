@@ -897,7 +897,8 @@ SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int uns, int line) {
 
 
 SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
-    if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER) v.type = SW_TYPE_STRING;
+    if (v.type >= 0 && (p->types[v.type].kind == SW_T_CHARACTER ||
+                        p->types[v.type].kind == SW_T_SUBSTRING)) v.type = SW_TYPE_STRING;
     if (sw_is_string(p, v.type))
         return sw_convert(p, v, SW_TYPE_STRING, line);
     if (v.type == SW_TYPE_INT) {
