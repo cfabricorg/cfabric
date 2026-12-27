@@ -252,7 +252,8 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
 
     /* Keep the frontend's scalar operations and function boundaries intact.
      * BPF and LLVM both consume the scalar netlist directly. */
-    if (g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_BPF) {
+    if (g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_BPF ||
+        g_cf.target_arch == ARCH_SBPF) {
         const char *backend = g_cf.target_arch == ARCH_LLVM ? "llvm" : "bpf";
         if (!cf_ir_validate(backend)) cf_die(0, "%s: invalid netlist", backend);
         if (g_cf.no_free) cf_elide_free_calls();

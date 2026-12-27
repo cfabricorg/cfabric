@@ -249,6 +249,7 @@
 #define ARCH_AVR          25  /* AVR5, ATmega328P */
 #define ARCH_LOONGARCH64  26  /* LoongArch LA64, LP64D */
 #define ARCH_BPF          27  /* Linux little-endian eBPF */
+#define ARCH_SBPF         28  /* Solana sBPF v0 */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -283,6 +284,7 @@ enum CfTargetOs {
     CF_OS_DRAGONFLY,
     CF_OS_DOS,
     CF_OS_ZOS,       /* z/OS UNIX System Services (ELF64, OS linkage) */
+    CF_OS_SOLANA,
 };
 
 #if defined(__APPLE__)

@@ -334,6 +334,7 @@ static void print_usage(void) {
         "       cfabric [options] -e \"<c_code>\"\n"
         "Options:\n"
         "  --arch=arm64|x64|rv64|wasm  Target ISA (default: %s)\n"
+        "  --target=sbpf-solana    Solana sBPF v0 ELF program (--arch=sbpf)\n"
         "  --arch=bpf              Linux eBPF ELF object (--target=bpfel-linux)\n"
         "  --arch=llvm, --llvm     Emit textual LLVM IR to -o file.ll or stdout\n"
         "  --arch=i686|i386          32-bit IA-32 (i686 adds cmov/bswap/fcmov)\n"
@@ -1135,6 +1136,7 @@ static const char *target_arch_name(int arch) {
     case ARCH_LOONGARCH64: return "loongarch64";
     case ARCH_S390X: return "s390x";
     case ARCH_WASM: return "wasm32";
+    case ARCH_SBPF: return "sbpf";
     case ARCH_BPF: return "bpfel";
     case ARCH_LLVM: return "llvm";
     case ARCH_XTENSA: return "xtensa";
@@ -1154,6 +1156,7 @@ static const char *target_os_name(int os) {
     case CF_OS_OPENBSD: return "openbsd";
     case CF_OS_DRAGONFLY: return "dragonfly";
     case CF_OS_DOS: return "dos";
+    case CF_OS_SOLANA: return "solana";
     case CF_OS_ZOS: return "zos";
     default: return "unknown";
     }
@@ -4810,6 +4813,12 @@ static int run_cli(int argc, char **argv) {
             g_wasm_wasi = 1;
             continue;
         }
+        if (!strcmp(a, "--arch=sbpf") || !strcmp(a, "--target=sbpf-solana")) {
+            g_cf.target_arch = ARCH_SBPF;
+            g_cf.target_os = CF_OS_SOLANA;
+            g_os_sel = OS_SEL_HOST;
+            continue;
+        }
         if (!strcmp(a, "--arch=bpf") || !strcmp(a, "--arch=ebpf") ||
             !strcmp(a, "--arch=bpfel") || !strcmp(a, "--target=bpfel-linux") ||
             !strcmp(a, "--target=bpf-linux")) {
@@ -4981,12 +4990,15 @@ static int run_cli(int argc, char **argv) {
         !((g_cf.target_os == CF_OS_LINUX && g_os_sel == OS_SEL_LINUX) ||
           (g_cf.target_os == CF_OS_ZOS && g_os_sel == OS_SEL_ZOS)))
         cf_die(0, "s390x supports Linux and experimental z/OS ELF output");
-    bool bpf = g_cf.target_arch == ARCH_BPF;
+    bool solana = g_cf.target_arch == ARCH_SBPF;
+    bool bpf = solana || g_cf.target_arch == ARCH_BPF;
     if (bpf) {
-        if (g_cf.target_os != CF_OS_LINUX || link_mode || native_inputs || shared ||
+        if (g_cf.target_os != (solana ? CF_OS_SOLANA : CF_OS_LINUX) || link_mode || native_inputs || shared ||
             g_cf.par_threads || g_cf.par_unroll || g_cf.lean_output ||
             (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_BARE_METAL | CLI_VERILOG | CLI_DUMP_DISASM | CLI_DEBUG)))
             cf_die(0, "bpf: expected one freestanding source and ELF object output");
+        if (solana && (g_cf.cli_flags & CLI_HOSTED_OBJ))
+            cf_die(0, "sbpf: emits a complete program, omit -c");
         g_cf.cli_flags &= ~CLI_HOSTED_OBJ;
     }
     if (print_target) {
@@ -5555,7 +5567,7 @@ static int run_cli(int argc, char **argv) {
     }
     if (cf_target_8086()) g_cf.i8086_exe = i8086_exe_path(out_path);
     if (cf_target_dos32() && !out_path) out_path = "a.exe";
-    if (bpf && !out_path && !preprocess_only) out_path = "a.o";
+    if (bpf && !out_path && !preprocess_only) out_path = solana ? "a.so" : "a.o";
     if (bpf && prog_arg_start < argc) cf_die(0, "bpf: expected one source file");
     if (g_cf.target_arch == ARCH_LLVM && prog_arg_start < argc)
         cf_die(0, "--arch=llvm accepts one input and no program arguments");

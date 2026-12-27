@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 CF = ROOT / "cfabric"
@@ -56,7 +57,44 @@ def test_linux(out):
         assert "bpf:" in run("--arch=bpf", "-o", out, "-e", source, fail=True)
 
 
+def test_solana(tmp):
+    out = tmp / "entry.so"
+    assert run("--arch=sbpf", "--print-target").strip() == "target=sbpf-solana"
+    run("--target=sbpf-solana", ROOT / "examples/solana/entrypoint.c", "-o", out)
+    sections = elf(out, 3)
+    entry, phoff = struct.unpack_from("<QQ", out.read_bytes(), 24)
+    assert struct.unpack_from("<IIQQ", out.read_bytes(), phoff) == (1, 5, entry, entry)
+    assert out.read_bytes()[entry:entry+len(sections[".text"])] == sections[".text"]
+    assert b"entrypoint\0" in sections[".strtab"]
+    for source in ["int main(void){return 0;}", "int entrypoint(void *p){return 0;}",
+                   "extern unsigned long bpf_ktime_get_ns(void);"
+                   "unsigned long entrypoint(void *p){return bpf_ktime_get_ns();}"]:
+        assert "sbpf:" in run("--arch=sbpf", "-o", out, "-e", source, fail=True)
+
+    loop = tmp / "loop.so"
+    run("--arch=sbpf", "-o", loop, "-e", """
+        unsigned long entrypoint(unsigned long *p) {
+            unsigned long n = *p, s = 0;
+            for (unsigned long i = 0; i < n; i++) s += i;
+            return s + 0x1122334455667788UL;
+        }""")
+    assert bytes.fromhex("88776655") in elf(loop, 3)[".text"]
+    if "--vm" in sys.argv:
+        (tmp / "src").mkdir()
+        (tmp / "src/main.rs").write_bytes(Path(__file__).with_name("sbpf_vm.rs").read_bytes())
+        (tmp / "Cargo.toml").write_text("""
+[package]
+name = "cfabric-sbpf-test"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+solana-sbpf = { version = "=0.32.0", features = ["dev-context-only-utils"] }
+""")
+        subprocess.run(["cargo", "run", "--quiet", "--", out, loop], cwd=tmp, check=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test_linux(Path(tmp) / "prog.o")
+        test_solana(Path(tmp))
     print("BPF tests passed")

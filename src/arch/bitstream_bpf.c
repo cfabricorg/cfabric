@@ -28,7 +28,7 @@ typedef struct {
     unsigned count, cap;
     Wire *w;
     unsigned *labels;
-    unsigned busy[4 + 64];
+    unsigned busy[4 + 4096/8];
     unsigned slots;
     int frame;
 } Bpf;
@@ -157,6 +157,7 @@ static void lower(Bpf *b, const Node *n) {
         load(b, ++b->nargs, n->in0);
         break;
     case OP_EXTERN_CALL:
+        if (g_cf.target_arch == ARCH_SBPF) cf_die(0, "sbpf: external calls are unsupported");
         if (n->aux != b->nargs) cf_die(0, "bpf: invalid argument sequence");
         emit(b, 0x85, 0, 0, 0, helper(g_cf.externs[n->imm].name, b->nargs));
         b->nargs = 0;
@@ -224,10 +225,11 @@ static void program(Bpf *b, const IPCore *c) {
         ty_is_float(c->ret_type) || ty_is_struct(c->ret_type) ||
         (c->num_params && !ty_is_ptr_or_arr(g_cf.param_types[c->param_offset])))
         cf_die(0, "bpf: expected an integer program with at most one context pointer");
-    if (c->local_mem_bytes > 512 || c->num_locals > (512 - c->local_mem_bytes) / 8)
-        cf_die(0, "bpf: frame exceeds 512 bytes");
+    unsigned limit = g_cf.target_arch == ARCH_SBPF ? 4096 : 512;
+    if (c->local_mem_bytes > limit || c->num_locals > (limit - c->local_mem_bytes) / 8)
+        cf_die(0, "bpf: frame exceeds %u bytes", limit);
     b->frame = -8 * (int)(c->num_locals + (c->local_mem_bytes + 7) / 8);
-    b->slots = 4 + (512 + b->frame) / 8;
+    b->slots = 4 + (limit + b->frame) / 8;
     if (b->map) {
         b->rel = calloc(c->end_node - c->start_node, sizeof(Rel));
         if (!b->rel) cf_die(0, "bpf: out of memory");
@@ -276,7 +278,13 @@ static void program(Bpf *b, const IPCore *c) {
 }
 
 typedef struct {
+    uint32_t type, flags;
+    uint64_t offset, vaddr, paddr, filesz, memsz, align;
+} LoadSegment;
+
+typedef struct {
     Elf64_Ehdr hdr;
+    LoadSegment segment;
     Elf64_Shdr sh[12];
     const void *data[12];
     char names[4096];
@@ -316,6 +324,7 @@ static void write_image(Image *e, const char *path) {
     uint8_t *buf = calloc(1, len);
     if (!buf) cf_die(0, "bpf: out of memory");
     memcpy(buf, &e->hdr, sizeof(e->hdr));
+    if (e->hdr.e_phnum) memcpy(buf + e->hdr.e_phoff, &e->segment, sizeof(e->segment));
     memcpy(buf + e->hdr.e_shoff, e->sh, tables);
     for (unsigned i = 1; i < e->hdr.e_shnum; i++)
         memcpy(buf + e->sh[i].sh_offset, e->data[i], e->sh[i].sh_size);
@@ -386,6 +395,11 @@ void cf_bpf_write(const char *path) {
         entry = c;
     }
     if (!entry) cf_die(0, "bpf: missing program");
+    bool solana = g_cf.target_arch == ARCH_SBPF;
+    if (solana && (strcmp(entry->name, "entrypoint") || entry->is_static ||
+                   entry->num_params != 1 || entry->ret_type.base != TY_U64 ||
+                   ty_is_ptr_or_arr(entry->ret_type) || entry->section || g_cf.global_count))
+        cf_die(0, "sbpf: expected unsigned long entrypoint(unsigned char *input) without globals");
     Bpf b = {0};
     for (unsigned i = 0; i < g_cf.global_count; i++) {
         const GlobalVar *g = &g_cf.globals[i];
@@ -399,11 +413,25 @@ void cf_bpf_write(const char *path) {
         .e_ident={0x7f,'E','L','F',ELFCLASS64,ELFDATA2LSB,EV_CURRENT},
         .e_type=ET_REL, .e_machine=247, .e_version=EV_CURRENT, .e_ehsize=sizeof(Elf64_Ehdr),
         .e_shentsize=sizeof(Elf64_Shdr), .e_shnum=1}};
+    if (solana) {
+        e.hdr.e_type = 3; /* ET_DYN */
+        e.hdr.e_phoff = e.size;
+        e.hdr.e_phnum = 1;
+        e.hdr.e_phentsize = sizeof(LoadSegment);
+        e.size += sizeof(LoadSegment);
+    }
     const char *name = entry->section ? g_cf.str_pool + entry->section - 1 : ".text";
     size_t bytes = b.count * sizeof(Insn);
     unsigned text = section(&e, name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 8, b.code, bytes);
+    if (solana) {
+        /* The v0 loader maps code at its file offset. No dynamic
+         * relocations are needed for a self-contained entrypoint. */
+        uint64_t addr = e.sh[text].sh_offset;
+        e.hdr.e_entry = e.sh[text].sh_addr = addr;
+        e.segment = (LoadSegment){1, 5, addr, addr, addr, bytes, bytes, 8};
+    }
     Elf64_Sym symbols[3] = {{0}, {.st_name=string(&e, entry->name), .st_info=(STB_GLOBAL<<4)|STT_FUNC,
-                                     .st_shndx=text, .st_size=bytes}};
+                                     .st_shndx=text, .st_value=e.hdr.e_entry, .st_size=bytes}};
     char license[128] = {0};
     if (b.license) {
         initializer(b.license, license, sizeof(license));
