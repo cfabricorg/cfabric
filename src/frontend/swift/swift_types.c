@@ -868,6 +868,8 @@ int sw_parse_base_type(SwiftParser *p) {
         sw_next(&p->lex);
         int parts[SW_MAX_FIELDS];
         char labels[SW_MAX_FIELDS][48];
+        int byref = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "inout");
+        if (byref) sw_next(&p->lex);
         int n = 0;
         if (!sw_accept_sym(p, ")")) {
             do {
@@ -884,7 +886,7 @@ int sw_parse_base_type(SwiftParser *p) {
         int throwing = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws");
         if (throwing) sw_next(&p->lex);
         int effects = (async ? SW_ASYNC : 0) | (throwing ? SW_THROWS : 0);
-        if (sendable || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
+        if (byref || sendable || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
             if (n > 1) sw_die(line, "callbacks take at most one argument");
             sw_expect_sym(p, "->");
             int result;
@@ -898,7 +900,10 @@ int sw_parse_base_type(SwiftParser *p) {
             }
             if (effects) result = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, result);
             /* Zero means no parameter. Int itself has type id zero. */
-            t = sw_type_intern(p, SW_T_CALLBACK, n ? parts[0] + 1 : 0, result);
+            if (byref && (n != 1 || !sw_is_struct(p, parts[0])))
+                sw_die(line, "inout callback requires a concrete struct");
+            t = sw_type_intern(p, byref ? SW_T_INOUT_CALLBACK : SW_T_CALLBACK,
+                               n ? parts[0] + 1 : 0, result);
         } else {
             if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {
                 for (int i = 0; i < n; i++)

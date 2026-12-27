@@ -2449,7 +2449,8 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
-            if (local && local->type >= 0 && p->types[local->type].kind == SW_T_CALLBACK)
+            if (local && local->type >= 0 && (p->types[local->type].kind == SW_T_CALLBACK ||
+                                             p->types[local->type].kind == SW_T_INOUT_CALLBACK))
                 return sw_read_var(p, local);
             SwVar *self = sw_find_var(p, "self");
             if (!local && self && sw_is_struct(p, self->type)) {
@@ -2523,7 +2524,8 @@ SwVal sw_primary(SwiftParser *p) {
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
             }
             SwFunc *fn = sw_func(p, tok.text);
-            if (fn && !fn->is_extern && !fn->inout_mask && fn->nparams <= 1) {
+            if (fn && !fn->is_extern && fn->nparams <= 1 &&
+                (!fn->inout_mask || sw_is_struct(p, fn->ptypes[0]))) {
                 SwType ret = p->types[fn->ret_type];
                 int effectful = ret.kind == SW_T_EFFECT_RESULT;
                 int inner = effectful ? ret.inner : fn->ret_type;
@@ -2534,7 +2536,7 @@ SwVal sw_primary(SwiftParser *p) {
                 if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
                     sw_die(line, "function references require native macOS");
                 int param = fn->nparams ? fn->ptypes[0] + 1 : 0;
-                int type = sw_type_intern(p, SW_T_CALLBACK, param, fn->ret_type);
+                int type = sw_type_intern(p, fn->inout_mask ? SW_T_INOUT_CALLBACK : SW_T_CALLBACK, param, fn->ret_type);
                 uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                            WIRE_NONE, WIRE_NONE, fn->core);
                 return (SwVal){.type = type, .n = 1, .w = {address}};
@@ -2568,7 +2570,17 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
     }
     SwVal arg = {0};
     int param = p->types[type].ref - 1;
-    if (param >= 0) {
+    if (p->types[type].kind == SW_T_INOUT_CALLBACK) {
+        sw_expect_sym(p, "&");
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected mutable callback argument");
+        SwVar *v = sw_var(p, p->lex.t.text, line);
+        if (!v->is_var || v->type != param)
+            sw_die(line, "inout callback requires a mutable variable of the exact parameter type");
+        sw_next(&p->lex);
+        arg = sw_read_var(p, v);
+        arg.lv_var = v;
+        arg.is_borrow = 1;
+    } else if (param >= 0) {
         arg = sw_convert(p, sw_expr(p, 1), param, line);
         if (arg.n != sw_type_nvals(p, param)) sw_die(line, "wrong callback argument shape");
     }
@@ -2590,7 +2602,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->lex.t.kind == SW_SYM) {
             int optional = sw_is_optional(p, v.type);
             int type = optional ? p->types[v.type].inner : v.type;
-            if (p->types[type].kind == SW_T_CALLBACK &&
+            if ((p->types[type].kind == SW_T_CALLBACK || p->types[type].kind == SW_T_INOUT_CALLBACK) &&
                 !strcmp(p->lex.t.text, optional ? "?" : "(")) {
                 v = sw_invoke_callback(p, v, optional, p->lex.t.line);
                 continue;

@@ -1197,6 +1197,28 @@ print(await supervisor.m0(), await supervisor.m71())
     assert r.returncode == 0 and r.stdout == "0 71\n", (r.stdout, r.stderr)
 
 
+def check_inout_callback():
+    if sys.platform != "darwin":
+        return
+    source = """struct List { var count: Int }
+func increment(_ list: inout List) throws -> Int {
+    list.count = list.count + 1
+    return list.count
+}
+func update(_ edit: @Sendable (inout List) throws -> Int) throws -> Int {
+    var list = List(count: 4)
+    let result = try edit(&list)
+    return list.count + result
+}
+let n = try? update(increment)
+print(n ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "10\n", (r.stdout, r.stderr)
+    for bad in (source.replace("&list", "list"), source.replace("var list", "let list")):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4159,6 +4181,7 @@ def run_fast_tier(s2_cases):
     check_actor_late_method()
     check_actor_static_members()
     check_many_actor_methods()
+    check_inout_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
