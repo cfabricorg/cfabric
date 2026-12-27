@@ -2475,8 +2475,10 @@ SwVal sw_primary(SwiftParser *p) {
                 int owner = sw_instantiate_generic_type(p, gt, p->type_gen_active_types, gt->ntypes, line);
                 return sw_generic_static_member(p, owner, line);
             }
-            if (p->static_owner && !strcmp(tok.text, "Self"))
-                sw_type_display(p, p->static_owner, tok.text, sizeof(tok.text));
+            if (!strcmp(tok.text, "Self")) {
+                int owner = p->static_owner ? p->static_owner : p->type_scope;
+                if (owner) sw_type_display(p, owner, tok.text, sizeof(tok.text));
+            }
             sw_qualify_type(p, tok.text, sizeof(tok.text));
         }
         /* S8c: generic type construction and generic enum cases. */
