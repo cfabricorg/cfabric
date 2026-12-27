@@ -300,15 +300,48 @@ static uint16_t expired(SwiftParser *p, uint16_t deadline, int line) {
                    deadline, WIRE_NONE, 0);
 }
 
+/* Use the same deadline as continuation waits. A non-positive sleep
+ * still observes cancellation but does not allocate a semaphore. */
+static void task_sleep(SwiftParser *p, uint16_t deadline, int line) {
+    sw_expect_sym(p, "(");
+    expect(p, "for");
+    sw_expect_sym(p, ":");
+    int type = sw_type_intern(p, SW_T_DURATION, 0, 0);
+    SwVal duration = sw_convert(p, sw_typed_expr(p, type), type, line);
+    sw_expect_sym(p, ")");
+    uint16_t remaining = sw_node(OP_SUB, FLAG_PURE, 0, deadline, sw_clock_now(p, line).w[0], WIRE_NONE, 0);
+    uint16_t shorter = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, duration.w[0], remaining, WIRE_NONE, 0);
+    uint16_t delay = sw_node(OP_MUX, FLAG_PURE, 0, duration.w[0], remaining, shorter, 0);
+    uint32_t done = cf_new_label(line);
+    uint16_t positive = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, delay, sw_const(0), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, positive, WIRE_NONE, WIRE_NONE, done);
+    uint16_t zero = sw_const(0);
+    uint16_t sem = sw_extern_call(p, "dispatch_semaphore_create", ptr, &zero, 1, &integer, line);
+    require_wire(sem, line);
+    CType time_types[] = {{.base = TY_U64}, integer};
+    uint16_t args[] = {zero, delay};
+    uint16_t until = sw_extern_call(p, "dispatch_time", time_types[0], args, 2, time_types, line);
+    CType params[] = {ptr, time_types[0]};
+    uint16_t timed[] = {sem, until};
+    sw_extern_call(p, "dispatch_semaphore_wait", integer, timed, 2, params, line);
+    sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+}
+
 SwVal sw_current_task(SwiftParser *p, int line) {
     uint16_t deadline = deadline_or_forever(current_deadline(p, task_key(p, line), line));
-    uint16_t cancelled = expired(p, deadline, line);
     if (word(p, "isCancelled"))
-        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {cancelled}};
-    expect(p, "checkCancellation");
-    sw_expect_sym(p, "(");
-    sw_expect_sym(p, ")");
-    int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, sw_type_intern(p, SW_T_UNIT, 0, 0));
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {expired(p, deadline, line)}};
+    int sleep = word(p, "sleep");
+    if (sleep) task_sleep(p, deadline, line);
+    else {
+        expect(p, "checkCancellation");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+    }
+    uint16_t cancelled = expired(p, deadline, line);
+    int flags = SW_THROWS | (sleep ? SW_ASYNC : 0);
+    int type = sw_type_intern(p, SW_T_EFFECT_RESULT, flags, sw_type_intern(p, SW_T_UNIT, 0, 0));
     uint16_t ok = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(SW_CANCELLED), sw_const(1), cancelled, 0);
     SwVal status = {.type = type, .n = 2, .w = {ok, sw_const(0)}};
     return sw_effect_result(p, status, p->try_mode, line);

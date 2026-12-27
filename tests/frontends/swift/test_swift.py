@@ -11553,6 +11553,24 @@ print(make("ok")[1].text)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_task_sleep():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let start = ContinuousClock.now
+try! await Task.sleep(for: .milliseconds(5))
+print(ContinuousClock.now >= start.advanced(by: .milliseconds(2)))
+try! await Task.sleep(for: .seconds(-1))
+print(Task.isCancelled)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15089,6 +15107,7 @@ def run_fast_tier(s2_cases):
     check_ternary_empty()
     check_ternary_binding()
     check_conditional_concat()
+    check_task_sleep()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
