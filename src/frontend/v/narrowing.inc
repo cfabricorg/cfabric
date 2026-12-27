@@ -180,6 +180,7 @@ static VValue narrow_variant_until(VParser *p, VValue value, int at, VType targe
         if (integer_width(type)) payload.numeric_spelling = record_of(value.type)->fields[index].name;
         /* A second guard may select a concrete type inside an interface
          * payload. A new test still needs the interface itself. */
+        if (interface_type(single_pointer_target(payload.type))) payload = variant_receiver(p, payload);
         if (sum_type(payload.type) || (!target && interface_type(payload.type)))
             return narrow_variant_until(p, payload, at, target, spelling);
         return payload;

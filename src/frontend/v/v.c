@@ -102,6 +102,7 @@ typedef struct {
     uint16_t row_slot; /* Address of an array header pointer in a nested array, plus one. */
     uint16_t shared_source; /* Original shared payload behind an interface conversion, plus one. */
     uint16_t closure_function; /* Capturing literal function index plus one. */
+    uint16_t enclosing_sum; /* Original local plus one for an interface match arm. */
     uint16_t interface_box; /* Source header for str() on an extracted record, plus one. */
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
@@ -658,6 +659,10 @@ static bool pointer_type(VType type) {
     type = underlying(type);
     return type >= VT_POINTER_BASE && type < VT_CALLBACK_BASE;
 }
+static VType pointer_pointee(VType type) {
+    return pointer_type(type) ? pointer_types.data[underlying(type) - VT_POINTER_BASE].pointee : VT_VOID;
+}
+
 static VType single_pointer_target(VType type) {
     if (!pointer_type(type)) return VT_VOID;
     const VPointerType *pointer = &pointer_types.data[underlying(type) - VT_POINTER_BASE];
@@ -9382,8 +9387,14 @@ static VValue operand(VParser *p) {
             if (id >= 0) return function_reference(p, id, tok);
             cf_die(tok.line, "V: unknown variable '%.*s'", CF_STR_FMT(tok.text));
         }
-        if (p->locals[index].aggregate_slot && (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == V_AS))
+        if (p->locals[index].aggregate_slot && (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == V_AS)) {
+            if (interface_type(p->locals[index].type) && kind(p) != V_AS) {
+                VValue arm = local_value(p, index);
+                arm.enclosing_sum = p->locals[index].aggregate_slot;
+                return arm;
+            }
             index = p->locals[index].aggregate_slot - 1;
+        }
         return local_value(p, index);
     }
     cf_die(tok.line, "V: expected expression");
@@ -9449,7 +9460,13 @@ static uint32_t sum_type_index(VType type, VType target, CfStr spelling, int at)
 
 static VValue variant_receiver(VParser *p, VValue value) {
     value = narrow_option_member(p, value);
-    VType target = single_pointer_target(value.type);
+    VType target = pointer_pointee(value.type);
+    VType inner = single_pointer_target(target);
+    if (sum_type(inner) || interface_type(inner)) {
+        guard_or_panic(p, value.wire, "cannot inspect a nil variant slot");
+        value = load_field(p, value, &(VField){.type = target});
+        target = inner;
+    }
     if (interface_type(target) || sum_type(target)) {
         guard_or_panic(p, value.wire, "cannot inspect a nil variant reference");
         value.type = target;
@@ -9545,6 +9562,8 @@ static VValue option_field_for_cast(VParser *p, VValue option) {
     return join_value(p, join);
 }
 
+static VValue narrow_variant_until(VParser *p, VValue value, int at, VType target, CfStr spelling);
+
 static VValue variant_cast(VParser *p, VValue value, VToken cast, bool selector) {
     CfStr spelling = token(p).text;
     VType target = parse_type(p);
@@ -9558,6 +9577,7 @@ static VValue variant_cast(VParser *p, VValue value, VToken cast, bool selector)
         }
     }
     value = variant_receiver(p, value);
+    if (sum_type(value.type)) value = narrow_variant_until(p, value, cast.line, target, spelling);
     if (value.type == target) return value;
     if (interface_type(method_receiver_type(target)) && (interface_type(value.type) || underlying(value.type) == VT_ERROR))
         return dynamic_interface_cast(p, value, target, cast.line);
@@ -11317,6 +11337,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             guard_or_panic(p, value.wire, "nil receiver reference");
             value = load_field(p, value, &(VField){.type = inner});
         }
+        if (sum_type(single_pointer_target(value.type)) || interface_type(single_pointer_target(value.type)))
+            value = narrow_variant_value(p, value, member.line);
         if (alias_type(value.type) && pointer_type(value.type) && type_application_followed_by(p->lex, '(')) {
             int direct = -1;
             for (VType t = value.type; alias_type(t); t = alias_of(t)->aliased) {
@@ -12849,6 +12871,11 @@ static VValue expression(VParser *p, int min_prec) {
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
             CfStr spelling = variant_spelling(p, token(p));
             VType target = parse_type(p);
+            if (lhs.enclosing_sum) {
+                VValue outer = variant_receiver(p, local_value(p, lhs.enclosing_sum - 1));
+                if (sum_type(outer.type) && sum_variant_index(record_of(outer.type), target, spelling) >= 0)
+                    lhs = outer;
+            }
             VType sum_ref = single_pointer_target(lhs.type);
             lhs = variant_receiver(p, lhs);
             if (lhs.type == target && !sum_type(target) && !interface_type(target) && !sum_ref &&
@@ -12886,8 +12913,8 @@ static VValue expression(VParser *p, int min_prec) {
             bool and = tok.kind == V_AND;
             branch(p, and ? OP_BRZ : OP_BRNZ, lhs.wire, end);
             uint32_t outer = p->narrowing;
-            p->narrowing = join_narrowing(outer, and ? lhs.narrow_if_true : lhs.narrow_if_false,
-                                                      tok.line);
+            uint32_t left = and ? lhs.narrow_if_true : lhs.narrow_if_false;
+            p->narrowing = join_narrowing(left, outer, tok.line);
             VValue rhs = typed_expression(p, prec + 1, VT_BOOL);
             p->narrowing = outer;
             if (translated_file(p) && (integer_width(underlying(rhs.type)) || pointer_type(rhs.type)))
@@ -12895,8 +12922,9 @@ static VValue expression(VParser *p, int min_prec) {
             require_type(tok.line, VT_BOOL, rhs);
             write_slot(p, result, rhs);
             mark(p, end);
-            uint32_t fact = join_narrowing(and ? lhs.narrow_if_true : lhs.narrow_if_false,
-                                           and ? rhs.narrow_if_true : rhs.narrow_if_false, tok.line);
+            /* Lookup is left-first. The most recent guard wins when
+             * two interface checks refer to the same payload. */
+            uint32_t fact = join_narrowing(and ? rhs.narrow_if_true : rhs.narrow_if_false, left, tok.line);
             lhs = read_slot(p, VT_BOOL, result);
             if (and) lhs.narrow_if_true = fact;
             else lhs.narrow_if_false = member_only_facts(fact, tok.line);
@@ -16087,11 +16115,11 @@ static bool if_control(VParser *p, VJoin *join) {
         error = branch_if_false(p, otherwise, &test);
         if (join && !join->type && !join->expected) join->expected = guarded_else_type(p, test);
         bind_guarded_variants(p, test.narrow_if_true, line(p));
-        p->narrowing = join_narrowing(previous, test.narrow_if_true, line(p));
+        p->narrowing = join_narrowing(test.narrow_if_true, previous, line(p));
         bool arm_terminates = runtime_if_arm(p, join, selected || guard == 0);
         if (!arm_terminates) outer = surviving_narrowing(outer, p->narrowing, line(p));
         selected |= guard == 1;
-        p->narrowing = join_narrowing(previous, test.narrow_if_false, line(p));
+        p->narrowing = join_narrowing(test.narrow_if_false, previous, line(p));
         p->local = locals;
         terminates &= arm_terminates;
         if (!arm_terminates) jump(p, end);
@@ -16124,7 +16152,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
     while (kind(p) && kind(p) != '}' && kind(p) != V_ELSE) {
         uint32_t next = label(p), bodies[V_MAX_SUM_VARIANTS];
         int variants[V_MAX_SUM_VARIANTS], inner[V_MAX_SUM_VARIANTS];
-        VType views[V_MAX_SUM_VARIANTS] = {0};
+        VType patterns[V_MAX_SUM_VARIANTS], views[V_MAX_SUM_VARIANTS] = {0};
         bool specialize = sum && local.kind;
         int source = specialize ? find_local(p, local.text) : -1;
         bodies[0] = label(p);
@@ -16136,6 +16164,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
             CfStr spelling = variant_spelling(p, token(p));
             type = parse_type(p);
             if (count == V_MAX_SUM_VARIANTS) cf_die(at, "V: too many patterns in match arm");
+            patterns[count] = type;
             inner[count] = -1;
             if (sum && !count && !covered && alias_type(subject.type) && type != subject.type &&
                 underlying(type) == underlying(subject.type) && kind(p) == '{') {
@@ -16153,7 +16182,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                         /* Only inspect the boxed value after a guard has
                          * established the outer interface variant. */
                         const VNarrowing *fact = find_narrowing(p->narrowing, subject.wire, true);
-                        if (!fact || !interface_type(fact->target) || !interface_type(type))
+                        if (!fact || !interface_type(fact->target))
                             cf_die(at, "V: '%s' is not a variant of '%s'", type_name(type), sum->name);
                         variant = sum_type_index(subject.type, fact->target, fact->spelling, at);
                         views[count] = type;
@@ -16179,7 +16208,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 uint32_t miss = label(p);
                 branch(p, OP_BRZ, matches.wire, miss);
                 VValue boxed = load_field(p, subject, &sum->fields[variant]);
-                matches = dynamic_interface_check(p, boxed, type, NULL, at);
+                matches = variant_test(p, boxed, type, spelling, (VToken){.kind = V_IS, .line = at});
                 if (specialize) {
                     variants[count] = variant;
                     if (count) bodies[count] = label(p);
@@ -16199,13 +16228,17 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 variants[count] = variant;
                 if (count) bodies[count] = label(p);
             }
-            branch(p, OP_BRNZ, matches.wire, bodies[specialize ? count : 0]);
+            if (!sum && !error && count) bodies[count] = label(p);
+            branch(p, OP_BRNZ, matches.wire, bodies[specialize || (!sum && !error) ? count : 0]);
             count++;
         } while (take(p, ',') && kind(p) != '{');
         jump(p, next);
+        /* Multi-type interface arms need a concrete projection per tag
+         * for casts and field access, just like sum arms. */
+        bool split = specialize || (!sum && !error && count > 1);
         /* Each sum variant can place a shared field at a different offset. */
         VLexer arm = p->lex;
-        for (unsigned i = 0; i < (specialize ? count : 1); i++) {
+        for (unsigned i = 0; i < (split ? count : 1); i++) {
             p->lex = arm;
             mark(p, bodies[i]);
             if (specialize) variant = variants[i];
@@ -16221,19 +16254,25 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 bind_mutable_variant(p, local, base, field, local.line);
             } else if (specialize) {
                 VValue value = load_field(p, base, field);
-                if (views[i]) value = dynamic_interface_cast(p, value, views[i], local.line);
+                if (views[i]) value = interface_type(views[i])
+                    ? dynamic_interface_cast(p, value, views[i], local.line)
+                    : interface_payload(p, value, views[i], local.line);
                 uint16_t slot = typed_slot(p, value.type);
                 p->locals[slot] = (VLocal){.name = local.text, .previous = locals, .type = value.type};
                 p->local = slot;
                 if (underlying(value.type) == VT_STRING) init_string_local(p, slot, value);
                 else write_slot(p, slot, value);
-            } else if (count == 1) {
+            } else if (count == 1 || split) {
+                type = patterns[i];
                 CfStr spelling = sum ? sum->fields[variant].name : (CfStr){0};
-                uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type,
+                VValue checked = subject;
+                if (views[i]) checked = load_field(p, subject, &sum->fields[variant]);
+                uint32_t fact = save_narrowing((VNarrowing){.address = checked.wire, .target = type,
                     .spelling = spelling, .mutable_test = mutable}, line(p));
                 p->narrowing = join_narrowing(fact, previous, line(p));
             }
-            if (specialize && count > 1) p->locals[p->local].aggregate_slot = source + 1;
+            if (specialize && (count > 1 || (!views[i] && interface_type(field->type))))
+                p->locals[p->local].aggregate_slot = source + 1;
             bool arm_terminates = block(p, join);
             p->local = locals;
             p->narrowing = previous;
@@ -16357,8 +16396,7 @@ static bool match_control(VParser *p, VJoin *join) {
         subject = narrow_variant_value(p, subject, at);
     if (mutable && local.kind && !p->locals[find_local(p, local.text)].mutable && !pointer_type(subject.type))
         cf_die(at, "V: expected a mutable variant");
-    VType target = single_pointer_target(subject.type);
-    if ((interface_type(target) || sum_type(target)) && match_starts_with_type(p))
+    if (pointer_type(subject.type) && match_starts_with_type(p))
         subject = variant_receiver(p, subject);
     if (sum_type(subject.type) || interface_type(subject.type) ||
         (underlying(subject.type) == VT_ERROR && match_starts_with_type(p))) {
@@ -16669,7 +16707,10 @@ static VValue parse_typeof_name(VParser *p, int at) {
         }
     }
     if (!take(p, '.')) {
-        VType target = single_pointer_target(type);
+        VType pointee = pointer_pointee(type);
+        VType target = single_pointer_target(pointee);
+        bool slot = sum_type(target);
+        if (!slot) target = single_pointer_target(type);
         if (sum_type(target) && !option_type(target)) {
             p->lex = start;
             VValue pointer = expression(p, 1);
@@ -16677,6 +16718,10 @@ static VValue parse_typeof_name(VParser *p, int at) {
             uint32_t missing = label(p), done = label(p);
             VJoin join = {.slot = WIRE_NONE};
             branch(p, OP_BRZ, pointer.wire, missing);
+            if (slot) {
+                pointer = load_field(p, pointer, &(VField){.type = pointee});
+                branch(p, OP_BRZ, pointer.wire, missing);
+            }
             pointer.type = target;
             store_join_value(p, &join, dynamic_type_name(p, pointer, at), at);
             jump(p, done);
