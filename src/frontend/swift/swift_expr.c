@@ -1464,7 +1464,7 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
     seen[type] = 1;
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_UINT8: case SW_T_INT64: case SW_T_INT32: case SW_T_UINT32: case SW_T_UINT64: return 1;
-    case SW_T_STRING: case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
+    case SW_T_DATA: case SW_T_STRING: case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
     case SW_T_VALUE_ARRAY:
         if (g_cf.cli_flags & CLI_VERILOG) return 0;
         /* fall through */

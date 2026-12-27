@@ -6168,6 +6168,27 @@ print(URLError.Code.cancelled.rawValue)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_data_reply():
+    source = r"""import Foundation
+struct Packet: Sendable { let bytes: Data }
+actor Relay {
+    func echo(_ packet: Packet) -> Packet { packet }
+}
+let relay = Relay()
+var bytes = Data("abc".utf8)
+let first = await relay.echo(Packet(bytes: bytes))
+bytes.append(Data("d".utf8))
+let second = await relay.echo(Packet(bytes: bytes))
+print(first.bytes.count, second.bytes.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9409,6 +9430,7 @@ def run_fast_tier(s2_cases):
     check_set_writeback()
     check_int_bound_defaults()
     check_url_error()
+    check_actor_data_reply()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
