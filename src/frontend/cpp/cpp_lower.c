@@ -11245,7 +11245,29 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
             if (sb->has_val[i] && !strcmp(c->name, sb->tmpl->param_names[i])) {
                 c->kind = CE_INT;
                 c->ival = sb->vals[i];
-                c->type = cpp_type_scalar(TY_I64);
+                {
+                    CppType pt9 = sb->tmpl->param_defaults[i];
+                    if (pt9.is_auto || pt9.is_decltype_auto || pt9.dt_expr) {
+                        /* deduced from the argument literal: narrow like
+                         * auto deduction (literals are I64/U64 here) */
+                        int64_t v9 = sb->vals[i];
+                        if (sb->has_type[i] && sb->types[i].base == TY_U64 &&
+                            sb->types[i].struct_id < 0 && !sb->types[i].ptr &&
+                            v9 >= 0 && v9 <= 4294967295LL)
+                            c->type = cpp_type_scalar(TY_U32);
+                        else if (v9 >= -2147483648LL && v9 <= 2147483647LL)
+                            c->type = cpp_type_scalar(TY_I32);
+                        else if (v9 >= 0 && v9 <= 4294967295LL)
+                            c->type = cpp_type_scalar(TY_U32);
+                        else
+                            c->type = cpp_type_scalar(TY_I64);
+                    } else if (pt9.base != TY_VOID || pt9.struct_id >= 0 ||
+                               pt9.ptr || pt9.ndims) {
+                        c->type = pt9;
+                    } else {
+                        c->type = cpp_type_scalar(TY_I64);
+                    }
+                }
                 break;
             }
         }
@@ -18010,7 +18032,12 @@ static CppValue lower_expr(CppExpr *e) {
         CppType ti_type = cpp_type_scalar(TY_VOID);
         ti_type.struct_id = cpp_make_typeinfo_struct_for();
         if (!e->a) {
-            uint32_t off = typeinfo_global_for(&e->type, NULL);
+            CppType et9 = resolve_decltype_type(e->type, NULL, e->line);
+            et9.is_ref = 0;
+            et9.ref_kind = 0;
+            et9.is_const = 0;
+            et9.is_volatile = 0;
+            uint32_t off = typeinfo_global_for(&et9, NULL);
             return make_lvalue(glob_addr(off), ti_type);
         }
         /* operand expression: dynamic type for polymorphic glvalues */
