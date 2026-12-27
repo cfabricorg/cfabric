@@ -1918,6 +1918,31 @@ static bool is_type_start_word(const char *s) {
 
 static CppType parse_decl_type(SpecFlags *flags, bool *defined_something);
 
+/* enum name -> declared underlying type (for std::underlying_type) */
+static char enum_under_names[256][384];
+static CppType enum_under_types[256];
+static int n_enum_under;
+
+static void enum_under_add(const char *key, CppType t) {
+    if (!key[0]) return;
+    for (int i = 0; i < n_enum_under; i++)
+        if (!strcmp(enum_under_names[i], key)) return;
+    if (n_enum_under >= 256) return;
+    snprintf(enum_under_names[n_enum_under], sizeof(enum_under_names[n_enum_under]), "%s", key);
+    enum_under_types[n_enum_under] = t;
+    n_enum_under++;
+}
+
+static bool enum_under_find(const char *key, CppType *out) {
+    for (int i = 0; i < n_enum_under; i++)
+        if (!strcmp(enum_under_names[i], key)) { *out = enum_under_types[i]; return true; }
+    const char *last = key;
+    for (const char *q = key; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    if (last != key) return enum_under_find(last, out) ? true : false;
+    return false;
+}
+
 static int parse_enum_body(const char *tag, bool scoped_enum) {
     /* cursor after '{' */
     int64_t next = 0;
@@ -3577,7 +3602,7 @@ static bool trait_name_is_builtin(const char *n) {
         "is_assignable", "is_constructible", "is_copy_assignable",
         "is_move_assignable", "is_copy_constructible", "is_move_constructible",
         "is_default_constructible", "is_bind_expression", "is_callable",
-        "is_error_code_enum", NULL
+        "is_error_code_enum", "underlying_type", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -3993,6 +4018,34 @@ int cpp_make_trait_struct_same_for(CppType a1, CppType a2) {
 static CppType parse_trait_type(const char *tname) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after trait name");
+    if (!strcmp(tname, "underlying_type")) {
+        /* capture the argument's source name; enum types collapse to
+         * int in the type system, so resolve via the registry */
+        char src9[512] = "";
+        {
+            int off9 = 0;
+            while (tok_at(off9)->kind == TOP_IDENT) {
+                if (src9[0]) strncat(src9, "::", sizeof(src9) - strlen(src9) - 1);
+                strncat(src9, tok_at(off9)->text, sizeof(src9) - strlen(src9) - 1);
+                off9++;
+                if (tok_at(off9)->kind == TOP_COLONCOLON) off9++;
+                else break;
+            }
+        }
+        tpl_arg_depth++;
+        CppType arg9 = parse_tpl_component_type(line);
+        tpl_arg_depth--;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        (void)arg9;
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT &&
+            !strcmp(tok_at(1)->text, "type")) {
+            advance();
+            advance();
+        }
+        CppType ut9;
+        if (enum_under_find(src9, &ut9)) return ut9;
+        return cpp_type_scalar(TY_I32);
+    }
     if (!strcmp(tname, "is_error_code_enum")) {
         /* the argument is an enum type name (errc/io_errc/future_errc);
          * types collapse to int, so decide from the source name */
@@ -7413,7 +7466,32 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     advance();
                 }
                 /* underlying type `enum E : int` */
-                if (accept(TOP_COLON)) (void)parse_decl_type(flags, defined_something);
+                {
+                    CppType ut9 = cpp_type_scalar(TY_I32);
+                    if (accept(TOP_COLON)) {
+                        ut9 = parse_decl_type(flags, defined_something);
+                        ut9.ptr = 0;
+                        ut9.is_ref = 0;
+                        ut9.ref_kind = 0;
+                        ut9.ndims = 0;
+                    }
+                    if (name[0]) {
+                        char nspath9[256] = "";
+                        cpp_ns_path(P, P->parse_cur_ns, nspath9, sizeof(nspath9), false);
+                        if (nspath9[0]) {
+                            char qn9[512];
+                            snprintf(qn9, sizeof(qn9), "%s::%s", nspath9, name);
+                            enum_under_add(qn9, ut9);
+                        }
+                        if (parsing_struct_id >= 0) {
+                            char qn9[512];
+                            snprintf(qn9, sizeof(qn9), "%s::%s",
+                                     P->structs[parsing_struct_id].name, name);
+                            enum_under_add(qn9, ut9);
+                        }
+                        enum_under_add(name, ut9);
+                    }
+                }
                 if (accept(TOP_LBRACE)) parse_enum_body(name, scoped_enum);
                 if (name[0]) {
                     typedef_add(name, cpp_type_scalar(TY_I32));
