@@ -3990,6 +3990,24 @@ static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_r
     if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
 }
 
+/* Does this expression mention an active value template parameter?
+ * (dependent array sizes in class templates defer via size_expr) */
+static bool expr_uses_tpl_value_param(CppExpr *e) {
+    if (!e) return false;
+    if ((e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT)) {
+        for (int pi = 0; pi < tpl_active_count; pi++)
+            if (tpl_active_is_value[pi] && !strcmp(e->name, tpl_active_names[pi]))
+                return true;
+        return false;
+    }
+    if (expr_uses_tpl_value_param(e->a)) return true;
+    if (expr_uses_tpl_value_param(e->b)) return true;
+    if (expr_uses_tpl_value_param(e->c)) return true;
+    for (int i = 0; i < e->nargs && i < 8; i++)
+        if (expr_uses_tpl_value_param(e->args[i])) return true;
+    return false;
+}
+
 static void parse_aggregate_members(int sidx) {
     int saved_parsing_struct = parsing_struct_id;
     parsing_struct_id = sidx;
@@ -4192,6 +4210,7 @@ static void parse_aggregate_members(int sidx) {
                         nt9->proto_struct = nct9.struct_id;
                         snprintf(nt9->name, sizeof(nt9->name), "%s", P->structs[nct9.struct_id].name);
                         nt9->ns_id = P->structs[nct9.struct_id].ns_id;
+                        P->structs[nct9.struct_id].tpl_template = nti9;
                     }
                     tpl_active_count = saved_mcnt;
                     memcpy(tpl_active_names, saved_mnames, sizeof(saved_mnames));
@@ -4389,7 +4408,10 @@ static void parse_aggregate_members(int sidx) {
         /* constructor/destructor with no declarator name: the specifier
          * parse consumed the struct name itself, '(' follows */
         bool ctor_no_type = false;
-        if (base.struct_id == (int)(s - P->structs) && cur()->kind == TOP_LPAREN)
+        if ((base.struct_id == (int)(s - P->structs) ||
+             (base.struct_id >= 0 &&
+              !strcmp(P->structs[base.struct_id].name, s->name))) &&
+            cur()->kind == TOP_LPAREN)
             ctor_no_type = true;
         /* destructor: '~' Name '(' -- specifier parse would have consumed
          * the struct name as a type only with elaborated syntax; plain
@@ -4642,8 +4664,11 @@ static void parse_aggregate_members(int sidx) {
             if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
             expect(TOP_RBRACK, "']' in member array");
             int64_t v = -1;
-            if (sz && !eval_const(sz, &v))
-                cpp_die(cur()->line, "member array size is not a compile-time constant");
+            if (sz && !eval_const(sz, &v)) {
+                if (!expr_uses_tpl_value_param(sz))
+                    cpp_die(cur()->line, "member array size is not a compile-time constant");
+                if (!type.size_expr) type.size_expr = sz;
+            }
             if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)v;
             if (v < 0) type.dims[type.ndims - 1] = 1;
         }
@@ -4714,8 +4739,11 @@ static void parse_aggregate_members(int sidx) {
                     if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
                     expect(TOP_RBRACK, "']' in member array");
                     int64_t v = -1;
-                    if (sz && !eval_const(sz, &v))
-                        cpp_die(cur()->line, "member array size is not a compile-time constant");
+                    if (sz && !eval_const(sz, &v)) {
+                        if (!expr_uses_tpl_value_param(sz))
+                            cpp_die(cur()->line, "member array size is not a compile-time constant");
+                        if (!t2.size_expr) t2.size_expr = sz;
+                    }
                     if (t2.ndims < CPP_MAX_DIMS) t2.dims[t2.ndims++] = (int32_t)v;
                     if (v < 0) t2.dims[t2.ndims - 1] = 1;
                 }
@@ -5291,6 +5319,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             have_type = true;
             continue;
         }
+        if (!strcmp(w, "alignas") && tok_at(1)->kind == TOP_LPAREN) {
+            advance();
+            skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            seen = true;
+            continue;
+        }
         if (!strcmp(w, "static")) { flags->is_static = true; advance(); seen = true; continue; }
         if (!strcmp(w, "thread_local") || !strcmp(w, "_Thread_local") ||
             !strcmp(w, "__thread")) {
@@ -5412,6 +5446,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (!strcmp(w, "struct") || !strcmp(w, "union") || !strcmp(w, "class")) {
                 bool is_union = !strcmp(w, "union");
+                int enclosing_sid9 = parsing_struct_id;
+                int enclosing_tpl9 = tpl_active_count;
                 advance();
                 if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
                     skip_attribute_spec();
@@ -5459,6 +5495,37 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 if (parsing_struct_id >= 0 && self_id != parsing_struct_id &&
                     P->structs[self_id].parent_struct < 0)
                     P->structs[self_id].parent_struct = parsing_struct_id;
+                if (enclosing_sid9 >= 0 && enclosing_tpl9 > 0 && self_id != enclosing_sid9) {
+                    /* nested type defined inside a class template:
+                     * register a dependent class template over the
+                     * enclosing parameters so substitutions instantiate it */
+                    int exists9 = 0;
+                    for (int ti9 = 0; ti9 < P->ntemplate; ti9++)
+                        if (P->templates[ti9].is_class &&
+                            P->templates[ti9].proto_struct == self_id) { exists9 = 1; break; }
+                    if (!exists9) {
+                        if (P->ntemplate == P->template_cap) {
+                            P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                            P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+                        }
+                        int nti9 = P->ntemplate++;
+                        CppTemplate *nt9 = &P->templates[nti9];
+                        memset(nt9, 0, sizeof(*nt9));
+                        nt9->is_class = true;
+                        nt9->member_of = enclosing_sid9;
+                        nt9->member_param_base = 0;
+                        nt9->nparams = enclosing_tpl9;
+                        for (int pi9 = 0; pi9 < enclosing_tpl9 && pi9 < CPP_MAX_TPL_PARAMS; pi9++) {
+                            nt9->param_is_value[pi9] = tpl_active_is_value[pi9] ? 1 : 0;
+                            snprintf(nt9->param_names[pi9], sizeof(nt9->param_names[0]), "%s", tpl_active_names[pi9]);
+                        }
+                        nt9->proto_struct = self_id;
+                        snprintf(nt9->name, sizeof(nt9->name), "%s", P->structs[self_id].name);
+                        nt9->ns_id = P->structs[self_id].ns_id;
+                        P->structs[self_id].tpl_template = nti9;
+                        P->structs[self_id].is_tpl_prototype = true;
+                    }
+                }
                 if (tpl_active_count > 0) tpl_defining_proto = self_id;
                 P->structs[self_id].is_class = !strcmp(w, "class");
                 if (spec_final) P->structs[self_id].is_final_spec = true;
@@ -6454,6 +6521,12 @@ static bool try_parse_type(CppType *out) {
     memset(&flags, 0, sizeof(flags));
     bool defined = false;
     CppType t = parse_decl_type(&flags, &defined);
+    /* a value template parameter is not a type name */
+    if (t.template_param >= 0 && t.template_param < tpl_active_count &&
+        tpl_active_is_value[t.template_param]) {
+        tok_seek(save);
+        return false;
+    }
     if (defined || t.base == 0xFFFE || (t.base == TY_VOID && !flags.is_auto && tok_pos == save)) {
         tok_seek(save);
         return false;
@@ -6791,6 +6864,10 @@ static void parse_declarator(Declarator *d, bool allow_function) {
             accept_ident("const");
         }
     }
+    while (is_ident("alignas") && tok_at(1)->kind == TOP_LPAREN) {
+        advance();
+        skip_balanced(TOP_LPAREN, TOP_RPAREN);
+    }
     {
         int msid;
         if (try_parse_member_ptr_class(&msid)) {
@@ -6924,6 +7001,11 @@ static void parse_declarator(Declarator *d, bool allow_function) {
 suffixes:
     /* suffixes: arrays and (for functions) parameter lists */
     for (;;) {
+        if (is_ident("alignas") && tok_at(1)->kind == TOP_LPAREN) {
+            advance();
+            skip_balanced(TOP_LPAREN, TOP_RPAREN);
+            continue;
+        }
         if (cur()->kind == TOP_LBRACK) {
             advance();
             CppExpr *sz = NULL;
@@ -7000,6 +7082,7 @@ static bool is_decl_start(void) {
     const CppTok *t = cur();
     if (t->kind != TOP_IDENT) return false;
     if (is_type_start_word(t->text)) return true;
+    if (!strcmp(t->text, "alignas") && tok_at(1)->kind == TOP_LPAREN) return true;
     if ((!strcmp(t->text, "decltype") || !strcmp(t->text, "typeof") ||
          !strcmp(t->text, "__typeof__")) && tok_at(1)->kind == TOP_LPAREN) return true;
     if (typedef_find_scoped(t->text)) return true;
@@ -9370,6 +9453,22 @@ void cpp_parse_tu(const char *path, CppTU *tu) {
     typedef_add("uint64_t", cpp_type_scalar(TY_U64));
     typedef_add("intptr_t", cpp_type_scalar(TY_I64));
     typedef_add("uintptr_t", cpp_type_scalar(TY_U64));
+    typedef_add("uint_fast8_t", cpp_type_scalar(TY_U8));
+    typedef_add("uint_fast16_t", cpp_type_scalar(TY_U64));
+    typedef_add("uint_fast32_t", cpp_type_scalar(TY_U64));
+    typedef_add("uint_fast64_t", cpp_type_scalar(TY_U64));
+    typedef_add("int_fast8_t", cpp_type_scalar(TY_I8));
+    typedef_add("int_fast16_t", cpp_type_scalar(TY_I64));
+    typedef_add("int_fast32_t", cpp_type_scalar(TY_I64));
+    typedef_add("int_fast64_t", cpp_type_scalar(TY_I64));
+    typedef_add("uint_least8_t", cpp_type_scalar(TY_U8));
+    typedef_add("uint_least16_t", cpp_type_scalar(TY_U16));
+    typedef_add("uint_least32_t", cpp_type_scalar(TY_U32));
+    typedef_add("uint_least64_t", cpp_type_scalar(TY_U64));
+    typedef_add("int_least8_t", cpp_type_scalar(TY_I8));
+    typedef_add("int_least16_t", cpp_type_scalar(TY_I16));
+    typedef_add("int_least32_t", cpp_type_scalar(TY_I32));
+    typedef_add("int_least64_t", cpp_type_scalar(TY_I64));
     typedef_add("wchar_t", cpp_type_scalar(TY_I32));
     parse_tu_items(false);
     if (cur()->kind != TOP_EOF) cpp_die(cur()->line, "unexpected trailing tokens");

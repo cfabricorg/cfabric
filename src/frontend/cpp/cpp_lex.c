@@ -462,7 +462,7 @@ static void lex_directive(LexFrame *f) {
                 content = lex_read_file(hdr);
                 if (content) snprintf(resolved, sizeof(resolved), "%s", hdr);
             }
-            for (int di = 0; !content && di < g_cf.inc_dir_count; di++) {
+            for (int di = 0; !content && di < (int)g_cf.inc_dir_count; di++) {
                 snprintf(cand, sizeof(cand), "%s/%s", g_cf.inc_dirs[di], hdr);
                 content = lex_read_file(cand);
                 if (content) snprintf(resolved, sizeof(resolved), "%s", cand);
@@ -495,7 +495,7 @@ static void lex_directive(LexFrame *f) {
             char cand[1200];
             char *content = NULL;
             char resolved[1200] = "";
-            for (int di = 0; di < g_cf.inc_dir_count; di++) {
+            for (int di = 0; di < (int)g_cf.inc_dir_count; di++) {
                 snprintf(cand, sizeof(cand), "%s/%s", g_cf.inc_dirs[di], hdr);
                 content = lex_read_file(cand);
                 if (content) { snprintf(resolved, sizeof(resolved), "%s", cand); break; }
@@ -528,7 +528,8 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "thread") || !strcmp(hdr, "memory") ||
             !strcmp(hdr, "valarray") || !strcmp(hdr, "typeindex") ||
             !strcmp(hdr, "complex") || !strcmp(hdr, "utility") ||
-            !strcmp(hdr, "functional") || !strcmp(hdr, "regex")) {
+            !strcmp(hdr, "functional") || !strcmp(hdr, "regex") ||
+            !strcmp(hdr, "random")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);
                 lex_push_frame(tcopy, tcopy, "", f->line);

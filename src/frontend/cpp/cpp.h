@@ -92,8 +92,8 @@ typedef struct CppStruct {
     bool is_tpl_prototype; /* parsed template definition (not concrete) */
     int tpl_template;      /* template index if this is a concrete instantiation */
     int ntpl_args;
-    CppType tpl_args[8];
-    int64_t tpl_vals[8];
+    CppType tpl_args[16];
+    int64_t tpl_vals[16];
     bool is_string;       /* builtin std::string (data/size/capacity) */
     bool is_stringstream; /* builtin std::stringstream (string buf + pos) */
     bool is_quoted;       /* builtin std::quoted proxy */
@@ -274,8 +274,8 @@ typedef struct CppFunction {
     bool is_tpl_prototype; /* parsed template definition (not concrete) */
     int tpl_template;      /* template index if concrete instantiation */
     int ntpl_args;
-    CppType tpl_args[8];
-    int64_t tpl_vals[8];
+    CppType tpl_args[16];
+    int64_t tpl_vals[16];
     int this_struct;      /* struct index for methods/ctors, else -1 */
     int ns_id;            /* declaring namespace node */
     uint8_t access;       /* enum CppAccess for members */

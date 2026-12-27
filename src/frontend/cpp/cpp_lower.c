@@ -376,6 +376,22 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
         uint16_t m = const_int((int64_t)0xffffffffLL);
         return node(OP_AND, FLAG_PURE, 0, w, m, 0);
     }
+    case TY_U64:
+    case TY_I64:
+        /* widening to 64 bits: zero-extend unsigned sources, sign-extend
+         * signed ones (the wire may carry all-ones from 32-bit ops) */
+        switch (from->base) {
+        case TY_U32: {
+            uint16_t m = const_int((int64_t)0xffffffffLL);
+            return node(OP_AND, FLAG_PURE, 0, w, m, 0);
+        }
+        case TY_U16: return node(OP_UXTH, FLAG_PURE, 0, w, WIRE_NONE, 0);
+        case TY_U8: return node(OP_UXTB, FLAG_PURE, 0, w, WIRE_NONE, 0);
+        case TY_I32: return node(OP_SXTW, FLAG_PURE, 0, w, WIRE_NONE, 0);
+        case TY_I16: return node(OP_SXTH, FLAG_PURE, 0, w, WIRE_NONE, 0);
+        case TY_I8: return node(OP_SXTB, FLAG_PURE, 0, w, WIRE_NONE, 0);
+        default: return w;
+        }
     default: return w;
     }
 }
@@ -3076,14 +3092,15 @@ static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, i
     for (int i = 0; i < s->nmethods; i++) {
         CppFunction *fn = &TU->fns[s->method_ids[i]];
         if (strcmp(fn->name, mname) && strcmp(fn->name, plain_name)) continue;
-        int explicit_params = fn->nparams - 1; /* skip this */
+        int poff9 = fn->is_static_member ? 0 : 1; /* skip this (non-static) */
+        int explicit_params = fn->nparams - poff9;
         int min_args = explicit_params;
-        while (min_args > 0 && fn->params[min_args /* +1 for this */].deflt) min_args--;
+        while (min_args > 0 && fn->params[min_args - 1 + poff9].deflt) min_args--;
         if (nargs >= 0 && !fn->variadic && (nargs < min_args || nargs > explicit_params)) continue;
         int score = 0;
         if (argt) {
             for (int a = 0; a < nargs && a < explicit_params; a++)
-                score += arg_type_score(&fn->params[a + 1].type, &argt[a]);
+                score += arg_type_score(&fn->params[a + poff9].type, &argt[a]);
         }
         if (score < best_score) {
             best_score = score;
@@ -3123,6 +3140,18 @@ static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
         CppFunction *r = find_method_full(s->bases[i].struct_id, mname, argt, nargs,
                                           depth + 1, owner_out);
         if (r) return r;
+    }
+    /* static member functions are not cloned per instantiation;
+     * fall back to the prototype's own static (e.g. engine min/max) */
+    if (s->tpl_template >= 0 && s->tpl_template < TU->ntemplate) {
+        int proto9 = TU->templates[s->tpl_template].proto_struct;
+        if (proto9 >= 0 && proto9 != sid) {
+            CppFunction *pf9 = find_method_own(proto9, mname, argt, nargs);
+            if (pf9 && pf9->is_static_member) {
+                if (owner_out) *owner_out = proto9;
+                return pf9;
+            }
+        }
     }
     return NULL;
 }
@@ -7901,7 +7930,7 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
     if (r.size_expr && r.ndims > 0) {
         int64_t v;
         if (eval_subst_expr(r.size_expr, sb, &v)) {
-            if (r.dims[0] < 0) r.dims[0] = (int32_t)v;
+            r.dims[0] = (int32_t)v;
             r.size_expr = NULL;
         }
     }
@@ -8037,10 +8066,21 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
         }
         return cpp_make_array_struct_for(ne, n);
     }
+    /* nested type defined inside a class template (synthetic
+     * dependent template registered at parse): instantiate it with
+     * the enclosing substitution */
+    if (s->is_tpl_prototype && s->tpl_template >= 0 && sb && sb->tmpl &&
+        sb->tmpl->is_class && sb->tmpl->nparams ==
+        TU->templates[s->tpl_template].nparams &&
+        TU->templates[s->tpl_template].member_of >= 0 &&
+        TU->templates[s->tpl_template].proto_struct == sid) {
+        return cpp_instantiate_class_template(s->tpl_template, (CppType *)sb->types,
+                                              (int64_t *)sb->vals, sb->tmpl->nparams);
+    }
     if (s->tpl_template >= 0) {
-        CppType na[8];
-        int64_t nv[8];
-        for (int i = 0; i < s->ntpl_args && i < 8; i++) {
+        CppType na[16];
+        int64_t nv[16];
+        for (int i = 0; i < s->ntpl_args && i < 16; i++) {
             na[i] = subst_type(&s->tpl_args[i], sb);
             nv[i] = s->tpl_vals[i];
         }
@@ -8051,9 +8091,9 @@ static int subst_struct_id(int sid, const Subst *sb, int line) {
         /* self-reference to the class being instantiated (e.g. a copy
          * ctor parameter `W2 &o`): map the prototype to the concrete
          * instantiation for the current substitution */
-        CppType na[8];
-        int64_t nv[8] = {0};
-        for (int k = 0; k < sb->tmpl->nparams && k < 8; k++) {
+        CppType na[16];
+        int64_t nv[16] = {0};
+        for (int k = 0; k < sb->tmpl->nparams && k < 16; k++) {
             if (sb->tmpl->param_is_value[k]) nv[k] = sb->vals[k];
             else na[k] = sb->types[k];
         }
@@ -8673,7 +8713,9 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
         for (int k = 0; k < tmpl->nparams; k++) {
             if (tmpl->param_is_value[k]) {
                 if (s->tpl_vals[k] != sb.vals[k]) same = false;
-            } else if (!type_same_key(&s->tpl_args[k], &sb.types[k])) same = false;
+            } else if (!type_same_key(&s->tpl_args[k], &sb.types[k])) {
+                same = false;
+            }
         }
         if (same) return i;
     }
@@ -8750,7 +8792,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
     ns->has_virtual = proto.has_virtual;
     ns->tpl_template = tmpl_idx;
     ns->ntpl_args = tmpl->nparams;
-    for (int i = 0; i < tmpl->nparams && i < 8; i++) {
+    for (int i = 0; i < tmpl->nparams && i < 16; i++) {
         ns->tpl_args[i] = sb.types[i];
         ns->tpl_vals[i] = sb.vals[i];
     }
@@ -9022,7 +9064,7 @@ int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals
     nf->is_tpl_prototype = false;
     nf->tpl_template = tmpl_idx;
     nf->ntpl_args = tmpl->nparams;
-    for (int i = 0; i < tmpl->nparams && i < 8; i++) {
+    for (int i = 0; i < tmpl->nparams && i < 16; i++) {
         nf->tpl_args[i] = sb.types[i];
         nf->tpl_vals[i] = sb.vals[i];
     }
@@ -12233,6 +12275,15 @@ static CppValue lower_expr(CppExpr *e) {
         return make_value(str_addr(e->name, e->slen), e->type);
     case CE_IDENT:
     case CE_SCOPE_IDENT: {
+        if (cur_fn && (!strcmp(e->name, "__func__") ||
+                       !strcmp(e->name, "__FUNCTION__") ||
+                       !strcmp(e->name, "__PRETTY_FUNCTION__"))) {
+            /* predefined function-name string literal */
+            CppType ct9 = cpp_type_scalar(TY_I8);
+            ct9.is_const = 1;
+            ct9.ptr = 1;
+            return make_value(str_addr(cur_fn->name, strlen(cur_fn->name)), ct9);
+        }
         CppVar *v = (e->extra == 1 && e->ntpl > 0) ? lookup_template_static_expr(e) : NULL;
         if (!v && (e->ntpl > 0 || e->extra == 3)) {
             int vgi = instantiate_variable_template_expr(e);
@@ -15542,6 +15593,25 @@ static void lower_function(CppFunction *fn) {
                     store_at(dest, &pt9, 0, lv9.addr);
                 } else if (ci->expr) {
                     store_init(dest, &field->type, ci->expr, 0);
+                } else if (ci->nargs >= 1 && field->type.struct_id >= 0 &&
+                           field->type.ptr == 0 && field->type.ndims == 0) {
+                    /* member constructed with arguments: call its ctor */
+                    CppType at9[32];
+                    for (int ai = 0; ai < ci->nargs && ai < 32; ai++) {
+                        noemit++;
+                        CppValue av9 = lower_expr(ci->args[ai]);
+                        noemit--;
+                        at9[ai] = av9.type;
+                    }
+                    CppFunction *ctor = resolve_ctor(field->type.struct_id, at9,
+                                                     ci->nargs, ci->args, 0);
+                    if (ctor && ctor->is_ctor && (ctor->defined || ctor->defaulted)) {
+                        (void)call_method_fn(ctor, dest, ci->args, ci->nargs, 0);
+                    } else if (ci->nargs == 1) {
+                        store_init(dest, &field->type, ci->args[0], 0);
+                    } else {
+                        cpp_die(0, "no matching constructor for member '%s'", ci->field);
+                    }
                 } else if (ci->nargs == 1) {
                     store_init(dest, &field->type, ci->args[0], 0);
                 } else if (ci->nargs > 1 && field->type.struct_id >= 0) {
