@@ -7794,6 +7794,24 @@ print(snapshot.joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_element_mutation():
+    source = r"""struct Row {
+ var id: Int
+ mutating func add(_ n: Int) -> Int { id += n; return id }
+}
+var rows = [Row(id: 1), Row(id: 3)]
+let saved = rows
+print(rows[1].add(4))
+print(rows[1].id, saved[1].id)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n7 3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11127,6 +11145,7 @@ def run_fast_tier(s2_cases):
     check_computed_keypath()
     check_projected_mutations()
     check_typed_remove()
+    check_element_mutation()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -4227,6 +4227,28 @@ SwVal sw_postfix(SwiftParser *p) {
                 uint16_t addr = sw_array_elem_addr(p, v.w[0], pos, line);
                 for (int j = 0; j < out.n; j++)
                     out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
+                if (sw_is_struct(p, elem) && v.n == 2 && !strcmp(p->lex.t.text, ".")) {
+                    SwLexer look = p->lex;
+                    sw_next(&look);
+                    SwStruct *sd = &p->structs[p->types[elem].ref];
+                    int mi = sw_struct_method_index(sd, look.t.text);
+                    if (mi >= 0 && sd->methods[mi].is_mutating) {
+                        /* Give the method ordinary self slots, then publish its
+                         * writeback through the original array binding. */
+                        p->lex = look;
+                        sw_next(&p->lex);
+                        SwVar local = {.type = elem, .n = out.n, .is_var = 1};
+                        for (int j = 0; j < out.n; j++) {
+                            local.slots[j] = sw_new_slot(p->core);
+                            sw_write_slot(local.slots[j], out.w[j]);
+                        }
+                        out.lv_var = &local;
+                        SwVal result = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], out, line);
+                        sw_array_assign_lvalue(p, v, index, sw_read_var(p, &local), line);
+                        v = result;
+                        continue;
+                    }
+                }
                 if (p->types[elem].kind == SW_T_VALUE_ARRAY && p->lex.t.kind == SW_SYM &&
                     !strcmp(p->lex.t.text, ".")) {
                     SwLexer look = p->lex;
