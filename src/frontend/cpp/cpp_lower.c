@@ -262,6 +262,8 @@ static CType abi_type(const CppType *t) {
 }
 
 static uint16_t rvalue_of(CppValue v);
+static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
+                                       uint16_t *out, int line);
 static CppFunction *find_fn_designator(CppExpr *e);
 static bool type_same_key(const CppType *a, const CppType *b);
 static int arg_type_score(const CppType *param, const CppType *arg);
@@ -293,6 +295,10 @@ static CppFunction *find_conversion_fn(int sid, const CppType *dst, int depth) {
 
 static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to, int line) {
     if (w == WIRE_NONE || noemit > 0) return w;
+    {
+        uint16_t dw;
+        if (lambda_to_fnptr_designator(from, to, &dw, line)) return dw;
+    }
     /* bitset proxy reference -> bool/scalar */
     if (from->struct_id >= 0 && TU->structs[from->struct_id].is_bitref) {
         CppType pt2 = cpp_type_scalar(TY_VOID);
@@ -467,6 +473,9 @@ static uint16_t copy_arg_addr(const CppType *param, CppExpr *arg, int line);
 static void apply_default_init(uint16_t addr, const CppType *type, CppExpr *init, int line);
 static void zero_fill(uint16_t addr, uint32_t size, int line);
 static uint16_t rvalue_of(CppValue v);
+/* captureless lambda -> function-pointer conversion designator wire */
+static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
+                                       uint16_t *out, int line);
 
 /* Address to pass for a reference parameter: the argument's own address
  * for lvalues, or a materialized temporary for prvalues. */
@@ -1494,6 +1503,31 @@ static uint16_t emit_extern_call(const char *name, uint16_t *arg_wires,
         fixed = g_cf.externs[id].num_params;
     }
     return emit_call(OP_EXTERN_CALL, id, &ret, arg_wires, arg_types, nargs, fixed, variadic, line);
+}
+
+/* User-defined replaceable allocation functions (global operator
+ * new/delete[/[]]): find a defined core with the given plain name and
+ * parameter count, or NULL. */
+static CppFunction *find_alloc_fn(const char *name, int nparams) {
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *f = &TU->fns[i];
+        if (f->is_method || f->is_ctor || f->is_tpl_prototype) continue;
+        if (!f->defined || f->core < 0 || f->nparams != nparams) continue;
+        {
+            const char *lc = f->name;
+            for (const char *p = f->name; *p; p++)
+                if (p[0] == ':' && p[1] == ':') lc = p + 2;
+            if (!strcmp(lc, name)) return f;
+        }
+    }
+    return NULL;
+}
+static uint16_t call_alloc_fn(CppFunction *f, uint16_t *wires, int nw, int line) {
+    CppType types[4];
+    for (int i = 0; i < nw; i++) types[i] = f->params[i].type;
+    CppType rt = f->ret;
+    if (rt.is_ref) { rt.is_ref = 0; rt.ptr++; }
+    return emit_call(OP_CORE_CALL, f->core, &rt, wires, types, nw, nw, false, line);
 }
 
 /* ---- helpers shared by expr/stmt lowering ---- */
@@ -4140,8 +4174,12 @@ static uint16_t invoke_free_exprs(CppFunction *fn, CppExpr **args, int nargs,
                 CppValue v = lower_expr(args[ai]);
                 uint16_t w = rvalue_of(v);
                 CppType pt = p->type;
-                if (pt.ptr == 0 && pt.ndims == 0)
-                    w = convert_wire(w, &v.type, &pt, line);
+                {
+                    uint16_t dw;
+                    if (lambda_to_fnptr_designator(&v.type, &pt, &dw, line)) w = dw;
+                    else if (pt.ptr == 0 && pt.ndims == 0)
+                        w = convert_wire(w, &v.type, &pt, line);
+                }
                 wires[nw] = w;
                 types[nw] = pt;
                 nw++;
@@ -5332,7 +5370,22 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
                 sb.has_val[gi] = true;
                 continue;
             }
-            ok = bind_tpl_pattern(pat, &argt[i], sb.types, sb.has_type, &synth);
+            {
+                /* a non-dependent parameter (e.g. the explicit `int` in
+                 * [](int i, auto a)) is a viability check, not a deduction:
+                 * literals are I64 here, so exact key equality would
+                 * wrongly reject convertible arguments */
+                bool has_tpl = pat->template_param >= 0;
+                if (!has_tpl && pat->struct_id >= 0 && pat->ptr == 0) {
+                    CppStruct *ps9 = &TU->structs[pat->struct_id];
+                    for (int ai9 = 0; ai9 < ps9->ntpl_args; ai9++)
+                        if (ps9->tpl_args[ai9].template_param >= 0) has_tpl = true;
+                }
+                if (has_tpl)
+                    ok = bind_tpl_pattern(pat, &argt[i], sb.types, sb.has_type, &synth);
+                else
+                    ok = arg_type_score(pat, &argt[i]) < 100;
+            }
         }
         if (!ok) continue;
         subst_fill_defaults(&synth, &sb, mt->nparams + base);
@@ -5357,6 +5410,70 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
     if (best_tidx < 0) return NULL;
     best_sb.tmpl = &best_synth;
     return instantiate_member_template(best_tidx, sid, &best_sb, &best_synth);
+}
+
+/* Captureless lambda -> function pointer: the closure's operator()
+ * takes a hidden this the function-pointer call cannot supply, so
+ * register a thunk clone of it with the this parameter removed and
+ * return its designator. */
+static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
+                                       uint16_t *out, int line) {
+    if (!to || to->fn_sig <= 0 || to->ptr < 1) return false;
+    if (!from || from->struct_id < 0 || from->ptr != 0 || from->is_ref) return false;
+    CppStruct *cs = &TU->structs[from->struct_id];
+    if (strncmp(cs->name, "__cf_lambda_", 12)) return false;
+    if (noemit > 0) { *out = const_int(0); return true; }
+    if (cs->nfields > 0)
+        cpp_die(line, "capturing lambda cannot convert to a function pointer");
+    int sid = from->struct_id;
+    CppFnSig *sig = &TU->fn_sigs[to->fn_sig - 1];
+    CppFunction *opfn = NULL;
+    for (int i = 0; i < cs->nmethods; i++) {
+        CppFunction *mf = &TU->fns[cs->method_ids[i]];
+        if (!mf->is_tpl_prototype && !strcmp(mf->name, "operator()")) { opfn = mf; break; }
+    }
+    if (!opfn) {
+        CppType argt9[CPP_MAX_PARAMS];
+        for (int i = 0; i < sig->nparams; i++) argt9[i] = sig->params[i];
+        opfn = try_member_template(sid, "operator()", argt9, sig->nparams, NULL, NULL, line);
+    }
+    if (!opfn)
+        cpp_die(line, "no viable operator() for lambda-to-function-pointer conversion");
+    CppFunction snap = *opfn;
+    if (snap.nparams - 1 != sig->nparams)
+        cpp_die(line, "lambda signature does not match the function pointer type");
+    for (int i = 0; i < sig->nparams; i++)
+        if (arg_type_score(&snap.params[i + 1].type, &sig->params[i]) >= 100)
+            cpp_die(line, "lambda signature does not match the function pointer type");
+    char want[512];
+    snprintf(want, sizeof(want), "%s_fp", snap.mangled);
+    for (int i = 0; i < TU->nfn; i++)
+        if (!strcmp(TU->fns[i].mangled, want)) {
+            *out = rvalue_of(fn_designator_value(&TU->fns[i]));
+            return true;
+        }
+    if (TU->nfn == TU->fn_cap) {
+        TU->fn_cap = TU->fn_cap ? TU->fn_cap * 2 : 32;
+        TU->fns = realloc(TU->fns, (size_t)TU->fn_cap * sizeof(CppFunction));
+    }
+    int idx = TU->nfn++;
+    CppFunction *nf = &TU->fns[idx];
+    *nf = snap;
+    nf->core = -1;
+    nf->extern_id = -1;
+    nf->is_method = false;
+    nf->is_lambda_op = false;
+    nf->lam_caps = NULL;
+    nf->nlam_caps = 0;
+    nf->this_struct = -1;
+    nf->tpl_template = -1;
+    for (int i = 0; i + 1 < snap.nparams; i++) nf->params[i] = snap.params[i + 1];
+    nf->nparams = snap.nparams - 1;
+    nf->ret = sig->ret;
+    snprintf(nf->mangled, sizeof(nf->mangled), "%s", want);
+    register_function_core(nf);
+    *out = rvalue_of(fn_designator_value(&TU->fns[idx]));
+    return true;
 }
 
 static CppFunction *resolve_ctor(int sid, CppType *argt, int nargs, CppExpr **args,
@@ -10991,10 +11108,27 @@ static CppExpr *lambda_first_return_expr(CppStmt *top) {
 
 /* Auto return deduction from a literal yields int/unsigned int in C++;
  * our literals are I64/U64 throughout, so narrow literal-derived types. */
+static bool literal_int_expr(CppExpr *e) {
+    if (!e) return false;
+    if (e->kind == CE_INT) return true;
+    if (e->kind == CE_UN && (e->op == TOP_MINUS || e->op == TOP_PLUS))
+        return literal_int_expr(e->a);
+    if (e->kind == CE_BIN) return literal_int_expr(e->a) && literal_int_expr(e->b);
+    if (e->kind == CE_TERN) return literal_int_expr(e->b) && literal_int_expr(e->c);
+    return false;
+}
 static CppType narrow_literal_type(CppType t, CppExpr *rex) {
-    if (rex && rex->kind == CE_INT) {
-        if (t.base == TY_I64 && !t.ptr && t.struct_id < 0) t.base = TY_I32;
-        else if (t.base == TY_U64 && !t.ptr && t.struct_id < 0) t.base = TY_U32;
+    if (rex && literal_int_expr(rex) && !t.ptr && t.struct_id < 0 && t.ndims == 0) {
+        int64_t v;
+        if (cpp_const_eval_expr(rex, &v)) {
+            if (t.base == TY_I64 && v >= -2147483648LL && v <= 2147483647LL) t.base = TY_I32;
+            else if (t.base == TY_U64 && v >= 0 && v <= 4294967295LL) t.base = TY_U32;
+            return t;
+        }
+        if (rex->kind == CE_INT) {
+            if (t.base == TY_I64) t.base = TY_I32;
+            else if (t.base == TY_U64) t.base = TY_U32;
+        }
     }
     return t;
 }
@@ -11196,6 +11330,20 @@ static void lambda_construct_into(CppExpr *e, uint16_t addr) {
             continue;
         }
         if (cap->init) {
+            /* a reference init-capture (&r = expr) binds to the referent
+             * itself when expr is an lvalue, not to a copy of its value */
+            if (cap->mode == 1) {
+                CppExpr *ie = cap->init;
+                bool lform = ie->kind == CE_IDENT || ie->kind == CE_SCOPE_IDENT ||
+                             ie->kind == CE_MEMBER || ie->kind == CE_INDEX ||
+                             ie->kind == CE_THIS ||
+                             (ie->kind == CE_UN && ie->op == TOP_STAR);
+                if (lform) {
+                    CppValue lv2 = lower_lvalue(ie);
+                    store_at(dst, &f->type, 0, lv2.addr);
+                    continue;
+                }
+            }
             CppValue iv = lower_expr(cap->init);
             if (cap->mode == 1) {
                 uint16_t paddr;
@@ -12752,7 +12900,15 @@ static CppValue lower_expr(CppExpr *e) {
             addr = rvalue_of(pv);
             if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
         } else {
-            addr = emit_extern_call("calloc", aws, ats, 2, e->line);
+            /* route through a user-defined operator new/new[] when present */
+            CppFunction *anf = find_alloc_fn(e->b ? "operator new[]" : "operator new", 1);
+            if (anf) {
+                uint16_t aw1[1] = {total};
+                addr = call_alloc_fn(anf, aw1, 1, e->line);
+                if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
+            } else {
+                addr = emit_extern_call("calloc", aws, ats, 2, e->line);
+            }
         }
         bool ctor_handled = false;
         if (et.struct_id >= 0 && et.ptr == 0 && !e->b) {
@@ -12832,11 +12988,44 @@ static CppValue lower_expr(CppExpr *e) {
                     emit_dtor_chain(et.struct_id, daddr, e->line, 0);
             }
         }
-        uint16_t aws[1] = {rvalue_of(v)};
-        CppType ats[1];
-        ats[0] = cpp_type_scalar(TY_VOID);
-        ats[0].ptr = 1;
-        emit_extern_call("free", aws, ats, 1, e->line);
+        {
+            /* deallocation: user operator delete[/[]] (sized when the
+             * element size is statically known for a single delete),
+             * otherwise free() */
+            CppType et2 = elem_type(&v.type);
+            bool known_size = !(et2.base == TY_VOID && et2.ptr == 0 && et2.struct_id < 0);
+            bool is_array_del = e->extra != 0;
+            uint16_t ptrw_ = rvalue_of(v);
+            bool done_del = false;
+            /* delete[] on void* calls no deallocation function under the
+             * host compiler (undefined behaviour, observed in the
+             * Fujitsu suite); fall through to free() */
+            if (!(is_array_del && !known_size)) {
+                if (!is_array_del && known_size) {
+                    CppFunction *sdf = find_alloc_fn("operator delete", 2);
+                    if (sdf) {
+                        uint16_t aw2[2] = {ptrw_, const_int((int64_t)cpp_type_size(&et2))};
+                        call_alloc_fn(sdf, aw2, 2, e->line);
+                        done_del = true;
+                    }
+                }
+                if (!done_del) {
+                    CppFunction *udf = find_alloc_fn(is_array_del ? "operator delete[]" : "operator delete", 1);
+                    if (udf) {
+                        uint16_t aw1[1] = {ptrw_};
+                        call_alloc_fn(udf, aw1, 1, e->line);
+                        done_del = true;
+                    }
+                }
+            }
+            if (!done_del) {
+                uint16_t aws[1] = {ptrw_};
+                CppType ats[1];
+                ats[0] = cpp_type_scalar(TY_VOID);
+                ats[0].ptr = 1;
+                emit_extern_call("free", aws, ats, 1, e->line);
+            }
+        }
         return make_value(const_int(0), cpp_type_scalar(TY_VOID));
     }
     case CE_INITLIST:
@@ -13175,7 +13364,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             return;
         }
         CppValue iv = lower_expr(cd->init);
-        type = decay_type(&iv.type);
+        type = narrow_literal_type(decay_type(&iv.type), cd->init);
         type.is_auto = 0;
         uint32_t sz = cpp_type_size(&type);
         uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&type));

@@ -1397,7 +1397,7 @@ static CppExpr *parse_unary_expr(void) {
     if (is_ident("delete")) {
         advance();
         CppExpr *e = new_expr(CE_DELETE, line);
-        if (accept(TOP_LBRACK)) expect(TOP_RBRACK, "']' in delete[]");
+        if (accept(TOP_LBRACK)) { expect(TOP_RBRACK, "']' in delete[]"); e->extra = 1; }
         e->a = parse_unary_expr();
         return e;
     }
