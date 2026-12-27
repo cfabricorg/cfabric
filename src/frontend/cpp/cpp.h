@@ -294,6 +294,8 @@ typedef struct CppFunction {
     char ns[256];
     bool is_method;
     bool is_ctor;
+    bool is_inherited_ctor; /* synthesized by using Base::Base; */
+    bool is_deleted;        /* = delete */
     bool is_tpl_prototype; /* parsed template definition (not concrete) */
     int tpl_template;      /* template index if concrete instantiation */
     int ntpl_args;

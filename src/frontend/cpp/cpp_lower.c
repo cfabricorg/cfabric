@@ -3378,7 +3378,9 @@ static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, i
             for (int a = 0; a < nargs && a < explicit_params; a++)
                 score += arg_type_score(&fn->params[a + poff9].type, &argt[a]);
         }
-        if (score < best_score) {
+        if (score < best_score ||
+            (score == best_score && best && best->is_inherited_ctor &&
+             !fn->is_inherited_ctor)) {
             best_score = score;
             best = fn;
         }
@@ -7766,7 +7768,20 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
         for (int pi = base; pi < synth.nparams && ok; pi++) {
             if (synth.param_is_value[pi]) {
                 if (!sb.has_val[pi]) ok = false;
-            } else if (!sb.has_type[pi]) ok = false;
+            } else if (!sb.has_type[pi]) {
+                /* a param referenced by no signature type (e.g. an
+                 * inherited template ctor whose parameter was made
+                 * concrete by the enclosing class substitution) does
+                 * not block instantiation */
+                bool refs9 = proto->ret.template_param == pi;
+                for (int i9 = 0; i9 < proto->nparams && !refs9; i9++)
+                    if (proto->params[i9].type.template_param == pi) refs9 = true;
+                if (refs9) ok = false;
+                else {
+                    sb.types[pi] = cpp_type_scalar(TY_VOID);
+                    sb.has_type[pi] = true;
+                }
+            }
         }
         if (!ok) continue;
         int score = 0;
@@ -7853,6 +7868,10 @@ static bool lambda_to_fnptr_designator(const CppType *from, const CppType *to,
 static CppFunction *resolve_ctor(int sid, CppType *argt, int nargs, CppExpr **args,
                                  int line) {
     if (sid < 0) return NULL;
+    /* same-type argument: the implicit copy/move ctor wins over any
+     * converting or template ctor (templates are never copy ctors) */
+    bool same_type_arg = nargs == 1 && argt && argt[0].struct_id == sid &&
+                         argt[0].ptr == 0 && argt[0].ndims == 0;
     CppFunction *f = find_method(sid, TU->structs[sid].name, argt, nargs);
     if (f && f->is_ctor) {
         /* an arity-matching but non-viable ctor (score >= 100, e.g. the
@@ -7863,7 +7882,14 @@ static CppFunction *resolve_ctor(int sid, CppType *argt, int nargs, CppExpr **ar
         if (argt)
             for (int a = 0; a < nargs && a + poff9 < f->nparams; a++)
                 score9 += arg_type_score(&f->params[a + poff9].type, &argt[a]);
-        if (score9 < 100) return f;
+        if (score9 < 100) {
+            bool is_copy9 = f->nparams == 2 &&
+                            f->params[1].type.struct_id == sid &&
+                            f->params[1].type.ptr == 0 &&
+                            f->params[1].type.ndims == 0;
+            if (!(same_type_arg && !is_copy9)) return f;
+            f = NULL; /* implicit copy construction */
+        }
     }
     char base[128];
     snprintf(base, sizeof(base), "%s", TU->structs[sid].name);
@@ -7874,7 +7900,13 @@ static CppFunction *resolve_ctor(int sid, CppType *argt, int nargs, CppExpr **ar
     for (const char *q = base; *q; q++)
         if (q[0] == ':' && q[1] == ':') last = q + 2;
     CppFunction *mf = try_member_template(sid, last, argt, nargs, args, NULL, line);
-    if (mf && mf->is_ctor) return mf;
+    if (mf && mf->is_ctor) {
+        /* a member-template ctor is never the copy ctor: the implicit
+         * copy wins for same-type arguments */
+        if (same_type_arg) return NULL;
+        return mf;
+    }
+    if (same_type_arg) return NULL;
     return f && f->is_ctor ? f : NULL;
 }
 
@@ -12673,7 +12705,8 @@ static void emit_return_dtors(int line) {
 static CppFunction *find_default_ctor(int sid) {
     if (sid < 0) return NULL;
     CppFunction *fn = find_method_full(sid, TU->structs[sid].name, NULL, 0, 0, NULL);
-    if (fn && fn->is_ctor && (fn->defined || fn->defaulted)) return fn;
+    if (fn && fn->is_ctor && (fn->defined || fn->defaulted) && !fn->is_deleted)
+        return fn;
     return NULL;
 }
 
@@ -18645,10 +18678,24 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             }
             CppFunction *ctor = resolve_ctor(type.struct_id, argt3, use_n, use_args, line);
             /* find_method matches by name; ctors are named after the struct */
-            if (!ctor || !ctor->is_ctor)
-                cpp_die(line, "no matching constructor for '%s'", strct->name);
-            zero_fill(addr, sz, line);
-            (void)call_method_fn(ctor, addr, use_args, use_n, line);
+            if (!ctor || !ctor->is_ctor) {
+                bool implicit_copy9 = false;
+                if (use_n == 1) {
+                    noemit++;
+                    CppValue av9 = lower_expr(use_args[0]);
+                    noemit--;
+                    if (av9.type.struct_id == type.struct_id &&
+                        av9.type.ptr == 0 && av9.type.ndims == 0)
+                        implicit_copy9 = true;
+                }
+                if (!implicit_copy9)
+                    cpp_die(line, "no matching constructor for '%s'", strct->name);
+                zero_fill(addr, sz, line);
+                store_init(addr, &type, use_args[0], line);
+            } else {
+                zero_fill(addr, sz, line);
+                (void)call_method_fn(ctor, addr, use_args, use_n, line);
+            }
         } else if (cd->init) {
             if (any_ctor && init_is_list)
                 cpp_die(line, "aggregate initialization of '%s' which has a constructor", strct->name);
@@ -19760,12 +19807,18 @@ static void lower_function(CppFunction *fn) {
             }
             /* base-class initializer: the base subobject starts at offset 0
              * in our flattened layout */
-            int bid = cpp_struct_find(TU, ci->field);
-            if (bid < 0) {
+            int bid = -1;
+            {
                 const char *lseg9 = ci->field;
                 for (const char *q9 = ci->field; *q9; q9++)
                     if (q9[0] == ':' && q9[1] == ':') lseg9 = q9 + 2;
-                if (!strcmp(lseg9, "ios") || !strcmp(lseg9, "ios_base")) {
+                for (int bi9 = 0; bi9 < strct->nbases; bi9++) {
+                    int bs9 = strct->bases[bi9].struct_id;
+                    if (!strcmp(TU->structs[bs9].name, lseg9)) { bid = bs9; break; }
+                }
+                if (bid < 0) bid = cpp_struct_find(TU, ci->field);
+                if (bid < 0 &&
+                    (!strcmp(lseg9, "ios") || !strcmp(lseg9, "ios_base"))) {
                     extern int cpp_make_ios_struct_for(void);
                     bid = cpp_make_ios_struct_for();
                 }
@@ -19780,7 +19833,7 @@ static void lower_function(CppFunction *fn) {
                 continue;
             }
             if (bid >= 0) {
-                CppFunction *ctor = find_method(bid, ci->field, NULL, ci->nargs);
+                CppFunction *ctor = find_method(bid, TU->structs[bid].name, NULL, ci->nargs);
                 if (!ctor || !ctor->is_ctor)
                     cpp_die(0, "no matching base constructor for '%s'", ci->field);
                 (void)call_method_fn(ctor, taddr, ci->args, ci->nargs, 0);

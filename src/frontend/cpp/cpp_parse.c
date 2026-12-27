@@ -2139,11 +2139,19 @@ int cpp_find_class_template(const char *qname) {
         if (lt) *lt = '\0';
         last = lastbuf;
     }
-    for (int i = 0; i < P->ntemplate; i++) {
-        CppTemplate *t = &P->templates[i];
-        if (!t->is_class || strcmp(t->name, last)) continue;
-        if (want_ns >= 0 && t->ns_id != want_ns) continue;
-        return i;
+    /* unqualified lookup prefers the current namespace over templates
+     * with the same name declared in other namespaces */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < P->ntemplate; i++) {
+            CppTemplate *t = &P->templates[i];
+            if (!t->is_class || strcmp(t->name, last)) continue;
+            if (want_ns >= 0) {
+                if (t->ns_id == want_ns) return i;
+                continue;
+            }
+            if (pass == 0 && t->ns_id != P->parse_cur_ns) continue;
+            return i;
+        }
     }
     return -1;
 }
@@ -5374,9 +5382,10 @@ static void parse_aggregate_members(int sidx) {
             if (m_is_ctor)
                 parse_ctor_init_list(minits, &mninits);
             CppStmt *mbody = NULL;
-            bool mdefined = false, mdefaulted = false;
+            bool mdefined = false, mdefaulted = false, mdeleted = false;
             if (accept(TOP_ASSIGN)) {
                 mdefaulted = is_ident("default");
+                mdeleted = is_ident("delete");
                 advance();
                 expect(TOP_SEMI, "';' after member template");
                 mdefined = mdefaulted;
@@ -5405,6 +5414,7 @@ static void parse_aggregate_members(int sidx) {
                 pf->body = mbody;
                 pf->defined = mdefined;
                 pf->defaulted = mdefaulted;
+                pf->is_deleted = mdeleted;
                 int off = 1;
                 pf->params[0].type = cpp_type_scalar(TY_VOID);
                 pf->params[0].type.struct_id = (int)(s - P->structs);
@@ -5454,6 +5464,7 @@ static void parse_aggregate_members(int sidx) {
             continue;
         }
         if (is_ident("using")) {
+            advance(); /* using */
             {
                 char qname[256] = "";
                 if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
@@ -5486,6 +5497,145 @@ static void parse_aggregate_members(int sidx) {
                             CppType tt = cpp_type_scalar(TY_VOID);
                             tt.struct_id = sid2;
                             typedef_add(last, tt);
+                        }
+                    }
+                }
+                /* inheriting constructors: using Base::Base; synthesizes
+                 * forwarding ctors in this class for each base ctor */
+                if (plen2 > 0) {
+                    const char *pfx9 = (prefix[0] == ':' && prefix[1] == ':') ? prefix + 2 : prefix;
+                    int didx9 = (int)(s - P->structs);
+                    /* resolve the base through the base list so same-named
+                     * structs in other namespaces are not picked */
+                    int bsid9 = -1;
+                    {
+                        int cand9[3];
+                        int nc9 = 0;
+                        int tns9 = cpp_ns_resolve(P, prefix, P->parse_cur_ns);
+                        if (tns9 >= 0) cand9[nc9++] = struct_find_in_ns(tns9, last, 0);
+                        cand9[nc9++] = struct_find_in_ns(P->parse_cur_ns, last, 0);
+                        cand9[nc9++] = struct_find_qname(pfx9);
+                        for (int ci9 = 0; ci9 < nc9 && bsid9 < 0; ci9++) {
+                            int cs9 = cand9[ci9];
+                            if (cs9 < 0 || strcmp(last, P->structs[cs9].name)) continue;
+                            for (int bi9 = 0; bi9 < s->nbases; bi9++)
+                                if (s->bases[bi9].struct_id == cs9) { bsid9 = cs9; break; }
+                        }
+                    }
+                    if (bsid9 >= 0 && !strcmp(last, P->structs[bsid9].name)) {
+                        bool isbase9 = true;
+                        if (isbase9) {
+                            char bname9[256], dname9[256];
+                            snprintf(bname9, sizeof(bname9), "%s", P->structs[bsid9].name);
+                            snprintf(dname9, sizeof(dname9), "%s", s->name);
+                            int n0 = P->nfn;
+                            for (int fi9 = 0; fi9 < n0; fi9++) {
+                                CppFunction tmpf = P->fns[fi9];
+                                if (!tmpf.is_ctor || tmpf.this_struct != bsid9 ||
+                                    tmpf.is_tpl_prototype || tmpf.tpl_template >= 0 ||
+                                    tmpf.is_static_member || tmpf.is_deleted)
+                                    continue;
+                                if (tmpf.nparams == 2 &&
+                                    tmpf.params[1].type.struct_id == bsid9 &&
+                                    tmpf.params[1].type.ptr == 0 &&
+                                    tmpf.params[1].type.ndims == 0)
+                                    continue; /* copy/move ctor: not inherited */
+                                if (s->nmethods >= 64) continue;
+                                int nidx9 = P->nfn;
+                                CppFunction *nf9 = fn_register();
+                                *nf9 = tmpf;
+                                nf9->this_struct = didx9;
+                                nf9->core = -1;
+                                nf9->extern_id = -1;
+                                nf9->defined = true;
+                                nf9->defaulted = false;
+                                nf9->is_inherited_ctor = true;
+                                nf9->body = NULL;
+                                snprintf(nf9->name, sizeof(nf9->name), "%s", dname9);
+                                if (nf9->nparams > 0)
+                                    nf9->params[0].type.struct_id = didx9;
+                                {
+                                    const char *l9 = nf9->ns;
+                                    for (const char *q9 = nf9->ns; *q9; q9++)
+                                        if (q9[0] == ':' && q9[1] == ':') l9 = q9 + 2;
+                                    if (!strcmp(l9, bname9)) {
+                                        char nns9[256];
+                                        size_t k9 = (size_t)(l9 - nf9->ns);
+                                        if (k9 >= sizeof(nns9)) k9 = sizeof(nns9) - 1;
+                                        memcpy(nns9, nf9->ns, k9);
+                                        nns9[k9] = '\0';
+                                        strncat(nns9, dname9, sizeof(nns9) - strlen(nns9) - 1);
+                                        snprintf(nf9->ns, sizeof(nf9->ns), "%s", nns9);
+                                    }
+                                }
+                                nf9->nctor_inits = 1;
+                                memset(&nf9->ctor_inits[0], 0, sizeof(CppCtorInit));
+                                snprintf(nf9->ctor_inits[0].field,
+                                         sizeof(nf9->ctor_inits[0].field), "%s", bname9);
+                                nf9->ctor_inits[0].nargs =
+                                    tmpf.nparams > 0 ? tmpf.nparams - 1 : 0;
+                                if (nf9->ctor_inits[0].nargs > 0) {
+                                    nf9->ctor_inits[0].args =
+                                        cpp_alloc(sizeof(CppExpr *) *
+                                                  (size_t)nf9->ctor_inits[0].nargs);
+                                    for (int ai9 = 0; ai9 < nf9->ctor_inits[0].nargs; ai9++) {
+                                        char pn9[160];
+                                        snprintf(pn9, sizeof(pn9), "__inh%d", ai9);
+                                        snprintf(nf9->params[ai9 + 1].name,
+                                                 sizeof(nf9->params[ai9 + 1].name), "%s", pn9);
+                                        CppExpr *ae9 = new_expr(CE_IDENT, cur()->line);
+                                        snprintf(ae9->name, sizeof(ae9->name), "%s", pn9);
+                                        nf9->ctor_inits[0].args[ai9] = ae9;
+                                    }
+                                }
+                                cpp_mangle_function(nf9, nf9->mangled, sizeof(nf9->mangled));
+                                s->method_ids[s->nmethods++] = nidx9;
+                            }
+                            /* base member-template ctors: clone the
+                             * template registration into this class (the
+                             * proto body runs on the derived subobject) */
+                            {
+                                int nt0 = P->ntemplate;
+                                for (int ti9 = 0; ti9 < nt0; ti9++) {
+                                    CppTemplate tmp9 = P->templates[ti9];
+                                    if (tmp9.member_of != bsid9 || tmp9.is_class ||
+                                        !tmp9.proto_fn.is_ctor || tmp9.proto_fn.is_deleted)
+                                        continue;
+                                    if (tmp9.proto_fn.nparams == 2 &&
+                                        tmp9.proto_fn.params[1].type.struct_id == bsid9 &&
+                                        tmp9.proto_fn.params[1].type.ptr == 0)
+                                        continue; /* copy/move: not inherited */
+                                    if (P->ntemplate == P->template_cap) {
+                                        P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                                        P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+                                    }
+                                    int nidx9 = P->ntemplate;
+                                    P->templates[P->ntemplate++] = tmp9;
+                                    CppTemplate *nt9 = &P->templates[nidx9];
+                                    nt9->member_of = didx9;
+                                    snprintf(nt9->name, sizeof(nt9->name), "%s", dname9);
+                                    nt9->proto_fn.this_struct = didx9;
+                                    nt9->proto_fn.is_inherited_ctor = true;
+                                    snprintf(nt9->proto_fn.name,
+                                             sizeof(nt9->proto_fn.name), "%s", dname9);
+                                    if (nt9->proto_fn.nparams > 0)
+                                        nt9->proto_fn.params[0].type.struct_id = didx9;
+                                    {
+                                        const char *l9 = nt9->proto_fn.ns;
+                                        for (const char *q9 = nt9->proto_fn.ns; *q9; q9++)
+                                            if (q9[0] == ':' && q9[1] == ':') l9 = q9 + 2;
+                                        if (!strcmp(l9, bname9)) {
+                                            char nns9[256];
+                                            size_t k9 = (size_t)(l9 - nt9->proto_fn.ns);
+                                            if (k9 >= sizeof(nns9)) k9 = sizeof(nns9) - 1;
+                                            memcpy(nns9, nt9->proto_fn.ns, k9);
+                                            nns9[k9] = '\0';
+                                            strncat(nns9, dname9, sizeof(nns9) - strlen(nns9) - 1);
+                                            snprintf(nt9->proto_fn.ns, sizeof(nt9->proto_fn.ns), "%s", nns9);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -5591,10 +5741,11 @@ static void parse_aggregate_members(int sidx) {
                 }
             }
             CppStmt *body = NULL;
-            bool is_defined = false, defaulted = false;
+            bool is_defined = false, defaulted = false, deleted9 = false;
             if (accept(TOP_ASSIGN)) {
                 const char *w = cur()->text;
                 defaulted = is_ident("default");
+                deleted9 = is_ident("delete");
                 (void)w;
                 advance();
                 expect(TOP_SEMI, "';' after constructor");
@@ -5603,9 +5754,12 @@ static void parse_aggregate_members(int sidx) {
             else if (cur()->kind == TOP_LBRACE) { body = parse_stmt(); is_defined = true; }
             else cpp_die(cur()->line, "expected constructor body or ';'");
             s = &P->structs[sidx]; /* may have realloc'd */
-            register_member_function(s, cpp_type_scalar(TY_VOID), s->name, true,
+            {
+                CppFunction *cfn9 = register_member_function(s, cpp_type_scalar(TY_VOID), s->name, true,
                                      params, np, var, body, is_defined, defaulted,
                                      inits, ninits, cur_access, false, false, cur()->line);
+                if (deleted9) cfn9->is_deleted = true;
+            }
             continue;
         }
 
@@ -5901,6 +6055,47 @@ static void parse_aggregate_members(int sidx) {
                 s->bases[bi].offset += 8;
             s->size += 8;
             if (s->align < 8) s->align = 8;
+        }
+    }
+    /* drop synthesized inherited ctors shadowed by an own ctor with the
+     * same signature: they share the mangled core name with the real
+     * ctor, which would otherwise collide in core dedup */
+    {
+        CppStruct *ps = &P->structs[sidx];
+        for (int i = 0; i < ps->nmethods; i++) {
+            CppFunction *mf = &P->fns[ps->method_ids[i]];
+            if (!mf->is_ctor || !mf->is_inherited_ctor) continue;
+            bool shadowed = false;
+            for (int j = 0; j < ps->nmethods && !shadowed; j++) {
+                if (j == i) continue;
+                CppFunction *of = &P->fns[ps->method_ids[j]];
+                if (!of->is_ctor || of->is_inherited_ctor ||
+                    of->nparams != mf->nparams) continue;
+                bool same = true;
+                for (int k = 1; k < mf->nparams; k++) {
+                    CppType *a = &mf->params[k].type, *b = &of->params[k].type;
+                    if (a->base != b->base || a->ptr != b->ptr ||
+                        a->is_ref != b->is_ref || a->ref_kind != b->ref_kind ||
+                        a->struct_id != b->struct_id || a->ndims != b->ndims ||
+                        a->is_const != b->is_const || a->is_volatile != b->is_volatile) {
+                        same = false; break;
+                    }
+                    for (int d = 0; d < a->ndims && d < CPP_MAX_DIMS; d++)
+                        if (a->dims[d] != b->dims[d]) { same = false; break; }
+                    if (!same) break;
+                }
+                if (same) shadowed = true;
+            }
+            if (shadowed) {
+                mf->defined = false;
+                snprintf(mf->name, sizeof(mf->name), "__cf_pruned_ctor");
+                snprintf(mf->mangled, sizeof(mf->mangled),
+                         "__cf_pruned_ctor_%d", ps->method_ids[i]);
+                memmove(&ps->method_ids[i], &ps->method_ids[i + 1],
+                        (size_t)(ps->nmethods - i - 1) * sizeof(int));
+                ps->nmethods--;
+                i--;
+            }
         }
     }
     register_struct_ir(s);
@@ -10093,6 +10288,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     bool has_body = false;
     CppStmt *body = NULL;
     bool pure_or_defaulted = false;
+    bool saw_delete9 = false;
     CppCtorInit inits[32];
     int ninits = 0;
     memset(inits, 0, sizeof(inits));
@@ -10104,6 +10300,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     if (accept(TOP_ASSIGN)) {
         /* = 0 / = default / = delete */
         pure_or_defaulted = is_ident("default");
+        saw_delete9 = is_ident("delete");
         advance();
         expect(TOP_SEMI, "';' after function declaration");
     } else if (cur()->kind == TOP_SEMI) {
@@ -10171,6 +10368,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
                 existing->defaulted = true;
                 existing->defined = true;
             }
+            if (saw_delete9) existing->is_deleted = true;
             if (d->is_conv) existing->is_conversion = true;
             return;
         }
@@ -10199,6 +10397,7 @@ static void register_function_from(Declarator *d, CppType base, SpecFlags *flags
     fn->body = body;
     fn->defined = has_body || (pure_or_defaulted && is_ctor);
     fn->defaulted = pure_or_defaulted && is_ctor;
+    fn->is_deleted = saw_delete9;
     for (int i = 0; i < ninits; i++) fn->ctor_inits[i] = inits[i];
     fn->nctor_inits = ninits;
     if (cur_extern_c) fn->extern_id = -2;
