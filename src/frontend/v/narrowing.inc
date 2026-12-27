@@ -76,9 +76,13 @@ static uint32_t after_record_store(uint32_t id, uint16_t address, VType replacem
         if (node->op != OP_ADD || g_cf.nodes[node->in1].op != OP_CONST) return id;
         field = node->in0;
     }
-    /* Mutable sum projections recheck the runtime tag before use. */
-    return field == fact.address && (replacement == fact.target ||
-        (fact.mutable_test && sum_type(replacement))) ? id : 0;
+    if (field != fact.address) return 0;
+    if (replacement == fact.target) return id;
+    /* Drop the projected local on replacement. Member selection can
+     * still use the guard after rechecking the new tag at runtime. */
+    if (!fact.mutable_test || !sum_type(replacement)) return 0;
+    fact.mutable_local = 0;
+    return save_narrowing(fact, at);
 }
 
 static const VNarrowing *find_narrowing(uint32_t id, uint16_t address, bool typed) {

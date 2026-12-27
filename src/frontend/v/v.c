@@ -10482,8 +10482,10 @@ static VValue variable_address(VParser *p, int at) {
                 return value;
             }
         }
-        /* &x names the tagged storage even on a smart-cast path. */
-        if (kind(p) == '[') value = narrowed_record_storage(p, value, at);
+        /* voidptr(&x) preserves the identity of the tagged storage.
+         * A typed reference can instead select the guarded payload. */
+        if (expected_expression_type(p) != VT_POINTER || kind(p) == '[')
+            value = narrowed_record_storage(p, value, at);
         if (option_type(value.type) && take(p, '?')) {
             VValue payload = checked_option(p, value, at, false, false);
             if (!record_type(payload.type)) cf_die(at, "V: expected a record option");
@@ -16256,6 +16258,13 @@ static bool match_control(VParser *p, VJoin *join) {
         p->lex = cases;
     }
     if (option_type(subject.type) && match_starts_with_type(p)) subject = narrow_option_member(p, subject);
+    if (local.kind && interface_type(subject.type) && match_starts_with_type(p)) {
+        const VLocal *binding = &p->locals[find_local(p, local.text)];
+        if (binding->projection) {
+            VNarrowing fact = narrowing.data[binding->projection - 1];
+            if (fact.mutable_local) subject = local_value(p, fact.mutable_local - 1);
+        }
+    }
     const VNarrowing *prior = find_narrowing(p->narrowing, subject.wire, true);
     if (prior && (sum_type(prior->target) || !match_starts_with_type(p)))
         subject = narrow_variant_value(p, subject, at);
