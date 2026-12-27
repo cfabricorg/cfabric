@@ -3491,6 +3491,11 @@ static CppValue lower_lvalue(CppExpr *e) {
         st.ptr = 0;
         return make_lvalue(load_at(stack_addr(v->off), &v->type, 0), st);
     }
+    case CE_TYPEID: {
+        CppValue v = lower_expr(e);
+        if (v.lvalue) return v;
+        break;
+    }
     case CE_CAST:
         if (e->type.is_ref) {
             CppValue lv = lower_lvalue(e->a);

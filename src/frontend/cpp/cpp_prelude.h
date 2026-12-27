@@ -416,6 +416,7 @@ static const char cf_prelude_functional[] =
     "template <typename T> struct logical_or { bool operator()(const T &a, const T &b) const { return a || b; } };\n"
     "template <typename T> struct logical_not { bool operator()(const T &a) const { return !a; } };\n"
     "template <typename T> struct hash { typedef T argument_type; typedef unsigned long result_type; unsigned long operator()(const T &x) const { return 0; } };\n"
+    "template <> struct hash<std::type_index> { typedef std::type_index argument_type; typedef unsigned long result_type; unsigned long operator()(const std::type_index &t) const { return t.hash_code(); } };\n"
     "namespace placeholders {\n"
     "integral_constant<int, 1> _1;\n"
     "integral_constant<int, 2> _2;\n"

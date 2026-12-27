@@ -580,6 +580,11 @@ static void lex_directive(LexFrame *f) {
             lex_push_frame(ecopy, ecopy, "", f->line);
             lex_frames[lex_nframes - 1].bol = true;
         }
+        if (!strcmp(hdr, "system_error") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {
+            char *fcopy = strdup(cf_prelude_functional);
+            lex_push_frame(fcopy, fcopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
         if (!strcmp(hdr, "typeindex") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {
             char *fcopy = strdup(cf_prelude_functional);
             lex_push_frame(fcopy, fcopy, "", f->line);
@@ -662,7 +667,7 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "ios") || !strcmp(hdr, "streambuf") ||
             !strcmp(hdr, "istream") || !strcmp(hdr, "ostream") ||
             !strcmp(hdr, "iostream") || !strcmp(hdr, "iomanip") ||
-            !strcmp(hdr, "random")) {
+            !strcmp(hdr, "random") || !strcmp(hdr, "system_error")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);
                 lex_push_frame(tcopy, tcopy, "", f->line);

@@ -8912,6 +8912,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "type_info") && !have_type) {
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = cpp_make_typeinfo_struct_for();
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "type_index") && !have_type) {
                 t = cpp_type_scalar(TY_VOID);
                 t.struct_id = cpp_make_typeinfo_struct_for();
