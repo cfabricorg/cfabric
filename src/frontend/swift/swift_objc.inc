@@ -749,7 +749,14 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "Data file access requires native macOS");
     if (data) sw_expect_sym(p, "(");
-    SwVal file = sw_file_argument(p, data ? "to" : "contentsOf", line);
+    int by_path = text && !data && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "contentsOfFile");
+    SwVal file;
+    if (by_path) {
+        sw_foundation_label(p, "contentsOfFile");
+        file = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    } else {
+        file = sw_file_argument(p, data ? "to" : "contentsOf", line);
+    }
     uint16_t options = sw_const(0);
     if (text) {
         if (data) {
@@ -773,7 +780,16 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", text && !data ? "NSString" : "NSData");
-    uint16_t args[] = {sw_foundation_url(p, file, line), text && !data ? sw_const(4) : options, sw_file_error_out(p)};
+    uint16_t url;
+    if (by_path) {
+        uint16_t path = sw_nsstring_object(p, file, line);
+        uint16_t nsurl = sw_objc_lookup(p, "objc_getClass", "NSURL");
+        url = sw_objc_send(p, "NSURL", "fileURLWithPath:", nsurl, &path, 1);
+        sw_objc_reference(p, path, 0);
+    } else {
+        url = sw_foundation_url(p, file, line);
+    }
+    uint16_t args[] = {url, text && !data ? sw_const(4) : options, sw_file_error_out(p)};
     if (data) {
         uint16_t bytes[] = {sw_packed_bytes(p, *data, 0, line), data->w[1]};
         uint16_t obj = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);

@@ -3948,7 +3948,8 @@ SwVal sw_primary(SwiftParser *p) {
             int sline = p->lex.t.line;
             SwLexer look = p->lex;
             sw_next(&look);
-            if (p->imports_foundation && look.t.kind == SW_ID && !strcmp(look.t.text, "contentsOf")) {
+            if (p->imports_foundation && look.t.kind == SW_ID &&
+                (!strcmp(look.t.text, "contentsOf") || !strcmp(look.t.text, "contentsOfFile"))) {
                 p->lex = look;
                 return sw_data_file(p, NULL, 1, sline);
             }
