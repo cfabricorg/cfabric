@@ -2479,8 +2479,6 @@ final class Pin: P {
 struct Page { let pin: Pin }
 """
     for statement in (
-        "let pins = [Page(pin: Pin())]",
-        "var pins: [Page] = []; pins.append(Page(pin: Pin()))",
         'let dict = ["key": Page(pin: Pin())]',
         "let p: Any = Pin()",
         "let p: P = Pin()",
@@ -7307,6 +7305,33 @@ print(row.at.timeIntervalSinceReferenceDate == 1.25, row.x == 2.5, row.pid == -7
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_managed_arrays():
+    source = r"""final class Pin {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print(n) }
+}
+struct Page { let pin: Pin }
+func pages() -> [Page] { return [Page(pin: Pin(1))] }
+func run() {
+    var a = pages()
+    let b = a
+    a.append(Page(pin: Pin(2)))
+    print(a.count, b.count)
+    a = []
+    print(b[0].pin.n + 9)
+}
+run()
+print(99)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 1\n2\n10\n1\n99\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10595,6 +10620,7 @@ def run_fast_tier(s2_cases):
     check_json_nested_custom()
     check_json_enum_decode()
     check_json_decoded_numbers()
+    check_managed_arrays()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

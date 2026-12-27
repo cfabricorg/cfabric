@@ -34,6 +34,13 @@ int sw_managed_type(SwiftParser *p, int type) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
     if (sw_objc_kind(t.kind)) return 1;
+    if (t.kind == SW_T_VALUE_ARRAY) {
+        if (p->checking_refs[type]) return 0;
+        p->checking_refs[type] = 1;
+        int managed = sw_managed_type(p, t.inner);
+        p->checking_refs[type] = 0;
+        return managed;
+    }
     if (t.kind == SW_T_CLASS) return p->classes[t.ref].deinit.name[0] != 0;
     if (t.kind == SW_T_PROTOCOL) {
         /* Parent constraints may still be pending during owner discovery. */
@@ -60,6 +67,17 @@ int sw_managed_type(SwiftParser *p, int type) {
 }
 
 enum SwOwnership { SW_RETAIN, SW_RELEASE, SW_TEMPORARY };
+
+/* A value-array snapshot owns one reference to each managed element.
+ * Share the traversal across bindings, including recursively nested arrays. */
+static void sw_array_refs(SwiftParser *p, int type, const uint16_t *words, int retain, int line) {
+    unsigned *id = &p->array_refs[retain][type];
+    if (!*id) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many array ownership helpers");
+        *id = g_cf.core_count++;
+    }
+    sw_call_raw(p, *id, words, 2, line);
+}
 
 static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwnership op, int line) {
     if (!p->has_deinit || type < 0) return 0;
@@ -111,11 +129,19 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
             managed |= sw_refs(p, sd->fields[i].type, words + sd->field_off[i], op, line);
         return managed;
     }
+    int array = t.kind == SW_T_VALUE_ARRAY;
+    if (array) {
+        if (!sw_managed_type(p, type)) return 0;
+        if (op != SW_TEMPORARY) {
+            sw_array_refs(p, type, words, op == SW_RETAIN, line);
+            return 1;
+        }
+    }
     SwClass *cd = NULL;
     if (t.kind == SW_T_CLASS) {
         cd = &p->classes[t.ref];
         if (!cd->deinit.name[0]) return 0;
-    } else if (!sw_objc_kind(t.kind)) return 0;
+    } else if (!array && !sw_objc_kind(t.kind)) return 0;
     if (op != SW_TEMPORARY) {
         sw_ref_change(p, cd, *words, op == SW_RETAIN, line);
         return 1;
@@ -126,11 +152,61 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
     if (scope->count == 32) sw_die(line, "too many temporary references in one statement");
     unsigned i = scope->count++;
     scope->classes[i] = cd;
+    scope->array_type[i] = array ? type : 0;
+    if (array) {
+        scope->array_count[i] = sw_new_slot(p->core);
+        sw_write_slot(scope->array_count[i], words[1]);
+    }
     scope->slots[i] = sw_new_slot(p->core);
     sw_write_slot(scope->slots[i], *words);
     sw_write_slot(scope->mask, sw_node(OP_OR, FLAG_PURE, 0, sw_read_slot(scope->mask),
                                        sw_const(1LL << i), WIRE_NONE, 0));
     return 1;
+}
+
+void sw_emit_array_refs(SwiftParser *p) {
+    IPCore *saved = p->core;
+    for (int retain = 0; retain <= 1; retain++) {
+        unsigned char emitted[SW_MAX_TYPES] = {0};
+        for (;;) {
+            int type = 0;
+            while (type < p->type_count && (!p->array_refs[retain][type] || emitted[type])) type++;
+            if (type == p->type_count) break;
+            emitted[type] = 1;
+            int elem = p->types[type].inner;
+            int stride = sw_type_nvals(p, elem);
+            IPCore *core = &g_cf.cores[p->array_refs[retain][type]];
+            cf_reset_core(core);
+            snprintf(core->name, sizeof(core->name), "__swift_array_%s_%d", retain ? "retain" : "release", type);
+            core->is_static = core->is_defined = true;
+            core->ret_type = (CType){.base = TY_I64};
+            core->num_params = 2;
+            core->param_offset = cf_reserve_param_types(2);
+            for (int j = 0; j < 2; j++) {
+                g_cf.param_types[core->param_offset+j] = (CType){.base = TY_I64};
+                (void)sw_new_slot(core);
+            }
+            p->core = core;
+            core->start_node = g_cf.node_count;
+            uint32_t loop = cf_new_label(0), done = cf_new_label(0);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+            uint16_t count = sw_read_slot(1);
+            sw_node(OP_BRZ, 0, 0, count, WIRE_NONE, WIRE_NONE, done);
+            uint16_t i = sw_node(OP_SUB, FLAG_PURE, 0, count, sw_const(1), WIRE_NONE, 0);
+            sw_write_slot(1, i);
+            uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
+            uint16_t addr = sw_array_elem_addr(p, sw_read_slot(0), offset, 0);
+            uint16_t words[SW_MAX_WIRES];
+            for (int j = 0; j < stride; j++)
+                words[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, j*8);
+            sw_refs(p, elem, words, retain ? SW_RETAIN : SW_RELEASE, 0);
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+            core->end_node = g_cf.node_count;
+        }
+    }
+    p->core = saved;
 }
 
 /* Read the displaced value after RHS evaluation. Publish all new words
@@ -177,7 +253,10 @@ static void sw_release_temps(SwiftParser *p, SwCleanup *scope, int line) {
         uint16_t live = sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(scope->mask),
                                 sw_const(1LL << i), WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, live, WIRE_NONE, WIRE_NONE, done);
-        sw_ref_change(p, scope->classes[i], sw_read_slot(scope->slots[i]), 0, line);
+        if (scope->array_type[i]) {
+            uint16_t words[] = {sw_read_slot(scope->slots[i]), sw_read_slot(scope->array_count[i])};
+            sw_array_refs(p, scope->array_type[i], words, 0, line);
+        } else sw_ref_change(p, scope->classes[i], sw_read_slot(scope->slots[i]), 0, line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     }
     if (scope->count) sw_write_slot(scope->mask, sw_const(0));

@@ -527,6 +527,8 @@ typedef struct SwCleanup {
     unsigned mask, count;
     unsigned slots[32];
     SwClass *classes[32];
+    int array_type[32];
+    unsigned array_count[32];
 } SwCleanup;
 
 typedef struct {
@@ -608,6 +610,8 @@ typedef struct {
     int type_count;
     int pending_dict_line[SW_MAX_TYPES];
     unsigned decode_core[SW_MAX_TYPES];
+    unsigned array_refs[2][SW_MAX_TYPES];
+    unsigned char checking_refs[SW_MAX_TYPES];
     int equality_core[SW_MAX_TYPES]; /* 0 unused, -1 expanding, positive core ID */
     int equality_count, pending_equality[SW_MAX_TYPES];
     SwType types[SW_MAX_TYPES];
@@ -1097,6 +1101,7 @@ SwVal sw_option_value(SwiftParser *p, int type, uint16_t bits, int line);
 void sw_release_locals(SwiftParser *p, unsigned first, int line);
 void sw_cleanup_begin(SwiftParser *p, SwCleanup *scope);
 void sw_cleanup_end(SwiftParser *p, SwCleanup *scope, int line);
+void sw_emit_array_refs(SwiftParser *p);
 int sw_managed_type(SwiftParser *p, int type);
 void sw_owned_result(SwiftParser *p, SwVal value, int line);
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);

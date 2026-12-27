@@ -2209,8 +2209,6 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
             item = sw_convert(p, item, p->types[context].inner, line);
         if (item.type < 0) sw_die(line, "array element needs a concrete type");
         if (n && item.type != items[0].type) sw_die(line, "array elements have different types");
-        if (sw_managed_type(p, item.type))
-            sw_die(line, "collection elements with managed references are unsupported");
         items[n++] = sw_copy_aggregate_field(p, item, item.type, line);
         if (!sw_accept_sym(p, ",") || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))) break;
     }

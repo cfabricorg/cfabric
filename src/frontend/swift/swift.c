@@ -328,6 +328,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     sw_emit_json_decoders(&p);
     sw_emit_equalities(&p);
     sw_emit_json_encoders(&p);
+    sw_emit_array_refs(&p);
     sw_emit_task_key(&p);
     sw_emit_cap_bodies(&p);
 
