@@ -130,7 +130,7 @@ struct CppExpr {
 enum CppStmtKind {
     CS_BLOCK, CS_DECL, CS_EXPR, CS_IF, CS_WHILE, CS_DO, CS_FOR,
     CS_SWITCH, CS_CASE, CS_BREAK, CS_CONTINUE, CS_RETURN, CS_EMPTY,
-    CS_LABEL, CS_USING
+    CS_LABEL, CS_USING, CS_GOTO
 };
 
 typedef struct CppStmt CppStmt;

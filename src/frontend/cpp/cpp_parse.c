@@ -2856,12 +2856,24 @@ static CppStmt *parse_stmt(void) {
             expect(TOP_SEMI, "';' after using directive/declaration");
             return s;
         }
-        if (!strcmp(w, "goto")) cpp_die(line, "'goto' is not supported yet");
+        if (!strcmp(w, "goto")) {
+            advance();
+            CppStmt *s = new_stmt(CS_GOTO, line);
+            if (cur()->kind != TOP_IDENT) cpp_die(line, "expected label name after 'goto'");
+            snprintf(s->label, sizeof(s->label), "%s", cur()->text);
+            advance();
+            expect(TOP_SEMI, "';' after goto");
+            return s;
+        }
         if (!strcmp(w, "try")) cpp_die(line, "'try'/'catch' (exceptions) are not supported yet");
         if (!strcmp(w, "throw")) cpp_die(line, "'throw' (exceptions) are not supported yet");
         /* label: name ':' (but not '::' and not a declaration) */
         if (tok_at(1)->kind == TOP_COLON && !typedef_find_scoped(w) && !is_type_start_word(w)) {
-            cpp_die(line, "labels/'goto' are not supported yet");
+            CppStmt *s = new_stmt(CS_LABEL, line);
+            snprintf(s->label, sizeof(s->label), "%s", w);
+            advance();
+            advance();
+            return s;
         }
         if (is_decl_start()) {
             CppStmt *s = new_stmt(CS_DECL, line);

@@ -33,6 +33,9 @@ static int nvars;
 static int scope_base[128];
 static int nscopes;
 static CppType cur_ret;
+static char fn_label_names[256][128];
+static uint32_t fn_label_ids[256];
+static int fn_nlabels;
 static bool cur_has_out;
 static bool cur_core_uses_vector;
 static int cur_fn_ns;
@@ -4280,8 +4283,24 @@ static void lower_stmt(CppStmt *s) {
         }
         return;
     }
-    case CS_LABEL:
+    case CS_LABEL: {
+        for (int i = 0; i < fn_nlabels; i++)
+            if (!strcmp(fn_label_names[i], s->label)) {
+                emit_label(fn_label_ids[i]);
+                return;
+            }
+        cpp_die(s->line, "internal: label '%s' was not registered", s->label);
         return;
+    }
+    case CS_GOTO: {
+        for (int i = 0; i < fn_nlabels; i++)
+            if (!strcmp(fn_label_names[i], s->label)) {
+                emit_jump(fn_label_ids[i]);
+                return;
+            }
+        cpp_die(s->line, "goto to unknown label '%s'", s->label);
+        return;
+    }
     default:
         cpp_die(s->line, "unsupported statement");
     }
@@ -4377,6 +4396,22 @@ static void register_function_core(CppFunction *fn) {
     }
 }
 
+static void collect_labels(CppStmt *s) {
+    if (!s) return;
+    if (s->kind == CS_LABEL && s->label[0] && fn_nlabels < 256) {
+        for (int i = 0; i < fn_nlabels; i++)
+            if (!strcmp(fn_label_names[i], s->label)) return;
+        snprintf(fn_label_names[fn_nlabels], sizeof(fn_label_names[0]), "%s", s->label);
+        fn_label_ids[fn_nlabels] = cf_new_label(s->line);
+        fn_nlabels++;
+        return;
+    }
+    for (int i = 0; i < s->nbody; i++) collect_labels(s->body[i]);
+    collect_labels(s->s1);
+    collect_labels(s->s2);
+    collect_labels(s->s3);
+}
+
 static void lower_function(CppFunction *fn) {
     IPCore *c = &g_cf.cores[fn->core];
     core = c;
@@ -4410,6 +4445,8 @@ static void lower_function(CppFunction *fn) {
     nbreak_stack = 0;
     ncontinue_stack = 0;
     push_global_vars();
+    fn_nlabels = 0;
+    collect_labels(fn->body);
     scope_push();
     /* parameter flops first: slot index == core parameter index
      * (hidden return slot, when present, is core parameter 0) */
