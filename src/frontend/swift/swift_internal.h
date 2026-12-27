@@ -1068,7 +1068,7 @@ SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line);
 int sw_collection_element(SwiftParser *p, int type);
 uint16_t sw_sequence_address(SwiftParser *p, SwVal v, uint16_t index, int width, int line);
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int line);
-typedef enum { SW_MAP, SW_MAP_VALUES, SW_FLAT_MAP, SW_COMPACT_MAP, SW_FILTER, SW_LAZY_FILTER, SW_REMOVE_WHERE, SW_FIRST_INDEX, SW_LAST_INDEX, SW_ALL_SATISFY, SW_REDUCE } SwTransform;
+typedef enum { SW_MAP, SW_MAP_VALUES, SW_FLAT_MAP, SW_COMPACT_MAP, SW_FILTER, SW_LAZY_FILTER, SW_REMOVE_WHERE, SW_FIRST_INDEX, SW_LAST_INDEX, SW_ALL_SATISFY, SW_REDUCE, SW_FOR_EACH } SwTransform;
 SwVal sw_transform_statements(SwiftParser *p, int declared, int elem, int compact, int line);
 SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int compact, int line);
 uint16_t sw_character_predicate(SwiftParser *p, SwVal item, int line);

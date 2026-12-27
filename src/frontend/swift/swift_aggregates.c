@@ -2064,7 +2064,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     unsigned index = sw_new_slot(p->core), count = 0, base = 0;
     uint16_t last = reverse ? sw_node(OP_SUB, FLAG_PURE, 0, input.w[1], sw_const(1), WIRE_NONE, 0) : sw_const(0);
     sw_write_slot(index, last);
-    if (!search && op != SW_REDUCE) {
+    if (!search && op != SW_REDUCE && op != SW_FOR_EACH) {
         count = sw_new_slot(p->core);
         base = sw_new_slot(p->core);
         sw_write_slot(count, sw_const(0));
@@ -2161,7 +2161,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     }
     for (unsigned k = visible; k < saved; k++) p->vars[k].name[0] = hidden[k];
     if (parens) sw_expect_sym(p, ")");
-    if (search || op == SW_REDUCE) {
+    if (search || op == SW_REDUCE || op == SW_FOR_EACH) {
         if (op == SW_REDUCE) {
             value = sw_convert(p, value, accumulator, line);
             sw_write_slot(result, value.w[0]);
@@ -2189,6 +2189,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_write_slot(index, text ? after : sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        if (op == SW_FOR_EACH) return sw_void_value();
         if (op == SW_REDUCE)
             return (SwVal){.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
         uint16_t pos = sw_read_slot(index);
@@ -2837,6 +2838,7 @@ SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
         sw_lv_store_value(p, dict, merged, line);
         return sw_void_value();
     }
+    if (!strcmp(name, "forEach")) return sw_array_transform(p, dict, SW_FOR_EACH, line);
     if (!strcmp(name, "mapValues")) return sw_array_transform(p, dict, SW_MAP_VALUES, line);
     if (!strcmp(name, "filter")) return sw_array_transform(p, dict, SW_FILTER, line);
     if (!strcmp(name, "map")) return sw_array_transform(p, dict, SW_MAP, line);
