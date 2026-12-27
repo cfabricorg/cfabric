@@ -7279,33 +7279,35 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line)
         if (!nested) sw_expect_sym(p, "{");
     } else sw_expect_sym(p, ":");
     int missing = yes.type == SW_TYPE_NIL;
-    if (!missing && yes.type < 0) sw_die(line, "expected a value in ternary expression");
-    uint32_t none = missing ? cf_new_label(line) : end;
+    int empty = yes.type == SW_TYPE_EMPTY_ARRAY || yes.type == SW_TYPE_EMPTY_DICT;
+    int deferred = missing || empty;
+    if (!deferred && yes.type < 0) sw_die(line, "expected a value in ternary expression");
+    uint32_t fallback = deferred ? cf_new_label(line) : end;
     sw_write_slot(present, sw_const(!missing));
-    for (int i = 0; i < yes.n && !missing; i++) {
+    for (int i = 0; i < yes.n && !deferred; i++) {
         slots[i] = sw_new_slot(p->core);
         sw_write_slot(slots[i], yes.w[i]);
     }
     if (block) {
-        if (!missing && sw_managed_type(p, yes.type)) {
+        if (!deferred && sw_managed_type(p, yes.type)) {
             sw_retain_value(p, yes, line);
             sw_owned_result(p, yes, line);
         }
         sw_release_locals(p, saved, line);
         p->var_count = saved;
     }
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fallback);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, otherwise);
     SwVal no = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
     if (block && !nested) sw_expect_sym(p, "}");
-    int type = missing ? no.type : yes.type;
+    int type = deferred ? no.type : yes.type;
     if (type < 0) sw_die(line, "cannot infer ternary result type");
     int optional = missing || no.type == SW_TYPE_NIL;
-    int wrap_yes = !missing && sw_is_optional(p, no.type) && p->types[no.type].inner == type;
+    int wrap_yes = !deferred && sw_is_optional(p, no.type) && p->types[no.type].inner == type;
     int promote = wrap_yes || (optional && !sw_is_optional(p, type));
     int n = sw_type_nvals(p, type);
     if (n + promote > SW_MAX_WIRES) sw_die(line, "ternary result exceeds wire limit");
-    if (missing) {
+    if (deferred) {
         for (int i = 0; i < n; i++) slots[i] = sw_new_slot(p->core);
     }
     if (wrap_yes) {
@@ -7316,11 +7318,15 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line)
         no = sw_convert(p, no, type, line);
         for (int i = 0; i < n; i++) sw_write_slot(slots[i], no.w[i]);
     }
-    if (missing) {
+    if (deferred) {
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fallback);
     }
-    if (optional)
+    if (empty) {
+        SwVal literal = sw_convert(p, yes, type, line);
+        if (literal.n != n) sw_die(line, "empty literal has the wrong ternary result shape");
+        for (int i = 0; i < n; i++) sw_write_slot(slots[i], literal.w[i]);
+    } else if (optional)
         for (int i = 0; i < n; i++) sw_write_slot(slots[i], sw_const(0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
     SwVal result = {.type = type, .n = n + promote};
