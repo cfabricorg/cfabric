@@ -84,6 +84,8 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
 static int tpl_active_count;
 static char tpl_active_names[16][128];
 static bool tpl_active_is_value[16];
+static int make_complex_struct(CppType elem);
+static CppType parse_tpl_component_type(int line);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
 /* true when the (last segment of) name is an active value template
@@ -628,6 +630,17 @@ static CppExpr *parse_primary(void) {
         e->is_float = true;
         e->type = cpp_type_scalar(TY_F64);
         advance();
+        if (t->imag_lit) {
+            /* GNU imaginary constant: complex value with zero real part */
+            CppExpr *ce = new_expr(CE_CAST, line);
+            ce->extra = 2; /* imaginary-literal marker */
+            ce->a = e;
+            CppType ct = cpp_type_scalar(TY_VOID);
+            ct.struct_id = make_complex_struct(cpp_type_scalar(TY_F64));
+            ct.template_param = -1;
+            ce->type = ct;
+            return ce;
+        }
         return e;
     }
     if (t->kind == TOP_CHAR) {
@@ -1231,6 +1244,12 @@ static CppExpr *parse_unary_expr(void) {
         e->a = parse_unary_expr();
         return e;
     }
+    if (is_ident("__real__") || is_ident("__imag__")) {
+        CppExpr *e = new_expr(!strcmp(t->text, "__real__") ? CE_REALPART : CE_IMAGPART, line);
+        advance();
+        e->a = parse_unary_expr();
+        return e;
+    }
     if (is_ident("new")) {
         advance();
         CppExpr *e = new_expr(CE_NEW, line);
@@ -1459,6 +1478,7 @@ static bool is_type_start_word(const char *s) {
         "const", "constexpr", "static", "typedef", "extern", "inline",
         "virtual", "friend", "mutable", "volatile", "register", "auto", "explicit",
         "struct", "union", "enum", "class", "typename", "thread_local",
+        "_Complex", "__complex__",
         "_Thread_local", "__thread", NULL
     };
     for (int i = 0; words[i]; i++)
@@ -1714,11 +1734,7 @@ static int make_reviter_struct(CppType elem);
 static CppType parse_vector_type(void) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after 'vector'");
-    SpecFlags flags;
-    memset(&flags, 0, sizeof(flags));
-    bool defined = false;
-    CppType elem = parse_decl_type(&flags, &defined);
-    while (accept(TOP_STAR)) elem.ptr++;
+    CppType elem = parse_tpl_component_type(line);
     if (accept(TOP_LAND)) { elem.is_ref = 1; elem.ref_kind = 2; } else if (accept(TOP_AMP)) { elem.is_ref = 1; elem.ref_kind = 1; }
     if (elem.base == 0xFFFE)
         cpp_die(line, "vector of this element type is not supported yet");
@@ -1816,6 +1832,59 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
     s->size = 24;
     register_struct_ir(s);
     return id;
+}
+
+/* builtin std::complex<T> / _Complex T: { T re; T im; } */
+static int make_complex_struct(CppType elem) {
+    char k1[128], name[320];
+    elem_key(&elem, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_complex_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->is_complex = true;
+    s->vec_elem = elem;
+    const char *fnames[2] = {"re", "im"};
+    uint32_t off = 0, maxal = 1;
+    s->nfields = 2;
+    for (int i = 0; i < 2; i++) {
+        CppField *f = &s->fields[i];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", fnames[i]);
+        f->type = elem;
+        f->size = cpp_type_size(&elem);
+        uint32_t al = cpp_type_align(&elem);
+        if (al > maxal) maxal = al;
+        off = align_up(off, al);
+        f->offset = off;
+        off += f->size;
+    }
+    s->align = maxal;
+    s->size = align_up(off, maxal);
+    register_struct_ir(s);
+    return id;
+}
+
+int cpp_make_complex_struct_for(CppType elem) { return make_complex_struct(elem); }
+
+static CppType parse_complex_type(void) {
+    int line = cur()->line;
+    /* cursor at '<' (name already consumed), consumed by caller convention */
+    expect(TOP_LT, "'<' after complex name");
+    SpecFlags flags;
+    memset(&flags, 0, sizeof(flags));
+    bool defined = false;
+    CppType elem = parse_decl_type(&flags, &defined);
+    while (accept(TOP_STAR)) elem.ptr++;
+    if (elem.base == 0xFFFE)
+        cpp_die(line, "complex of this element type is not supported yet");
+    if (!accept_gt()) cpp_die(line, "expected '>' after complex element type");
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_complex_struct(elem);
+    t.template_param = -1;
+    return t;
 }
 
 static int make_pair_struct(CppType first, CppType second) {
@@ -2676,7 +2745,7 @@ static CppType parse_array_type(void) {
 static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
         "vector", "string", "wstring", "basic_string", "map", "set", "unordered_map",
-        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair",
+        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair", "complex",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
@@ -3872,6 +3941,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     int nsigned = 0; /* -1 unsigned, 1 signed, 0 unspecified */
     int nlong = 0;
     bool shorts = false, ints = false, chars = false, floats = false, doubles = false;
+    bool want_complex = false;
     for (;;) {
         if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
             skip_attribute_spec();
@@ -3921,6 +3991,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             continue;
         }
         if (!strcmp(w, "extern") || !strcmp(w, "inline")) {
+            advance();
+            seen = true;
+            continue;
+        }
+        if (!strcmp(w, "_Complex") || !strcmp(w, "__complex__")) {
+            want_complex = true;
             advance();
             seen = true;
             continue;
@@ -4141,6 +4217,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (!strcmp(sub, "bitset") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_bitset_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "complex") && cur()->kind == TOP_LT && !have_type) {
+                t = parse_complex_type();
                 seen = true;
                 have_type = true;
                 continue;
@@ -4411,6 +4493,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (is_stl && !strcmp(w, "complex") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_complex_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (is_stl && !strcmp(w, "pair") && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 t = parse_pair_type();
@@ -4503,6 +4592,18 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         else if (ints || nsigned != 0) t.base = nsigned < 0 ? TY_U32 : TY_I32;
         /* plain void stays TY_VOID unless contradicted above */
         if (t.base == TY_VOID && (ints || chars)) t.base = TY_I32;
+    }
+    if (want_complex && t.struct_id < 0 && t.base != TY_VOID) {
+        CppType et = t;
+        et.ptr = 0;
+        et.is_ref = 0;
+        et.ref_kind = 0;
+        et.template_param = -1;
+        CppType ct = cpp_type_scalar(TY_VOID);
+        ct.struct_id = make_complex_struct(et);
+        ct.template_param = -1;
+        ct.is_const = t.is_const;
+        t = ct;
     }
     return t;
 }

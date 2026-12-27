@@ -7994,6 +7994,44 @@ static CppValue lower_call(CppExpr *e) {
             TU->structs[sid].is_map || TU->structs[sid].is_forward_list) {
             return lower_seq_method_call(sid, addr, mname, e->args, e->nargs, e->line);
         }
+        if (TU->structs[sid].is_complex) {
+            CppStruct *csx = &TU->structs[sid];
+            CppType elem = csx->vec_elem;
+            if ((!strcmp(mname, "real") || !strcmp(mname, "imag")) && e->nargs == 0) {
+                uint32_t foff = csx->fields[!strcmp(mname, "real") ? 0 : 1].offset;
+                return make_lvalue(add_off(addr, (int32_t)foff), elem);
+            }
+            if (!strcmp(mname, "conj") && e->nargs == 0) {
+                uint32_t sz = cpp_type_size(&elem) * 2;
+                uint32_t toff = stack_alloc(sz ? sz : 16, cpp_type_align(&elem));
+                uint16_t taddr = stack_addr(toff);
+                zero_fill(taddr, sz, e->line);
+                store_at(add_off(taddr, (int32_t)csx->fields[0].offset), &elem, 0,
+                         load_at(add_off(addr, (int32_t)csx->fields[0].offset), &elem, 0));
+                CppType dt4;
+                uint16_t imw = load_at(add_off(addr, (int32_t)csx->fields[1].offset), &elem, 0);
+                uint16_t nim = type_is_float(&elem)
+                    ? binop_wire(TOP_MINUS, elem.base == TY_F32 ? const_f32(0.0f) : const_f64(0.0),
+                                 &elem, imw, &elem, &dt4, e->line)
+                    : binop_wire(TOP_MINUS, const_int(0), &elem, imw, &elem, &dt4, e->line);
+                store_at(add_off(taddr, (int32_t)csx->fields[1].offset), &elem, 0, nim);
+                CppType rt4 = cpp_type_scalar(TY_VOID);
+                rt4.struct_id = sid;
+                rt4.template_param = -1;
+                return make_value(taddr, rt4);
+            }
+            if (!strcmp(mname, "norm") && e->nargs == 0) {
+                CppType dt5;
+                uint16_t rw = load_at(add_off(addr, (int32_t)csx->fields[0].offset), &elem, 0);
+                uint16_t iw = load_at(add_off(addr, (int32_t)csx->fields[1].offset), &elem, 0);
+                uint16_t rr = binop_wire(TOP_STAR, rw, &elem, rw, &elem, &dt5, e->line);
+                uint16_t ii = binop_wire(TOP_STAR, iw, &elem, iw, &elem, &dt5, e->line);
+                CppType rt5;
+                uint16_t sw = binop_wire(TOP_PLUS, rr, &elem, ii, &elem, &rt5, e->line);
+                return make_value(sw, elem);
+            }
+            cpp_die(e->line, "unsupported complex member '%s'", mname);
+        }
         if (TU->structs[sid].is_array) {
             resolve_array_struct_dims(sid, e->line, true);
             CppType *elem = &TU->structs[sid].vec_elem;
@@ -9236,6 +9274,97 @@ static CppValue probe_expr_type(CppExpr *sub) {
     return v;
 }
 
+extern int cpp_make_complex_struct_for(CppType elem);
+static int make_complex_sid_for(CppType e) { return cpp_make_complex_struct_for(e); }
+
+/* ---- builtin complex arithmetic ---- */
+static bool type_is_complex_t(const CppType *t) {
+    return t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 && !t->is_ref &&
+           TU->structs[t->struct_id].is_complex;
+}
+
+static void complex_parts(CppValue v, CppType *elem, uint16_t *re, uint16_t *im, int line) {
+    if (type_is_complex_t(&v.type)) {
+        CppStruct *s = &TU->structs[v.type.struct_id];
+        uint16_t addr = v.lvalue ? v.addr : v.wire;
+        *elem = s->vec_elem;
+        *re = load_at(add_off(addr, (int32_t)s->fields[0].offset), elem, 0);
+        *im = load_at(add_off(addr, (int32_t)s->fields[1].offset), elem, 0);
+    } else {
+        *elem = v.type;
+        elem->is_ref = 0;
+        elem->ref_kind = 0;
+        *re = convert_wire(rvalue_of(v), &v.type, elem, line);
+        *im = (elem->base == TY_F32) ? const_f32(0.0f)
+              : type_is_float(elem) ? const_f64(0.0) : const_int(0);
+    }
+}
+
+static uint16_t complex_binop_wire(int op, uint16_t lw, const CppType *lt,
+                                   uint16_t rw, const CppType *rt,
+                                   CppType *result_type, int line) {
+    return binop_wire(op, lw, lt, rw, rt, result_type, line);
+}
+
+static CppValue lower_complex_binop(CppExpr *e, CppValue vl, CppValue vr) {
+    CppType elem = vl.type;
+    uint16_t lre, lim, rre, rim;
+    complex_parts(vl, &elem, &lre, &lim, e->line);
+    CppType elemr = elem;
+    complex_parts(vr, &elemr, &rre, &rim, e->line);
+    /* promote float/int mix through the complex element type */
+    if (type_is_complex_t(&vl.type)) elem = TU->structs[vl.type.struct_id].vec_elem;
+    else if (type_is_complex_t(&vr.type)) elem = TU->structs[vr.type.struct_id].vec_elem;
+    if (e->op == TOP_EQ || e->op == TOP_NE) {
+        CppType bt = cpp_type_scalar(TY_BOOL);
+        CppType dt;
+        uint16_t eqre = complex_binop_wire(TOP_EQ, lre, &elem, rre, &elem, &dt, e->line);
+        uint16_t eqim = complex_binop_wire(TOP_EQ, lim, &elem, rim, &elem, &dt, e->line);
+        uint16_t both = node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eqre, eqim, 0);
+        uint16_t out = both;
+        if (e->op == TOP_NE)
+            out = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, both, const_int(0), 0);
+        return make_value(out, bt);
+    }
+    uint32_t sz = cpp_type_size(&elem) * 2;
+    uint32_t off = stack_alloc(sz ? sz : 16, cpp_type_align(&elem));
+    uint16_t addr = stack_addr(off);
+    zero_fill(addr, sz, e->line);
+    CppStruct *cs = &TU->structs[make_complex_sid_for(elem)];
+    uint32_t reoff = cs->fields[0].offset, imoff = cs->fields[1].offset;
+    uint16_t wre, wim;
+    CppType dt;
+    if (e->op == TOP_PLUS || e->op == TOP_MINUS) {
+        wre = complex_binop_wire(e->op, lre, &elem, rre, &elem, &dt, e->line);
+        wim = complex_binop_wire(e->op, lim, &elem, rim, &elem, &dt, e->line);
+    } else if (e->op == TOP_STAR) {
+        uint16_t ac = complex_binop_wire(TOP_STAR, lre, &elem, rre, &elem, &dt, e->line);
+        uint16_t bd = complex_binop_wire(TOP_STAR, lim, &elem, rim, &elem, &dt, e->line);
+        uint16_t ad = complex_binop_wire(TOP_STAR, lre, &elem, rim, &elem, &dt, e->line);
+        uint16_t bc = complex_binop_wire(TOP_STAR, lim, &elem, rre, &elem, &dt, e->line);
+        wre = complex_binop_wire(TOP_MINUS, ac, &elem, bd, &elem, &dt, e->line);
+        wim = complex_binop_wire(TOP_PLUS, ad, &elem, bc, &elem, &dt, e->line);
+    } else { /* TOP_SLASH */
+        uint16_t ac = complex_binop_wire(TOP_STAR, lre, &elem, rre, &elem, &dt, e->line);
+        uint16_t bd = complex_binop_wire(TOP_STAR, lim, &elem, rim, &elem, &dt, e->line);
+        uint16_t ad = complex_binop_wire(TOP_STAR, lre, &elem, rim, &elem, &dt, e->line);
+        uint16_t bc = complex_binop_wire(TOP_STAR, lim, &elem, rre, &elem, &dt, e->line);
+        uint16_t cc = complex_binop_wire(TOP_STAR, rre, &elem, rre, &elem, &dt, e->line);
+        uint16_t dd = complex_binop_wire(TOP_STAR, rim, &elem, rim, &elem, &dt, e->line);
+        uint16_t den = complex_binop_wire(TOP_PLUS, cc, &elem, dd, &elem, &dt, e->line);
+        uint16_t numre = complex_binop_wire(TOP_PLUS, ac, &elem, bd, &elem, &dt, e->line);
+        uint16_t numim = complex_binop_wire(TOP_MINUS, bc, &elem, ad, &elem, &dt, e->line);
+        wre = complex_binop_wire(TOP_SLASH, numre, &elem, den, &elem, &dt, e->line);
+        wim = complex_binop_wire(TOP_SLASH, numim, &elem, den, &elem, &dt, e->line);
+    }
+    store_at(add_off(addr, (int32_t)reoff), &elem, 0, wre);
+    store_at(add_off(addr, (int32_t)imoff), &elem, 0, wim);
+    CppType rt2 = cpp_type_scalar(TY_VOID);
+    rt2.struct_id = make_complex_sid_for(elem);
+    rt2.template_param = -1;
+    return make_value(addr, rt2);
+}
+
 static CppValue lower_expr(CppExpr *e) {
     if (!e) return make_value(const_int(0), cpp_type_scalar(TY_I64));
     switch (e->kind) {
@@ -9329,6 +9458,22 @@ static CppValue lower_expr(CppExpr *e) {
         if (e->op == TOP_COMMA) {
             (void)lower_expr(e->a);
             return lower_expr(e->b);
+        }
+        if (e->op == TOP_PLUS || e->op == TOP_MINUS || e->op == TOP_STAR ||
+            e->op == TOP_SLASH || e->op == TOP_EQ || e->op == TOP_NE) {
+            CppValue pl = probe_expr_type(e->a);
+            CppValue pr = probe_expr_type(e->b);
+            if (type_is_complex_t(&pl.type) || type_is_complex_t(&pr.type)) {
+                if (noemit > 0) {
+                    CppType rt9 = (e->op == TOP_EQ || e->op == TOP_NE)
+                        ? cpp_type_scalar(TY_BOOL)
+                        : (type_is_complex_t(&pl.type) ? pl.type : pr.type);
+                    return make_value(WIRE_NONE, rt9);
+                }
+                CppValue vl = lower_expr(e->a);
+                CppValue vr = lower_expr(e->b);
+                return lower_complex_binop(e, vl, vr);
+            }
         }
         {
             const char *sym = binop_symbol(e->op);
@@ -9655,6 +9800,33 @@ static CppValue lower_expr(CppExpr *e) {
                 return lower_bitset_method_call(pv.type.struct_id,
                                                 lv.lvalue ? lv.addr : lv.wire,
                                                 "operator~", NULL, 0, e->line);
+            }
+            if (type_is_complex_t(&pv.type) &&
+                (e->op == TOP_MINUS || e->op == TOP_PLUS)) {
+                CppValue ov = lower_expr(e->a);
+                CppType elem = TU->structs[pv.type.struct_id].vec_elem;
+                uint16_t ore, oim;
+                complex_parts(ov, &elem, &ore, &oim, e->line);
+                if (e->op == TOP_PLUS) return ov;
+                uint32_t sz = cpp_type_size(&elem) * 2;
+                uint32_t noff = stack_alloc(sz ? sz : 16, cpp_type_align(&elem));
+                uint16_t naddr = stack_addr(noff);
+                zero_fill(naddr, sz, e->line);
+                CppType cpt3 = cpp_type_scalar(TY_F64);
+                CppType dt3;
+                uint16_t nre = binop_wire(TOP_MINUS, const_f64(0), &cpt3, ore, &elem, &dt3, e->line);
+                uint16_t nim = binop_wire(TOP_MINUS, const_f64(0), &cpt3, oim, &elem, &dt3, e->line);
+                if (elem.base == TY_F32) {
+                    nre = binop_wire(TOP_MINUS, const_f32(0.0f), &elem, ore, &elem, &dt3, e->line);
+                    nim = binop_wire(TOP_MINUS, const_f32(0.0f), &elem, oim, &elem, &dt3, e->line);
+                } else if (!type_is_float(&elem)) {
+                    nre = binop_wire(TOP_MINUS, const_int(0), &elem, ore, &elem, &dt3, e->line);
+                    nim = binop_wire(TOP_MINUS, const_int(0), &elem, oim, &elem, &dt3, e->line);
+                }
+                CppStruct *ncs = &TU->structs[pv.type.struct_id];
+                store_at(add_off(naddr, (int32_t)ncs->fields[0].offset), &elem, 0, nre);
+                store_at(add_off(naddr, (int32_t)ncs->fields[1].offset), &elem, 0, nim);
+                return make_value(naddr, pv.type);
             }
             if (type_is_class(&pv.type)) {
                 const char *opname =
@@ -10183,6 +10355,23 @@ static CppValue lower_expr(CppExpr *e) {
                 (void)call_method_fn(ctor, addr, cargs, ncargs, e->line);
                 return make_value(addr, e->type);
             }
+            if (TU->structs[e->type.struct_id].is_complex) {
+                CppStruct *xs = &TU->structs[e->type.struct_id];
+                if (e->extra == 2) {
+                    /* imaginary literal: re = 0, im = arg */
+                    if (ncargs >= 1)
+                        seq_store_field_init(add_off(addr, (int32_t)xs->fields[1].offset),
+                                             &xs->fields[1].type, cargs[0], e->line);
+                } else {
+                    if (ncargs >= 1)
+                        seq_store_field_init(add_off(addr, (int32_t)xs->fields[0].offset),
+                                             &xs->fields[0].type, cargs[0], e->line);
+                    if (ncargs >= 2)
+                        seq_store_field_init(add_off(addr, (int32_t)xs->fields[1].offset),
+                                             &xs->fields[1].type, cargs[1], e->line);
+                }
+                return make_value(addr, e->type);
+            }
             if (TU->structs[e->type.struct_id].is_pair ||
                 TU->structs[e->type.struct_id].is_tuple) {
                 CppStruct *ps = &TU->structs[e->type.struct_id];
@@ -10231,6 +10420,26 @@ static CppValue lower_expr(CppExpr *e) {
             t = decay_type(&t);
         }
         return make_value(convert_wire(rvalue_of(v), &v.type, &t, e->line), t);
+    }
+    case CE_REALPART:
+    case CE_IMAGPART: {
+        CppValue ov = lower_expr(e->a);
+        bool real = e->kind == CE_REALPART;
+        if (type_is_complex_t(&ov.type)) {
+            CppStruct *cs9 = &TU->structs[ov.type.struct_id];
+            CppType elem = cs9->vec_elem;
+            uint16_t oaddr = ov.lvalue ? ov.addr : ov.wire;
+            uint32_t foff = cs9->fields[real ? 0 : 1].offset;
+            return make_value(load_at(add_off(oaddr, (int32_t)foff), &elem, 0), elem);
+        }
+        if (real) return ov;
+        {
+            CppType zt = ov.type;
+            zt.is_ref = 0;
+            zt.ref_kind = 0;
+            uint16_t zw = type_is_float(&zt) ? const_f64(0.0) : const_int(0);
+            return make_value(convert_wire(zw, &zt, &zt, e->line), zt);
+        }
     }
     case CE_SIZEOF: {
         uint32_t sz;

@@ -1096,13 +1096,21 @@ CppTok cpp_next_token(void) {
                                        *f->p == 'L' || *f->p == 'f' || *f->p == 'F');
                  si++)
                 f->p++;
+            bool imag_lit = false;
+            if (*f->p == 'i' || *f->p == 'I' || *f->p == 'j' || *f->p == 'J') {
+                imag_lit = true;
+                f->p++;
+                while (*f->p == 'f' || *f->p == 'F' || *f->p == 'l' || *f->p == 'L')
+                    f->p++;
+            }
             char buf[128];
             size_t blen = 0;
             for (const char *sp = start; sp < f->p && blen < sizeof(buf) - 1; sp++)
                 if (*sp != '\'') buf[blen++] = *sp;
             buf[blen] = '\0';
-            CppTok t = make_tok(is_float ? TOP_FLOAT : TOP_INT, line);
-            if (is_float) {
+            CppTok t = make_tok((is_float || imag_lit) ? TOP_FLOAT : TOP_INT, line);
+            t.imag_lit = imag_lit;
+            if (is_float || imag_lit) {
                 t.fval = strtod(buf, NULL);
             } else {
                 bool uns = strchr(buf, 'u') || strchr(buf, 'U');
