@@ -2932,6 +2932,8 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_timer_new(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "DispatchQueue") && !sw_find_var(p, tok.text))
             return sw_queue_new(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "NSRegularExpression") && !sw_find_var(p, tok.text))
+            return sw_foundation_regex(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Process") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_PROCESS, line);
         if (p->imports_foundation && !strcmp(tok.text, "Pipe") && !sw_find_var(p, tok.text))
@@ -3838,6 +3840,15 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_URL_TASK || p->types[v.type].kind == SW_T_URL_DATA_TASK)) {
             v = sw_session_task_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_REGEX) {
+            if (!strcmp(field, "numberOfCaptureGroups"))
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1,
+                            .w = {sw_objc_send(p, NULL, field, v.w[0], NULL, 0)}};
+            else if (!strcmp(field, "pattern"))
+                v = sw_nsstring_copy(p, sw_objc_send(p, NULL, field, v.w[0], NULL, 0), SW_TYPE_STRING, line);
+            else sw_die(line, "unsupported NSRegularExpression member '%s'", field);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_PROCESS) {

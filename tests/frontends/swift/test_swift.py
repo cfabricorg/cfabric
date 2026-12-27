@@ -5038,6 +5038,32 @@ print(item.data.count, item.extra.count, Document(data: Data("x".utf8)).data.cou
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_foundation_regex():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Rule {
+    let expression: NSRegularExpression
+    init(pattern: String) throws {
+        expression = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }
+}
+func inspect(_ pattern: String) {
+    guard let rule = try? Rule(pattern: pattern) else { print("invalid"); return }
+    print(rule.expression.pattern, rule.expression.numberOfCaptureGroups)
+}
+inspect("(a)(b)")
+inspect("[")
+inspect(NSRegularExpression.escapedPattern(for: "a.b"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "(a)(b) 2\ninvalid\na\\.b 0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8206,6 +8232,7 @@ def run_fast_tier(s2_cases):
     check_enum_payload()
     check_string_tuple()
     check_data_default()
+    check_foundation_regex()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

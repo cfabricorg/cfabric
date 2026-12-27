@@ -86,6 +86,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_QUEUE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Pipe"))
         return sw_type_intern(p, SW_T_PIPE, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "NSRegularExpression"))
+        return sw_type_intern(p, SW_T_NS_REGEX, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Process"))
         return sw_type_intern(p, SW_T_PROCESS, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLSessionTask"))
@@ -1406,6 +1408,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_QUEUE) snprintf(out, cap, "DispatchQueue");
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_PIPE_HANDLE) snprintf(out, cap, "FileHandle");
+    else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_PROCESS) snprintf(out, cap, "Process");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL_TASK) snprintf(out, cap, "URLSessionTask");

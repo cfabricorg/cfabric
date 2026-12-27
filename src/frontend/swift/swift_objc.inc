@@ -100,6 +100,64 @@ static SwVal sw_nsstring_copy(SwiftParser *p, uint16_t object, int type, int lin
     return (SwVal){.type = type, .n = 2, .w = {dst, len}};
 }
 
+static void sw_foundation_label(SwiftParser *p, const char *name) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, name))
+        sw_die(p->lex.t.line, "expected %s:", name);
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+}
+
+static SwVal sw_foundation_regex(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "NSRegularExpression requires native macOS");
+    int escape = sw_accept_sym(p, ".");
+    if (escape) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "escapedPattern"))
+            sw_die(line, "expected NSRegularExpression.escapedPattern");
+        sw_next(&p->lex);
+    }
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, escape ? "for" : "pattern");
+    SwVal pattern = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    int flags = 0;
+    if (!escape && sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "options");
+        sw_expect_sym(p, "[");
+        while (!sw_accept_sym(p, "]")) {
+            sw_expect_sym(p, ".");
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "caseInsensitive"))
+                sw_die(line, "unsupported NSRegularExpression option");
+            flags |= 1;
+            sw_next(&p->lex);
+            if (!sw_accept_sym(p, ",")) {
+                sw_expect_sym(p, "]");
+                break;
+            }
+        }
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSRegularExpression");
+    uint16_t input = sw_nsstring_object(p, pattern, line);
+    SwVal result;
+    if (escape) {
+        uint16_t text = sw_objc_send(p, "NSRegularExpression", "escapedPatternForString:", cls, &input, 1);
+        result = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    } else {
+        uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+        uint16_t args[] = {input, sw_const(flags), sw_const(0)};
+        obj = sw_objc_send(p, NULL, "initWithPattern:options:error:", obj, args, 3);
+        int type = sw_type_intern(p, SW_T_NS_REGEX, 0, 0);
+        result = (SwVal){.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type),
+                         .n = 2, .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                               obj, sw_const(0), WIRE_NONE, 0), obj}};
+        sw_owned_result(p, result, line);
+    }
+    sw_objc_send(p, NULL, "release", input, NULL, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return escape ? result : sw_effect_result(p, result, p->try_mode, line);
+}
+
 SwVal sw_native_call(SwiftParser *p, SwFunc *f, SwVal *args, int line) {
     bool strings = f->ret_type != SW_TYPE_INT;
     for (int i = 0; i < f->nparams; i++) strings |= f->ptypes[i] != SW_TYPE_INT;
