@@ -3588,6 +3588,28 @@ print(first(try store.load(4)), first(try store.load("done")))
     r = compiler("--lang=swift", "-e", "func first<T>(_ xs: [T]) -> T { xs[0] }\nprint(first(3))")
     assert r.returncode != 0, r.stdout
 
+def check_protocol_array():
+    source = r"""protocol Tool { func run() -> Int }
+struct First: Tool {
+    let count: Int
+    func run() -> Int { count }
+}
+struct Second: Tool {
+    let count: Int
+    func run() -> Int { count + 1 }
+}
+func makeTools() async throws -> [any Tool] {
+    var tools: [any Tool] = [First(count: 2), Second(count: 5)]
+    tools.append(First(count: 9))
+    return tools
+}
+let tools = try await makeTools()
+print(tools.count, tools[0].run(), tools[1].run(), tools[2].run())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 2 6 9\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6690,6 +6712,7 @@ def run_fast_tier(s2_cases):
     check_wide_receiver()
     check_generic_nil()
     check_generic_array_result()
+    check_protocol_array()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

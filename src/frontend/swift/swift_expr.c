@@ -2251,7 +2251,8 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         return sw_enum_value(p, en, ci, member.line);
     }
     if (type >= 0 && (p->types[type].kind == SW_T_DICT || p->types[type].kind == SW_T_VALUE_ARRAY) &&
-        sw_is_enum(p, p->types[type].inner) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
+        (sw_is_enum(p, p->types[type].inner) || sw_is_protocol(p, p->types[type].inner)) &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "["))
         return sw_array_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY &&
         p->types[p->types[type].inner].kind == SW_T_VALUE_ARRAY &&
