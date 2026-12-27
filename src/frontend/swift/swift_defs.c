@@ -1418,6 +1418,27 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
             token = item->literal;
         } else {
             token.kind = SW_ENUM_DEFAULT;
+            if (parameter && sw_is_enum(p, type)) {
+                SwEnum *en = &p->enums[p->types[type].ref];
+                int ci = sw_enum_case_index(p, en, token.text, token.line);
+                SwEnumCase *ec = &en->cases[ci];
+                if (ec->nfields == 1 && !ec->field_names[0][0]) {
+                    SwTKind kind = p->types[ec->field_types[0]].kind;
+                    if (kind == SW_T_DICT || kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY || kind == SW_T_SET) {
+                        sw_next(&p->lex);
+                        sw_expect_sym(p, "(");
+                        sw_expect_sym(p, "[");
+                        if (kind == SW_T_DICT) sw_expect_sym(p, ":");
+                        sw_expect_sym(p, "]");
+                        sw_expect_sym(p, ")");
+                        /* The empty collection's address and count are both
+                         * zero, exactly the padding of an enum default. */
+                        token.value = ec->value;
+                        *dest = token;
+                        return type;
+                    }
+                }
+            }
             if (parameter) sw_resolve_enum_default(p, type, &token);
         }
         inferred = type;

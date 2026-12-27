@@ -4615,6 +4615,39 @@ print(Brief(arguments: ["task": "go"])?.task ?? "empty")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_collection():
+    source = r"""enum Value {
+    case empty
+    case object([String: Value])
+    case array([Value])
+}
+struct Entry {
+    let value: Value
+    init(value: Value = .object([:])) { self.value = value }
+    init(items: Value = .array([]), tag: Int) { self.value = items }
+}
+func inspect(_ value: Value) {
+    switch value {
+    case .empty: print("empty")
+    case .object(let values): print("dict", values.count)
+    case .array(let values): print("array", values.count)
+    }
+}
+inspect(Entry().value)
+inspect(Entry(tag: 1).value)
+inspect(Entry(value: .empty).value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "dict 0\narray 0\nempty\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid in [".object([])", ".array([:])"]:
+        r = compiler("--lang=swift", "-e", source.replace(".object([:])", invalid))
+        assert r.returncode != 0, r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7759,6 +7792,7 @@ def run_fast_tier(s2_cases):
     check_collection_defaults()
     check_process_environment()
     check_failable_init()
+    check_enum_collection()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
