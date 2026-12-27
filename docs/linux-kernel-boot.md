@@ -1,11 +1,14 @@
 # Booting a CFabric-compiled x86-64 Linux kernel
 
 Status as of the December 2026 session: a purely CFabric-compiled
-`allnoconfig` x86-64 bzImage (hybrid build, see below) boots all the way
-to `VFS: Unable to mount root fs` (the expected endpoint without an
+`allnoconfig` x86-64 bzImage boots all the way to
+`VFS: Unable to mount root fs` (the expected endpoint without an
 initrd) with a CFabric banner. With an initramfs, `/init` execs, prints
 its marker to the serial console and powers off — the boot milestone
-is met (see below for the last bug that blocked it).
+is met (see below for the last bugs that blocked it). The same kernel
+also builds end-to-end without make via `cfpkg kernel linux build`
+(see "Building without Kbuild" below), in less wall time than either
+Kbuild route.
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -193,10 +196,26 @@ Bugs fixed on the way from a working exec to a printing `/init`:
   convention choices are only self-consistent among CF objects (see
   Open issues), which polluted GCC-object substitution experiments.
 
+* **Global `__aligned(N)` truncated through `uint8_t`** (again, at
+  the recording sites): `gv->alignment = (uint8_t)al` in global and
+  static-local registration truncated 4096 to 0, so the vDSO image
+  (`__aligned(PAGE_SIZE)` on `raw_data` in `.data..ro_after_init`)
+  landed at an unaligned address in `vmlinux`. The kernel mapped
+  the vDSO pages from the page containing it, so the ELF header sat
+  at `vdso_base + 0x831` while glibc read it at `vdso_base` and
+  walked garbage program headers (`#GP` in `_dl_non_dynamic_init`
+  on the first `/init` instructions; exec and auxv verified
+  correct live). The Kbuild+shim link had placed the section
+  page-aligned by luck of archive ordering; the cfpkg
+  single-archive link did not. Fixed to `uint16_t` at both sites
+  (`c_synth.c`, `c_synth_init.inc`); the section now carries
+  alignment 4096 in the object.
+
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
-(256 checks), including object-level checks for the `%c[func]` direct
+(257 checks), including object-level checks for the `%c[func]` direct
 call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
-`__aligned(256)` sizing, `__cleanup__` exit paths, `CONST - 0` folds,
+`__aligned(256)` sizing, `__aligned(4096)` section alignment,
+`__cleanup__` exit paths, `CONST - 0` folds,
 for-loop cleanup fallthrough, the branching-ternary common-type rule,
 transparent-union parameters, the asm encodings above, and the
 weak-hook call (`W` symbol, GOTPCREL reloc, call present).
@@ -314,8 +333,19 @@ exactly like the Kbuild+shim build):
    `compile.h` (compiler identity captured from
    `cfabric --version` and `ld --version`), the x86 syscall headers
    (reimplementing `syscallhdr.sh`/`syscalltbl.sh`), and asm-generic
-   wrapper headers (mandatory-y minus arch-provided, plus generic-y).
-   All verified byte-identical to the kbuild-generated files.
+   wrapper headers (mandatory-y minus arch-provided, plus generic-y),
+   `orc_hash.h` (SHA1 of the `orc_types.h` excerpts, in C),
+   `lib/crc32table.h` and `drivers/tty/vt/consolemap_deftbl.c`
+   (tree hostprogs), `arch/x86/lib/inat-tables.c` (the tree's awk
+   script via system awk), `arch/x86/kernel/cpu/capflags.c`
+   (mkcapflags.sh), every `*_shipped` copy distclean removed, and
+   `usr/initramfs_inc_data` (newc writer for the default cpio
+   list; a non-empty `CONFIG_INITRAMFS_SOURCE` is rejected
+   explicitly). Header generation order matters: wrappers and
+   syscall headers first, then bounds, `timeconst.h`, then
+   asm-offsets. All verified byte-identical to the
+   kbuild-generated files (uts/compile headers excepted for
+   build number/date and builder identity).
 2. The vDSO image (`vdso.lds`, the `vobjs` with CFL flags,
    `vdso64.so.dbg` link, strip, and a C reimplementation of
    `vdso2c`) and the realmode image (`rm/` objects, `pasyms.h`
@@ -325,13 +355,16 @@ exactly like the Kbuild+shim build):
 3. Makefile enumeration (root `Kbuild` descent, per-directory
    Kbuild-or-Makefile, composites, `lib-y`/`always-y`) and per-TU
    effective flag generation — verified against kbuild's `.cmd`
-   records: TU set matches (675 C TUs) and effective flag sets
-   match for 674/675 (the one diff is an oracle-tree artifact).
+   records: TU set matches (678 C TUs) and effective flag sets
+   match for 678/678.
 4. TU compilation in-tree: C via cfabric (fork pool, `-jN`,
    mtime freshness), `.S` via gcc; composites via `ld -r`;
    `init/version-timestamp.o` by its special rule. 700 TUs built
-   with 0 failures in ~5 s wall at `-j32`; 676 objects
-   byte-identical to the oracle build.
+   with 0 failures in ~5 s wall at `-j32`; 778 of the oracle
+   tree's 792 objects are byte-identical after a cfpkg build
+   (the exceptions are the alignment-fixed `vdso-image-64.o`,
+   timestamp-bearing objects, identity-token kallsyms objects,
+   and the final relocatable link).
 5. `built-in.a` via the internal `ar`, the multi-pass kallsyms
    link (dummy → pass1 → pass2 → final, comparing kallsyms object
    sizes like `link-vmlinux.sh`; the generator reimplements
@@ -432,8 +465,10 @@ not a pipeline difference.
   unwinding works, ORC unwinding is degraded), the sorttable pass
   is skipped, kallsyms uses identity tokens instead of compressed
   tokens (larger image, same semantics), gzip emits stored blocks
-  (~30 MB bzImage vs ~4 MB), and GNU `ld`/`objcopy` (one strip
-  step) remain external. See "Building without Kbuild" above.
+  (~30 MB bzImage vs ~4 MB), GNU `ld`/`objcopy` (one strip step)
+  remain external, only x86_64 configs are supported, and a
+  non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
+  without Kbuild" above.
 
 ## Licensing note
 

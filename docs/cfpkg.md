@@ -22,10 +22,18 @@ targets share the same umbrella, with target-specific pieces under
 `kernel <target>` and shared binary tools under `kernel tool`). See
 `docs/linux-kernel-boot.md` for the full bring-up story.
 `cfpkg kernel linux build [--dry-run] [-jN] <srcdir>` runs the whole
-make-free pipeline in-tree (config, generated headers, vDSO/realmode
-images, TU compilation, archives, kallsyms link, bzImage) ending at
+make-free pipeline in-tree (config, generated headers including
+`orc_hash.h`/`crc32table.h`/`inat-tables.c`/`capflags.c` and the
+default initramfs cpio, vDSO/realmode images, TU compilation,
+archives, kallsyms link, bzImage) ending at
 `arch/x86/boot/bzImage`; `--dry-run` prints the enumerated
-compile commands without writing anything.
+compile commands without writing anything. Set
+`CFPKG_KERNEL_TIMING=1` for a per-phase breakdown (compile,
+headers, images, link) on stderr. Measured clean builds on the
+allnoconfig tree: cfpkg 10.9 s wall at `-j32` / 73.7 s at `-j1`,
+vs GCC/kbuild 17.5 s / 151.4 s and CFabric/kbuild-shim
+12.0 s / 99.8 s — see the timing matrix in
+`docs/linux-kernel-boot.md`.
 
 Kernel config Phase 1 (Kconfig compatibility layer):
 

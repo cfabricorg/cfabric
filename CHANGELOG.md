@@ -683,7 +683,7 @@ All notable changes to CFabric are recorded here. The format follows
   images (including a C reimplementation of `vdso2c`), enumerates
   TUs and effective flags from the Kbuild files with a small
   make-evaluator subset (verified against the oracle tree's
-  `.cmd` records: 675 TUs, flag sets match 674/675), compiles
+  `.cmd` records: 678 C TUs, flag sets match 678/678), compiles
   them in-tree with cfabric/gcc under a `-j` fork pool, links
   composites and `built-in.a` (internal `ar`), runs the multi-pass
   kallsyms link (identity-token generator; final `vmlinux` +
@@ -691,7 +691,11 @@ All notable changes to CFabric are recorded here. The format follows
   the internal gzip/mkpiggy/objcopy tools, setup image, and a C
   reimplementation of `tools/build`). The resulting bzImage boots
   to the `/init` marker and to the VFS panic, like the
-  Kbuild+shim build; a clean build takes ~8 s wall at `-j32`.
+  Kbuild+shim build; clean-build timings (distclean + restored
+  `.config` each): cfpkg 10.9 s wall at `-j32` / 73.7 s at `-j1`,
+  vs GCC/kbuild 17.5 s / 151.4 s and CFabric/kbuild-shim
+  12.0 s / 99.8 s (per-phase breakdown under
+  `CFPKG_KERNEL_TIMING=1`; details in `docs/linux-kernel-boot.md`).
   Remaining external pieces: GNU `ld`, gcc for `.S`/cpp steps, one
   `objcopy` strip step, and objtool/sorttable (not yet run).
 - **Global `__aligned(N)` truncated through `uint8_t`** (again):
@@ -703,6 +707,30 @@ All notable changes to CFabric are recorded here. The format follows
   instructions — the kernel exec itself was correct). Fixed to
   `uint16_t` at both sites; regression coverage in the
   correctness suite (257 checks).
+- **cfpkg kernel build: distclean completeness and phase timing**:
+  building from a `make distclean` tree exposed generated files
+  the oracle tree's leftovers had masked; the driver now also
+  generates `orc_hash.h` (SHA1 of the `orc_types.h` excerpts,
+  implemented in C), `lib/crc32table.h` and
+  `drivers/tty/vt/consolemap_deftbl.c` (tree hostprogs),
+  `arch/x86/lib/inat-tables.c` (the tree's awk script),
+  `arch/x86/kernel/cpu/capflags.c` (mkcapflags.sh),
+  `usr/initramfs_inc_data` (newc writer for the default cpio
+  list; non-empty `CONFIG_INITRAMFS_SOURCE` is rejected
+  explicitly), and restores every `*_shipped` file kbuild would
+  copy. Header generation order was fixed (asm-generic wrappers
+  and syscall headers before bounds/asm-offsets; `timeconst.h`
+  before `asm-offsets.s`), enumerated objects with no source
+  now warn loudly instead of being skipped silently, and the
+  inner compressed payload is now correctly a stripped ELF
+  (`objcopy -R .comment -S`, plus relocs appended when
+  `CONFIG_X86_NEED_RELOCS=y`) instead of a raw binary, which the
+  decompressor's `parse_elf` rejects. `CFPKG_KERNEL_TIMING=1`
+  prints the per-phase breakdown used for the timing matrix
+  above. Note both build systems intermittently flake in
+  `/init` startup (console-open race / signal crash) with
+  byte-identical objects apart from timestamps — a pre-existing
+  layout-sensitive nondeterminism, not a pipeline difference.
 - **cfpkg kernel: Linux config Phase 1 and internal binary tools**
   (`tools/cfpkg/kernel.c`): a new `cfpkg kernel` command group — the
   umbrella for kernel targets, with Linux-specific pieces under
