@@ -132,6 +132,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset, literal_path, constant_index, projection;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
+    uint16_t callback_source; /* Statically known function index plus one. */
     uint16_t range_start, range_end; /* Constant bound wires plus one for immutable range counters. */
     bool volatile_cell, atomic_cell, implicit, initializer_index, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
     bool mutable_parameter, array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
@@ -1652,7 +1653,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    else if (integer_width(type) && floating(value.type) && explicit) {
+    else if (integer_width(type) && floating(value.type) && (explicit || translated_file(p))) {
         uint8_t convert = unsigned_integer(type) ? OP_FTOU : OP_FTOI;
         uint16_t wide = emit(p, convert, FLAG_PURE | (flags(value.type) & FLAG_F32), 0,
                              value.wire, WIRE_NONE, WIRE_NONE, 0);
@@ -2728,6 +2729,12 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
     uint16_t index = bind_local(p, name, value.type, mutable, iteration);
     p->locals[index].numeric_spelling = value.numeric_spelling;
     p->locals[index].local_method = value.local_method;
+    if (!mutable && !iteration && callback_type(value.type)) {
+        const Node *source = &g_cf.nodes[value.wire];
+        if (source->op == OP_CORE_ADDR && !source->aux) p->locals[index].callback_source = source->imm + 1;
+        else if (source->op == OP_FFLOP_RD && source->imm < index)
+            p->locals[index].callback_source = p->locals[source->imm].callback_source;
+    }
     if (!mutable && !iteration && (integer_width(value.type) || value.type == VT_BOOL)) {
         const Node *node = &g_cf.nodes[value.wire];
         if (node->op == OP_CONST) p->locals[index].constant_index = node->imm + 1;
@@ -5156,6 +5163,8 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
     if (join->no_variant_pack) join->shared_address = value.shared_address;
     if (translated_file(p) && join->type == VT_BOOL && integer_width(underlying(value.type)))
         join->type = value.type;
+    if (translated_file(p) && value.type == VT_BOOL && enum_type(join->type))
+        value.type = join->type;
     if (sum_type(join->expected) && !option_type(join->expected)) {
         if (enum_type(value.type)) join->arm_enum = value.type;
         const VRecord *sum = record_of(join->expected);
@@ -16518,7 +16527,11 @@ static VValue parse_typeof_name(VParser *p, int at) {
         v_advance(&p->lex);
     } else if (kind(p) == V_NAME && (find_comptime_field(p, token(p).text) ||
         (peek(p) == '.' && bound_type(p, token(p).text)))) {
+        VLexer property = p->lex;
+        v_advance(&property);
+        if (property.token.kind == '.') v_advance(&property);
         type = comptime_match_subject(p);
+        if (cf_str_eq(property.token.text, CF_STR_LIT("idx"))) type = VT_INT;
     } else {
         VLexer operand = p->lex;
         type = inference_expression(p, &operand, 1, 0).type;
@@ -16733,15 +16746,31 @@ static void for_clause(VParser *p, VAssignment context) {
 
 static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken index, VToken item, bool mutable, int at) {
     VToken next = {.text = CF_STR_LIT("next"), .kind = V_NAME, .line = at};
-    int method = find_method(p, source, next, true);
-    const VFunction *function = &functions[method];
-    VType result = function->result;
-    if (function->param_count != 1 || !option_type(result) || function->inactive)
-        cf_die(at, "V: an iterator needs an active next() method returning an option");
-
-    /* A value iterator advances a private copy, even when the source is a local. */
+    const VField *dispatch = NULL;
+    int method = -1;
+    VType result;
+    /* Value iterators advance a private copy. Interface iterators invoke
+     * the concrete receiver through their existing method table. */
     VValue receiver = snapshot_record(p, source);
-    receiver.type = function->params[0];
+    if (interface_type(source.type)) {
+        const VRecord *shape = record_of(source.type);
+        int index = field_index(shape, next.text);
+        if (index < 0 || shape->fields[index].interface_field)
+            cf_die(at, "V: iterator interface requires next()");
+        dispatch = &shape->fields[index];
+        const VCallback *signature = callback_of(dispatch->type);
+        if (signature->count != 1 || (dispatch->unsafe_call && !p->unsafe))
+            cf_die(at, "V: invalid iterator method");
+        result = signature->result;
+    } else {
+        method = find_method(p, source, next, true);
+        const VFunction *function = &functions[method];
+        if (function->param_count != 1 || function->inactive)
+            cf_die(at, "V: an iterator needs an active next() method returning an option");
+        result = function->result;
+        receiver.type = function->params[0];
+    }
+    if (!option_type(result)) cf_die(at, "V: next() must return an option");
     uint16_t counter = WIRE_NONE;
     if (index.kind && !cf_str_eq(index.text, CF_STR_LIT("_"))) {
         counter = bind_local(p, index, VT_INT, false, true);
@@ -16749,7 +16778,12 @@ static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken in
     }
     uint32_t head = label(p);
     mark(p, head);
-    VValue option = invoke_function(p, method, &receiver, at);
+    VValue option;
+    if (dispatch) {
+        VValue callable = interface_method_code(p, receiver, dispatch);
+        VValue arg = interface_receiver(p, receiver, dispatch);
+        option = invoke(p, OP_CALL_IND, callable.wire, result, &arg, 1);
+    } else option = invoke_function(p, method, &receiver, at);
     branch(p, OP_BRZ, load_field(p, option, &sum_tag_field).wire, loop->end);
     if (!cf_str_eq(item.text, CF_STR_LIT("_")))
         bind_value(p, item, mutable, load_field(p, option, &record_of(result)->fields[0]), true);
@@ -18804,7 +18838,7 @@ static VGenericRecord *register_generic_record(VParser *p, VToken name, VTypePar
     return generic;
 }
 
-static void register_interface(VParser *p, bool public, bool heap) {
+static void register_interface(VParser *p, bool public, bool heap, VMemberAttributes attributes) {
     VToken name = expect(p, V_NAME, "an interface name");
     VTypeParams params = {0};
     if (take(p, '[')) params = type_parameter_names(p);
@@ -18819,10 +18853,12 @@ static void register_interface(VParser *p, bool public, bool heap) {
     if (params.count) {
         VGenericRecord *generic = register_generic_record(p, name, params, body, public);
         generic->is_interface = true;
+        generic->attributes = attributes;
         generic->heap = heap;
     } else {
         VRecord *record = register_concrete_record(p, name, body, public);
         record->is_interface = true;
+        record->attributes = attributes;
         record->heap = heap;
     }
 }
@@ -18990,7 +19026,7 @@ static VStaticValue parse_offsetof(VParser *p, int at) {
     return (VStaticValue){.type = VT_U32, .value.integer = field.offset};
 }
 
-static void register_alias(VParser *p, bool public) {
+static void register_alias(VParser *p, bool public, VMemberAttributes attributes) {
     VToken name = expect(p, V_NAME, "a type name");
     bool foreign = cf_str_eq(name.text, CF_STR_LIT("C")) && take(p, '.');
     if (foreign) name = expect(p, V_NAME, "a C type name");
@@ -19023,7 +19059,9 @@ static void register_alias(VParser *p, bool public) {
     if (!p->declaring_records) return;
     uint16_t module = current_module(p);
     if (!sum && !params.count) {
-        register_named_type(p, name, public, module)->target = target;
+        VNamedType *alias = register_named_type(p, name, public, module);
+        alias->target = target;
+        alias->attributes = attributes;
         return;
     }
     if (builtin_type(name) || find_alias(module, name.text) || find_record(module, name.text) ||
@@ -19031,11 +19069,14 @@ static void register_alias(VParser *p, bool public) {
         cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
     if (params.count) {
         VGenericRecord *generic = register_generic_record(p, name, params, target, public);
+        generic->attributes = attributes;
         generic->is_sum = sum;
         generic->direct_variant = sum && direct_variant;
         generic->is_alias = !sum;
     } else {
-        register_concrete_record(p, name, target, public)->is_sum = true;
+        VRecord *record = register_concrete_record(p, name, target, public);
+        record->is_sum = true;
+        record->attributes = attributes;
     }
 }
 

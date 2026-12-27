@@ -1098,8 +1098,15 @@ static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, in
         branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, type)).wire, next);
         VValue payload = interface_payload(p, value, type, at);
         if (record_type(type)) branch(p, OP_BRZ, payload.wire, done);
-        VValue args[5] = {[3] = name, [4] = named_element_string(p, payload, style, at)};
-        write_slot(p, result, format_string(p, "%s(%s)", args, 5, at));
+        VToken str = {.kind = V_NAME, .text = CF_STR_LIT("str"), .line = at};
+        int method = record_type(type) ? find_method(p, payload, str, false) : -1;
+        VValue text;
+        if (method >= 0 && functions[method].unsafe_call && !style.boxed) {
+            VValue label = display_type_name(p, type, at);
+            text = format_string(p, "%s{}", (VValue[4]){[3] = label}, 4, at);
+        } else text = named_element_string(p, payload, style, at);
+        VValue args[5] = {[3] = name, [4] = text};
+        write_slot(p, result, style.boxed ? text : format_string(p, "%s(%s)", args, 5, at));
         jump(p, done);
         mark(p, next);
     }
@@ -1211,6 +1218,8 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
             VValue member = {0};
             /* An interface's generated str calls custom field methods
              * directly, without the reference prefix used in interpolation. */
+            if (boxed && interface_type(field->type))
+                member = interface_string(p, item, field_style, at);
             if (boxed && pointer_type(field->type)) {
                 member = scalar_reference_str(p, item, false, at);
                 field_style.bare_nil = true;

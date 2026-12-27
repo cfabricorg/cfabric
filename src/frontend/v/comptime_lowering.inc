@@ -1156,6 +1156,8 @@ static bool comptime_field_loop(VParser *p) {
         }
         if (id >= 0) function = &functions[id];
     }
+    if (!parent && local >= 0 && p->locals[local].callback_source)
+        function = &functions[p->locals[local].callback_source - 1];
     if (parent || function) v_advance(&p->lex);
     else if (local >= 0) {
         type = method_receiver_type(p->locals[local].type);

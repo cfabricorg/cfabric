@@ -2319,10 +2319,10 @@ static void register_declarations(VParser *p, bool allow_script) {
         else if (foreign_record) register_foreign_record(p, attrs.c_typedef);
         else if (type_declaration) {
             v_advance(&p->lex);
-            register_alias(p, public);
+            register_alias(p, public, attrs.metadata);
         }
         else if (take(p, V_ENUM)) register_enum(p, public, attrs.flag, attrs.allow_multiple_enum_values, attributes);
-        else if (take(p, V_INTERFACE)) register_interface(p, public, attrs.heap);
+        else if (take(p, V_INTERFACE)) register_interface(p, public, attrs.heap, attrs.metadata);
         else if (take(p, V_CONST)) register_constant(p, public, attrs.markused);
         else if (global) {
             v_advance(&p->lex);
