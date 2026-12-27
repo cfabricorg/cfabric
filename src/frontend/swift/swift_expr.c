@@ -3564,11 +3564,11 @@ SwVal sw_primary(SwiftParser *p) {
         SwClass *ctor_class = sw_class_find(p, tok.text);
         if (ctor_class && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
             return sw_class_construct(p, ctor_class, tok.line);
-        /* Struct initializer: Point(x: 1, y: 2) */
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") &&
-            sw_struct_find(p, tok.text)) {
-            SwStruct *sd = sw_struct_find(p, tok.text);
-            return sw_construct_struct(p, sd, line);
+        /* A typealias may already identify a specialized generic struct. */
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            int type = sw_named_type(p, tok.text);
+            if (sw_is_struct(p, type))
+                return sw_construct_struct(p, &p->structs[p->types[type].ref], line);
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
