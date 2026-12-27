@@ -4424,7 +4424,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (sw_is_optional(p, v.type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "?")) {
             SwLexer look = p->lex;
             sw_next(&look);
-            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+            if (look.t.kind == SW_SYM && (!strcmp(look.t.text, ".") || !strcmp(look.t.text, "["))) {
                 if (!chain_line) {
                     chain_line = look.t.line;
                     missing = cf_new_label(chain_line);
@@ -4436,6 +4436,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 for (int i = 0; i < payload.n; i++) payload.w[i] = v.w[i + 1];
                 v = payload;
                 p->lex = look;
+                if (!strcmp(look.t.text, "[")) continue;
             }
         }
         if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) break;
