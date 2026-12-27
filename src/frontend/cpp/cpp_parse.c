@@ -2182,7 +2182,7 @@ static CppType parse_array_type(void) {
 
 static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
-        "vector", "string", "wstring", "map", "set", "unordered_map",
+        "vector", "string", "wstring", "basic_string", "map", "set", "unordered_map",
         "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
@@ -2626,6 +2626,8 @@ static void parse_aggregate_members(CppStruct *s) {
             int np = 0;
             bool var = false;
             parse_params(params, &np, &var);
+            accept_ident("noexcept");
+            if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
             CppStmt *body = NULL;
             bool is_defined = false;
             if (accept(TOP_ASSIGN)) { advance(); expect(TOP_SEMI, "';' after destructor"); }
@@ -2649,6 +2651,8 @@ static void parse_aggregate_members(CppStruct *s) {
             int np = 0;
             bool var = false;
             parse_params(params, &np, &var);
+            accept_ident("noexcept");
+            if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
             CppCtorInit inits[32];
             int ninits = 0;
             memset(inits, 0, sizeof(inits));
@@ -2950,6 +2954,19 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
         tpl_arg_depth++;
         bool ok = false;
         CppType tt = force_value ? cpp_type_scalar(TY_VOID) : parse_type_name(&ok);
+        if (ok) {
+            /* array template arguments: is_abstract<A[]>, has_x<int[4]> */
+            while (cur()->kind == TOP_LBRACK) {
+                advance();
+                int64_t d = 0;
+                if (cur()->kind != TOP_RBRACK) {
+                    CppExpr *se = parse_assign_expr();
+                    if (!eval_const(se, &d)) d = 0;
+                }
+                expect(TOP_RBRACK, "']' in template argument array type");
+                if (tt.ndims < CPP_MAX_DIMS) tt.dims[tt.ndims++] = (int32_t)d;
+            }
+        }
         bool type_ok = ok && (pending_gt > 0 || cur()->kind == TOP_COMMA ||
                               cur()->kind == TOP_GT || cur()->kind == TOP_RSHIFT);
         tpl_arg_depth--;
@@ -3335,11 +3352,31 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (!strcmp(sub, "basic_string") && cur()->kind == TOP_LT && !have_type) {
+                skip_template_args();
+                t = parse_string_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
             if (!strcmp(sub, "array") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_array_type();
                 seen = true;
                 have_type = true;
                 continue;
+            }
+            if (!have_type && cur()->kind != TOP_LT) {
+                /* plain std type from a prelude (std::mutex, std::thread) */
+                char qn[160];
+                snprintf(qn, sizeof(qn), "std::%s", sub);
+                int sid = struct_find_qname(qn);
+                if (sid >= 0) {
+                    t = cpp_type_scalar(TY_VOID);
+                    t.struct_id = sid;
+                    seen = true;
+                    have_type = true;
+                    continue;
+                }
             }
             if (cur()->kind == TOP_LT && !have_type) {
                 int save_std = tok_pos;
@@ -3556,6 +3593,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (is_stl && !strcmp(w, "string") && !have_type) {
                 advance();
+                t = parse_string_type();
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && !strcmp(w, "basic_string") && tok_at(1)->kind == TOP_LT && !have_type) {
+                advance(); /* name */
+                skip_template_args();
                 t = parse_string_type();
                 seen = true;
                 have_type = true;
@@ -4581,6 +4626,19 @@ static void mangle_params(const CppFunction *fn, char *out, size_t cap) {
     if (fn->variadic) strncat(out, "z", cap - strlen(out) - 1);
 }
 
+static void mangle_tpl_suffix(const CppFunction *fn, char *out, size_t cap) {
+    strncat(out, "I", cap - strlen(out) - 1);
+    for (int i = 0; i < fn->ntpl_args && i < 8; i++) {
+        char buf[384];
+        if (P->templates[fn->tpl_template].param_is_value[i])
+            snprintf(buf, sizeof(buf), "L%lldE", (long long)fn->tpl_vals[i]);
+        else
+            mangle_type(&fn->tpl_args[i], buf, sizeof(buf));
+        strncat(out, buf, cap - strlen(out) - 1);
+    }
+    strncat(out, "E", cap - strlen(out) - 1);
+}
+
 void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
     if (!strcmp(fn->name, "main") && !fn->is_method && fn->ns_id == 0) {
         snprintf(out, cap, "%s", fn->name);
@@ -4603,10 +4661,19 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
                 if (q[0] == ':' && q[1] == ':') nseg++;
         }
     }
+    /* Function/member template instantiations: append I<args>E after
+     * the name so distinct instantiations whose parameter lists
+     * coincide (Box::get<int> vs Box::get<double>) get distinct symbols.
+     * Class-template clones are excluded: their this_struct name already
+     * carries the class arguments. */
+    bool tpl_suffix = fn->tpl_template >= 0 && fn->tpl_template < P->ntemplate &&
+                      fn->ntpl_args > 0 &&
+                      !P->templates[fn->tpl_template].is_class;
     out[0] = '\0';
     if (nseg == 0) {
         strncat(out, "_Z", cap - strlen(out) - 1);
         mangle_seg(out, cap, fn->name);
+        if (tpl_suffix) mangle_tpl_suffix(fn, out, cap);
         strncat(out, params, cap - strlen(out) - 1);
         return;
     }
@@ -4615,6 +4682,7 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
     if (fn->is_method && fn->this_struct >= 0 && fn->this_struct < P->nstruct)
         mangle_seg(out, cap, P->structs[fn->this_struct].name);
     mangle_seg(out, cap, fn->name);
+    if (tpl_suffix) mangle_tpl_suffix(fn, out, cap);
     strncat(out, "E", cap - strlen(out) - 1);
     strncat(out, params, cap - strlen(out) - 1);
 }

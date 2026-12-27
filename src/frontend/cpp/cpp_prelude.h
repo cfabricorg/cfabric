@@ -226,6 +226,82 @@ typedef struct {
     const char *source;
 } CfPrelude;
 
+static const char cf_prelude_memory[] =
+    "#ifndef __CF_PRELUDE_MEMORY\n"
+    "#define __CF_PRELUDE_MEMORY 1\n"
+    "namespace std {\n"
+    "template <typename T> struct allocator {\n"
+    "  typedef T value_type;\n"
+    "  allocator() noexcept {}\n"
+    "  template <typename U> allocator(const allocator<U> &) noexcept {}\n"
+    "  T *allocate(unsigned long) { return (T *)0; }\n"
+    "  void deallocate(T *, unsigned long) {}\n"
+    "};\n"
+    "template <typename A> struct allocator_traits {\n"
+    "  static unsigned long max_size(const A &) noexcept { return 18446744073709551615UL; }\n"
+    "};\n"
+    "}\n"
+    "#endif\n";
+
+/* std::thread runs its callable synchronously at construction (no real
+ * threads in this compiler yet); join/detach are no-ops.  Observable
+ * behaviour matches for programs that join before observing results. */
+static const char cf_prelude_thread[] =
+    "#ifndef __CF_PRELUDE_THREAD\n"
+    "#define __CF_PRELUDE_THREAD 1\n"
+    "namespace std {\n"
+    "struct thread {\n"
+    "  thread() {}\n"
+    "  template <typename F> thread(F &f) { f(); }\n"
+    "  void join() {}\n"
+    "  void detach() {}\n"
+    "  bool joinable() { return false; }\n"
+    "};\n"
+    "inline unsigned long hardware_concurrency() { return 1; }\n"
+    "}\n"
+    "#endif\n";
+
+static const char cf_prelude_mutex[] =
+    "#ifndef __CF_PRELUDE_MUTEX\n"
+    "#define __CF_PRELUDE_MUTEX 1\n"
+    "namespace std {\n"
+    "struct mutex {\n"
+    "  mutex() {}\n"
+    "  void lock() {}\n"
+    "  void unlock() {}\n"
+    "  bool try_lock() { return true; }\n"
+    "};\n"
+    "template <typename M> struct lock_guard {\n"
+    "  M *m;\n"
+    "  lock_guard(M &mm) : m(&mm) { m->lock(); }\n"
+    "  ~lock_guard() { m->unlock(); }\n"
+    "};\n"
+    "template <typename M> struct unique_lock {\n"
+    "  M *m;\n"
+    "  bool own;\n"
+    "  unique_lock() : m(0), own(false) {}\n"
+    "  unique_lock(M &mm) : m(&mm), own(true) { m->lock(); }\n"
+    "  unique_lock(unique_lock &o) : m(o.m), own(o.own) { o.m = 0; o.own = false; }\n"
+    "  unique_lock &operator=(unique_lock &o) {\n"
+    "    if (this != &o) {\n"
+    "      if (own) m->unlock();\n"
+    "      m = o.m; own = o.own; o.m = 0; o.own = false;\n"
+    "    }\n"
+    "    return *this;\n"
+    "  }\n"
+    "  ~unique_lock() { if (own) m->unlock(); }\n"
+    "  M *mutex() { return m; }\n"
+    "  void lock() { m->lock(); own = true; }\n"
+    "  void unlock() { if (own) { m->unlock(); own = false; } }\n"
+    "  bool owns_lock() { return own; }\n"
+    "};\n"
+    "struct once_flag { int done; once_flag() : done(0) {} };\n"
+    "template <typename F> void call_once(once_flag &flag, F &f) {\n"
+    "  if (!flag.done) { flag.done = 1; f(); }\n"
+    "}\n"
+    "}\n"
+    "#endif\n";
+
 static const CfPrelude cf_preludes[] = {
     {"cstdlib", "__CF_PRELUDE_CSTDLIB", cf_prelude_cstdlib},
     {"cstdio", "__CF_PRELUDE_CSTDIO", cf_prelude_cstdio},
@@ -237,6 +313,9 @@ static const CfPrelude cf_preludes[] = {
     {"type_traits", "__CF_PRELUDE_TYPE_TRAITS", cf_prelude_type_traits},
     {"stdarg.h", "__CF_PRELUDE_STDARG", cf_prelude_stdarg},
     {"cstdarg", "__CF_PRELUDE_STDARG", cf_prelude_stdarg},
+    {"memory", "__CF_PRELUDE_MEMORY", cf_prelude_memory},
+    {"thread", "__CF_PRELUDE_THREAD", cf_prelude_thread},
+    {"mutex", "__CF_PRELUDE_MUTEX", cf_prelude_mutex},
     {NULL, NULL, NULL}
 };
 

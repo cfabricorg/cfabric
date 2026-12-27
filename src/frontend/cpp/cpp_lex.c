@@ -494,7 +494,9 @@ static void lex_directive(LexFrame *f) {
         if ((!strcmp(hdr, "algorithm") || !strcmp(hdr, "vector") ||
              !strcmp(hdr, "string") || !strcmp(hdr, "list") || !strcmp(hdr, "set") ||
              !strcmp(hdr, "map") || !strcmp(hdr, "forward_list") ||
-             !strcmp(hdr, "array")) && !macro_find("__CF_PRELUDE_UTILITY")) {
+             !strcmp(hdr, "array") || !strcmp(hdr, "mutex") ||
+             !strcmp(hdr, "thread") || !strcmp(hdr, "memory")) &&
+            !macro_find("__CF_PRELUDE_UTILITY")) {
             char *ucopy = strdup(cf_prelude_utility);
             lex_push_frame(ucopy, ucopy, "", f->line);
             lex_frames[lex_nframes - 1].bol = true;
