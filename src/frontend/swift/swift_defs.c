@@ -2965,7 +2965,20 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
 }
 
 static int sw_class_access(SwiftParser *p, SwClass *cd) {
+    int ignored = 0;
+    if (cd->observable && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "ObservationIgnored")) {
+            ignored = 1;
+            p->lex = look;
+            sw_next(&p->lex);
+        }
+    }
     int setter = sw_member_access(p);
+    if (ignored && (p->lex.t.kind != SW_ID ||
+        (strcmp(p->lex.t.text, "let") && strcmp(p->lex.t.text, "var"))))
+        sw_die(p->lex.line, "@ObservationIgnored requires a property");
     if (!cd->main_actor) return setter;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
         sw_next(&p->lex);
@@ -3000,6 +3013,12 @@ void sw_class_def(SwiftParser *p) {
     memset(cd, 0, sizeof(*cd));
     cd->main_actor = p->main_actor_class;
     p->main_actor_class = 0;
+    cd->observable = p->observable_class;
+    p->observable_class = 0;
+    if (cd->observable) {
+        SwProtocol *pr = sw_protocol_find(p, "Observable");
+        cd->protos[cd->nproto++] = (int)(pr - p->protocols);
+    }
     snprintf(cd->name, sizeof(cd->name), "%s", cname);
     cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
     p->class_count++;
@@ -3568,20 +3587,20 @@ static void sw_import_notifications(SwiftParser *p) {
 
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
-    int isolated = 0;
-    int main_line = 0;
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+    int isolated = 0, observable = 0, main_line = 0;
+    while (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (look.t.kind == SW_ID && !strcmp(look.t.text, "MainActor")) {
-            isolated = 1;
-            p->lex = look;
-            sw_next(&p->lex);
-        } else if (look.t.kind == SW_ID && !strcmp(look.t.text, "main")) {
+        if (look.t.kind != SW_ID) break;
+        if (!strcmp(look.t.text, "MainActor") && !isolated) isolated = 1;
+        else if (!strcmp(look.t.text, "Observable") && !observable && p->imports_observation)
+            observable = 1;
+        else if (!strcmp(look.t.text, "main") && !isolated && !observable)
             main_line = look.t.line;
-            p->lex = look;
-            sw_next(&p->lex);
-        }
+        else break;
+        p->lex = look;
+        sw_next(&p->lex);
+        if (main_line) break;
     }
     sw_access_modifier(p);
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
@@ -3589,11 +3608,14 @@ int sw_native_decl(SwiftParser *p, int declare) {
         sw_next(&look);
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) p->lex = look;
     }
-    if (isolated) {
+    if (isolated || observable) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class") ||
             sw_current_def_is_generic_type(p) || (g_cf.cli_flags & CLI_VERILOG))
-            sw_die(p->lex.line, "@MainActor requires a native non-generic class");
-        if (declare) p->main_actor_class = 1;
+            sw_die(p->lex.line, "%s requires a native non-generic class", observable ? "@Observable" : "@MainActor");
+        if (declare) {
+            p->main_actor_class = isolated;
+            p->observable_class = observable;
+        }
         return 0;
     }
     if (!main_line && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -3624,7 +3646,18 @@ int sw_native_decl(SwiftParser *p, int declare) {
         const char *module = p->lex.t.text;
         if (cf_target_darwin() && !strcmp(module, "Foundation"))
             p->imports_foundation = 1;
-        else if (cf_target_darwin() && !strcmp(module, "Security"))
+        else if (cf_target_darwin() && !strcmp(module, "Observation")) {
+            /* In a closed program without tracking calls the registrar has
+             * no readers. Preserve Observable conformance and ordinary storage. */
+            if (!p->imports_observation) {
+                SwLexer saved = p->lex;
+                p->lex = (SwLexer){.line = saved.line, .src = "protocol Observable {}"};
+                sw_next(&p->lex);
+                sw_protocol_def(p);
+                p->lex = saved;
+                p->imports_observation = 1;
+            }
+        } else if (cf_target_darwin() && !strcmp(module, "Security"))
             p->imports_security = 1;
         else if (cf_target_darwin() && !strcmp(module, "UserNotifications"))
             sw_import_notifications(p);

@@ -364,7 +364,7 @@ struct SwVar {
 
 typedef struct {
     char name[48];
-    int main_actor;
+    int main_actor, observable;
     int type_id;
     int nfields;
     int total_nvals;
@@ -556,9 +556,9 @@ typedef struct {
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
     int imports_foundation;
-    int main_actor_class, in_main_actor;
+    int main_actor_class, in_main_actor, observable_class;
     int imports_security;
-    int imports_notifications;
+    int imports_notifications, imports_observation;
     int in_top_level;
     int in_continuation;
     int in_locked_body;

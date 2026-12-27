@@ -1417,6 +1417,26 @@ print(job.describe(Job.State.ready), job.describe(.done))
     assert r.returncode == 0 and r.stdout == "ready done\n", (r.stdout, r.stderr)
 
 
+def check_observable_model():
+    if sys.platform != "darwin":
+        return
+    source = """import Observation
+@MainActor @Observable public final class Toggle {
+    public private(set) var enabled = false
+    @ObservationIgnored private var changes = 0
+    func start() { self.enabled = true; self.changes = changes + 1 }
+    func count() -> Int { changes }
+}
+func accepts(_ value: any Observable) -> Bool { true }
+let toggle = Toggle()
+toggle.start()
+print(accepts(toggle), toggle.enabled, toggle.count())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true 1\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "withObservationTracking({ toggle.enabled }, onChange: {})")
+    assert r.returncode != 0 and "withObservationTracking" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4391,6 +4411,7 @@ def run_fast_tier(s2_cases):
     check_forward_class_field()
     check_class_status()
     check_class_enum()
+    check_observable_model()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
