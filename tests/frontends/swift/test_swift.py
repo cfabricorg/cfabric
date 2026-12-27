@@ -2625,6 +2625,13 @@ try await read()
     r = compiler("--lang=swift", "-e", source.replace("await strings.next()", "strings.next()"))
     assert r.returncode != 0 and "requires await" in r.stderr, r.stderr
 
+def check_class_capacity():
+    source = "".join(f"class C{i} {{ var n = {i} }}\n" for i in range(64))
+    r = compiler("--lang=swift", "-e", source + "print(C0().n, C63().n)")
+    assert r.returncode == 0 and r.stdout == "0 63\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "class Extra {}")
+    assert r.returncode != 0 and "too many classes" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5674,6 +5681,7 @@ def run_fast_tier(s2_cases):
     check_scalar_value()
     check_scalar_whitespace()
     check_async_stream()
+    check_class_capacity()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

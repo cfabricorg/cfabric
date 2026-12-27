@@ -574,7 +574,7 @@ typedef struct {
     SwCleanup *cleanup;
     unsigned break_vars[SW_MAX_BREAK];
     int class_count;
-    SwClass classes[SW_MAX_CLASSES];
+    SwClass *classes;
     int protocol_count, collecting_declarations;
     SwProtocol protocols[SW_MAX_PROTOCOLS];
     int actor_count;
