@@ -12807,6 +12807,7 @@ static void parse_tu_items(bool in_block) {
                 pf->ns_id = qns[0] ? cpp_ns_resolve(P, qns, P->parse_cur_ns) : P->parse_cur_ns;
                 if (pf->ns_id < 0) pf->ns_id = P->parse_cur_ns;
                 pf->ret = ret;
+                pf->is_noexcept = d.is_noexcept;
                 pf->ret.ptr += d.type.ptr;
                 pf->ret.is_ref = d.type.is_ref;
                 pf->ret.ref_kind = d.type.ref_kind;
