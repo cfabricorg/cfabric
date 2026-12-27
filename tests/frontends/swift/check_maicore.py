@@ -251,6 +251,27 @@ print(AgentExecutionScope.directory.path == base)
     print("AgentExecutionScope directory binding and restoration matched swiftc", flush=True)
 
 
+def compare_message_pinning(sources, tmp):
+    main = tmp / "main.swift"
+    main.write_text((sources / "MessagePinning.swift").read_text() + """
+struct Message: PinnableMessage { let id: String; var isPinned: Bool }
+struct Note: PinnableMessage { let id: Int; var isPinned: Bool }
+var messages = [Message(id: "a", isPinned: false), Message(id: "b", isPinned: true)]
+let original = messages
+print(messages.setMessagePinned(true, id: "a"))
+print(messages.setMessagePinned(false, id: "c"))
+let pins = messages.pinnedMessages
+print(pins.count, pins[0].id, pins[1].id, original.pinnedMessages.count)
+var notes = [Note(id: 7, isPinned: true)]
+print(notes.setMessagePinned(false, id: 7))
+print(notes.pinnedMessages.count)
+""")
+    reference, result = compare_output(main, tmp, "message-pinning")
+    if result != reference or result != ["true", "false", "2 a b 1", "true", "0"]:
+        raise SystemExit(f"MessagePinning mismatch: {reference!r} vs {result!r}")
+    print("MessagePinning String and Int IDs and array snapshots matched swiftc", flush=True)
+
+
 def compare_usage_merge(sources, tmp):
     models = (sources / "AgentModels.swift").read_text()
     budget = (sources / "AgentRunBudget.swift").read_text()
@@ -768,6 +789,7 @@ def main():
         compare_tool_names(core, tmp)
         compare_chat_records(core, tmp)
         compare_usage_merge(core, tmp)
+        compare_message_pinning(core, tmp)
         if sys.platform == "darwin":
             compare_launch_gate(core, tmp)
             compare_redaction_rule(core, tmp)

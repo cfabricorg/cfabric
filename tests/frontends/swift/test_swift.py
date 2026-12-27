@@ -5370,6 +5370,28 @@ print(a.merging(7) ?? -1, a.merging(b) ?? -1, b.merging(a) ?? -1, c.merging(true
     assert r.returncode != 0 and "private extension method" in r.stderr, r.stderr
 
 
+def check_array_protocol_extension():
+    source = r"""protocol Tagged: Identifiable { var flag: Bool { get set } }
+extension Array where Element: Tagged {
+    var enabled: [Element] { filter(\.flag) }
+    mutating func enable(_ id: Element.ID) -> Bool {
+        guard let i = firstIndex(where: { $0.id == id }) else { return false }
+        self[i].flag = true
+        return true
+    }
+}
+struct Row: Tagged { let id: Int; var flag: Bool }
+var items = [Row(id: 1, flag: false)]
+print(items.enable(1))
+print(items.enabled.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n1\n", (r.stdout, r.stderr)
+    for invalid in [source.replace("var items", "let items"), source.replace("Row: Tagged", "Row")]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0, invalid
+
+
 def check_array_ext():
     source = r"""struct Part { let id: Int }
 extension Array where Element == Part {
@@ -8666,6 +8688,7 @@ def run_fast_tier(s2_cases):
     check_template_inout()
     check_opt_ext()
     check_array_ext()
+    check_array_protocol_extension()
     check_inout_param()
     check_element_write()
     check_predicate()

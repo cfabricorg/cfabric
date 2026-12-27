@@ -755,9 +755,9 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
         return r;
     }
-    if (m->is_getter && self.lv_var && !self.lv_var->is_var &&
+    if ((m->is_getter || p->types[type_id].kind == SW_T_VALUE_ARRAY) && self.lv_var && !self.lv_var->is_var &&
         !(p->in_mutating_method && !strcmp(self.lv_var->name, "self")))
-        sw_die(line, "mutating getter requires a mutable receiver");
+        sw_die(line, m->is_getter ? "mutating getter requires a mutable receiver" : "mutating array method requires a mutable receiver");
     if (!self.lv_var)
         sw_die(line, "mutating method '%s.%s' requires a variable or field receiver",
                type_name, m->name);
@@ -3825,9 +3825,9 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        {
             SwFunc *method = sw_builtin_method(p, v.type, field, line);
-            if (method) {
+            if (method && (method->is_getter || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
                 char owner[48];
                 sw_type_display(p, v.type, owner, sizeof(owner));
                 v = sw_value_call_method(p, v.type, owner, method, v, line);

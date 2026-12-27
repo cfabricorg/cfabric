@@ -972,6 +972,9 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
 }
 
 int sw_active_type(SwiftParser *p, const char *name) {
+    if (!strcmp(name, "Element") && p->type_scope >= 0 &&
+        p->types[p->type_scope].kind == SW_T_VALUE_ARRAY)
+        return p->types[p->type_scope].inner;
     if (p->type_gen_active >= 0) {
         SwGenericType *g = &p->gen_types[p->type_gen_active];
         for (int i = 0; i < g->ntypes; i++)

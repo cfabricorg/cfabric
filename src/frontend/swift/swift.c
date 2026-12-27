@@ -130,6 +130,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
             sw_die(pr->existential_line, "protocol '%s' has associated types and cannot be used as an existential type", pr->name);
     }
     sw_validate_all_conformers(&p);
+    sw_declare_array_extensions(&p);
     /* Constant predicates share one implementation per result. */
     for (int truth = 0; truth < 2; truth++) {
         if (!p.predicate_core[truth]) continue;

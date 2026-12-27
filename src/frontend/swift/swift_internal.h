@@ -559,7 +559,8 @@ typedef struct {
     int gen_active_types[SW_MAX_GEN_PARAMS];
     /* S8c: generic type templates, instances and active type-parameter map. */
     SwSave extensions[SW_MAX_FUNCS];
-    int extension_count;
+    int extension_count, array_extension_count, array_struct_count;
+    struct { SwSave body; int proto; } array_extensions[SW_MAX_FUNCS];
     int builtin_method_count;
     int builtin_method_owner[SW_MAX_METHODS];
     int builtin_method_file[SW_MAX_METHODS], builtin_private[SW_MAX_METHODS];
@@ -1118,6 +1119,7 @@ enum { SW_DERIVE_EQUAL, SW_DERIVE_ENCODE, SW_DERIVE_DECODE };
 int sw_derivable_field(SwiftParser *p, int type, int coding);
 void sw_resolve_reference_fields(SwiftParser *p);
 void sw_resolve_protocols(SwiftParser *p);
+void sw_declare_array_extensions(SwiftParser *p);
 void sw_collect_extensions(SwiftParser *p);
 void sw_extension_def(SwiftParser *p);
 void sw_class_def(SwiftParser *p);

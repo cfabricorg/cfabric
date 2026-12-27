@@ -3056,21 +3056,65 @@ static int sw_concrete_receiver(const char *name) {
     return !strcmp(name, "Optional") || !strcmp(name, "Array");
 }
 
-static void sw_concrete_extension(SwiftParser *p, int declare) {
-    SwToken base = p->lex.t;
-    int array = !strcmp(base.text, "Array");
-    sw_next(&p->lex);
-    sw_expect_word(p, "where");
-    sw_expect_word(p, array ? "Element" : "Wrapped");
-    sw_expect_sym(p, "==");
-    int inner = sw_parse_type(p);
-    int owner = array ? sw_array_type(p, inner, base.line) : sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
+static void sw_concrete_members(SwiftParser *p, int array, int inner, int declare) {
+    int owner = array ? sw_array_type(p, inner, p->lex.t.line) : sw_type_intern(p, SW_T_OPTIONAL, 0, inner);
     char name[48];
     snprintf(name, sizeof(name), "%s_%d", array ? "Array" : "Optional", inner);
     int saved = p->type_scope;
     p->type_scope = owner;
     sw_builtin_members(p, name, owner, declare);
     p->type_scope = saved;
+}
+
+static void sw_array_members(SwiftParser *p, int proto, int declare) {
+    SwLexer body = p->lex;
+    int matched = 0;
+    for (int i = 0; i < p->array_struct_count; i++) {
+        int elem = p->structs[i].type_id;
+        if (!sw_type_conforms(p, elem, proto)) continue;
+        p->lex = body;
+        sw_concrete_members(p, 1, elem, declare);
+        matched = 1;
+    }
+    if (!matched) sw_skip_block(p);
+}
+
+/* Resolve Element.AssociatedType only after protocol witnesses have
+ * been inferred. Keep the same set of receivers for body emission. */
+void sw_declare_array_extensions(SwiftParser *p) {
+    SwLexer saved = p->lex;
+    p->array_struct_count = p->struct_count;
+    for (int i = 0; i < p->array_extension_count; i++) {
+        SwSave body = p->array_extensions[i].body;
+        p->lex.pos = body.pos;
+        p->lex.line = body.line;
+        p->lex.t = body.t;
+        sw_array_members(p, p->array_extensions[i].proto, 1);
+    }
+    p->lex = saved;
+}
+
+static void sw_concrete_extension(SwiftParser *p, int declare) {
+    SwToken base = p->lex.t;
+    int array = !strcmp(base.text, "Array");
+    sw_next(&p->lex);
+    sw_expect_word(p, "where");
+    sw_expect_word(p, array ? "Element" : "Wrapped");
+    if (array && sw_accept_sym(p, ":")) {
+        SwProtocol *pr = sw_protocol_find(p, p->lex.t.text);
+        if (!pr) sw_die(base.line, "unknown array element protocol '%s'", p->lex.t.text);
+        int proto = (int)(pr - p->protocols);
+        sw_next(&p->lex);
+        if (declare) {
+            int idx = p->array_extension_count++;
+            p->array_extensions[idx].proto = proto;
+            p->array_extensions[idx].body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            sw_skip_block(p);
+        } else sw_array_members(p, proto, 0);
+        return;
+    }
+    sw_expect_sym(p, "==");
+    sw_concrete_members(p, array, sw_parse_type(p), declare);
 }
 
 static void sw_resolve_extensions(SwiftParser *p) {
@@ -3685,6 +3729,7 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
     int concrete = kind == SW_T_OPTIONAL || kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY;
     sw_expect_sym(p, "{");
     while (!sw_accept_sym(p, "}")) {
+        if (concrete && sw_accept_sym(p, "@")) sw_expect_word(p, "discardableResult");
         int file = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "fileprivate")
                    ? sw_source_file(p->lex.t.line) : 0;
         int restricted = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private");
@@ -3692,7 +3737,10 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
             sw_die(p->lex.t.line, "private built-in extension members are unsupported");
         sw_access_modifier(p);
         if (!file && !concrete && sw_static_member(p, owner_type, owner_name, declare)) continue;
-        if ((!file || concrete) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+        int mutating = concrete && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating");
+        if (mutating) sw_next(&p->lex);
+        int getter = concrete && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var");
+        if (getter || ((!file || concrete) && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func"))) {
             sw_next(&p->lex);
             SwToken method = p->lex.t;
             if (method.kind != SW_ID || strlen(method.text) >= 48)
@@ -3712,11 +3760,19 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
                 p->builtin_private[i] = restricted;
                 SwFunc *m = &p->builtin_methods[p->builtin_method_count++];
                 sw_store_callable(m, method.text, g_cf.core_count++, NULL, NULL, 0, 0, 0);
-                unsigned count;
-                m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &count, &m->ret_type,
-                                             method.line, m, p->builtin_method_labels[i], 1);
-                m->nparams = (int)count;
-                m->has_result = p->sig_has_result;
+                m->is_mutating = mutating;
+                m->is_getter = getter;
+                if (getter) {
+                    sw_expect_sym(p, ":");
+                    m->ret_type = sw_parse_type(p);
+                    m->has_result = 1;
+                } else {
+                    unsigned count;
+                    m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &count, &m->ret_type,
+                                                 method.line, m, p->builtin_method_labels[i], 1);
+                    m->nparams = (int)count;
+                    m->has_result = p->sig_has_result;
+                }
                 m->body_pos = p->lex.pos;
                 m->body_line = p->lex.line;
                 m->body_tok = p->lex.t;
