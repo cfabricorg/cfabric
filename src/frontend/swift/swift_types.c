@@ -774,6 +774,8 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return v;
     }
     if (v.type == SW_TYPE_EMPTY_DICT) {
+        if (wt->kind == SW_T_OPTIONAL)
+            return sw_convert(p, sw_convert(p, v, wt->inner, line), want, line);
         if (wt->kind != SW_T_DICT) sw_die(line, "empty dictionary needs a dictionary type");
         v.type = want;
         return v;
