@@ -3562,6 +3562,22 @@ print(try store.load(9, onFailure: report))
     assert r.returncode == 0 and r.stdout == "42\n3\n9\n", (r.stdout, r.stderr)
 
 
+def check_generic_array_result():
+    source = r"""func first<T>(_ items: [T]) -> T { items[0] }
+struct Store {
+    func load<T>(_ value: T, onFailure: ((Int) -> Void)? = nil) throws -> [T] {
+        return [value]
+    }
+}
+let store = Store()
+print(first([1, 2]), first(["key", "other"]))
+print(first(try store.load(4)), first(try store.load("done")))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 key\n4 done\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "func first<T>(_ xs: [T]) -> T { xs[0] }\nprint(first(3))")
+    assert r.returncode != 0, r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6663,6 +6679,7 @@ def run_fast_tier(s2_cases):
     check_stored_closure()
     check_wide_receiver()
     check_generic_nil()
+    check_generic_array_result()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -7107,8 +7124,6 @@ def run_fast_tier(s2_cases):
         ("func pair<T>(_ a: T, _ b: T) -> T { return a }\n"
          "print(pair(1, \"x\"))",
          "conflicting inferred types for generic parameter 'T' of 'pair'"),
-        ("func f<T>(_ a: [T]) -> T { return a[0] }\nprint(1)",
-         "array of a generic type parameter is not in the S8a subset"),
         ("func f<T>(_ a: T?) -> Int { return 0 }\nprint(f(nil))",
          "cannot infer generic type parameter"),
         ("func f<T>(_ a: (T, Int)) -> Int { return 0 }\nprint(1)",

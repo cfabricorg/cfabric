@@ -957,13 +957,11 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_dict_type(p, elem, value, line);
         } else {
             sw_expect_sym(p, "]");
-            if (p->generic_type_decl >= 0 && sw_is_param(p, elem)) {
+            if ((p->generic_type_decl >= 0 || p->generic_decl >= 0) && sw_is_param(p, elem)) {
                 /* A specialization may use either Int array storage or
                  * flattened value elements. Choose after substitution. */
                 t = sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
             } else {
-                if (p->generic_decl >= 0 && sw_is_param(p, elem))
-                    sw_die(line, "array of a generic type parameter is not in the S8a subset");
                 t = sw_array_type(p, elem, line);
             }
         }

@@ -17,7 +17,8 @@ int sw_type_has_param(SwiftParser *p, int type) {
     if (sw_is_param(p, type)) return 1;
     if (p->types[type].kind == SW_T_ASSOC ||
         p->types[type].kind == SW_T_ASSOC_PARAM) return 1;
-    if (p->types[type].kind == SW_T_OPTIONAL || p->types[type].kind == SW_T_KEYED_DECODING ||
+    if (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_OPTIONAL ||
+        p->types[type].kind == SW_T_KEYED_DECODING ||
         p->types[type].kind == SW_T_METATYPE)
         return sw_type_has_param(p, p->types[type].inner);
     return 0;
@@ -647,6 +648,8 @@ SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name) {
  * an instance (protocol requirements use this to specialize their signature,
  * then each conformer/default instantiates its own body). */
 static int sw_inference_pattern(SwiftParser *p, int type) {
+    if (type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || sw_is_array(p, type)))
+        return sw_collection_element(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_OPTIONAL) return p->types[type].inner;
     if (type >= 0 && (p->types[type].kind == SW_T_METATYPE || p->types[type].kind == SW_T_KEYED_DECODING))
         return p->types[type].inner;
@@ -810,6 +813,9 @@ void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound,
         }
         return;
     }
+    if (p->types[pat].kind == SW_T_VALUE_ARRAY && actual >= 0 &&
+        (sw_is_array(p, actual) || p->types[actual].kind == SW_T_VALUE_ARRAY))
+        sw_infer_bind(p, p->types[pat].inner, sw_collection_element(p, actual), bound, types, ntypes, tnames, name, line);
     if ((p->types[pat].kind == SW_T_METATYPE || p->types[pat].kind == SW_T_KEYED_DECODING) &&
         actual >= 0 && p->types[actual].kind == p->types[pat].kind)
         sw_infer_bind(p, p->types[pat].inner, p->types[actual].inner, bound, types, ntypes, tnames, name, line);
