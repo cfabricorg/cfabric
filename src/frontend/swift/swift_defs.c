@@ -1886,6 +1886,27 @@ int sw_initializer_assignment(SwiftParser *p) {
     return 1;
 }
 
+/* Locate a direct delegation before emitting field defaults. Statements
+ * preparing the arguments may include whole loops and nested closures. */
+static int sw_delegation_position(SwLexer look) {
+    int depth = 0;
+    while (look.t.kind != SW_EOF) {
+        if (look.t.kind == SW_SYM) {
+            if (!strcmp(look.t.text, "{")) depth++;
+            if (!strcmp(look.t.text, "}") && --depth < 0) break;
+        } else if (!depth && look.t.kind == SW_ID && !strcmp(look.t.text, "self")) {
+            SwLexer member = look;
+            sw_next(&member);
+            if (member.t.kind == SW_SYM && !strcmp(member.t.text, ".")) {
+                sw_next(&member);
+                if (member.t.kind == SW_ID && !strcmp(member.t.text, "init")) return look.pos;
+            }
+        }
+        sw_next(&look);
+    }
+    return -1;
+}
+
 static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     SwVal result = {.type = sd->type_id, .n = sd->total_nvals};
     SwVar *outer_value = p->initializing_value;
@@ -1893,25 +1914,19 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     int saved_owner = p->static_owner;
     p->static_owner = sd->type_id;
     sw_expect_sym(p, "{");
-    while (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var") ||
-           (!strcmp(p->lex.t.text, "guard") && sw_is_optional(p, p->cur_ret_type))))
-        sw_stmt(p);
-    /* Delegation returns the complete value. Only the target initializer
-     * evaluates stored-property defaults. */
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "self")) {
-        SwLexer saved = p->lex;
-        sw_next(&p->lex);
-        if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
-            sw_next(&p->lex);
-            sw_expect_sym(p, "(");
-            result = sw_explicit_init(p, sd->type_id, 1, line);
-            (void)sw_accept_sym(p, ";");
-            sw_expect_sym(p, "}");
-            p->static_owner = saved_owner;
-            sw_emit_return(p, 1, result, line);
-            return;
-        }
-        p->lex = saved;
+    int delegation = sw_delegation_position(p->lex);
+    if (delegation >= 0) {
+        while (p->lex.pos < delegation) sw_stmt(p);
+        sw_expect_word(p, "self");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "init");
+        sw_expect_sym(p, "(");
+        result = sw_explicit_init(p, sd->type_id, 1, line);
+        (void)sw_accept_sym(p, ";");
+        sw_expect_sym(p, "}");
+        p->static_owner = saved_owner;
+        sw_emit_return(p, 1, result, line);
+        return;
     }
     for (int j = 0; j < result.n; j++) result.w[j] = sw_const(0);
     sw_add_local(p, "$initializing", sd->type_id, result, line);
