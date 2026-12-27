@@ -5975,6 +5975,27 @@ Quote.show(width, "!")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_span_array():
+    source = r"""func spans(_ text: String) -> [Range<String.Index>] {
+    var result: [Range<String.Index>] = []
+    let middle = text.index(after: text.startIndex)
+    result.append(text.startIndex..<middle)
+    result.append(middle..<text.endIndex)
+    return result
+}
+let text = "猫tail"
+let parts = spans(text)
+print(parts.count)
+for part in parts { print(String(text[part])) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n猫\ntail\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9206,6 +9227,7 @@ def run_fast_tier(s2_cases):
     check_uint32_ranges()
     check_session_defaults()
     check_member_default()
+    check_span_array()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
