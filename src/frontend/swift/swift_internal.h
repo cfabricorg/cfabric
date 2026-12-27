@@ -979,6 +979,7 @@ void sw_array_slice_copy(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t s
 SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line);
 int sw_dict_type(SwiftParser *p, int key, int value, int line);
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line);
+SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line);
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line);
 int sw_array_type(SwiftParser *p, int elem, int line);
 int sw_set_type(SwiftParser *p, int elem, int line);

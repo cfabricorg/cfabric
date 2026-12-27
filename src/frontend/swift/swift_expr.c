@@ -4233,6 +4233,11 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
         }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_SET) &&
+            !strcmp(field, "removeAll")) {
+            v = sw_collection_clear(p, v, line);
+            continue;
+        }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
             sw_array_operation(field, &op)) {

@@ -1992,6 +1992,23 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
     return set;
 }
 
+SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
+    if (!sw_lv_valid(v) || (!v.lv_mem && !v.lv_var->is_var &&
+        !(p->in_mutating_method && !strcmp(v.lv_var->name, "self"))))
+        sw_die(line, "removeAll requires a mutable collection");
+    sw_expect_sym(p, "(");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "keepingCapacity")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        (void)sw_bool_wire(p, sw_expr(p, 1), "keepingCapacity", line);
+    }
+    sw_expect_sym(p, ")");
+    SwVal empty = {.type = v.type, .n = 2};
+    empty.w[0] = empty.w[1] = sw_const(0);
+    sw_lv_store_value(p, v, empty, line);
+    return sw_void_value();
+}
+
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
     if (!strcmp(name, "values") || !strcmp(name, "keys")) {
         SwType t = p->types[dict.type];
@@ -2014,19 +2031,6 @@ SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
         SwVal nil = {.type = SW_TYPE_NIL};
         return sw_dict_access(p, dict, key, &nil, line);
     }
-    if (!strcmp(name, "removeAll")) {
-        dict_mutable(dict, line);
-        sw_expect_sym(p, "(");
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "keepingCapacity")) {
-            sw_next(&p->lex);
-            sw_expect_sym(p, ":");
-            (void)sw_bool_wire(p, sw_expr(p, 1), name, line);
-        }
-        sw_expect_sym(p, ")");
-        SwVal empty = {.type = dict.type, .n = 2};
-        empty.w[0] = empty.w[1] = sw_const(0);
-        sw_lv_store_value(p, dict, empty, line);
-        return sw_void_value();
-    }
+    if (!strcmp(name, "removeAll")) return sw_collection_clear(p, dict, line);
     sw_die(line, "unsupported dictionary member '%s'", name);
 }
