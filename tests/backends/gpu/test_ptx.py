@@ -82,6 +82,18 @@ for kind in ("f16", "bf16"):
         }}""", ["sm_80", f"mma.sync.aligned.m16n8k16.row.col.f32.{kind}.{kind}.f32"])
 
 
+programs = {
+    "05_functions_recursion_tco.c": ["gcd_tail"],
+    "08_floats_f32_f64_fma.c": ["dot_f64"],
+    "12_prime_sieve.c": ["prime_sieve"],
+    "13_c99_unions_goto_fnptr_macros.c": ["apply_op"],
+    "14_core_bricks_opt.c": ["fib"],
+    "15_simd_autovec.c": ["dot_i32", "dot_f64", "saxpy_f32"],
+    "25_large_stack_frame.c": ["checksum_chain"],
+    "26_struct_ternary.c": ["use20"],
+}
+
+
 def test_ptx():
     with tempfile.TemporaryDirectory() as temp:
         for name, (source, expected) in cases.items():
@@ -90,6 +102,14 @@ def test_ptx():
             code = path.read_text()
             for instruction in expected:
                 assert instruction in code, (name, instruction, code)
+        for filename, kernels in programs.items():
+            source = CF.parent / "tests" / "programs" / filename
+            for kernel in kernels:
+                path = Path(temp) / (filename + kernel + ".ptx")
+                subprocess.run([CF, "--gpu=cuda", "--gpu-kernel=" + kernel, source, "-o", path], check=True)
+                assert ".entry cf_k_0" in path.read_text()
+        paths = list(Path(temp).glob("*.ptx"))
+        for path in paths:
             if shutil.which("ptxas"):
                 subprocess.run(["ptxas", "-arch=sm_80", path, "-o", path.with_suffix(".cubin")], check=True)
     run = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
@@ -100,7 +120,7 @@ def test_ptx():
     else:
         # Thread zero reads the second warp's sum, 33 + ... + 64, plus grid size.
         assert run.returncode == 0 and run.stdout.strip() == "result=1554", (run.stdout, run.stderr)
-    print("PTX kernels passed:", len(cases), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")
+    print("PTX kernels passed:", len(paths), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")
 
 
 if __name__ == "__main__":

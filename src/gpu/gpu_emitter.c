@@ -538,10 +538,15 @@ static void emit_metal_atomic(uint32_t idx, const Node *n, const char *core) {
 }
 
 #include "gpu_ptx.inc"
+#include "gpu_ptx_vec.inc"
 
 static void emit_node(uint32_t idx, const Node *n, const char *core) {
     char d[32], a[32];
     if ((s_msl || s_ptx) && (n->flags & FLAG_DEAD)) return;
+    if (s_ptx && n->op >= OP_VLOAD && n->op <= OP_VANY) {
+        emit_ptx_vector(idx, n, core);
+        return;
+    }
     if (s_ptx && emit_ptx_node(idx, n)) return;
     switch (n->op) {
     case OP_NOP: return;
@@ -706,6 +711,11 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         reg(d, sizeof(d), (uint16_t)idx);
         unsigned slot = (unsigned)n->imm;
         if (slot >= MAX_LOCALS) reject(n->op, idx, core, n);
+        if (s_ptx && g_cf.cores[s_cur_core].slots[slot].is_vec) {
+            if (n->op == OP_FFLOP_RD)
+                gpu_printf("  mov.b64 %%h%u, %%hi_slot%u;\n", idx, slot);
+            else gpu_printf("  mov.b64 %%hi_slot%u, %%h%u;\n", slot, n->in0);
+        }
         if (n->op == OP_FFLOP_RD) {
             if (s_c && s_vec_slot[slot]) {
                 gpu_printf("  r%u = cf_vec_locals[%u];\n", idx, slot);

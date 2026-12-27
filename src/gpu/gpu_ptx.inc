@@ -361,6 +361,7 @@ static void ptx_registers(const IPCore *core) {
     if (frame) gpu_printf("  .local .align 16 .b8 cf_frame[%u];\n", core->local_mem_bytes ? core->local_mem_bytes : 16u);
     gpu_printf("  .reg .b64 %%addr, %%slot<%u>;\n  .reg .b32 %%t<8>;\n", slots);
     gpu_printf("  .reg .pred %%p<%u>;\n  .reg .b64 %%r<%u>;\n", core->end_node + 1u, core->end_node + 1u);
+    gpu_printf("  .reg .b64 %%x<4>, %%h<%u>, %%hi_slot<%u>;\n", core->end_node + 1u, slots);
     s_cur_core = (unsigned)(core - g_cf.cores);
     s_num_params = core->num_params;
 }
