@@ -46,6 +46,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"longValue", NULL, 'q', "", false},
         {"doubleValue", NULL, 'd', "", false},
         {"description", NULL, '@', "", false},
+        {"copy", NULL, '@', "", false},
         {"retain", NULL, '@', "", false},
         {"release", NULL, 'v', "", false},
         {"autorelease", NULL, '@', "", false}

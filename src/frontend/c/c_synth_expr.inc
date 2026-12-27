@@ -1833,6 +1833,24 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_as
             ev.wire = WIRE_NONE;
             continue;
         }
+        if (g_cf.objc_mode && k == TOK_DOT && (lv.kind == LV_NONE ? ev.type : lv.type).ptr_depth) {
+            cf_token_pos++;
+            ExprVal obj = lv.kind == LV_NONE ? ev : lval_to_rval(lv);
+            lv.kind = LV_NONE;
+            char name[128], setter[136];
+            objc_identifier(name, sizeof(name));
+            bool write = peek_kind() == TOK_ASSIGN;
+            snprintf(setter, sizeof(setter), "set%c%s:", toupper((unsigned char)name[0]), name+1);
+            const char *sel = write ? setter : name;
+            const CfObjcMethod *method = objc_method(sel, NULL);
+            if (!method || strlen(method->arguments) != (unsigned)write)
+                cf_die(cur_line(), "unknown Objective-C accessor '%s'", sel);
+            ExprVal args[3] = {obj, objc_lookup("sel_registerName", sel)};
+            if (write) { cf_token_pos++; args[2] = synth_assign(); }
+            ev = objc_call(cf_objc_dispatch(method), args);
+            if (write) { ev = args[2]; break; }
+            continue;
+        }
         if (k == TOK_DOT || k == TOK_ARROW) {
             cf_token_pos++;
             uint16_t base_addr;

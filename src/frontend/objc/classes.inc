@@ -4,7 +4,7 @@
 #include <stdarg.h>
 typedef struct {
     char name[64], parent[64];
-    struct { char name[64], encoding; unsigned type, end; } fields[64];
+    struct { char name[64], encoding, ownership; bool property, readonly; unsigned type, end; } fields[64];
     unsigned nfield;
     bool implemented;
 } ObjClass;
@@ -171,6 +171,8 @@ static void oc_install(unsigned index) {
             m->meta ? "object_getClass(c)" : "c", m->selector, index, m->encoding);
 }
 
+#include "properties.inc"
+
 static unsigned oc_implementation(unsigned i) {
     ObjClass *cls = NULL;
     for (unsigned j = 0; j < oc_nclass; j++)
@@ -183,6 +185,7 @@ static unsigned oc_implementation(unsigned i) {
     i++;
     while (oc_kind(i) == TOK_PLUS || oc_kind(i) == TOK_MINUS) i = oc_method(i, cls);
     if (!oc_at(i, "end")) cf_die(oc_line, "expected @end after implementation");
+    oc_synthesize(cls, first);
     oc_emit("static void __cf_register_%s(void) {"
             "Class c = objc_allocateClassPair(objc_getClass(\"%s\"), \"%s\", 0);"
             "if (!c) abort();", cls->name, cls->parent, cls->name);
@@ -205,7 +208,7 @@ static void objc_expand_classes(void) {
     oc_end = g_cf.tok_count;
     bool needed = false;
     for (unsigned i = 0; i < oc_end; i++)
-        if (oc_at(i, "implementation")) needed = true;
+        if (oc_at(i, "implementation") || oc_at(i, "property")) needed = true;
     if (!needed) return;
     oc_nclass = oc_nmethod = 0;
     unsigned depth = 0;
@@ -236,6 +239,10 @@ static void objc_expand_classes(void) {
                 }
                 i++;
             }
+            while (!oc_at(i, "end") && i < oc_end) {
+                if (oc_at(i, "property")) i = oc_property(c, i + 2);
+                else { oc_copy(i, i + 1); i++; }
+            }
             continue;
         }
         if (oc_at(i, "implementation")) {
@@ -245,6 +252,7 @@ static void objc_expand_classes(void) {
                         "extern void objc_registerClassPair(Class); extern int class_addMethod(Class,SEL,void *,const char *);"
                         "extern int class_addIvar(Class,const char *,unsigned long,unsigned char,const char *);"
                         "extern void *class_getInstanceVariable(Class,const char *); extern long ivar_getOffset(void *);"
+                        "extern id objc_storeWeak(id *,id); extern id objc_loadWeak(id *); extern void objc_destroyWeak(id *);"
                         "extern void abort(void);");
                 prelude = true;
             }

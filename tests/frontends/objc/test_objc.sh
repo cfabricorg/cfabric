@@ -219,3 +219,7 @@ if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error";
 "$cf" --objc-compiler=cfabric tests/frontends/objc/ivars.m
 "$cf" --objc-compiler=cfabric -o "$dir/ivars" tests/frontends/objc/ivars.m
 "$dir/ivars"
+
+"$cf" --objc-compiler=cfabric tests/frontends/objc/properties.m
+"$cf" --objc-compiler=cfabric -o "$dir/properties" tests/frontends/objc/properties.m
+"$dir/properties"
