@@ -1,7 +1,7 @@
 /* Materialize each accessor as an ordinary typed IMP. Runtime offsets keep
  * synthesized storage independent of the superclass's instance layout. */
 static unsigned oc_property(ObjClass *cls, unsigned i) {
-    bool readonly = false;
+    bool readonly = false, assign = false;
     char ownership = 0;
     if (oc_kind(i) == TOK_LPAREN) {
         unsigned end = oc_close(i, TOK_LPAREN, TOK_RPAREN);
@@ -10,7 +10,8 @@ static unsigned oc_property(ObjClass *cls, unsigned i) {
             else if (oc_is(i, "copy")) ownership = 'c';
             else if (oc_is(i, "strong") || oc_is(i, "retain")) ownership = 'r';
             else if (oc_is(i, "weak")) ownership = 'w';
-            else if (!oc_is(i, "assign") && !oc_is(i, "nonatomic") &&
+            else if (oc_is(i,"assign") || oc_is(i,"unsafe_unretained")) assign = true;
+            else if (!oc_is(i, "nonatomic") &&
                      !oc_is(i, "readwrite") && oc_kind(i) != TOK_COMMA)
                 cf_die(oc_line, "unsupported Objective-C property attribute");
         }
@@ -29,6 +30,8 @@ static unsigned oc_property(ObjClass *cls, unsigned i) {
     else if (*cls->fields[k].property || cls->fields[k].encoding != oc_encoding(a,i-1))
         cf_die(oc_line, "duplicate or incompatible property '%s'", name);
     if (ownership && cls->fields[k].encoding != '@') cf_die(oc_line, "expected object property");
+    if (assign && ownership) cf_die(oc_line,"conflicting property ownership");
+    if (!assign && !ownership && oc_arc_object(a,i-1)) ownership = 'r';
     cls->fields[k].ownership = ownership;
     strcpy(cls->fields[k].property, name);
     cls->fields[k].readonly = readonly;
@@ -120,16 +123,23 @@ static void oc_accessor(ObjClass *cls, unsigned first, unsigned k, bool setter) 
 static void oc_synthesize(ObjClass *cls, unsigned first) {
     bool cleanup = false;
     for (unsigned k = 0; k < cls->nfield; k++) {
+        cleanup |= cls->fields[k].ownership != 0;
         if (!*cls->fields[k].property || cls->fields[k].dynamic) continue;
         oc_accessor(cls, first, k, false);
         if (!cls->fields[k].readonly) oc_accessor(cls, first, k, true);
-        cleanup |= cls->fields[k].ownership != 0;
     }
-    if (!cleanup) return;
+    bool arc = find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0;
+    if (!cleanup || (arc && oc_has_method(first,"dealloc"))) return;
     if (oc_nmethod == 512) cf_die(oc_line, "too many Objective-C methods");
     unsigned index = oc_nmethod++;
     oc_methods[index] = (ObjImp){.selector = ".cxx_destruct", .encoding = "v@:"};
     oc_emit("static void __cf_imp_%u(id self, SEL _cmd) {", index);
+    if (arc) {
+        strcpy(oc_methods[index].selector,"dealloc");
+        oc_dealloc(cls);
+        oc_emit("}");
+        return;
+    }
     for (unsigned k = 0; k < cls->nfield; k++) {
         char own = cls->fields[k].ownership;
         if (!own) continue;

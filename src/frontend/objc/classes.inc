@@ -93,6 +93,17 @@ static char oc_encoding(unsigned a, unsigned b) {
     return 0;
 }
 
+static bool oc_object_class(unsigned type);
+static char oc_qualifier(unsigned i);
+static unsigned oc_expr_end(unsigned i);
+static bool oc_owned(unsigned a, unsigned b);
+
+static bool oc_arc_object(unsigned a, unsigned b) {
+    return find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0 &&
+           ((b == a+1 && (oc_is(a,"id") || oc_is(a,"Class"))) ||
+            (b == a+2 && oc_kind(a+1) == TOK_STAR && oc_object_class(a)));
+}
+
 static void oc_field(ObjClass *cls, unsigned a, unsigned b, const char *name) {
     if (cls->nfield == 64) cf_die(oc_line, "too many Objective-C ivars");
     for (unsigned j = 0; j < cls->nfield; j++)
@@ -102,6 +113,7 @@ static void oc_field(ObjClass *cls, unsigned a, unsigned b, const char *name) {
     cls->fields[k].type = a;
     cls->fields[k].end = b;
     cls->fields[k].encoding = oc_encoding(a, b);
+    if (oc_arc_object(a,b)) cls->fields[k].ownership = 'r';
 }
 
 static void oc_access(ObjClass *cls, unsigned k) {
@@ -110,16 +122,49 @@ static void oc_access(ObjClass *cls, unsigned k) {
     oc_emit(" *)((char *)self + __cf_offset_%s_%u))", cls->name, k);
 }
 
-static bool oc_ivar(ObjClass *cls, unsigned i) {
+static bool oc_ivar(ObjClass *cls, unsigned *index) {
+    unsigned i = *index;
     if (oc_kind(i) != TOK_IDENT || (i && (oc_kind(i-1) == TOK_DOT ||
         oc_kind(i-1) == TOK_ARROW)) || oc_kind(i+1) == TOK_COLON) return false;
     for (unsigned k = 0; k < cls->nfield; k++) {
         if (!cls->fields[k].dynamic && oc_is(i, cls->fields[k].name)) {
-            oc_access(cls, k);
+            char life = cls->fields[k].ownership;
+            bool arc = life && find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0;
+            if (arc && oc_kind(i+1) == TOK_ASSIGN) {
+                unsigned end = oc_expr_end(i+2);
+                bool owned = oc_owned(i+2,end);
+                oc_emit(life == 'w' ? "objc_storeWeak(&" : "__cf_assign_strong(&");
+                oc_access(cls,k); oc_emit(",");
+                if (life != 'w' && !owned) oc_emit("objc_retain(");
+                if (life == 'w' && owned) oc_emit("objc_autorelease(");
+                for (unsigned j = i+2; j < end; j++) {
+                    if (!oc_ivar(cls,&j)) oc_copy(j,j+1);
+                }
+                if ((life == 'w') == owned) oc_emit(")");
+                oc_emit(")");
+                *index = end-1;
+            } else {
+                if (arc && life == 'w') oc_emit("objc_loadWeak(&");
+                oc_access(cls,k);
+                if (arc && life == 'w') oc_emit(")");
+            }
             return true;
         }
     }
     return false;
+}
+
+/* Runtime-created classes do not automatically get the compiler's
+ * hasCxxDtor flag. Run ARC field cleanup before chaining to the parent. */
+static void oc_dealloc(ObjClass *cls) {
+    for (unsigned k = cls->nfield; k-- > 0;) {
+        char own = cls->fields[k].ownership;
+        if (!own) continue;
+        oc_emit(own == 'w' ? "objc_destroyWeak(&" : "objc_release(");
+        oc_access(cls,k);
+        oc_emit(");");
+    }
+    oc_emit("[__cf_super instance %s self dealloc];", cls->parent);
 }
 
 static unsigned oc_method(unsigned i, ObjClass *cls) {
@@ -173,11 +218,11 @@ static unsigned oc_method(unsigned i, ObjClass *cls) {
     if (*point) oc_emit("{ NSPoint %s = {__cf_x,__cf_y};",point);
     for (unsigned j = m->body + (*point != 0); j < m->end; j++) {
         if (j == m->end-1 && !strcmp(m->selector,"dealloc") && find_macro(CF_STR_LIT("__CF_OBJC_ARC__")) >= 0)
-            oc_emit("[__cf_super instance %s self dealloc];", cls->parent);
+            oc_dealloc(cls);
         if (oc_kind(j) == TOK_LBRACK && oc_is(j+1, "super")) {
             oc_emit("[__cf_super %s %s self", m->meta ? "meta" : "instance", cls->parent);
             j++;
-        } else if (m->meta || !oc_ivar(cls, j)) oc_copy(j, j + 1);
+        } else if (m->meta || !oc_ivar(cls, &j)) oc_copy(j, j + 1);
     }
     oc_emit("@__cf_methods %s", cls->name);
     oc_copy(m->start, m->body);
@@ -283,7 +328,15 @@ static void objc_expand_classes(void) {
                     if (i == end || i <= type + 1) cf_die(oc_line, "expected ivar declaration");
                     char name[64];
                     oc_name(i-1, name, sizeof(name));
-                    oc_field(c, type, i-1, name);
+                    unsigned last = i-1;
+                    char life = oc_qualifier(type);
+                    if (life) type++;
+                    else if ((life = oc_qualifier(last-1))) last--;
+                    if (life && (life == 'a' || !oc_arc_object(type,last)))
+                        cf_die(oc_line,"invalid Objective-C ivar lifetime");
+                    oc_field(c, type, last, name);
+                    if (life == 'w' || life == 'u')
+                        c->fields[c->nfield-1].ownership = life == 'w' ? 'w' : 0;
                 }
                 i++;
             }

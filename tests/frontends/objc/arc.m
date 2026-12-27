@@ -5,6 +5,18 @@ static int drops;
 @implementation Token
 - (void)dealloc { drops++; }
 @end
+@interface Holder : NSObject {
+    Token *kept;
+    __weak Token *seen;
+}
+@property(nonatomic) Token *child;
+- (void)save:(Token *)value;
+- (int)valid;
+@end
+@implementation Holder
+- (void)save:(Token *)value { kept = value; seen = kept; }
+- (int)valid { return kept && seen == kept; }
+@end
 int main(void) {
     @autoreleasepool {
         {
@@ -30,6 +42,18 @@ int main(void) {
             owner = nil;
         }
         if (observer || drops != 2) return 5;
+        Holder *holder = [Holder new];
+        {
+            Token *first = [Token new];
+            Token *second = [Token new];
+            [holder save:first];
+            holder.child = second;
+        }
+        @autoreleasepool {
+            if (drops != 2 || ![holder valid] || !holder.child) return 7;
+        }
+        holder = nil;
+        if (drops != 4) return 8;
         NSRect rect;
         NSRect *pointer = &rect;
         if (pointer != &rect) return 6;

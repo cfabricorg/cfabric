@@ -94,6 +94,15 @@ static void objc_expand_arc(void) {
     for (unsigned i = 0; i < oc_end; i++) {
         int k = oc_kind(i);
         oc_line = g_cf.tokens[i].line;
+        /* Ivar ownership is resolved with property synthesis. */
+        if (oc_at(i,"interface")) {
+            unsigned start = i;
+            while (i < oc_end && !oc_at(i,"end")) i++;
+            if (i == oc_end) cf_die(oc_line,"unterminated Objective-C interface");
+            oc_copy(start,i+2);
+            i++;
+            continue;
+        }
         if (k == TOK_LBRACE) depth++;
         if (k == TOK_RBRACE && depth) {
             depth--;
