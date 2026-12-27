@@ -278,20 +278,32 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
 
 /* Typed arrays are immutable snapshots. Publish a new base/count pair
  * only after copying the original prefix and materializing the new item. */
-static SwVal sw_appending_value(SwiftParser *p, SwVal v, int line) {
+static SwVal sw_inserting_value(SwiftParser *p, SwVal v, int insert, int line) {
     int elem = p->types[v.type].inner;
     sw_expect_sym(p, "(");
     SwVal item = sw_convert(p, sw_typed_expr(p, elem), elem, line);
+    uint16_t pos = v.w[1];
+    if (insert) {
+        sw_expect_sym(p, ",");
+        sw_expect_word(p, "at");
+        sw_expect_sym(p, ":");
+        SwVal extent = v;
+        extent.w[1] = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(1), WIRE_NONE, 0);
+        pos = sw_value_array_index(p, extent, sw_expr(p, 1), line);
+    }
     sw_expect_sym(p, ")");
     item = sw_copy_aggregate_field(p, item, elem, line);
     uint16_t size = sw_node(OP_MUL, FLAG_PURE, 0, v.w[1], sw_const(item.n), WIRE_NONE, 0);
     uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, size, sw_const(item.n), WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
-    uint32_t empty = cf_new_label(line);
-    sw_node(OP_BRZ, 0, 0, size, WIRE_NONE, WIRE_NONE, empty);
-    sw_array_copy_dynamic(p, base, v.w[0], size, line);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, empty);
-    uint16_t addr = sw_array_elem_addr(p, base, size, line);
+    uint16_t prefix = insert ? sw_node(OP_MUL, FLAG_PURE, 0, pos, sw_const(item.n), WIRE_NONE, 0) : size;
+    sw_array_copy_dynamic(p, base, v.w[0], prefix, line);
+    uint16_t addr = sw_array_elem_addr(p, base, prefix, line);
+    if (insert) {
+        uint16_t suffix = sw_node(OP_SUB, FLAG_PURE, 0, size, prefix, WIRE_NONE, 0);
+        sw_array_copy_dynamic(p, sw_array_elem_addr(p, addr, sw_const(item.n), line),
+                              sw_array_elem_addr(p, v.w[0], prefix, line), suffix, line);
+    }
     for (int j = 0; j < item.n; j++)
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE, item.w[j], 8 * j);
     SwVal updated = {.type = v.type, .n = 2, .w = {base,
@@ -304,7 +316,7 @@ static SwVal sw_appending_value(SwiftParser *p, SwVal v, int line) {
 SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t pos, int line) {
     if (!sw_lv_direct_local(p, outer) || !outer.lv_var->is_var)
         sw_die(line, "nested append requires a mutable array");
-    SwVal updated = sw_appending_value(p, row, line);
+    SwVal updated = sw_inserting_value(p, row, 0, line);
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, outer.w[1], sw_const(2), WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     sw_array_copy_dynamic(p, base, outer.w[0], words, line);
@@ -374,10 +386,10 @@ SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line)
     return removed;
 }
 
-SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
+SwVal sw_value_array_insert(SwiftParser *p, SwVal v, int insert, int line) {
     if (!sw_mutable_collection(p, v))
         sw_die(line, "append requires a mutable local or isolated array field");
-    SwVal updated = sw_appending_value(p, v, line);
+    SwVal updated = sw_inserting_value(p, v, insert, line);
     sw_lv_store_wires(p, v, updated, line);
     return sw_void_value();
 }
