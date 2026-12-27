@@ -407,13 +407,87 @@ static void group_member(SwiftParser *p, const char *group, const char *method) 
     expect(p, method);
 }
 
+/* Value groups share the eager execution model of Task. Preserve each
+ * completed child's status until next() consumes its result. */
+SwVal sw_task_group_member(SwiftParser *p, SwVal group, const char *name, int line) {
+    int elem = p->types[group.type].inner;
+    int n = sw_type_nvals(p, elem);
+    uint16_t base = group.w[0];
+    if (!strcmp(name, "addTask")) {
+        sw_expect_sym(p, "{");
+        SwVal child = inline_result(p, 1, line);
+        int throws = p->types[child.type].kind == SW_T_EFFECT_RESULT;
+        if ((throws ? p->types[child.type].inner : child.type) != elem)
+            sw_die(line, "task group element type mismatch");
+        uint16_t node = sw_field_arena_alloc_words(p, sw_const(2 + n), line);
+        store_word(node, 0, sw_const(0));
+        store_word(node, 8, throws ? child.w[0] : sw_const(1));
+        for (int i = 0; i < n; i++) store_word(node, 16 + 8*i, child.w[i + throws]);
+        store_word(load_word(base, 8), 0, node);
+        store_word(base, 8, node);
+        return sw_void_value();
+    }
+    if (strcmp(name, "next")) sw_die(line, "unsupported task group member '%s'", name);
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    unsigned slots[SW_MAX_WIRES];
+    for (int i = 0; i < n + 2; i++) {
+        slots[i] = sw_new_slot(p->core);
+        sw_write_slot(slots[i], sw_const(i == 0));
+    }
+    uint32_t done = cf_new_label(line);
+    uint16_t node = load_word(base, 0);
+    sw_node(OP_BRZ, 0, 0, node, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(slots[0], load_word(node, 8));
+    sw_write_slot(slots[1], sw_const(1));
+    for (int i = 0; i < n; i++) sw_write_slot(slots[i+2], load_word(node, 16 + 8*i));
+    uint16_t next = load_word(node, 0);
+    store_word(base, 0, next);
+    sw_node(OP_BRNZ, 0, 0, next, WIRE_NONE, WIRE_NONE, done);
+    store_word(base, 8, base);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, elem);
+    SwVal result = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS | SW_ASYNC, optional), .n = n + 2};
+    for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(slots[i]);
+    return sw_effect_result(p, result, p->try_mode, line);
+}
+
+static SwVal value_group(SwiftParser *p, int line) {
+    if (p->try_mode != 3) sw_die(line, "value task groups require plain try await");
+    int elem = sw_parse_type(p);
+    if (elem < 0 || sw_type_nvals(p, elem) > SW_MAX_WIRES - 2 || sw_managed_type(p, elem))
+        sw_die(line, "unsupported task group element type");
+    sw_expect_sym(p, ".");
+    expect(p, "self");
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, "{");
+    SwToken name = p->lex.t;
+    if (name.kind != SW_ID) sw_die(line, "expected task group binding");
+    sw_next(&p->lex);
+    expect(p, "in");
+    uint16_t base = sw_stack_buffer(p, 16);
+    store_word(base, 0, sw_const(0));
+    store_word(base, 8, base);
+    int type = sw_type_intern(p, SW_T_TASK_GROUP, 0, elem);
+    unsigned first = p->var_count;
+    sw_add_local(p, name.text, type, (SwVal){.type = type, .n = 1, .w = {base}}, line);
+    int mode = p->try_mode, awaiting = p->awaiting;
+    p->try_mode = p->awaiting = 0;
+    SwVal value = sw_transform_statements(p, SW_TYPE_INVALID, SW_TYPE_INVALID, 0, line);
+    p->try_mode = mode;
+    p->awaiting = awaiting;
+    p->var_count = first;
+    sw_expect_sym(p, "}");
+    return value;
+}
+
 SwVal sw_deadline_group(SwiftParser *p, int line) {
     if (!p->awaiting || !p->try_mode || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "throwing task group requires native try await");
     sw_expect_sym(p, "(");
     expect(p, "of");
     sw_expect_sym(p, ":");
-    expect(p, "Void");
+    if (!word(p, "Void")) return value_group(p, line);
     sw_expect_sym(p, ".");
     expect(p, "self");
     sw_expect_sym(p, ")");

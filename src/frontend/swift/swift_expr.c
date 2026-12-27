@@ -6388,6 +6388,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = v.type, .n = 1, .w = {v.w[0]}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK_GROUP) {
+            v = sw_task_group_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK) {
             v = sw_task_member(p, v, field, line);
             continue;
