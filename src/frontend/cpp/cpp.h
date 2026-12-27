@@ -101,6 +101,10 @@ typedef struct CppStruct {
     bool is_set;          /* builtin std::set (sorted array-backed) */
     bool is_map;          /* builtin std::map (sorted pair array) */
     bool is_forward_list; /* builtin std::forward_list (array-backed) */
+    bool is_deque;          /* builtin std::deque (array-backed, vector layout) */
+    bool is_queue;          /* builtin std::queue (deque layout) */
+    bool is_stack;          /* builtin std::stack (deque layout) */
+    bool is_priority_queue; /* builtin std::priority_queue (vector layout, descending) */
     bool is_initializer_list; /* builtin std::initializer_list (view) */
     bool is_bitset;       /* builtin std::bitset<N> (word array) */
     bool is_bitref;       /* builtin bitset proxy reference */

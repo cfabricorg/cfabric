@@ -2115,6 +2115,10 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
     else if (kind == 1) s->is_set = true;
     else if (kind == 3) s->is_forward_list = true;
     else if (kind == 4) s->is_initializer_list = true;
+    else if (kind == 5) s->is_deque = true;
+    else if (kind == 6) s->is_queue = true;
+    else if (kind == 7) s->is_stack = true;
+    else if (kind == 8) s->is_priority_queue = true;
     else s->is_map = true;
     s->vec_elem = elem;
     /* same storage layout as vector: data/size/capacity slots */
@@ -2810,6 +2814,10 @@ static CppType parse_seq_type(int kind) {
         pt.struct_id = make_pair_struct(elem, vt);
         elem = pt;
     }
+    if (kind >= 6) {
+        /* adaptors: skip container/comparator template arguments */
+        while (accept(TOP_COMMA)) (void)parse_tpl_component_type(line);
+    }
     if (!accept_gt()) cpp_die(line, "expected '>' after container element type");
     if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
         char suffix[128];
@@ -2851,7 +2859,7 @@ static CppType parse_seq_type(int kind) {
         cpp_die(line, "unsupported nested type '%s' of container", suffix);
     }
     CppType t = cpp_type_scalar(TY_VOID);
-    t.struct_id = make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : "map", kind);
+    t.struct_id = make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : kind == 5 ? "deque" : kind == 6 ? "queue" : kind == 7 ? "stack" : kind == 8 ? "priority_queue" : "map", kind);
     return t;
 }
 
@@ -3643,7 +3651,7 @@ int cpp_make_array_struct_for(CppType elem, int64_t n) {
     return make_array_struct(elem, NULL, n);
 }
 int cpp_make_pair_struct_for(CppType first, CppType second) { return make_pair_struct(first, second); }
-int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : "map", kind); }
+int cpp_make_seq_struct_for(CppType elem, int kind) { return make_seq_struct(elem, kind == 0 ? "list" : kind == 1 ? "set" : kind == 3 ? "forward_list" : kind == 4 ? "initializer_list" : kind == 5 ? "deque" : kind == 6 ? "queue" : kind == 7 ? "stack" : kind == 8 ? "priority_queue" : "map", kind); }
 
 static int make_bitset_struct(CppType words_field_type, int64_t n, CppExpr *size_expr) {
     (void)size_expr; /* carried in words_field_type.size_expr */
@@ -3814,7 +3822,7 @@ static CppType parse_array_type(void) {
 static bool is_stl_name(const char *w) {
     static const char *stl_names[] = {
         "vector", "string", "wstring", "basic_string", "map", "set", "unordered_map",
-        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair", "complex", "valarray", "type_index",
+        "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "priority_queue", "pair", "complex", "valarray", "type_index",
         "common_type", "integer_sequence", "make_integer_sequence",
         "integral_constant", "tuple_size", "reverse_iterator", "const_reverse_iterator",
         "codecvt_utf8", "codecvt_utf16", "codecvt_utf32", "codecvt_utf8_utf16",
@@ -5664,9 +5672,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
             if ((!strcmp(sub, "list") || !strcmp(sub, "set") || !strcmp(sub, "map") ||
-                 !strcmp(sub, "forward_list") || !strcmp(sub, "initializer_list")) && cur()->kind == TOP_LT && !have_type) {
+                 !strcmp(sub, "deque") || !strcmp(sub, "queue") || !strcmp(sub, "stack") ||
+                 !strcmp(sub, "priority_queue") || !strcmp(sub, "forward_list") || !strcmp(sub, "initializer_list")) && cur()->kind == TOP_LT && !have_type) {
                 int kind = !strcmp(sub, "list") ? 0 : !strcmp(sub, "set") ? 1
-                           : !strcmp(sub, "forward_list") ? 3 : !strcmp(sub, "initializer_list") ? 4 : 2;
+                           : !strcmp(sub, "forward_list") ? 3 : !strcmp(sub, "initializer_list") ? 4
+                           : !strcmp(sub, "deque") ? 5 : !strcmp(sub, "queue") ? 6
+                           : !strcmp(sub, "stack") ? 7 : !strcmp(sub, "priority_queue") ? 8 : 2;
                 t = parse_seq_type(kind);
                 seen = true;
                 have_type = true;
@@ -6147,10 +6158,13 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 continue;
             }
             if (is_stl && (!strcmp(w, "list") || !strcmp(w, "set") || !strcmp(w, "map") ||
-                !strcmp(w, "forward_list") || !strcmp(w, "initializer_list")) && tok_at(1)->kind == TOP_LT && !have_type) {
+                !strcmp(w, "deque") || !strcmp(w, "queue") || !strcmp(w, "stack") ||
+                !strcmp(w, "priority_queue") || !strcmp(w, "forward_list") || !strcmp(w, "initializer_list")) && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance(); /* name */
                 int kind = !strcmp(w, "list") ? 0 : !strcmp(w, "set") ? 1
-                           : !strcmp(w, "forward_list") ? 3 : !strcmp(w, "initializer_list") ? 4 : 2;
+                           : !strcmp(w, "forward_list") ? 3 : !strcmp(w, "initializer_list") ? 4
+                           : !strcmp(w, "deque") ? 5 : !strcmp(w, "queue") ? 6
+                           : !strcmp(w, "stack") ? 7 : !strcmp(w, "priority_queue") ? 8 : 2;
                 t = parse_seq_type(kind);
                 seen = true;
                 have_type = true;
@@ -7144,7 +7158,8 @@ static bool is_decl_start(void) {
     }
     if (!strcmp(t->text, "vector") && tok_at(1)->kind == TOP_LT) return true;
     if (!strcmp(t->text, "array") && tok_at(1)->kind == TOP_LT) return true;
-    if ((!strcmp(t->text, "list") || !strcmp(t->text, "set") ||
+    if ((!strcmp(t->text, "list") || !strcmp(t->text, "set") || !strcmp(t->text, "deque") ||
+         !strcmp(t->text, "queue") || !strcmp(t->text, "stack") || !strcmp(t->text, "priority_queue") ||
          !strcmp(t->text, "map") || !strcmp(t->text, "pair") ||
          !strcmp(t->text, "forward_list") || !strcmp(t->text, "initializer_list") ||
          !strcmp(t->text, "bitset") || !strcmp(t->text, "valarray") ||
