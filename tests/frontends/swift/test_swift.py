@@ -11233,6 +11233,25 @@ print(original.modes["a"] ?? "missing")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dict_assignment_payload():
+    source = r"""struct Pair { let x: Int; let y: String }
+var dict: [String: Pair] = [:]
+dict["k"] = Pair(x: 1, y: "before")
+let copy = dict
+dict["k"] = Pair(x: 2, y: "after")
+let old = dict.removeValue(forKey: "k")
+print(old?.y ?? "missing")
+print(copy["k"]?.x ?? -1)
+print(dict.isEmpty)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "after\n1\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14754,6 +14773,7 @@ def run_fast_tier(s2_cases):
     check_nested_field_append()
     check_contextual_case()
     check_optional_dict_write()
+    check_dict_assignment_payload()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

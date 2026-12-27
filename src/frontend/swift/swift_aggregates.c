@@ -2324,7 +2324,10 @@ SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
     return reverse ? items : sw_array_first_last(p, items, 0, 0, line);
 }
 
-static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, uint16_t *position, int append, int line) {
+typedef enum { SW_TABLE_READ, SW_TABLE_ASSIGN, SW_TABLE_APPEND } SwTableAccess;
+
+static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
+                             uint16_t *position, SwTableAccess access, int line) {
     SwType type = p->types[dict.type];
     key = sw_convert(p, key, type.ref, line);
     /* A set is a key-only table. Its lookup returns membership directly. */
@@ -2332,7 +2335,9 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     int insert = mutating_set && update->type != SW_TYPE_NIL;
     int nk = key.n, nv = type.kind == SW_T_SET ? 0 : sw_type_nvals(p, type.inner);
     int stride = nk + nv;
-    int saved = position ? 0 : mutating_set ? nk : nv;
+    /* Subscript assignment consumes the position and presence bit only.
+     * removeValue and read-modify-write operations still need the payload. */
+    int saved = position || access == SW_TABLE_ASSIGN ? 0 : mutating_set ? nk : nv;
     if (saved >= SW_MAX_WIRES) sw_die(line, "collection result exceeds the wire limit");
     unsigned index = sw_new_slot(p->core), payload[SW_MAX_WIRES];
     sw_write_slot(index, sw_const(0));
@@ -2370,7 +2375,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     if (!insert)
         for (int j = 0; j < saved; j++) old.w[j+1] = sw_read_slot(payload[j]);
     SwVal appended;
-    if (append) {
+    if (access == SW_TABLE_APPEND) {
         /* A miss already has the zero base/count pair for the empty
          * default. Reuse this lookup position for the writeback. */
         SwVal previous = {.type = type.inner, .n = 2, .w = {old.w[1], old.w[2]}};
@@ -2452,13 +2457,15 @@ SwVal sw_dict_default_append(SwiftParser *p, SwVal dict, SwVal key, int line) {
     sw_expect_sym(p, "]");
     sw_expect_sym(p, ".");
     sw_expect_word(p, "append");
-    sw_table_access(p, dict, key, NULL, NULL, 1, line);
+    sw_table_access(p, dict, key, NULL, NULL, SW_TABLE_APPEND, line);
     return sw_void_value();
 }
 
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
     if (p->types[dict.type].kind == SW_T_SET && update) sw_die(line, "cannot subscript a set");
-    return sw_table_access(p, dict, key, update, NULL, 0, line);
+    if (!update) return sw_table_access(p, dict, key, NULL, NULL, SW_TABLE_READ, line);
+    sw_table_access(p, dict, key, update, NULL, SW_TABLE_ASSIGN, line);
+    return sw_void_value();
 }
 
 /* Build directly into a private key/value block. A lookup returns the
@@ -2542,7 +2549,7 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
         k.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
     uint16_t n = sw_read_slot(count), pos;
     SwVal dict = {.type = type, .n = 2, .w = {base, n}};
-    uint16_t found = sw_table_access(p, dict, k, NULL, &pos, 0, line).w[0];
+    uint16_t found = sw_table_access(p, dict, k, NULL, &pos, SW_TABLE_READ, line).w[0];
     if (unique) {
         uint32_t ok = cf_new_label(line);
         sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, ok);
@@ -2575,7 +2582,7 @@ SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) 
     if (!sw_mutable_collection(p, set))
         sw_die(line, "Set mutation requires a mutable local or isolated field");
     SwVal nil = {.type = SW_TYPE_NIL};
-    return sw_table_access(p, set, key, insert ? &key : &nil, NULL, 0, line);
+    return sw_table_access(p, set, key, insert ? &key : &nil, NULL, SW_TABLE_READ, line);
 }
 
 /* Compact unique keys into one fresh block. Value arrays already own
@@ -2732,7 +2739,7 @@ SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
         SwVal key = sw_expr(p, 1);
         sw_expect_sym(p, ")");
         SwVal nil = {.type = SW_TYPE_NIL};
-        return sw_dict_access(p, dict, key, &nil, line);
+        return sw_table_access(p, dict, key, &nil, NULL, SW_TABLE_READ, line);
     }
     if (!strcmp(name, "removeAll")) return sw_collection_clear(p, dict, line);
     sw_die(line, "unsupported dictionary member '%s'", name);
