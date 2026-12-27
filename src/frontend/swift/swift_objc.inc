@@ -380,11 +380,9 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
 }
 
 static SwVal sw_foundation_trim_set(SwiftParser *p, SwVal text, int line) {
-    sw_next(&p->lex);
-    sw_expect_sym(p, "(");
-    sw_foundation_label(p, "charactersIn");
-    SwVal characters = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-    sw_expect_sym(p, ")");
+    SwVal characters = sw_expr(p, 1);
+    if (characters.type < 0 || p->types[characters.type].kind != SW_T_CHARACTER_SET)
+        sw_die(line, "expected a CharacterSet");
     sw_expect_sym(p, ")");
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "custom CharacterSet trimming requires native macOS");

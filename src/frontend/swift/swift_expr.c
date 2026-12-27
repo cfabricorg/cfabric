@@ -3398,8 +3398,15 @@ SwVal sw_primary(SwiftParser *p) {
         if ((!strcmp(tok.text, "AsyncStream") || !strcmp(tok.text, "AsyncThrowingStream")) &&
             !sw_find_var(p, tok.text))
             return sw_make_stream(p, !strcmp(tok.text, "AsyncThrowingStream"), line);
-        if (p->imports_foundation && !strcmp(tok.text, "CharacterSet") && !sw_find_var(p, tok.text))
-            return sw_character_set_contains(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "CharacterSet") && !sw_find_var(p, tok.text)) {
+            if (!sw_accept_sym(p, "(")) return sw_character_set_contains(p, line);
+            sw_foundation_label(p, "charactersIn");
+            SwVal characters = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+            sw_expect_sym(p, ")");
+            characters = sw_copy_aggregate_field(p, characters, SW_TYPE_STRING, line);
+            characters.type = sw_type_intern(p, SW_T_CHARACTER_SET, 0, 0);
+            return characters;
+        }
         /* Immutable dictionary storage is already a snapshot for iteration. */
         if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {
             SwVal values = sw_expr(p, 1);
@@ -5543,7 +5550,7 @@ SwVal sw_postfix(SwiftParser *p) {
                     sw_die(line, "expected in: for trimmingCharacters");
                 sw_next(&p->lex);
                 sw_expect_sym(p, ":");
-                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "CharacterSet")) {
+                if (p->lex.t.kind == SW_ID) {
                     v = sw_foundation_trim_set(p, v, line);
                     continue;
                 }

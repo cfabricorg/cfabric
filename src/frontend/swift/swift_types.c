@@ -219,6 +219,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     if (!strcmp(name, "Substring")) return sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "CharacterSet")) return sw_type_intern(p, SW_T_CHARACTER_SET, 0, 0);
     if (!strcmp(name, "Character")) return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     for (int i = 0; i < p->enum_count; i++)
         if (!strcmp(p->enums[i].name, name)) return p->enums[i].type_id;
@@ -282,7 +283,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_UNKEYED_DECODING) return 2;
     if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING)
         return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) ? 1 : 2;
-    if (t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_CHARACTER_SET || t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -1571,6 +1572,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
         snprintf(out, cap, "ArraySlice<%s>", elem);
     }
     else if (ty->kind == SW_T_SCALAR_SLICE) snprintf(out, cap, "ArraySlice<Unicode.Scalar>");
+    else if (ty->kind == SW_T_CHARACTER_SET) snprintf(out, cap, "CharacterSet");
     else if (ty->kind == SW_T_CHARACTER) snprintf(out, cap, "Character");
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
     else if (ty->kind == SW_T_KEYED_DECODING) {
