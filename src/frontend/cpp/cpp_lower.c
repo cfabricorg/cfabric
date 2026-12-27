@@ -445,6 +445,8 @@ static CppField *lookup_field(int sid, const char *name, int *owner_out,
 static bool access_allowed(int owner, uint8_t access);
 static void access_die(int line, const char *name, int owner, uint8_t access);
 static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs);
+static CppValue throw_value(CppValue v, CppType tt, int line);
+static void throw_std_exception(const char *tname, const char *msg, int line);
 static void register_function_core(CppFunction *fn);
 static CppFunction *find_method_full(int sid, const char *mname, CppType *argt,
                                      int nargs, int depth, int *owner_out);
@@ -894,7 +896,9 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
         const char *lseg0 = prefix;
         for (const char *q = prefix; *q; q++)
             if (q[0] == ':' && q[1] == ':') lseg0 = q + 2;
-        if (!strcmp(lseg0, "is_same")) tidx = -1; /* builtin maker handles
+        if (!strcmp(lseg0, "is_same") || !strcmp(lseg0, "is_base_of") ||
+            !strcmp(lseg0, "is_lvalue_reference") || !strcmp(lseg0, "is_rvalue_reference") ||
+            !strcmp(lseg0, "is_const") || !strcmp(lseg0, "is_volatile")) tidx = -1; /* builtin maker handles
             decltype arguments the prelude partial specialization cannot */
     }
     if (tidx < 0) {
@@ -908,7 +912,8 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
             "is_enum", "is_trivial", "is_standard_layout",
             "is_void", "is_array",
             "is_null_pointer", "is_member_pointer", "is_abstract",
-            "is_polymorphic", "is_same", NULL
+            "is_polymorphic", "is_same", "is_lvalue_reference",
+            "is_rvalue_reference", "is_const", "is_volatile", "is_base_of", NULL
         };
         bool is_builtin = false;
         for (int i = 0; builtin_traits[i]; i++)
@@ -917,8 +922,11 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
         /* the trait struct was created at parse time by name; find it
          * via a fresh maker call with the parsed argument types */
         extern int cpp_make_trait_struct_for(const char *tname, CppType arg);
+        extern int cpp_make_is_base_of_for(CppType base, CppType derived);
         int sid2 = (!strcmp(lastseg, "is_same") && e->ntpl >= 2)
             ? cpp_make_trait_struct_same_for(e->tpl_args[0], e->tpl_args[1])
+            : (!strcmp(lastseg, "is_base_of") && e->ntpl >= 2)
+            ? cpp_make_is_base_of_for(e->tpl_args[0], e->tpl_args[1])
             : cpp_make_trait_struct_for(lastseg, e->tpl_args[0]);
         if (sid2 < 0) return NULL;
         CppStruct *cs2 = &TU->structs[sid2];
@@ -984,6 +992,10 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
     int64_t vals[16];
     for (int i = 0; i < e->ntpl && i < 16; i++) {
         targs2[i] = e->tpl_args ? e->tpl_args[i] : cpp_type_scalar(TY_VOID);
+        /* resolve decltype arguments when variable scopes are live so
+         * partial-specialization matching sees the concrete type */
+        if (nvars > 0 && targs2[i].dt_expr)
+            targs2[i] = resolve_decltype_type(targs2[i], NULL, e->line);
         vals[i] = e->tpl_vals ? e->tpl_vals[i] : 0;
         if (e->tpl_is_value && e->tpl_is_value[i] && e->tpl_exprs && e->tpl_exprs[i]) {
             int64_t vv;
@@ -1101,6 +1113,38 @@ static int64_t const_lookup_scoped(const char *name, bool *found) {
     return cpp_const_lookup(TU, name, found);
 }
 
+static bool is_base_of_types(CppType base, CppType derived) {
+    if (base.struct_id < 0 || derived.struct_id < 0) return false;
+    if (base.ptr || derived.ptr || base.ndims || derived.ndims) return false;
+    if (base.struct_id == derived.struct_id) return true;
+    {
+        CppStruct *ds = &TU->structs[derived.struct_id];
+        CppStruct *bs = &TU->structs[base.struct_id];
+        if (ds->aux_n >= 0 && strstr(ds->name, "__cf_tuple_size_") &&
+            strstr(bs->name, "integral_constant") && bs->ntpl_args >= 2 &&
+            bs->tpl_vals[1] == ds->aux_n)
+            return true;
+    }
+    int seen[64];
+    int stack[64];
+    int nseen = 0, nstack = 0;
+    stack[nstack++] = derived.struct_id;
+    while (nstack > 0) {
+        int sid = stack[--nstack];
+        bool dup = false;
+        for (int i = 0; i < nseen; i++) if (seen[i] == sid) dup = true;
+        if (dup) continue;
+        if (nseen < 64) seen[nseen++] = sid;
+        CppStruct *s = &TU->structs[sid];
+        for (int i = 0; i < s->nbases; i++) {
+            int b = s->bases[i].struct_id;
+            if (b == base.struct_id) return true;
+            if (nstack < 64) stack[nstack++] = b;
+        }
+    }
+    return false;
+}
+
 static bool const_eval_local(CppExpr *e, int64_t *out) {
     /* TU consts first (handled by caller fallback), then local const vars */
     if (!e) return false;
@@ -1149,6 +1193,12 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
     }
     if (e->kind == CE_TRAITVAL) {
         CppType at = resolve_decltype_type(e->type, NULL, e->line);
+        if (!strcmp(e->name, "is_base_of")) {
+            if (!e->a || e->a->kind != CE_TYPEID) return false;
+            CppType bt2 = resolve_decltype_type(e->a->type, NULL, e->line);
+            *out = is_base_of_types(at, bt2) ? 1 : 0;
+            return true;
+        }
         if (!strcmp(e->name, "is_same")) {
             if (!e->a || e->a->kind != CE_TYPEID) return false;
             CppType bt = resolve_decltype_type(e->a->type, NULL, e->line);
@@ -7490,7 +7540,10 @@ int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals
 
 /* ---- function-template call support ---- */
 static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
-                             CppType *bound, bool *has, const CppTemplate *tmpl) {
+                             CppType *bound, bool *has, const CppTemplate *tmpl);
+static bool bind_tpl_pattern_v(const CppType *pattern, const CppType *actual,
+                               CppType *bound, bool *has, const CppTemplate *tmpl,
+                               int64_t *bvals, bool *bound_val) {
     if (pattern->template_param >= 0) {
         int idx = pattern->template_param;
         if (idx >= tmpl->nparams || tmpl->param_is_value[idx]) return false;
@@ -7507,10 +7560,30 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
              * need to be convertible to it (literals are I64 here) */
             return arg_type_score(&want, &awant) < 100;
         }
-        if (has[idx] && !type_same_key(&bound[idx], actual)) return false;
-        bound[idx] = *actual;
-        has[idx] = true;
-        return true;
+        {
+            CppType actual2 = *actual;
+            if (pattern->ndims > 0 && actual->ndims > 0) {
+                if (pattern->size_expr && pattern->size_expr->kind == CE_IDENT && bvals) {
+                    for (int pi2 = 0; pi2 < tmpl->nparams; pi2++) {
+                        if (tmpl->param_is_value[pi2] &&
+                            !strcmp(tmpl->param_names[pi2], pattern->size_expr->name)) {
+                            if (bound_val[pi2] && bvals[pi2] != actual->dims[0]) return false;
+                            bvals[pi2] = actual->dims[0];
+                            bound_val[pi2] = true;
+                        }
+                    }
+                }
+                int strip = pattern->ndims < actual->ndims ? pattern->ndims : actual->ndims;
+                actual2.ndims -= strip;
+                for (int di = 0; di < actual2.ndims; di++)
+                    actual2.dims[di] = actual->dims[di + strip];
+                if (actual2.ndims == 0) actual2.dims[0] = 0;
+            }
+            if (has[idx] && !type_same_key(&bound[idx], &actual2)) return false;
+            bound[idx] = actual2;
+            has[idx] = true;
+            return true;
+        }
     }
     if (pattern->ptr > 0 && actual->ptr > 0) {
         CppType pp = *pattern;
@@ -7519,7 +7592,7 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
         ap.ptr--;
         pp.is_ref = 0;
         ap.is_ref = 0;
-        return bind_tpl_pattern(&pp, &ap, bound, has, tmpl);
+        return bind_tpl_pattern_v(&pp, &ap, bound, has, tmpl, bvals, bound_val);
     }
     if (pattern->struct_id >= 0 && actual->struct_id >= 0) {
         CppStruct *ps = &TU->structs[pattern->struct_id];
@@ -7529,17 +7602,17 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
             (ps->is_initializer_list && as->is_initializer_list) ||
             (ps->is_list && as->is_list) || (ps->is_set && as->is_set) ||
             (ps->is_forward_list && as->is_forward_list)) {
-            return bind_tpl_pattern(&ps->vec_elem, &as->vec_elem, bound, has, tmpl);
+            return bind_tpl_pattern_v(&ps->vec_elem, &as->vec_elem, bound, has, tmpl, bvals, bound_val);
         }
         if (ps->is_map && as->is_map) {
-            return bind_tpl_pattern(&ps->vec_elem, &as->vec_elem, bound, has, tmpl);
+            return bind_tpl_pattern_v(&ps->vec_elem, &as->vec_elem, bound, has, tmpl, bvals, bound_val);
         }
         if (ps->tpl_template >= 0 && as->tpl_template == ps->tpl_template) {
             for (int i = 0; i < ps->ntpl_args; i++) {
                 CppType *pa = &ps->tpl_args[i];
                 CppType *aa = &as->tpl_args[i];
                 if (pa->template_param >= 0) {
-                    if (!bind_tpl_pattern(pa, aa, bound, has, tmpl)) return false;
+                    if (!bind_tpl_pattern_v(pa, aa, bound, has, tmpl, bvals, bound_val)) return false;
                 }
             }
             return true;
@@ -7550,6 +7623,11 @@ static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
 }
 
 
+
+static bool bind_tpl_pattern(const CppType *pattern, const CppType *actual,
+                             CppType *bound, bool *has, const CppTemplate *tmpl) {
+    return bind_tpl_pattern_v(pattern, actual, bound, has, tmpl, NULL, NULL);
+}
 
 /* Default-construct bases and members that have no explicit initializer. */
 /* apply a default member initializer at addr (storage already zeroed
@@ -8142,6 +8220,104 @@ static CppValue lower_call(CppExpr *e) {
         for (const char *q = nmq; *q; q++)
             if (q[0] == ':' && q[1] == ':') ql = q + 2;
         bool std_ok = !strstr(nmq, "::") || !strncmp(nmq, "std::", 5);
+        if (std_ok && e->nargs >= 1 &&
+            (!strcmp(ql, "stod") || !strcmp(ql, "stof") || !strcmp(ql, "stold") ||
+             !strcmp(ql, "stoi") || !strcmp(ql, "stol") || !strcmp(ql, "stoll") ||
+             !strcmp(ql, "stoul") || !strcmp(ql, "stoull"))) {
+            /* std::stod/stoi/... family over C strto* (wide literals are
+             * stored as narrow bytes in this frontend) */
+            bool is_float_fn = !strcmp(ql, "stod") || !strcmp(ql, "stof") || !strcmp(ql, "stold");
+            bool is_unsigned_fn = !strcmp(ql, "stoul") || !strcmp(ql, "stoull");
+            const char *cfn = is_float_fn ? (!strcmp(ql, "stof") ? "strtof" : "strtod")
+                : !strcmp(ql, "stoi") || !strcmp(ql, "stol") ? "strtol"
+                : !strcmp(ql, "stoll") ? "strtoll"
+                : !strcmp(ql, "stoul") ? "strtoul" : "strtoull";
+            CppType cpt = cpp_type_scalar(TY_I8);
+            cpt.ptr = 1;
+            CppValue sv = lower_expr(e->args[0]);
+            uint16_t sptr = type_is_string(&sv.type)
+                ? str_data_nonnull(sv.lvalue ? sv.addr : sv.wire)
+                : rvalue_of(sv);
+            uint32_t eoff = stack_alloc(8, 8);
+            uint16_t eaddr = stack_addr(eoff);
+            {
+                CppType u64z = cpp_type_scalar(TY_U64);
+                store_at(eaddr, &u64z, 0, const_int(0));
+                store_at(add_off(eaddr, 0), &u64z, 0, const_int(0));
+            }
+            uint16_t raw;
+            CppType rett;
+            CppType ppt2 = cpp_type_scalar(TY_VOID);
+            ppt2.ptr = 1;
+            ppt2.ptr++;
+            if (is_float_fn) {
+                uint16_t aws[2] = {sptr, eaddr};
+                CppType ats[2] = {cpt, ppt2};
+                raw = emit_extern_call(cfn, aws, ats, 2, e->line);
+                rett = cpp_type_scalar(!strcmp(ql, "stof") ? TY_F32 : TY_F64);
+            } else {
+                uint16_t aws[3] = {sptr, eaddr, const_int(10)};
+                CppType ats[3] = {cpt, ppt2, cpp_type_scalar(TY_I32)};
+                raw = emit_extern_call(cfn, aws, ats, 3, e->line);
+                rett = cpp_type_scalar(is_unsigned_fn ? TY_U64 : TY_I64);
+            }
+            uint16_t endp = load_at(eaddr, &ppt2, 0);
+            if (noemit == 0) {
+                /* no conversion -> invalid_argument */
+                uint16_t noconv = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, endp, sptr, 0);
+                uint32_t bad_lbl = cf_new_label(e->line);
+                uint32_t ok_lbl = cf_new_label(e->line);
+                node(OP_BRNZ, 0, 0, noconv, WIRE_NONE, (int32_t)bad_lbl);
+                emit_jump(ok_lbl);
+                emit_label(bad_lbl);
+                throw_std_exception("invalid_argument", "stod", e->line);
+                emit_label(ok_lbl);
+                /* range: errno == ERANGE or value outside target range */
+                {
+                    CppType i32t = cpp_type_scalar(TY_I32);
+                    uint16_t elptr = emit_extern_call("__errno_location", NULL, NULL, 0, e->line);
+                    CppType pt2 = cpp_type_scalar(TY_VOID);
+                    pt2.ptr = 1;
+                    uint16_t eptr = elptr;
+                    uint16_t eval8 = load_at(eptr, &i32t, 0);
+                    uint16_t is_er = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eval8, const_int(34), 0);
+                    uint16_t oor = is_er;
+                    if (!strcmp(ql, "stoi")) {
+                        uint16_t lo = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, raw, const_int(-2147483648LL), 0);
+                        uint16_t hi = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, raw, const_int(2147483647LL), 0);
+                        oor = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, is_er,
+                                   node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, lo, hi, 0), 0);
+                    } else if (!strcmp(ql, "stof")) {
+                        CppType f64z = cpp_type_scalar(TY_F64);
+                        uint16_t hi = node(OP_CMP, FLAG_PURE | FLAG_FLOAT | FLAG_BOOL, CC_GT, raw,
+                                           const_f64(3.4028234663852886e38), 0);
+                        uint16_t lo = node(OP_CMP, FLAG_PURE | FLAG_FLOAT | FLAG_BOOL, CC_LT, raw,
+                                           const_f64(-3.4028234663852886e38), 0);
+                        oor = node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, is_er,
+                                   node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, lo, hi, 0), 0);
+                        (void)f64z;
+                    }
+                    uint32_t bad2 = cf_new_label(e->line);
+                    uint32_t ok2 = cf_new_label(e->line);
+                    node(OP_BRNZ, 0, 0, oor, WIRE_NONE, (int32_t)bad2);
+                    emit_jump(ok2);
+                    emit_label(bad2);
+                    throw_std_exception("out_of_range", "stod", e->line);
+                    emit_label(ok2);
+                }
+            }
+            /* idx out-param: stored only on success (libstdc++ leaves
+             * it untouched when throwing) */
+            if (e->nargs >= 2) {
+                CppValue iv = lower_expr(e->args[1]);
+                if (iv.type.ptr > 0) {
+                    uint16_t diff = node(OP_SUB, FLAG_PURE, 0, endp, sptr, 0);
+                    CppType u64z = cpp_type_scalar(TY_U64);
+                    store_at(rvalue_of(iv), &u64z, 0, diff);
+                }
+            }
+            return make_value(convert_wire(raw, &rett, &rett, e->line), rett);
+        }
         if (std_ok && !strcmp(ql, "get") && callee->ntpl >= 1) {
             int saved_noemit3 = noemit;
             noemit++;
@@ -8168,8 +8344,31 @@ static CppValue lower_call(CppExpr *e) {
                     cpp_die(e->line, "std::get index/type out of range for tuple");
                 CppValue av = lower_expr(e->args[0]);
                 uint16_t base = av.lvalue ? av.addr : av.wire;
-                return make_lvalue(add_off(base, (int32_t)ts->fields[idx].offset),
-                                   ts->fields[idx].type);
+                {
+                    CppType ft = ts->fields[idx].type;
+                    /* rvalue overloads: get<T>(tuple&&) returns T&& */
+                    bool xvalue = false;
+                    CppExpr *aa = e->args[0];
+                    if (aa->kind == CE_CALL && aa->a &&
+                        (aa->a->kind == CE_IDENT || aa->a->kind == CE_SCOPE_IDENT)) {
+                        const char *mn3 = aa->a->name;
+                        const char *ls3 = mn3;
+                        for (const char *q = mn3; *q; q++)
+                            if (q[0] == ':' && q[1] == ':') ls3 = q + 2;
+                        xvalue = !strcmp(ls3, "move") || !strcmp(ls3, "forward");
+                    } else if (aa->kind == CE_CAST && aa->type.is_ref && aa->type.ref_kind == 2) {
+                        xvalue = true;
+                    } else if (aa->kind == CE_CALL) {
+                        xvalue = true; /* prvalue tuple temporary */
+                    }
+                    if (xvalue && !ft.is_ref) { ft.is_ref = 1; ft.ref_kind = 2; }
+                    else if (!xvalue && pv.type.is_const && !ft.is_ref) {
+                        ft.is_const = 1;
+                        ft.is_ref = 1;
+                        ft.ref_kind = 1;
+                    }
+                    return make_lvalue(add_off(base, (int32_t)ts->fields[idx].offset), ft);
+                }
             }
         } else if (std_ok && (!strcmp(ql, "make_tuple") ||
                               !strcmp(ql, "forward_as_tuple"))) {
@@ -8745,6 +8944,13 @@ static CppValue lower_call(CppExpr *e) {
             ept2.ptr++;
             ept2.ndims = 0;
             ept2.is_decayed = 0;
+            if (want_rev) {
+                int32_t tot = (int32_t)cpp_type_size(&at);
+                int32_t esz = (int32_t)cpp_type_size(&et);
+                if (!want_end)
+                    return make_reviter_value(add_off(base, tot - esz), &et, e->line);
+                return make_reviter_value(add_off(base, -esz), &et, e->line);
+            }
             if (!want_end) return make_value(base, ept2);
             uint32_t tot = cpp_type_size(&at);
             return make_value(add_off(base, (int32_t)tot), ept2);
@@ -8841,6 +9047,22 @@ static CppValue lower_call(CppExpr *e) {
         noemit--;
         argt[i] = v.type;
         if (v.lvalue) argt[i] = v.type;
+        /* array lvalues decay in lower_expr; deduction of array-size
+         * template parameters needs the undecayed lvalue type */
+        if (argt[i].ptr > 0 && argt[i].ndims == 0) {
+            CppExpr *ae = e->args[i];
+            if (ae->kind == CE_IDENT || ae->kind == CE_SCOPE_IDENT) {
+                CppVar *vv = var_lookup_scoped(ae->name);
+                if (vv && vv->type.ndims > 0 && !vv->type.is_decayed)
+                    argt[i] = vv->type;
+            } else if (ae->kind == CE_MEMBER || ae->kind == CE_INDEX ||
+                       (ae->kind == CE_UN && ae->op == TOP_STAR)) {
+                noemit++;
+                CppValue lv = lower_lvalue(ae);
+                noemit--;
+                if (lv.type.ndims > 0 && !lv.type.is_decayed) argt[i] = lv.type;
+            }
+        }
     }
     /* user function candidates, namespace-tiered:
      * qualified calls match exactly; unqualified calls prefer the
@@ -9013,7 +9235,7 @@ static CppValue lower_call(CppExpr *e) {
                     bound_val[pi] = true;
                     continue;
                 }
-                ok = bind_tpl_pattern(pat, &argt[i], bound, has, tmpl);
+                ok = bind_tpl_pattern_v(pat, &argt[i], bound, has, tmpl, bvals, bound_val);
             }
             if (!ok) continue;
             for (int pi = 0; pi < tmpl->nparams && ok; pi++) {
@@ -9200,6 +9422,58 @@ static void exc_terminate(int line) {
     node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
 }
 
+static CppValue throw_value(CppValue v, CppType tt, int line);
+static void throw_std_exception(const char *tname, const char *msg, int line) {
+    int sid = -1;
+    for (int i = 0; i < TU->nstruct; i++) {
+        if (!strcmp(TU->structs[i].name, tname)) { sid = i; break; }
+    }
+    if (sid < 0) cpp_die(line, "exception type '%s' is not defined", tname);
+    CppType tt = cpp_type_scalar(TY_VOID);
+    tt.struct_id = sid;
+    tt.template_param = -1;
+    uint32_t sz = cpp_type_size(&tt);
+    uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&tt));
+    uint16_t addr = stack_addr(off);
+    zero_fill(addr, sz ? sz : 8, line);
+    if (TU->structs[sid].nfields > 0) {
+        CppField *f0 = &TU->structs[sid].fields[0];
+        if (f0->type.ptr > 0 && f0->type.base == TY_I8)
+            store_at(add_off(addr, (int32_t)f0->offset), &f0->type, 0,
+                     str_addr(msg, strlen(msg)));
+    }
+    if (noemit == 0)
+        (void)throw_value(make_value(addr, tt), tt, line);
+}
+
+static CppValue throw_value(CppValue v, CppType tt, int line) {
+    CppType i64t = cpp_type_scalar(TY_U64);
+    uint16_t head = exc_load_head();
+    uint32_t skip = cf_new_label(line);
+    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, const_int(0), 0);
+    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)skip);
+    store_at(add_off(head, EXC_TAG_OFF), &i64t, 0,
+             const_int(type_tag_of(&tt)));
+    {
+        uint32_t sz = cpp_type_size(&tt);
+        if (sz > 512)
+            cpp_die(line, "thrown type is too large for the exception frame (512 bytes)");
+        if (tt.struct_id >= 0 && tt.ptr == 0 && tt.ndims == 0) {
+            uint16_t src = v.lvalue ? v.addr : v.wire;
+            node(OP_MEM_BLOCK, 0, 0, add_off(head, EXC_PAYLOAD_OFF), src, (int32_t)sz);
+        } else {
+            store_at(add_off(head, EXC_PAYLOAD_OFF), &tt, 0,
+                     convert_wire(rvalue_of(v), &v.type, &tt, line));
+        }
+    }
+    emit_dtors_from(cur_local_base, line);
+    exc_longjmp_to(head, line);
+    emit_label(skip);
+    emit_dtors_from(cur_local_base, line);
+    exc_terminate(line);
+    return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+}
+
 static CppValue emit_throw(CppExpr *expr, int line) {
     CppType i64t = cpp_type_scalar(TY_U64);
     CppType pt = cpp_type_scalar(TY_VOID);
@@ -9232,31 +9506,9 @@ static CppValue emit_throw(CppExpr *expr, int line) {
                                  ? TY_I32 : TY_I64);
     }
     if (tt.ndims > 0) tt = decay_type(&tt);
-    uint16_t head = exc_load_head();
-    uint32_t skip = cf_new_label(line);
-    uint16_t isnull = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, const_int(0), 0);
-    node(OP_BRNZ, 0, 0, isnull, WIRE_NONE, (int32_t)skip);
-    store_at(add_off(head, EXC_TAG_OFF), &i64t, 0,
-             const_int(type_tag_of(&tt)));
-    {
-        uint32_t sz = cpp_type_size(&tt);
-        if (sz > 512)
-            cpp_die(line, "thrown type is too large for the exception frame (512 bytes)");
-        if (tt.struct_id >= 0 && tt.ptr == 0 && tt.ndims == 0) {
-            uint16_t src = v.lvalue ? v.addr : v.wire;
-            node(OP_MEM_BLOCK, 0, 0, add_off(head, EXC_PAYLOAD_OFF), src, (int32_t)sz);
-        } else {
-            store_at(add_off(head, EXC_PAYLOAD_OFF), &tt, 0,
-                     convert_wire(rvalue_of(v), &v.type, &tt, line));
-        }
-    }
-    emit_dtors_from(cur_local_base, line);
-    exc_longjmp_to(head, line);
-    emit_label(skip);
-    emit_dtors_from(cur_local_base, line);
-    exc_terminate(line);
-    return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    return throw_value(v, tt, line);
 }
+
 
 
 /* Memoized noemit probe: CE_BIN/CE_UN/CE_POST lower their operands once
@@ -9817,11 +10069,31 @@ static bool expr_noexcept(CppExpr *e) {
             return true; /* extern/builtin C function */
         }
         if (callee->kind == CE_MEMBER) {
-            if (!may_probe) return true;
-            CppValue ov = probe_expr_type(callee->a);
             const char *mn = callee->name;
             if (mn[0] == '-') mn += 2;
             else if (mn[0] == '.') mn += 1;
+            if (strstr(mn, "lock_for") || strstr(mn, "lock_until") ||
+                !strcmp(mn, "lock") || !strcmp(mn, "sleep_for") ||
+                !strcmp(mn, "sleep_until"))
+                return false;
+            if (!may_probe) return true;
+            /* static member call on a type name (Clock::now()): the
+             * object expression is not a value; skip probing */
+            if ((callee->a->kind == CE_IDENT || callee->a->kind == CE_SCOPE_IDENT) &&
+                (TU->ntypedef > 0 || TU->nstruct > 0)) {
+                const char *nmq = callee->a->name;
+                const char *lsegq = nmq;
+                for (const char *q = nmq; *q; q++)
+                    if (q[0] == ':' && q[1] == ':') lsegq = q + 2;
+                bool type_named = false;
+                for (int i = 0; i < TU->ntypedef && !type_named; i++)
+                    if (!strcmp(TU->typedefs[i].name, nmq) ||
+                        !strcmp(TU->typedefs[i].name, lsegq)) type_named = true;
+                for (int i = 0; i < TU->nstruct && !type_named; i++)
+                    if (!strcmp(TU->structs[i].name, lsegq)) type_named = true;
+                if (type_named) return true;
+            }
+            CppValue ov = probe_expr_type(callee->a);
             if (ov.type.struct_id >= 0 && ov.type.ptr == 0) {
                 CppStruct *s = &TU->structs[ov.type.struct_id];
                 if (s->is_string || s->is_stringstream) {
@@ -10222,10 +10494,10 @@ static CppValue lower_expr(CppExpr *e) {
                             Subst sb;
                             memset(&sb, 0, sizeof(sb));
                             sb.tmpl = tmpl;
-                            bool ok = bind_tpl_pattern(&proto->params[0].type, &lt2,
-                                                         sb.types, sb.has_type, tmpl) &&
-                                      bind_tpl_pattern(&proto->params[1].type, &rt2,
-                                                         sb.types, sb.has_type, tmpl);
+                            bool ok = bind_tpl_pattern_v(&proto->params[0].type, &lt2,
+                                                         sb.types, sb.has_type, tmpl, sb.vals, sb.has_val) &&
+                                      bind_tpl_pattern_v(&proto->params[1].type, &rt2,
+                                                         sb.types, sb.has_type, tmpl, sb.vals, sb.has_val);
                             if (!ok) continue;
                             subst_fill_defaults(tmpl, &sb, tmpl->nparams);
                             int score = 0;
@@ -10385,8 +10657,8 @@ static CppValue lower_expr(CppExpr *e) {
                         Subst sb;
                         memset(&sb, 0, sizeof(sb));
                         sb.tmpl = tmpl;
-                        if (!bind_tpl_pattern(&proto->params[0].type, &pv.type,
-                                              sb.types, sb.has_type, tmpl))
+                        if (!bind_tpl_pattern_v(&proto->params[0].type, &pv.type,
+                                              sb.types, sb.has_type, tmpl, sb.vals, sb.has_val))
                             continue;
                         subst_fill_defaults(tmpl, &sb, tmpl->nparams);
                         CppType sp = subst_type(&proto->params[0].type, &sb);
@@ -10911,6 +11183,28 @@ static CppValue lower_expr(CppExpr *e) {
                 }
                 return make_value(addr, e->type);
             }
+            if (TU->structs[e->type.struct_id].is_reviter) {
+                if (ncargs >= 1) {
+                    CppField *rf0 = &TU->structs[e->type.struct_id].fields[0];
+                    if (type_is_reviter(&e->a->type)) {
+                        seq_store_field_init(add_off(addr, (int32_t)rf0->offset),
+                                             &rf0->type, cargs[0], e->line);
+                    } else {
+                        /* reverse_iterator(I) points at *(I-1) */
+                        CppValue av = lower_expr(cargs[0]);
+                        uint16_t w = node(OP_SUB, FLAG_PURE, 0, rvalue_of(av),
+                                          const_int((int64_t)cpp_type_size(&TU->structs[e->type.struct_id].vec_elem)), 0);
+                        store_at(add_off(addr, (int32_t)rf0->offset), &rf0->type, 0, w);
+                    }
+                }
+                return make_value(addr, e->type);
+            }
+            if (!strncmp(TU->structs[e->type.struct_id].name, "__cf_chrono_", 12)) {
+                if (ncargs >= 1)
+                    seq_store_field_init(add_off(addr, (int32_t)TU->structs[e->type.struct_id].fields[0].offset),
+                                         &TU->structs[e->type.struct_id].fields[0].type, cargs[0], e->line);
+                return make_value(addr, e->type);
+            }
             if (TU->structs[e->type.struct_id].is_pair ||
                 TU->structs[e->type.struct_id].is_tuple) {
                 CppStruct *ps = &TU->structs[e->type.struct_id];
@@ -11345,8 +11639,8 @@ static CppFunction *resolve_fn_for_sig(const char *name, CppFnSig *sig) {
         sb.tmpl = tmpl;
         bool ok = true;
         for (int a = 0; a < sig->nparams && ok; a++)
-            ok = bind_tpl_pattern(&proto->params[a].type, &sig->params[a],
-                                  sb.types, sb.has_type, tmpl);
+            ok = bind_tpl_pattern_v(&proto->params[a].type, &sig->params[a],
+                                  sb.types, sb.has_type, tmpl, sb.vals, sb.has_val);
         if (!ok) continue;
         int lead = 0;
         while (lead < tmpl->nparams) {

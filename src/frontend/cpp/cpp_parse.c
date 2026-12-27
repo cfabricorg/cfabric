@@ -50,6 +50,7 @@ char *cpp_strdup_range(const char *start, size_t len) {
 static CppTok **tok_blocks;
 static int tok_blocks_cap;
 static int tok_count, tok_pos;
+static int pending_gt;
 
 static const CppTok *tok_at(int offset) {
     int idx = tok_pos + offset;
@@ -77,6 +78,13 @@ static const CppTok *tok_at(int offset) {
 
 static const CppTok *cur(void) { return tok_at(0); }
 static void advance(void) { if (cur()->kind != TOP_EOF) tok_pos++; }
+/* Rewind the token stream (speculative parse rollback). A partially
+ * consumed '>>' (pending_gt) becomes whole again when rewound past,
+ * so pending state must not survive a backward seek. */
+static void tok_seek(int pos) {
+    if (pos < tok_pos) pending_gt = 0;
+    tok_pos = pos;
+}
 static bool accept_gt(void);
 
 static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
@@ -741,7 +749,7 @@ static CppExpr *parse_primary(void) {
                     }
                 }
             } else {
-                tok_pos = save_lt;
+                tok_seek(save_lt);
             }
         }
         return e;
@@ -781,14 +789,14 @@ static CppExpr *parse_primary(void) {
                     e->type = target;
                     return e;
                 }
-                tok_pos = save2;
+                tok_seek(save2);
                 CppExpr *e = new_expr(CE_TYPEID, line);
                 e->a = parse_expr(true);
                 expect(TOP_RPAREN, "')' after typeid");
                 (void)save;
                 return e;
             }
-            tok_pos = save;
+            tok_seek(save);
         }
         if (!strcmp(name, "static_cast") || !strcmp(name, "const_cast") ||
             !strcmp(name, "dynamic_cast") || !strcmp(name, "reinterpret_cast")) {
@@ -797,7 +805,7 @@ static CppExpr *parse_primary(void) {
             if (accept(TOP_LT)) {
                 bool ok = false;
                 CppType target = parse_type_name(&ok);
-                if (ok && accept(TOP_GT)) {
+                if (ok && accept_gt()) {
                     CppExpr *e = new_expr(CE_CAST, line);
                     e->extra = !strcmp(name, "dynamic_cast") ? 1 : 0;
                     e->type = target;
@@ -812,7 +820,7 @@ static CppExpr *parse_primary(void) {
                     return e;
                 }
             }
-            tok_pos = save;
+            tok_seek(save);
         }
         /* functional cast: TypeName(args) / TypeName{args} */
         {
@@ -834,7 +842,7 @@ static CppExpr *parse_primary(void) {
                 }
                 return e;
             }
-            tok_pos = save;
+            tok_seek(save);
         }
         /* template-id: Root<args>::member (member pointer) or Root<args>(...) call */
         if (tok_at(1)->kind == TOP_LT) {
@@ -925,7 +933,7 @@ static CppExpr *parse_primary(void) {
                     return te;
                 }
             }
-            tok_pos = save_t;
+            tok_seek(save_t);
         }
         /* qualified / plain identifier */
         advance();
@@ -1061,7 +1069,7 @@ static CppExpr *parse_primary(void) {
                         }
                         return te;
                     }
-                    tok_pos = save_t3;
+                    tok_seek(save_t3);
                 }
                 int save_t2 = tok_pos;
                 advance();
@@ -1073,7 +1081,7 @@ static CppExpr *parse_primary(void) {
                         has_templ_elem = true;
                     }
                 } else {
-                    tok_pos = save_t2;
+                    tok_seek(save_t2);
                 }
             }
         }
@@ -1179,7 +1187,7 @@ static CppExpr *parse_postfix(void) {
                         }
                     }
                 } else {
-                    tok_pos = save_t;
+                    tok_seek(save_t);
                 }
             }
             e = m;
@@ -1235,7 +1243,7 @@ static CppExpr *parse_unary_expr(void) {
                 e->a = NULL;
                 return e;
             }
-            tok_pos = save;
+            tok_seek(save);
             e->a = parse_expr(true);
             expect(TOP_RPAREN, "')' after sizeof expression");
             return e;
@@ -1272,7 +1280,7 @@ static CppExpr *parse_unary_expr(void) {
                 }
                 return e;
             }
-            tok_pos = save;
+            tok_seek(save);
             advance(); /* '(' again */
             e->c = parse_expr(true);
             expect(TOP_RPAREN, "')' after placement arguments");
@@ -1348,7 +1356,7 @@ static CppExpr *parse_unary_expr(void) {
             e->a = parse_unary_expr();
             return e;
         }
-        tok_pos = save;
+        tok_seek(save);
     }
     return parse_postfix();
 }
@@ -1766,7 +1774,6 @@ static int make_vector_struct(CppType elem) {
     return id;
 }
 
-static int pending_gt;
 static bool accept_gt(void) {
     if (pending_gt > 0) {
         pending_gt--;
@@ -1780,6 +1787,18 @@ static bool accept_gt(void) {
 /* Parse `<Elem>` after a consumed `vector` name, plus an optional
  * `::iterator`/`::size_type`/... suffix. Returns the resulting type. */
 static int make_reviter_struct(CppType elem);
+
+static CppType parse_reviter_type(void) {
+    int line = cur()->line;
+    expect(TOP_LT, "'<' after reverse_iterator");
+    CppType elem = parse_tpl_component_type(line);
+    if (elem.ptr > 0) elem.ptr--;
+    if (!accept_gt()) cpp_die(line, "expected '>' after reverse_iterator element type");
+    CppType t = cpp_type_scalar(TY_VOID);
+    t.struct_id = make_reviter_struct(elem);
+    t.template_param = -1;
+    return t;
+}
 
 static CppType parse_vector_type(void) {
     int line = cur()->line;
@@ -1880,6 +1899,28 @@ static int make_seq_struct(CppType elem, const char *prefix, int kind) {
         f->offset = (uint32_t)i * 8;
     }
     s->size = 24;
+    register_struct_ir(s);
+    return id;
+}
+
+/* builtin std::tuple_size<T> and std::chrono durations */
+static int make_chrono_struct(const char *dname) {
+    char name[320];
+    snprintf(name, sizeof(name), "__cf_chrono_%s", dname);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->nfields = 1;
+    CppField *f = &s->fields[0];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->name, sizeof(f->name), "%s", "rep");
+    f->type = cpp_type_scalar(TY_I64);
+    f->size = 8;
+    f->offset = 0;
+    s->align = 8;
+    s->size = 8;
     register_struct_ir(s);
     return id;
 }
@@ -2366,7 +2407,8 @@ static bool trait_name_is_builtin(const char *n) {
         "is_enum", "is_trivial", "is_standard_layout",
         "is_void", "is_array",
         "is_null_pointer", "is_member_pointer", "is_abstract",
-        "is_polymorphic", "is_same", NULL
+        "is_polymorphic", "is_same", "is_lvalue_reference",
+        "is_rvalue_reference", "is_const", "is_volatile", "is_base_of", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -2440,6 +2482,145 @@ int cpp_make_trait_struct_for(const char *tname, CppType arg) {
     return make_trait_struct(tname, arg, trait_compute(tname, &arg));
 }
 
+static bool type_is_at_least_base(CppType base, CppType derived);
+
+static int make_is_base_of_struct(CppType base, CppType derived) {
+    char k1[128], k2[128], name[512];
+    elem_key(&base, k1, sizeof(k1));
+    elem_key(&derived, k2, sizeof(k2));
+    snprintf(name, sizeof(name), "__cf_is_base_of_%s_%s", k1, k2);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    bool val = type_is_at_least_base(base, derived);
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    {
+        CppGlobal *g = global_register();
+        char sq[256];
+        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
+        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
+        else snprintf(g->ns, sizeof(g->name), "%s", s->name);
+        snprintf(g->name, sizeof(g->name), "%s", "value");
+        g->type = cpp_type_scalar(TY_BOOL);
+        CppExpr *ie = cpp_alloc(sizeof(CppExpr));
+        memset(ie, 0, sizeof(*ie));
+        if (base.dt_expr || derived.dt_expr || base.is_decltype_auto || derived.is_decltype_auto) {
+            ie->kind = CE_TRAITVAL;
+            snprintf(ie->name, sizeof(ie->name), "%s", "is_base_of");
+            ie->type = base;
+            CppExpr *ch = cpp_alloc(sizeof(CppExpr));
+            memset(ch, 0, sizeof(*ch));
+            ch->kind = CE_TYPEID;
+            ch->type = derived;
+            ie->a = ch;
+        } else {
+            ie->kind = CE_INT;
+            ie->ival = val ? 1 : 0;
+            ie->type = cpp_type_scalar(TY_BOOL);
+        }
+        g->init = ie;
+        g->struct_id = id;
+        g->ns_id = s->ns_id;
+        g->nctor_args = -1;
+        g->is_static = true;
+    }
+    return id;
+}
+
+static bool type_is_at_least_base(CppType base, CppType derived) {
+    if (base.struct_id < 0 || derived.struct_id < 0) return false;
+    if (base.ptr || derived.ptr || base.ndims || derived.ndims) return false;
+    if (base.struct_id == derived.struct_id) return true;
+    /* tuple_size<T> derives from integral_constant<size_t, N> */
+    {
+        CppStruct *ds = &P->structs[derived.struct_id];
+        CppStruct *bs = &P->structs[base.struct_id];
+        if (ds->aux_n >= 0 && strstr(ds->name, "__cf_tuple_size_") &&
+            strstr(bs->name, "integral_constant") && bs->ntpl_args >= 2 &&
+            bs->tpl_vals[1] == ds->aux_n)
+            return true;
+    }
+    /* walk derived bases */
+    int seen[64];
+    int stack[64];
+    int nseen = 0, nstack = 0;
+    stack[nstack++] = derived.struct_id;
+    while (nstack > 0) {
+        int sid = stack[--nstack];
+        bool dup = false;
+        for (int i = 0; i < nseen; i++) if (seen[i] == sid) dup = true;
+        if (dup) continue;
+        if (nseen < 64) seen[nseen++] = sid;
+        CppStruct *s = &P->structs[sid];
+        for (int i = 0; i < s->nbases; i++) {
+            int b = s->bases[i].struct_id;
+            if (b == base.struct_id) return true;
+            if (nstack < 64) stack[nstack++] = b;
+        }
+    }
+    return false;
+}
+
+int cpp_make_is_base_of_for(CppType base, CppType derived) {
+    return make_is_base_of_struct(base, derived);
+}
+
+static int make_tuple_size_struct(CppType arg) {
+    char k1[128], name[512];
+    elem_key(&arg, k1, sizeof(k1));
+    snprintf(name, sizeof(name), "__cf_tuple_size_%s", k1);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    int64_t n = 0;
+    if (arg.struct_id >= 0) {
+        CppStruct *s = &P->structs[arg.struct_id];
+        if (s->is_pair) n = 2;
+        else if (s->is_tuple) n = s->nfields;
+        else if (s->is_array) n = s->fields[0].type.dims[0];
+        else if (s->is_vector || s->is_list || s->is_set || s->is_map ||
+                 s->is_forward_list || s->is_string) n = -1;
+        if (arg.ndims > 0) n = arg.dims[0];
+    }
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->aux_n = (int64_t)n;
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    {
+        CppGlobal *g = global_register();
+        char sq[256];
+        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
+        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
+        else snprintf(g->ns, sizeof(g->name), "%s", s->name);
+        snprintf(g->name, sizeof(g->name), "%s", "value");
+        g->type = cpp_type_scalar(TY_U64);
+        CppExpr *ie = cpp_alloc(sizeof(CppExpr));
+        memset(ie, 0, sizeof(*ie));
+        ie->kind = CE_INT;
+        ie->ival = n;
+        ie->type = cpp_type_scalar(TY_U64);
+        g->init = ie;
+        g->struct_id = id;
+        g->ns_id = s->ns_id;
+        g->nctor_args = -1;
+        g->is_static = true;
+    }
+    /* nested typedef value_type = size_t */
+    typedef_add(name, cpp_type_scalar(TY_VOID));
+    {
+        char qn[600];
+        snprintf(qn, sizeof(qn), "%s::value_type", name);
+        typedef_add(qn, cpp_type_scalar(TY_U64));
+    }
+    return id;
+}
+
 static int make_trait_struct_same(CppType a1, CppType a2) {
     char k1[128], k2[128], name[512];
     elem_key(&a1, k1, sizeof(k1));
@@ -2510,6 +2691,32 @@ static CppType parse_trait_type(const char *tname) {
         }
         expect(TOP_RBRACK, "']' in trait array argument");
         if (arg.ndims < CPP_MAX_DIMS) arg.dims[arg.ndims++] = (int32_t)dimv;
+    }
+    if (!strcmp(tname, "is_base_of") && accept(TOP_COMMA)) {
+        CppType arg2 = parse_tpl_component_type(line);
+        while (cur()->kind == TOP_LBRACK) {
+            advance();
+            int64_t dimv = 0;
+            if (cur()->kind != TOP_RBRACK) {
+                CppExpr *se = parse_assign_expr();
+                if (!eval_const(se, &dimv)) dimv = 0;
+            }
+            expect(TOP_RBRACK, "']' in trait array argument");
+            if (arg2.ndims < CPP_MAX_DIMS) arg2.dims[arg2.ndims++] = (int32_t)dimv;
+        }
+        tpl_arg_depth--;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        CppType t = cpp_type_scalar(TY_VOID);
+        t.struct_id = make_is_base_of_struct(arg, arg2);
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            CppType out;
+            if (apply_seq_suffix(t, tok_at(1)->text, &out)) {
+                advance();
+                advance();
+                return out;
+            }
+        }
+        return t;
     }
     if (!strcmp(tname, "is_same") && accept(TOP_COMMA)) {
         CppType arg2 = parse_tpl_component_type(line);
@@ -2975,6 +3182,7 @@ static bool is_stl_name(const char *w) {
         "vector", "string", "wstring", "basic_string", "map", "set", "unordered_map",
         "unordered_set", "list", "forward_list", "initializer_list", "bitset", "deque", "queue", "stack", "pair", "complex", "valarray", "type_index",
         "common_type", "integer_sequence", "make_integer_sequence",
+        "integral_constant", "tuple_size", "reverse_iterator", "const_reverse_iterator",
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
         "is_enum", "is_trivial", "is_standard_layout",
@@ -3133,9 +3341,11 @@ static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_r
     if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
 }
 
-static void parse_aggregate_members(CppStruct *s) {
+static void parse_aggregate_members(int sidx) {
+    CppStruct *s = &P->structs[sidx];
     uint8_t cur_access = s->is_class ? CPP_ACC_PRIVATE : CPP_ACC_PUBLIC;
     while (cur()->kind != TOP_RBRACE && cur()->kind != TOP_EOF) {
+        s = &P->structs[sidx]; /* member parses may realloc P->structs */
         /* access labels */
         if ((is_ident("public") || is_ident("private") || is_ident("protected")) &&
             tok_at(1)->kind == TOP_COLON) {
@@ -3491,6 +3701,7 @@ static void parse_aggregate_members(CppStruct *s) {
             else if (cur()->kind == TOP_LBRACE) { body = parse_stmt(); is_defined = true; }
             else cpp_die(cur()->line, "expected destructor body or ';'");
             {
+                s = &P->structs[sidx];
                 CppFunction *dfn = register_member_function(s, cpp_type_scalar(TY_VOID), dname, false,
                                      params, np, var, body, is_defined, false, NULL, 0,
                                      cur_access, flags.is_virtual, false, cur()->line);
@@ -3553,6 +3764,7 @@ static void parse_aggregate_members(CppStruct *s) {
             } else if (cur()->kind == TOP_SEMI) advance();
             else if (cur()->kind == TOP_LBRACE) { body = parse_stmt(); is_defined = true; }
             else cpp_die(cur()->line, "expected constructor body or ';'");
+            s = &P->structs[sidx]; /* may have realloc'd */
             register_member_function(s, cpp_type_scalar(TY_VOID), s->name, true,
                                      params, np, var, body, is_defined, defaulted,
                                      inits, ninits, cur_access, false, false, cur()->line);
@@ -3645,6 +3857,7 @@ static void parse_aggregate_members(CppStruct *s) {
                 advance(); /* 0 / default / delete */
                 expect(TOP_SEMI, "';' after member function declaration");
                 {
+                    s = &P->structs[sidx];
                     CppFunction *rfn = register_member_function(s, type, mname, false, params, np, var,
                                          NULL, false, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
@@ -3656,6 +3869,7 @@ static void parse_aggregate_members(CppStruct *s) {
             if (cur()->kind == TOP_SEMI) {
                 advance();
                 {
+                    s = &P->structs[sidx];
                     CppFunction *rfn = register_member_function(s, type, mname, false, params, np, var,
                                          NULL, false, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
@@ -3667,6 +3881,7 @@ static void parse_aggregate_members(CppStruct *s) {
             if (cur()->kind == TOP_LBRACE) {
                 CppStmt *body = parse_stmt();
                 {
+                    s = &P->structs[sidx];
                     CppFunction *rfn = register_member_function(s, type, mname, false, params, np, var,
                                          body, true, false, NULL, 0,
                                          cur_access, flags.is_virtual, flags.is_static, cur()->line);
@@ -3702,6 +3917,7 @@ static void parse_aggregate_members(CppStruct *s) {
             {
                 CppGlobal *g = global_register();
                 char sq[256];
+                s = &P->structs[sidx];
                 cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
                 if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
                 else snprintf(g->ns, sizeof(g->ns), "%s", s->name);
@@ -3721,6 +3937,7 @@ static void parse_aggregate_members(CppStruct *s) {
         CppExpr *def_init = NULL;
         if (accept(TOP_ASSIGN)) def_init = parse_assign_expr();
         else if (cur()->kind == TOP_LBRACE) def_init = parse_primary();
+        s = &P->structs[sidx];
         if (s->nfields >= CPP_MAX_FIELDS) cpp_die(cur()->line, "too many struct fields");
         CppField *field = &s->fields[s->nfields++];
         memset(field, 0, sizeof(*field));
@@ -3942,7 +4159,7 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
             texprs[n] = NULL;
             n++;
         } else {
-            tok_pos = save;
+            tok_seek(save);
             {
                 int saved_floor = tpl_arg_paren_floor;
                 tpl_arg_paren_floor = expr_paren_depth;
@@ -4401,6 +4618,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     }
                 }
                 expect(TOP_LBRACE, "'{' in aggregate definition");
+                self = &P->structs[self_id]; /* bases may have realloc'd */
                 /* lay out base fields first; record each base subobject
                  * offset for this-adjustment during member lookup */
                 for (int bi = 0; bi < nbases; bi++) {
@@ -4423,7 +4641,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         if (al > self->align) self->align = al;
                     }
                 }
-                parse_aggregate_members(self);
+                parse_aggregate_members(self_id);
                 if (defined_something) *defined_something = true;
                 t.struct_id = self_id;
                 seen = true;
@@ -4503,6 +4721,42 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             }
             if (!strcmp(sub, "make_integer_sequence") && cur()->kind == TOP_LT && !have_type) {
                 t = parse_integer_sequence(true);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "tuple_size") && cur()->kind == TOP_LT && !have_type) {
+                int ln2 = cur()->line;
+                expect(TOP_LT, "'<' after tuple_size");
+                CppType targ = parse_tpl_component_type(ln2);
+                if (!accept_gt()) cpp_die(ln2, "expected '>' after tuple_size argument");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_tuple_size_struct(targ);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (!strcmp(sub, "chrono") && cur()->kind == TOP_COLONCOLON &&
+                tok_at(1)->kind == TOP_IDENT && !have_type) {
+                advance(); /* :: */
+                char dname[128];
+                snprintf(dname, sizeof(dname), "%s", cur()->text);
+                advance();
+                if (cur()->kind == TOP_LT) {
+                    /* duration<Rep, Period>: skip the argument list */
+                    skip_template_args();
+                }
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_chrono_struct(dname);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "reverse_iterator") || !strcmp(sub, "const_reverse_iterator")) &&
+                cur()->kind == TOP_LT && !have_type) {
+                t = parse_reviter_type();
                 seen = true;
                 have_type = true;
                 continue;
@@ -4630,7 +4884,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         continue;
                     }
                 }
-                tok_pos = save_std;
+                tok_seek(save_std);
             }
             /* std::string / other std types: mark unsupported sentinel;
              * consume any template argument list. */
@@ -4712,7 +4966,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     }
                 }
             }
-            tok_pos = save_tid;
+            tok_seek(save_tid);
         }
         if (!have_type && tok_at(1)->kind == TOP_COLONCOLON) {
             /* qualified type name: ns::...::Type */
@@ -4810,6 +5064,14 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (is_stl && !strcmp(w, "make_integer_sequence") && tok_at(1)->kind == TOP_LT && !have_type) {
                 advance();
                 t = parse_integer_sequence(true);
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "reverse_iterator") || !strcmp(w, "const_reverse_iterator")) &&
+                tok_at(1)->kind == TOP_LT && !have_type) {
+                advance();
+                t = parse_reviter_type();
                 seen = true;
                 have_type = true;
                 continue;
@@ -4958,7 +5220,7 @@ static bool try_parse_member_ptr_class(int *sid_out) {
         advance(); /* '<' */
         bool ok = false;
         CppType elem = parse_type_name(&ok);
-        if (!ok || !accept_gt()) { tok_pos = save; return false; }
+        if (!ok || !accept_gt()) { tok_seek(save); return false; }
         if (!strcmp(first, "vector") && cur()->kind == TOP_COLONCOLON &&
             tok_at(1)->kind == TOP_STAR) {
             advance();
@@ -4966,7 +5228,7 @@ static bool try_parse_member_ptr_class(int *sid_out) {
             *sid_out = make_vector_struct(elem);
             return true;
         }
-        tok_pos = save;
+        tok_seek(save);
         return false;
     }
     char qq[256] = "";
@@ -4991,21 +5253,21 @@ static bool try_parse_member_ptr_class(int *sid_out) {
                 }
                 /* other template-id segment: keep scanning (find will fail) */
             } else {
-                tok_pos = save2;
+                tok_seek(save2);
             }
         }
         if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_STAR) {
             advance();
             advance();
             int sid = struct_find_qname(qq);
-            if (sid < 0) { tok_pos = save; return false; }
+            if (sid < 0) { tok_seek(save); return false; }
             *sid_out = sid;
             return true;
         }
         if (cur()->kind != TOP_COLONCOLON) break;
         advance(); /* consume '::', loop expects an identifier segment */
     }
-    tok_pos = save;
+    tok_seek(save);
     return false;
 }
 
@@ -5016,7 +5278,7 @@ static bool try_parse_type(CppType *out) {
     bool defined = false;
     CppType t = parse_decl_type(&flags, &defined);
     if (defined || t.base == 0xFFFE || (t.base == TY_VOID && !flags.is_auto && tok_pos == save)) {
-        tok_pos = save;
+        tok_seek(save);
         return false;
     }
     /* abstract declarator stars/refs */
@@ -5140,8 +5402,28 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
                     type.struct_id = -1;
                     type.template_param = -1;
                 }
+            } else if (cur()->kind == TOP_AMP || cur()->kind == TOP_LAND ||
+                       cur()->kind == TOP_IDENT) {
+                /* array (reference) parameter: (&name)[dims] or (name)[dims] */
+                if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; }
+                else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
+                if (cur()->kind == TOP_IDENT) {
+                    snprintf(pname, sizeof(pname), "%s", cur()->text);
+                    advance();
+                }
+                expect(TOP_RPAREN, "')' in array parameter");
+                while (cur()->kind == TOP_LBRACK) {
+                    advance();
+                    CppExpr *sz = NULL;
+                    if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
+                    expect(TOP_RBRACK, "']' in parameter");
+                    int64_t dv = -1;
+                    if (sz && !eval_const(sz, &dv)) dv = -1;
+                    if (type.ndims == 0 && sz) type.size_expr = sz;
+                    if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)dv;
+                }
             } else {
-                tok_pos = savep;
+                tok_seek(savep);
                 cpp_die(cur()->line, "function-pointer parameters are not supported yet");
             }
         }
@@ -5229,12 +5511,12 @@ static bool try_parse_conversion_type(CppType *out) {
     if (tok_pos == save ||
         (t.struct_id < 0 && t.base == TY_VOID && t.ptr == 0 && !t.is_ref &&
          !t.dt_expr && !t.is_decltype_auto && !t.is_auto)) {
-        tok_pos = save;
+        tok_seek(save);
         return false;
     }
     /* a lone identifier that is not a type name consumed nothing */
-    if (!defined && tok_pos == save) { tok_pos = save; return false; }
-    if (cur()->kind != TOP_LPAREN) { tok_pos = save; return false; }
+    if (!defined && tok_pos == save) { tok_seek(save); return false; }
+    if (cur()->kind != TOP_LPAREN) { tok_seek(save); return false; }
     *out = t;
     return true;
 }
@@ -5300,7 +5582,7 @@ static void parse_declarator(Declarator *d, bool allow_function) {
             }
             goto suffixes;
         }
-        tok_pos = save_pt;
+        tok_seek(save_pt);
         if (tok_at(1)->kind == TOP_STAR) {
             /* function pointer / pointer-to-array declarator: (*name) suffixes */
             int ret_ptr = d->type.ptr;
@@ -5685,18 +5967,18 @@ static bool try_parse_range_for(CppStmt *s, int line) {
     memset(&flags, 0, sizeof(flags));
     bool defined = false;
     CppType type = parse_decl_type(&flags, &defined);
-    if (tok_pos == save || type.base == 0xFFFE) { tok_pos = save; return false; }
+    if (tok_pos == save || type.base == 0xFFFE) { tok_seek(save); return false; }
     while (accept(TOP_STAR)) {
         type.ptr++;
         accept_ident("const");
     }
     if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; } else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
     accept(TOP_AMP);
-    if (cur()->kind != TOP_IDENT) { tok_pos = save; return false; }
+    if (cur()->kind != TOP_IDENT) { tok_seek(save); return false; }
     char name[256];
     snprintf(name, sizeof(name), "%s", cur()->text);
     advance();
-    if (cur()->kind != TOP_COLON) { tok_pos = save; return false; }
+    if (cur()->kind != TOP_COLON) { tok_seek(save); return false; }
     advance(); /* ':' */
     s->is_range_for = true;
     CppStmt *decl = new_stmt(CS_DECL, line);
@@ -6423,7 +6705,7 @@ static void parse_general_decl(void) {
         advance(); /* operator */
         CppType ct;
         if (!try_parse_conversion_type(&ct)) {
-            tok_pos = savep;
+            tok_seek(savep);
         } else {
             Declarator d;
             memset(&d, 0, sizeof(d));
@@ -6702,7 +6984,7 @@ static void parse_tu_items(bool in_block) {
                         sp->is_tpl_prototype = true;
                         sp->tpl_template = pidx;
                         sp->is_class = P->structs[prim_proto].is_class;
-                        parse_aggregate_members(sp);
+                        parse_aggregate_members(sp_id);
                         {
                             CppTemplate *prim = &P->templates[pidx];
                             if (prim->nspecs >= 8)
@@ -6828,7 +7110,7 @@ static void parse_tu_items(bool in_block) {
                     goto spec_done;
                 }
                 if (!base_ok || cur()->kind == TOP_LPAREN) {
-                    tok_pos = save_spec;
+                    tok_seek(save_spec);
                     cpp_die(line, "explicit template specializations are not supported yet");
                 }
                 while (accept(TOP_STAR)) sret.ptr++;
@@ -6881,7 +7163,7 @@ static void parse_tu_items(bool in_block) {
                 if (cur()->kind == TOP_IDENT) advance();
                 if (cur()->kind == TOP_LT) skip_template_args();
                 int nk = cur()->kind;
-                tok_pos = savep;
+                tok_seek(savep);
                 if (nk != TOP_LBRACE && nk != TOP_COLON && nk != TOP_SEMI)
                     class_kw = false;
             }
@@ -7329,6 +7611,18 @@ void cpp_parse_tu(const char *path, CppTU *tu) {
     (void)path;
     memset(tu, 0, sizeof(*tu));
     P = tu;
+    /* Preallocate generous TU array capacities: parser/lowerer code
+     * holds pointers into these arrays across calls that may append
+     * (realloc would dangle them). One upfront allocation per array
+     * keeps every pointer stable for any realistic TU. */
+    tu->struct_cap = 16384;
+    tu->structs = calloc((size_t)tu->struct_cap, sizeof(CppStruct));
+    tu->fn_cap = 8192;
+    tu->fns = calloc((size_t)tu->fn_cap, sizeof(CppFunction));
+    tu->template_cap = 2048;
+    tu->templates = calloc((size_t)tu->template_cap, sizeof(CppTemplate));
+    tu->global_cap = 4096;
+    tu->globals = calloc((size_t)tu->global_cap, sizeof(CppGlobal));
     tok_pos = 0;
     tok_count = 0;
     cur_ns[0] = '\0';

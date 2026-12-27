@@ -490,18 +490,25 @@ static void lex_directive(LexFrame *f) {
             lex_frames[lex_nframes - 1].bol = true;
         }
         /* <algorithm>/<vector>/<string> transitively provide std::swap
-         * and std::move in libstdc++; mirror that with <utility> */
-        if ((!strcmp(hdr, "algorithm") || !strcmp(hdr, "vector") ||
-             !strcmp(hdr, "string") || !strcmp(hdr, "list") || !strcmp(hdr, "set") ||
-             !strcmp(hdr, "map") || !strcmp(hdr, "forward_list") ||
-             !strcmp(hdr, "array") || !strcmp(hdr, "tuple") || !strcmp(hdr, "mutex") ||
-             !strcmp(hdr, "thread") || !strcmp(hdr, "memory") ||
-             !strcmp(hdr, "valarray") || !strcmp(hdr, "typeindex") ||
-             !strcmp(hdr, "complex")) &&
-            !macro_find("__CF_PRELUDE_UTILITY")) {
-            char *ucopy = strdup(cf_prelude_utility);
-            lex_push_frame(ucopy, ucopy, "", f->line);
-            lex_frames[lex_nframes - 1].bol = true;
+         * and std::move in libstdc++; mirror that with <utility>, which
+         * in turn transitively provides <type_traits> */
+        if (!strcmp(hdr, "algorithm") || !strcmp(hdr, "vector") ||
+            !strcmp(hdr, "string") || !strcmp(hdr, "list") || !strcmp(hdr, "set") ||
+            !strcmp(hdr, "map") || !strcmp(hdr, "forward_list") ||
+            !strcmp(hdr, "array") || !strcmp(hdr, "tuple") || !strcmp(hdr, "mutex") ||
+            !strcmp(hdr, "thread") || !strcmp(hdr, "memory") ||
+            !strcmp(hdr, "valarray") || !strcmp(hdr, "typeindex") ||
+            !strcmp(hdr, "complex") || !strcmp(hdr, "utility")) {
+            if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
+                char *tcopy = strdup(cf_prelude_type_traits);
+                lex_push_frame(tcopy, tcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!macro_find("__CF_PRELUDE_UTILITY")) {
+                char *ucopy = strdup(cf_prelude_utility);
+                lex_push_frame(ucopy, ucopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
         }
     } else if (!strcmp(word, "define")) {
         frame_skip_spaces_inline(f);

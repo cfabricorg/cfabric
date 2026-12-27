@@ -180,7 +180,7 @@ static const char cf_prelude_type_traits[] =
     "#ifndef __CF_PRELUDE_TYPE_TRAITS\n"
     "#define __CF_PRELUDE_TYPE_TRAITS 1\n"
     "namespace std {\n"
-    "template <typename T, bool V> struct integral_constant { static const bool value = V; typedef T value_type; };\n"
+    "template <typename T, T V> struct integral_constant { static const T value = V; typedef T value_type; constexpr T operator()() const { return value; } };\n"
     "typedef integral_constant<bool, true> true_type;\n"
     "typedef integral_constant<bool, false> false_type;\n"
     "template <typename T, typename U> struct is_same { static const bool value = false; };\n"
@@ -272,6 +272,14 @@ static const char cf_prelude_mutex[] =
     "  void unlock() {}\n"
     "  bool try_lock() { return true; }\n"
     "};\n"
+    "struct timed_mutex {\n"
+    "  timed_mutex() {}\n"
+    "  void lock() {}\n"
+    "  void unlock() {}\n"
+    "  bool try_lock() { return true; }\n"
+    "  template <typename R> bool try_lock_for(R) { return false; }\n"
+    "  template <typename P> bool try_lock_until(P) { return false; }\n"
+    "};\n"
     "template <typename M> struct lock_guard {\n"
     "  M *m;\n"
     "  lock_guard(M &mm) : m(&mm) { m->lock(); }\n"
@@ -303,6 +311,49 @@ static const char cf_prelude_mutex[] =
     "}\n"
     "#endif\n";
 
+static const char cf_prelude_cerrno[] =
+    "#ifndef __CF_PRELUDE_CERRNO\n"
+    "#define __CF_PRELUDE_CERRNO 1\n"
+    "extern \"C\" int *__errno_location(void);\n"
+    "#define errno (*__errno_location())\n"
+    "#define ERANGE 34\n"
+    "#define EDOM 33\n"
+    "#define EINVAL 22\n"
+    "#define EPERM 1\n"
+    "#define ENOENT 2\n"
+    "#define EINTR 4\n"
+    "#define EIO 5\n"
+    "#define EAGAIN 11\n"
+    "#define ENOMEM 12\n"
+    "#define EACCES 13\n"
+    "#define EFAULT 14\n"
+    "#define EBUSY 16\n"
+    "#define EEXIST 17\n"
+    "#define ENODEV 19\n"
+    "#define ENOTDIR 20\n"
+    "#define EISDIR 21\n"
+    "#define EPIPE 32\n"
+    "#endif\n";
+
+static const char cf_prelude_stdexcept[] =
+    "#ifndef __CF_PRELUDE_STDEXCEPT\n"
+    "#define __CF_PRELUDE_STDEXCEPT 1\n"
+    "namespace std {\n"
+    "struct exception {\n"
+    "  const char *what_str;\n"
+    "  exception() : what_str(0) {}\n"
+    "  const char *what() const { return what_str; }\n"
+    "};\n"
+    "struct logic_error : exception { logic_error() {} logic_error(const char *s) { what_str = s; } };\n"
+    "struct runtime_error : exception { runtime_error() {} runtime_error(const char *s) { what_str = s; } };\n"
+    "struct invalid_argument : logic_error { invalid_argument() {} invalid_argument(const char *s) { what_str = s; } };\n"
+    "struct out_of_range : logic_error { out_of_range() {} out_of_range(const char *s) { what_str = s; } };\n"
+    "struct domain_error : logic_error { domain_error() {} domain_error(const char *s) { what_str = s; } };\n"
+    "struct overflow_error : runtime_error { overflow_error() {} overflow_error(const char *s) { what_str = s; } };\n"
+    "struct underflow_error : runtime_error { underflow_error() {} underflow_error(const char *s) { what_str = s; } };\n"
+    "}\n"
+    "#endif\n";
+
 static const CfPrelude cf_preludes[] = {
     {"cstdlib", "__CF_PRELUDE_CSTDLIB", cf_prelude_cstdlib},
     {"cstdio", "__CF_PRELUDE_CSTDIO", cf_prelude_cstdio},
@@ -317,6 +368,9 @@ static const CfPrelude cf_preludes[] = {
     {"memory", "__CF_PRELUDE_MEMORY", cf_prelude_memory},
     {"thread", "__CF_PRELUDE_THREAD", cf_prelude_thread},
     {"mutex", "__CF_PRELUDE_MUTEX", cf_prelude_mutex},
+    {"cerrno", "__CF_PRELUDE_CERRNO", cf_prelude_cerrno},
+    {"stdexcept", "__CF_PRELUDE_STDEXCEPT", cf_prelude_stdexcept},
+    {"errno.h", "__CF_PRELUDE_CERRNO", cf_prelude_cerrno},
     {NULL, NULL, NULL}
 };
 
