@@ -7514,6 +7514,14 @@ def test_module_object():
         (directory / "stats.v").write_text("module render\npub struct Stats {\n pixels int\n}\n")
         (directory / "runtime.v").write_text("""
 module render
+struct Batch {
+mut:
+    frames []Frame
+}
+fn (b &Batch) first() int {
+    frame := &b.frames[0]
+    return frame.stats.pixels
+}
 const initial = initial_count()
 fn initial_count() int { return 7 }
 @[export: 'render_count']

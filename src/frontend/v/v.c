@@ -9689,7 +9689,7 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module);
 static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_argument, int at) {
     VAddressPath path = {0};
     bool reflected_field = false;
-    bool root_mutable_param = false;
+    bool borrowed_root = false;
     if (take(p, '(')) {
         enter(p);
         path = address_path(p, indexed_fields, mutable_argument, at);
@@ -9742,7 +9742,8 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_a
             } else if (local >= 0) {
                 path.base = local_value(p, local);
                 path.fixed_array_on_stack = true;
-                root_mutable_param = p->locals[local].mutable_parameter;
+                borrowed_root = p->locals[local].mutable_parameter ||
+                    (!p->locals[local].mutable && pointer_type(path.base.type));
             } else if (global && !global->c_initializer.kind) {
                 path.base = array_type(global->type) || !record_type(global->type)
                     ? global_value(p, global) : global_address(p, global);
@@ -9839,7 +9840,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_a
             if (!path.storage_error && !pointer_type(array.element)) {
                 if (array.length && path.fixed_array_on_stack)
                     path.storage_error = "taking the address of fixed array elements requires unsafe";
-                else if (!array.length && path.base.writable && !root_mutable_param)
+                else if (!array.length && path.base.writable && !borrowed_root)
                     path.storage_error = "taking the address of mutable array elements requires unsafe";
             }
             VValue index = subscript_expression(p, at);
