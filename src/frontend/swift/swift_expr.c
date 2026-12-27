@@ -2065,6 +2065,18 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     return sw_option_value(p, type, bits, line);
 }
 
+static SwVal sw_generic_getter(SwiftParser *p, int owner, int line) {
+    SwStruct *sd = &p->structs[p->types[owner].ref];
+    sw_expect_sym(p, ".");
+    char name[48];
+    if (p->lex.t.kind != SW_ID || snprintf(name, sizeof(name), "$%s", p->lex.t.text) >= (int)sizeof(name))
+        sw_die(line, "expected a static property name");
+    int i = sw_struct_method_index(sd, name);
+    if (i < 0) sw_die(line, "unknown static property '%s'", name + 1);
+    sw_next(&p->lex);
+    return sw_call(p, &sd->methods[i], NULL, 0, line);
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -2385,6 +2397,13 @@ SwVal sw_primary(SwiftParser *p) {
             return bound;
         }
         if (!sw_find_var(p, tok.text)) {
+            if (!strcmp(tok.text, "Self") && p->type_gen_active >= 0 &&
+                p->gen_types[p->type_gen_active].kind == 1 &&
+                p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+                SwGenericType *gt = &p->gen_types[p->type_gen_active];
+                int owner = sw_instantiate_generic_type(p, gt, p->type_gen_active_types, gt->ntypes, line);
+                return sw_generic_getter(p, owner, line);
+            }
             if (p->static_owner && !strcmp(tok.text, "Self"))
                 sw_type_display(p, p->static_owner, tok.text, sizeof(tok.text));
             sw_qualify_type(p, tok.text, sizeof(tok.text));
@@ -2399,6 +2418,8 @@ SwVal sw_primary(SwiftParser *p) {
                 int tid = -1;
                 if (is_lt) tid = sw_parse_generic_type_args(p, gtype, tok.line);
                 if (gtype->kind == 1) {
+                    if (tid >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
+                        return sw_generic_getter(p, tid, line);
                     if (tid < 0 && !is_lp)
                         sw_die(tok.line, "generic struct '%s' must be initialized",
                                gtype->name);

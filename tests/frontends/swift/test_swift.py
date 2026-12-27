@@ -1601,6 +1601,20 @@ print(item.read(), item.name(), Box(value: "text").read())
     assert r.returncode == 0 and r.stdout == "43 item text\n", (r.stdout, r.stderr)
 
 
+def check_generic_static_getter():
+    source = """struct Store<T> {
+    static var suffix: String { "json" }
+    static var backup: String { Self.suffix + ".corrupt" }
+    let item: T
+    func name() -> String { "chat." + Self.suffix }
+}
+let s = Store(item: 3)
+print(Store<Int>.suffix, Store<String>.backup, s.name())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "json json.corrupt chat.json\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4586,6 +4600,7 @@ def run_fast_tier(s2_cases):
     check_factory_results()
     check_json_scalars()
     check_implicit_generic()
+    check_generic_static_getter()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
