@@ -60,6 +60,7 @@ typedef struct CppStruct {
     uint32_t align;
     int ir_id;            /* TY_STRUCT_BASE + ir_id */
     bool is_union;
+    bool is_class;
     bool is_vector;       /* builtin std::vector<vec_elem> */
     CppType vec_elem;
     int ns_id;            /* declaring namespace node */

@@ -52,8 +52,16 @@ optimizer pass miscompiles the loop-carried pattern our vector lowering
 emits (correct under `CF_NO_OPT=1`; isolated with `CF_SKIP_PASS=const_and_sr`).
 Remove the workaround once that pass is fixed.
 
+Namespaces are a first-class scope tree (nested/reopened/anonymous/
+inline namespaces, aliases, recorded using-directives/declarations,
+ADL), with Itanium-subset symbol naming verified against host objects.
+The class data model already records access specifiers, base-class
+graph, friends, virtual/static/operator member functions, and
+destructor/bit flags for the phases that will enforce them.
+
 Not yet (fail closed, by design): templates, virtual dispatch,
-exceptions, operator overloading, struct by-value parameters/returns,
+exceptions, operator dispatch (operator functions parse and register),
+struct by-value parameters/returns,
 function/member pointers, rvalue references, VLAs, non-constant global
 initializers, globals whose type has a constructor, and STL types
 beyond iostream/vector. `cerr` currently shares the `printf` path (the

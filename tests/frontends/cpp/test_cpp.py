@@ -204,8 +204,9 @@ CASES = [
 
 FAIL_CASES = [
     ("operator-overload",
-     'struct S { int v; S operator+(S o) { return o; } };\nint main() { return 0; }\n',
-     "operator overloading is not supported yet"),
+     'struct S { int v; int operator+(S &o) { return v + o.v; } };\n'
+     'int main() { S a; S b; return (a + b) == 0 ? 0 : 1; }\n',
+     "operator overloading is a later phase"),
     ("template",
      'template <typename T> T id(T v) { return v; }\nint main() { return id(1); }\n',
      "templates are not supported yet"),
