@@ -3856,6 +3856,8 @@ static const char cf_prelude_new[] =
     "#include <cstddef>\n"
     "namespace std {\n"
     "enum class align_val_t : unsigned int {};\n"
+    "struct nothrow_t { explicit nothrow_t() = default; };\n"
+    "inline const nothrow_t nothrow = nothrow_t();\n"
     "} \n"
     "#endif\n";
 
