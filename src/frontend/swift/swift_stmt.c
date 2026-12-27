@@ -5,6 +5,11 @@
 /* Borrow parameters and self. Bindings and returned values each own one
  * reference per managed field, including copies of the enclosing struct. */
 static void sw_ref_change(SwiftParser *p, SwClass *cd, uint16_t obj, int retain, int line) {
+    /* Native references use Objective-C ownership, including nil messages. */
+    if (!cd) {
+        sw_objc_reference(p, obj, retain);
+        return;
+    }
     uint32_t done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, obj, WIRE_NONE, WIRE_NONE, done);
     int off = cd->total_nvals * 8;
@@ -27,6 +32,7 @@ static int sw_managed_case(SwiftParser *p, const SwEnumCase *ec) {
 int sw_managed_type(SwiftParser *p, int type) {
     if (!p->has_deinit || type < 0) return 0;
     SwType t = p->types[type];
+    if (t.kind == SW_T_PROCESS) return 1;
     if (t.kind == SW_T_CLASS) return p->classes[t.ref].deinit.name[0] != 0;
     if (t.kind == SW_T_OPTIONAL || t.kind == SW_T_EFFECT_RESULT)
         return sw_managed_type(p, t.inner);
@@ -78,9 +84,11 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
             managed |= sw_refs(p, sd->fields[i].type, words + sd->field_off[i], op, line);
         return managed;
     }
-    if (t.kind != SW_T_CLASS) return 0;
-    SwClass *cd = &p->classes[t.ref];
-    if (!cd->deinit.name[0]) return 0;
+    SwClass *cd = NULL;
+    if (t.kind == SW_T_CLASS) {
+        cd = &p->classes[t.ref];
+        if (!cd->deinit.name[0]) return 0;
+    } else if (t.kind != SW_T_PROCESS) return 0;
     if (op != SW_TEMPORARY) {
         sw_ref_change(p, cd, *words, op == SW_RETAIN, line);
         return 1;
@@ -1753,6 +1761,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             SwVar *v = sw_var(p, name.text, name.line);
             if (v->is_pending)
                 sw_die(name.line, "cannot assign to async let value '%s'", v->name);
+            if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_PROCESS) {
+                sw_process_set(p, sw_read_var(p, v), path[0], value, path_line);
+                return;
+            }
             if (sw_is_string(p, v->type) || (v->type >= 0 && p->types[v->type].kind == SW_T_NSSTRING)) {
                 if (path_n != 0)
                     sw_die(path_line, "String members are not assignable in S7a");

@@ -2563,6 +2563,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_clock_now(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "Process") && !sw_find_var(p, tok.text))
+            return sw_process_new(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Date") && !sw_find_var(p, "Date"))
             return sw_date_init(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "NSNull") && sw_accept_sym(p, "(")) {
@@ -3374,6 +3376,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_json_encode(p, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_PROCESS) {
+            v = sw_process_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_HANDLE) {
             v = sw_handle_member(p, v, field, line);
             continue;
@@ -4064,7 +4070,8 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (!strcmp(op, "===") || !strcmp(op, "!==")) {
         if (left.type != right.type || left.type < 0 ||
-            (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE))
+            (!sw_is_class(p, left.type) && p->types[left.type].kind != SW_T_URL_RESPONSE &&
+             p->types[left.type].kind != SW_T_PROCESS))
             sw_die(line, "identity comparison requires two values of the same class type");
         if (left.n != 1 || right.n != 1)
             sw_die(line, "malformed class value");

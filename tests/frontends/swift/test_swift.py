@@ -2936,6 +2936,41 @@ print(Number(n: 1).changed(Number(n: 2)).n)
     assert r.returncode == 0 and r.stdout == "manual manual\n2\n", (r.stdout, r.stderr)
 
 
+def check_process_test():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func make() -> Process {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/usr/bin/printf")
+    child.arguments = ["%s%s\n", "hello ", "world"]
+    return child
+}
+func exercise() throws {
+    let child = make()
+    let alias = child
+    try alias.run()
+    child.waitUntilExit()
+    print(alias === child, child.isRunning, Int(child.terminationStatus))
+}
+try exercise()
+func missing() throws -> Bool {
+    let bad = Process()
+    bad.executableURL = URL(fileURLWithPath: "/dev/null/not-an-executable")
+    try bad.run()
+    return true
+}
+let result = try? missing()
+print(result == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "hello world\ntrue false 0\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6004,6 +6039,7 @@ def run_fast_tier(s2_cases):
     check_mixed_actor()
     check_qualified_default()
     check_value_self()
+    check_process_test()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -15,6 +15,16 @@ typedef struct {
 
 static inline const CfObjcMethod *cf_objc_method(const char *selector, const char *cls) {
     static const CfObjcMethod methods[] = {
+        {"fileURLWithPath:", "NSURL", '@', "@", false},
+        {"addObject:", NULL, 'v', "@", false},
+        {"setExecutableURL:", NULL, 'v', "@", false},
+        {"setArguments:", NULL, 'v', "@", false},
+        {"launchAndReturnError:", NULL, 'B', "@", false},
+        {"waitUntilExit", NULL, 'v', "", false},
+        {"terminate", NULL, 'v', "", false},
+        {"isRunning", NULL, 'B', "", false},
+        {"terminationStatus", NULL, 'i', "", false},
+        {"processIdentifier", NULL, 'i', "", false},
         {"standardUserDefaults", "NSUserDefaults", '@', "", false},
         {"boolForKey:", NULL, 'B', "@", false},
         {"bundleWithPath:", "NSBundle", '@', "@", false},

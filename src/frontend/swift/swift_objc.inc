@@ -166,3 +166,93 @@ static SwVal sw_nsstring_member(SwiftParser *p, SwVal value, const char *field, 
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return text;
 }
+
+void sw_objc_reference(SwiftParser *p, uint16_t object, int retain) {
+    sw_objc_send(p, NULL, retain ? "retain" : "release", object, NULL, 0);
+}
+
+static uint16_t sw_objc_new(SwiftParser *p, const char *name) {
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
+    return sw_objc_send(p, "NSObject", "new", cls, NULL, 0);
+}
+
+static SwVal sw_process_new(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "Process requires native macOS");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    SwVal result = {.type = sw_type_intern(p, SW_T_PROCESS, 0, 0), .n = 1,
+                    .w = {sw_objc_new(p, "NSTask")}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+/* Preserve argument boundaries. Each NSString is copied from Swift storage
+ * and retained by the array before releasing our temporary reference. */
+static uint16_t sw_process_arguments(SwiftParser *p, SwVal value, int line) {
+    uint16_t array = sw_objc_new(p, "NSMutableArray");
+    if (value.type == SW_TYPE_EMPTY_ARRAY) return array;
+    if (value.type < 0 || p->types[value.type].kind != SW_T_VALUE_ARRAY ||
+        p->types[value.type].inner != SW_TYPE_STRING) sw_die(line, "Process.arguments requires [String]");
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, value.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t off = sw_node(OP_ADD, FLAG_PURE, 0, i, i, WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, value.w[0], off, line);
+    SwVal text = {.type = SW_TYPE_STRING, .n = 2};
+    for (int j = 0; j < 2; j++)
+        text.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
+    uint16_t str = sw_nsstring_object(p, text, line);
+    sw_objc_send(p, NULL, "addObject:", array, &str, 1);
+    sw_objc_reference(p, str, 0);
+    sw_write_slot(slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return array;
+}
+
+void sw_process_set(SwiftParser *p, SwVal process, const char *name, SwVal value, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    if (!strcmp(name, "executableURL")) {
+        if (value.type < 0 || p->types[value.type].kind != SW_T_URL)
+            sw_die(line, "Process.executableURL requires a file URL");
+        uint16_t path = sw_nsstring_object(p, value, line);
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
+        uint16_t url = sw_objc_send(p, "NSURL", "fileURLWithPath:", cls, &path, 1);
+        sw_objc_reference(p, path, 0);
+        sw_objc_send(p, NULL, "setExecutableURL:", process.w[0], &url, 1);
+    } else if (!strcmp(name, "arguments")) {
+        uint16_t array = sw_process_arguments(p, value, line);
+        sw_objc_send(p, NULL, "setArguments:", process.w[0], &array, 1);
+        sw_objc_reference(p, array, 0);
+    } else sw_die(line, "unsupported Process setter '%s'", name);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+}
+
+static SwVal sw_process_member(SwiftParser *p, SwVal task, const char *field, int line) {
+    int run = !strcmp(field, "run");
+    int method = run || !strcmp(field, "waitUntilExit") || !strcmp(field, "terminate");
+    int running = !strcmp(field, "isRunning");
+    if (method) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+    } else if (!running && strcmp(field, "terminationStatus") && strcmp(field, "processIdentifier"))
+        sw_die(line, "unsupported Process member '%s'", field);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t nil = sw_const(0);
+    uint16_t raw = sw_objc_send(p, NULL, run ? "launchAndReturnError:" : field, task.w[0], &nil, run);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    if (run) {
+        int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
+        int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, unit);
+        SwVal out = {.type = result, .n = 2, .w = {sw_actor_norm(raw, 1, true), nil}};
+        return sw_effect_result(p, out, p->try_mode, line);
+    }
+    if (method) return sw_void_value();
+    return (SwVal){.type = running ? SW_TYPE_BOOL : SW_TYPE_INT, .n = 1,
+                   .w = {sw_actor_norm(raw, running ? 1 : 32, running)}};
+}

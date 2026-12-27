@@ -112,6 +112,9 @@ void swift_compile_pipeline(const char *source, const char *path) {
     }
     p.lex = end;
     sw_collect_extensions(&p);
+    /* Native Foundation references can also originate inside method bodies.
+     * Enable their cleanup scopes before the first body is emitted. */
+    if (p.imports_foundation && strstr(source, "Process")) p.has_deinit = 1;
     sw_resolve_reference_fields(&p);
     for (int i = 0; i < p.protocol_count; i++) {
         SwProtocol *pr = &p.protocols[i];
