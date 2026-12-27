@@ -2637,9 +2637,22 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             }
             if (p->lex.t.kind == SW_SYM &&
                 (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
-                 !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/=")))
-                sw_die(p->lex.t.line,
-                       "array element compound assignment is not in the S6a subset");
+                 !strcmp(p->lex.t.text, "*=") || !strcmp(p->lex.t.text, "/="))) {
+                if (lv.type < 0 || p->types[lv.type].kind != SW_T_VALUE_ARRAY)
+                    sw_die(line, "compound assignment requires a typed array element");
+                char op[] = {p->lex.t.text[0], 0};
+                sw_next(&p->lex);
+                int type = p->types[lv.type].inner;
+                SwVal item = {.type = type, .n = sw_type_nvals(p, type)};
+                uint16_t pos = sw_value_array_index(p, lv, index, line);
+                uint16_t addr = sw_sequence_address(p, lv, pos, item.n, line);
+                for (int j = 0; j < item.n; j++)
+                    item.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, j*8);
+                SwVal rhs = sw_typed_expr(p, type);
+                sw_array_assign_lvalue(p, lv, index, sw_binary(p, item, op, rhs, line), line);
+                (void)sw_accept_sym(p, ";");
+                goto assigned;
+            }
             sw_die(line, "expected '=' after lvalue subscript");
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
