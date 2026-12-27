@@ -4542,6 +4542,12 @@ SwVal sw_postfix(SwiftParser *p) {
                         .n = 2, .w = {v.w[0], v.w[1]}};
             continue;
         }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_VALUE_SLICE) && !strcmp(field, "indices")) {
+            v = (SwVal){.type = sw_type_intern(p, SW_T_RANGE, SW_TYPE_INT, 0), .n = 2,
+                        .w = {v.n == 3 ? v.w[2] : sw_const(0), v.w[1]}};
+            continue;
+        }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_VALUES) &&
