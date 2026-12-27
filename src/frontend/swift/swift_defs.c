@@ -4906,24 +4906,6 @@ void sw_class_def(SwiftParser *p) {
 
 /* Enum replies use the tag followed by a fixed number of payload words.
  * Only accept self-contained values, including optional scalar fields. */
-static int sw_actor_scalar_result(SwiftParser *p, int type) {
-    while (sw_is_optional(p, type)) type = p->types[type].inner;
-    return type == SW_TYPE_INT || type == SW_TYPE_BOOL || p->types[type].kind == SW_T_UINT64;
-}
-
-static int sw_actor_value_result(SwiftParser *p, int type) {
-    while (sw_is_optional(p, type)) type = p->types[type].inner;
-    if (!sw_is_enum(p, type)) return sw_actor_scalar_result(p, type);
-    SwEnum *en = &p->enums[p->types[type].ref];
-    if (en->pending_layout) sw_layout_enum(p, en);
-    for (int i = 0; i < en->ncases; i++) {
-        SwEnumCase *c = &en->cases[i];
-        for (int j = 0; j < c->nfields; j++)
-            if (!sw_actor_scalar_result(p, c->field_types[j])) return 0;
-    }
-    return 1;
-}
-
 static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, SwFunc *f, int line) {
     for (int i = 0; i < f->nparams; i++) {
         if (f->ptypes[i] == SW_TYPE_INT) continue;
@@ -4959,11 +4941,11 @@ static void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int li
     if (!(g_cf.cli_flags & CLI_VERILOG)) {
         int type = f->ret_type;
         if (p->types[type].kind == SW_T_EFFECT_RESULT) type = p->types[type].inner;
-        if (type == SW_TYPE_STRING || p->types[type].kind == SW_T_UNIT ||
-            (sw_type_nvals(p, f->ret_type) <= SW_MAX_WIRES &&
-             (sw_actor_value_result(p, type) ||
-              ((sw_is_struct(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY) &&
-               sw_actor_value_type(p, type))))) return;
+        if (sw_is_enum(p, type) && p->enums[p->types[type].ref].pending_layout)
+            sw_layout_enum(p, &p->enums[p->types[type].ref]);
+        /* Replies and requests share the same immutable payload rules. */
+        if (sw_type_nvals(p, f->ret_type) <= SW_MAX_WIRES &&
+            (p->types[type].kind == SW_T_UNIT || sw_actor_value_type(p, type))) return;
     }
     sw_die(line, "actor '%s' method return type must be Int or a supported native value", ac->name);
 }

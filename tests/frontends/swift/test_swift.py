@@ -6364,6 +6364,34 @@ print(await runner.call(Local(n: 42)))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_value_results():
+    source = r"""struct Route: Sendable { let name: String }
+enum Outcome: Sendable { case text(String) }
+actor Catalog {
+    func find(_ hit: Bool) async throws -> Route? {
+        if hit { return Route(name: "local") }
+        return nil
+    }
+    func modes() -> [String: Int] { ["main": 3] }
+    func names() -> Set<String> { ["one", "two"] }
+    func result() -> Outcome { .text("ok") }
+}
+let catalog = Catalog()
+let found = try! await catalog.find(true)
+let absent = try! await catalog.find(false)
+let modes = await catalog.modes()
+let names = await catalog.names()
+print(found!.name, absent == nil, modes["main"] ?? 0, names.count)
+switch await catalog.result() { case .text(let s): print(s) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "local true 3 2\nok\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9613,6 +9641,7 @@ def run_fast_tier(s2_cases):
     check_wide_actor_reply()
     check_actor_writeback()
     check_actor_protocol_args()
+    check_actor_value_results()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -9810,7 +9839,7 @@ def run_fast_tier(s2_cases):
         ("final class Ref { var x = 1 }; struct Entry { let ref: Ref }; "
          "actor A { func f() -> [Entry] { return [] } }; print(1)",
          "actor 'A' method return type must be Int"),
-        ('enum E { case s(String) }; actor A { func f() -> E { return .s("a") } }; print(1)',
+        ('final class Ref { var x = 1 }; enum E { case s(Ref) }; actor A { func f() -> E { return .s(Ref()) } }; print(1)',
          "actor 'A' method return type must be Int"),
         ("actor A { var x: Int; init() { self.x = 1 } }; let a = A(); print(a.x)",
          "field 'x' is isolated"),
