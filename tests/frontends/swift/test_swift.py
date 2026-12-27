@@ -4180,6 +4180,20 @@ print(await left.count(), await right.count())
     r = compiler("--lang=swift", "-e", source.replace("Persistence: Sendable", "Persistence"))
     assert r.returncode != 0 and "must inherit Sendable" in r.stderr, r.stderr
 
+def check_marker():
+    source = r"""protocol Plugin: Sendable { func code() -> Int }
+protocol Factory: Plugin {}
+struct Local: Factory { func code() -> Int { 42 } }
+struct Registered<Value: Sendable>: Sendable { let value: Value }
+let factory: any Factory = Local()
+let registered = Registered<any Factory>(value: factory)
+print(registered.value.code())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("Plugin: Sendable", "Plugin"))
+    assert r.returncode != 0 and "does not conform" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7309,6 +7323,7 @@ def run_fast_tier(s2_cases):
     check_isolated_class()
     check_actor_sendable_class()
     check_optional_protocol()
+    check_marker()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
