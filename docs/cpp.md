@@ -67,11 +67,14 @@ exception unwind), static data members, exceptions via a runtime
 setjmp frame chain, conversion operators, default member
 initializers, placement new, quoted `#include` files, `#pragma
 push_macro/pop_macro`, multi-dimensional array decay, GNU statement
-expressions, and builtin `std::list`/`forward_list`/`set`/`map`/
-`pair`/`initializer_list` plus a self-hosted `<algorithm>`/`<utility>`/
-`<functional>`/`<numeric>`/`<iterator>` prelude.
+expressions, RTTI (`typeid`/`dynamic_cast` via a typeinfo pointer in
+each vtable header), partial and explicit template specialization,
+and builtin `std::list`/`forward_list`/`set`/`map`/`pair`/
+`initializer_list`/`bitset` plus a self-hosted `<algorithm>`/
+`<utility>`/`<functional>`/`<numeric>`/`<iterator>`/`<type_traits>`
+prelude.
 
-Not yet (fail closed, by design): RTTI (`typeid`/`dynamic_cast`),
+Not yet (fail closed, by design):
 virtual dispatch through secondary bases of multiple inheritance,
 member pointers to runtime-valued targets (compile-time
 member-pointer values — the common `&Class::member` forms — work,
