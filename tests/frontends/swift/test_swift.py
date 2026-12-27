@@ -9935,6 +9935,19 @@ print(" \t".allSatisfy(\.isWhitespace))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_int32_parse():
+    source = r"""let fields = "-2147483648 2147483647 2147483648 -2147483649 x".split(whereSeparator: \.isWhitespace)
+for s in fields { print(Int(Int32(s) ?? 0)) }
+print(Int(fields[0]) ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-2147483648\n2147483647\n0\n0\n0\n-2147483648\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13389,6 +13402,7 @@ def run_fast_tier(s2_cases):
     check_decoder_context()
     check_substring_eq()
     check_character_predicate()
+    check_int32_parse()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

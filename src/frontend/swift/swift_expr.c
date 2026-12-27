@@ -2669,7 +2669,8 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {result}};
     }
     if (exact) sw_die(line, "Int(exactly:) expects a numeric value");
-    if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
+    if (!sw_is_string(p, text.type) && (text.type < 0 || p->types[text.type].kind != SW_T_SUBSTRING))
+        sw_die(line, "Int expects a String or Int");
     return sw_parse_decimal(p, text, 0, line);
 }
 
@@ -3752,6 +3753,14 @@ SwVal sw_primary(SwiftParser *p) {
             SwVal arg = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             SwTKind kind = p->types[sw_named_type(p, tok.text)].kind;
+            if (!exact && kind == SW_T_INT32 && (sw_is_string(p, arg.type) ||
+                (arg.type >= 0 && p->types[arg.type].kind == SW_T_SUBSTRING))) {
+                SwVal parsed = sw_parse_decimal(p, arg, 0, line);
+                SwVal integer = {.type = SW_TYPE_INT, .n = 1, .w = {parsed.w[1]}};
+                SwVal narrowed = sw_exact_integer(p, integer, kind, line);
+                narrowed.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, parsed.w[0], narrowed.w[0], WIRE_NONE, 0);
+                return narrowed;
+            }
             return exact ? sw_exact_integer(p, arg, kind, line) : sw_checked_integer(p, arg, kind, line);
         }
         if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
