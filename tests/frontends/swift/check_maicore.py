@@ -215,6 +215,37 @@ print(absent ?? "missing")
     print("PmaiCommandHost with cancellation substituted for noRunner matched swiftc", flush=True)
 
 
+def compare_chat_records(sources, tmp):
+    store = (sources / "ChatFileStore.swift").read_text()
+    end = store.index("\n}", store.index("extension ChatRecord {")) + 2
+    main = tmp / "main.swift"
+    main.write_text(store[:end] + """
+struct Chat: ChatRecord {
+    let id: UUID
+    let createdAt: Date
+    let updatedAt: Date
+    let label: String
+}
+let first = Date(timeIntervalSince1970: 0)
+let last = Date(timeIntervalSince1970: 20)
+let id = UUID()
+let a = Chat(id: id, createdAt: first, updatedAt: first, label: "old")
+let b = Chat(id: id, createdAt: first, updatedAt: last, label: "new")
+let c = Chat(id: id, createdAt: last, updatedAt: last, label: "latest")
+let d = Chat(id: UUID(), createdAt: first, updatedAt: first, label: "other")
+let e = Chat(id: id, createdAt: last, updatedAt: last, label: "tie")
+print(Chat.precedes(a,b), Chat.precedes(b,a), Chat.precedes(c,b))
+let merged = Chat.newest(of: [a,d,b,c,e,a])
+print(merged.count, merged[0].label, merged[1].label)
+let empty: [Chat] = []
+print(Chat.newest(of: empty).count)
+""")
+    reference, result = compare_output(main, tmp, "chat-records")
+    if result != reference or result != ["false true true", "2 latest other", "0"]:
+        raise SystemExit(f"ChatRecord mismatch: {reference!r} vs {result!r}")
+    print("ChatRecord ordering and newest-wins merging matched swiftc", flush=True)
+
+
 def compare_tool_names(sources, tmp):
     tools = (sources / "AgentProcessTools.swift").read_text()
     main = tmp / "main.swift"
@@ -661,6 +692,7 @@ def main():
         compare_bridge(core, tmp)
         compare_command_host(core, tmp)
         compare_tool_names(core, tmp)
+        compare_chat_records(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 
