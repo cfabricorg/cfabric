@@ -13564,12 +13564,35 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
             if (cd->init && cd->init->kind == CE_INITLIST) type.dims[0] = cd->init->nargs;
             else if (cd->init && cd->init->kind == CE_STR) type.dims[0] = (int32_t)cd->init->slen + 1;
         }
-        /* dynamic-needed statics (references, struct copy-init) become
-         * synthetic TU globals so the init core constructs them once */
+        /* resolve a plain-auto static type from its initializer so the
+         * storage initializer records carry the right kind */
+        if (type.is_auto && cd->init && cd->init->kind != CE_INITLIST) {
+            int saved_ne9 = noemit;
+            noemit++;
+            CppValue pv9 = lower_expr(cd->init);
+            noemit = saved_ne9;
+            type = narrow_literal_type(decay_type(&pv9.type), cd->init);
+            if (cd->type.is_const) type.is_const = 1;
+            if (cd->type.is_volatile) type.is_volatile = 1;
+            type.is_auto = 0;
+        }
+        /* dynamic-needed statics (references, struct copy-init, and
+         * scalar initializers that are not compile-time constants)
+         * become synthetic TU globals so the init core constructs
+         * them once */
+        bool init_recordable = false;
+        if (cd->init) {
+            int64_t cv9;
+            init_recordable =
+                cd->init->kind == CE_INITLIST || cd->init->kind == CE_FLOAT ||
+                cd->init->kind == CE_STR ||
+                (cpp_const_eval_expr(cd->init, &cv9) && !type_is_float(&type));
+        }
         bool need_dyn_slocal =
             (type.is_ref && cd->init) ||
             (type.struct_id >= 0 && type.ptr == 0 && type.ndims == 0 &&
-             cd->init && cd->init->kind != CE_INITLIST);
+             cd->init && cd->init->kind != CE_INITLIST) ||
+            (cd->init && !init_recordable);
         uint32_t off;
         if (need_dyn_slocal) {
             off = alloc_global_storage(mangled, &type, NULL, line, false);
@@ -13625,6 +13648,9 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         }
         CppValue iv = lower_expr(cd->init);
         type = narrow_literal_type(decay_type(&iv.type), cd->init);
+        /* specifier cv-qualifiers survive deduction (`const auto u`) */
+        if (cd->type.is_const) type.is_const = 1;
+        if (cd->type.is_volatile) type.is_volatile = 1;
         type.is_auto = 0;
         uint32_t sz = cpp_type_size(&type);
         uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&type));
@@ -15200,6 +15226,10 @@ static bool is_trivial_default_ctor(CppFunction *fn, int sid, int depth) {
 
 static void emit_init_globals_core(void) {
     bool preinit = cf_jit_preinit_scalars();
+    /* hosted ELF x86-64: register the init core in .init_array so the
+     * host runtime runs it before main when dynamic initializers
+     * cannot be materialized as data records */
+    bool hosted_init_array = false;
     uint32_t dynamic_inits = 0;
     for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
         const GlobalInit *init = &g_cf.global_inits[i];
@@ -15241,6 +15271,8 @@ static void emit_init_globals_core(void) {
             }
         }
         if (all_ok) need_lambda = false;
+        else if (g_cf.target_arch == ARCH_X64 && g_cf.target_os == CF_OS_LINUX)
+            hosted_init_array = true;
         else cpp_die(0, "cpp: globals initialized with lambdas are not supported in object output yet");
     }
     bool need_ctors = false;
@@ -15265,9 +15297,12 @@ static void emit_init_globals_core(void) {
             }
         }
         if (all_trivial) need_ctors = false;
+        else if (g_cf.target_arch == ARCH_X64 && g_cf.target_os == CF_OS_LINUX)
+            hosted_init_array = true;
         else cpp_die(0, "cpp: globals with constructors are not supported in object output yet");
     }
-    if ((dynamic_inits == 0 && !need_ctors && !need_lambda) || (g_cf.cli_flags & CLI_HOSTED_OBJ) ||
+    if ((dynamic_inits == 0 && !need_ctors && !need_lambda) ||
+        ((g_cf.cli_flags & CLI_HOSTED_OBJ) && !hosted_init_array) ||
         g_cf.init_core_id >= 0)
         return;
     if (g_cf.core_count >= MAX_CORES) cpp_die(0, "cpp: too many functions");
@@ -15378,6 +15413,18 @@ static void emit_init_globals_core(void) {
     ic->end_node = g_cf.node_count;
     core = saved_core;
     g_cf.init_core_id = icid;
+    if (hosted_init_array) {
+        /* one pointer slot in .init_array holding the init core */
+        CppType pt9 = cpp_type_scalar(TY_VOID);
+        pt9.ptr = 1;
+        uint32_t soff9 = alloc_global_storage("__cf_cpp_init_array_slot", &pt9, NULL, 0, false);
+        uint32_t secoff9 = cf_reserve_literal(12);
+        memcpy(g_cf.str_pool + secoff9, ".init_array", 11);
+        g_cf.str_pool[secoff9 + 11] = 0;
+        g_cf.globals[g_cf.global_count - 1].section = secoff9 + 1;
+        cf_record_global_initializer((GlobalInit){
+            soff9, MEM_I64, INIT_CORE, (uint32_t)icid, 0, 0});
+    }
 }
 
 

@@ -136,6 +136,7 @@ static int tpl_arg_paren_floor; /* expr_paren_depth when the innermost
                                    template argument list was entered */
 static int expr_paren_depth; /* inside () grouping/call arguments */
 static int tpl_defining_proto = -1; /* proto struct of enclosing class template */
+static int parsing_struct_id = -1; /* struct whose members are being parsed */
 
 CppType cpp_type_scalar(uint16_t base) {
     CppType t;
@@ -1585,6 +1586,24 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
                 }
                 CppPendingConst *pc = &P->pending_consts[P->npending_const++];
                 snprintf(pc->name, sizeof(pc->name), "%s", full);
+                pc->expr = pending_e;
+            }
+        }
+        if (parsing_struct_id >= 0) {
+            /* enumerators of an enum nested in a struct are also
+             * named Struct::enumerator */
+            char qfull[768];
+            snprintf(qfull, sizeof(qfull), "%s::%s",
+                     P->structs[parsing_struct_id].name, name);
+            const_add(P, qfull, next);
+            if (pending_e) {
+                if (P->npending_const == P->pending_const_cap) {
+                    P->pending_const_cap = P->pending_const_cap ? P->pending_const_cap * 2 : 16;
+                    P->pending_consts = realloc(P->pending_consts,
+                        (size_t)P->pending_const_cap * sizeof(CppPendingConst));
+                }
+                CppPendingConst *pc = &P->pending_consts[P->npending_const++];
+                snprintf(pc->name, sizeof(pc->name), "%s", qfull);
                 pc->expr = pending_e;
             }
         }
@@ -3809,8 +3828,6 @@ static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_r
     sig->ret.fn_sig = 0;
     if (ret_ref) { sig->ret.is_ref = 1; sig->ret.ref_kind = ret_ref; }
 }
-
-static int parsing_struct_id = -1;
 
 static void parse_aggregate_members(int sidx) {
     int saved_parsing_struct = parsing_struct_id;
