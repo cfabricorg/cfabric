@@ -599,7 +599,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            emit_ptx_float(idx, n);
+            return;
+        }
         if (is_metal_f64((uint16_t)idx)) {
             const char *fn = n->op == OP_FADD ? "add" : n->op == OP_FSUB ? "sub" :
                              n->op == OP_FMUL ? "mul" : "div";
@@ -617,7 +620,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_FNEG: case OP_FABS: case OP_FSQRT: case OP_FFLOOR: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            emit_ptx_float(idx, n);
+            return;
+        }
         if (is_metal_f64((uint16_t)idx)) {
             if (n->op == OP_FNEG || n->op == OP_FABS) {
                 const char *op = n->op == OP_FNEG ? "^ CF_F64_SIGN" : "& ~CF_F64_SIGN";
@@ -635,7 +641,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_FCMP: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            emit_ptx_float(idx, n);
+            return;
+        }
         if (is_metal_f64(n->in0)) {
             gpu_printf("  { int order = cf_f64_order(r%u, r%u); r%u = %s; }\n",
                        n->in0, n->in1, idx, f64_predicate(n->aux));
@@ -793,7 +802,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_FMIN: case OP_FMAX: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            emit_ptx_float(idx, n);
+            return;
+        }
         char aa[32], bb[32];
         reg(aa, sizeof(aa), n->in0); reg(bb, sizeof(bb), n->in1);
         if (is_metal_f64((uint16_t)idx))
@@ -804,7 +816,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_DSP_FMADD: case OP_DSP_FMSUB: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            emit_ptx_float(idx, n);
+            return;
+        }
         char aa[32], bb[32], cc[32];
         reg(aa, sizeof(aa), n->in0); reg(bb, sizeof(bb), n->in1); reg(cc, sizeof(cc), n->in2);
         if (is_metal_f64((uint16_t)idx)) {
@@ -816,7 +831,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
     }
     case OP_ITOF: case OP_UTOF: case OP_FTOI: case OP_FTOU:
     case OP_F32_TO_F64: case OP_F64_TO_F32: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            emit_ptx_float(idx, n);
+            return;
+        }
         char aa[32]; reg(aa, sizeof(aa), n->in0);
         if (s_msl && n->op == OP_F32_TO_F64)
             gpu_printf("  r%u = cf_f32_to_d64(cf_bits_u32(%s));\n", idx, aa);
@@ -1082,7 +1100,10 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         return;
     }
     case OP_BR_FCMP: {
-        if (s_ptx) reject(n->op, idx, core, n);
+        if (s_ptx) {
+            emit_ptx_float(idx, n);
+            return;
+        }
         char l[32], b[32]; label(l, sizeof(l), n->imm);
         reg(a, sizeof(a), n->in0); reg(b, sizeof(b), n->in1);
         if (is_metal_f64(n->in0))

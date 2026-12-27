@@ -28,6 +28,76 @@ static void emit_ptx_memory(uint32_t idx, const Node *n, const char *core) {
         gpu_printf("  st.global.%s [%s%+d], %%r%u;\n", type, base, n->imm, n->in2);
 }
 
+/* Keep IEEE bit patterns across argument slots, locals and memory. ptxas
+ * coalesces the low-word extracts around single-precision instructions. */
+static void emit_ptx_float(uint32_t idx, const Node *n) {
+    bool single = is_f32(idx);
+    char a[32], b[32], c[32], d[32];
+    reg(a, sizeof(a), n->in0);
+    reg(b, sizeof(b), n->in1);
+    reg(c, sizeof(c), n->in2);
+    reg(d, sizeof(d), idx);
+    bool from_int = n->op == OP_ITOF || n->op == OP_UTOF;
+    bool to_int = n->op == OP_FTOI || n->op == OP_FTOU;
+    bool compare = n->op == OP_FCMP || n->op == OP_BR_FCMP;
+    if (compare || to_int) single = is_f32(n->in0);
+    if (n->op == OP_F64_TO_F32) single = true;
+    if (n->op == OP_F32_TO_F64) single = false;
+    if ((single && !from_int && n->op != OP_F64_TO_F32) || n->op == OP_F32_TO_F64) {
+        gpu_printf("  cvt.u32.u64 %%t0, %s;\n", a);
+        strcpy(a, "%t0");
+        if (n->in1 != WIRE_NONE) {
+            gpu_printf("  cvt.u32.u64 %%t1, %s;\n", b);
+            strcpy(b, "%t1");
+        }
+        if (n->op == OP_DSP_FMADD || n->op == OP_DSP_FMSUB) {
+            gpu_printf("  cvt.u32.u64 %%t2, %s;\n", c);
+            strcpy(c, "%t2");
+        }
+    }
+    const char *type = single ? "f32" : "f64";
+    if (compare) {
+        gpu_printf("  setp.%s.%s %%p0, %s, %s;\n",
+                   n->aux == CC_NE ? "neu" : cc_ptx(n->aux), type, a, b);
+        if (n->op == OP_BR_FCMP) gpu_printf("  @%%p0 bra $L%u;\n", (unsigned)n->imm);
+        else gpu_printf("  selp.u64 %s, 1, 0, %%p0;\n", d);
+        return;
+    }
+    if (to_int) {
+        gpu_printf("  cvt.rzi.%s.%s %s, %s;\n", n->op == OP_FTOI ? "s64" : "u64", type, d, a);
+        return;
+    }
+    if (single) strcpy(d, "%t3");
+    switch (n->op) {
+    case OP_ITOF: case OP_UTOF:
+        gpu_printf("  cvt.rn.%s.%s %s, %s;\n", type, n->op == OP_ITOF ? "s64" : "u64", d, a);
+        break;
+    case OP_F32_TO_F64: case OP_F64_TO_F32:
+        gpu_printf("  cvt.%s %s, %s;\n", single ? "rn.f32.f64" : "f64.f32", d, a);
+        break;
+    case OP_DSP_FMADD: case OP_DSP_FMSUB:
+        if (n->op == OP_DSP_FMSUB) {
+            gpu_printf("  neg.%s %s, %s;\n", type, d, a);
+            strcpy(a, d);
+        }
+        gpu_printf("  fma.rn.%s %s, %s, %s, %s;\n", type, d, a, b, c);
+        break;
+    case OP_FNEG: case OP_FABS: case OP_FSQRT:
+        gpu_printf("  %s.%s %s, %s;\n", n->op == OP_FNEG ? "neg" :
+                   n->op == OP_FABS ? "abs" : "sqrt.rn", type, d, a);
+        break;
+    case OP_FFLOOR:
+        gpu_printf("  cvt.rmi.%s.%s %s, %s;\n", type, type, d, a);
+        break;
+    default:
+        gpu_printf("  %s.%s %s, %s, %s;\n",
+                   n->op == OP_FADD ? "add.rn" : n->op == OP_FSUB ? "sub.rn" :
+                   n->op == OP_FMUL ? "mul.rn" : n->op == OP_FDIV ? "div.rn" :
+                   n->op == OP_FMIN ? "min" : "max", type, d, a, b);
+    }
+    if (single) gpu_printf("  cvt.u64.u32 %%r%u, %%t3;\n", idx);
+}
+
 static bool emit_ptx_node(uint32_t idx, const Node *n) {
     unsigned a = n->in0, b = n->in1, c = n->in2;
     switch (n->op) {

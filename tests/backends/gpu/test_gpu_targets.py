@@ -101,9 +101,8 @@ def main():
             fails += 1
 
     # 4. Unsupported ops are diagnosed, never silently dropped
-    r = run([CF, "--gpu=cuda", "-e", "double f(double x){ return x * 2.0; } "
-            "int main(void){ return 0; }"])
-    ok = r.returncode != 0 and "not supported yet" in r.stderr
+    r = run([CF, "--gpu=cuda", "-e", "extern long unknown(long); long f(long x){return unknown(x);}"])
+    ok = r.returncode != 0 and "no device equivalent" in r.stderr
     print(f"  [{'PASS' if ok else 'FAIL'}] unsupported ops produce a clear diagnostic")
     if not ok:
         print(f"         rc={r.returncode} err={r.stderr.strip()[:200]}")

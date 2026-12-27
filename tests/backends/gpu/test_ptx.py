@@ -6,6 +6,18 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "fused": ("""#include <math.h>
+        float f(float x, float y, float z) { return sqrtf(x*y + z); }""",
+        ["fma.rn.f32", "sqrt.rn.f32"]),
+    "scale": ("""#include <stdlib.h>
+        void scale(float *o, float *x, float *w) {
+            long i = __cf_tid();
+            o[i] = x[i] * w[i];
+        }""", ["mul.rn.f32", "ld.global.u32", "st.global.u32"]),
+    "double": ("double f(double x, double y) { return x / y; }", ["div.rn.f64"]),
+    "convert": ("long f(float x, long y) { return (long)(x + (float)y); }",
+                ["cvt.rn.f32.s64", "add.rn.f32", "cvt.rzi.s64.f32"]),
+    "compare": ("int f(float x, float y) { return x != y; }", ["setp.neu.f32"]),
     "index": ("""#include <stdlib.h>
         int test(int *o, short *x, long n) {
             long i = __cf_tid();
