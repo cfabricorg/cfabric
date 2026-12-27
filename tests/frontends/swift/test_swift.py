@@ -10757,6 +10757,26 @@ print(list.rows[1].text, input[1].text)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_control_scalar():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+func test(_ s: String) {
+    print(s.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains))
+}
+test("a🙂")
+test("a\t")
+test("é\0")
+test("")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false\ntrue\ntrue\nfalse\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14256,6 +14276,7 @@ def run_fast_tier(s2_cases):
     check_reversed_enumerated()
     check_utf8_suffix()
     check_init_array_field()
+    check_control_scalar()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
