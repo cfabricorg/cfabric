@@ -4219,6 +4219,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
         }
+        if (sw_is_optional(p, v.type) && (!strcmp(field, "map") || !strcmp(field, "flatMap"))) {
+            v = sw_optional_transform(p, v, field[0] == 'f', line);
+            continue;
+        }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
             sw_array_operation(field, &op)) {

@@ -7561,6 +7561,22 @@ for n in [2,3,4].prefix(2) { print(n) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_transform():
+    source = r"""func plus(_ x: Int) -> Int { print(x); return x + 1 }
+let a: Int? = nil
+let b: Int? = 3
+print(a.map { plus($0) } ?? 9)
+print(b.map { n in plus(n) } ?? 0)
+print(b.flatMap { _ in a } ?? 7)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "9\n3\n4\n7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10881,6 +10897,7 @@ def run_fast_tier(s2_cases):
     check_enum_comparison_context()
     check_json_writing()
     check_array_windows()
+    check_optional_transform()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
