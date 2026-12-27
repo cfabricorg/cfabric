@@ -66,6 +66,26 @@ static int sw_match_labels(SwFunc *f, char expected[16][48], char labels[16][48]
 
 /* A nonescaping parameter borrows the receiver through this call.
  * Recognize a simple local.method argument without consuming field reads. */
+static uint16_t sw_bound_method(SwiftParser *p, SwFunc *m, uint16_t receiver, uint16_t method, int line) {
+    int width = 0;
+    for (int i = 0; i < m->nparams; i++) {
+        int n = sw_type_nvals(p, m->ptypes[i]);
+        if (n != sw_value_arg_count(n)) sw_die(line, "indirect bound method argument");
+        width += n;
+    }
+    if (width >= MAX_CALL_ARGS) sw_die(line, "too many bound method arguments");
+    if (!p->method_thunks[width]) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many method adapters");
+        p->method_thunks[width] = g_cf.core_count++;
+    }
+    uint16_t env = sw_stack_buffer(p, 24);
+    uint16_t thunk = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p->method_thunks[width]);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, thunk, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, method, 8);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, receiver, 16);
+    return sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), env, WIRE_NONE, 0);
+}
+
 static int sw_bound_argument(SwiftParser *p, SwFunc *req, unsigned index, SwVal *arg, int line, SwCaptureUpdates *updates) {
     if (req->is_generic || index >= (unsigned)req->nparams || (req->escaping_mask & (1u << index)) ||
         p->lex.t.kind != SW_ID || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG)) return 0;
@@ -108,27 +128,11 @@ static int sw_bound_argument(SwiftParser *p, SwFunc *req, unsigned index, SwVal 
     }
     if (!m) return 0;
     sw_check_class_isolation(p, cd, line);
-    int width = 0;
-    for (int i = 0; i < m->nparams; i++) {
-        int n = sw_type_nvals(p, m->ptypes[i]);
-        if (n != sw_value_arg_count(n)) sw_die(line, "indirect bound method argument");
-        width += n;
-    }
-    if (width >= MAX_CALL_ARGS) sw_die(line, "too many bound method arguments");
-    if (!p->method_thunks[width]) {
-        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many method adapters");
-        p->method_thunks[width] = g_cf.core_count++;
-    }
     SwVal receiver = sw_read_var(p, local);
     sw_retain_value(p, receiver, line);
     sw_owned_result(p, receiver, line);
-    uint16_t env = sw_stack_buffer(p, 24);
-    uint16_t thunk = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p->method_thunks[width]);
     uint16_t method = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, m->core);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, thunk, 0);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, method, 8);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, receiver.w[0], 16);
-    *arg = (SwVal){.type = type, .n = 1, .w = {sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), env, WIRE_NONE, 0)}};
+    *arg = (SwVal){.type = type, .n = 1, .w = {sw_bound_method(p, m, receiver.w[0], method, line)}};
     p->lex = look;
     return 1;
 }
@@ -5986,6 +5990,53 @@ SwVal sw_optional_payload(SwiftParser *p, SwVal v, int line) {
     return out;
 }
 
+/* Swift implementations of optional Foundation requirements can be
+ * referenced by their complete selector. A native delegate box can have
+ * no nominal tag, so match the actual class registered by CFabric. */
+static SwVal sw_delegate_method(SwiftParser *p, SwVal receiver, const char *name, int line) {
+    char labels[16][48];
+    int count = 0;
+    sw_expect_sym(p, "(");
+    while (!sw_accept_sym(p, ")")) {
+        if (count == 16 || p->lex.t.kind != SW_ID) sw_die(line, "expected delegate method labels");
+        cf_str_copy(labels[count++], sizeof(labels[0]), p->lex.t.text);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+    }
+    uint16_t obj = receiver.w[1];
+    uint16_t actual = sw_call_import(p, cf_objc_extern("object_getClass", '@', "@"), &obj, 1);
+    uint16_t method = sw_const(0);
+    SwFunc *signature = NULL;
+    int params = 0;
+    for (int i = 0; i < p->class_count; i++) {
+        SwClass *cd = &p->classes[i];
+        if (!cd->nsobject || !sw_type_conforms(p, cd->type_id, p->types[receiver.type].ref)) continue;
+        for (int j = 0; j < cd->nmethods; j++) {
+            SwFunc *m = &cd->methods[j];
+            if (strcmp(m->name, name) || m->nparams != count || m->is_generic || m->has_result || m->inout_mask)
+                continue;
+            int k = 0;
+            while (k < count && !strcmp(cd->method_labels[j][k], labels[k])) k++;
+            if (k != count) continue;
+            int types = sw_callback_parameters(p, m->ptypes, count);
+            if (signature && types != params) sw_die(line, "ambiguous delegate method '%s'", name);
+            signature = m;
+            params = types;
+            uint16_t slot = sw_glob_addr(cd->objc_class_off);
+            uint16_t cls = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, m->core);
+            method = sw_node(OP_MUX, FLAG_PURE, 0, address, method, sw_compare(CC_EQ, cls, actual), 0);
+        }
+    }
+    if (!signature) sw_die(line, "no Swift implementation for delegate selector '%s'", name);
+    int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
+    int type = sw_type_intern(p, SW_T_CALLBACK, params, unit);
+    uint16_t found = sw_compare(CC_NE, method, sw_const(0));
+    uint16_t callback = sw_bound_method(p, signature, obj, method, line);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
+                   .w = {found, sw_node(OP_MUX, FLAG_PURE, 0, callback, sw_const(0), found, 0)}};
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     int chain_line = 0;
     uint32_t missing = 0;
@@ -7508,6 +7559,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (sw_is_protocol(p, v.type)) {
             SwProtocol *pr = &p->protocols[p->types[v.type].ref];
+            if (sw_delegate_protocol(pr->name) && !strcmp(field, "urlSession")) {
+                v = sw_delegate_method(p, v, field, line);
+                continue;
+            }
             int pi = sw_protocol_prop_index(pr, field);
             if (pi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
                 v = sw_proto_get_property(p, pr, &pr->props[pi], v, line);
