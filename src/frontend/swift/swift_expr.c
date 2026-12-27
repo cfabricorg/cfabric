@@ -5095,6 +5095,19 @@ static SwVal sw_shift(SwiftParser *p, SwVal value, SwVal count, int left, int li
 
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
+    if (!strcmp(op, "+") && left.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY) {
+        right = sw_convert(p, right, left.type, line);
+        uint16_t stride = sw_const(sw_type_nvals(p, p->types[left.type].inner));
+        uint16_t count = sw_node(OP_ADD, FLAG_PURE, 0, left.w[1], right.w[1], WIRE_NONE, 0);
+        uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, count, stride, WIRE_NONE, 0);
+        words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), count, 0);
+        uint16_t base = sw_field_arena_alloc_words(p, words, line);
+        uint16_t prefix = sw_node(OP_MUL, FLAG_PURE, 0, left.w[1], stride, WIRE_NONE, 0);
+        uint16_t suffix = sw_node(OP_MUL, FLAG_PURE, 0, right.w[1], stride, WIRE_NONE, 0);
+        sw_array_copy_dynamic(p, base, left.w[0], prefix, line);
+        sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, prefix, line), right.w[0], suffix, line);
+        return (SwVal){.type = left.type, .n = 2, .w = {base, count}};
+    }
     if (!strcmp(op, "<<") || !strcmp(op, ">>"))
         return sw_shift(p, left, right, op[0] == '<', line);
     int has_opt_operand = sw_is_optional(p, left.type) ||

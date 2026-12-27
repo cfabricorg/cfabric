@@ -1906,6 +1906,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             sw_next(&p->lex);
             SwVal rhs = sw_expr(p, 1);
             (void)sw_accept_sym(p, ";");
+            if (!strcmp(op, "+=") && lv.type >= 0 && p->types[lv.type].kind == SW_T_VALUE_ARRAY) {
+                sw_lv_store_value(p, lv, sw_binary(p, lv, "+", rhs, line), line);
+                return;
+            }
             if (sw_is_string(p, lv.type)) {
                 if (strcmp(op, "+=") != 0)
                     sw_die(line, "operator '%s' is not supported for String in the S7e subset", op);
@@ -2227,6 +2231,15 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 sw_die(op_line,
                        "compound assignment on a field is not in the S10b subset");
             SwVar *sv = sw_find_var(p, name.text);
+            if (sv && !strcmp(op, "+=") && sv->type >= 0 && p->types[sv->type].kind == SW_T_VALUE_ARRAY) {
+                if (!sv->is_var || sv->is_pending) sw_die(op_line, "append requires mutable storage");
+                sw_next(&p->lex);
+                SwVal rhs = sw_typed_expr(p, sv->type);
+                SwVal cur = sw_read_var(p, sv);
+                sw_lv_store_value(p, cur, sw_binary(p, cur, "+", rhs, op_line), op_line);
+                (void)sw_accept_sym(p, ";");
+                return;
+            }
             if (sv && sw_is_string(p, sv->type)) {
                 if (path_n != 0)
                     sw_die(op_line,

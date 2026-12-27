@@ -7409,6 +7409,30 @@ print(Handler.send(run: .init(n: 3)), Handler.send(other: .init(n: 4)), Handler(
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_initializer_append():
+    source = r"""struct Item { let n: Int }
+struct Batch {
+    var items: [Item]
+    init(_ input: [Item]) {
+        items = []
+        for child in input {
+            items += [child]
+        }
+    }
+}
+let a = Batch([Item(n: 2), Item(n: 3)])
+var b = a.items + a.items
+b += a.items
+print(a.items.count, b.count, b[5].n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 6 3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10701,6 +10725,7 @@ def run_fast_tier(s2_cases):
     check_json_managed_array()
     check_initializer_branches()
     check_context_call_init()
+    check_initializer_append()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

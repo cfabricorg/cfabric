@@ -1832,7 +1832,8 @@ int sw_initializer_assignment(SwiftParser *p) {
     int i = sw_struct_field_index(sd, look.t.text);
     if (i < 0) return 0;
     sw_next(&look);
-    if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) return 0;
+    int add = look.t.kind == SW_SYM && !strcmp(look.t.text, "+=");
+    if (!add && (look.t.kind != SW_SYM || strcmp(look.t.text, "="))) return 0;
     SwVar *local = explicit_self ? NULL : sw_find_var(p, sd->fields[i].name);
     if (local) {
         if (!local->is_var) sw_die(line, "parameter shadows field '%s', use self.%s",
@@ -1844,6 +1845,12 @@ int sw_initializer_assignment(SwiftParser *p) {
     p->lex = look;
     sw_next(&p->lex);
     SwVal value = sw_typed_expr(p, sd->fields[i].type);
+    if (add) {
+        if (!(p->initialized_fields & (UINT64_C(1) << i)))
+            sw_die(line, "field '%s' read before initialization", sd->fields[i].name);
+        SwVal previous = sw_struct_field(p, sw_read_var(p, self), i);
+        value = sw_binary(p, previous, "+", value, line);
+    }
     sw_init_store(p, sd, i, value, line);
     (void)sw_accept_sym(p, ";");
     return 1;
