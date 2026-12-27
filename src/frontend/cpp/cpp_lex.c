@@ -4,6 +4,7 @@
  * __cplusplus / defined() guards). */
 #include "cpp.h"
 #include "frontend/diag.h"
+#include "cpp_prelude.h"
 
 #include <stdarg.h>
 
@@ -348,7 +349,43 @@ static void lex_directive(LexFrame *f) {
     word[n] = '\0';
 
     if (!strcmp(word, "include") || !strcmp(word, "include_next") || !strcmp(word, "import")) {
+        /* capture the header name for prelude injection */
+        char hdr[128] = "";
+        {
+            const char *p = f->p;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '<' || *p == '"') {
+                char close_c = *p == '<' ? '>' : '"';
+                p++;
+                size_t hn = 0;
+                while (*p && *p != close_c && *p != '\n') {
+                    if (hn + 1 < sizeof(hdr)) hdr[hn++] = *p;
+                    p++;
+                }
+                hdr[hn] = '\0';
+            }
+        }
         frame_skip_line(f);
+        /* push the self-hosted prelude for known STL headers */
+        for (int i = 0; cf_preludes[i].header; i++) {
+            if (strcmp(hdr, cf_preludes[i].header)) continue;
+            /* also treat <algorithm> as including <utility> */
+            if (!macro_find(cf_preludes[i].guard)) {
+                /* do not pre-set the guard: the prelude's own #ifndef
+                 * must evaluate true on this first inclusion */
+                char *copy = strdup(cf_preludes[i].source);
+                int line_before = f->line;
+                lex_push_frame(copy, copy, "", line_before);
+                lex_frames[lex_nframes - 1].bol = true;
+                /* algorithm/numeric/iterator preludes use std::swap/move */
+                if (!strcmp(hdr, "algorithm") && !macro_find("__CF_PRELUDE_UTILITY")) {
+                    char *ucopy = strdup(cf_prelude_utility);
+                    lex_push_frame(ucopy, ucopy, "", line_before);
+                    lex_frames[lex_nframes - 1].bol = true;
+                }
+            }
+            break;
+        }
     } else if (!strcmp(word, "define")) {
         frame_skip_spaces_inline(f);
         char name[128] = "";
@@ -636,7 +673,7 @@ CppTok cpp_next_token(void) {
             f->p++;
             continue;
         }
-        if (lex_nframes == 1 && f->bol && c == '#') {
+        if (f->bol && c == '#' && f->macro_name[0] == '\0') {
             lex_directive(f);
             continue;
         }

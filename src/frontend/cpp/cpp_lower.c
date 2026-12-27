@@ -1690,9 +1690,17 @@ static CppFunction *find_method_own(int sid, const char *mname, CppType *argt, i
     CppStruct *s = &TU->structs[sid];
     CppFunction *best = NULL;
     int best_score = 1 << 28;
+    /* instantiated class names carry <args>: ctor lookups by the
+     * instantiated name should match the plain template name */
+    char plain_name[256];
+    snprintf(plain_name, sizeof(plain_name), "%s", mname);
+    {
+        char *lt = strchr(plain_name, '<');
+        if (lt) *lt = '\0';
+    }
     for (int i = 0; i < s->nmethods; i++) {
         CppFunction *fn = &TU->fns[s->method_ids[i]];
-        if (strcmp(fn->name, mname)) continue;
+        if (strcmp(fn->name, mname) && strcmp(fn->name, plain_name)) continue;
         int explicit_params = fn->nparams - 1; /* skip this */
         int min_args = explicit_params;
         while (min_args > 0 && fn->params[min_args /* +1 for this */].deflt) min_args--;
@@ -3622,6 +3630,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
             else snprintf(nf->ns, sizeof(nf->ns), "%s", TU->structs[new_id].name);
         }
         cpp_mangle_function(nf, nf->mangled, sizeof(nf->mangled));
+        register_function_core(&TU->fns[new_fn_idx]);
         TU->structs[new_id].method_ids[TU->structs[new_id].nmethods++] = new_fn_idx;
         if (!strcmp(nf->name, "") && nf->is_ctor) { /* unreachable guard */ }
         if (nf->name[0] == '~') TU->structs[new_id].dtor_fn = new_fn_idx;

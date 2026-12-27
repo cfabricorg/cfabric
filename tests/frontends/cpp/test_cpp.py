@@ -280,6 +280,18 @@ CASES = [
      '  std::cout << b.get() << " " << d.v << " " << twice<int>(5) << " " << twice(2.5) << std::endl;\n'
      '  return (b.get() == 21 && twice<int>(5) == 10) ? 0 : 1; }\n',
      "", "21 1.5 10 5\n", 0),
+    ("stl-prelude",
+     '#include <iostream>\n#include <algorithm>\n#include <vector>\n#include <numeric>\n'
+     'int main() {\n'
+     '  std::vector<int> v{5, 2, 8, 1, 9, 3};\n'
+     '  std::sort(v.begin(), v.end());\n'
+     '  int s = std::accumulate(v.begin(), v.end(), 0);\n'
+     '  std::cout << s << " " << v[0] << " " << v[5] << " " << std::count(v.begin(), v.end(), 3) << std::endl;\n'
+     '  std::vector<int> w(4);\n'
+     '  std::iota(w.begin(), w.end(), 10);\n'
+     '  std::cout << w[2] << " " << (std::find(w.begin(), w.end(), 12) - w.begin()) << std::endl;\n'
+     '  return (s == 28 && v[0] == 1 && v[5] == 9) ? 0 : 1; }\n',
+     "", "28 1 9 1\n12 2\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'

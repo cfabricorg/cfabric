@@ -1,0 +1,164 @@
+/* Self-hosted mini-STL prelude sources, injected by the lexer when the
+ * corresponding <header> is included. Written in the C++ subset this
+ * frontend supports (templates, classes, operators). */
+#ifndef CF_CPP_PRELUDE_H
+#define CF_CPP_PRELUDE_H
+
+static const char cf_prelude_cstdlib[] =
+    "#ifndef __CF_PRELUDE_CSTDLIB\n"
+    "#define __CF_PRELUDE_CSTDLIB 1\n"
+    "#define EXIT_SUCCESS 0\n"
+    "#define EXIT_FAILURE 1\n"
+    "#define NULL ((void*)0)\n"
+    "#endif\n";
+
+static const char cf_prelude_cstdio[] =
+    "#ifndef __CF_PRELUDE_CSTDIO\n"
+    "#define __CF_PRELUDE_CSTDIO 1\n"
+    "#define EOF (-1)\n"
+    "#define NULL ((void*)0)\n"
+    "#endif\n";
+
+static const char cf_prelude_utility[] =
+    "#ifndef __CF_PRELUDE_UTILITY\n"
+    "#define __CF_PRELUDE_UTILITY 1\n"
+    "namespace std {\n"
+    "template <typename T> void swap(T &a, T &b) { T t = a; a = b; b = t; }\n"
+    "template <typename T> T move(T &x) { return x; }\n"
+    "template <typename T> T &&forward(T &x) { return (T &&)x; }\n"
+    "template <typename A, typename B> struct pair {\n"
+    "  A first; B second;\n"
+    "  pair() {}\n"
+    "  pair(A a, B b) : first(a), second(b) {}\n"
+    "};\n"
+    "template <typename A, typename B> pair<A, B> make_pair(A a, B b) { return pair<A, B>(a, b); }\n"
+    "}\n"
+    "#endif\n";
+
+static const char cf_prelude_algorithm[] =
+    "#ifndef __CF_PRELUDE_ALGORITHM\n"
+    "#define __CF_PRELUDE_ALGORITHM 1\n"
+    "namespace std {\n"
+    "template <typename It> void iter_swap(It a, It b) { auto t = *a; *a = *b; *b = t; }\n"
+    "template <typename It> It advance_impl(It it, long long n) { while (n > 0) { ++it; --n; } while (n < 0) { --it; ++n; } return it; }\n"
+    "template <typename It> void advance(It &it, long long n) { while (n > 0) { ++it; --n; } while (n < 0) { --it; ++n; } }\n"
+    "template <typename It> long long distance(It first, It last) { long long n = 0; while (first != last) { ++first; ++n; } return n; }\n"
+    "template <typename It, typename T> It find(It first, It last, const T &value) {\n"
+    "  while (first != last) { if (*first == value) return first; ++first; }\n"
+    "  return last;\n"
+    "}\n"
+    "template <typename It, typename Pred> It find_if(It first, It last, Pred pred) {\n"
+    "  while (first != last) { if (pred(*first)) return first; ++first; }\n"
+    "  return last;\n"
+    "}\n"
+    "template <typename It, typename T> long long count(It first, It last, const T &value) {\n"
+    "  long long n = 0; while (first != last) { if (*first == value) ++n; ++first; } return n;\n"
+    "}\n"
+    "template <typename It, typename Pred> long long count_if(It first, It last, Pred pred) {\n"
+    "  long long n = 0; while (first != last) { if (pred(*first)) ++n; ++first; } return n;\n"
+    "}\n"
+    "template <typename It, typename F> F for_each(It first, It last, F f) {\n"
+    "  while (first != last) { f(*first); ++first; } return f;\n"
+    "}\n"
+    "template <typename It, typename T> void fill(It first, It last, const T &value) {\n"
+    "  while (first != last) { *first = value; ++first; }\n"
+    "}\n"
+    "template <typename It, typename Size, typename T> It fill_n(It first, Size n, const T &value) {\n"
+    "  while (n > 0) { *first = value; ++first; --n; } return first;\n"
+    "}\n"
+    "template <typename It1, typename It2> bool equal(It1 first1, It1 last1, It2 first2) {\n"
+    "  while (first1 != last1) { if (!(*first1 == *first2)) return false; ++first1; ++first2; }\n"
+    "  return true;\n"
+    "}\n"
+    "template <typename T> const T &min(const T &a, const T &b) { return b < a ? b : a; }\n"
+    "template <typename T> const T &max(const T &a, const T &b) { return a < b ? b : a; }\n"
+    "template <typename It> It min_element(It first, It last) {\n"
+    "  if (first == last) return last;\n"
+    "  It best = first; ++first;\n"
+    "  while (first != last) { if (*first < *best) best = first; ++first; }\n"
+    "  return best;\n"
+    "}\n"
+    "template <typename It> It max_element(It first, It last) {\n"
+    "  if (first == last) return last;\n"
+    "  It best = first; ++first;\n"
+    "  while (first != last) { if (*best < *first) best = first; ++first; }\n"
+    "  return best;\n"
+    "}\n"
+    "template <typename It> void reverse(It first, It last) {\n"
+    "  while (first != last) {\n"
+    "    --last;\n"
+    "    if (first == last) break;\n"
+    "    auto t = *first; *first = *last; *last = t;\n"
+    "    ++first;\n"
+    "  }\n"
+    "}\n"
+    "template <typename It> void sort(It first, It last) {\n"
+    "  for (It i = first; i != last; ++i) {\n"
+    "    It j = i;\n"
+    "    while (j != first) { It prev = j; --prev; if (*prev <= *j) break; auto t = *prev; *prev = *j; *j = t; --j; }\n"
+    "  }\n"
+    "}\n"
+    "template <typename It, typename Cmp> void sort(It first, It last, Cmp cmp) {\n"
+    "  for (It i = first; i != last; ++i) {\n"
+    "    It j = i;\n"
+    "    while (j != first) { It prev = j; --prev; if (!cmp(*j, *prev)) break; auto t = *prev; *prev = *j; *j = t; --j; }\n"
+    "  }\n"
+    "}\n"
+    "template <typename It, typename T> It lower_bound(It first, It last, const T &value) {\n"
+    "  while (first != last) {\n"
+    "    long long n = 0; { It t = first; while (t != last) { ++t; ++n; } }\n"
+    "    if (n == 0) break;\n"
+    "    long long half = n / 2;\n"
+    "    It mid = first; while (half > 0) { ++mid; --half; }\n"
+    "    if (*mid < value) { first = mid; ++first; } else { last = mid; }\n"
+    "  }\n"
+    "  return first;\n"
+    "}\n"
+    "template <typename It, typename T> bool binary_search(It first, It last, const T &value) {\n"
+    "  It it = lower_bound(first, last, value);\n"
+    "  return it != last && !(*it < value) && !(value < *it);\n"
+    "}\n"
+    "}\n"
+    "#endif\n";
+
+static const char cf_prelude_numeric[] =
+    "#ifndef __CF_PRELUDE_NUMERIC\n"
+    "#define __CF_PRELUDE_NUMERIC 1\n"
+    "namespace std {\n"
+    "template <typename It, typename T> T accumulate(It first, It last, T init) {\n"
+    "  while (first != last) { init = init + *first; ++first; }\n"
+    "  return init;\n"
+    "}\n"
+    "template <typename It, typename T> T iota(It first, It last, T value) {\n"
+    "  while (first != last) { *first = value; ++first; ++value; }\n"
+    "  return value;\n"
+    "}\n"
+    "}\n"
+    "#endif\n";
+
+static const char cf_prelude_iterator[] =
+    "#ifndef __CF_PRELUDE_ITERATOR\n"
+    "#define __CF_PRELUDE_ITERATOR 1\n"
+    "namespace std {\n"
+    "template <typename It> It next(It it, long long n = 1) { while (n > 0) { ++it; --n; } while (n < 0) { --it; ++n; } return it; }\n"
+    "template <typename It> It prev(It it, long long n = 1) { while (n > 0) { --it; --n; } while (n < 0) { ++it; ++n; } return it; }\n"
+    "}\n"
+    "#endif\n";
+
+typedef struct {
+    const char *header;
+    const char *guard;
+    const char *source;
+} CfPrelude;
+
+static const CfPrelude cf_preludes[] = {
+    {"cstdlib", "__CF_PRELUDE_CSTDLIB", cf_prelude_cstdlib},
+    {"cstdio", "__CF_PRELUDE_CSTDIO", cf_prelude_cstdio},
+    {"utility", "__CF_PRELUDE_UTILITY", cf_prelude_utility},
+    {"algorithm", "__CF_PRELUDE_ALGORITHM", cf_prelude_algorithm},
+    {"numeric", "__CF_PRELUDE_NUMERIC", cf_prelude_numeric},
+    {"iterator", "__CF_PRELUDE_ITERATOR", cf_prelude_iterator},
+    {NULL, NULL, NULL}
+};
+
+#endif

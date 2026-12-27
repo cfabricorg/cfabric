@@ -40,23 +40,39 @@ char *cpp_strdup_range(const char *start, size_t len) {
     return s;
 }
 
-/* ---- token stream with rewindable lookahead ---- */
-static CppTok *tok_stream;
-static int tok_count, tok_cap, tok_pos;
+/* ---- token stream with rewindable lookahead ----
+ * Chunked storage: blocks never move, so CppTok pointers handed out
+ * by tok_at() stay valid for the whole parse (callers hold `w` across
+ * nested token pulls; a realloc'ing flat array dangled). */
+#define TOK_BLOCK_SHIFT 12
+#define TOK_BLOCK_SIZE (1u << TOK_BLOCK_SHIFT)
+#define TOK_BLOCK_MASK (TOK_BLOCK_SIZE - 1u)
+static CppTok **tok_blocks;
+static int tok_blocks_cap;
+static int tok_count, tok_pos;
 
 static const CppTok *tok_at(int offset) {
     int idx = tok_pos + offset;
     while (tok_count <= idx) {
-        if (tok_count == tok_cap) {
-            tok_cap = tok_cap ? tok_cap * 2 : 1024;
-            tok_stream = realloc(tok_stream, (size_t)tok_cap * sizeof(CppTok));
-            if (!tok_stream) cpp_die(0, "out of memory");
+        int blk = tok_count >> TOK_BLOCK_SHIFT;
+        if (blk >= tok_blocks_cap) {
+            int new_cap = tok_blocks_cap ? tok_blocks_cap * 2 : 16;
+            tok_blocks = realloc(tok_blocks, (size_t)new_cap * sizeof(CppTok *));
+            if (!tok_blocks) cpp_die(0, "out of memory");
+            for (int i = tok_blocks_cap; i < new_cap; i++) tok_blocks[i] = NULL;
+            tok_blocks_cap = new_cap;
         }
-        tok_stream[tok_count] = cpp_next_token();
+        if (!tok_blocks[blk]) {
+            tok_blocks[blk] = calloc(TOK_BLOCK_SIZE, sizeof(CppTok));
+            if (!tok_blocks[blk]) cpp_die(0, "out of memory");
+        }
+        CppTok t = cpp_next_token();
+        tok_blocks[blk][tok_count & TOK_BLOCK_MASK] = t;
         tok_count++;
-        if (tok_stream[tok_count - 1].kind == TOP_EOF) break;
+        if (t.kind == TOP_EOF) break;
     }
-    return &tok_stream[idx < tok_count ? idx : tok_count - 1];
+    int use = idx < tok_count ? idx : tok_count - 1;
+    return &tok_blocks[use >> TOK_BLOCK_SHIFT][use & TOK_BLOCK_MASK];
 }
 
 static const CppTok *cur(void) { return tok_at(0); }
@@ -1277,7 +1293,7 @@ static CppType parse_vector_type(void) {
     bool defined = false;
     CppType elem = parse_decl_type(&flags, &defined);
     while (accept(TOP_STAR)) elem.ptr++;
-    if (accept(TOP_AMP)) { elem.is_ref = 1; elem.ref_kind = 1; }
+    if (accept(TOP_LAND)) { elem.is_ref = 1; elem.ref_kind = 2; } else if (accept(TOP_AMP)) { elem.is_ref = 1; elem.ref_kind = 1; }
     if (elem.base == 0xFFFE)
         cpp_die(line, "vector of this element type is not supported yet");
     if (cur()->kind == TOP_COMMA)
@@ -1493,7 +1509,7 @@ static CppType parse_array_type(void) {
     bool defined = false;
     CppType elem = parse_decl_type(&flags, &defined);
     while (accept(TOP_STAR)) elem.ptr++;
-    if (accept(TOP_AMP)) { elem.is_ref = 1; elem.ref_kind = 1; }
+    if (accept(TOP_LAND)) { elem.is_ref = 1; elem.ref_kind = 2; } else if (accept(TOP_AMP)) { elem.is_ref = 1; elem.ref_kind = 1; }
     if (elem.base == 0xFFFE)
         cpp_die(line, "array of this element type is not supported yet");
     if (!accept(TOP_COMMA))
@@ -1716,7 +1732,8 @@ static void parse_aggregate_members(CppStruct *s) {
                 CppType fret = parse_decl_type(&ff, &fdef);
                 CppType ftype = fret;
                 while (accept(TOP_STAR)) ftype.ptr++;
-                if (accept(TOP_AMP)) { ftype.is_ref = 1; ftype.ref_kind = 1; ftype.ref_kind = 1; }
+                if (accept(TOP_LAND)) { ftype.is_ref = 1; ftype.ref_kind = 2; }
+                else if (accept(TOP_LAND)) { ftype.is_ref = 1; ftype.ref_kind = 2; } else if (accept(TOP_AMP)) { ftype.is_ref = 1; ftype.ref_kind = 1; }
                 if (cur()->kind != TOP_IDENT)
                     cpp_die(cur()->line, "expected friend function name");
                 char fname[256];
@@ -1835,7 +1852,7 @@ static void parse_aggregate_members(CppStruct *s) {
         /* declarator list (data members) or a single member function */
         CppType type = base;
         while (accept(TOP_STAR)) { type.ptr++; accept_ident("const"); }
-        if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
+        if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; } else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
         else if (cur()->kind == TOP_AMP) { advance(); type.is_ref = 1; type.ref_kind = 1; }
 
         if (ctor_no_type) {
@@ -1986,7 +2003,7 @@ static void parse_aggregate_members(CppStruct *s) {
             for (;;) {
                 CppType t2 = type;
                 while (accept(TOP_STAR)) { t2.ptr++; accept_ident("const"); }
-                if (accept(TOP_AMP)) { t2.is_ref = 1; t2.ref_kind = 1; }
+                if (accept(TOP_LAND)) { t2.is_ref = 1; t2.ref_kind = 2; } else if (accept(TOP_AMP)) { t2.is_ref = 1; t2.ref_kind = 1; }
                 if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected member name");
                 char n2[256];
                 snprintf(n2, sizeof(n2), "%s", cur()->text);
@@ -2324,6 +2341,34 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
+            if (cur()->kind == TOP_LT && !seen) {
+                int save_std = tok_pos;
+                CppType targs[16];
+                int64_t tvals[16];
+                uint8_t isval[16];
+                CppExpr *texprs[16];
+                int ntargs = 0;
+                if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
+                    int tidx = cpp_find_class_template(sub);
+                    if (tidx >= 0) {
+                        for (int ai = 0; ai < ntargs; ai++) {
+                            if (isval[ai]) {
+                                int64_t vv;
+                                if (!eval_const(texprs[ai], &vv))
+                                    cpp_die(cur()->line, "template argument is not a compile-time constant here");
+                                tvals[ai] = vv;
+                            }
+                        }
+                        int sid2 = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
+                        t = cpp_type_scalar(TY_VOID);
+                        t.struct_id = sid2;
+                        seen = true;
+                        have_type = true;
+                        continue;
+                    }
+                }
+                tok_pos = save_std;
+            }
             /* std::string / other std types: mark unsupported sentinel;
              * consume any template argument list. */
             if (cur()->kind == TOP_LT) skip_template_args();
@@ -2552,7 +2597,7 @@ static bool try_parse_type(CppType *out) {
         t.ptr++;
         accept_ident("const");
     }
-    if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
+    if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; } else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
     {
         int msid;
         if (try_parse_member_ptr_class(&msid)) {
@@ -2598,7 +2643,7 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
             type.ptr++;
             accept_ident("const");
         }
-        if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
+        if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; } else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
         accept(TOP_AMP);
         {
             int msid;
@@ -2679,13 +2724,18 @@ static void parse_declarator(Declarator *d, bool allow_function) {
     d->type = cpp_type_scalar(TY_VOID);
     /* pointers and references before the name; grouped declarators
      * `( *name )` are only needed for function pointers: diagnose. */
-    while (cur()->kind == TOP_STAR || cur()->kind == TOP_AMP) {
+    while (cur()->kind == TOP_STAR || cur()->kind == TOP_AMP || cur()->kind == TOP_LAND) {
         if (cur()->kind == TOP_STAR) {
             d->type.ptr++;
             advance();
             accept_ident("const");
             accept_ident("volatile");
             accept_ident("restrict");
+        } else if (cur()->kind == TOP_LAND) {
+            advance(); /* '&&' is a single lexer token */
+            d->type.is_ref = 1;
+            d->type.ref_kind = 2;
+            accept_ident("const");
         } else {
             advance();
             if (cur()->kind == TOP_AMP) {
@@ -2827,6 +2877,10 @@ static bool is_decl_start(void) {
     if (!strcmp(t->text, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
         tok_at(2)->kind == TOP_IDENT &&
         (typedef_find_scoped(tok_at(2)->text) || is_stl_name(tok_at(2)->text))) return true;
+    if (tpl_active_count > 0) {
+        for (int i = 0; i < tpl_active_count; i++)
+            if (!strcmp(t->text, tpl_active_names[i])) return true;
+    }
     if (!strcmp(t->text, "vector") && tok_at(1)->kind == TOP_LT) return true;
     if (!strcmp(t->text, "array") && tok_at(1)->kind == TOP_LT) return true;
     if (is_stl_name(t->text) &&
@@ -2880,6 +2934,7 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
         CppType type = d.type;
         type.base = base.base;
         type.struct_id = base.struct_id;
+        type.template_param = base.template_param;
         type.ptr += base.ptr;
         if (base.is_auto) type.is_auto = 1;
         if (base.is_const) type.is_const = 1;
@@ -2945,7 +3000,7 @@ static bool try_parse_range_for(CppStmt *s, int line) {
         type.ptr++;
         accept_ident("const");
     }
-    if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
+    if (accept(TOP_LAND)) { type.is_ref = 1; type.ref_kind = 2; } else if (accept(TOP_AMP)) { type.is_ref = 1; type.ref_kind = 1; }
     accept(TOP_AMP);
     if (cur()->kind != TOP_IDENT) { tok_pos = save; return false; }
     char name[256];
