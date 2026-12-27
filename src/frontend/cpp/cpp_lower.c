@@ -8404,6 +8404,18 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             memset(&ssb, 0, sizeof(ssb));
             ssb.tmpl = &ssynth;
             bool ok9 = true;
+            bool class_spec9 = tmpl->var_spec_class_nargs[si9] > 0;
+            if (class_spec9) {
+                /* fixed enclosing-class arguments must match exactly */
+                for (int ai = 0; ai < tmpl->var_spec_class_nargs[si9] && ok9; ai++) {
+                    if (tmpl->var_spec_class_isval[si9][ai]) {
+                        if (sb.vals[ai] != tmpl->var_spec_class_vals[si9][ai]) ok9 = false;
+                    } else if (!type_same_key(&tmpl->var_spec_class_args[si9][ai], &sb.types[ai])) {
+                        ok9 = false;
+                    }
+                }
+                if (!ok9) continue;
+            }
             for (int ai = 0; ai < tmpl->spec_npatterns[si9] && ok9; ai++) {
                 int uidx = vbase + ai;
                 if (uidx >= bind_tmpl->nparams) { ok9 = false; break; }
@@ -8418,12 +8430,14 @@ static int instantiate_variable_template_expr(CppExpr *e) {
                 }
             }
             if (!ok9) continue;
-            subst_fill_defaults(&ssynth, &ssb, 0);
-            for (int pi9 = 0; pi9 < ssynth.nparams && ok9; pi9++) {
-                if (ssynth.param_is_value[pi9]) { if (!ssb.has_val[pi9]) ok9 = false; }
-                else if (!ssb.has_type[pi9]) ok9 = false;
+            if (!class_spec9) {
+                subst_fill_defaults(&ssynth, &ssb, 0);
+                for (int pi9 = 0; pi9 < ssynth.nparams && ok9; pi9++) {
+                    if (ssynth.param_is_value[pi9]) { if (!ssb.has_val[pi9]) ok9 = false; }
+                    else if (!ssb.has_type[pi9]) ok9 = false;
+                }
+                if (!ok9) continue;
             }
-            if (!ok9) continue;
             CppGlobal sproto9 = TU->globals[tmpl->spec_protos[si9]];
             if (TU->nglobal == TU->global_cap) {
                 TU->global_cap = TU->global_cap ? TU->global_cap * 2 : 32;
@@ -8432,8 +8446,8 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             int ngi9 = TU->nglobal++;
             CppGlobal *ng9 = &TU->globals[ngi9];
             *ng9 = sproto9;
-            ng9->type = subst_type(&sproto9.type, &ssb);
-            ng9->init = clone_expr(sproto9.init, &ssb);
+            ng9->type = subst_type(&sproto9.type, class_spec9 ? &sb : &ssb);
+            ng9->init = clone_expr(sproto9.init, class_spec9 ? &sb : &ssb);
             ng9->var_tmpl = ti;
             ng9->var_owner = tmpl->var_owner;
             ng9->var_nargs = bind_tmpl->nparams;

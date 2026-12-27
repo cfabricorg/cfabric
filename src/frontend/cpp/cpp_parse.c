@@ -6470,6 +6470,12 @@ typedef struct {
     uint8_t tpl_pat_isval[8];
     CppExpr *tpl_pat_exprs[8];
     int tpl_pat_n;
+    /* arguments of the first owner segment (Class<...>::member) */
+    CppType own_args[8];
+    int64_t own_vals[8];
+    uint8_t own_isval[8];
+    CppExpr *own_exprs[8];
+    int own_n;
 } Declarator;
 
 /* Speculatively parse a conversion-operator target type at the cursor
@@ -6510,7 +6516,27 @@ static bool try_parse_conversion_type(CppType *out) {
  * template arguments (variable-template partial specializations). */
 static void decl_segment_tpl_args(Declarator *d) {
     if (cur()->kind != TOP_LT) return;
-    if (tpl_args_followed_by_scope()) { skip_template_args(); return; }
+    if (tpl_args_followed_by_scope()) {
+        if (d->own_n == 0) {
+            CppType ta[16];
+            int64_t tv[16];
+            uint8_t ti[16];
+            CppExpr *te2[16];
+            int nt2 = 0;
+            if (parse_tpl_arg_list(ta, tv, ti, te2, &nt2)) {
+                d->own_n = nt2 < 8 ? nt2 : 8;
+                for (int ai = 0; ai < d->own_n; ai++) {
+                    d->own_args[ai] = ta[ai];
+                    d->own_vals[ai] = tv[ai];
+                    d->own_isval[ai] = ti[ai];
+                    d->own_exprs[ai] = te2[ai];
+                }
+                return;
+            }
+        }
+        skip_template_args();
+        return;
+    }
     if (d->tpl_pat_n > 0) { skip_template_args(); return; }
     CppType ta[16];
     int64_t tv[16];
@@ -8096,7 +8122,7 @@ static void parse_tu_items(bool in_block) {
                     cpp_die(line, "expected ',' or '>' in template parameter list");
                 }
             }
-            if (chained_class_params == 0) chained_class_params = tmpl.nparams;
+            if (!chained_prefix) chained_class_params = tmpl.nparams;
             /* chained prefixes for out-of-line member definitions:
              * template <class T> template <class U> ... X<T>::member */
             if (!(is_ident("template") && tok_at(1)->kind == TOP_LT)) break;
@@ -8294,6 +8320,68 @@ static void parse_tu_items(bool in_block) {
                         P->structs[owner].method_ids[P->structs[owner].nmethods++] = fidx2;
                         if (sshort[0] == '~') P->structs[owner].dtor_fn = fidx2;
                     }
+                    handled_spec = true;
+                    goto spec_done;
+                }
+                if (base_ok && cur()->kind == TOP_COLONCOLON) {
+                    /* member variable template full specialization:
+                     * Owner<args>::member<args> = init; */
+                    advance();
+                    if (cur()->kind != TOP_IDENT)
+                        cpp_die(line, "expected member name in variable template specialization");
+                    char mlast9[128];
+                    snprintf(mlast9, sizeof(mlast9), "%s", cur()->text);
+                    advance();
+                    CppType margs9[8];
+                    int64_t mvals9[8] = {0};
+                    uint8_t misval9[8];
+                    CppExpr *mexprs9[8];
+                    int nmargs9 = 0;
+                    if (cur()->kind == TOP_LT)
+                        parse_tpl_arg_list(margs9, mvals9, misval9, mexprs9, &nmargs9);
+                    while (accept(TOP_STAR)) sret.ptr++;
+                    if (accept(TOP_LAND)) { sret.is_ref = 1; sret.ref_kind = 2; }
+                    else if (accept(TOP_AMP)) { sret.is_ref = 1; sret.ref_kind = 1; }
+                    CppExpr *sinit9 = NULL;
+                    if (accept(TOP_ASSIGN)) sinit9 = parse_assign_expr();
+                    else if (cur()->kind == TOP_LBRACE) sinit9 = parse_primary();
+                    expect(TOP_SEMI, "';' after variable template specialization");
+                    int ownsid9 = struct_find_qname(sq2);
+                    int tidx9 = -1;
+                    if (ownsid9 >= 0)
+                        for (int i = 0; i < P->ntemplate; i++)
+                            if (P->templates[i].is_variable &&
+                                P->templates[i].var_owner == ownsid9 &&
+                                !strcmp(P->templates[i].name, mlast9)) { tidx9 = i; break; }
+                    if (tidx9 < 0)
+                        cpp_die(line, "specialization of unknown member variable template '%s'", mlast9);
+                    CppTemplate *prim9 = &P->templates[tidx9];
+                    CppGlobal *g9 = global_register();
+                    snprintf(g9->name, sizeof(g9->name), "%s", mlast9);
+                    g9->ns_id = prim9->ns_id;
+                    cpp_ns_path(P, prim9->ns_id, g9->ns, sizeof(g9->ns), false);
+                    g9->type = sret;
+                    g9->init = sinit9;
+                    g9->is_static = true;
+                    g9->struct_id = ownsid9;
+                    g9->var_tmpl = tidx9;
+                    g9->var_owner = ownsid9;
+                    g9->var_nargs = nsargs + nmargs9;
+                    for (int ai = 0; ai < nsargs && ai < 8; ai++) {
+                        if (sisval[ai]) {
+                            int64_t vv9 = 0;
+                            if (sexprs[ai]) eval_const(sexprs[ai], &vv9);
+                            g9->var_vals[ai] = vv9;
+                        } else g9->var_args[ai] = sargs[ai];
+                    }
+                    for (int ai = 0; ai < nmargs9 && nsargs + ai < 8; ai++) {
+                        if (misval9[ai]) {
+                            int64_t vv9 = 0;
+                            if (mexprs9[ai]) eval_const(mexprs9[ai], &vv9);
+                            g9->var_vals[nsargs + ai] = vv9;
+                        } else g9->var_args[nsargs + ai] = margs9[ai];
+                    }
+                    g9->nctor_args = -1;
                     handled_spec = true;
                     goto spec_done;
                 }
@@ -8607,6 +8695,63 @@ static void parse_tu_items(bool in_block) {
                         prim->spec_protos[si9] = sgi2;
                         handled_spec = true;
                         goto spec_done;
+                    }
+                    if (chained_prefix && chained_class_params == 0 &&
+                        d.own_n > 0 && d.tpl_pat_n == 0 && owner >= 0) {
+                        /* class-spec partial specialization of a member
+                         * variable template: template <> template <T>
+                         * R X<double>::data = init; */
+                        int pti = -1;
+                        for (int ti2 = 0; ti2 < P->ntemplate; ti2++) {
+                            CppTemplate *et = &P->templates[ti2];
+                            if (et->is_variable && et->var_owner == owner &&
+                                !strcmp(et->name, shortname2)) { pti = ti2; break; }
+                        }
+                        if (pti >= 0) {
+                            CppTemplate *prim = &P->templates[pti];
+                            if (prim->var_nspecs >= 8)
+                                cpp_die(line, "too many variable template partial specializations");
+                            int si9 = prim->var_nspecs++;
+                            prim->spec_npatterns[si9] = 0;
+                            prim->spec_nparams[si9] = tmpl.nparams;
+                            prim->var_spec_class_nargs[si9] = d.own_n;
+                            for (int ai = 0; ai < d.own_n && ai < 4; ai++) {
+                                prim->var_spec_class_args[si9][ai] = d.own_args[ai];
+                                prim->var_spec_class_vals[si9][ai] = d.own_vals[ai];
+                                prim->var_spec_class_isval[si9][ai] = d.own_isval[ai];
+                            }
+                            for (int pi9 = 0; pi9 < tmpl.nparams && pi9 < 4; pi9++) {
+                                prim->spec_is_value[si9][pi9] = tmpl.param_is_value[pi9] != 0;
+                                prim->var_spec_defaults[si9][pi9] = tmpl.param_defaults[pi9];
+                                prim->var_spec_hasdef[si9][pi9] = tmpl.has_param_default[pi9];
+                                snprintf(prim->spec_param_names[si9][pi9],
+                                         sizeof(prim->spec_param_names[0][0]), "%s",
+                                         tmpl.param_names[pi9]);
+                            }
+                            CppGlobal *sg2 = global_register();
+                            int sgi2 = (int)(sg2 - P->globals);
+                            snprintf(sg2->name, sizeof(sg2->name), "%s", shortname2);
+                            sg2->ns_id = P->structs[owner].ns_id;
+                            cpp_ns_path(P, sg2->ns_id, sg2->ns, sizeof(sg2->ns), false);
+                            sg2->type = ret;
+                            /* member params are chained-local here; the
+                             * primary template numbers them after the
+                             * class parameters */
+                            if (sg2->type.template_param >= 0)
+                                sg2->type.template_param += prim->member_param_base;
+                            if (!d.fn_sig) sg2->type.ptr += d.type.ptr;
+                            sg2->type.is_ref = d.type.is_ref;
+                            sg2->type.ref_kind = d.type.ref_kind;
+                            sg2->init = vinit;
+                            sg2->is_static = true;
+                            sg2->struct_id = owner;
+                            sg2->var_tmpl = pti;
+                            sg2->var_owner = owner;
+                            sg2->var_nargs = -1;
+                            prim->spec_protos[si9] = sgi2;
+                            handled_spec = true;
+                            goto spec_done;
+                        }
                     }
                     if (owner >= 0) {
                         /* out-of-line definition of an in-class member

@@ -356,6 +356,11 @@ typedef struct CppTemplate {
     CppExpr *var_spec_pat_exprs[8][4];
     CppType var_spec_defaults[8][4];
     bool var_spec_hasdef[8][4];
+    /* fixed enclosing-class arguments (class-spec partial specs) */
+    CppType var_spec_class_args[8][4];
+    int64_t var_spec_class_vals[8][4];
+    uint8_t var_spec_class_isval[8][4];
+    int var_spec_class_nargs[8];
     int member_of;        /* member templates: declaring struct, else -1 */
     int member_param_base; /* tpl_active offset where our params started */
     CppFunction proto_fn; /* function templates: prototype signature+body */
