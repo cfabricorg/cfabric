@@ -54,7 +54,8 @@ static void directive_path(VParser *p, CfStr input, bool source_relative, char p
         root_len = strlen(root);
         if (!root_len) cf_die(at, "V: cannot expand @VEXEROOT");
         from_source = false;
-    } else if (take_directive_root(&input, CF_STR_LIT("@VMODROOT"))) {
+    } else if (take_directive_root(&input, CF_STR_LIT("@VMODROOT")) ||
+               take_directive_root(&input, CF_STR_LIT("@VROOT"))) {
         v_module_root(p->program, p->file, module_root);
         root = module_root;
         root_len = strlen(root);
