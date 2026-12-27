@@ -1891,6 +1891,26 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         if (p->gen_active_generic >= 0 && p->generics[p->gen_active_generic].rethrows_param)
             sw_die(tok.line, "a rethrows function cannot throw independently");
         sw_next(&p->lex);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "DecodingError") &&
+            !sw_find_var(p, "DecodingError")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "dataCorruptedError");
+            sw_expect_sym(p, "(");
+            sw_expect_word(p, "in");
+            sw_expect_sym(p, ":");
+            SwVal container = sw_expr(p, 1);
+            if (container.type < 0 || (p->types[container.type].kind != SW_T_SINGLE_DECODING &&
+                p->types[container.type].kind != SW_T_UNKEYED_DECODING))
+                sw_die(tok.line, "expected a decoding container");
+            sw_expect_sym(p, ",");
+            sw_expect_word(p, "debugDescription");
+            sw_expect_sym(p, ":");
+            if (sw_expr(p, 1).type != SW_TYPE_STRING) sw_die(tok.line, "expected String debug description");
+            sw_expect_sym(p, ")");
+            sw_propagate(p, sw_const(0), tok.line);
+            return;
+        }
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "CancellationError")) {
             SwVal error = sw_expr(p, 1);
             if (error.type >= 0 && p->types[error.type].kind == SW_T_CAUGHT_ERROR) {

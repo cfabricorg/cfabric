@@ -5196,6 +5196,18 @@ SwVal sw_postfix(SwiftParser *p) {
             v.type = sw_type_intern(p, SW_T_SINGLE_DECODING, 0, 0);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SINGLE_DECODING && !strcmp(field, "decodeNil")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            if (cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {json_is_kind(p, v.w[0], "NSNull")}};
+            } else {
+                v.type = sw_type_intern(p, SW_T_DATA, 0, 0);
+                SwVal text = sw_trim_view(p, v, 1, 1, 1, line);
+                v = sw_string_compare(p, text, sw_string_value(p, "null", 4, line), "==", line);
+            }
+            continue;
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_JSON_DECODER ||
                             p->types[v.type].kind == SW_T_SINGLE_DECODING)) {
             if (strcmp(field, "decode")) sw_die(line, "unsupported JSONDecoder member '%s'", field);
