@@ -8544,6 +8544,24 @@ print(s.reduce(1) { total, part in total + part.count })
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_case_bindings():
+    source = r"""enum Part { case text(String), tagged(Int, String) }
+let parts = [Part.text("a"), Part.tagged(2, "bc")]
+let n = parts.reduce(0) { total, part in
+    switch part {
+    case .text(let s), .tagged(_, let s): total + s.count
+    }
+}
+print(n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11923,6 +11941,7 @@ def run_fast_tier(s2_cases):
     check_contextual_cases()
     check_overload_context()
     check_reduce_names()
+    check_case_bindings()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

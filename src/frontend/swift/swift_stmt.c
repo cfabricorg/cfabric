@@ -1198,11 +1198,11 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
             if (saw_default) sw_die(p->lex.t.line, "'default' must be last in switch");
             int cline = p->lex.t.line;
             sw_next(&p->lex);
-            uint32_t body = cf_new_label(cline);
+            uint16_t matched = WIRE_NONE;
             uint32_t next = cf_new_label(cline);
             SwSPat spat;
             memset(&spat, 0, sizeof(spat));
-            int npats = 0, bind_pat = -1;
+            int npats = 0;
             SwBindings binds;
             memset(&binds, 0, sizeof(binds));
             for (;;) {
@@ -1217,20 +1217,31 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
                 memset(&pb, 0, sizeof(pb));
                 uint16_t cond = sw_match_pattern(p, &spat, root, scrut.type,
                                                  scrut, &pb);
-                if (pb.count > 0) {
-                    if (bind_pat >= 0)
-                        sw_die(cline, "only one pattern with bindings per case");
-                    bind_pat = npats;
+                if (!npats) {
                     binds = pb;
+                    matched = cond;
+                } else {
+                    if (pb.count != binds.count) sw_die(cline, "inconsistent case bindings");
+                    for (int j = 0; j < binds.count; j++) {
+                        SwBinding *b = &binds.items[j];
+                        int k = 0;
+                        while (k < pb.count && strcmp(b->name, pb.items[k].name)) k++;
+                        if (k == pb.count || b->type != pb.items[k].type || b->is_var != pb.items[k].is_var)
+                            sw_die(cline, "inconsistent case binding '%s'", b->name);
+                        for (int w = 0; w < b->val.n; w++) {
+                            uint16_t other = pb.items[k].val.w[w];
+                            if (b->val.w[w] != other)
+                                b->val.w[w] = sw_node(OP_MUX, FLAG_PURE, 0, b->val.w[w], other, matched, 0);
+                        }
+                    }
+                    matched = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, matched, cond, WIRE_NONE, 0);
                 }
-                sw_node(OP_BRNZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)body);
                 npats++;
                 if (!sw_accept_sym(p, ",")) break;
             }
-            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
+            sw_node(OP_BRZ, 0, 0, matched, WIRE_NONE, WIRE_NONE, next);
             unsigned saved_vars = p->var_count;
-            if (bind_pat >= 0) {
+            if (binds.count) {
                 for (int bi = 0; bi < binds.count; bi++) {
                     SwBinding *b = &binds.items[bi];
                     sw_add_local(p, b->name, b->type, b->val, cline);
