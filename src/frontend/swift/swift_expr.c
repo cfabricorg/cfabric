@@ -310,6 +310,19 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
         return sw_default_struct(p, type, token->value, token->line);
     if (token->kind == SW_UUID_DEFAULT)
         return sw_format_uuid(p, sw_make_uuid(p, line), token->value, 1, line);
+    if (token->kind == SW_ENUM_LITERAL_DEFAULT) {
+        SwEnum *en = &p->enums[p->types[type].ref];
+        int ci = sw_enum_case_index(p, en, token->text, line);
+        SwLexer saved = p->lex;
+        sw_nest_enter(p, line);
+        p->lex.pos = token->value;
+        p->lex.line = token->line;
+        sw_next(&p->lex);
+        SwVal value = sw_enum_value(p, en, ci, token->line);
+        p->lex = saved;
+        sw_nest_leave(p);
+        return value;
+    }
     if (token->kind == SW_ENUM_DEFAULT || token->kind == SW_ENUM_SCALAR_DEFAULT) {
         SwVal value = {.type = type, .n = sw_type_nvals(p, type), .w = {sw_const(token->value)}};
         for (int i = 1; i < value.n; i++) value.w[i] = sw_const(0);

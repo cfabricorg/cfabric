@@ -1378,6 +1378,38 @@ int sw_locale_identifier_expr(SwiftParser *p) {
     return 1;
 }
 
+/* Omitted arguments are replayed at the call site. Restrict the saved
+ * expression to literals so it cannot capture a caller's local variables. */
+static void sw_default_literal(SwiftParser *p) {
+    int line = p->lex.t.line;
+    sw_nest_enter(p, line);
+    if (sw_accept_sym(p, ".")) {
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected enum case");
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, "(")) {
+            sw_default_literal(p);
+            sw_expect_sym(p, ")");
+        }
+    } else if (sw_accept_sym(p, "[")) {
+        if (!sw_accept_sym(p, "]")) {
+            if (!sw_accept_sym(p, ":")) {
+                do {
+                    sw_default_literal(p);
+                    if (sw_accept_sym(p, ":")) sw_default_literal(p);
+                } while (sw_accept_sym(p, ","));
+            }
+            sw_expect_sym(p, "]");
+        }
+    } else {
+        SwToken *t = &p->lex.t;
+        if (!(t->kind == SW_INT || t->kind == SW_DOUBLE || (t->kind == SW_STR && !t->interp) ||
+              (t->kind == SW_ID && (!strcmp(t->text, "true") || !strcmp(t->text, "false")))))
+            sw_die(line, "expected literal enum payload default");
+        sw_next(&p->lex);
+    }
+    sw_nest_leave(p);
+}
+
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
@@ -1489,16 +1521,14 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
                         *dest = token;
                         return type;
                     }
-                    if (kind == SW_T_DICT || kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY || kind == SW_T_SET) {
+                    if (kind == SW_T_DICT || kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY ||
+                        kind == SW_T_SET || kind == SW_T_STRING) {
+                        token.kind = SW_ENUM_LITERAL_DEFAULT;
+                        token.value = p->lex.pos;
                         sw_next(&p->lex);
                         sw_expect_sym(p, "(");
-                        sw_expect_sym(p, "[");
-                        if (kind == SW_T_DICT) sw_expect_sym(p, ":");
-                        sw_expect_sym(p, "]");
+                        sw_default_literal(p);
                         sw_expect_sym(p, ")");
-                        /* The empty collection's address and count are both
-                         * zero, exactly the padding of an enum default. */
-                        token.value = ec->value;
                         *dest = token;
                         return type;
                     }

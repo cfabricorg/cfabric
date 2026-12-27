@@ -5250,6 +5250,39 @@ print(String(text.dropFirst(9)) == "", trim(text.dropFirst(0), 30) == "", String
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_literal():
+    source = r"""enum Value {
+    case object([String: Value])
+    case string(String)
+}
+struct Tool {
+    let schema: Value
+    init(schema: Value = .object(["type": .string("object")])) {
+        self.schema = schema
+    }
+}
+func inspect(_ tool: Tool) {
+    switch tool.schema {
+    case .object(let dict):
+        guard let item = dict["type"] else { return }
+        switch item {
+        case .string(let s): print(s)
+        default: break
+        }
+    default: break
+    }
+}
+inspect(Tool())
+inspect(Tool(schema: .object(["type": .string("custom")])))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "object\ncustom\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8436,6 +8469,7 @@ def run_fast_tier(s2_cases):
     check_closure_default()
     check_custom_hash()
     check_substring_drop()
+    check_enum_literal()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
