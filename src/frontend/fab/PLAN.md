@@ -4,13 +4,19 @@ The goal is to read a model as mathematics, a worker as a sequence of ownership 
 
 This is a design and implementation order. Examples below show proposed syntax. [Current syntax](../../../docs/fabric-syntax.md) remains the contract for existing programs. Each new feature needs a working example, a rejected counterexample, a diagnostic with a source span and an execution test before it enters the manual.
 
+## Current boundary and inference priority
+
+Classic Fab accepts `0..<n`, scoped `if` and `else` blocks and typed initializers such as `v: f32 = sum(k in K, x[k] * w[k])`. These lower to ordinary loops. The shared CPU compiler can dispatch proven independent array loops with i64 indices over zero-based unit ranges bounded by i32 extents. It uses contiguous chunks for these ranges. The [Fab tests](../../../tests/frontends/fab/test_fab.py) exercise indexed sums, parallel ReLU and conservative fallback.
+
+For inference, implement typed views and the portable projection below before general task syntax. Keep output axes, reduction order, read effects and layout constraints visible until scheduling. Model code calls an `op`. A `kernel ... implements linear` declaration may refine its execution under checked guards. Compare direct and contiguous schedules in both Fab and C before adding device-specific syntax.
+
 ## The first three programs
 
 ### A vector operation
 
 ```fab
-axpy[N](a: f32, x: read Tensor[f32, N], y: mut Tensor[f32, N]):
-    parallel for i in 0..N:
+axpy[N](a: f32, x: read Tensor[f32, [N]], y: mut Tensor[f32, [N]]):
+    parallel for i in 0..<N:
         y[i] += a * x[i]
 ```
 
@@ -19,8 +25,8 @@ The two arguments must have the same length. Each iteration owns one element of 
 ### A decoder block
 
 ```fab
-block[T, H](x: read Tensor[bf16, T, H], w: read Weights[H],
-            cache: mut LayerSlots, pos: read Tensor[i64, T]):
+block[T, H](x: read Tensor[bf16, [T, H]], w: read Weights[H],
+            cache: mut LayerSlots, pos: read Tensor[i64, [T]]):
     h := rms_norm(x, w.input_norm)
     parallel:
         q := rope(linear(h, w.q), pos)
@@ -89,11 +95,10 @@ Infer reads, writes, allocation, escape, blocking, I/O, synchronization and devi
 * Keep a scalar reference for every operation. A strict sum cannot silently acquire a new reduction order. Report the numerical policy in diagnostics, generated code metadata and tuning keys.
 
 ```fab
-project[M, N, K](x: read Tensor[f16, M, K], w: read Tensor[f16, N, K],
-                 out: write Tensor[f32, M, N]):
-    parallel for rows, cols in tiles(out):
-        out[rows, cols] = reduce_sum(k in 0..K, accumulator=f32):
-            outer(f32(x[rows, k]), f32(w[cols, k]))
+op linear[M, K, N](x: Tensor[f32, [M, K]], w: Tensor[f32, [K, N]])
+    -> Tensor[f32, [M, N]]:
+    return tensor[m in M, n in N]:
+        yield sum(k in K, x[m,k] * w[k,n])
 ```
 
 The schedule chooses tile extents and reduction tree within the declared policy. A split along K requires private partials and a final combine. Splitting only M or N gives disjoint outputs.
@@ -113,9 +118,9 @@ Separate algorithm and schedule. A schedule can tile, reorder independent axes, 
 
 ```fab
 pipeline decode(batch):
-    on gpu(0): layers[0..12](batch)
-    on gpu(1): layers[12..24](previous)
-    on gpu(2): layers[24..36](previous)
+    on gpu(0): layers[0..<12](batch)
+    on gpu(1): layers[12..<24](previous)
+    on gpu(2): layers[24..<36](previous)
 ```
 
 Each stage consumes the preceding result. Independent microbatches may overlap up to a declared capacity. Show all transfers and temporary lifetimes in the schedule report. Require explicit copy or shared-memory capability across address spaces. Model asynchronous submission as moving access rights into a completion handle. Support event dependencies without a global device fence.
@@ -155,7 +160,7 @@ Avoid building a second optimizer inside Fab. A change that benefits equivalent 
 
 ## Delivery and proof
 
-Each row ends in a runnable program. The first release covers rows 0 through 3. Later rows can proceed independently once their dependencies are checked.
+Each row ends in a runnable program. For inference, prioritize steps 0, 1, 2 and the projection in step 4. Structured host tasks can proceed independently.
 
 | Step | First working program | Required evidence |
 |---|---|---|
