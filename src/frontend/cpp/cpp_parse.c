@@ -8997,37 +8997,10 @@ static bool try_parse_member_ptr_class(int *sid_out) {
     return false;
 }
 
-static bool try_parse_type(CppType *out) {
-    int save = tok_pos;
-    SpecFlags flags;
-    memset(&flags, 0, sizeof(flags));
-    bool defined = false;
-    CppType t = parse_decl_type(&flags, &defined);
-    /* a value template parameter is not a type name */
-    if (t.template_param >= 0 && t.template_param < tpl_active_count &&
-        tpl_active_is_value[t.template_param]) {
-        tok_seek(save);
-        return false;
-    }
-    if (defined || t.base == 0xFFFE || (t.base == TY_VOID && !flags.is_auto && tok_pos == save)) {
-        tok_seek(save);
-        return false;
-    }
-    /* abstract declarator stars/refs */
-    while (accept(TOP_STAR)) {
-        t.ptr++;
-        accept_ident("const");
-    }
-    if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; } else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
-    {
-        int msid;
-        if (try_parse_member_ptr_class(&msid)) {
-            t.member_class = msid;
-            t.is_member_ptr = 1;
-            t.struct_id = -1;
-            t.ptr = 0;
-        }
-    }
+/* abstract declarator suffixes shared by try_parse_type and
+ * trailing-return parsing: R(*)(Args), R(&)[N], R[N], R(Args) */
+static void apply_abstract_suffixes(CppType *tp) {
+    CppType t = *tp;
     /* parenthesized abstract declarator: R(*)(Args), R(&)[N], R(*) */
     if (cur()->kind == TOP_LPAREN) {
         int sv9 = tok_pos;
@@ -9073,8 +9046,8 @@ static bool try_parse_type(CppType *out) {
                 t.ptr += inner_ptr9;
                 if (inner_ref9) { t.is_ref = 1; t.ref_kind = inner_refkind9; }
             }
-            *out = t;
-            return true;
+            *tp = t;
+            return;
         }
         tok_seek(sv9);
     }
@@ -9101,6 +9074,41 @@ static bool try_parse_type(CppType *out) {
         t.struct_id = -1;
         t.template_param = -1;
     }
+    *tp = t;
+}
+
+static bool try_parse_type(CppType *out) {
+    int save = tok_pos;
+    SpecFlags flags;
+    memset(&flags, 0, sizeof(flags));
+    bool defined = false;
+    CppType t = parse_decl_type(&flags, &defined);
+    /* a value template parameter is not a type name */
+    if (t.template_param >= 0 && t.template_param < tpl_active_count &&
+        tpl_active_is_value[t.template_param]) {
+        tok_seek(save);
+        return false;
+    }
+    if (defined || t.base == 0xFFFE || (t.base == TY_VOID && !flags.is_auto && tok_pos == save)) {
+        tok_seek(save);
+        return false;
+    }
+    /* abstract declarator stars/refs */
+    while (accept(TOP_STAR)) {
+        t.ptr++;
+        accept_ident("const");
+    }
+    if (accept(TOP_LAND)) { t.is_ref = 1; t.ref_kind = 2; } else if (accept(TOP_AMP)) { t.is_ref = 1; t.ref_kind = 1; }
+    {
+        int msid;
+        if (try_parse_member_ptr_class(&msid)) {
+            t.member_class = msid;
+            t.is_member_ptr = 1;
+            t.struct_id = -1;
+            t.ptr = 0;
+        }
+    }
+    apply_abstract_suffixes(&t);
     *out = t;
     return true;
 }
@@ -9590,6 +9598,7 @@ suffixes:
         while (accept(TOP_STAR)) { d->trail_ret.ptr++; accept_ident("const"); }
         if (accept(TOP_LAND)) { d->trail_ret.is_ref = 1; d->trail_ret.ref_kind = 2; }
         else if (accept(TOP_AMP)) { d->trail_ret.is_ref = 1; d->trail_ret.ref_kind = 1; }
+        apply_abstract_suffixes(&d->trail_ret);
         d->has_trail_ret = true;
     }
     if (d->is_function || d->fn_sig) {

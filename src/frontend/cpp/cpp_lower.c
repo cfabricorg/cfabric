@@ -752,6 +752,7 @@ static uint16_t rvalue_of(CppValue v) {
         /* array decays; structs are copied by callers that care */
         CppType dt = decay_type(&t);
         if (t.ptr_to_array) {
+            if (t.ptr == 0) return v.addr; /* array lvalue behind a ref/call */
             CppType pt = t;
             pt.ndims = 0;
             pt.dims[0] = 0;
