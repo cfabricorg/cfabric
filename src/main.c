@@ -348,7 +348,7 @@ static void print_usage(void) {
         "  --msx2                  MSX2/V9938 (.ROM cartridge or .DSK MSX-DOS disk)\n"
         "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon, BBC .ssd, Atari 800 .xex, NES .nes)\n"
         "  --arch=65816            WDC 65C816 (SNES .sfc LoROM cartridge)\n"
-        "  --arch=avr              ATmega328P (Intel HEX .hex or raw flash .bin)\n"
+        "  --arch=avr              ATmega328P (Intel HEX .hex/.ihex or raw flash .bin)\n"
         "  --arch=6809             Motorola 6809 (Vectrex .vec cartridge)\n"
         "  --arch=8086             Intel 8086 MS-DOS real-mode .COM/.EXE (run in DOSBox)\n"
         "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
@@ -6299,7 +6299,8 @@ static int emit_or_run(const char *input_arg, const char *out_path,
         } else if (g_cf.console_code_len) {
             cf_write_console_program(out_path);
         } else if (g_cf.target_arch == ARCH_AVR &&
-                   (path_ends_with(out_path, ".hex") || path_ends_with(out_path, ".HEX"))) {
+                   (path_ends_with(out_path, ".hex") || path_ends_with(out_path, ".HEX") ||
+                    path_ends_with(out_path, ".ihex") || path_ends_with(out_path, ".IHEX"))) {
             cf_bm_avr_write_hex(out_path, g_cf.jit_buf, g_cf.jit_len);
         } else if (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_AVR) {
             if (!cf_write_file(out_path, g_cf.jit_buf, g_cf.jit_len))
