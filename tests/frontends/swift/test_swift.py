@@ -940,6 +940,25 @@ print(await x.tick(), await y.tick(), await s.tick())
     assert r.returncode == 0 and r.stdout == "1 2 3\n", (r.stdout, r.stderr)
 
 
+def check_actor_protocol_input():
+    source = """protocol ApprovalHandler: Sendable { func approve() -> Bool }
+struct Deny: ApprovalHandler {
+    var allowed: Bool = false
+    func approve() -> Bool { allowed }
+}
+actor Runtime {
+    let handler: any ApprovalHandler
+    init(handler: any ApprovalHandler) { self.handler = handler }
+    func check() -> Bool { handler.approve() }
+}
+let r = Runtime(handler: Deny(allowed: true))
+print(await r.check())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("ApprovalHandler: Sendable", "ApprovalHandler"))
+    assert r.returncode != 0 and "must inherit Sendable" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3888,6 +3907,7 @@ def run_fast_tier(s2_cases):
     check_actor_inputs()
     check_shared_handle()
     check_late_supervisor()
+    check_actor_protocol_input()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
