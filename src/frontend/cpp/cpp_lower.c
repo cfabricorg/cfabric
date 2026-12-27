@@ -366,6 +366,9 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
 /* forward */
 static CppValue lower_expr(CppExpr *e);
 static CppValue lower_call(CppExpr *e);
+static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line);
+static uint32_t alloc_global_storage(const char *mangled, const CppType *type,
+                                     CppExpr *init, int line, bool exported);
 static int instantiate_variable_template_expr(CppExpr *e);
 static void lower_stmt(CppStmt *s);
 static CppValue lower_lvalue(CppExpr *e);
@@ -843,6 +846,13 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
     memcpy(prefix, e->name, pl);
     prefix[pl] = '\0';
     int tidx = cpp_find_class_template(prefix);
+    {
+        const char *lseg0 = prefix;
+        for (const char *q = prefix; *q; q++)
+            if (q[0] == ':' && q[1] == ':') lseg0 = q + 2;
+        if (!strcmp(lseg0, "is_same")) tidx = -1; /* builtin maker handles
+            decltype arguments the prelude partial specialization cannot */
+    }
     if (tidx < 0) {
         /* builtin computed traits (is_integral<T>::value etc.) */
         const char *lastseg = prefix;
@@ -851,7 +861,10 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
         static const char *builtin_traits[] = {
             "is_integral", "is_signed", "is_unsigned", "is_floating_point",
             "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
-            "is_enum", "is_trivial", "is_standard_layout", NULL
+            "is_enum", "is_trivial", "is_standard_layout",
+            "is_void", "is_array",
+            "is_null_pointer", "is_member_pointer", "is_abstract",
+            "is_polymorphic", "is_same", NULL
         };
         bool is_builtin = false;
         for (int i = 0; builtin_traits[i]; i++)
@@ -860,7 +873,9 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
         /* the trait struct was created at parse time by name; find it
          * via a fresh maker call with the parsed argument types */
         extern int cpp_make_trait_struct_for(const char *tname, CppType arg);
-        int sid2 = cpp_make_trait_struct_for(lastseg, e->tpl_args[0]);
+        int sid2 = (!strcmp(lastseg, "is_same") && e->ntpl >= 2)
+            ? cpp_make_trait_struct_same_for(e->tpl_args[0], e->tpl_args[1])
+            : cpp_make_trait_struct_for(lastseg, e->tpl_args[0]);
         if (sid2 < 0) return NULL;
         CppStruct *cs2 = &TU->structs[sid2];
         char path2[256];
@@ -868,7 +883,48 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
         char full2[512];
         if (path2[0]) snprintf(full2, sizeof(full2), "%s::%s::%s", path2, cs2->name, last + 2);
         else snprintf(full2, sizeof(full2), "%s::%s", cs2->name, last + 2);
-        return var_lookup_exact(full2);
+        {
+            CppVar *pv = var_lookup_exact(full2);
+            CppGlobal *pg = NULL;
+            for (int gi = 0; gi < TU->nglobal; gi++) {
+                CppGlobal *g = &TU->globals[gi];
+                char full3[512];
+                if (g->ns[0]) snprintf(full3, sizeof(full3), "%s::%s", g->ns, g->name);
+                else snprintf(full3, sizeof(full3), "%s", g->name);
+                if (!strcmp(full3, full2)) { pg = g; break; }
+            }
+            if (pg && pg->init && pg->init->kind == CE_TRAITVAL) {
+                char mangled[256];
+                cpp_mangle_global(pg, mangled, sizeof(mangled));
+                for (int gi = 0; gi < TU->nglobal; gi++) {
+                    CppGlobal *g = &TU->globals[gi];
+                    if (g->allocated && !strcmp(g->mangled, mangled)) {
+                        CppVar *v = var_push(full2, g->type);
+                        v->is_global = true;
+                        v->goff = g->off;
+                        return v;
+                    }
+                }
+                CppGlobal proto_g = *pg;
+                if (TU->nglobal == TU->global_cap) {
+                    TU->global_cap = TU->global_cap ? TU->global_cap * 2 : 32;
+                    TU->globals = realloc(TU->globals, (size_t)TU->global_cap * sizeof(CppGlobal));
+                }
+                int ngi = TU->nglobal++;
+                CppGlobal *ng = &TU->globals[ngi];
+                *ng = proto_g;
+                ng->init = clone_expr(proto_g.init, NULL);
+                snprintf(ng->mangled, sizeof(ng->mangled), "%s", mangled);
+                ng->off = alloc_global_storage(mangled, &ng->type, ng->init, 0, false);
+                ng->allocated = true;
+                ng->size = cpp_type_size(&ng->type);
+                CppVar *v = var_push(full2, ng->type);
+                v->is_global = true;
+                v->goff = ng->off;
+                return v;
+            }
+            return pv;
+        }
     }
     CppType targs2[16];
     int64_t vals[16];
@@ -1018,6 +1074,17 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
     }
     if (e->kind == CE_INT || e->kind == CE_CHAR) {
         *out = e->ival;
+        return true;
+    }
+    if (e->kind == CE_TRAITVAL) {
+        CppType at = resolve_decltype_type(e->type, NULL, e->line);
+        if (!strcmp(e->name, "is_same")) {
+            if (!e->a || e->a->kind != CE_TYPEID) return false;
+            CppType bt = resolve_decltype_type(e->a->type, NULL, e->line);
+            *out = type_same_key(&at, &bt) ? 1 : 0;
+            return true;
+        }
+        *out = cpp_trait_compute(e->name, &at) ? 1 : 0;
         return true;
     }
     if (e->kind == CE_UN) {
@@ -10098,6 +10165,50 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
         CppValue v = lower_expr(t.dt_expr);
         noemit = saved;
         CppType rt = v.type;
+        if (rt.is_auto && t.dt_expr->kind == CE_CALL) {
+            /* auto-returning callee: deduce from its first return */
+            CppExpr *rce = t.dt_expr->a;
+            CppFunction *tf = NULL;
+            if (rce->kind == CE_IDENT || rce->kind == CE_SCOPE_IDENT) {
+                const char *last = rce->name;
+                for (const char *q = rce->name; *q; q++)
+                    if (q[0] == ':' && q[1] == ':') last = q + 2;
+                for (int i = 0; i < TU->nfn; i++)
+                    if (!strcmp(TU->fns[i].name, last)) { tf = &TU->fns[i]; break; }
+            } else if (rce->kind == CE_MEMBER) {
+                int saved2 = noemit;
+                noemit++;
+                CppValue bv = lower_expr(rce->a);
+                noemit = saved2;
+                CppStruct *bs = (bv.type.struct_id >= 0) ? &TU->structs[bv.type.struct_id] : NULL;
+                if (bs) {
+                    const char *mn = rce->name + (rce->name[0] == '-' ? 2 : 1);
+                    for (int i = 0; i < bs->nmethods; i++) {
+                        CppFunction *mf = &TU->fns[bs->method_ids[i]];
+                        if (!strcmp(mf->name, mn)) { tf = mf; break; }
+                    }
+                }
+            }
+            if (tf && tf->ret.is_auto) {
+                CppExpr *rex = lambda_first_return_expr(tf->body);
+                if (!rex) {
+                    rt = cpp_type_scalar(TY_VOID);
+                } else {
+                    int saved_nv = nvars;
+                    for (int i = 0; i < tf->nparams; i++) {
+                        if (!tf->params[i].name[0]) continue;
+                        CppVar *dv = var_push(tf->params[i].name, tf->params[i].type);
+                        dv->off = stack_alloc(8, 8);
+                    }
+                    int saved3 = noemit;
+                    noemit++;
+                    CppValue rv2 = lower_expr(rex);
+                    noemit = saved3;
+                    nvars = saved_nv;
+                    rt = lambda_strip_ref_type(rv2.type);
+                }
+            }
+        }
         rt.dt_expr = NULL;
         rt.is_decltype_auto = false;
         rt.ptr += t.ptr;
@@ -11091,6 +11202,8 @@ static void push_global_vars(void) {
         CppGlobal *g = &TU->globals[i];
         if (g->var_tmpl >= 0) continue; /* variable-template storage is
                                            reached via instantiation */
+        if (g->init && g->init->kind == CE_TRAITVAL)
+            continue; /* deferred trait value: cloned at read time */
         char full[384];
         if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
         else snprintf(full, sizeof(full), "%s", g->name);
@@ -11400,6 +11513,28 @@ static void lower_function(CppFunction *fn) {
             }
         }
     }
+    if (fn->ret.is_auto && !fn->ret.is_decltype_auto && !fn->ret.dt_expr && !is_main) {
+        /* plain auto return: deduce from the first return statement */
+        CppExpr *rex = lambda_first_return_expr(fn->body);
+        CppType resolved = cpp_type_scalar(TY_VOID);
+        if (rex) {
+            int saved_noemit7 = noemit;
+            noemit++;
+            CppValue pv = lower_expr(rex);
+            noemit = saved_noemit7;
+            resolved = lambda_strip_ref_type(pv.type);
+        }
+        fn->ret = resolved;
+        cur_ret = resolved;
+        if (ret_by_value_struct(fn)) {
+            c->ret_type = (CType){.base = TY_VOID, .ptr_depth = 1};
+            c->no_inline = true;
+        } else {
+            CppType rt = resolved;
+            if (rt.is_ref) { rt.is_ref = 0; rt.ptr++; }
+            c->ret_type = abi_type(&rt);
+        }
+    }
     if (fn_has_va_hidden(fn) && !is_main) {
         CppType pt = cpp_type_scalar(TY_VOID);
         pt.ptr = 1;
@@ -11641,6 +11776,8 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
     for (int i = 0; i < tu->nglobal; i++) {
         CppGlobal *g = &tu->globals[i];
         if (g->var_tmpl >= 0 && g->var_nargs < 0) continue; /* var-template proto */
+        if (g->init && g->init->kind == CE_TRAITVAL)
+            continue; /* deferred trait value: cloned at read time */
         CppType *type = &g->type;
         if (type->base == 0xFFFE)
             cpp_die(0, "cpp: global '%s' has an unsupported std type (mini-STL types arrive in a later phase)", g->name);

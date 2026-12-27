@@ -143,7 +143,7 @@ enum CppExprKind {
     CE_INT, CE_FLOAT, CE_CHAR, CE_STR, CE_IDENT, CE_BIN, CE_UN, CE_POST,
     CE_ASSIGN, CE_CALL, CE_INDEX, CE_MEMBER, CE_CAST, CE_TERN, CE_SIZEOF,
     CE_NEW, CE_DELETE, CE_SCOPE_IDENT, CE_INITLIST, CE_THIS, CE_MEMBERPTR,
-    CE_THROW, CE_STMTEXPR, CE_TYPEID, CE_LAMBDA
+    CE_THROW, CE_STMTEXPR, CE_TYPEID, CE_LAMBDA, CE_TRAITVAL
 };
 
 typedef struct {
@@ -410,6 +410,8 @@ int cpp_make_tuple_struct_for(CppType *elems, int n);
 int cpp_make_seq_struct_for(CppType elem, int kind);
 int cpp_make_bitset_struct_for(int64_t n);
 int cpp_make_string_struct_for(void);
+int cpp_trait_compute(const char *n, const CppType *a);
+int cpp_make_trait_struct_same_for(CppType a1, CppType a2);
 int cpp_make_stringstream_struct_for(void);
 int cpp_make_quoted_struct_for(void);
 int cpp_bitref_struct_id(void);

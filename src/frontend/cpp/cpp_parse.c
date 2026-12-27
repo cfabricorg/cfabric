@@ -1889,6 +1889,11 @@ static bool trait_is_unsigned_t(const CppType *t) {
 static int make_trait_struct(const char *tname, CppType arg, bool val) {
     char key[128];
     elem_key(&arg, key, sizeof(key));
+    if (arg.dt_expr || arg.is_decltype_auto) {
+        char suffix[64];
+        snprintf(suffix, sizeof(suffix), "_dt%p", (void *)arg.dt_expr);
+        strncat(key, suffix, sizeof(key) - strlen(key) - 1);
+    }
     char name[320];
     snprintf(name, sizeof(name), "__cf_%s_%s", tname, key);
     int existing = cpp_struct_find(P, name);
@@ -1911,9 +1916,16 @@ static int make_trait_struct(const char *tname, CppType arg, bool val) {
         g->type = cpp_type_scalar(TY_BOOL);
         CppExpr *ie = cpp_alloc(sizeof(CppExpr));
         memset(ie, 0, sizeof(*ie));
-        ie->kind = CE_INT;
-        ie->ival = val ? 1 : 0;
-        ie->type = cpp_type_scalar(TY_BOOL);
+        if (arg.dt_expr || arg.is_decltype_auto) {
+            /* deferred: evaluated at lowering when the value is read */
+            ie->kind = CE_TRAITVAL;
+            snprintf(ie->name, sizeof(ie->name), "%s", tname);
+            ie->type = arg;
+        } else {
+            ie->kind = CE_INT;
+            ie->ival = val ? 1 : 0;
+            ie->type = cpp_type_scalar(TY_BOOL);
+        }
         g->init = ie;
         g->struct_id = id;
         g->ns_id = s->ns_id;
@@ -1927,7 +1939,10 @@ static bool trait_name_is_builtin(const char *n) {
     static const char *names[] = {
         "is_integral", "is_signed", "is_unsigned", "is_floating_point",
         "is_class", "is_union", "is_scalar", "is_object", "is_fundamental",
-        "is_enum", "is_trivial", "is_standard_layout", NULL
+        "is_enum", "is_trivial", "is_standard_layout",
+        "is_void", "is_array",
+        "is_null_pointer", "is_member_pointer", "is_abstract",
+        "is_polymorphic", "is_same", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -1956,8 +1971,43 @@ static bool trait_compute(const char *n, const CppType *a) {
         if (a->struct_id < 0) return trait_is_integral_t(a) || trait_is_floating_t(a) || a->ptr > 0;
         return P->structs[a->struct_id].dtor_fn < 0;
     }
+    if (!strcmp(n, "is_void"))
+        return a->base == TY_VOID && a->ptr == 0 && !a->is_ref && a->struct_id < 0;
+    if (!strcmp(n, "is_pointer"))
+        return a->ptr > 0 && !a->is_member_ptr;
+    if (!strcmp(n, "is_array"))
+        return a->ndims > 0 || (a->struct_id >= 0 && P->structs[a->struct_id].is_array);
+    if (!strcmp(n, "is_lvalue_reference"))
+        return a->is_ref && a->ref_kind == 1;
+    if (!strcmp(n, "is_rvalue_reference"))
+        return a->is_ref && a->ref_kind == 2;
+    if (!strcmp(n, "is_reference"))
+        return a->is_ref != 0;
+    if (!strcmp(n, "is_const")) return a->is_const != 0;
+    if (!strcmp(n, "is_volatile")) return a->is_volatile != 0;
+    if (!strcmp(n, "is_null_pointer"))
+        return a->ptr > 0 && a->base == TY_VOID && a->struct_id < 0;
+    if (!strcmp(n, "is_member_pointer"))
+        return a->is_member_ptr != 0;
+    if (!strcmp(n, "is_polymorphic"))
+        return a->struct_id >= 0 && P->structs[a->struct_id].has_virtual;
+    if (!strcmp(n, "is_abstract")) {
+        if (a->struct_id < 0 || !P->structs[a->struct_id].has_virtual) return false;
+        CppStruct *s = &P->structs[a->struct_id];
+        for (int i = 0; i < s->nmethods; i++) {
+            CppFunction *mf = &P->fns[s->method_ids[i]];
+            if (mf->is_virtual && !mf->defined && !mf->defaulted) return true;
+        }
+        return false;
+    }
     return false;
 }
+
+int cpp_trait_compute(const char *n, const CppType *a) {
+    return trait_compute(n, a) ? 1 : 0;
+}
+
+int cpp_make_trait_struct_same_for(CppType a1, CppType a2);
 
 int cpp_make_trait_struct_for(const char *tname, CppType arg) {
     /* recompute the same struct parse_trait_type would create */
@@ -1966,11 +2016,93 @@ int cpp_make_trait_struct_for(const char *tname, CppType arg) {
     return make_trait_struct(tname, arg, trait_compute(tname, &arg));
 }
 
+static int make_trait_struct_same(CppType a1, CppType a2) {
+    char k1[128], k2[128], name[512];
+    elem_key(&a1, k1, sizeof(k1));
+    elem_key(&a2, k2, sizeof(k2));
+    snprintf(name, sizeof(name), "__cf_is_same_%s_%s", k1, k2);
+    if (a1.dt_expr || a1.is_decltype_auto || a2.dt_expr || a2.is_decltype_auto) {
+        char suffix[80];
+        snprintf(suffix, sizeof(suffix), "_dt%p_%p", (void *)a1.dt_expr, (void *)a2.dt_expr);
+        strncat(name, suffix, sizeof(name) - strlen(name) - 1);
+    }
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->align = 8;
+    s->size = 8;
+    register_struct_ir(s);
+    {
+        CppGlobal *g = global_register();
+        char sq[256];
+        cpp_ns_path(P, s->ns_id, sq, sizeof(sq), false);
+        if (sq[0]) snprintf(g->ns, sizeof(g->ns), "%s::%s", sq, s->name);
+        else snprintf(g->ns, sizeof(g->ns), "%s", s->name);
+
+        snprintf(g->name, sizeof(g->name), "%s", "value");
+        g->type = cpp_type_scalar(TY_BOOL);
+        CppExpr *ie = cpp_alloc(sizeof(CppExpr));
+        memset(ie, 0, sizeof(*ie));
+        if (a1.dt_expr || a1.is_decltype_auto || a2.dt_expr || a2.is_decltype_auto) {
+            ie->kind = CE_TRAITVAL;
+            snprintf(ie->name, sizeof(ie->name), "%s", "is_same");
+            ie->type = a1;
+            CppExpr *ch = cpp_alloc(sizeof(CppExpr));
+            memset(ch, 0, sizeof(*ch));
+            ch->kind = CE_TYPEID;
+            ch->type = a2;
+            ie->a = ch;
+        } else {
+            ie->kind = CE_INT;
+            ie->ival = !strcmp(k1, k2) ? 1 : 0;
+            ie->type = cpp_type_scalar(TY_BOOL);
+        }
+        g->init = ie;
+        g->struct_id = id;
+        g->ns_id = s->ns_id;
+        g->nctor_args = -1;
+        g->is_static = true;
+    }
+    return id;
+}
+
+int cpp_make_trait_struct_same_for(CppType a1, CppType a2) {
+    return make_trait_struct_same(a1, a2);
+}
+
 static CppType parse_trait_type(const char *tname) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after trait name");
     tpl_arg_depth++;
     CppType arg = parse_tpl_component_type(line);
+    while (cur()->kind == TOP_LBRACK) {
+        advance();
+        int64_t dimv = 0;
+        if (cur()->kind != TOP_RBRACK) {
+            CppExpr *se = parse_assign_expr();
+            if (!eval_const(se, &dimv)) dimv = 0;
+        }
+        expect(TOP_RBRACK, "']' in trait array argument");
+        if (arg.ndims < CPP_MAX_DIMS) arg.dims[arg.ndims++] = (int32_t)dimv;
+    }
+    if (!strcmp(tname, "is_same") && accept(TOP_COMMA)) {
+        CppType arg2 = parse_tpl_component_type(line);
+        tpl_arg_depth--;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        CppType t = cpp_type_scalar(TY_VOID);
+        t.struct_id = make_trait_struct_same(arg, arg2);
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            CppType out;
+            if (apply_seq_suffix(t, tok_at(1)->text, &out)) {
+                advance();
+                advance();
+                return out;
+            }
+        }
+        return t;
+    }
     tpl_arg_depth--;
     if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
     CppType t = cpp_type_scalar(TY_VOID);
