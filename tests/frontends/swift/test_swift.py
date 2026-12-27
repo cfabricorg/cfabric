@@ -8422,6 +8422,21 @@ print(s.joined())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_separator_split():
+    source = r"""let s = "\na\n\nb\n"
+print(s.split(separator: "\n", omittingEmptySubsequences: false).count)
+print(s.split(separator: "\n").joined())
+print("a:b:c".split(separator: ":", maxSplits: 1).joined(separator: "|"))
+print("a::".split(separator: ":", omittingEmptySubsequences: false).joined(separator: "|"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\nab\na|b:c\na||\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11793,6 +11808,7 @@ def run_fast_tier(s2_cases):
     check_discard_result()
     check_optional_subscript()
     check_transform_if()
+    check_separator_split()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
