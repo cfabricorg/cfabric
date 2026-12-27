@@ -38,11 +38,12 @@ void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line) {
 
 
 
-static int sw_collection_element(SwiftParser *p, int type) {
+int sw_collection_element(SwiftParser *p, int type) {
     SwType *ty = &p->types[type];
     switch (ty->kind) {
     case SW_T_ARRAY: return SW_TYPE_INT;
-    case SW_T_VALUE_ARRAY: case SW_T_SET: return ty->inner;
+    case SW_T_KEYS: return ty->ref;
+    case SW_T_VALUES: case SW_T_VALUE_ARRAY: case SW_T_SET: return ty->inner;
     case SW_T_STRING: return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     default: return -1;
     }

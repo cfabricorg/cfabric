@@ -4623,9 +4623,9 @@ static uint16_t sw_sort_closure(SwiftParser *p, int elem, uint16_t lhs, uint16_t
 /* Insert after equal elements. Sort addresses so wide indirect arguments
  * go straight to the comparator and each payload is copied only once. */
 static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
-    int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+    int elem = sw_collection_element(p, v.type);
     int width = sw_type_nvals(p, elem);
-    int keys = p->types[v.type].kind == SW_T_VALUES ? sw_type_nvals(p, p->types[v.type].ref) : 0;
+    int view = p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_KEYS;
     int parens = sw_accept_sym(p, "(");
     int natural = parens && sw_accept_sym(p, ")");
     if (parens && !natural) {
@@ -4711,7 +4711,7 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, gather);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    return (SwVal){.type = keys ? sw_array_type(p, elem, line) : v.type, .n = 2, .w = {output, size}};
+    return (SwVal){.type = view ? sw_array_type(p, elem, line) : v.type, .n = 2, .w = {output, size}};
 }
 
 static uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
@@ -5353,7 +5353,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[v.type].kind == SW_T_VALUES ||
+                            p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES ||
                             (p->types[v.type].kind == SW_T_DICT && !strcmp(field, "first"))) &&
             (!strcmp(field, "first") || !strcmp(field, "last"))) {
             int last = field[0] == 'l';
@@ -5369,7 +5369,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[v.type].kind == SW_T_VALUES) && !strcmp(field, "sorted")) {
+                            p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES) && !strcmp(field, "sorted")) {
             v = sw_array_sorted(p, v, line);
             continue;
         }
@@ -5414,7 +5414,7 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
-                            p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_ENUMERATED ||
+                            p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_ENUMERATED ||
                             sw_is_range(p, v.type) || p->types[v.type].kind == SW_T_VALUE_SLICE ||
                             p->types[v.type].kind == SW_T_SET) &&
             sw_array_operation(field, &op) &&
@@ -5431,7 +5431,8 @@ SwVal sw_postfix(SwiftParser *p) {
             }
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "contains")) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_KEYS ||
+            p->types[v.type].kind == SW_T_VALUES) && !strcmp(field, "contains")) {
             v = sw_array_contains(p, v, line);
             continue;
         }

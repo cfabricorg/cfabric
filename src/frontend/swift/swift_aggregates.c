@@ -185,6 +185,7 @@ SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line) {
 uint16_t sw_sequence_address(SwiftParser *p, SwVal v, uint16_t index, int width, int line) {
     SwType type = p->types[v.type];
     int keys = type.kind == SW_T_VALUES ? sw_type_nvals(p, type.ref) : 0;
+    if (type.kind == SW_T_KEYS) width += sw_type_nvals(p, type.inner);
     uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, index, sw_const(width + keys), WIRE_NONE, 0);
     if (keys) offset = sw_node(OP_ADD, FLAG_PURE, 0, offset, sw_const(keys), WIRE_NONE, 0);
     return sw_array_elem_addr(p, v.w[0], offset, line);
@@ -198,8 +199,8 @@ static int sw_entry_type(SwiftParser *p, SwType dict, int line) {
 
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int line) {
     if (v.n != 2) sw_die(line, "malformed array value");
-    int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
-    if (p->types[v.type].kind == SW_T_DICT) elem = sw_entry_type(p, p->types[v.type], line);
+    int elem = p->types[v.type].kind == SW_T_DICT ? sw_entry_type(p, p->types[v.type], line) :
+               sw_collection_element(p, v.type);
     int width = sw_type_nvals(p, elem);
     if (width >= SW_MAX_WIRES) sw_die(line, "optional element exceeds wire limit");
     uint16_t has, idx;
@@ -236,7 +237,7 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
     sw_parse_call_args(p, args, &nargs, line);
     if (nargs != 1)
         sw_die(line, "'contains' expects 1 argument, got %u", nargs);
-    int elem = p->types[v.type].kind == SW_T_VALUE_ARRAY ? p->types[v.type].inner : SW_TYPE_INT;
+    int elem = sw_collection_element(p, v.type);
     SwVal needle = sw_convert(p, args[0], elem, line);
     int width = sw_type_nvals(p, elem);
 
@@ -256,8 +257,7 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
     sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
-    uint16_t pos = width == 1 ? idx : sw_node(OP_MUL, FLAG_PURE, 0, idx, sw_const(width), WIRE_NONE, 0);
-    uint16_t addr = sw_array_elem_addr(p, v.w[0], pos, line);
+    uint16_t addr = sw_sequence_address(p, v, idx, width, line);
     SwVal candidate = {.type = elem, .n = width};
     for (int j = 0; j < width; j++)
         candidate.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
@@ -1962,6 +1962,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     }
     int dict = source.kind == SW_T_DICT;
     int elem = range || sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
+    if (source.kind == SW_T_KEYS) elem = source.ref;
     if (text) elem = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     if (dict) {
         elem = sw_entry_type(p, source, line);

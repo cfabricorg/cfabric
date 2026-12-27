@@ -10624,6 +10624,23 @@ print(id.uuidString)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_collection_keys():
+    source = r"""func find<Names: Collection>(_ s: String, among names: Names) -> Bool where Names.Element == String {
+    names.contains(s)
+}
+let dict = ["z": 1, "a": 2]
+print(find("a", among: dict.keys))
+print(dict.keys.sorted().joined(separator: ","))
+print(dict.values.contains(1))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\na,z\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14115,6 +14132,7 @@ def run_fast_tier(s2_cases):
     check_utf8_fold()
     check_word_bytes()
     check_uuid_tuple()
+    check_collection_keys()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
