@@ -92,6 +92,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && (!strcmp(name, "NSLock") || !strcmp(name, "NSRecursiveLock")))
         return sw_type_intern(p, SW_T_LOCK, !strcmp(name, "NSRecursiveLock"), 0);
     if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
+    if (!strcmp(name, "UInt8")) return sw_type_intern(p, SW_T_UINT8, 0, 0);
     if (!strcmp(name, "UInt32") || (p->imports_power &&
         (!strcmp(name, "IOPMAssertionID") || !strcmp(name, "IOPMAssertionLevel"))))
         return sw_type_intern(p, SW_T_UINT32, 0, 0);
@@ -502,13 +503,20 @@ int sw_any_payload(SwiftParser *p, int type) {
     }
 }
 
-SwVal sw_checked_uint32(SwiftParser *p, SwVal v, int line) {
-    int type = sw_type_intern(p, SW_T_UINT32, 0, 0);
+SwVal sw_checked_uint(SwiftParser *p, SwVal v, SwTKind kind, int line) {
+    int type = sw_type_intern(p, kind, 0, 0);
+    int bits = kind == SW_T_UINT8 ? 8 : 32;
     if (v.type == type) return v;
-    if (v.type != SW_TYPE_INT && (v.type < 0 || p->types[v.type].kind != SW_T_UINT64))
-        sw_die(line, "UInt32 requires an integer");
+    if (v.type != SW_TYPE_INT && (v.type < 0 || (p->types[v.type].kind != SW_T_UINT64 &&
+        p->types[v.type].kind != SW_T_UINT32 && p->types[v.type].kind != SW_T_UINT8)))
+        sw_die(line, "UInt%d requires an integer", bits);
+    long long n;
+    if (kind == SW_T_UINT8 && v.integer_literal && sw_const_eval(v.w[0], &n, 0)) {
+        if (n < 0 || n > 255) sw_die(line, "UInt8 literal must be in 0...255");
+        return (SwVal){.type = type, .n = 1, .w = {v.w[0]}};
+    }
     uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, v.w[0],
-                            sw_const(1LL << 32), WIRE_NONE, 0);
+                            sw_const(1LL << bits), WIRE_NONE, 0);
     uint32_t ok = cf_new_label(line);
     sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
     sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
@@ -602,8 +610,8 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         uint16_t fp = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
         return (SwVal){.type = want, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
     }
-    if (wt->kind == SW_T_UINT32 && v.type == SW_TYPE_INT && v.integer_literal > 0)
-        return sw_checked_uint32(p, v, line);
+    if ((wt->kind == SW_T_UINT32 || wt->kind == SW_T_UINT8) && v.type == SW_TYPE_INT && v.integer_literal > 0)
+        return sw_checked_uint(p, v, wt->kind, line);
     if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && (v.integer_literal > 0 || v.shifted_literal)) {
         v.type = want;
         return v;
@@ -1234,6 +1242,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_ANY) snprintf(out, cap, "Any");
     else if (ty->kind == SW_T_NSNULL) snprintf(out, cap, "NSNull");
     else if (ty->kind == SW_T_DOUBLE) snprintf(out, cap, "Double");
+    else if (ty->kind == SW_T_UINT8) snprintf(out, cap, "UInt8");
     else if (ty->kind == SW_T_UINT32) snprintf(out, cap, "UInt32");
     else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");

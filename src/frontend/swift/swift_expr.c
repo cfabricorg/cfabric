@@ -2036,7 +2036,7 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     SwVal text = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     if (text.type == SW_TYPE_INT) return text;
-    if (text.type >= 0 && p->types[text.type].kind == SW_T_UINT32)
+    if (text.type >= 0 && (p->types[text.type].kind == SW_T_UINT32 || p->types[text.type].kind == SW_T_UINT8))
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {text.w[0]}};
     if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
     return sw_parse_decimal(p, text, 0, line);
@@ -2189,7 +2189,7 @@ static SwVal sw_extremum(SwiftParser *p, const char *name, int line) {
         if (!args[i].integer_literal) type = args[i].type;
     }
     switch (p->types[type].kind) {
-    case SW_T_INT: case SW_T_DOUBLE: case SW_T_UINT32: case SW_T_UINT64:
+    case SW_T_INT: case SW_T_DOUBLE: case SW_T_UINT8: case SW_T_UINT32: case SW_T_UINT64:
     case SW_T_STRING: case SW_T_CHARACTER: case SW_T_DATE: case SW_T_STRUCT:
         break;
     default: sw_die(line, "%s requires comparable arguments", name);
@@ -2526,19 +2526,20 @@ SwVal sw_primary(SwiftParser *p) {
             int value = !strcmp(tok.text, "kIOPMAssertionLevelOn") ? 255 : 0;
             return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(value)}};
         }
-        if ((!strcmp(tok.text, "UInt32") || (p->imports_power &&
+        if ((!strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt32") || (p->imports_power &&
              (!strcmp(tok.text, "IOPMAssertionID") || !strcmp(tok.text, "IOPMAssertionLevel")))) &&
             sw_accept_sym(p, "(")) {
             SwVal arg = sw_expr(p, 1);
             sw_expect_sym(p, ")");
-            return sw_checked_uint32(p, arg, line);
+            return sw_checked_uint(p, arg, !strcmp(tok.text, "UInt8") ? SW_T_UINT8 : SW_T_UINT32, line);
         }
-        if ((!strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
+        if ((!strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID ||
                 (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
-                sw_die(line, "expected UInt64.min or UInt64.max");
-            SwVal bound = {.type = sw_type_intern(p, SW_T_UINT64, 0, 0), .n = 1};
-            bound.w[0] = sw_const(!strcmp(p->lex.t.text, "max") ? -1 : 0);
+                sw_die(line, "expected %s.min or %s.max", tok.text, tok.text);
+            SwVal bound = {.type = sw_named_type(p, tok.text), .n = 1};
+            int maximum = !strcmp(tok.text, "UInt8") ? 255 : -1;
+            bound.w[0] = sw_const(!strcmp(p->lex.t.text, "max") ? maximum : 0);
             sw_next(&p->lex);
             return bound;
         }
@@ -4024,8 +4025,10 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         right = sw_convert(p, right, SW_TYPE_DOUBLE, line);
     }
     int unsigned_type = -1;
-    if (left.type >= 0 && (p->types[left.type].kind == SW_T_UINT64 || p->types[left.type].kind == SW_T_UINT32)) unsigned_type = left.type;
-    if (right.type >= 0 && (p->types[right.type].kind == SW_T_UINT64 || p->types[right.type].kind == SW_T_UINT32)) unsigned_type = right.type;
+    if (left.type >= 0 && (p->types[left.type].kind == SW_T_UINT64 || p->types[left.type].kind == SW_T_UINT8 ||
+                           p->types[left.type].kind == SW_T_UINT32)) unsigned_type = left.type;
+    if (right.type >= 0 && (p->types[right.type].kind == SW_T_UINT64 || p->types[right.type].kind == SW_T_UINT8 ||
+                           p->types[right.type].kind == SW_T_UINT32)) unsigned_type = right.type;
     if (unsigned_type >= 0) {
         left = sw_convert(p, left, unsigned_type, line);
         right = sw_convert(p, right, unsigned_type, line);
@@ -4077,9 +4080,9 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         }
         r.w[0] = sw_node(fp ? OP_FCMP : OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lw, rw, WIRE_NONE, 0);
     }
-    if (is_arith && unsigned_type >= 0 && p->types[unsigned_type].kind == SW_T_UINT32) {
+    if (is_arith && unsigned_type >= 0 && p->types[unsigned_type].kind != SW_T_UINT64) {
         r.type = SW_TYPE_INT;
-        return sw_checked_uint32(p, r, line);
+        return sw_checked_uint(p, r, p->types[unsigned_type].kind, line);
     }
     return r;
 }

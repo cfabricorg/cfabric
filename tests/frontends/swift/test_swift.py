@@ -2498,6 +2498,18 @@ print(cursor.take() == nil, cursor.input.dropFirst().isEmpty)
     r = compiler("--lang=swift", "-e", 'let s = Array("abc".unicodeScalars)[...]; print(s.popFirst()!)')
     assert r.returncode != 0 and "mutable scalar slice" in r.stderr, r.stderr
 
+def check_byte_integer():
+    source = r"""func next(_ x: UInt8) -> UInt8 { return x + 1 }
+let byte: UInt8 = 254
+let value = next(byte)
+print(value, value == UInt8.max, Int(value), UInt32(value))
+print(UInt8.min, UInt8(Int(byte)), UInt8(200) > 127)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "255 true 255 255\n0 254 true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "let b: UInt8 = 256; print(b)")
+    assert r.returncode != 0 and "0...255" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5540,6 +5552,7 @@ def run_fast_tier(s2_cases):
     check_class_enum_release()
     check_managed_escape()
     check_scalar_slice()
+    check_byte_integer()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
