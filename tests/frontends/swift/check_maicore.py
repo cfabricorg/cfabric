@@ -272,6 +272,39 @@ print(notes.pinnedMessages.count)
     print("MessagePinning String and Int IDs and array snapshots matched swiftc", flush=True)
 
 
+def compare_inout_helpers(sources, tmp):
+    usage = (sources / "ModelUsage.swift").read_text()
+    start = usage.index("private func accumulate(_ lhs: inout Int?")
+    accumulate = usage[start:usage.index("\n}", start) + 2]
+    content = (sources / "MessageContentFilter.swift").read_text()
+    methods = []
+    for name in ("skipTagWhitespace", "isTagWhitespace"):
+        start = content.index("  private static func " + name + "(")
+        methods.append(content[start:content.index("\n  }", start) + 4])
+    main = tmp / "main.swift"
+    main.write_text(accumulate + "\nenum Filter {\n" + "\n".join(methods) + r"""
+    static func check(_ text: String) {
+        var index = text.startIndex
+        skipTagWhitespace(in: text, from: &index)
+        if index == text.endIndex { print("end") } else { print(text[index]) }
+    }
+}
+Filter.check(" \t\n猫")
+Filter.check("  ")
+var count: Int? = nil
+accumulate(&count, nil)
+print(count == nil)
+accumulate(&count, 7)
+accumulate(&count, nil)
+accumulate(&count, 2)
+print(count!)
+""")
+    reference, result = compare_output(main, tmp, "inout-helpers")
+    if result != reference or result != ["猫", "end", "true", "9"]:
+        raise SystemExit(f"inout helper mismatch: {reference!r} vs {result!r}")
+    print("MessageContentFilter and ModelUsage inout helpers matched swiftc", flush=True)
+
+
 def compare_usage_sums(sources, tmp):
     usage = (sources / "ModelUsage.swift").read_text()
     start = usage.index("extension Array where Element == ModelUsageTotals")
@@ -863,6 +896,7 @@ def main():
         compare_chat_records(core, tmp)
         compare_usage_merge(core, tmp)
         compare_effective_window(core, tmp)
+        compare_inout_helpers(core, tmp)
         compare_usage_sums(core, tmp)
         compare_message_pinning(core, tmp)
         if sys.platform == "darwin":
