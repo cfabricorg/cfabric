@@ -562,7 +562,7 @@ typedef struct {
     int extension_count, array_extension_count, array_struct_count;
     struct { SwSave body; int proto; } array_extensions[SW_MAX_FUNCS];
     int builtin_method_count;
-    int builtin_method_owner[SW_MAX_METHODS];
+    int builtin_method_owner[SW_MAX_METHODS], builtin_signature_pos[SW_MAX_METHODS];
     int builtin_method_file[SW_MAX_METHODS], builtin_private[SW_MAX_METHODS];
     char builtin_method_labels[SW_MAX_METHODS][16][48];
     SwFunc builtin_methods[SW_MAX_METHODS];

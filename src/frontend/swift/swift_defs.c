@@ -3747,14 +3747,11 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
                 sw_die(method.line, "expected extension method name");
             sw_next(&p->lex);
             if (restricted) file = sw_source_file(method.line);
-            int i = 0;
-            while (i < p->builtin_method_count && (p->builtin_method_owner[i] != owner_type ||
-                   (file && p->builtin_method_file[i] && file != p->builtin_method_file[i]) ||
-                   strcmp(p->builtin_methods[i].name, method.text))) i++;
             if (declare) {
-                if (i < p->builtin_method_count) sw_die(method.line, "duplicate extension method '%s'", method.text);
+                int i = p->builtin_method_count;
                 if (i == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
                     sw_die(method.line, "too many built-in extension methods");
+                p->builtin_signature_pos[i] = p->lex.pos;
                 p->builtin_method_owner[i] = owner_type;
                 p->builtin_method_file[i] = file;
                 p->builtin_private[i] = restricted;
@@ -3773,19 +3770,32 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
                     m->nparams = (int)count;
                     m->has_result = p->sig_has_result;
                 }
+                for (int j = 0; j < i; j++) {
+                    SwFunc *other = &p->builtin_methods[j];
+                    if (p->builtin_method_owner[j] != owner_type || strcmp(other->name, m->name) ||
+                        (file && p->builtin_method_file[j] && file != p->builtin_method_file[j])) continue;
+                    int k = 0;
+                    while (k < m->nparams && k < other->nparams && m->ptypes[k] == other->ptypes[k] &&
+                           !strcmp(p->builtin_method_labels[i][k], p->builtin_method_labels[j][k])) k++;
+                    if (getter || other->is_getter || (k == m->nparams && k == other->nparams))
+                        sw_die(method.line, "duplicate extension method '%s'", method.text);
+                }
                 m->body_pos = p->lex.pos;
                 m->body_line = p->lex.line;
                 m->body_tok = p->lex.t;
                 sw_skip_block(p);
             } else {
+                int i = 0;
+                while (i < p->builtin_method_count && (p->builtin_method_owner[i] != owner_type ||
+                       p->builtin_signature_pos[i] != p->lex.pos)) i++;
                 if (i == p->builtin_method_count) sw_die(method.line, "undeclared extension method");
                 SwFunc *m = &p->builtin_methods[i];
                 p->lex.pos = m->body_pos;
                 p->lex.line = m->body_line;
                 p->lex.t = m->body_tok;
                 char scoped[64];
-                if (file) snprintf(scoped, sizeof(scoped), "%s_%d", owner_name, file);
-                sw_emit_value_callable(p, file ? scoped : owner_name, owner_type, m, m->pnames, m->ptypes,
+                snprintf(scoped, sizeof(scoped), "%s_%d", owner_name, i);
+                sw_emit_value_callable(p, scoped, owner_type, m, m->pnames, m->ptypes,
                                        m->nparams, method.line, -1);
             }
             (void)sw_accept_sym(p, ";");

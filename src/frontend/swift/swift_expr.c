@@ -301,14 +301,21 @@ SwVal sw_default_struct(SwiftParser *p, int type, int pos, int line) {
 
 static SwVal sw_actor_instance(SwiftParser *p, SwActor *ac, int i, int line);
 
+static int sw_builtin_visible(SwiftParser *p, int i, int owner, int line) {
+    return p->builtin_method_owner[i] == owner &&
+           (!p->builtin_method_file[i] || p->builtin_method_file[i] == sw_source_file(line)) &&
+           (!p->builtin_private[i] || p->type_scope == owner);
+}
+
 static SwFunc *sw_builtin_method(SwiftParser *p, int owner, const char *name, int line) {
+    int hidden = 0;
     for (int i = 0; i < p->builtin_method_count; i++) {
         if (p->builtin_method_owner[i] != owner || strcmp(p->builtin_methods[i].name, name)) continue;
-        if (p->builtin_method_file[i] && p->builtin_method_file[i] != sw_source_file(line)) continue;
-        if (p->builtin_private[i] && p->type_scope != owner)
-            sw_die(line, "private extension method '%s'", name);
-        return &p->builtin_methods[i];
+        if (sw_builtin_visible(p, i, owner, line)) return &p->builtin_methods[i];
+        if (p->builtin_private[i] && p->builtin_method_file[i] == sw_source_file(line))
+            hidden = 1;
     }
+    if (hidden) sw_die(line, "private extension method '%s'", name);
     return NULL;
 }
 
@@ -554,6 +561,8 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
     for (int i = 0; i < count; i++) {
         SwFunc *m = &methods[i];
         if (m->is_getter || strcmp(first->name, m->name)) continue;
+        if (methods == p->builtin_methods &&
+            !sw_builtin_visible(p, i, p->builtin_method_owner[first - methods], line)) continue;
         char (*expected)[48] = names[i];
         candidates++;
         int positions[16];
@@ -717,6 +726,8 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     } else if (!m->is_getter && !m->is_generic) {
         char labels[16][48];
         sw_labeled_args(p, args, &nargs, line, labels);
+        m = sw_select_method(p, p->builtin_methods, p->builtin_method_labels, p->builtin_method_count,
+                             type_name, m, args, nargs, labels, line);
         char (*expected)[48] = p->builtin_method_labels[m - p->builtin_methods];
         int positions[16];
         if (!sw_match_labels(m, expected, labels, nargs, positions))

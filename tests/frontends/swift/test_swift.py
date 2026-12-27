@@ -5485,6 +5485,26 @@ print(none.count, none.firstIndex(where: { $0.flag }) ?? -1)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_array_overload():
+    source = r"""struct Totals { let count: Int; let extra: Int? }
+extension Array where Element == Totals {
+    func read(_ key: KeyPath<Totals, Int>) -> Int { self[0][keyPath: key] }
+    func read(_ key: KeyPath<Totals, Int?>) -> Int { self[0][keyPath: key] ?? -1 }
+}
+let rows = [Totals(count: 4, extra: nil)]
+print(rows.read(\Totals.count), rows.read(\Totals.extra))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 -1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source.replace("KeyPath<Totals, Int?>", "KeyPath<Totals, Int>"))
+    assert r.returncode != 0 and "duplicate extension method" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8692,6 +8712,7 @@ def run_fast_tier(s2_cases):
     check_inout_param()
     check_element_write()
     check_predicate()
+    check_array_overload()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
