@@ -6302,7 +6302,7 @@ SwVal sw_postfix(SwiftParser *p) {
                         SwVal result;
                         if (set_op) {
                             sw_expect_sym(p, "(");
-                            SwVal key = sw_expr(p, 1);
+                            SwVal key = sw_typed_expr(p, p->types[sd->fields[fi].type].inner);
                             sw_expect_sym(p, ")");
                             result = sw_set_update(p, sw_struct_field(p, out, fi), key, set_op > 0, line);
                         } else {
@@ -6702,14 +6702,14 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET &&
             (!strcmp(field, "insert") || !strcmp(field, "remove"))) {
             sw_expect_sym(p, "(");
-            SwVal key = sw_expr(p, 1);
+            SwVal key = sw_typed_expr(p, p->types[v.type].inner);
             sw_expect_sym(p, ")");
             v = sw_set_update(p, v, key, !strcmp(field, "insert"), line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "contains")) {
             sw_expect_sym(p, "(");
-            SwVal key = sw_expr(p, 1);
+            SwVal key = sw_typed_expr(p, p->types[v.type].inner);
             sw_expect_sym(p, ")");
             v = sw_dict_access(p, v, key, NULL, line);
             continue;
