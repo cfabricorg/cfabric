@@ -4354,7 +4354,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "HTTPURLResponse") && sw_accept_sym(p, "("))
             return sw_http_response(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URLResponse") && sw_accept_sym(p, "("))
-            return sw_url_response(p, line);
+            return sw_objc_kind(SW_T_URL_RESPONSE) ? sw_native_response(p, line) : sw_url_response(p, line);
         if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "URLSession") && sw_accept_sym(p, "("))
             return sw_session_init(p, line);
         if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "URLSessionConfiguration") && sw_accept_sym(p, ".")) {
@@ -6921,8 +6921,8 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, "statusCode", v.w[0], NULL, 0)}};
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_RESPONSE) {
-            v = sw_response_member(p, v, field, line);
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_URL_RESPONSE || p->types[v.type].kind == SW_T_HTTP_RESPONSE)) {
+            v = sw_objc_kind(SW_T_URL_RESPONSE) ? sw_native_response_member(p, v, field, line) : sw_response_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_REQUEST && sw_objc_kind(SW_T_URL_REQUEST)) {
@@ -8522,6 +8522,14 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
                              sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), match, 0)}};
     }
     int type = sw_parse_base_type(p);
+    if (value.type >= 0 && p->types[value.type].kind == SW_T_URL_RESPONSE &&
+        p->types[type].kind == SW_T_HTTP_RESPONSE && (test || conditional) && sw_objc_kind(SW_T_URL_RESPONSE)) {
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSHTTPURLResponse");
+        uint16_t ok = sw_objc_send(p, NULL, "isKindOfClass:", value.w[0], &cls, 1);
+        if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {ok}};
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
+                       .w = {ok, sw_node(OP_MUX, FLAG_PURE, 0, value.w[0], sw_const(0), ok, 0)}};
+    }
     if (!test && !conditional && type == SW_TYPE_STRING && value.type >= 0 &&
         p->types[value.type].kind == SW_T_MUTABLE_STRING)
         return sw_foundation_text(p, value.w[0], line);

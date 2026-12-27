@@ -76,7 +76,8 @@ typedef enum {
 } SwTKind;
 
 static inline int sw_objc_kind(SwTKind kind) {
-    if (kind == SW_T_URL_REQUEST) return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG);
+    if (kind == SW_T_URL_REQUEST || kind == SW_T_URL_RESPONSE || kind == SW_T_HTTP_RESPONSE)
+        return cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG);
     return kind == SW_T_NOTIFICATION_TRIGGER || kind == SW_T_DATE_COMPONENTS || kind == SW_T_NOTIFICATION_CONTENT || kind == SW_T_NOTIFICATION_SETTINGS || kind == SW_T_LOCALE || kind == SW_T_TIME_ZONE || kind == SW_T_DATE_FORMATTER || kind == SW_T_CALENDAR || kind == SW_T_NS_REGEX || kind == SW_T_DIRECTORY_ENUMERATOR || kind == SW_T_FILE_ATTRIBUTES || kind == SW_T_MUTABLE_STRING || kind == SW_T_URL_COMPONENTS || kind == SW_T_URL_TASK || kind == SW_T_URL_DATA_TASK ||
            kind == SW_T_URL_SESSION || kind == SW_T_SESSION_CONFIGURATION ||
            kind == SW_T_NATIVE_DELEGATE || kind == SW_T_URL_CHALLENGE || kind == SW_T_URL_CREDENTIAL ||

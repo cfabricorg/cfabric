@@ -935,7 +935,7 @@ SwVal sw_make_stream(SwiftParser *p, int throwing, int line) {
         sw_die(line, "async streams require native macOS");
     int stream = sw_stream_type(p, throwing, 0, line);
     int elem = p->types[stream].inner;
-    if (sw_managed_type(p, elem) || sw_type_nvals(p, elem) > SW_MAX_WIRES - 2)
+    if ((sw_managed_type(p, elem) && !sw_objc_kind(p->types[elem].kind)) || sw_type_nvals(p, elem) > SW_MAX_WIRES - 2)
         sw_die(line, "unsupported stream element type");
     sw_expect_sym(p, ".");
     expect(p, "makeStream");
@@ -1041,6 +1041,7 @@ static SwVal stream_write(SwiftParser *p, SwVal v, const char *name, int line) {
         stream_set_weak(p, base, sw_const(0), line);
     } else {
         value = sw_copy_aggregate_field(p, value, type.inner, line);
+        sw_retain_value(p, value, line);
         uint16_t node = sw_field_arena_alloc_words(p, sw_const(value.n + 1), line);
         store_word(node, 0, sw_const(0));
         for (int i = 0; i < value.n; i++) store_word(node, 8 + i * 8, value.w[i]);
@@ -1140,5 +1141,7 @@ SwVal sw_stream_next(SwiftParser *p, SwVal v, int line) {
     int effects = SW_ASYNC | (type.ref ? SW_THROWS : 0);
     SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, optional), .n = n + 2};
     for (int i = 0; i < out.n; i++) out.w[i] = sw_read_slot(slots[i]);
+    /* The dequeued item transfers the queue's retain to this expression. */
+    sw_owned_result(p, out, line);
     return sw_effect_result(p, out, p->try_mode, line);
 }

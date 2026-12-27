@@ -768,6 +768,8 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         sw_die(line, "'&' is only supported for 'inout [Int]' parameters of "
                "free functions in the S6d subset");
     SwType *wt = &p->types[want];
+    if (wt->kind == SW_T_URL_RESPONSE && v.type >= 0 && p->types[v.type].kind == SW_T_HTTP_RESPONSE)
+        return (SwVal){.type = want, .n = 1, .w = {v.w[0]}};
     if (wt->kind == SW_T_OBJC_BOOL && v.type == SW_TYPE_BOOL)
         return (SwVal){.type = want, .n = 1, .w = {v.w[0]}};
     if (v.type == SW_TYPE_EMPTY_ARRAY) {

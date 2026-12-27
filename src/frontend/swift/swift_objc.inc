@@ -2100,6 +2100,50 @@ SwVal sw_url_error_description(SwiftParser *p, uint16_t code, int line) {
     return text;
 }
 
+static SwVal sw_native_response(SwiftParser *p, int line) {
+    sw_foundation_label(p, "url");
+    SwVal url = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_URL, 0, 0), line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "mimeType");
+    int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING);
+    SwVal mime = sw_convert(p, sw_expr(p, 1), opt, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "expectedContentLength");
+    SwVal length = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "textEncodingName");
+    SwVal encoding = sw_convert(p, sw_expr(p, 1), opt, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURLResponse");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    uint16_t a = sw_nsstring_object(p, sw_optional_payload(p, mime, line), line);
+    uint16_t b = sw_nsstring_object(p, sw_optional_payload(p, encoding, line), line);
+    uint16_t args[] = {sw_foundation_url(p, url, line),
+        sw_node(OP_MUX, FLAG_PURE, 0, a, sw_const(0), mime.w[0], 0), length.w[0],
+        sw_node(OP_MUX, FLAG_PURE, 0, b, sw_const(0), encoding.w[0], 0)};
+    obj = sw_objc_send(p, NULL, "initWithURL:MIMEType:expectedContentLength:textEncodingName:", obj, args, 4);
+    sw_objc_reference(p, a, 0);
+    sw_objc_reference(p, b, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_type_intern(p, SW_T_URL_RESPONSE, 0, 0), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_native_response_member(SwiftParser *p, SwVal value, const char *name, int line) {
+    if (!strcmp(name, "url")) return sw_components_get(p, value, name, line);
+    if (!strcmp(name, "expectedContentLength"))
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_objc_send(p, NULL, name, value.w[0], NULL, 0)}};
+    if (strcmp(name, "mimeType") && strcmp(name, "textEncodingName"))
+        sw_die(line, "unsupported URLResponse property '%s'", name);
+    uint16_t obj = sw_objc_send(p, NULL, name[0] == 'm' ? "MIMEType" : name, value.w[0], NULL, 0);
+    SwVal text = sw_foundation_text(p, obj, line);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), .n = 3,
+                   .w = {ok, text.w[0], text.w[1]}};
+}
+
 static SwVal sw_http_response(SwiftParser *p, int line) {
     sw_foundation_label(p, "url");
     SwVal input = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_URL, 0, 0), line);
@@ -2128,6 +2172,7 @@ static SwVal sw_http_response(SwiftParser *p, int line) {
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     int type = sw_type_intern(p, SW_T_HTTP_RESPONSE, 0, 0);
     uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    sw_owned_result(p, (SwVal){.type = type, .n = 1, .w = {obj}}, line);
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {valid, obj}};
 }
 
