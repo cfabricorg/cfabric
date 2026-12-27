@@ -1637,6 +1637,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
+        if (p->transform_core == p->core)
+            sw_die(tok.line, "nested return in transform closure is unsupported");
         if (p->in_locked_body) sw_die(tok.line, "withLock only supports a final return");
         if (p->in_continuation) sw_die(tok.line, "return inside a continuation closure is unsupported");
         sw_next(&p->lex);

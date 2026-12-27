@@ -1737,6 +1737,26 @@ static void sw_transform_binding(SwiftParser *p, const char *name, SwVal item, i
     sw_write_var(p, &p->vars[p->var_count - 1], item);
 }
 
+/* A single-expression closure needs no statement scope. For a block
+ * with local declarations, leave the final return to the transform so it
+ * yields one element instead of returning from the surrounding function. */
+static SwVal sw_transform_body(SwiftParser *p, int line) {
+    if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
+        while (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return"))) {
+            if (p->lex.t.kind == SW_EOF || !strcmp(p->lex.t.text, "}"))
+                sw_die(line, "expected final return in transform closure");
+            IPCore *outer = p->transform_core;
+            p->transform_core = p->core;
+            sw_stmt(p);
+            p->transform_core = outer;
+        }
+    }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
+    SwVal value = sw_expr(p, 1);
+    (void)sw_accept_sym(p, ";");
+    return value;
+}
+
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
     int parens = sw_accept_sym(p, "(");
     sw_expect_sym(p, "{");
@@ -1839,8 +1859,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
             sw_add_local(p, "$0", accumulator, acc, line);
             sw_transform_binding(p, "$1", item, line);
         } else sw_transform_binding(p, name, item, line);
-        value = sw_expr(p, 1);
-        p->var_count = saved;
+        value = sw_transform_body(p, line);
         sw_expect_sym(p, "}");
     }
     if (parens) sw_expect_sym(p, ")");
@@ -1849,6 +1868,8 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
             value = sw_convert(p, value, accumulator, line);
             sw_write_slot(result, value.w[0]);
         }
+        sw_release_locals(p, saved, line);
+        p->var_count = saved;
         sw_cleanup_end(p, &scope, line);
         if (op == SW_FIRST_INDEX) {
             uint16_t match = sw_bool_wire(p, value, "firstIndex predicate", line);
@@ -1886,6 +1907,8 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, value.w[j], j*8);
     sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+    sw_release_locals(p, saved, line);
+    p->var_count = saved;
     sw_cleanup_end(p, &scope, line);
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
