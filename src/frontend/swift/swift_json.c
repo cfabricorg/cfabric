@@ -316,11 +316,11 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
             int omit_nil = sw_is_optional(p, ft) && !sd->encode_nil[i];
             unsigned pos = 0;
             uint32_t skip = 0;
-            if (omit_nil || sd->omit_empty[i]) {
+            if (omit_nil || sd->encode_if[i]) {
                 pos = sw_new_slot(p->core);
                 skip = cf_new_label(line);
                 sw_write_slot(pos, data->w[1]);
-                sw_node(OP_BRZ, 0, 0, v.w[offset + sd->omit_empty[i]], WIRE_NONE, WIRE_NONE, skip);
+                sw_node(OP_BRZ, 0, 0, v.w[offset + (sd->encode_if[i] == SW_ENCODE_NONEMPTY)], WIRE_NONE, WIRE_NONE, skip);
             }
             if (omit_nil) {
                 ft = p->types[ft].inner;
@@ -335,7 +335,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
                 data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, start, data->w[1], empty, 0);
             }
             emitted++;
-            if (!omit_nil && !sd->omit_empty[i]) definite = 1;
+            if (!omit_nil && !sd->encode_if[i]) definite = 1;
             if (sd->coding_keys) {
                 SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
                 SwEnumCase *key = &keys->cases[sd->key_index[i]];
@@ -349,7 +349,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, u
             SwVal field = {.type = ft, .n = sw_type_nvals(p, ft)};
             for (int j = 0; j < field.n; j++) field.w[j] = v.w[offset + j];
             json_write(p, data, field, success, strategy, line);
-            if (omit_nil || sd->omit_empty[i]) {
+            if (omit_nil || sd->encode_if[i]) {
                 sw_write_slot(pos, data->w[1]);
                 sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
                 data->w[1] = sw_read_slot(pos);

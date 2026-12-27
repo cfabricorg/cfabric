@@ -287,7 +287,7 @@ typedef struct {
     SwSave encoder_body;
     char encoder_name[48];
     int encode_nil[SW_MAX_STRUCT_FIELDS];
-    unsigned char omit_empty[SW_MAX_STRUCT_FIELDS];
+    enum { SW_ENCODE_ALWAYS, SW_ENCODE_NONEMPTY, SW_ENCODE_TRUE } encode_if[SW_MAX_STRUCT_FIELDS];
     int encode_guard; /* one-based index of optional required to be nil */
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;

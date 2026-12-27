@@ -2946,15 +2946,21 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
         int conditional = -1;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
             sw_next(&p->lex);
-            sw_expect_sym(p, "!");
+            int nonempty = sw_accept_sym(p, "!");
             conditional = sw_struct_field_index(sd, p->lex.t.text);
-            if (conditional < 0) sw_die(line, "expected stored collection in encoding condition");
+            if (conditional < 0) sw_die(line, "expected stored field in encoding condition");
             SwTKind kind = p->types[sd->fields[conditional].type].kind;
-            if (kind != SW_T_ARRAY && kind != SW_T_VALUE_ARRAY && kind != SW_T_DICT)
-                sw_die(line, "expected array or dictionary in encoding condition");
             sw_next(&p->lex);
-            sw_expect_sym(p, ".");
-            sw_expect_word(p, "isEmpty");
+            if (nonempty) {
+                if (kind != SW_T_ARRAY && kind != SW_T_VALUE_ARRAY && kind != SW_T_DICT)
+                    sw_die(line, "expected array or dictionary in encoding condition");
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "isEmpty");
+                sd->encode_if[conditional] = SW_ENCODE_NONEMPTY;
+            } else {
+                if (kind != SW_T_BOOL) sw_die(line, "expected Bool in encoding condition");
+                sd->encode_if[conditional] = SW_ENCODE_TRUE;
+            }
             sw_expect_sym(p, "{");
         }
         sw_expect_word(p, "try");
@@ -2967,9 +2973,11 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
         }
-        int i = 0;
-        while (i < sd->nfields && strcmp(sd->fields[i].name, p->lex.t.text)) i++;
-        if (i == sd->nfields || p->lex.t.kind != SW_ID)
+        /* Within if flag, encoding true and encoding flag are equivalent. */
+        int literal = conditional >= 0 && sd->encode_if[conditional] == SW_ENCODE_TRUE &&
+                      p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "true");
+        int i = literal ? conditional : sw_struct_field_index(sd, p->lex.t.text);
+        if (i < 0 || p->lex.t.kind != SW_ID)
             sw_die(line, "expected stored field in keyed encoding");
         if (sd->key_index[i] >= 0) sw_die(line, "repeated encoding of a field is unsupported");
         if (!sw_derivable_field(p, sd->fields[i].type, 1))
@@ -2988,7 +2996,6 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
         sw_expect_sym(p, ")");
         if (conditional >= 0) {
             if (conditional != i) sw_die(line, "encoding condition must test the encoded field");
-            sd->omit_empty[i] = 1;
             (void)sw_accept_sym(p, ";");
             sw_expect_sym(p, "}");
         }

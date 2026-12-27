@@ -6810,6 +6810,31 @@ print(data.count == text.count + 13)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_json_conditional_bool():
+    source = r"""import Foundation
+struct State: Encodable {
+    let a: Bool
+    let b: Bool
+    enum CodingKeys: String, CodingKey { case a, b }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if a { try c.encode(true, forKey: .a) }
+        if b { try c.encode(b, forKey: .b) }
+    }
+}
+let empty = try! JSONEncoder().encode(State(a: false, b: false))
+let second = try! JSONEncoder().encode(State(a: false, b: true))
+let both = try! JSONEncoder().encode(State(a: true, b: true))
+print(empty.count, second.count, both.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 10 19\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10078,6 +10103,7 @@ def run_fast_tier(s2_cases):
     check_json_fixed_integers()
     check_json_data()
     check_json_file_url()
+    check_json_conditional_bool()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
