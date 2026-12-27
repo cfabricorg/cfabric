@@ -96,8 +96,21 @@ def test_help():
         assert res.stderr == ""
 
 
+def test_import_command():
+    usage = run(["import", "--help"]).stdout
+    assert run(["import"]).returncode == 2
+    res = run(["import", "unknown"])
+    assert res.returncode == 2 and "unknown import source 'unknown'" in res.stderr
+    for source in ("cargo", "swiftpm", "pyproject", "requirements"):
+        assert source in usage
+        res = run(["import", source, "--help"])
+        assert res.returncode == 0 and not res.stderr, res
+        assert res.stdout.startswith(f"Usage: cfpkg import {source} ")
+        assert run(["help", "import", source]).stdout == res.stdout
+
+
 def test_help_command():
-    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "package", "install", "import-cargo", "import-swiftpm", "kernel"):
+    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "package", "install", "import", "kernel"):
         res = run([command, "--help"])
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
@@ -1727,7 +1740,7 @@ def test_import_cargo_multiple_and_mixed_targets():
         (tmp / "src" / "bin" / "helper.rs").write_text(
             'fn main() -> i32 { println!("helper"); 0 }\n'
         )
-        res = run(["import-cargo"], cwd=tmp)
+        res = run(["import", "cargo"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         manifest = (tmp / "cfabric.toml").read_text()
         assert 'kind = "bin"' in manifest
@@ -2047,7 +2060,7 @@ def test_import_cargo_dependency_features():
             'fn main() -> i32 { println!("{}", alias::value()); 0 }\n'
         )
         for pkg in (real, maybe, app):
-            res = run(["import-cargo"], cwd=pkg)
+            res = run(["import", "cargo"], cwd=pkg)
             assert res.returncode == 0, res.stderr
         manifest = (app / "cfabric.toml").read_text()
         assert 'alias = { path = "../real", package = "real", default-features = false, features = ["magic"] }' in manifest
@@ -2615,7 +2628,7 @@ def test_import_cargo_build_scripts():
             '#[cfg(not(from_build))]\n'
             'fn main() -> i32 { println!("off"); 0 }\n'
         )
-        res = run(["import-cargo"], cwd=auto)
+        res = run(["import", "cargo"], cwd=auto)
         assert res.returncode == 0, res.stderr
         auto_manifest = (auto / "cfabric.toml").read_text()
         assert "build =" not in auto_manifest
@@ -2641,7 +2654,7 @@ def test_import_cargo_build_scripts():
             '#[cfg(not(custom_cfg))]\n'
             'fn main() -> i32 { println!("off"); 0 }\n'
         )
-        res = run(["import-cargo"], cwd=custom)
+        res = run(["import", "cargo"], cwd=custom)
         assert res.returncode == 0, res.stderr
         manifest = (custom / "cfabric.toml").read_text()
         assert 'build = "tools/gen.rs"' in manifest
@@ -2666,7 +2679,7 @@ def test_import_cargo_build_scripts():
             '#[cfg(not(from_build))]\n'
             'fn main() -> i32 { println!("off"); 0 }\n'
         )
-        res = run(["import-cargo"], cwd=disabled)
+        res = run(["import", "cargo"], cwd=disabled)
         assert res.returncode == 0, res.stderr
         manifest = (disabled / "cfabric.toml").read_text()
         assert "build = false" in manifest
@@ -2877,7 +2890,7 @@ def test_import_cargo_target_specific_deps_and_default_members():
             "use base::value;\n"
             'fn main() -> i32 { println!("{}", value() + 2); 0 }\n'
         )
-        res = run(["import-cargo", "--workspace"], cwd=tmp)
+        res = run(["import", "cargo", "--workspace"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         assert "target-specific [dependencies] under [target.cfg(unix)] applied unconditionally" in res.stderr
         assert "ignoring duplicate target-specific dependency 'base'" in res.stderr
@@ -3340,7 +3353,7 @@ def test_import_cargo_basic():
         )
         (app / "src" / "main.rs").write_text(main_rs)
 
-        res = run(["import-cargo", "--dry-run"], cwd=app)
+        res = run(["import", "cargo", "--dry-run"], cwd=app)
         assert res.returncode == 0, res.stderr
         assert "===" in res.stdout
         assert '[package]' in res.stdout
@@ -3361,7 +3374,7 @@ def test_import_cargo_basic():
         assert (app / "src" / "main.rs").read_text() == main_rs
 
         # Convert the library manifest explicitly and the app package.
-        res = run(["import-cargo"], cwd=lib)
+        res = run(["import", "cargo"], cwd=lib)
         assert res.returncode == 0, res.stderr
         assert "Wrote " in res.stdout
         lib_cfabric = (lib / "cfabric.toml").read_text()
@@ -3371,17 +3384,17 @@ def test_import_cargo_basic():
         assert 'path = "src/lib.rs"' in lib_cfabric
         assert (lib / "Cargo.toml").read_text() == lib_cargo
 
-        res = run(["import-cargo", "Cargo.toml"], cwd=app)
+        res = run(["import", "cargo", "Cargo.toml"], cwd=app)
         assert res.returncode == 0, res.stderr
         manifest = (app / "cfabric.toml").read_text()
         assert 'name = "demo-app"' in manifest
         assert "shared = { path = \"../lib\" }" in manifest
 
         # Refuses to overwrite without --force; --force rewrites.
-        res = run(["import-cargo"], cwd=app)
+        res = run(["import", "cargo"], cwd=app)
         assert res.returncode != 0
         assert "already exists (use --force to overwrite)" in res.stderr
-        res = run(["import-cargo", "--force"], cwd=app)
+        res = run(["import", "cargo", "--force"], cwd=app)
         assert res.returncode == 0, res.stderr
 
         # The generated manifests are directly buildable and runnable.
@@ -3390,13 +3403,13 @@ def test_import_cargo_basic():
         assert res.stdout == "42\n"
 
         # Error cases.
-        res = run(["import-cargo", "--bogus"], cwd=app)
+        res = run(["import", "cargo", "--bogus"], cwd=app)
         assert res.returncode == 2
         assert "unknown option '--bogus'" in res.stderr
-        res = run(["import-cargo", "one", "two"], cwd=app)
+        res = run(["import", "cargo", "one", "two"], cwd=app)
         assert res.returncode == 2
         assert "unexpected argument 'two'" in res.stderr
-        res = run(["import-cargo"], cwd=tmp)
+        res = run(["import", "cargo"], cwd=tmp)
         assert res.returncode != 0
         assert "could not find Cargo.toml" in res.stderr
 
@@ -3448,13 +3461,13 @@ def test_import_cargo_workspace():
         )
         (old / "src" / "main.rs").write_text("fn main() -> i32 { 0 }\n")
 
-        res = run(["import-cargo", "--workspace"], cwd=tmp)
+        res = run(["import", "cargo", "--workspace"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         root = (tmp / "cfabric.toml").read_text()
         assert "[workspace]" in root
         assert 'members = ["crates/*"]' in root
         assert 'exclude = ["crates/old"]' in root
-        assert root.count("Generated by cfpkg import-cargo") == 1
+        assert root.count("Generated by cfpkg import cargo") == 1
         assert (app / "cfabric.toml").is_file()
         assert (shared / "cfabric.toml").is_file()
         assert not (old / "cfabric.toml").exists()
@@ -3473,7 +3486,7 @@ def test_import_cargo_workspace():
         for d in (app / "cfabric.toml", shared / "cfabric.toml"):
             d.unlink()
         (tmp / "cfabric.toml").unlink()
-        res = run(["import-cargo"], cwd=tmp)
+        res = run(["import", "cargo"], cwd=tmp)
         assert res.returncode != 0
         assert "virtual Cargo workspace" in res.stderr
         assert "--workspace" in res.stderr
@@ -3501,14 +3514,14 @@ def test_import_cargo_unsupported_and_best_effort():
             'cc = "1"\n'
         )
         cargo_before = (tmp / "Cargo.toml").read_text()
-        res = run(["import-cargo"], cwd=tmp)
+        res = run(["import", "cargo"], cwd=tmp)
         assert res.returncode != 0
         assert "build-dependencies are not supported" in res.stderr
         assert "crates.io dependency" not in res.stderr
         assert "git dependencies are not supported" not in res.stderr
         assert not (tmp / "cfabric.toml").exists()
 
-        res = run(["import-cargo", "--dry-run", "--best-effort"], cwd=tmp)
+        res = run(["import", "cargo", "--dry-run", "--best-effort"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         assert 'serde = { version = "1.0" }' in res.stdout
         assert 'gitdep = { git = "https://example.com/gitdep.git", rev = "abc123" }' in res.stdout
@@ -3518,7 +3531,7 @@ def test_import_cargo_unsupported_and_best_effort():
         assert "warning:" in res.stderr
         assert not (tmp / "cfabric.toml").exists()
 
-        res = run(["import-cargo", "--best-effort"], cwd=tmp)
+        res = run(["import", "cargo", "--best-effort"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         manifest = (tmp / "cfabric.toml").read_text()
         assert "Best-effort conversion" in manifest
@@ -3540,7 +3553,7 @@ def test_import_cargo_unsupported_and_best_effort():
             'alloc = []\n'
             'bench_extra = ["cc/real_blackbox"]\n'
         )
-        res = run(["import-cargo", "--best-effort"], cwd=feat_proj)
+        res = run(["import", "cargo", "--best-effort"], cwd=feat_proj)
         assert res.returncode == 0, res.stderr
         assert "unavailable dependency 'cc'" in res.stderr
         generated = (feat_proj / "cfabric.toml").read_text()
@@ -4127,7 +4140,7 @@ def test_import_cargo_registry_and_git_build():
         (app / "src" / "main.rs").write_text(
             "fn main() -> i32 { println!(\"{}\", helper::value() + gitdep::val() + 1); 0 }\n"
         )
-        res = run(["import-cargo"], cwd=app)
+        res = run(["import", "cargo"], cwd=app)
         assert res.returncode == 0, res.stderr
         manifest = (app / "cfabric.toml").read_text()
         assert 'helper = { version = "1.2.0" }' in manifest
@@ -4267,7 +4280,7 @@ def test_examples_cargo_import_demo():
         copy_example("cargo-import-demo", demo, ignore_generated_manifests=True)
         assert not list(demo.rglob("cfabric.toml"))
 
-        res = run(["import-cargo", "--workspace"], cwd=demo)
+        res = run(["import", "cargo", "--workspace"], cwd=demo)
         assert res.returncode == 0, res.stderr
         assert "ignored package.edition" in res.stderr
         root = (demo / "cfabric.toml").read_text()
@@ -4827,18 +4840,18 @@ def test_import_swiftpm():
             shutil.copy(sample / name, root)
         dest = root / "cfabric.toml"
         expected = (sample / dest.name).read_text()
-        r = run(["import-swiftpm", "--print", str(root / "Package.swift")])
+        r = run(["import", "swiftpm", "--print", str(root / "Package.swift")])
         assert r.returncode == 0 and r.stdout == expected and not dest.exists(), r
-        r = run(["import-swiftpm"], root)
+        r = run(["import", "swiftpm"], root)
         assert r.returncode == 0 and dest.read_text() == expected, r.stderr
-        r = run(["import-swiftpm"], root)
+        r = run(["import", "swiftpm"], root)
         assert r.returncode != 0 and "already exists" in r.stderr, r.stderr
         if sys.platform == "darwin":
             r = run(["run"], root)
             assert r.returncode == 0 and int(r.stdout) in range(1, 7), r.stderr
         package = root / "Package.swift"
         package.write_text(package.read_text().replace(".executableTarget(", ".target("))
-        r = run(["import-swiftpm", "--print"], root)
+        r = run(["import", "swiftpm", "--print"], root)
         assert r.returncode != 0 and "one SwiftPM executable" in r.stderr, r.stderr
         assert dest.read_text() == expected
 
@@ -4865,7 +4878,7 @@ let package = Package(name: "Suite", targets: [
         tests = root / "Tests/DemoTests"
         tests.mkdir(parents=True)
         (tests / "Tests.swift").touch()
-        r = run(["import-swiftpm"], root)
+        r = run(["import", "swiftpm"], root)
         assert r.returncode == 0, r.stderr
         dest = root / "cfabric.toml"
         text = dest.read_text()
@@ -4891,9 +4904,9 @@ let package = Package(name: "Suite", targets: [
         for file in ("Sources/Core/Core.swift", "Sources/Other/main.swift"):
             (root / file).parent.mkdir(parents=True)
             (root / file).touch()
-        r = run(["import-swiftpm", "--print"], root)
+        r = run(["import", "swiftpm", "--print"], root)
         assert r.returncode and "--target" in r.stderr, r
-        args = ["import-swiftpm", "--print", "--target", "Other"]
+        args = ["import", "swiftpm", "--print", "--target", "Other"]
         r = run(args, root)
         assert r.returncode and "--sources-only" in r.stderr, r
         r = run([*args, "--sources-only"], root)
@@ -4929,6 +4942,7 @@ def main():
         test_version,
         test_help,
         test_help_command,
+        test_import_command,
         test_kernel_tools,
         test_watch_providers,
         test_build_watch,

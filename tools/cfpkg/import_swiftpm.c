@@ -147,7 +147,7 @@ int cfpkg_cmd_import_swiftpm(int argc, char **argv) {
     int print = 0, partial = 0;
     const char *selected = NULL;
     char *dir = NULL;
-    const char *usage = "Usage: cfpkg import-swiftpm [--dry-run|--print] [--target NAME] [--sources-only] [directory|Package.swift]\n"
+    const char *usage = "Usage: cfpkg import swiftpm [--dry-run|--print] [--target NAME] [--sources-only] [directory|Package.swift]\n"
                         "Evaluate a trusted local SwiftPM manifest and create cfabric.toml.\n"
                         "  --target NAME   Select an executable target by name.\n"
                         "  --sources-only  Omit target dependencies and list them in comments.\n";

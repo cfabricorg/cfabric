@@ -360,7 +360,7 @@ static int ensure_dep_in_manifest(const char *manifest_path, const char *mod_nam
 }
 
 static void print_help(FILE *out) {
-    fputs("Usage: cfpkg import-requirements [requirements.txt] [options]\n"
+    fputs("Usage: cfpkg import requirements [requirements.txt] [options]\n"
           "\n"
           "Parse requirements.txt, download pure-Python wheels/sdists from PyPI,\n"
           "verify SHA-256, unpack into vendor/<pkg>/, and add path deps to cfabric.toml.\n"

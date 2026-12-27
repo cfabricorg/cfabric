@@ -38,10 +38,7 @@ static void print_help(FILE *out) {
           "  package          Create a source archive for a standalone package\n"
           "  install          Build and install package binaries\n"
           "  uninstall        Remove files installed by a native cc build\n"
-          "  import-swiftpm   Convert a local SwiftPM executable to cfabric.toml\n"
-          "  import-cargo     Convert a Cargo.toml manifest to cfabric.toml\n"
-          "  import-pyproject Convert a pyproject.toml manifest to cfabric.toml\n"
-          "  import-requirements Fetch PyPI deps from requirements.txt into vendor/\n"
+          "  import <source>  Import from cargo, swiftpm, pyproject or requirements\n"
           "  kernel           Build OS kernels (linux config, internal binary tools)\n"
           "  help             Show this help\n"
           "  version          Print the cfpkg version\n"
@@ -87,6 +84,32 @@ static int extra_argument(const char *command, int argc, char **argv) {
     return 1;
 }
 
+static int cmd_import(int argc, char **argv) {
+    const char *usage =
+        "Usage: cfpkg import <source> [options] [path]\n"
+        "  cargo         Convert Cargo.toml to cfabric.toml\n"
+        "  swiftpm       Convert a local SwiftPM executable to cfabric.toml\n"
+        "  pyproject     Convert pyproject.toml to cfabric.toml\n"
+        "  requirements  Fetch PyPI dependencies from requirements.txt into vendor/\n"
+        "Run 'cfpkg import <source> --help' for source-specific options.\n";
+    if (argc < 3) {
+        fputs(usage, stderr);
+        return 2;
+    }
+    const char *source = argv[2];
+    if (!strcmp(source, "-h") || !strcmp(source, "--help")) {
+        fputs(usage, stdout);
+        return 0;
+    }
+    if (!strcmp(source, "cargo")) return cfpkg_cmd_import_cargo(argc - 1, argv + 1);
+    if (!strcmp(source, "swiftpm")) return cfpkg_cmd_import_swiftpm(argc - 1, argv + 1);
+    if (!strcmp(source, "pyproject")) return cfpkg_cmd_import_pyproject(argc - 1, argv + 1);
+    if (!strcmp(source, "requirements")) return cfpkg_cmd_import_requirements(argc - 1, argv + 1);
+    fprintf(stderr, "cfpkg: error: unknown import source '%s'\n", source);
+    fputs(usage, stderr);
+    return 2;
+}
+
 int main(int argc, char **argv) {
     cfpkg_provider_registry_reset();
     cfpkg_provider_register(&cfpkg_provider_rust);
@@ -102,6 +125,10 @@ int main(int argc, char **argv) {
         if (argc == 2) {
             print_help(stdout);
             return 0;
+        }
+        if (argc == 4 && !strcmp(argv[2], "import")) {
+            char *args[] = {argv[0], argv[2], argv[3], "--help", NULL};
+            return cmd_import(argc, args);
         }
         if (argc != 3) {
             fprintf(stderr, "cfpkg: error: unexpected argument '%s' for 'help'\n",
@@ -120,6 +147,7 @@ int main(int argc, char **argv) {
         if (native_help(cmd)) return 0;
         char *sub_argv[4] = {argv[0], (char *)cmd, (char *)"--help", NULL};
         int sub_argc = 3;
+        if (!strcmp(cmd, "import")) return cmd_import(sub_argc, sub_argv);
         if (!strcmp(cmd, "new")) return cfpkg_cmd_new(sub_argc, sub_argv);
         if (!strcmp(cmd, "init")) return cfpkg_cmd_init(sub_argc, sub_argv);
         if (!strcmp(cmd, "build"))
@@ -143,13 +171,6 @@ int main(int argc, char **argv) {
             return cfpkg_cmd_package(sub_argc, sub_argv);
         if (!strcmp(cmd, "install"))
             return cfpkg_cmd_install(sub_argc, sub_argv, argv[0]);
-        if (!strcmp(cmd, "import-swiftpm")) return cfpkg_cmd_import_swiftpm(sub_argc, sub_argv);
-        if (!strcmp(cmd, "import-cargo"))
-            return cfpkg_cmd_import_cargo(sub_argc, sub_argv);
-        if (!strcmp(cmd, "import-pyproject"))
-            return cfpkg_cmd_import_pyproject(sub_argc, sub_argv);
-        if (!strcmp(cmd, "import-requirements"))
-            return cfpkg_cmd_import_requirements(sub_argc, sub_argv);
         fprintf(stderr, "cfpkg: error: unknown command '%s'\n"
                         "Try 'cfpkg --help'.\n",
                 cmd);
@@ -191,10 +212,7 @@ int main(int argc, char **argv) {
     if (!strcmp(arg, "dist") || !strcmp(arg, "distcheck")) return cfpkg_cmd_dist(argc, argv);
     if (!strcmp(arg, "package")) return cfpkg_cmd_package(argc, argv);
     if (!strcmp(arg, "install")) return cfpkg_cmd_install(argc, argv, argv[0]);
-    if (!strcmp(arg, "import-swiftpm")) return cfpkg_cmd_import_swiftpm(argc, argv);
-    if (!strcmp(arg, "import-cargo")) return cfpkg_cmd_import_cargo(argc, argv);
-    if (!strcmp(arg, "import-pyproject")) return cfpkg_cmd_import_pyproject(argc, argv);
-    if (!strcmp(arg, "import-requirements")) return cfpkg_cmd_import_requirements(argc, argv);
+    if (!strcmp(arg, "import")) return cmd_import(argc, argv);
     if (arg[0] == '-') {
         fprintf(stderr, "cfpkg: error: unknown option '%s'\n"
                         "Try 'cfpkg --help'.\n",

@@ -54,7 +54,7 @@ fi
 rm -rf "$preserve_target" "$preserve_lock"
 
 echo "==> Importing iocraft Cargo manifest"
-"$REPO/cfpkg" import-cargo --best-effort \
+"$REPO/cfpkg" import cargo --best-effort \
     "$WORK/packages/iocraft/Cargo.toml"
 
 cd "$WORK/packages/iocraft"

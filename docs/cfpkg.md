@@ -112,7 +112,7 @@ Real workspaces live under `examples/`. The [polyglot example](../examples/cfpkg
   See [`examples/cfpkg-demo/README.md`](../examples/cfpkg-demo/README.md).
 - `examples/cargo-import-demo/` — a Cargo workspace with `default-members`,
   workspace inheritance, build scripts, optional/renamed dependencies, and
-  features, intended for `cfpkg import-cargo --workspace`. Only Cargo files are
+  features, intended for `cfpkg import cargo --workspace`. Only Cargo files are
   checked in; run conversion on a temporary copy as shown in
   [`examples/cargo-import-demo/README.md`](../examples/cargo-import-demo/README.md).
 
@@ -243,9 +243,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
-| `cfpkg import-swiftpm [--print] [--target NAME] [--sources-only] [path]` | Convert a local SwiftPM executable to `cfabric.toml` |
-| `cfpkg import-cargo [options]` | Convert Cargo manifests to `cfabric.toml` |
-| `cfpkg import-pyproject [options]` | Convert PEP 621 `pyproject.toml` manifests to `cfabric.toml` |
+| `cfpkg import <source> [options] [path]` | Import from `cargo`, `swiftpm`, `pyproject` or `requirements`. See `cfpkg import <source> --help` for options. |
 | `cfpkg help <command>` | Show command help |
 
 Common build options:
@@ -913,9 +911,9 @@ the cfpkg test suites.
   `--no-default-features`, `--all-features`, `--cfabric`.
 - Only native targets are supported; library targets cannot be installed.
 
-## import-swiftpm
+## import swiftpm
 
-Run `cfpkg import-swiftpm` in a trusted Swift package directory or pass the
+Run `cfpkg import swiftpm` in a trusted Swift package directory or pass the
 directory or its `Package.swift` path. SwiftPM evaluates the manifest as
 Swift code. The importer calls `swift package dump-package` for settings
 and `swift package describe --type json` for the resolved source list.
@@ -923,7 +921,7 @@ Use `--print` or `--dry-run` to preview. Existing manifests are preserved.
 
 ```sh
 cd examples/swift
-../../cfpkg import-swiftpm --print
+../../cfpkg import swiftpm --print
 ../../cfpkg run
 swift run Dice
 ```
@@ -937,7 +935,7 @@ Swift files together in the listed order. Adjust that order if a declaration
 must precede its use. The sources must fit [CFabric's Swift subset](swift.md).
 
 Target dependencies stop the import by default. To inspect or port just the
-executable sources, run `cfpkg import-swiftpm --sources-only --print`. This
+executable sources, run `cfpkg import swiftpm --sources-only --print`. This
 warns and records the omitted dependencies in comments. It does not fetch,
 compile or link their modules. Resources and plugins remain unsupported.
 Only unconditional `.linkedFramework("Security")` style settings are accepted.
@@ -946,10 +944,10 @@ For a native macOS executable, put `frameworks = ["Security", "Network"]`
 in `[package]` to pass one `-framework` argument per library at link time.
 Framework linking alone does not provide Swift declarations for SDK APIs.
 
-## Cargo import (`import-cargo`)
+## Cargo import (`import cargo`)
 
 ```sh
-cfpkg import-cargo [--workspace] [--dry-run|--print] [--force]
+cfpkg import cargo [--workspace] [--dry-run|--print] [--force]
                    [--best-effort] [Cargo.toml]
 ```
 

@@ -15,7 +15,7 @@
 #include <string.h>
 
 static const char *const import_pyproject_help =
-    "Usage: cfpkg import-pyproject [options] [pyproject.toml]\n"
+    "Usage: cfpkg import pyproject [options] [pyproject.toml]\n"
     "\n"
     "Convert a PEP 621 pyproject.toml manifest to cfabric.toml without\n"
     "modifying pyproject.toml or Python sources.\n"

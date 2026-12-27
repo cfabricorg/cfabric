@@ -671,9 +671,9 @@ def test_cfpkg_python(tmpdir):
             'version = "0.2.0"\n'
             f'dependencies = ["py_math @ file://{math_dir}"]\n'
         )
-    imp = subprocess.run([CFPKG, "import-pyproject", "--dry-run", pp], capture_output=True, text=True)
+    imp = subprocess.run([CFPKG, "import", "pyproject", "--dry-run", pp], capture_output=True, text=True)
     if imp.returncode != 0 or 'language = "python"' not in imp.stdout or "py_math" not in imp.stdout:
-        print(f"FAIL import-pyproject: rc={imp.returncode} out={imp.stdout!r} err={imp.stderr!r}")
+        print(f"FAIL import pyproject: rc={imp.returncode} out={imp.stdout!r} err={imp.stderr!r}")
         return False
 
     print("PASS cfpkg_python_e2e")
