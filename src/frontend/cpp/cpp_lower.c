@@ -2040,12 +2040,81 @@ static CppFunction *find_alloc_fn(const char *name, int nparams) {
     }
     return NULL;
 }
+static int alloc_fn_off(CppFunction *f) {
+    return (f->is_method && !f->is_static_member) ? 1 : 0;
+}
 static uint16_t call_alloc_fn(CppFunction *f, uint16_t *wires, int nw, int line) {
-    CppType types[4];
-    for (int i = 0; i < nw; i++) types[i] = f->params[i].type;
+    CppType types[5];
+    uint16_t w2[5];
+    int aoff = alloc_fn_off(f);
+    int n2 = nw;
+    if (aoff) {
+        /* the registered core expects a this slot (unused: allocation
+         * functions are implicitly static) */
+        w2[0] = const_int(0);
+        for (int i = 0; i < nw; i++) w2[1 + i] = wires[i];
+        n2 = nw + 1;
+    } else {
+        for (int i = 0; i < nw; i++) w2[i] = wires[i];
+    }
+    for (int i = 0; i < n2; i++) types[i] = f->params[i].type;
     CppType rt = f->ret;
     if (rt.is_ref) { rt.is_ref = 0; rt.ptr++; }
-    return emit_call(OP_CORE_CALL, f->core, &rt, wires, types, nw, nw, false, line);
+    return emit_call(OP_CORE_CALL, f->core, &rt, w2, types, n2, n2, false, line);
+}
+
+static bool type_is_nothrow_t(const CppType *t) {
+    if (!t || t->struct_id < 0 || t->ptr > 0 || t->ndims > 0) return false;
+    const char *lc = TU->structs[t->struct_id].name;
+    for (const char *p = TU->structs[t->struct_id].name; *p; p++)
+        if (p[0] == ':' && p[1] == ':') lc = p + 2;
+    return !strcmp(lc, "nothrow_t");
+}
+
+static const char *alloc_fn_last_seg(const char *name) {
+    const char *lc = name;
+    for (const char *p = name; *p; p++)
+        if (p[0] == ':' && p[1] == ':') lc = p + 2;
+    return lc;
+}
+
+/* member allocation/deallocation function of class sid with `explicit_n`
+ * explicit parameters (static members have no this slot); want2: -1 any,
+ * 0 = sized second param (size_t), 1 = aligned second param */
+static CppFunction *find_member_alloc_fn(int sid, const char *name, int explicit_n, int want2) {
+    if (sid < 0) return NULL;
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *f = &TU->fns[i];
+        if (!f->defined || f->core < 0 || f->is_tpl_prototype) continue;
+        if (f->this_struct != sid && !f->is_static_member) continue;
+        if (strcmp(alloc_fn_last_seg(f->name), name)) continue;
+        int off = alloc_fn_off(f);
+        if (f->nparams - off != explicit_n) continue;
+        if (want2 >= 0 && explicit_n >= 2) {
+            CppType *p2 = &f->params[off + 1].type;
+            bool sized = p2->ptr == 0 && p2->base == TY_U64 && !p2->is_ref;
+            if (sized != (want2 == 0)) continue;
+        }
+        return f;
+    }
+    return NULL;
+}
+
+/* global allocation function whose trailing parameters match the
+ * placement argument types */
+static CppFunction *find_global_alloc_fn_args(const char *name, CppType *argt, int nargs) {
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *f = &TU->fns[i];
+        if (f->is_method || f->is_ctor || f->is_tpl_prototype) continue;
+        if (!f->defined || f->core < 0) continue;
+        if (strcmp(alloc_fn_last_seg(f->name), name)) continue;
+        if (f->nparams != 1 + nargs) continue;
+        bool ok = true;
+        for (int j = 0; j < nargs; j++)
+            if (arg_type_score(&f->params[1 + j].type, &argt[j]) >= 100) { ok = false; break; }
+        if (ok) return f;
+    }
+    return NULL;
 }
 
 /* ---- helpers shared by expr/stmt lowering ---- */
@@ -18458,7 +18527,8 @@ static CppValue lower_expr(CppExpr *e) {
         uint16_t total = node(OP_MUL, FLAG_PURE, 0, countw, const_int((int64_t)esz), 0);
         /* array cookie: element count stored before the elements when
          * the element type has a destructor (delete[] needs it) */
-        bool need_cookie9 = e->b && !e->c && et.struct_id >= 0 && et.ptr == 0 &&
+        bool place_storage9 = e->c && probe_expr_type(e->c).type.ptr > 0;
+        bool need_cookie9 = e->b && !place_storage9 && et.struct_id >= 0 && et.ptr == 0 &&
                             struct_has_dtor(et.struct_id, 0);
         uint32_t cookie_off9 = 0;
         if (need_cookie9) {
@@ -18470,12 +18540,87 @@ static CppValue lower_expr(CppExpr *e) {
         CppType ats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
         uint16_t addr;
         if (e->c) {
-            /* placement new: construct in caller-provided storage;
-             * zero it first, matching calloc for ordinary new (member
-             * initializers assume zeroed slots) */
-            CppValue pv = lower_expr(e->c);
-            addr = rvalue_of(pv);
-            if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
+            /* placement arguments (comma expressions flattened) */
+            CppExpr *pargs9[8];
+            int np9 = 0;
+            {
+                CppExpr *stack9[16];
+                int sp9 = 0;
+                stack9[sp9++] = e->c;
+                CppExpr *flat9[8];
+                int nf9 = 0;
+                while (sp9 > 0) {
+                    CppExpr *cur9 = stack9[--sp9];
+                    if (cur9->kind == CE_BIN && cur9->op == TOP_COMMA) {
+                        if (sp9 < 14) { stack9[sp9++] = cur9->b; stack9[sp9++] = cur9->a; }
+                    } else if (nf9 < 8) flat9[nf9++] = cur9;
+                }
+                for (int i9 = 0; i9 < nf9; i9++) pargs9[np9++] = flat9[i9];
+            }
+            CppValue pv0 = np9 ? probe_expr_type(pargs9[0]) : make_value(0, cpp_type_scalar(TY_VOID));
+            bool storage9 = np9 == 1 && pv0.type.ptr > 0 &&
+                            !type_is_nothrow_t(&pv0.type);
+            if (storage9) {
+                /* placement new: construct in caller-provided storage;
+                 * zero it first, matching calloc for ordinary new (member
+                 * initializers assume zeroed slots) */
+                CppValue pv = lower_expr(e->c);
+                addr = rvalue_of(pv);
+                if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
+            } else if (np9 == 0) {
+                addr = emit_extern_call("calloc", aws, ats, 2, e->line);
+            } else {
+                /* allocation-function selection: member first, then a
+                 * matching global overload, else the default allocation */
+                const char *aname = e->b ? "operator new[]" : "operator new";
+                uint16_t aw9[4];
+                CppType at9[4];
+                at9[0] = cpp_type_scalar(TY_U64);
+                /* spill total/count across placement-arg lowering (live
+                 * wires do not survive intervening lowering reliably) */
+                uint32_t slot_t9 = stack_alloc(8, 8);
+                uint32_t slot_c9 = stack_alloc(8, 8);
+                {
+                    CppType u64s9 = cpp_type_scalar(TY_U64);
+                    store_at(stack_addr(slot_t9), &u64s9, 0, total);
+                    store_at(stack_addr(slot_c9), &u64s9, 0, countw);
+                }
+                for (int i9 = 0; i9 < np9 && i9 < 3; i9++) {
+                    CppValue av9 = lower_expr(pargs9[i9]);
+                    aw9[1 + i9] = rvalue_of(av9);
+                    at9[1 + i9] = av9.type;
+                }
+                {
+                    CppType u64s9 = cpp_type_scalar(TY_U64);
+                    total = load_at(stack_addr(slot_t9), &u64s9, 0);
+                    countw = load_at(stack_addr(slot_c9), &u64s9, 0);
+                }
+                aw9[0] = total;
+                aws[0] = const_int(1);
+                aws[1] = total;
+                CppFunction *anf9 = NULL;
+                if (et.struct_id >= 0 && et.ptr == 0)
+                    anf9 = find_member_alloc_fn(et.struct_id, aname, 1 + np9, -1);
+                if (!anf9)
+                    anf9 = find_global_alloc_fn_args(aname, &at9[1], np9);
+                if (!anf9 && np9 == 1 && type_is_nothrow_t(&at9[1]) &&
+                    cpp_type_align(&et) > 16) {
+                    anf9 = find_alloc_fn2(aname, true);
+                    if (anf9) {
+                        uint16_t aw2[2] = {total, const_int((int64_t)cpp_type_align(&et))};
+                        addr = call_alloc_fn(anf9, aw2, 2, e->line);
+                        if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
+                        goto alloc_done9;
+                    }
+                }
+                if (anf9) {
+                    addr = call_alloc_fn(anf9, aw9, 1 + np9, e->line);
+                    if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
+                } else {
+                    addr = emit_extern_call("calloc", aws, ats, 2, e->line);
+                }
+            alloc_done9:;
+            }
         } else {
             /* route through a user-defined operator new/new[] when present */
             CppFunction *anf = NULL;
@@ -18485,6 +18630,12 @@ static CppValue lower_expr(CppExpr *e) {
                 uint16_t aw2[2] = {total, const_int((int64_t)cpp_type_align(&et))};
                 addr = call_alloc_fn(anf, aw2, 2, e->line);
                 if (esz > 0) zero_fill(addr, esz, e->line);
+            } else if (et.struct_id >= 0 && et.ptr == 0 &&
+                       (anf = find_member_alloc_fn(et.struct_id,
+                                                   e->b ? "operator new[]" : "operator new", 1, -1)) != NULL) {
+                uint16_t aw1[1] = {total};
+                addr = call_alloc_fn(anf, aw1, 1, e->line);
+                if (!e->b && esz > 0) zero_fill(addr, esz, e->line);
             } else if ((anf = find_alloc_fn(e->b ? "operator new[]" : "operator new", 1)) != NULL) {
                 uint16_t aw1[1] = {total};
                 addr = call_alloc_fn(anf, aw1, 1, e->line);
@@ -18658,7 +18809,28 @@ static CppValue lower_expr(CppExpr *e) {
              * host compiler (undefined behaviour, observed in the
              * Fujitsu suite); fall through to free() */
             if (!(is_array_del && !known_size)) {
-                if (!is_array_del && known_size) {
+                if (et2.struct_id >= 0 && et2.ptr == 0) {
+                    const char *dname9 = is_array_del ? "operator delete[]" : "operator delete";
+                    CppFunction *mf9 = NULL;
+                    uint16_t maw9[2] = {ptrw_, 0};
+                    int mnw9 = 0;
+                    if (cpp_type_align(&et2) > 16 &&
+                        (mf9 = find_member_alloc_fn(et2.struct_id, dname9, 2, 1)) != NULL) {
+                        maw9[1] = const_int((int64_t)cpp_type_align(&et2));
+                        mnw9 = 2;
+                    } else if (known_size && !is_array_del &&
+                               (mf9 = find_member_alloc_fn(et2.struct_id, dname9, 2, 0)) != NULL) {
+                        maw9[1] = const_int((int64_t)cpp_type_size(&et2));
+                        mnw9 = 2;
+                    } else if ((mf9 = find_member_alloc_fn(et2.struct_id, dname9, 1, -1)) != NULL) {
+                        mnw9 = 1;
+                    }
+                    if (mf9) {
+                        call_alloc_fn(mf9, maw9, mnw9, e->line);
+                        done_del = true;
+                    }
+                }
+                if (!done_del && !is_array_del && known_size) {
                     CppFunction *sdf = find_alloc_fn2("operator delete", false);
                     if (sdf) {
                         uint16_t aw2[2] = {ptrw_, const_int((int64_t)cpp_type_size(&et2))};
