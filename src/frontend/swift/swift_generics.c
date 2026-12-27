@@ -684,7 +684,7 @@ SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name) {
 /* S8a/S13b: infer and validate generic arguments for a call without creating
  * an instance (protocol requirements use this to specialize their signature,
  * then each conformer/default instantiates its own body). */
-static int sw_inference_pattern(SwiftParser *p, int type) {
+int sw_inference_pattern(SwiftParser *p, int type) {
     if (type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || sw_is_array(p, type)))
         return sw_collection_element(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_OPTIONAL) return p->types[type].inner;

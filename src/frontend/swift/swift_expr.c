@@ -115,7 +115,7 @@ static int sw_bound_argument(SwiftParser *p, SwFunc *req, unsigned index, SwVal 
 
 static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                                int line, char labels[16][48], SwFunc *first, SwFunc *methods,
-                               char (*names)[16][48], int count) {
+                               char (*names)[16][48], int count, SwGeneric *generic) {
     unsigned n = 0;
     sw_expect_sym(p, "(");
     if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
@@ -155,6 +155,21 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 n++;
             } else {
                 int context = sw_argument_context(p, first, methods, names, count, labels, n);
+                if (generic && n < (unsigned)generic->nparams && p->lex.t.kind == SW_SYM &&
+                    !strcmp(p->lex.t.text, ".") && sw_is_param(p, generic->ptypes[n])) {
+                    /* A preceding argument can bind T before a shorthand case
+                     * is parsed, e.g. (KeyedDecodingContainer<T>, T). */
+                    for (unsigned i = 0; i < n; i++) {
+                        int pattern = generic->ptypes[i];
+                        if (sw_inference_pattern(p, pattern) != generic->ptypes[n]) continue;
+                        int actual = args[i].type;
+                        if (pattern != generic->ptypes[n]) actual = sw_inference_pattern(p, actual);
+                        if (sw_is_enum(p, actual)) {
+                            context = actual;
+                            break;
+                        }
+                    }
+                }
                 args[n++] = context < 0 ? sw_expr(p, 1) : sw_typed_expr(p, context);
             }
             if (!sw_accept_sym(p, ",")) break;
@@ -199,7 +214,7 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
 
 static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                             int line, char labels[16][48]) {
-    sw_contextual_args(p, args, out_n, line, labels, NULL, NULL, NULL, 0);
+    sw_contextual_args(p, args, out_n, line, labels, NULL, NULL, NULL, 0, NULL);
 }
 
 void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line) {
@@ -787,7 +802,7 @@ static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
     SwVal args[16];
     char labels[16][48];
     unsigned n = 0;
-    sw_labeled_args(p, args, &n, line, labels);
+    sw_contextual_args(p, args, &n, line, labels, NULL, NULL, NULL, 0, g);
     /* A trailing () throws -> T argument can take its result type from
      * the surrounding typed expression before the generic is specialized. */
     if (g->rethrows_param == (int)n + 1 && g->nparams == (int)n + 1 &&
@@ -844,7 +859,7 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     unsigned nargs = 0;
     if (!m->is_getter && !m->is_generic && !cd->from_generic) {
         char labels[16][48];
-        sw_contextual_args(p, args, &nargs, line, labels, m, cd->methods, cd->method_labels, cd->nmethods);
+        sw_contextual_args(p, args, &nargs, line, labels, m, cd->methods, cd->method_labels, cd->nmethods, NULL);
         m = sw_select_method(p, cd->methods, cd->method_labels, cd->nmethods, cd->name,
                              m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, cd->method_labels[m - cd->methods], labels, args, nargs, line);
@@ -939,7 +954,7 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     SwVal args[16];
     char labels[16][48];
     unsigned n = 0;
-    sw_contextual_args(p, args, &n, line, labels, f, p->funcs, p->function_labels, p->func_count);
+    sw_contextual_args(p, args, &n, line, labels, f, p->funcs, p->function_labels, p->func_count, NULL);
     /* An enum case is a fixed-arity constructor. Prefer an exact payload
      * match to packing one argument into a same-named variadic factory. */
     if (f->variadic && n == 1 && !strcmp(labels[0], "_") && sw_is_enum(p, f->ret_type)) {
@@ -1037,13 +1052,13 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
         char labels[16][48];
         SwStruct *sd = &p->structs[p->types[type_id].ref];
-        sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods);
+        sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods, NULL);
         m = sw_select_method(p, sd->methods, sd->method_labels, sd->nmethods, sd->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, sd->method_labels[m - sd->methods], labels, args, nargs, line);
     } else if (!m->is_getter && !m->is_generic && sw_is_enum(p, type_id)) {
         char labels[16][48];
         SwEnum *en = &p->enums[p->types[type_id].ref];
-        sw_contextual_args(p, args, &nargs, line, labels, m, en->methods, en->method_labels, en->nmethods);
+        sw_contextual_args(p, args, &nargs, line, labels, m, en->methods, en->method_labels, en->nmethods, NULL);
         m = sw_select_method(p, en->methods, en->method_labels, en->nmethods, en->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
     } else if (!m->is_getter && !m->is_generic) {
@@ -1798,7 +1813,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
      * independent declarations and must not enter overload resolution. */
     int count = ac->nmethods;
     while (count && ac->template_id[count - 1]) count--;
-    sw_contextual_args(p, args, nargs, line, labels, m, ac->methods, ac->method_labels, count);
+    sw_contextual_args(p, args, nargs, line, labels, m, ac->methods, ac->method_labels, count, NULL);
     m = sw_select_method(p, ac->methods, ac->method_labels, count, NULL,
                          m, args, *nargs, labels, line);
     mi = (int)(m - ac->methods);
@@ -4477,7 +4492,7 @@ SwVal sw_primary(SwiftParser *p) {
                 if (mi >= 0) {
                     SwVal args[64];
                     unsigned nargs = 0;
-                    sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0);
+                    sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0, NULL);
                     return sw_proto_call(p, pr, &pr->methods[mi], sw_read_var(p, self), args, nargs, line);
                 }
             }
@@ -6900,7 +6915,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 sw_die(line, "protocol method '%s.%s' must be called", pr->name, field);
             SwVal args[64];
             unsigned nargs = 0;
-            sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0);
+            sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0, NULL);
             v = sw_proto_call(p, pr, &pr->methods[mi], v, args, nargs, line);
             continue;
         }

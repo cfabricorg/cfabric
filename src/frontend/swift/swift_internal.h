@@ -866,6 +866,7 @@ int sw_is_actor(SwiftParser *p, int type);
 int sw_is_array(SwiftParser *p, int type);
 int sw_is_range(SwiftParser *p, int type);
 int sw_is_string(SwiftParser *p, int type);
+int sw_inference_pattern(SwiftParser *p, int type);
 int sw_generic_infer_actual(SwiftParser *p, int actual);
 uint32_t sw_ensure_field_arena(SwiftParser *p);
 int sw_optional_aggregate_leaf(SwiftParser *p, int type);
