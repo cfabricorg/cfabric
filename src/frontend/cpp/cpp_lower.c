@@ -19748,8 +19748,9 @@ static bool core_lowered_once[MAX_CORES];
  * before lower_function. Probe with dummy parameter vars (types only)
  * and restore all caller lowering state afterwards. */
 static void deduce_plain_auto_ret(CppFunction *fn) {
-    if (!fn->ret.is_auto || fn->ret.is_decltype_auto || fn->ret.dt_expr ||
-        fn->is_tpl_prototype)
+    bool plain9 = fn->ret.is_auto && !fn->ret.is_decltype_auto && !fn->ret.dt_expr;
+    bool declauto9 = fn->ret.is_decltype_auto && !fn->ret.dt_expr;
+    if ((!plain9 && !declauto9) || fn->is_tpl_prototype)
         return;
     if (!strcmp(fn->name, "main") && fn->ns[0] == '\0') return;
     CppExpr *rex = lambda_first_return_expr(fn->body);
@@ -19779,7 +19780,30 @@ static void deduce_plain_auto_ret(CppFunction *fn) {
         noemit++;
         CppValue pv = lower_expr(rex);
         noemit = saved_noemit7;
-        fn->ret = narrow_literal_type(lambda_strip_ref_type(pv.type), rex);
+        if (plain9) {
+            fn->ret = narrow_literal_type(lambda_strip_ref_type(pv.type), rex);
+        } else {
+            CppType rt9 = narrow_literal_type(pv.type, rex);
+            bool lval9 = pv.lvalue;
+            if (!lval9) {
+                switch (rex->kind) {
+                case CE_IDENT: case CE_SCOPE_IDENT: case CE_MEMBER:
+                case CE_INDEX: case CE_THIS:
+                    lval9 = true;
+                    break;
+                case CE_UN:
+                    if (rex->op == TOP_STAR) lval9 = true;
+                    break;
+                case CE_CALL:
+                    if (pv.type.is_ref) lval9 = true;
+                    break;
+                default:
+                    break;
+                }
+            }
+            if (lval9 && !rt9.is_ref) { rt9.is_ref = 1; rt9.ref_kind = 1; }
+            fn->ret = rt9;
+        }
     }
     (void)pushed_globals;
     nvars = saved_nvars;
