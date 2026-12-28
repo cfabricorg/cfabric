@@ -326,6 +326,13 @@ typedef enum {
     CF_RT_CAP_DM_PROB,         /* P(qubit == 1) from the diagonal */
     CF_RT_CAP_DM_PROB_INDEX,   /* diagonal population of a basis state */
     CF_RT_CAP_DM_PURITY,       /* Tr(rho^2) */
+    CF_RT_CAP_ST_ALLOC,        /* stabilizer simulator: allocate n Clifford qubits (<=64) */
+    CF_RT_CAP_ST_FREE,         /* release a stabilizer handle */
+    CF_RT_CAP_ST_SEED,         /* seed the stabilizer measurement RNG */
+    CF_RT_CAP_ST_GATE1,        /* Clifford 1-qubit gate by code (H X Y Z S SDG) */
+    CF_RT_CAP_ST_GATE2,        /* Clifford 2-qubit gate by code (CX CZ SWAP CY) */
+    CF_RT_CAP_ST_MEASURE,      /* measure qubit in Z/X/Y basis, collapse */
+    CF_RT_CAP_ST_PROB,         /* P(qubit == 1): 0, 1/2 or 1 */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -375,12 +382,14 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_BUF = 21,
        CF_RT_GROUP_Q = 22,
        CF_RT_GROUP_QDM = 23,
-       CF_RT_GROUP_COUNT = 24 };
+       CF_RT_GROUP_STAB = 24,
+       CF_RT_GROUP_COUNT = 25 };
 #else
        CF_RT_GROUP_BUF = 20,
        CF_RT_GROUP_Q = 21,
        CF_RT_GROUP_QDM = 22,
-       CF_RT_GROUP_COUNT = 23 };
+       CF_RT_GROUP_STAB = 23,
+       CF_RT_GROUP_COUNT = 24 };
 #endif
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name

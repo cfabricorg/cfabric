@@ -160,9 +160,32 @@ QASM_ORACLE=/tmp/qasm-go python3 tests/frontends/qasm/oracle_itsubaki.py --itsub
 definitions with `U`/`gphase`/`ctrl @`, `bit m = measure`, boolean `if` blocks)
 with the 3-qubit bit-flip code; it always prints `out=1`.
 
+## Stabilizer backend
+
+A third native runtime group `CF_RT_GROUP_STAB`
+(`src/runtime/q/stab_core.c`, ≤64 qubits) simulates Clifford circuits with an
+Aaronson–Gottesman tableau. Cost is polynomial in the qubit count, so 32- or
+64-qubit Clifford circuits run and sample instantly where the statevector
+would need terabytes.
+
+| Function | Meaning |
+| :--- | :--- |
+| `void *cfrt_st_alloc(i64 n)` / `cfrt_st_free(h)` | 1..64 Clifford qubits |
+| `cfrt_st_seed(u64)` | seed measurement outcomes |
+| `cfrt_st_gate1(h, q, code)` | 0 H, 1 X, 2 Y, 3 Z, 4 S, 5 SDG |
+| `cfrt_st_gate2(h, q0, q1, code)` | 0 CX, 1 CZ, 2 SWAP, 3 CY |
+| `cfrt_st_measure(h, q, basis)` | measure and collapse in basis 0 Z, 1 X, 2 Y; returns 0/1 |
+| `cfrt_st_prob(h, q)` | `P(qubit == 1)`: 0, 0.5 or 1, no collapse |
+
+`examples/q/ghz_stabilizer.c` builds and measures a 32-qubit GHZ state
+(`P = 0.50` for qubit 0 and qubit 31, then all 32 measurements agree). The
+stabilizer runtime has no noise channels and no non-Clifford gates (T, Rx, Ry,
+Rz, arbitrary U3); use the statevector or density-matrix groups for those.
+
 ## Limits
 
-- 24 qubits (256 MB statevector) for `cfrt_q_*`, 10 qubits for `cfrt_dm_*`;
+- 24 qubits (256 MB statevector) for `cfrt_q_*`, 10 qubits for exact
+  density-matrix `cfrt_dm_*`, 64 qubits for Clifford-only `cfrt_st_*`;
   statevector noise is stochastic trajectories
   (`cfrt_q_bitflip`/`phaseflip`/`depolarize`), density-matrix noise is exact
   (`cfrt_dm_*`).

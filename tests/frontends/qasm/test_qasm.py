@@ -454,6 +454,16 @@ measure q;
             return f"exact raw={m1.group(1)} logical={m2.group(1)}"
         case("dm_example", case_density_example)
 
+        def case_stabilizer_example():
+            r = subprocess.run([str(CFABRIC), str(ROOT / "examples" / "q" / "ghz_stabilizer.c")],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            assert "P(qubit 0 = 1) = 0.50, P(qubit 31 = 1) = 0.50" in r.stdout, r.stdout
+            m = re.search(r"all 32 measurements agree: ([01])", r.stdout)
+            assert m, r.stdout
+            return f"32-qubit GHZ, outcome {m.group(1)}"
+        case("stabilizer", case_stabilizer_example)
+
         def case_teleport1():
             qasm_run("teleport1.qasm", """
 qreg q[3]; creg c[2];

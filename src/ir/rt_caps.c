@@ -402,6 +402,25 @@ static const char s_qdm_core_unit[] =
 #include "qdm_core_unit.inc"
 ;
 
+static const char s_stab_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void free(void *);\n";
+
+static const char s_stab_core_unit[] =
+#include "stab_core_unit.inc"
+;
+
 static const char s_hash_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -3100,6 +3119,71 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_QDM,
     },
+    [CF_RT_CAP_ST_ALLOC] = {
+        .name       = "cfrt_st_alloc",
+        .ret_base   = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_I64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary    = "Stabilizer: allocate n Clifford qubits (1..64), NULL otherwise (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STAB,
+        .source     = s_stab_core_unit,
+    },
+    [CF_RT_CAP_ST_FREE] = {
+        .name       = "cfrt_st_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary    = "Stabilizer: release a handle (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STAB,
+    },
+    [CF_RT_CAP_ST_SEED] = {
+        .name       = "cfrt_st_seed",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_U64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary    = "Stabilizer: seed the measurement PRNG (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STAB,
+    },
+    [CF_RT_CAP_ST_GATE1] = {
+        .name       = "cfrt_st_gate1",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_I64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary    = "Stabilizer: Clifford 1-qubit gate (0 H, 1 X, 2 Y, 3 Z, 4 S, 5 SDG) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STAB,
+    },
+    [CF_RT_CAP_ST_GATE2] = {
+        .name       = "cfrt_st_gate2",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_I64, TY_I64 },
+        .param_ptr  = { 1, 0, 0, 0 }, .nparams = 4,
+        .summary    = "Stabilizer: Clifford 2-qubit gate (0 CX, 1 CZ, 2 SWAP, 3 CY) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STAB,
+    },
+    [CF_RT_CAP_ST_MEASURE] = {
+        .name       = "cfrt_st_measure",
+        .ret_base   = TY_I64,
+        .param_base = { TY_VOID, TY_I64, TY_I64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary    = "Stabilizer: measure qubit in basis (0 Z, 1 X, 2 Y), collapse (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STAB,
+    },
+    [CF_RT_CAP_ST_PROB] = {
+        .name       = "cfrt_st_prob",
+        .ret_base   = TY_F64,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Stabilizer: P(qubit == 1) = 0, 0.5 or 1 without collapse (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_STAB,
+    },
     [CF_RT_CAP_UTF8_COUNT] = {
         .name       = "cfrt_utf8_count",
         .ret_base   = TY_U64,
@@ -4340,6 +4424,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_RNG] = s_rng_core_prelude,
     [CF_RT_GROUP_Q] = s_q_core_prelude,
     [CF_RT_GROUP_QDM] = s_qdm_core_prelude,
+    [CF_RT_GROUP_STAB] = s_stab_core_prelude,
     [CF_RT_GROUP_HASH] = s_hash_core_prelude,
     [CF_RT_GROUP_RE] = s_re_core_prelude,
     [CF_RT_GROUP_JSON] = s_json_core_prelude,

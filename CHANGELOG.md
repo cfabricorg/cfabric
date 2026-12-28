@@ -54,7 +54,11 @@ All notable changes to CFabric are recorded here. The format follows
   `cfrt_dm_gate1/u3/gate2`, exact `cfrt_dm_bitflip/phaseflip/depolarize`,
   `cfrt_dm_prob`, `cfrt_dm_prob_index` and `cfrt_dm_purity`;
   `examples/q/bitflip_code_dm.c` matches the exact repetition-code error
-  probabilities and purity.
+  probabilities and purity. New `CF_RT_GROUP_STAB` Clifford stabilizer runtime
+  (`src/runtime/q/stab_core.c`, ≤64 qubits): `cfrt_st_alloc/free/seed`,
+  `cfrt_st_gate1` (H X Y Z S SDG), `cfrt_st_gate2` (CX CZ SWAP CY),
+  `cfrt_st_measure` (Z/X/Y basis) and `cfrt_st_prob`;
+  `examples/q/ghz_stabilizer.c` builds and measures a 32-qubit GHZ state.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

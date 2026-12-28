@@ -1471,6 +1471,102 @@ def case_dm_fresh(tmp):
     return "matches qdm_core.c", "native"
 
 
+def case_st(tmp):
+    """Stabilizer runtime: compare marginals with the statevector backend,
+    check X/Y-basis measurement correlations and 64-qubit bounds."""
+    src = r"""
+#include <stdio.h>
+static void check(const char *tag, void *q, void *st, int n) {
+    int i;
+    double diff = 0.0, d;
+    for (i = 0; i < n; i++) {
+        d = cfrt_q_prob(q, i) - cfrt_st_prob(st, i);
+        if (d < 0) d = -d;
+        if (d > diff) diff = d;
+    }
+    printf("%s %.4f\n", tag, diff);
+}
+int main(void) {
+    void *q = cfrt_q_alloc(4);
+    void *st = cfrt_st_alloc(4);
+    int m0, m1;
+    cfrt_q_gate1(q, 0, 0, 0.0); cfrt_st_gate1(st, 0, 0);
+    check("h0", q, st, 4);
+    cfrt_q_gate1(q, 0, 4, 0.0); cfrt_st_gate1(st, 0, 4);
+    cfrt_q_gate2(q, 0, 1, 0, 0.0); cfrt_st_gate2(st, 0, 1, 0);
+    check("cx", q, st, 4);
+    cfrt_q_gate1(q, 1, 0, 0.0); cfrt_st_gate1(st, 1, 0);
+    cfrt_q_gate2(q, 1, 2, 1, 0.0); cfrt_st_gate2(st, 1, 2, 1);
+    cfrt_q_gate2(q, 2, 3, 3, 0.0); cfrt_st_gate2(st, 2, 3, 2);
+    check("cz_swap", q, st, 4);
+    cfrt_q_gate2(q, 0, 2, 2, 0.0); cfrt_st_gate2(st, 0, 2, 3);
+    cfrt_q_gate1(q, 3, 9, -1.5707963267948966); cfrt_st_gate1(st, 3, 5);
+    cfrt_q_gate1(q, 1, 2, 0.0); cfrt_st_gate1(st, 1, 2);
+    cfrt_q_gate1(q, 2, 0, 0.0); cfrt_st_gate1(st, 2, 0);
+    check("cy_sdg_y_h", q, st, 4);
+    cfrt_q_gate2(q, 3, 0, 0, 0.0); cfrt_st_gate2(st, 3, 0, 0);
+    cfrt_q_gate1(q, 1, 0, 0.0); cfrt_st_gate1(st, 1, 0);
+    cfrt_q_gate2(q, 2, 3, 1, 0.0); cfrt_st_gate2(st, 2, 3, 1);
+    cfrt_q_gate1(q, 0, 4, 0.0); cfrt_st_gate1(st, 0, 4);
+    cfrt_q_gate2(q, 1, 2, 0, 0.0); cfrt_st_gate2(st, 1, 2, 0);
+    cfrt_q_gate1(q, 2, 9, -1.5707963267948966); cfrt_st_gate1(st, 2, 5);
+    check("more", q, st, 4);
+    cfrt_q_free(q);
+    cfrt_st_free(st);
+
+    st = cfrt_st_alloc(1);
+    cfrt_st_gate1(st, 0, 0);
+    cfrt_st_gate1(st, 0, 4);
+    m0 = (int)cfrt_st_measure(st, 0, 2);
+    cfrt_st_free(st);
+    st = cfrt_st_alloc(1);
+    cfrt_st_gate1(st, 0, 0);
+    cfrt_st_gate1(st, 0, 5);
+    m1 = (int)cfrt_st_measure(st, 0, 2);
+    cfrt_st_free(st);
+    printf("ybasis %d %d\n", m0, m1);
+
+    st = cfrt_st_alloc(2);
+    cfrt_st_gate1(st, 0, 0);
+    cfrt_st_gate2(st, 0, 1, 0);
+    m0 = (int)cfrt_st_measure(st, 0, 1);
+    m1 = (int)cfrt_st_measure(st, 1, 1);
+    printf("bellx %d\n", m0 == m1);
+    cfrt_st_free(st);
+
+    st = cfrt_st_alloc(2);
+    cfrt_st_gate1(st, 0, 0);
+    cfrt_st_gate2(st, 0, 1, 0);
+    printf("before %d\n", (int)(cfrt_st_prob(st, 0) * 100.0));
+    m0 = (int)cfrt_st_measure(st, 0, 2);
+    m1 = (int)cfrt_st_measure(st, 1, 2);
+    printf("belly %d\n", m0 != m1);
+    cfrt_st_free(st);
+
+    st = cfrt_st_alloc(64);
+    printf("bounds %d %d %d\n", cfrt_st_alloc(0) == 0, cfrt_st_alloc(65) == 0, st != 0);
+    cfrt_st_free(st);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "st_core")
+    want = ("h0 0.0000\ncx 0.0000\ncz_swap 0.0000\ncy_sdg_y_h 0.0000\nmore 0.0000\n"
+            "ybasis 0 1\nbellx 1\nbefore 50\nbelly 1\nbounds 1 1 1")
+    assert rc == 0 and out == want, f"stab core: rc={rc} out={out!r} want={want!r}"
+    return "tableau gates + X/Y measurement", "native"
+
+
+def case_st_fresh(tmp):
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    out = os.path.join(tmp, "stab_core_unit.inc")
+    source = os.path.join(ROOT, "src", "runtime", "q", "stab_core.c")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert open(out).read() == open(os.path.join(ROOT, "src", "ir", "stab_core_unit.inc")).read(), \
+        "regenerate stab_core_unit.inc with gen_core_unit.py"
+    return "matches stab_core.c", "native"
+
+
 def case_q_fresh(tmp):
     """The generated simulator unit must match src/runtime/q/q_core.c."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
@@ -1580,6 +1676,9 @@ def case_list(tmp):
                  "cfrt_dm_depolarize", "cfrt_dm_prob", "cfrt_dm_prob_index",
                  "cfrt_dm_purity"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
+    for name in ("cfrt_st_alloc", "cfrt_st_free", "cfrt_st_seed", "cfrt_st_gate1",
+                 "cfrt_st_gate2", "cfrt_st_measure", "cfrt_st_prob"):
+        assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     assert re.search(r"^cf_map_insert\s+u64\(void \*, void \*, u64, void \*, void \*\)",
                      r.stdout, re.M), "cf_map_insert must include its old-value output pointer"
@@ -1638,6 +1737,8 @@ CASES = [
     ("q_fresh", case_q_fresh),
     ("dm_core", case_dm),
     ("dm_fresh", case_dm_fresh),
+    ("st_core", case_st),
+    ("st_fresh", case_st_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),
