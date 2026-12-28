@@ -5203,7 +5203,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     int type = -1;
     SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
     if (sw_accept_sym(p, ":")) {
-        if (cd && fi < SW_MAX_FIELDS && p->collecting_declarations && p->lex.t.kind == SW_ID &&
+        if (cd && fi < SW_MAX_CLASS_FIELDS && p->collecting_declarations && p->lex.t.kind == SW_ID &&
             sw_named_type(p, p->lex.t.text) < 0 && strcmp(p->lex.t.text, "any")) {
             SwLexer look = p->lex;
             sw_next(&look);
@@ -5238,10 +5238,10 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                 }
             }
         }
-        if ((ac || (cd && fi < SW_MAX_FIELDS)) && p->lex.t.kind == SW_SYM &&
+        if ((ac || (cd && fi < SW_MAX_CLASS_FIELDS)) && p->lex.t.kind == SW_SYM &&
             sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac ? NULL : &annotation)) {
             if (ac) ac->has_default[fi] = 1;
-            else if (strcmp(cd->deferred_fields[fi].t.text, ":")) cd->default_mask |= 1u << fi;
+            else if (strcmp(cd->deferred_fields[fi].t.text, ":")) cd->default_mask |= UINT64_C(1) << fi;
             return SW_TYPE_INVALID;
         }
         type = sw_parse_type(p);
@@ -5250,7 +5250,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         if (type < 0) sw_die(line, "expected a field type or initializer");
         return type;
     }
-    if (cd && fi == SW_MAX_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
+    if (cd && fi == SW_MAX_CLASS_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
     if (cd && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_DICT) &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         SwLexer look = p->lex;
@@ -5268,7 +5268,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
             p->lex = look;
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
             cd->field_core[fi] = g_cf.core_count++;
-            cd->default_mask |= 1u << fi;
+            cd->default_mask |= UINT64_C(1) << fi;
             return type;
         }
     }
@@ -5276,20 +5276,20 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
                       (ac && p->types[type].kind == SW_T_SET)) && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, "]");
         if (ac) ac->has_default[fi] = 1;
-        if (cd) cd->default_mask |= 1u << fi;
+        if (cd) cd->default_mask |= UINT64_C(1) << fi;
         return type;
     }
     if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "]");
-        if (cd) cd->default_mask |= 1u << fi;
+        if (cd) cd->default_mask |= UINT64_C(1) << fi;
         if (ac) ac->has_default[fi] = 1;
         return type;
     }
     int singleton = ac ? -1 : sw_native_singleton_type(p);
     if (singleton >= 0) {
         if (type >= 0 && type != singleton) sw_die(line, "class field initializer type mismatch");
-        if (cd) cd->default_mask |= 1u << fi;
+        if (cd) cd->default_mask |= UINT64_C(1) << fi;
         return singleton;
     }
     int inferred;
@@ -5372,7 +5372,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
-        cd->default_mask |= 1u << fi;
+        cd->default_mask |= UINT64_C(1) << fi;
         return type;
     } else {
         sw_die(line, "unsupported %s field initializer", ac ? "actor" : "class");
@@ -5382,7 +5382,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         ac->has_default[fi] = 1;
         ac->defaults[fi] = value;
     } else if (cd) {
-        cd->default_mask |= 1u << fi;
+        cd->default_mask |= UINT64_C(1) << fi;
         cd->defaults[fi] = value;
     }
     return inferred;
@@ -5581,13 +5581,13 @@ void sw_class_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            if (cd->nfields == SW_MAX_FIELDS)
+            if (cd->nfields == SW_MAX_CLASS_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);
             int fi = cd->nfields++;
             snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
-            if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= 1u << fi;
+            if (!is_let && sw_is_optional(p, ftype)) cd->default_mask |= UINT64_C(1) << fi;
             cd->fields[fi].private_set = setter == SW_SET_PRIVATE;
             if (setter == SW_SET_FILE) cd->fields[fi].setter_file = sw_source_file(fline);
             cd->deferred_fields[fi].t.line = fline;
@@ -5641,7 +5641,7 @@ void sw_class_def(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
-    if (!cd->has_init && cd->default_mask != (1u << cd->nfields) - 1)
+    if (!cd->has_init && cd->default_mask != (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))
         sw_die(line, "class '%s' requires an explicit init", cd->name);
     p->type_scope = outer;
 }
@@ -6924,7 +6924,7 @@ void sw_class_functions(SwiftParser *p) {
             int fi = sw_class_field_index(cd, field.text);
             if (fi >= 0 && cd->field_core[fi]) {
                 sw_emit_field_expression(p, cd->field_core[fi], cd->fields[fi].type, field.line);
-            } else if (fi >= 0 && sw_is_actor(p, cd->fields[fi].type) && (cd->default_mask & (1u << fi))) {
+            } else if (fi >= 0 && sw_is_actor(p, cd->fields[fi].type) && (cd->default_mask & (UINT64_C(1) << fi))) {
                 if (sw_accept_sym(p, ":")) (void)sw_parse_type(p);
                 sw_expect_sym(p, "=");
                 sw_next(&p->lex);

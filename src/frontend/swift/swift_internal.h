@@ -424,12 +424,12 @@ typedef struct {
     int type_id;
     int nfields;
     int total_nvals;
-    int field_off[SW_MAX_FIELDS];
-    SwField fields[SW_MAX_FIELDS];
-    unsigned default_mask;
-    unsigned field_core[SW_MAX_FIELDS];
-    int64_t defaults[SW_MAX_FIELDS];
-    SwSave deferred_fields[SW_MAX_FIELDS];
+    int field_off[SW_MAX_CLASS_FIELDS];
+    SwField fields[SW_MAX_CLASS_FIELDS];
+    uint64_t default_mask;
+    unsigned field_core[SW_MAX_CLASS_FIELDS];
+    int64_t defaults[SW_MAX_CLASS_FIELDS];
+    SwSave deferred_fields[SW_MAX_CLASS_FIELDS];
     int has_init;
     unsigned equality_core;
     int implicit_deinit;

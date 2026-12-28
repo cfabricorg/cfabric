@@ -1382,7 +1382,7 @@ void sw_actor_discover_instances(SwiftParser *p) {
                 if (look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) {
                     for (int i = 0; i < cd->nfields; i++) {
                         int type = cd->fields[i].type;
-                        if (!(cd->default_mask & (1u << i)) || !sw_is_actor(p, type)) continue;
+                        if (!(cd->default_mask & (UINT64_C(1) << i)) || !sw_is_actor(p, type)) continue;
                         SwActor *child = &p->actors[p->types[type].ref];
                         if (child->has_init && (child->init.default_mask != (1u << child->init.nparams) - 1 ||
                             p->types[child->init.ret_type].kind == SW_T_EFFECT_RESULT))
@@ -1420,7 +1420,7 @@ void sw_actor_discover_instances(SwiftParser *p) {
         SwClass *cd = &p->classes[i];
         for (int j = 0; j < cd->nfields; j++) {
             int type = cd->fields[j].type;
-            if (!(cd->default_mask & (1u << j)) || !sw_is_actor(p, type)) continue;
+            if (!(cd->default_mask & (UINT64_C(1) << j)) || !sw_is_actor(p, type)) continue;
             SwActor *child = &p->actors[p->types[type].ref];
             child->scalar_storage = sw_scalar_actor(p, child);
         }

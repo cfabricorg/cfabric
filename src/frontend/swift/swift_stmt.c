@@ -406,7 +406,7 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
         uint32_t partial = cf_new_label(line);
         uint16_t full = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
                                 sw_read_slot(p->class_init_mask_slot),
-                                sw_const((1u << cd->nfields) - 1), WIRE_NONE, 0);
+                                sw_const((cd->nfields == 64 ? UINT64_MAX : (cd->nfields == 64 ? UINT64_MAX : (UINT64_C(1) << cd->nfields) - 1))), WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, full, WIRE_NONE, WIRE_NONE, partial);
         sw_ref_change(p, cd, sw_read_slot(0), 0, line);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
@@ -423,7 +423,7 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
 static void sw_initialized_field(SwiftParser *p, int index) {
     unsigned slot = p->class_init_mask_slot;
     if (!slot || index < 0) return;
-    sw_write_slot(slot, sw_node(OP_OR, FLAG_PURE, 0, sw_read_slot(slot), sw_const(1u << index), WIRE_NONE, 0));
+    sw_write_slot(slot, sw_node(OP_OR, FLAG_PURE, 0, sw_read_slot(slot), sw_const(UINT64_C(1) << index), WIRE_NONE, 0));
 }
 
 /* Struct returns use a transient global return buffer: the callee stores the

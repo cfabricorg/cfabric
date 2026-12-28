@@ -325,7 +325,7 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
 
 static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int line) {
     for (int i = 0; i < cd->nfields; i++) {
-        if (!(cd->default_mask & (1u << i))) continue;
+        if (!(cd->default_mask & (UINT64_C(1) << i))) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */
         if (!cd->field_core[i] && p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         SwTKind kind = p->types[cd->fields[i].type].kind;
@@ -5731,7 +5731,7 @@ SwVal sw_primary(SwiftParser *p) {
                     uint16_t obj = sw_read_slot(self->slots[0]);
                     SwVal field = sw_class_load_field(p, cd, fi, obj, line);
                     field.lv_mem = !cd->fields[fi].is_let ||
-                        (p->core == &g_cf.cores[cd->init.core] && !(cd->default_mask & (1u << fi)) &&
+                        (p->core == &g_cf.cores[cd->init.core] && !(cd->default_mask & (UINT64_C(1) << fi)) &&
                          p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="));
                     field.lv_base = obj;
                     field.lv_byte_off = cd->field_off[fi] * 8;
