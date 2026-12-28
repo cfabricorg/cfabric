@@ -2583,7 +2583,8 @@ static int sw_dictionary_selector(SwiftParser *p, int line) {
 }
 
 static SwVal sw_dictionary_build(SwiftParser *p, int type, const SwVal *prefix, SwVal input, int stride,
-                                 int offset, int grouping, int unique, int last, int line) {
+                                 int offset, const SwVal *keys, int unique, int last, int line) {
+    int grouping = keys != NULL || offset >= 0;
     int key = p->types[type].ref;
     int arrays = grouping && p->types[type].inner != SW_TYPE_INT;
     int width = grouping ? sw_type_nvals(p, key) + 1 + arrays : stride;
@@ -2605,8 +2606,9 @@ static SwVal sw_dictionary_build(SwiftParser *p, int type, const SwVal *prefix, 
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_sequence_address(p, input, i, stride, line);
-    if (offset) src = sw_array_elem_addr(p, src, sw_const(offset), line);
+    uint16_t src = keys ? sw_sequence_address(p, *keys, i, sw_type_nvals(p, key), line)
+                        : sw_sequence_address(p, input, i, stride, line);
+    if (offset > 0) src = sw_array_elem_addr(p, src, sw_const(offset), line);
     SwVal k = {.type = key, .n = sw_type_nvals(p, key)};
     for (int j = 0; j < k.n; j++)
         k.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
@@ -2687,24 +2689,34 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
     if (input.type < 0 || p->types[input.type].kind != SW_T_VALUE_ARRAY)
         sw_die(line, "Dictionary requires an array of key/value pairs");
     int elem = p->types[input.type].inner;
-    if (!sw_is_struct(p, elem)) sw_die(line, "expected key/value pairs");
-    SwStruct *pair = &p->structs[p->types[elem].ref];
+    SwStruct *pair = sw_is_struct(p, elem) ? &p->structs[p->types[elem].ref] : NULL;
     int key, value, offset = 0, last = 0;
     if (grouping) {
-        /* Fuse a stored key path and mapValues(\.count). No group array
-         * or copy of the input record is needed for a frequency table. */
-        sw_expect_sym(p, ",");
-        sw_expect_word(p, "by");
-        sw_expect_sym(p, ":");
-        sw_expect_sym(p, "\\");
-        sw_expect_sym(p, ".");
-        int field = sw_struct_field_index(pair, p->lex.t.text);
-        if (field < 0) sw_die(line, "expected stored grouping key");
-        key = pair->fields[field].type;
+        SwVal projected;
+        const SwVal *keys = NULL;
+        int trailing = sw_accept_sym(p, ")");
+        if (!trailing) {
+            sw_expect_sym(p, ",");
+            sw_expect_word(p, "by");
+            sw_expect_sym(p, ":");
+        }
+        if (!trailing && sw_accept_sym(p, "\\")) {
+            sw_expect_sym(p, ".");
+            if (!pair) sw_die(line, "expected a struct grouping key path");
+            int field = sw_struct_field_index(pair, p->lex.t.text);
+            if (field < 0) sw_die(line, "expected stored grouping key");
+            key = pair->fields[field].type;
+            offset = pair->field_off[field];
+            sw_next(&p->lex);
+        } else {
+            /* Evaluate a computed key once per element, in source order. */
+            projected = sw_array_transform(p, input, SW_MAP, line);
+            key = sw_collection_element(p, projected.type);
+            keys = &projected;
+        }
+        if (!trailing) sw_expect_sym(p, ")");
+        /* Keep frequency tables free of group arrays and record copies. */
         value = SW_TYPE_INT;
-        offset = pair->field_off[field];
-        sw_next(&p->lex);
-        sw_expect_sym(p, ")");
         SwLexer look = p->lex;
         const char *suffix[] = {".", "mapValues", "(", "\\", ".", "count", ")"};
         unsigned tokens = sizeof(suffix) / sizeof(*suffix);
@@ -2712,27 +2724,28 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
             if (strcmp(look.t.text, suffix[j])) {
                 if (sw_managed_type(p, elem)) sw_die(line, "grouping requires unmanaged elements");
                 value = sw_array_type(p, elem, line);
-                int type = sw_dict_type(p, key, value, line);
-                return sw_dictionary_build(p, type, NULL, input, pair->total_nvals, offset, 1, 0, 0, line);
+                break;
             }
-            if (j + 1 < tokens) sw_next(&look);
+            sw_next(&look);
+            if (j + 1 == tokens) p->lex = look;
         }
-        p->lex = look;
+        int type = sw_dict_type(p, key, value, line);
+        return sw_dictionary_build(p, type, NULL, input, sw_type_nvals(p, elem), offset, keys, 0, 0, line);
     } else {
-        if (!pair->is_tuple || pair->nfields != 2 || sw_managed_type(p, elem))
+        if (!pair || !pair->is_tuple || pair->nfields != 2 || sw_managed_type(p, elem))
             sw_die(line, "expected unmanaged key/value pairs");
         key = pair->fields[0].type;
         value = pair->fields[1].type;
     }
     int type = sw_dict_type(p, key, value, line);
-    if (!unique && !grouping) {
+    if (!unique) {
         sw_expect_sym(p, ",");
         sw_expect_word(p, "uniquingKeysWith");
         sw_expect_sym(p, ":");
         last = sw_dictionary_selector(p, line);
     }
     sw_expect_sym(p, ")");
-    return sw_dictionary_build(p, type, NULL, input, pair->total_nvals, offset, grouping, unique, last, line);
+    return sw_dictionary_build(p, type, NULL, input, pair->total_nvals, -1, NULL, unique, last, line);
 }
 
 SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) {
@@ -2897,7 +2910,7 @@ SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
         int last = sw_dictionary_selector(p, line);
         if (labeled) sw_expect_sym(p, ")");
         int stride = sw_type_nvals(p, t.ref) + sw_type_nvals(p, t.inner);
-        SwVal merged = sw_dictionary_build(p, dict.type, &dict, input, stride, 0, 0, 0, last, line);
+        SwVal merged = sw_dictionary_build(p, dict.type, &dict, input, stride, -1, NULL, 0, last, line);
         if (!mutate) return merged;
         sw_lv_store_value(p, dict, merged, line);
         return sw_void_value();
