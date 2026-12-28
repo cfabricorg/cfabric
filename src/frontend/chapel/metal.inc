@@ -159,9 +159,20 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
     emit(p, "long ch_rows = ch_end / 4;\n"
             "long ch_first = v%d, ch_stride = 4;\n"
             "if (ch_step > ch_rows && ch_step %% ch_rows == 0) {\n"
+            "uint ch_blocks = uint(ch_step) / uint(ch_rows);\n"
+            /* Four neighboring SIMD groups cover sixteen weight rows.
+             * Run all input blocks on these rows before moving to the
+             * next strip. Only permute complete strips. Grid IDs fit in
+             * uint, while input and output offsets stay 64-bit. */
+            "if ((ch_rows & 3) == 0) {\n"
+            "uint ch_strip = uint(ch_first) / 4;\n"
+            "ch_start += (ch_strip %% ch_blocks) * 4;\n"
+            "ch_first = (ch_strip / ch_blocks) * 4 + (uint(ch_first) %% 4);\n"
+            "} else {\n"
             "ch_start += (ch_first / ch_rows) * 4;\n"
             "ch_first %%= ch_rows;\n"
-            "ch_stride = (ch_step / ch_rows) * 4;\n"
+            "}\n"
+            "ch_stride = ch_blocks * 4;\n"
             "}\n"
             "for (long ch_t = ch_start; ch_t < v%d; ch_t += ch_stride) {\n"
             "long ch_live = min(4L, long(v%d) - ch_t);\n", iv, batch->id, batch->id);

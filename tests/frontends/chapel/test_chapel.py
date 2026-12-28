@@ -271,6 +271,8 @@ class Chapel(unittest.TestCase):
         for marker in ("// cf_matrix x w batch cols", "simd_sum(",
                        "+= ch_width", "ch_end + base + r", "ch_t += ch_stride",
                        "ch_first %= ch_rows", "ch_step % ch_rows == 0",
+                       "(ch_rows & 3) == 0", "ch_strip % ch_blocks",
+                       "(ch_strip / ch_blocks) * 4", "ch_stride = ch_blocks * 4",
                        "ch_t * ch_cols", "(ch_t + t) * ch_end", "cf_simdgroup_matrix 8 8 8",
                        "defined(CFABRIC_SIMDGROUP_MATRIX)", "__METAL_VERSION__ >= 310",
                        "simdgroup_float8x8 a0", "simdgroup_bfloat8x8 b0",

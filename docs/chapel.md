@@ -181,8 +181,12 @@ It splits any batch into blocks of four inputs and specializes the last
 block for the live input count. Each weight vector feeds all live inputs.
 For narrow projections the MLX adapter fills up to 1,024 SIMD groups
 with independent input blocks. A grid with a whole multiple of the
-four-row groups divides the batch across those groups. Smaller or
-irregular grids still cover all outputs by stepping through the rows.
+four-row groups divides the batch across those groups. When the weight
+matrix contains whole strips of 16 rows, neighboring threadgroups work
+on successive input blocks for the same strip. This keeps the weights
+local without copying them or changing the FP32 reduction order. Other
+row counts retain the original layout. Smaller or irregular grids still
+cover all outputs by stepping through the rows.
 Other shapes and unaligned pointers use the grid loop. The MLX adapter
 infers both input shapes and returns `[batch, rows]`. The matrix grid
 header requires a matching adapter so older adapters cannot allocate a

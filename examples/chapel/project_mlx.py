@@ -64,7 +64,10 @@ if __name__ == "__main__":
                         (1, 7, 15), (4, 7, 128), (4, 8, 129), (4, 8, 128), (4, 16, 2880),
                         (7, 12, 72), (8, 8, 8), (9, 24, 128), (12, 40, 64),
                         (15, 16, 16), (16, 32, 24), (17, 16, 16), (24, 24, 32),
-                        (32, 48, 128), (16, 15, 32), (16, 32, 33)]:
+                        (32, 48, 128), (16, 15, 32), (16, 32, 33),
+                        # Several 16-row strips, a partial input block and
+                        # a grid too small to cover every input in one pass.
+                        (11, 64, 128), (13, 68, 128), (21, 2048, 32)]:
             x = (mx.arange(b*k) % 7 - 3).astype(mx.float32).reshape(b, k)
             w = (mx.arange(m*k) % 13 - 6).astype(mx.bfloat16).reshape(m, k)
             expected = x @ w.astype(mx.float32).T if b*m*k else mx.zeros((b, m))
