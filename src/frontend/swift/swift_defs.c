@@ -343,6 +343,17 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                                        unsigned nparams, int ret_type, int flat,
                                        unsigned inout_mask, int has_result, int line, SwInitializer *initializer, int expression, int c_callback);
 
+/* Both capture discovery and emission must agree on where the body starts. */
+static int sw_named_closure_parameters(SwLexer scan) {
+    while (scan.t.kind == SW_ID) {
+        sw_next(&scan);
+        if (scan.t.kind == SW_ID && !strcmp(scan.t.text, "in")) return 1;
+        if (scan.t.kind != SW_SYM || strcmp(scan.t.text, ",")) break;
+        sw_next(&scan);
+    }
+    return 0;
+}
+
 /* A noncapturing static closure has stable identity. Its value is the
  * function address, and evaluating the property never runs the body. */
 static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
@@ -368,6 +379,7 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
             width += sw_value_arg_count(sw_type_nvals(p, types[i]));
         }
     } else if (arg >= 0) {
+        SwLexer start = p->lex;
         SwToken open = p->lex.t;
         sw_expect_sym(p, "{");
         if (sw_accept_sym(p, "[")) {
@@ -375,21 +387,41 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
             sw_expect_word(p, "self");
             sw_expect_sym(p, "]");
         }
+        int named = sw_named_closure_parameters(p->lex);
+        SwLexer body = p->lex;
         for (;;) {
-            if (count == 16 || p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(params[0]))
-                sw_die(line, "expected named closure parameters");
-            if (!strcmp(p->lex.t.text, "_")) snprintf(params[count], 48, "__ignored_%d", count);
-            else strcpy(params[count], p->lex.t.text);
-            sw_next(&p->lex);
+            if (count == 16) sw_die(line, "too many closure parameters");
+            if (!named) snprintf(params[count], 48, "$%d", count);
+            else {
+                if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(params[0]))
+                    sw_die(line, "expected named closure parameters");
+                if (!strcmp(p->lex.t.text, "_")) snprintf(params[count], 48, "__ignored_%d", count);
+                else strcpy(params[count], p->lex.t.text);
+                sw_next(&p->lex);
+            }
             SwType part = p->types[arg];
             types[count] = part.kind == SW_T_PARAM_LIST ? part.ref : arg;
             width += sw_value_arg_count(sw_type_nvals(p, types[count++]));
             if (part.kind != SW_T_PARAM_LIST) break;
-            sw_expect_sym(p, ",");
+            if (named) sw_expect_sym(p, ",");
             arg = part.inner;
         }
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))
+        if (named && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in")))
             sw_die(line, "expected 'in' after closure parameters");
+        if (!named) {
+            int depth = 1, shorthand = 0;
+            while (depth && body.t.kind != SW_EOF) {
+                if (body.t.kind == SW_SYM) {
+                    if (!strcmp(body.t.text, "{")) depth++;
+                    if (!strcmp(body.t.text, "}")) depth--;
+                    if (!strcmp(body.t.text, "$")) shorthand = 1;
+                }
+                sw_next(&body);
+            }
+            if (!shorthand) sw_die(line, "expected named closure parameters");
+            /* Re-read the first token following the opening brace. */
+            p->lex = start;
+        }
         p->lex.t = open;
     }
     for (int i = 0; i < p->default_closure_count; i++) {
@@ -2446,7 +2478,7 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     }
     if (local) {
         for (int i = 0; i < local->nparams; i++) shadowed[nparams++] = sw_find_var(p, local->pnames[i]);
-    } else if (p->types[type].ref) {
+    } else if (p->types[type].ref && sw_named_closure_parameters(scan)) {
         while (scan.t.kind == SW_ID && strcmp(scan.t.text, "in")) {
             if (nparams == 16) sw_die(line, "too many closure parameters");
             shadowed[nparams++] = sw_find_var(p, scan.t.text);
@@ -2480,7 +2512,8 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
                 if (count == 16) sw_die(line, "too many closure captures");
                 int scalar = v->n == 1 && (v->type == SW_TYPE_INT || v->type == SW_TYPE_BOOL ||
                                           v->type == SW_TYPE_DOUBLE);
-                if (v != weak && ((v->is_var && !returning && !(updates && scalar)) || v->is_inout ||
+                int writeback = scalar || (v->type >= 0 && p->types[v->type].kind == SW_T_DATA);
+                if (v != weak && ((v->is_var && !returning && !(updates && writeback)) || v->is_inout ||
                     (!capture_mode && sw_managed_type(p, v->type))))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
                 vars[count++] = v;
@@ -2511,10 +2544,15 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
         p->default_closures[index].captures[k].type = v->type;
         p->default_closures[index].captures[k].weak = v == weak;
         if (updates && v->is_var && v != weak) {
-            unsigned j = updates->count++;
+            if (updates->count && updates->base != base)
+                sw_die(line, "multiple mutable callback environments in one call");
             updates->base = base;
-            updates->slots[j] = v->slots[0];
-            updates->offsets[j] = offset * 8;
+            for (int w = 0; w < v->n; w++) {
+                if (updates->count == 16) sw_die(line, "too many mutable capture words");
+                unsigned j = updates->count++;
+                updates->slots[j] = v->slots[w];
+                updates->offsets[j] = (offset + w) * 8;
+            }
             p->default_closures[index].captures[k].mutable = 1;
         }
         SwVal field = sw_copy_aggregate_field(p, sw_read_var(p, v), v->type, line);
@@ -6252,7 +6290,7 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                 local->is_var = p->default_closures[i].captures[k].mutable;
                 if (local->is_var) {
                     local->capture_base = slot - 1;
-                    local->capture_offset = (offset - 1) * 8;
+                    local->capture_offset = (offset - field.n) * 8;
                 }
             }
         }

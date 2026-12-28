@@ -357,8 +357,9 @@ void sw_release_locals(SwiftParser *p, unsigned first, int line) {
         SwVar *v = &p->vars[i];
         if (v->is_defer) sw_run_defer(p, i, line);
         if (v->capture_offset)
-            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_read_slot(v->capture_base), WIRE_NONE,
-                    sw_read_slot(v->slots[0]), v->capture_offset);
+            for (int j = 0; j < v->n; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_read_slot(v->capture_base), WIRE_NONE,
+                        sw_read_slot(v->slots[j]), v->capture_offset + 8 * j);
         if (!p->has_deinit || !v->owns_refs) continue;
         /* Deferred managed optionals have nil storage even on paths
          * that exit before initialization. Only cleanup may read it. */

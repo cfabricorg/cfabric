@@ -147,8 +147,9 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                                int line, char labels[16][48], SwFunc *first, SwFunc *methods,
                                char (*names)[16][48], int count, SwGeneric *generic, SwCaptureUpdates *updates) {
     unsigned n = 0;
-    sw_expect_sym(p, "(");
-    if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
+    int bare = first && methods && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{");
+    if (!bare) sw_expect_sym(p, "(");
+    if (!bare && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
         for (;;) {
             if (n == 64 || (labels && n == 16)) sw_die(line, "too many arguments");
             if (labels) strcpy(labels[n], "_");
@@ -225,17 +226,17 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
             if (!sw_accept_sym(p, ",")) break;
         }
     }
-    sw_expect_sym(p, ")");
+    if (!bare) sw_expect_sym(p, ")");
     /* Match a required trailing callback against the full label list.
      * An already complete call may be followed by an if/guard body. */
     if (first && n < 16 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
-        int callback = -1;
+        int callback = -1, escaping = 0;
         char label[48] = "";
         for (int i = 0; i < count; i++) {
             SwFunc *m = &methods[i];
             if (m->is_getter || m->is_generic || strcmp(first->name, m->name)) continue;
             int positions[16];
-            if (sw_match_labels(m, names[i], labels, n, positions)) {
+            if (!bare && sw_match_labels(m, names[i], labels, n, positions)) {
                 callback = -1;
                 break;
             }
@@ -248,14 +249,16 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 if (callback >= 0 && (callback != type || strcmp(label, labels[n])))
                     sw_die(line, "ambiguous trailing closure for '%s'", first->name);
                 callback = type;
+                escaping |= (m->escaping_mask & (1u << k)) || sw_is_optional(p, m->ptypes[k]);
                 strcpy(label, labels[n]);
                 break;
             }
         }
         if (callback >= 0) {
             strcpy(labels[n], label);
-            args[n++] = sw_closure_value(p, callback, p->lex.t.line);
-        }
+            args[n++] = escaping ? sw_closure_value(p, callback, p->lex.t.line) :
+                                   sw_argument_closure(p, callback, p->lex.t.line, updates);
+        } else if (bare) sw_die(line, "no matching trailing closure for '%s'", first->name);
     }
     *out_n = n;
 }
@@ -1047,7 +1050,7 @@ unsigned sw_value_args(SwiftParser *p, const SwVal *value, uint16_t *args, int l
 }
 
 static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFunc *m,
-                                    SwVal self, SwVal *args, unsigned nargs, int line) {
+                                    SwVal self, SwVal *args, unsigned nargs, SwCaptureUpdates *updates, int line) {
     int type_id = self.type, self_n = self.n;
     if ((int)nargs != m->nparams)
         sw_die(line, "method '%s.%s' expects %d arguments, got %u",
@@ -1068,6 +1071,7 @@ static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFun
     if (!m->is_mutating) {
         SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, borrowed, nborrow,
                                line);
+        if (updates) sw_capture_writeback(updates);
         r = sw_effect_result(p, r, p->try_mode, line);
         if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
         return r;
@@ -1100,6 +1104,7 @@ static SwVal sw_invoke_value_method(SwiftParser *p, const char *type_name, SwFun
     if (self.lv_mem) sw_store_binding(p, self, updated, line);
     else for (int j = 0; j < self_n; j++)
         sw_write_slot(self.lv_var->slots[self.lv_off + j], updated.w[j]);
+    if (updates) sw_capture_writeback(updates);
     out = sw_effect_result(p, out, p->try_mode, line);
     if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
@@ -1110,6 +1115,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     int self_n = sw_type_nvals(p, type_id);
     if (self.n != self_n)
         sw_die(line, "malformed %s self value", type_name);
+    SwCaptureUpdates updates = {0};
     SwVal args[64];
     unsigned nargs = 0;
     if (!strcmp(m->name, "[]") || !strcmp(m->name, "[]=")) {
@@ -1123,19 +1129,19 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     } else if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
         char labels[16][48];
         SwStruct *sd = &p->structs[p->types[type_id].ref];
-        sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods, NULL, NULL);
+        sw_contextual_args(p, args, &nargs, line, labels, m, sd->methods, sd->method_labels, sd->nmethods, NULL, &updates);
         m = sw_select_method(p, sd->methods, sd->method_labels, sd->nmethods, sd->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, sd->method_labels[m - sd->methods], labels, args, nargs, line);
     } else if (!m->is_getter && !m->is_generic && sw_is_enum(p, type_id)) {
         char labels[16][48];
         SwEnum *en = &p->enums[p->types[type_id].ref];
-        sw_contextual_args(p, args, &nargs, line, labels, m, en->methods, en->method_labels, en->nmethods, NULL, NULL);
+        sw_contextual_args(p, args, &nargs, line, labels, m, en->methods, en->method_labels, en->nmethods, NULL, &updates);
         m = sw_select_method(p, en->methods, en->method_labels, en->nmethods, en->name, m, args, nargs, labels, line);
         nargs = sw_labeled_defaults(p, m, en->method_labels[m - en->methods], labels, args, nargs, line);
     } else if (!m->is_getter && !m->is_generic) {
         char labels[16][48];
         sw_contextual_args(p, args, &nargs, line, labels, m, p->builtin_methods,
-                           p->builtin_method_labels, p->builtin_method_count, NULL, NULL);
+                           p->builtin_method_labels, p->builtin_method_count, NULL, &updates);
         m = sw_select_method(p, p->builtin_methods, p->builtin_method_labels, p->builtin_method_count,
                              type_name, m, args, nargs, labels, line);
         char (*expected)[48] = p->builtin_method_labels[m - p->builtin_methods];
@@ -1153,7 +1159,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
             args[nargs++] = (SwVal){.type = SW_TYPE_NIL};
         m = sw_generic_instantiate(p, generic, args, nargs, line);
     }
-    return sw_invoke_value_method(p, type_name, m, self, args, nargs, line);
+    return sw_invoke_value_method(p, type_name, m, self, args, nargs, &updates, line);
 }
 
 
@@ -4068,9 +4074,11 @@ SwVal sw_primary(SwiftParser *p) {
         return value;
     }
     if (sw_accept_sym(p, "$")) {
-        if (p->lex.t.kind != SW_INT || p->lex.t.value > 1)
-            sw_die(line, "expected $0 or $1 in a zip predicate");
-        SwVar *arg = sw_var(p, p->lex.t.value ? "$1" : "$0", line);
+        if (p->lex.t.kind != SW_INT || p->lex.t.value >= 16)
+            sw_die(line, "invalid shorthand closure argument");
+        char parameter[16];
+        snprintf(parameter, sizeof(parameter), "$%d", (int)p->lex.t.value);
+        SwVar *arg = sw_var(p, parameter, line);
         sw_next(&p->lex);
         return sw_read_var(p, arg);
     }
@@ -5230,7 +5238,7 @@ SwVal sw_primary(SwiftParser *p) {
                     int type = method->ptypes[0];
                     if (p->types[type].kind == SW_T_INOUT_CALLBACK || p->types[type].kind == SW_T_CALLBACK) {
                         SwVal arg = sw_closure_value(p, type, line);
-                        return sw_invoke_value_method(p, sd->name, method, sw_read_var(p, self), &arg, 1, line);
+                        return sw_invoke_value_method(p, sd->name, method, sw_read_var(p, self), &arg, 1, NULL, line);
                     }
                 }
             }
@@ -5301,6 +5309,8 @@ SwVal sw_primary(SwiftParser *p) {
                     return field;
                 }
                 int mi = sw_class_method_index(cd, tok.text);
+                if (mi >= 0 && !cd->methods[mi].is_getter && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))
+                    return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
                 if (mi >= 0 && cd->methods[mi].is_getter)
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
             }
@@ -5758,7 +5768,7 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
         }
         if (match) {
             sw_next(&p->lex);
-            return sw_invoke_value_method(p, sd->name, match, sw_read_var(p, receiver), &item, 1, line);
+            return sw_invoke_value_method(p, sd->name, match, sw_read_var(p, receiver), &item, 1, NULL, line);
         }
     }
     SwFunc *f = sw_transform_function(p, &item, 1, line);
@@ -8187,7 +8197,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             if (mi >= 0 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "<") && cd->methods[mi].is_generic)
                 sw_die(line, "explicit generic arguments are not in the S8b subset");
-            if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            if (mi >= 0 && p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "{"))) {
                 if (v.n != 1) sw_die(line, "malformed class value");
                 v = sw_class_call_method(p, cd, &cd->methods[mi], v.w[0], line);
                 continue;
