@@ -35,7 +35,7 @@ static int load_kernel(CfCudaKernel *k, const char *path) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 5) return 1;
+    if (argc != 6) return 1;
     void *driver = dlopen("libcuda.so.1", RTLD_NOW);
     if (!driver) driver = dlopen("libcuda.so", RTLD_NOW);
     if (!driver) return 1;
@@ -88,6 +88,27 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+    CHECK(cf_cuda_unload(&k));
+    /* Exercise every packed word, including negative zero in each lane. */
+    static uint64_t expanded[65536];
+    static const unsigned half[] = {0, 0x3800, 0x3c00, 0x3e00, 0x4000, 0x4200, 0x4400, 0x4600};
+    CHECK(load_kernel(&k, argv[5]));
+    CHECK(alloc_device(&args[0], sizeof(expanded)));
+    CHECK(upload(device_args, args, sizeof(args)));
+    CHECK(cf_cuda_launch_device(&k, device_args, 0, 512, 128, stream));
+    CHECK(stream_sync(stream));
+    CHECK(download(expanded, args[0], sizeof(expanded)));
+    for (unsigned i = 0; i < 65536; i++) {
+        for (unsigned j = 0; j < 4; j++) {
+            unsigned code = (i >> (4*j)) & 15;
+            unsigned want = half[code & 7] | ((code & 8) << 12);
+            if (((expanded[i] >> (16*j)) & 65535) != want) {
+                fprintf(stderr, "E2M1 mismatch at word %04x lane %u\n", i, j);
+                return 1;
+            }
+        }
+    }
+    CHECK(free_device(args[0]));
     CHECK(cf_cuda_unload(&k));
     args[0] = x;
     int dev, major, minor;

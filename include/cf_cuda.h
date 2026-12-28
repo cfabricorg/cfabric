@@ -29,6 +29,9 @@ extern float cf_cuda_uint_as_float(unsigned bits);
 /* Storage is raw IEEE half or bfloat16. Pack puts lo in bits 0..15. */
 extern unsigned short cf_cuda_to_f16(float x);
 extern unsigned short cf_cuda_to_bf16(float x);
+/* Low nibble first. Expand four signed E2M1 codes to four packed IEEE
+ * binary16 values, including negative zero, without a memory lookup. */
+extern unsigned long long cf_cuda_unpack_e2m1x4(unsigned short codes);
 extern float cf_cuda_from_f16(unsigned short x);
 extern float cf_cuda_from_bf16(unsigned short x);
 extern unsigned cf_cuda_pack_f16(float lo, float hi);

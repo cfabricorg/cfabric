@@ -227,6 +227,23 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
                    args[0], name + 3, idx);
         return true;
     }
+    if (count == 1 && !strcmp(name, "unpack_e2m1x4")) {
+        /* All eight magnitudes have a zero low byte in binary16.
+         * PRMT selects a high byte per nibble. The sign bit is inverted
+         * in the table. An unmasked selector returns 1 for positive codes
+         * and the replicated sign of 1 (zero) for negative codes. */
+        gpu_printf("  {\n    .reg .b32 codes, mag, flip, lo, hi;\n"
+                   "    cvt.u32.u64 codes, %%r%u;\n"
+                   "    and.b32 mag, codes, 0x7777;\n"
+                   "    prmt.b32 mag, 0xbebcb880, 0xc6c4c2c0, mag;\n"
+                   "    prmt.b32 flip, 0x01010101, 0x01010101, codes;\n"
+                   "    shl.b32 flip, flip, 7;\n"
+                   "    xor.b32 mag, mag, flip;\n"
+                   "    prmt.b32 lo, mag, 0, 0x1404;\n"
+                   "    prmt.b32 hi, mag, 0, 0x3424;\n"
+                   "    mov.b64 %%r%u, {lo, hi};\n  }\n", args[0], idx);
+        return true;
+    }
     if (count == 1 && !strcmp(name, "load_f32x2")) {
         gpu_printf("  ld.global.b64 %%r%u, [%%r%u];\n", idx, args[0]);
         return true;

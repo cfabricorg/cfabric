@@ -61,6 +61,11 @@ int f(void) {
             for (int i = 0; i < n; ++i) sum += x[i] * __builtin_cfabric_bf16(w[i]);
             y[0] = sum;
         }""", ["ld.global.u16", "shl.b32", "fma.rn.f32", "st.global.u32"]),
+    "e2m1": ("""#include "cf_cuda.h"
+        void f(unsigned long long *out) {
+            unsigned i = __cf_tid();
+            out[i] = cf_cuda_unpack_e2m1x4(i);
+        }""", ["prmt.b32", "st.global.u64"]),
     "float_pair": ("""#include "cf_cuda.h"
         void f(float *x, float *out) {
             unsigned long long pair = cf_cuda_load_f32x2(x + 2 * __cf_tid());
@@ -158,7 +163,8 @@ def test_ptx():
                                   text=True, timeout=60)
             assert wide.returncode == 0 and wide.stdout.strip() == "result=683", (wide.stdout, wide.stderr)
             subprocess.run([probe, Path(temp) / "scale.ptx", Path(temp) / "mma_f16.ptx",
-                            Path(temp) / "mma_bf16.ptx", Path(temp) / "float_pair.ptx"], check=True, timeout=60)
+                            Path(temp) / "mma_bf16.ptx", Path(temp) / "float_pair.ptx",
+                            Path(temp) / "e2m1.ptx"], check=True, timeout=60)
     print("PTX kernels passed:", len(paths), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")
 
 
