@@ -555,6 +555,19 @@ static void sw_contextual_number(SwToken *token, int type) {
     token->kind = SW_DOUBLE;
 }
 
+static int sw_integer_field_type(SwiftParser *p, int type, SwToken token) {
+    if (type < 0) return SW_TYPE_INT;
+    SwTKind kind = p->types[type].kind;
+    if (kind == SW_T_INT32 && (token.value < INT32_MIN || token.value > INT32_MAX))
+        sw_die(token.line, "integer literal overflows Int32");
+    if (kind == SW_T_UINT8 || kind == SW_T_UINT16 || kind == SW_T_UINT32) {
+        uint64_t limit = kind == SW_T_UINT8 ? UINT8_MAX : kind == SW_T_UINT16 ? UINT16_MAX : UINT32_MAX;
+        if ((uint64_t)token.value > limit) sw_die(token.line, "integer literal overflows unsigned type");
+        return type;
+    }
+    return kind == SW_T_UINT64 || kind == SW_T_INT64 || kind == SW_T_INT32 ? type : SW_TYPE_INT;
+}
+
 static void sw_negative_literal(SwiftParser *p, int type) {
     SwToken *t = &p->lex.t;
     if (t->kind == SW_DOUBLE) {
@@ -840,15 +853,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         else {
             literal.kind = SW_INT;
             literal.value = sw_static_integer(p, 6);
-            if (annotation >= 0) {
-                SwTKind k = p->types[annotation].kind;
-                if (k == SW_T_UINT8 || k == SW_T_UINT16 || k == SW_T_UINT32) {
-                    uint64_t limit = k == SW_T_UINT8 ? UINT8_MAX : k == SW_T_UINT16 ? UINT16_MAX : UINT32_MAX;
-                    if ((uint64_t)literal.value > limit)
-                        sw_die(literal.line, "static integer overflows unsigned type");
-                    type = annotation;
-                }
-            }
+            type = sw_integer_field_type(p, annotation, literal);
         }
     } else if (!minus && literal.kind == SW_STR) {
         if (literal.interp) {
@@ -1637,7 +1642,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     } else if (token.kind == SW_INT || token.kind == SW_UINT) {
         if (token.kind == SW_UINT && (type < 0 || p->types[type].kind != SW_T_UINT64))
             sw_die(token.line, "integer literal is too large for Int");
-        inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
+        inferred = sw_integer_field_type(p, type, token);
     } else if (token.kind == SW_STR && !token.interp) {
         inferred = SW_TYPE_STRING;
     } else if (token.kind == SW_ID && (!strcmp(token.text, "true") || !strcmp(token.text, "false"))) {
@@ -5335,7 +5340,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     } else if (p->lex.t.kind == SW_INT || p->lex.t.kind == SW_UINT) {
         if (p->lex.t.kind == SW_UINT && (type < 0 || p->types[type].kind != SW_T_UINT64))
             sw_die(p->lex.t.line, "integer literal is too large for Int");
-        inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
+        inferred = sw_integer_field_type(p, type, p->lex.t);
         value = p->lex.t.value;
         sw_next(&p->lex);
     } else if (p->lex.t.kind == SW_ID &&
