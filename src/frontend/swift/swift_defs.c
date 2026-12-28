@@ -2470,7 +2470,11 @@ void sw_skip_definition(SwiftParser *p) {
 static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared) {
     for (int i = 0; shared && i < p->default_closure_count; i++) {
         if (p->default_closures[i].body.pos != p->lex.pos || p->default_closures[i].type != type ||
-            p->default_closures[i].owner != p->type_scope) continue;
+            p->default_closures[i].owner != p->type_scope ||
+            p->default_closures[i].generic != p->gen_active_generic ||
+            p->default_closures[i].outer != p->type_gen_active ||
+            (p->gen_active_generic >= 0 && memcmp(p->default_closures[i].bindings, p->gen_active_types, sizeof(p->gen_active_types))) ||
+            (p->type_gen_active >= 0 && memcmp(p->default_closures[i].outer_bindings, p->type_gen_active_types, sizeof(p->type_gen_active_types)))) continue;
         sw_skip_block(p);
         return p->default_closures[i].core;
     }
@@ -2480,6 +2484,10 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
     p->default_closures[i].body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->default_closures[i].type = type;
     p->default_closures[i].owner = p->type_scope;
+    p->default_closures[i].generic = p->gen_active_generic;
+    p->default_closures[i].outer = p->type_gen_active;
+    memcpy(p->default_closures[i].bindings, p->gen_active_types, sizeof(p->gen_active_types));
+    memcpy(p->default_closures[i].outer_bindings, p->type_gen_active_types, sizeof(p->type_gen_active_types));
     p->default_closures[i].core = g_cf.core_count++;
     sw_skip_block(p);
     return p->default_closures[i].core;
@@ -2676,7 +2684,10 @@ SwVal sw_return_closure(SwiftParser *p, int type, int line) {
 int sw_emit_default_closures(SwiftParser *p) {
     int first = p->default_closure_emitted;
     SwLexer saved = p->lex;
-    int scope = p->type_scope;
+    int scope = p->type_scope, generic = p->gen_active_generic, outer = p->type_gen_active;
+    int bindings[SW_MAX_GEN_PARAMS], outer_bindings[SW_MAX_GEN_PARAMS];
+    memcpy(bindings, p->gen_active_types, sizeof(bindings));
+    memcpy(outer_bindings, p->type_gen_active_types, sizeof(outer_bindings));
     while (p->default_closure_emitted < p->default_closure_count) {
         int i = p->default_closure_emitted++;
         SwSave body = p->default_closures[i].body;
@@ -2684,10 +2695,18 @@ int sw_emit_default_closures(SwiftParser *p) {
         p->lex.line = body.line;
         p->lex.t = body.t;
         p->type_scope = p->default_closures[i].owner;
+        p->gen_active_generic = p->default_closures[i].generic;
+        p->type_gen_active = p->default_closures[i].outer;
+        memcpy(p->gen_active_types, p->default_closures[i].bindings, sizeof(bindings));
+        memcpy(p->type_gen_active_types, p->default_closures[i].outer_bindings, sizeof(outer_bindings));
         SwStaticLet item = {.owner = p->type_scope, .type = p->default_closures[i].type,
                             .literal = body.t, .init_core = p->default_closures[i].core};
         sw_emit_static_closure(p, &item);
     }
+    p->gen_active_generic = generic;
+    p->type_gen_active = outer;
+    memcpy(p->gen_active_types, bindings, sizeof(bindings));
+    memcpy(p->type_gen_active_types, outer_bindings, sizeof(outer_bindings));
     p->type_scope = scope;
     p->lex = saved;
     return first != p->default_closure_emitted;

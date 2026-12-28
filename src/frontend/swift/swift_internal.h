@@ -609,6 +609,7 @@ typedef struct {
     struct {
         SwSave body;
         int type, owner, count, local_function;
+        int generic, outer, bindings[SW_MAX_GEN_PARAMS], outer_bindings[SW_MAX_GEN_PARAMS];
         unsigned core;
         struct { char name[48]; int type, mutable, weak, transferred; } captures[16];
     } default_closures[SW_MAX_FUNCS];
