@@ -2280,6 +2280,40 @@ static void emit_one_core_rv64(IPCore *core) {
         case OP_CTX_SWITCH:
             rv_ctx_switch(n);
             break;
+        case OP_SYSCALL: {
+            uint32_t nr = load_int_op(n->in0, RV_T0);
+            uint32_t arg = load_int_op(n->in1, RV_T1);
+            rv_mv(RV_T0, nr);
+            rv_mv(RV_T1, arg);
+            rv_mv(13u, RV_T0);     /* a3 = syscall number */
+            rv_mv(RV_A0, RV_T1);   /* a0 = argument */
+            emit32(0x00000073u);   /* ecall */
+            uint32_t rd = dst_int_reg(n, RV_T0);
+            rv_mv(rd, RV_A0);
+            store_int_dst(n, rd);
+            break;
+        }
+        case OP_ENTER_USER: {
+            uint32_t entry = load_int_op(n->in0, RV_T0);
+            uint32_t usp = load_int_op(n->in1, RV_T1);
+            rv_mv(RV_T0, entry);
+            rv_mv(RV_T1, usp);
+            emit32(rv_csr_word(0x341u, RV_T0, 1, 0)); /* csrw mepc, t0 */
+            rv_mov_imm64(RV_T2, 0x1800ULL);            /* MPP = U (clear bits) */
+            emit32(rv_csr_word(0x300u, RV_T2, 3, 0));  /* csrc mstatus, t2 */
+            rv_mov_imm64(RV_T2, 0x80ULL);              /* MPIE = 1 */
+            emit32(rv_csr_word(0x300u, RV_T2, 2, 0));  /* csrs mstatus, t2 */
+            rv_mov_imm64(RV_T2, 0x200000000ULL);       /* UXL = 2 (RV64 user) */
+            emit32(rv_csr_word(0x300u, RV_T2, 2, 0));  /* csrs mstatus, t2 */
+            /* Allow U-mode access via one all-memory NAPOT PMP region. */
+            rv_mov_imm64(RV_T2, 0x3FFFFFFFFFFFFFFFULL);
+            emit32(rv_csr_word(0x3B0u, RV_T2, 1, 0));  /* csrw pmpaddr0, t2 */
+            rv_mov_imm64(RV_T2, 0x1FULL);              /* A=NAPOT, RWX */
+            emit32(rv_csr_word(0x3A0u, RV_T2, 1, 0));  /* csrw pmpcfg0, t2 */
+            rv_mv(RV_SP, RV_T1);                       /* user stack pointer */
+            emit32(0x30200073u);                       /* mret -> U-mode */
+            break;
+        }
         case OP_WFI:
             emit32(0x10500073u); /* wfi */
             break;

@@ -28,6 +28,7 @@ typedef struct mk_task {
     uint32_t state;
     void (*entry)(void);
     uintptr_t ipc_msg;
+    uintptr_t satp;
 } mk_task;
 
 typedef struct mk_endpoint {
@@ -44,6 +45,10 @@ static uint32_t g_quantum;
 static volatile uint32_t g_fault_count;
 static volatile uint32_t g_tick_count;
 static volatile uint32_t g_preempt_count;
+#ifdef CF_MK_HAS_USER
+static volatile uint32_t g_user_faults;
+static uintptr_t g_next_satp;
+#endif
 
 static void mk_task_trampoline(void);
 static void mk_task_exit(void);
@@ -55,6 +60,7 @@ static void sched_init(void) {
         g_tasks[i].state = MK_UNUSED;
         g_tasks[i].entry = 0;
         g_tasks[i].ipc_msg = 0;
+        g_tasks[i].satp = 0;
     }
     g_tasks[0].state = MK_RUNNING;
     g_tasks[0].stack = g_task_stacks[0];
@@ -72,6 +78,12 @@ static int sched_spawn(void (*entry)(void)) {
     t->state = MK_READY;
     t->stack = g_task_stacks[id];
     t->ipc_msg = 0;
+#ifdef CF_MK_HAS_USER
+    t->satp = g_next_satp;
+    g_next_satp = 0;
+#else
+    t->satp = 0;
+#endif
     uintptr_t top = ((uintptr_t)t->stack + MK_STACK_SIZE) & ~(uintptr_t)15;
 #if defined(CF_MK_ARCH_ARM32)
     uintptr_t *frame = (uintptr_t *)(top - 10u * sizeof(uintptr_t));
@@ -111,6 +123,9 @@ static void sched_switch_locked(void) {
     if (old->state == MK_RUNNING) old->state = MK_READY;
     next->state = MK_RUNNING;
     g_current = next;
+#ifdef CF_MK_HAS_USER
+    karch_csr_write(0x180u, next->satp); /* satp; M-mode itself is untranslated */
+#endif
     karch_ctx_switch(&old->sp, next->sp);
 }
 
@@ -126,6 +141,18 @@ static void mk_task_trampoline(void) {
     t->entry();
     mk_task_exit();
 }
+
+#ifdef CF_MK_HAS_USER
+static void sched_prepare_satp(uintptr_t satp) { g_next_satp = satp; }
+
+/* Called from a user trap whose task must not resume (syscall exit / fault).
+ * Never returns: switches to the next ready context on the abandoned stack. */
+static void sched_exit_current_from_trap(void) {
+    g_current->state = MK_DEAD;
+    sched_switch_locked();
+    for (;;) { }
+}
+#endif
 
 static void mk_task_exit(void) {
     uintptr_t flags = hal_irq_save();
@@ -245,6 +272,17 @@ void mk_trap_handler(cf_trap_frame *tf) {
         }
         return;
     }
+#ifdef CF_MK_HAS_USER
+    if (code == 8u) { /* ecall from U-mode */
+        mk_syscall_dispatch(tf);
+        return;
+    }
+    if (((tf->mstatus >> 11) & 3u) == 0u) { /* exception taken from U-mode */
+        g_user_faults++;
+        sched_exit_current_from_trap();
+        return;
+    }
+#endif
     g_fault_count++;
     if (code == 2u || code == 3u) { /* illegal instruction / breakpoint */
         tf->mepc += 4;

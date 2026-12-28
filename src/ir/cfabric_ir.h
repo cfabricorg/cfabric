@@ -701,6 +701,8 @@ enum NetOp {
     OP_CP15_READ,     /* ARM32: imm = cp15 encoding, result = MRC value */
     OP_CP15_WRITE,    /* ARM32: imm = cp15 encoding, in0 = MCR value */
     OP_MRS_CPSR,      /* ARM32: read CPSR */
+    OP_SYSCALL,       /* in0=nr, in1=arg; result = syscall return value */
+    OP_ENTER_USER,    /* in0=entry, in1=user sp; drop to user mode (no return) */
 
     OP_LABEL_ADDR,    /* void * address of label imm */
     OP_JMP_IND,       /* jump to the address in in0 */
@@ -768,7 +770,7 @@ static inline bool cf_op_is_inline_asm(uint8_t op) {
  * pass: they read and write architectural state outside the C memory
  * model and must never be hoisted, duplicated, speculated or reordered. */
 static inline bool cf_op_is_arch_sys(uint8_t op) {
-    return op >= OP_CSR_READ && op <= OP_MRS_CPSR;
+    return op >= OP_CSR_READ && op <= OP_ENTER_USER;
 }
 
 static inline bool cf_op_is_opaque(uint8_t op) {

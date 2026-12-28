@@ -17,7 +17,7 @@ cfabric_arch = "rv64"
 define = "CF_MK_ARCH_RV64"
 qemu = ["qemu-system-riscv64", "-M", "virt", "-bios", "none", "-m", "128M", "-nographic", "-kernel", "{image}"]
 timeout = 30
-expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 30/30"]
+expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 33/33"]
 
 [archs.rv32]
 cfabric_arch = "rv32"

@@ -74,9 +74,9 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-All four targets run 30 checks (`MICROKERNEL PASS 30/30`): the 25 M0
-compiler checks plus trap recovery, timer IRQ, preemptive scheduling and
-blocking endpoint IPC.
+`rv64` runs 33 checks (`MICROKERNEL PASS 33/33`): the 25 M0 compiler checks,
+the 5 M1 kernel checks and 3 M2 user-mode/isolation checks. `rv32`, `arm32`
+and `x64` run 30 checks (M0 + M1).
 
 | Arch | Timer / IRQ source | Trap entry / return |
 | :--- | :--- | :--- |
@@ -112,13 +112,32 @@ M1 adds two features to the C frontend and all four backends:
     faulting instruction).
 
 Additional intrinsics: `karch_cp15_read/write` (ARM32 MRC/MCR p15),
-`karch_cpsr_read` (ARM32 MRS CPSR), `karch_idt_load` (x86-64 `lidt`).
+`karch_cpsr_read` (ARM32 MRS CPSR), `karch_idt_load` (x86-64 `lidt`),
+`karch_syscall(nr, arg)` (rv64 `ecall`) and `karch_enter_user(entry, sp)`
+(rv64 U-mode entry).
 
 The scheduler switches contexts both cooperatively and from the timer trap
 handler; endpoints implement synchronous blocking IPC (two tasks ping-pong
 values 1..20). On ARM32 the vector table is built at runtime in an aligned
 buffer and loaded through `VBAR`; trap handlers read GIC IAR/EOIR and rearm
 CNTP.
+
+## M2 (rv64): user mode, Sv39 and syscalls
+
+`src/core/m2_user.c` builds a fresh Sv39 page table per user task from an
+aligned pool (identity-mapped code and stack pages, everything else
+unmapped), writes `satp` when the scheduler switches to that task, and enters
+U-mode via `karch_enter_user` (clears `mstatus.MPP`, sets `MPIE`/`UXL`,
+installs an all-memory NAPOT PMP entry, `mret`). Syscalls are `ecall` from
+U-mode: `a3` selects `sys_write` (1) or `sys_exit` (2), `a0` is the argument,
+the result returns in `a0`. The trap dispatcher advances `mepc` for ordinary
+syscalls; `sys_exit` and exceptions taken with `MPP == U` mark the task dead
+and switch to the next ready context on the abandoned stack. Timer IRQs
+during U-mode preempt normally, including switching `satp` back and forth.
+
+Checks: `user_syscall`, `user_fault_killed`, `user_after_fault`. The same
+mechanics for `rv32` (Sv32), `arm32` (short descriptors) and `x64` (4-level)
+remain to be implemented.
 
 ## Compiler-checks in the M0 suite
 

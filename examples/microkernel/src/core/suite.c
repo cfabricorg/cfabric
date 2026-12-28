@@ -396,6 +396,9 @@ int suite_run(void) {
 #ifdef CF_MK_HAS_SCHED
     m1_tests();
 #endif
+#ifdef CF_MK_HAS_USER
+    m2_user_tests();
+#endif
     return ktest_summary();
 }
 

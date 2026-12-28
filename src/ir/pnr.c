@@ -279,7 +279,7 @@ static bool op_produces_value(uint8_t op) {
     case OP_WFI:   case OP_POWEROFF:
     case OP_CSR_WRITE: case OP_CSR_SET: case OP_CSR_CLEAR:
     case OP_IRQ_ENABLE: case OP_IRQ_DISABLE: case OP_CTX_SWITCH: case OP_LIDT:
-    case OP_CP15_WRITE:
+    case OP_CP15_WRITE: case OP_ENTER_USER:
     case OP_ATOMIC_FENCE: case OP_COMPILER_BARRIER: case OP_BREAKPOINT: case OP_ASM_FIXED:
         return false;
     default:
@@ -693,7 +693,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 s_last_hot_branch[n->imm] = 0;
             }
             if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND ||
-                n->op == OP_TLS_ADDR || n->op == OP_CTX_SWITCH) {
+                n->op == OP_TLS_ADDR || n->op == OP_CTX_SWITCH || n->op == OP_SYSCALL ||
+                n->op == OP_ENTER_USER) {
                 call_cnt++;
                 core->has_calls = 1;
             }
@@ -1019,7 +1020,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
                 if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND ||
-                    n->op == OP_TLS_ADDR || n->op == OP_CTX_SWITCH) {
+                    n->op == OP_TLS_ADDR || n->op == OP_CTX_SWITCH || n->op == OP_SYSCALL ||
+                    n->op == OP_ENTER_USER) {
                     for (int w = 0; w < PNR_WORDS; w++) {
                         uint64_t bits = cur[w];
                         while (bits) {

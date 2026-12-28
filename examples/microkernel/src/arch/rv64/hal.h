@@ -12,6 +12,7 @@
 #include <cfabric/mmio.h>
 
 #define CF_MK_HAS_SCHED 1
+#define CF_MK_HAS_USER 1
 #define MK_ARCH_NAME "rv64"
 
 #define MK_UART0 0x10000000ULL
@@ -33,6 +34,9 @@ typedef struct {
 } cf_trap_frame;
 
 void mk_trap_handler(cf_trap_frame *tf);
+#ifdef CF_MK_HAS_USER
+void mk_syscall_dispatch(cf_trap_frame *tf);
+#endif
 
 static void __attribute__((interrupt)) hal_trap_entry(cf_trap_frame *tf) {
     mk_trap_handler(tf);

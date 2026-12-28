@@ -25,6 +25,7 @@
 #include "core/console.c"
 #include "core/ktest.c"
 #include "core/sched.c"
+#include "core/m2_user.c"
 #include "core/suite.c"
 
 int kmain(void) {

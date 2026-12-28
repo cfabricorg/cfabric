@@ -12,7 +12,8 @@ examples/microkernel/
   src/core/console.c        # portable formatting over hal_putc()
   src/core/ktest.c          # KTEST PASS/FAIL runner and summary
   src/core/sched.c          # traps, preemptive scheduler, context switch, IPC
-  src/core/suite.c          # M0 pure-C checks + M1 kernel tests
+  src/core/m2_user.c        # rv64: Sv39 user tasks, ecall syscalls, faults
+  src/core/suite.c          # M0 pure-C checks + M1/M2 kernel tests
   src/arch/<arch>/hal.h     # console, traps, timer, exit HAL per architecture
 ```
 
@@ -61,8 +62,10 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
 - **M1 (all four targets)**: `__attribute__((interrupt))` trap entry, timer
   IRQ, preemptive round-robin scheduler, context switch and blocking
   synchronous endpoint IPC.
-- **M2**: user-mode tasks with per-task page tables, syscalls, fault
-  isolation across address spaces.
+- **M2 (rv64 today; other arches still at M1 30/30)**: U-mode tasks with
+  Sv39 per-task page tables, ecall syscalls (`sys_write`, `sys_exit`),
+  timer preemption while in U-mode and page-fault isolation (a faulting user
+  task is killed while the kernel and later tasks continue).
 
 ## Current checks
 
@@ -72,6 +75,11 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
   static locals, struct copy, little-endian union overlay, 2D arrays,
   function pointers, pointer walking, string literals, 64-bit signed/unsigned
   arithmetic and conversions, width conversions, and f32/f64 arithmetic.
+- **M2 (rv64, 3 checks)**: `user_syscall` (U-mode task makes ecall
+  syscalls and exits cleanly while timer preemptions occur), `user_fault_killed`
+  (store to an unmapped user address traps; task killed, kernel survives),
+  `user_after_fault` (a fresh user task with its own page table runs after the
+  fault).
 - **M1 (all targets, 5 checks)**: `trap_recover` (illegal instruction caught,
   PC advanced, execution resumes), `timer_irq` (CLINT / PIT / generic-timer
   interrupts advance a tick counter), `preempt_tasks` (two CPU-bound tasks
@@ -90,6 +98,8 @@ Compiler-provided (no header needed, callable like the `mmio_*` intrinsics):
 | `karch_cp15_read(enc)` / `karch_cp15_write(enc, v)` | ARM32: MRC/MCR p15 (`enc = crn<<8\|crm<<4\|opc2`) |
 | `karch_cpsr_read()` | ARM32: MRS CPSR (used for IRQ save/restore) |
 | `karch_idt_load(desc)` | x86-64: `lidt` a 10-byte IDT descriptor |
+| `karch_syscall(nr, arg)` | rv64: `a3=nr, a0=arg; ecall`, returns `a0` value |
+| `karch_enter_user(entry, sp)` | rv64: clear MPP, set MPIE/UXL, enable PMP, `mret` to U-mode (no return) |
 | `karch_irq_enable()` / `karch_irq_disable()` | enable/disable maskable interrupts on every target |
 | `karch_ctx_switch(&old_sp, new_sp)` | save callee-saved context, switch stacks, resume the new context at its own post-switch point |
 | `__attribute__((interrupt))` | trap entry wrapper: full register frame, C body receives a trap-frame pointer, exception return (`mret` / `iretq` / ARM `subs pc,lr,#4` or `movs pc,lr`) |

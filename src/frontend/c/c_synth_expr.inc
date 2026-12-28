@@ -3961,6 +3961,26 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         uint16_t w = emit_node(OP_MRS_CPSR, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){ w, make_type(TY_U32) };
     }
+    if (cf_str_eq(name, CF_STR_LIT("karch_syscall"))) {
+        if (g_cf.target_arch != ARCH_RV64)
+            cf_die((int)cur_line(), "karch_syscall is currently rv64 only");
+        ExprVal nr = synth_assign();
+        expect_tok(TOK_COMMA, "','");
+        ExprVal arg = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        uint16_t w = emit_node(OP_SYSCALL, 0, 0, nr.wire, arg.wire, WIRE_NONE, 0);
+        return (ExprVal){ w, make_type(TY_U64) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_enter_user"))) {
+        if (g_cf.target_arch != ARCH_RV64)
+            cf_die((int)cur_line(), "karch_enter_user is currently rv64 only");
+        ExprVal entry = synth_assign();
+        expect_tok(TOK_COMMA, "','");
+        ExprVal usp = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        emit_node(OP_ENTER_USER, 0, 0, entry.wire, usp.wire, WIRE_NONE, 0);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
     if (cf_str_eq(name, CF_STR_LIT("karch_idt_load"))) {
         if (g_cf.target_arch != ARCH_X64)
             cf_die((int)cur_line(), "karch_idt_load is x86-64 only");
