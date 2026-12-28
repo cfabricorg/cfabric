@@ -494,6 +494,33 @@ def launch_sequence(tmp, gpu):
                 assert list(x.read(data)) == [4*(i+offset)+6 for i in range(64)]
 
 
+def e4m3(tmp, gpu):
+    source = """#include "cf_cuda.h"
+    void convert(float *out) {
+        unsigned i=__cf_tid();
+        out[i]=cf_cuda_from_e4m3(i);
+    }"""
+    bad = subprocess.run([CF, '--gpu=cuda', '-I'+str(ROOT/'include'), '-e', source,
+                          '-o', tmp/'bad.ptx'], capture_output=True, text=True)
+    assert bad.returncode and 'cf_cuda_from_e4m3 requires --gpu-sm' in bad.stderr
+    for sm in (100, 110, 120):
+        ptx = compile_ptx(tmp/f'e4m3-{sm}.ptx', source, f'--gpu-sm={sm}a')
+        assert 'cvt.rn.f16x2.e4m3x2' in ptx and 'cvt.f32.f16' in ptx
+        if not gpu or gpu.sm != sm or gpu.version < 13000:
+            continue
+        out = (C.c_float * 256)()
+        gpu.run(ptx, [out], [(0, 0)], 2, 128)
+        for i, actual in enumerate(out):
+            if (i & 127) == 127:
+                assert math.isnan(actual), i
+                continue
+            exp, mant = divmod(i & 127, 8)
+            value = (8+mant)*2.**(exp-10) if exp else mant/512.
+            expected = -value if i & 128 else value
+            assert struct.pack('<f', actual) == struct.pack('<f', expected), i
+        print(f'sm_{sm}a E4M3 to FP32 passed all 256 codes')
+
+
 def blackwell(tmp, gpu):
     source = """#include "cf_cuda.h"
     void fp4(unsigned long long *out) {
@@ -1203,6 +1230,7 @@ def test_cuda_tiles():
         candidate_projection(Path(d), gpu)
         verification(Path(d), gpu)
         routing(Path(d), gpu)
+        e4m3(Path(d), gpu)
         blackwell(Path(d), gpu)
         nvfp4_matrix(Path(d), gpu)
         chapel_formats(Path(d), gpu)

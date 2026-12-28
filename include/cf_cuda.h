@@ -42,6 +42,9 @@ extern unsigned long long cf_cuda_unpack_e2m1x4(unsigned short codes);
 /* Architecture-specific Blackwell PTX. Scale all four values by one
  * nonnegative E4M3 block scale. Returns four packed binary16 weights. */
 extern unsigned long long cf_cuda_scaled_e2m1x4(unsigned short codes, unsigned char scale);
+/* Decode a signed E4M3 byte to FP32 on an explicit Blackwell target.
+ * Both 0x7f and 0xff are NaNs. Negative zero keeps its sign. */
+extern float cf_cuda_from_e4m3(unsigned char x);
 extern float cf_cuda_from_f16(unsigned short x);
 extern float cf_cuda_from_bf16(unsigned short x);
 extern unsigned cf_cuda_pack_f16(float lo, float hi);

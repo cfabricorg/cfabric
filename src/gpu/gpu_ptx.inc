@@ -303,6 +303,14 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
     }
     if (count == 1 && !strcmp(name, "uint_as_float")) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", args[0]);
+    } else if (count == 1 && !strcmp(name, "from_e4m3")) {
+        if (!g_cf.gpu_sm)
+            cf_die(0, "GPU/CUDA: cf_cuda_from_e4m3 requires --gpu-sm=100a, 110a or 120a");
+        /* E4M3 values fit exactly in FP16. Only the low byte and the
+         * corresponding low half of the packed conversion are live. */
+        gpu_printf("  {\n    .reg .b16 pair,lo,hi;\n    .reg .b32 halves;\n"
+                   "    cvt.u16.u64 pair, %%r%u;\n    cvt.rn.f16x2.e4m3x2 halves, pair;\n"
+                   "    mov.b32 {lo,hi}, halves;\n    cvt.f32.f16 %%t0, lo;\n  }\n", args[0]);
     } else if (count == 1 && !strcmp(name, "from_bf16")) {
         /* BF16 shares its exponent and high significand bits with FP32. */
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  shl.b32 %%t0, %%t0, 16;\n", args[0]);
