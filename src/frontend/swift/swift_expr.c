@@ -6315,6 +6315,25 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
     return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, sw_read_slot(count)}};
 }
 
+static uint16_t sw_string_cut(SwiftParser *p, SwVal s, uint16_t start, uint16_t count,
+                              int back, int strict, int line) {
+    unsigned cursor = sw_new_slot(p->core), remaining = sw_new_slot(p->core);
+    sw_write_slot(cursor, back ? s.w[1] : start);
+    sw_write_slot(remaining, count);
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t left = sw_read_slot(remaining), pos = sw_read_slot(cursor);
+    sw_node(OP_BRZ, 0, 0, left, WIRE_NONE, WIRE_NONE, done);
+    uint16_t more = back ? sw_compare(CC_LO, start, pos) : sw_compare(CC_LO, pos, s.w[1]);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(cursor, sw_index_step(p, s, pos, back, line));
+    sw_write_slot(remaining, sw_node(OP_SUB, FLAG_PURE, 0, left, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    if (strict) sw_index_check(sw_compare(CC_EQ, sw_read_slot(remaining), sw_const(0)), line);
+    return sw_read_slot(cursor);
+}
+
 static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int line) {
     int indices = p->types[s.type].kind == SW_T_STRING_INDICES;
     uint16_t start = indices ? s.w[2] : sw_const(0);
@@ -6356,20 +6375,8 @@ static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int li
     int drop = field[0] == 'd';
     int back = !strcmp(field, "dropLast") || !strcmp(field, "suffix");
     uint16_t count = sw_slice_count(p, drop, line);
-    unsigned cursor = sw_new_slot(p->core), remaining = sw_new_slot(p->core);
-    sw_write_slot(cursor, back ? s.w[1] : start);
-    sw_write_slot(remaining, count);
-    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-    uint16_t left = sw_read_slot(remaining), pos = sw_read_slot(cursor);
-    sw_node(OP_BRZ, 0, 0, left, WIRE_NONE, WIRE_NONE, done);
-    uint16_t more = back ? sw_compare(CC_LO, start, pos) : sw_compare(CC_LO, pos, s.w[1]);
-    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    sw_write_slot(cursor, sw_index_step(p, s, pos, back, line));
-    sw_write_slot(remaining, sw_node(OP_SUB, FLAG_PURE, 0, left, sw_const(1), WIRE_NONE, 0));
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    pos = sw_read_slot(cursor);
+    uint16_t pos = sw_string_cut(p, s, start, count, back, 0, line);
+
     if (!drop) back = !back;
     if (indices) {
         s.w[back ? 1 : 2] = pos;
@@ -7939,6 +7946,26 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_string_window(p, v, field, line);
             continue;
         }
+        if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
+            (!strcmp(field, "removeFirst") || !strcmp(field, "removeLast"))) {
+            if (!sw_mutable_receiver(p, v)) sw_die(line, "removing a character requires a mutable String");
+            sw_expect_sym(p, "(");
+            int one = sw_accept_sym(p, ")"), back = !strcmp(field, "removeLast");
+            uint16_t zero = sw_const(0), end = v.w[1], cut;
+            SwVal removed = sw_void_value();
+            if (one) {
+                cut = sw_index_step(p, v, back ? end : zero, back, line);
+                removed = sw_string_view(p, v, back ? cut : zero, back ? end : cut, SW_T_CHARACTER, line);
+            } else {
+                uint16_t count = sw_int_wire(p, sw_expr(p, 1), field, line);
+                sw_expect_sym(p, ")");
+                cut = sw_string_cut(p, v, zero, count, back, 1, line);
+            }
+            SwVal rest = sw_string_view(p, v, back ? zero : cut, back ? cut : end, p->types[v.type].kind, line);
+            sw_lv_store_value(p, v, rest, line);
+            v = removed;
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
             (!strcmp(field, "replacingOccurrences") || !strcmp(field, "trimmingCharacters") ||
              !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
@@ -7973,22 +8000,6 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 SwVal prefix = sw_string_concat(p, left, content, line);
                 sw_lv_store_value(p, v, sw_string_concat(p, prefix, right, line), line);
                 v = sw_void_value();
-                continue;
-            }
-            if (!strcmp(field, "removeFirst") || !strcmp(field, "removeLast")) {
-                if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var &&
-                    !(p->in_mutating_method && !strcmp(v.lv_var->name, "self")))))
-                    sw_die(line, "removing a character requires a mutable String");
-                sw_expect_sym(p, "(");
-                sw_expect_sym(p, ")");
-                int back = !strcmp(field, "removeLast");
-                uint16_t zero = sw_const(0), end = v.w[1];
-                uint16_t cut = sw_index_step(p, v, back ? end : zero, back, line);
-                SwVal removed = sw_string_view(p, v, back ? cut : zero, back ? end : cut, SW_T_STRING, line);
-                SwVal rest = sw_string_view(p, v, back ? zero : cut, back ? cut : end, SW_T_STRING, line);
-                sw_lv_store_value(p, v, rest, line);
-                removed.type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
-                v = removed;
                 continue;
             }
             if (!strcmp(field, "startIndex") || !strcmp(field, "endIndex")) {
