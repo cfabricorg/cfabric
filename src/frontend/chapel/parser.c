@@ -89,7 +89,8 @@ static void check_value(Parser *p, Type type, Expr *e) {
     if (e->type <= VOID_TYPE || (type == BOOL) != (e->type == BOOL))
         ch_error(p, e->token, "incompatible value type");
     if (type < e->type && !(type == I32 && e->kind == LITERAL &&
-        e->type == I64 && strtoll(e->token.text, NULL, 10) <= 2147483647))
+        e->type == I64 && strtoll(e->token.text, NULL, 10) >= -2147483648LL &&
+        strtoll(e->token.text, NULL, 10) <= 2147483647))
         ch_error(p, e->token, "narrowing conversion requires an explicit cast");
 }
 
@@ -277,6 +278,8 @@ static Expr *primary(Parser *p) {
         expect(p, ")");
         return node(p, PACKED_LOAD, t, F32, load, NULL);
     }
+    if (s->param)
+        return node(p, LITERAL, s->param->token, s->type, NULL, NULL);
     if (s->type == U16)
         ch_error(p, t, "uint(16) storage requires a packed conversion");
     if (s->procedure) {
@@ -368,18 +371,31 @@ static Domain *named_domain(Parser *p) {
 static bool constant(Expr *e) {
     switch (e->kind) {
     case LITERAL: return true;
-    case VARIABLE: return e->symbol->param != NULL;
     case UNARY: case CAST: return constant(e->left);
     case BINARY: return constant(e->left) && constant(e->right);
     default: return false;
     }
 }
 
-static void declaration(Parser *p, Stmt *s) {
+static const char *setting(Parser *p, Lexeme name) {
+    const char *value = NULL;
+    for (int i = 0; i < p->options->count; i++) {
+        const char *arg = p->options->settings[i];
+        size_t n = strcspn(arg, "=");
+        if (strlen(name.text) != n || strncmp(name.text, arg, n)) continue;
+        if (p->configured[i] || value) ch_error(p, name, "duplicate setting for '%s'", name.text);
+        p->configured[i] = true;
+        value = arg[n] ? arg + n + 1 : "true";
+    }
+    return value;
+}
+
+static void declaration(Parser *p, Stmt *s, bool config) {
     bool immutable = !at(p, "var");
     bool param = at(p, "param");
     pop(p);
     Lexeme name = identifier(p);
+    const char *override = config ? setting(p, name) : NULL;
     typedef struct Name { Lexeme token; struct Name *next; } Name;
     Name *first = NULL, **next = &first;
     while (take(p, ",")) {
@@ -405,7 +421,17 @@ static void declaration(Parser *p, Stmt *s) {
             expect(p, "}");
         } else {
             s->value = expression(p, 1);
+            if (override) {
+                Scanner saved = ch_switch_source(p, override);
+                s->value = expression(p, 1);
+                if (p->token.kind != END) ch_error(p, name, "invalid setting for '%s'", name.text);
+                ch_restore_source(p, saved);
+            }
             if (!type) type = s->value->type;
+            if (param) {
+                if (!constant(s->value)) ch_error(p, name, "expected scalar param expression");
+                s->value = ch_eval(p, s->value, s->value->type);
+            }
             check_value(p, type, s->value);
         }
     } else if (!type || immutable) ch_error(p, name, "expected initializer");
@@ -413,8 +439,8 @@ static void declaration(Parser *p, Stmt *s) {
     s->symbol = bind(p, name, type, immutable);
     s->symbol->domain = shape;
     if (param) {
-        if (shape || !constant(s->value))
-            ch_error(p, name, "expected scalar param expression");
+        if (shape) ch_error(p, name, "expected scalar param expression");
+        if (s->value->type != type) s->value = ch_eval(p, s->value, type);
         s->symbol->param = s->value;
     }
     s->kind = DECL;
@@ -482,7 +508,7 @@ static Stmt *statement(Parser *p) {
         s->body = body(p, take(p, s->kind == IF_STMT ? "then" : "do"));
         if (s->kind == IF_STMT && take(p, "else")) s->other = body(p, true);
     } else {
-        if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s);
+        if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s, false);
         else if (take(p, "writeln")) {
             s->kind = OUTPUT;
             expect(p, "(");
@@ -638,6 +664,14 @@ void ch_parse(Parser *p) {
     ch_scan(p);
     Stmt **fn = &p->functions, **main = &p->main;
     while (p->token.kind != END) {
+        bool config = take(p, "config");
+        if (at(p, "param")) {
+            Stmt decl = {0};
+            declaration(p, &decl, config);
+            expect(p, ";");
+            continue;
+        }
+        if (config) ch_error(p, p->token, "expected config param");
         if (take(p, "use")) {
             if (take(p, "CTypes")) p->ctypes = true;
             else if (take(p, "Math")) p->math = true;
@@ -675,4 +709,7 @@ void ch_parse(Parser *p) {
             main = &(*main)->next;
         }
     }
+    for (int i = 0; i < p->options->count; i++)
+        if (!p->configured[i])
+            ch_error(p, p->token, "unknown config setting '%s'", p->options->settings[i]);
 }

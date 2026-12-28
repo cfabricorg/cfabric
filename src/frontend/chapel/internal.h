@@ -1,6 +1,7 @@
 #ifndef CHAPEL_INTERNAL_H
 #define CHAPEL_INTERNAL_H
 
+#include "chapel.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -63,6 +64,14 @@ struct Stmt {
 
 typedef struct {
     const char *cursor, *line_start;
+    int line;
+    Lexeme token;
+} Scanner;
+
+typedef struct {
+    const ChapelOptions *options;
+    bool configured[CH_MAX_SETTINGS];
+    const char *cursor, *line_start;
     int line, depth, scope, next_id;
     Lexeme token;
     Symbol *symbols, *function, *bf16, *fp16;
@@ -83,6 +92,9 @@ void ch_destroy(Parser *p);
 void ch_error(Parser *p, Lexeme t, const char *fmt, ...)
     __attribute__((noreturn, format(printf, 3, 4)));
 void ch_scan(Parser *p);
+Scanner ch_switch_source(Parser *p, const char *source);
+void ch_restore_source(Parser *p, Scanner saved);
+Expr *ch_eval(Parser *p, Expr *e, Type type);
 void ch_parse(Parser *p);
 void ch_lower(Parser *p);
 

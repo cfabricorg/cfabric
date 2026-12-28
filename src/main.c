@@ -16,6 +16,9 @@
 #include "rt_core.h"
 #include "runtime/pyhost/pyhost_core.h"
 #include "frontend/frontend.h"
+#if CF_FRONTEND_CHAPEL
+#include "frontend/chapel/chapel.h"
+#endif
 #include "frontend/c/c_preprocess.h"
 #include "arch/object.h"
 #include "arch/dwarf.h"
@@ -583,6 +586,36 @@ static bool is_s390x_arch(const char *s, size_t n) {
            (n == 4 && !strncmp(s, "s390", n)) || (n == 7 && !strncmp(s, "systemz", n));
 }
 
+#if CF_FRONTEND_CHAPEL
+/* Only inspect the command line for ambiguous short options. A standalone
+ * -s still belongs to the linker. The link pre-scan and parser must agree
+ * on how many arguments the option consumes, even before --lang. */
+static bool chapel_input(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!strncmp(arg, "--lang=", 7) && strcmp(arg, "--lang=auto"))
+            return cf_frontend_parse(arg + 7) == CF_LANG_CHAPEL;
+        if (!strcmp(arg, "--") || !strcmp(arg, "-e")) break;
+        if (!strcmp(arg, "-o") || !strcmp(arg, "-I") || !strcmp(arg, "-D")) { i++; continue; }
+        if (arg[0] != '-' && cf_frontend_extension(arg) == CF_LANG_CHAPEL) return true;
+    }
+    return false;
+}
+
+static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
+    const char *arg = argv[i];
+    if (strncmp(arg, "-s", 2) || !strncmp(arg, "-std=", 5) ||
+        !strcmp(arg, "-shared") || !strcmp(arg, "-static")) return 0;
+    if (!arg[2] && (i + 1 == argc || argv[i + 1][0] == '-' || !strchr(argv[i + 1], '='))) return 0;
+    if (!chapel_input(argc, argv)) return 0;
+    if (options) {
+        if (options->count == CH_MAX_SETTINGS) cf_die(0, "too many Chapel settings");
+        options->settings[options->count++] = arg[2] ? arg + 2 : argv[i + 1];
+    }
+    return arg[2] ? 1 : 2;
+}
+#endif
+
 static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *link_mode) {
     /* The common one-file forms need no link-option or language scan. */
     if (argc == 2 && argv[1][0] != '-') return is_link_artifact(argv[1]);
@@ -617,6 +650,10 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
         }
         if (!strcmp(arg, "--")) break;
         if (!files && !strcmp(arg, "-M")) return false;
+#if CF_FRONTEND_CHAPEL
+        int consumed = chapel_option(argc, argv, i, NULL);
+        if (consumed) { i += consumed - 1; continue; }
+#endif
         if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--py-pkg-graph") || !strcmp(arg, "--cfg") || !strcmp(arg, "--safe-root") || cf_frontend_option_has_arg(arg)) { i++; continue; }
         if (!strcmp(arg, "-c")) { *compile_only = true; return false; }
         if (!strcmp(arg, "-e")) return false;
@@ -4277,6 +4314,10 @@ static int run_cli(int argc, char **argv) {
             continue;
         }
         if (is_ignored_option(a)) continue;
+#if CF_FRONTEND_CHAPEL
+        int consumed = chapel_option(argc, argv, i, &chapel_options);
+        if (consumed) { i += consumed - 1; continue; }
+#endif
         if (strcmp(a, "-M") == 0) {
             dependency_scan = true;
             g_cf.cli_flags |= CLI_HOSTED_OBJ;

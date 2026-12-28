@@ -1,6 +1,7 @@
 #include "frontend.h"
 #if CF_FRONTEND_CHAPEL
 #include "chapel/chapel.h"
+ChapelOptions chapel_options;
 #endif
 #include "cfabric_ir.h"
 
@@ -145,6 +146,9 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
 }
 
 void cf_frontend_help_topics(void) {
+#if CF_FRONTEND_CHAPEL
+    fprintf(stderr, "  -sNAME=VALUE           Override a Chapel config param at compile time\n");
+#endif
 #if CF_FRONTEND_HOLYC
     fprintf(stderr, "  -std=holyc|holyc-lang  HolyC core or extended syntax (default: holyc-lang)\n");
 #endif
@@ -264,7 +268,7 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_C: cf_compile_pipeline(source); return;
 #endif
 #if CF_FRONTEND_CHAPEL
-    case CF_LANG_CHAPEL: chapel_compile_pipeline(source); return;
+    case CF_LANG_CHAPEL: chapel_compile_pipeline(source, &chapel_options); return;
 #endif
 #if CF_FRONTEND_FAB
     case CF_LANG_FAB: fab_compile_pipeline(source); return;

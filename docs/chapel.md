@@ -37,7 +37,7 @@ select the same frontend. The legacy translator has been removed.
 | Construct | Current limits |
 |---|---|
 | Scalar expressions | Decimal literals, arithmetic, comparisons, logical operators, casts, matching numeric `min` and `max`. Types include `bool`, signed `int` and `real` at 32 or 64 bits. |
-| Declarations | Scoped `var`, `const` and scalar `param` with restricted constant expressions. No param specialization. |
+| Declarations | Scoped `var`, `const` and scalar `param`. Module-level `config param` accepts compile-time overrides. |
 | Procedures | Define before use. Typed scalar arguments, scalar or void returns and scalar C exports. Use module statements or a zero-argument `proc main()`. |
 | Control flow | Blocks, `if`, `while`, `for` and `forall` with braces or single statements. Unit ranges use `..` or `..<`. |
 | Domains | Constant rectangular domains with one or two dimensions. Nonzero origins, empty ranges and tuple iteration are supported. Each extent must fit a signed 32-bit integer. |
@@ -61,6 +61,24 @@ Modules, overloads, general generics, slicing, user-defined iterators,
 `coforall`, synchronization variables, distributed locales and general GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
+
+## Compile-time settings
+
+Use `param` for scalar compile-time constants and `config param` for values
+selected by the build. Declare settings before use, one per declaration.
+The compiler evaluates numeric and Boolean literals, earlier parameters,
+casts, arithmetic, comparisons and logical operators.
+
+```chapel
+config param width = 8;
+param elements = width * 4;
+proc main() { writeln(elements); }
+```
+
+With this code in `size.chpl`, `./cfabric -swidth=16 size.chpl` prints 64.
+Place options before the input path. A Boolean flag such as `-sdebug`
+sets `config param debug = false;` to true. Quote expressions containing
+shell metacharacters. Unknown and duplicate settings are errors.
 
 ## Numerical C interop
 

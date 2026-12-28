@@ -35,6 +35,32 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "385")
 
+    def test_config_params(self):
+        src = """
+            param base = 4;
+            config param width = base * 2;
+            config param debug: bool = false;
+            config param scale = 1.25;
+            param count = width * 3;
+            proc main() {
+                writeln(count); writeln(debug); writeln(scale);
+                { param count = 2; writeln(count); }
+            }"""
+        self.check(src, "24\nfalse\n1.25\n2")
+        self.check(src, "15\ntrue\n-0.5\n2", "-swidth=base+1", "-sdebug", "-s", "scale=-0.5")
+        self.check("param n = 9007199254740993; writeln(n > 9007199254740992);", "true")
+        self.check("config param n: int(32) = 2; writeln(n);", "-3", "-sn=-3")
+        for flags, msg in [
+            (["-sbase=1"], "unknown config"), (["-swidth=1", "-swidth=2"], "duplicate"),
+            (["-sdebug=2"], "incompatible"), (["-swidth=3; writeln(0)"], "invalid setting"),
+            (["-swidth=1/0"], "division by zero"), (["-swidth=9223372036854775807"], "overflow"),
+        ]:
+            result = run(*flags, "--lang=chapel", "-e", src)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(msg, result.stderr)
+        self.reject("proc main() { config param a = 0; }", "config")
+        self.reject("param n = 3; n = 4;", "cannot modify")
+
     def test_scalars(self):
         self.check("""
             proc square(x: int): int { return x * x; }

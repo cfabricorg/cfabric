@@ -264,7 +264,10 @@ static void expr(Parser *p, Expr *e) {
     switch (e->kind) {
     case LITERAL:
         if (e->type == BOOL) emit(p, "%d", !strcmp(text, "true"));
+        else if (e->type == I64 && !strcmp(text, "-9223372036854775808"))
+            emit(p, p->metal ? "(-9223372036854775807L-1)" : "(-9223372036854775807LL-1)");
         else if (e->type == I64) emit(p, "%lld%s", strtoll(text, NULL, 10), p->metal ? "L" : "LL");
+        else if (e->type == F32) emit(p, "%sf", text);
         else emit(p, "%s%s", text, p->metal && e->type == F64 ? "f" : "");
         break;
     case VARIABLE: {
@@ -861,8 +864,8 @@ void ch_lower(Parser *p) {
 
 #include "metal.inc"
 
-void chapel_compile_pipeline(const char *source) {
-    Parser p = {.cursor = source, .line_start = source, .line = 1};
+void chapel_compile_pipeline(const char *source, const ChapelOptions *options) {
+    Parser p = {.options = options, .cursor = source, .line_start = source, .line = 1};
     ch_parse(&p);
     ch_lower(&p);
     Parser metal = {.metal = true, .next_id = p.next_id};

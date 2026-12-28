@@ -114,3 +114,19 @@ void ch_scan(Parser *p) {
     t.text = text;
     p->token = t;
 }
+
+/* Nested sources share the parser's arena and visible bindings. */
+Scanner ch_switch_source(Parser *p, const char *source) {
+    Scanner saved = {p->cursor, p->line_start, p->line, p->token};
+    p->cursor = p->line_start = source;
+    p->line = 1;
+    ch_scan(p);
+    return saved;
+}
+
+void ch_restore_source(Parser *p, Scanner saved) {
+    p->cursor = saved.cursor;
+    p->line_start = saved.line_start;
+    p->line = saved.line;
+    p->token = saved.token;
+}
