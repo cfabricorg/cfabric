@@ -466,6 +466,54 @@ SwVal sw_clock_sleep(SwiftParser *p, int line) {
 }
 
 SwVal sw_current_task(SwiftParser *p, int line) {
+    if (word(p, "detached")) {
+        /* Eager execution has no priority scheduler. A detached operation
+         * runs outside the caller's cancellation deadline. */
+        if (sw_accept_sym(p, "(")) {
+            expect(p, "priority");
+            sw_expect_sym(p, ":");
+            if (!word(p, "nil")) {
+                sw_expect_sym(p, ".");
+                if (!word(p, "high") && !word(p, "medium") && !word(p, "low") &&
+                    !word(p, "userInitiated") && !word(p, "utility") && !word(p, "background"))
+                    sw_die(line, "unknown task priority");
+            }
+            sw_expect_sym(p, ")");
+        }
+        uint16_t key = task_key(p, line);
+        uint16_t saved = current_deadline(p, key, line);
+        bind_deadline(p, key, sw_const(0), line);
+        /* Task locals are dynamically rebound in shared storage. Restore
+         * their declaration defaults while evaluating the detached body. */
+        size_t count = 0;
+        for (int i = 0; i < p->nstatic_lets; i++)
+            if (p->static_lets[i].task_local)
+                count += sw_type_nvals(p, p->static_lets[i].type);
+        uint16_t *outer = count ? malloc(count * sizeof(*outer)) : NULL;
+        if (count && !outer) sw_die(line, "cannot save task locals");
+        size_t at = 0;
+        for (int i = 0; i < p->nstatic_lets; i++) {
+            SwStaticLet *item = &p->static_lets[i];
+            if (!item->task_local) continue;
+            uint16_t base = sw_glob_addr(item->offset);
+            for (int j = 0; j < sw_type_nvals(p, item->type); j++) {
+                outer[at++] = load_word(base, j * 8);
+                store_word(base, j * 8, sw_const(j ? 0 : item->literal.value));
+            }
+        }
+        SwVal task = sw_make_task(p, line);
+        at = 0;
+        for (int i = 0; i < p->nstatic_lets; i++) {
+            SwStaticLet *item = &p->static_lets[i];
+            if (!item->task_local) continue;
+            uint16_t base = sw_glob_addr(item->offset);
+            for (int j = 0; j < sw_type_nvals(p, item->type); j++)
+                store_word(base, j * 8, outer[at++]);
+        }
+        free(outer);
+        bind_deadline(p, key, saved, line);
+        return task;
+    }
     uint16_t deadline = deadline_or_forever(current_deadline(p, task_key(p, line), line));
     if (word(p, "isCancelled"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {expired(p, deadline, line)}};
