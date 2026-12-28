@@ -1,7 +1,9 @@
 /* Native RDNA2 lowering for a group of dense Chapel forall/foreach dots.
  * HSA wave32, 128 threads per group. One 192-byte by-value argument:
- * x, y (u64 device pointers), cols, batch, count, reserved (u32), then
+ * x, y (u64 device pointers), cols, batch, count, input_rows (u32), then
  * up to ten {w: u64, rows: u32, output offset in floats: u32} records.
+ * input_rows packs one 3-bit starting x row per matrix, low first.
+ * Zero shares x across all matrices.
  * Blocks concatenate ceil(rows/4) for each matrix. Shapes are positive
  * and each span fits 32-bit byte offsets. No implicit arguments or LDS. */
 typedef struct { uint32_t words[1024]; unsigned n; } GfxCode;
@@ -140,6 +142,7 @@ static void gfx_projection(GfxCode *c) {
     unsigned found = gfx_branch(c, 0xbf85);
     gfx_word(c, 0x80821002);
     gfx_word(c, 0x80039003);
+    gfx_word(c, 0x900f830f); /* next input row selector */
     gfx_word(c, 0x808e810e);
     gfx_word(c, 0xbf06800e);
     unsigned outside = gfx_branch(c, 0xbf85);
@@ -151,6 +154,13 @@ static void gfx_projection(GfxCode *c) {
     gfx_word(c, 0x80020302);
     gfx_word(c, 0xbf090602);
     unsigned padding = gfx_branch(c, 0xbf85);
+    gfx_word(c, 0xbf06800f); /* shared input fast path */
+    unsigned shared = gfx_branch(c, 0xbf85);
+    gfx_word(c, 0x8710870f); /* s16 = s15 & 7 */
+    gfx_word(c, 0x93100c10); /* x row * cols */
+    gfx_word(c, 0x8f108210);
+    gfx_add_ptr(c, 8, 8, 16);
+    gfx_target(c, shared, c->n);
     gfx_word(c, 0x93030c02);
     gfx_word(c, 0x8f038103);
     gfx_add_ptr(c, 4, 4, 3);
