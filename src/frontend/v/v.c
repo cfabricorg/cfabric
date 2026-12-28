@@ -20436,16 +20436,16 @@ static void layout_fields(VParser *p, VRecord *record) {
                     cf_die(field.line, "V: expected a map field default");
                 save_field_default(&member, start);
                 skip_block(&p->lex);
-            } else if (kind(p) == V_MATCH || kind(p) == V_IF) {
+            } else if (kind(p) == V_MATCH || kind(p) == V_IF || kind(p) == V_CT_IF) {
                 save_field_default(&member, p->lex);
-                bool conditional = kind(p) == V_IF;
+                int alternative = kind(p) == V_CT_IF ? V_CT_ELSE : kind(p) == V_IF ? V_ELSE : 0;
                 do {
                     if (kind(p) != '{') {
                         v_advance(&p->lex);
                         if (!inference_find_block(&p->lex)) cf_die(field.line, "V: expected field default block");
                     }
                     skip_block(&p->lex);
-                } while (conditional && take(p, V_ELSE));
+                } while (alternative && take(p, alternative));
             } else if (sum_type(type) && (kind(p) == V_TRUE || kind(p) == V_FALSE ||
                        kind(p) == V_INTEGER || kind(p) == V_STRING)) {
                 save_field_default(&member, p->lex);
