@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device, check
-from project_cuda import compile_projection, compile_residual
+from project_cuda import ResidualProjection, compile_projection, compile_residual
 
 
 def compile_ptx(path, source, *flags):
@@ -32,15 +32,20 @@ def compile_ptx(path, source, *flags):
     return ptx
 
 
-def session_lifetime():
-    # Check allocation and cleanup even on hosts without a CUDA driver.
+def mock_device():
     cu = Mock()
     for fn in ('cuInit cuDeviceGet cuDeviceComputeCapability cuDriverGetVersion '
                'cuDevicePrimaryCtxRetain cuCtxPushCurrent_v2 cuCtxPopCurrent_v2 '
                'cuMemAlloc_v2 cuMemFree_v2 cuMemcpyHtoD_v2 cuMemcpyDtoH_v2 cuModuleLoadData '
                'cuModuleUnload cuModuleGetFunction cuLaunchKernel cuCtxSynchronize').split():
         getattr(cu, fn).return_value = 0
-    gpu = Device(cu)
+    return Device(cu)
+
+
+def session_lifetime():
+    # Check allocation and cleanup even on hosts without a CUDA driver.
+    gpu = mock_device()
+    cu = gpu.cu
     test = TestCase()
     data = (C.c_int*4)()
     steps = [('kernel', [(0, 0), (1, 0)], 1, 32)]
@@ -70,6 +75,42 @@ def session_lifetime():
     assert cu.cuMemFree_v2.call_count == cu.cuMemAlloc_v2.call_count == 6
     assert cu.cuModuleUnload.call_count == cu.cuModuleLoadData.call_count == 3
     assert cu.cuCtxPopCurrent_v2.call_count == cu.cuCtxPushCurrent_v2.call_count == 2
+
+
+def resident_transfers():
+    gpu = mock_device()
+    cu = gpu.cu
+    test = TestCase()
+    plan = ResidualProjection(gpu, 2, 16, 1, 'BF16', 'SILU', True, True,
+                              'projection', 'apply', 'pack', {}, False, Path('unused'))
+    w, bias = (C.c_uint16*32)(), (C.c_float*2)()
+    x, skip = (C.c_float*16)(), (C.c_float*2)()
+    with plan.resident(w, bias) as run:
+        # Only the packer ran. Its module, input and argument slots are gone.
+        assert cu.cuLaunchKernel.call_count == cu.cuModuleUnload.call_count == 1
+        assert cu.cuMemFree_v2.call_count == 2
+        assert cu.cuMemcpyDtoH_v2.call_count == 0
+        assert cu.cuMemcpyHtoD_v2.call_count == 5  # weights, bias and three argument buffers
+        cu.reset_mock()
+        with test.assertRaisesRegex(RuntimeError, 'upload'):
+            run.launch()
+        run.upload(x, skip)
+        with test.assertRaisesRegex(RuntimeError, 'launch'):
+            run.read()
+        run.launch(3)
+        assert cu.cuLaunchKernel.call_count == 6 and cu.cuCtxSynchronize.call_count == 1
+        assert cu.cuMemcpyDtoH_v2.call_count == 0 and cu.cuMemcpyHtoD_v2.call_count == 2
+        out = run.read()
+        assert run(x, skip, out=out) is out
+        assert cu.cuMemAlloc_v2.call_count == cu.cuModuleLoadData.call_count == 0
+        assert cu.cuMemcpyHtoD_v2.call_count == 4 and cu.cuMemcpyDtoH_v2.call_count == 2
+        with test.assertRaises(TypeError):
+            run.upload(x, (C.c_float*1)())
+        with test.assertRaisesRegex(RuntimeError, 'upload'):
+            run.launch()
+    assert cu.cuMemFree_v2.call_count == 7 and cu.cuModuleUnload.call_count == 2
+    with test.assertRaisesRegex(RuntimeError, 'closed'):
+        run(x, skip)
 
 
 def launch_sequence(tmp, gpu):
@@ -246,6 +287,14 @@ def chapel_tuning(tmp, gpu):
         x = ((C.c_float if features == 'FP32' else C.c_uint16)*cols)(*([one[features]]*cols))
         w = ((C.c_float if weights == 'FP32' else C.c_uint16)*(rows*cols))(*([one[weights]]*(rows*cols)))
         assert list(hit(x, w)) == [cols]*rows
+        with hit.resident(w) as run:
+            w[0] = 0  # Host edits must not change the already uploaded matrix.
+            out = run(x)
+            assert list(out) == [cols]*rows
+            x[0] = 0
+            run.upload(x)
+            run.launch(3)
+            assert run.read(out) is out and list(out) == [cols-1]*rows
     print('Chapel device-specific tuning, cached launches and format checks passed')
 
 
@@ -284,12 +333,22 @@ def chapel_fusion_tuning(tmp, gpu):
         x = (C.c_float*(batch*cols))(*((i%5-2)/4 for i in range(batch*cols)))
         bias = (C.c_float*rows)(*((i%5-2)/8 for i in range(rows)))
         skip = (C.c_float*(rows*batch))(*((i%7-3)/16 for i in range(rows*batch)))
-        y = plan(x, plan.prepare_weights(w), bias if add_bias else None, skip if add_skip else None)
+        prepared = plan.prepare_weights(w)
+        y = plan(x, prepared, bias if add_bias else None, skip if add_skip else None)
         for i, value in enumerate(y):
             t, r = divmod(i, rows)
             z = x[t*cols+r%cols] + (bias[r] if add_bias else 0) + (skip[i] if add_skip else 0)
             ref = max(0., z) if kind == 'RELU' else z/(1+math.exp(-z))
             assert math.isclose(value, ref, rel_tol=2e-6, abs_tol=1e-7), (args, i, value, ref)
+        other = (C.c_float*len(x))(*(-v for v in x))
+        residual = (C.c_float*len(skip))(*(v+1 for v in skip)) if add_skip else None
+        expected = plan(other, prepared, bias if add_bias else None, residual)
+        with plan.resident(w, bias if add_bias else None) as run:
+            out = run(x, skip if add_skip else None)
+            assert bytes(out) == bytes(y)
+            run.upload(other, residual)
+            run.launch(2)
+            assert run.read(out) is out and bytes(out) == bytes(expected)
     print('Chapel fused and separate activation tuning, cached launches and weight layouts passed')
 
 
@@ -511,6 +570,7 @@ def verification(tmp, gpu):
 
 def test_cuda_tiles():
     session_lifetime()
+    resident_transfers()
     try:
         cu = C.CDLL('libcuda.so.1')
     except OSError:

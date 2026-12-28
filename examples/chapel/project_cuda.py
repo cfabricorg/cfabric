@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tune a Chapel vector or residual projection for a CUDA device and an exact shape."""
 import argparse
+from contextlib import contextmanager
 import ctypes as C
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
@@ -57,6 +58,49 @@ def _slots(rows, cols):
     return [(0, 0), (1, 0), (2, 0), rows, cols]
 
 
+def _check_array(name, value, dtype, count):
+    if not isinstance(value, dtype*count):
+        raise TypeError(f'expected {name} to be a ctypes array of {count} {dtype.__name__} elements')
+
+
+class ResidentProjection:
+    """A projection bound to device storage for the lifetime of a resident block."""
+
+    def __init__(self, launch, x, y, skip=None):
+        self._launch = launch
+        self._x, self._y, self._skip = x, y, skip
+        self._ready = self._result = False
+
+    def upload(self, x, skip=None):
+        """Replace the dynamic inputs without uploading weights or bias again."""
+        self._ready = self._result = False
+        if self._skip is None and skip is not None:
+            raise TypeError('this projection takes no skip input')
+        self._x.write(x)
+        if self._skip is not None:
+            self._skip.write(skip)
+        self._ready = True
+
+    def launch(self, count=1):
+        """Run with the current inputs, keeping the final output on the device."""
+        if not self._ready:
+            raise RuntimeError('upload inputs before launching the projection')
+        self._result = False
+        self._launch(count)
+        self._result = True
+
+    def read(self, out=None):
+        """Read the most recent result, optionally reusing a host array."""
+        if not self._result:
+            raise RuntimeError('launch the projection before reading its result')
+        return self._y.read(self._y.dtype() if out is None else out)
+
+    def __call__(self, x, skip=None, *, out=None):
+        self.upload(x, skip)
+        self.launch()
+        return self.read(out)
+
+
 @dataclass(frozen=True)
 class Projection:
     gpu: Device
@@ -75,16 +119,22 @@ class Projection:
     def blocks(self):
         return _blocks(self.rows, LANES[self.schedule], self.threads)
 
+    @contextmanager
+    def resident(self, w):
+        """Upload vector projection weights once and reuse input and output buffers."""
+        _check_array('w', w, TYPES[self.weights], self.rows*self.cols)
+        with self.gpu.session() as session:
+            x = session.empty(TYPES[self.features]*self.cols)
+            y = session.empty(C.c_float*self.rows)
+            step = (self.ptx, _slots(self.rows, self.cols), self.blocks, self.threads)
+            launch = session.prepare([step], [x, session.upload(w), y])
+            yield ResidentProjection(launch, x, y)
+
     def __call__(self, x, w):
         """Accept flat ctypes arrays with packed uint16 bits for 16-bit formats."""
-        for value, fmt, count in ((x, self.features, self.cols),
-                                  (w, self.weights, self.rows*self.cols)):
-            if not isinstance(value, TYPES[fmt]*count):
-                raise TypeError(f'expected a ctypes array of {count} {fmt} elements')
-        y = (C.c_float*self.rows)()
-        self.gpu.run(self.ptx, [x, w, y], _slots(self.rows, self.cols),
-                     self.blocks, self.threads, readback=[2])
-        return y
+        _check_array('x', x, TYPES[self.features], self.cols)
+        with self.resident(w) as run:
+            return run(x)
 
 
 def _time_batch(launch, repeats):
@@ -137,19 +187,23 @@ def _pack_grid(words):
     return _blocks(words//8, 1, MATRIX_THREADS), MATRIX_THREADS
 
 
+def _pack_step(pack, rows, cols):
+    return pack, [(0, 0), (1, 0), rows, cols], *_pack_grid(_weight_count(rows, cols, True))
+
+
 def _prepare_weights(gpu, pack, w, rows, cols, repeat=None):
-    if not isinstance(w, C.c_uint16*(rows*cols)):
-        raise TypeError(f'expected {rows*cols} row-major uint16 weights')
+    _check_array('w', w, C.c_uint16, rows*cols)
     if not pack:
         return w
     packed = (C.c_uint16*_weight_count(rows, cols, True))()
-    gpu.run(pack, [w, packed], [(0, 0), (1, 0), rows, cols], *_pack_grid(len(packed)),
-            repeat=repeat, readback=[1])
+    gpu.run_sequence([_pack_step(pack, rows, cols)], [w, packed], repeat=repeat, readback=[1])
     return packed
 
 
-def _residual_steps(rows, cols, batch, projection, apply=None):
-    slots = [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), rows, cols, batch]
+def _residual_steps(rows, cols, batch, projection, apply=None, *, use_bias=True, use_residual=True):
+    # Disabled additions never dereference their argument slots.
+    slots = [(0, 0), (1, 0), (2, 0) if use_bias else 0, (3, 0) if use_residual else 0,
+             (4, 0), rows, cols, batch]
     # Each projection warp owns 16 rows. The activation uses one thread per output.
     steps = [(projection, slots, _blocks(rows, 2, MATRIX_THREADS), MATRIX_THREADS)]
     if apply:
@@ -386,29 +440,45 @@ class ResidualProjection:
 
     @property
     def steps(self):
-        return _residual_steps(self.rows, self.cols, self.batch, self.ptx, self.activation_ptx)
+        return _residual_steps(self.rows, self.cols, self.batch, self.ptx, self.activation_ptx,
+                               use_bias=self.use_bias, use_residual=self.use_residual)
 
     def prepare_weights(self, w):
         """Convert flat row-major uint16 weights once for reuse with this layout."""
         return _prepare_weights(self.gpu, self.pack_ptx, w, self.rows, self.cols)
 
+    @contextmanager
+    def resident(self, w, bias=None, *, prepared=False):
+        """Bind row-major weights, or the result of prepare_weights with prepared=True."""
+        if type(prepared) is not bool:
+            raise TypeError('prepared must be a boolean')
+        _check_array('w', w, C.c_uint16, _weight_count(self.rows, self.cols, self.packed and prepared))
+        if self.use_bias:
+            _check_array('bias', bias, C.c_float, self.rows)
+        with self.gpu.session() as session:
+            if self.packed and not prepared:
+                weights = session.empty(C.c_uint16*_weight_count(self.rows, self.cols, True))
+                # Only the packed destination survives setup. Avoid a host round trip.
+                with self.gpu.session() as setup:
+                    step = _pack_step(self.pack_ptx, self.rows, self.cols)
+                    pack = setup.prepare([step], [setup.upload(w), weights])
+                    pack()
+            else:
+                weights = session.upload(w)
+            x = session.empty(C.c_float*(self.batch*self.cols))
+            y = session.empty(C.c_float*(self.batch*self.rows))
+            device_bias = session.upload(bias) if self.use_bias else None
+            skip = session.empty(y.dtype) if self.use_residual else None
+            launch = session.prepare(self.steps, [x, weights, device_bias, skip, y])
+            yield ResidentProjection(launch, x, y, skip)
+
     def __call__(self, x, w, bias=None, skip=None):
         """Run the selected launch sequence with prepared weights and flat FP32 arrays."""
-        n = self.rows*self.batch
-        if not self.use_bias:
-            bias = (C.c_float*1)()
-        if not self.use_residual:
-            skip = (C.c_float*1)()
-        for name, value, dtype, count in (
-                ('x', x, C.c_float, self.batch*self.cols),
-                ('w', w, C.c_uint16, _weight_count(self.rows, self.cols, self.packed)),
-                ('bias', bias, C.c_float, self.rows if self.use_bias else 1),
-                ('skip', skip, C.c_float, n if self.use_residual else 1)):
-            if not isinstance(value, dtype*count):
-                raise TypeError(f'expected {name} to be a ctypes array of {count} {dtype.__name__} elements')
-        y = (C.c_float*n)()
-        self.gpu.run_sequence(self.steps, [x, w, bias, skip, y], readback=[4])
-        return y
+        _check_array('x', x, C.c_float, self.batch*self.cols)
+        if self.use_residual:
+            _check_array('skip', skip, C.c_float, self.batch*self.rows)
+        with self.resident(w, bias, prepared=True) as run:
+            return run(x, skip if self.use_residual else None)
 
 
 def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False, weight_uses=None,
