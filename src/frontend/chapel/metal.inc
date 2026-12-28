@@ -8,6 +8,49 @@ static bool metal_expr(Expr *e) {
            metal_expr(e->left) && metal_expr(e->right);
 }
 
+/* Reuse each input vector across four adjacent rows. Preserve the
+ * per-row SIMD reduction order and the original scalar epilogue. */
+static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
+    Stmt *base = loop->body, *dot = base->next;
+    if (!dot || (dot != store && dot->next != store) || dot->value->kind != REDUCE ||
+        !metal_dot_shape(dot->value) || dot->value->right->kind != VARIABLE) return;
+    Expr *sum = dot->value, *mul = base->value, *w = sum->left->right;
+    if (w->kind == PACKED_LOAD) w = w->left;
+    Symbol *cols = sum->right->symbol;
+    if (mul->kind != BINARY || strcmp(mul->token.text, "*") ||
+        mul->left->kind != VARIABLE || mul->left->symbol != loop->symbol ||
+        mul->right->kind != VARIABLE || mul->right->symbol != cols ||
+        w->left->left->symbol != base->symbol ||
+        (dot != store && (store->value->kind == REDUCE || uses_symbol(store->value, base->symbol))))
+        return;
+
+    emit(p, "// cf_row_tile 4 %s\n", cols->name.text);
+    int row = loop->symbol->id;
+    emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & 3) == 0 && "
+            "v%d > 0 && (v%d & 3) == 0) {\n", cols->id, cols->id);
+    emit(p, "uint ch_cols = uint(v%d) / 4;\n", cols->id);
+    emit(p, "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n", row);
+    emit(p, "v%d = tile * 4;\nlong v%d = v%d * v%d;\n", row, base->symbol->id, row, cols->id);
+    metal_vectors(p, sum);
+    emit(p, "float ch_acc[4] = {0};\n"
+            "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
+            "float4 ch_input = float4(ch_x[k]);\n"
+            "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
+            "uint j = k + r * ch_cols;\n"
+            "ch_acc[r] += dot(ch_input, %s);\n}\n}\n", metal_weight(sum));
+    emit(p, "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
+            "v%d = tile * 4 + r;\nfloat ch_sum = simd_sum(ch_acc[r]);\n", row);
+    if (dot == store) {
+        emit(p, "if (ch_lane == 0) ");
+        expr(p, store->target);
+        emit(p, " = ch_sum;\n");
+    } else {
+        emit(p, "float v%d = ch_sum;\n", dot->symbol->id);
+        lower_statements(p, store, store);
+    }
+    emit(p, "}\n}\nreturn;\n}\n");
+}
+
 static void metal_grid(Parser *p, Stmt *entry) {
     Stmt *loop = entry->body, *store = simd_store(loop);
     Symbol *params = entry->symbol->params;
@@ -51,6 +94,7 @@ static void metal_grid(Parser *p, Stmt *entry) {
                 "if (cf_simd == 32 && ((cf_group | cf_grid_threads) & 31) == 0) {\n"
                 "ch_width = 32; ch_lane = cf_tid & 31; ch_step >>= 5; v%d >>= 5;\n}\n", iv);
     }
+    if (store) metal_row_tile(p, loop, store);
     emit(p, "while (v%d < ch_end) {\n", iv);
     lower_statements(p, loop->body, store);
     emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n", iv, iv);

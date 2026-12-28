@@ -137,6 +137,18 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 /tmp/project-hip /tmp/project.hip
 ```
 
+### Metal projection scheduling
+
+For dense FP32 inputs and FP32, BF16 or FP16 weights, a SIMD group can
+compute four adjacent rows with a single load of each four-element input
+vector. The compiler recognizes `base = row * cols` and a reduction over
+`x[i] * w[base + i]`, including packed weight conversions. The generated
+`// cf_row_tile` annotation lets the MLX adapter reduce the launch size
+when both dimensions are multiples of four. Other shapes use the grid
+loop with one row per SIMD group or one row per thread. Strided views
+keep their original indexing. As with other parallel reductions, floating
+point rounding can differ from a serial dot product.
+
 ### MLX bindings and strided inputs
 
 On Apple silicon with MLX installed, run the [examples](../examples/chapel/project_mlx.py)

@@ -241,6 +241,18 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0, bad)
 
+    def test_metal_vector_dot(self):
+        for fmt in ("", "_bf16", "_fp16"):
+            src = ROOT / f"examples/chapel/project{fmt}.chpl"
+            result = run("--gpu=metal", "--gpu-auto-loop", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for op in ("// cf_row_tile 4 cols", "ch_acc[4]", "packed_float4", "dot(float4(", "& 3) == 0", "+= ch_width", "simd_sum("):
+                self.assertIn(op, result.stdout)
+            stride = src.read_text().replace("base + i", "base + i * 2")
+            result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", stride)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("dot(float4(", result.stdout)
+
     def test_packed_rows(self):
         for fmt, convert in (("fp16", "cvt.f32.f16"), ("bf16", "shl.b32")):
             src = ROOT / f"examples/chapel/project_{fmt}.chpl"

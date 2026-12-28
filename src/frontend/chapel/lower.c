@@ -103,6 +103,52 @@ static bool contiguous_dot(Parser *p, Expr *sum, int id) {
     return true;
 }
 
+/* One SIMD group per contiguous row. Packed vector loads require only
+ * element alignment, so a sliced pointer or odd row offset remains valid. */
+static bool metal_dot_shape(Expr *sum) {
+    if (!sum->right || sum->right->type != I32 || sum->type != F32) return false;
+    Expr *product = sum->left;
+    if (product->kind != BINARY || strcmp(product->token.text, "*")) return false;
+    Expr *x = product->left, *w = product->right;
+    bool packed = w->kind == PACKED_LOAD;
+    if (packed) w = w->left;
+    if (x->kind != INDEX || x->symbol->view || x->symbol->domain || x->type != F32 ||
+        w->kind != INDEX || w->symbol->view || w->symbol->domain || (!packed && w->type != F32) ||
+        x->left->kind != VARIABLE || x->left->symbol != sum->symbol) return false;
+    Expr *index = w->left;
+    if (index->kind != BINARY || strcmp(index->token.text, "+") ||
+        index->left->kind != VARIABLE || index->left->symbol == sum->symbol ||
+        index->right->kind != VARIABLE || index->right->symbol != sum->symbol) return false;
+    return true;
+}
+
+static void metal_vectors(Parser *p, Expr *sum) {
+    Expr *x = sum->left->left, *w = sum->left->right;
+    bool packed = w->kind == PACKED_LOAD;
+    if (packed) w = w->left;
+    emit(p, "device const packed_float4 *ch_x = (device const packed_float4 *)v%d;\n", x->symbol->id);
+    const char *type = packed ? "packed_ushort4" : "packed_float4";
+    emit(p, "device const %s *ch_w = (device const %s *)(v%d + v%d);\n",
+         type, type, w->symbol->id, w->left->left->symbol->id);
+}
+
+static const char *metal_weight(Expr *sum) {
+    Expr *w = sum->left->right;
+    if (w->kind != PACKED_LOAD) return "float4(ch_w[j])";
+    return !strcmp(w->token.text, "__builtin_cfabric_fp16") ?
+        "float4(as_type<half4>(ushort4(ch_w[j])))" : "as_type<float4>(uint4(ch_w[j]) << 16)";
+}
+
+static bool metal_dot(Parser *p, Expr *sum, int id) {
+    if (!p->metal || !metal_dot_shape(sum)) return false;
+    emit(p, "if (ch_width == 32 && count%d > 0 && (count%d & 3) == 0) {\n", id, id);
+    metal_vectors(p, sum);
+    emit(p, "for (uint j = uint(ch_lane); j < uint(count%d) / 4; j += 32) {\n", id);
+    const char *weight = metal_weight(sum);
+    emit(p, "v%d += dot(float4(ch_x[j]), %s);\n}\n} else {\n", id, weight);
+    return true;
+}
+
 /* Reduce over flat storage without materializing the promoted expression. */
 static void reduction(Parser *p, Expr *e, int id, bool warp) {
     emit(p, "%s v%d = 0;\n", ctype(p, e->type), id);
@@ -113,7 +159,7 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
         emit(p, "%s count%d = ", ctype(p, e->right->type), id);
         expr(p, e->right);
         emit(p, ";\n");
-        specialized = contiguous_dot(p, e, id);
+        specialized = (warp && metal_dot(p, e, id)) || contiguous_dot(p, e, id);
         /* A final warp stride can cross INT64_MAX. Keep the counter
          * unsigned, but expose a signed Chapel index inside the body. */
         if (warp && e->right->type == I64 && (e->right->kind != LITERAL ||

@@ -22,6 +22,7 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
         raise ValueError("expected a structured Chapel Metal grid")
     extent, lanes = grid.groups()
     lanes = int(lanes) if cooperative else 1
+    tile = re.search(r"^// cf_row_tile (\d+) (\w+)$", metal, re.M) if cooperative else None
     args = [line.split()[2:] for line in metal.splitlines() if line.startswith("// cf_arg ")]
     inputs = []
     dims = {}
@@ -96,7 +97,10 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
         rows = sizes[extent]
         if not rows:
             return mx.zeros((0,), dtype=outputs[0])
-        threads = min(rows, (2**32 - 1) // lanes) * lanes
+        groups = rows
+        if tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
+            groups //= int(tile[1])
+        threads = min(groups, (2**32 - 1) // lanes) * lanes
         return kernel(inputs=list(tensors), grid=(threads, 1, 1),
                       threadgroup=(min(threads, 128), 1, 1),
                       output_shapes=[(rows,)], output_dtypes=outputs)[0]
