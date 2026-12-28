@@ -4433,6 +4433,8 @@ SwVal sw_primary(SwiftParser *p) {
                 return (SwVal){.type = data, .n = 2, .w = {sw_const(0), sw_const(0)}};
             SwVal bytes = sw_expr(p, 1);
             sw_expect_sym(p, ")");
+            if (bytes.type == data)
+                return (SwVal){.type = data, .n = 2, .w = {bytes.w[0], bytes.w[1]}};
             if (bytes.type < 0 || p->types[bytes.type].kind != SW_T_UTF8)
                 sw_die(line, "Data requires a String UTF-8 view");
             return sw_materialize_field_payload(p, bytes, data, line);
@@ -5696,6 +5698,14 @@ uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
     return count;
 }
 
+static uint16_t sw_data_prefix_end(SwiftParser *p, SwVal data, int line) {
+    int closed = sw_accept_sym(p, "...");
+    if (!closed) sw_expect_sym(p, "..<");
+    uint16_t end = sw_int_wire(p, sw_expr(p, 1), "Data range bound", line);
+    sw_index_check(sw_compare(closed ? CC_LO : CC_LS, end, data.w[1]), line);
+    return closed ? sw_node(OP_ADD, FLAG_PURE, 0, end, sw_const(1), WIRE_NONE, 0) : end;
+}
+
 static SwVal sw_array_window(SwiftParser *p, SwVal v, const char *field, int line) {
     int range = sw_is_range(p, v.type);
     int data = p->types[v.type].kind == SW_T_DATA;
@@ -6199,6 +6209,12 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA) {
                 sw_expect_sym(p, "[");
+                if (!strcmp(p->lex.t.text, "..<") || !strcmp(p->lex.t.text, "...")) {
+                    uint16_t end = sw_data_prefix_end(p, v, line);
+                    sw_expect_sym(p, "]");
+                    v = (SwVal){.type = v.type, .n = 2, .w = {v.w[0], end}};
+                    continue;
+                }
                 SwVal index = sw_expr(p, 1);
                 sw_expect_sym(p, "]");
                 if (index.type != SW_TYPE_INT) sw_die(line, "Data index must be Int");
@@ -6610,7 +6626,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA &&
-            (!strcmp(field, "first") || !strcmp(field, "last")))
+            (!strcmp(field, "first") || !strcmp(field, "last") ||
+             !strcmp(field, "firstIndex") || !strcmp(field, "lastIndex")))
             v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES ||
@@ -6799,6 +6816,19 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             SwVal prefix = sw_convert(p, sw_expr(p, 1), v.type, line);
             sw_expect_sym(p, ")");
             v = sw_string_has_affix(p, v, prefix, 0, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "removeSubrange")) {
+            if (!sw_mutable_receiver(p, v)) sw_die(line, "removeSubrange requires mutable Data");
+            sw_expect_sym(p, "(");
+            uint16_t end = sw_data_prefix_end(p, v, line);
+            sw_expect_sym(p, ")");
+            /* Advance the view without copying the unconsumed bytes or
+             * invalidating earlier snapshots of the same buffer. */
+            uint16_t base = sw_array_elem_addr(p, v.w[0], end, line);
+            uint16_t size = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], end, WIRE_NONE, 0);
+            sw_lv_store_wires(p, v, (SwVal){.type = v.type, .n = 2, .w = {base, size}}, line);
+            v = sw_void_value();
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "append")) {

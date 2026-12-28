@@ -230,6 +230,33 @@ SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int 
 
 
 
+/* Stop at the first matching position in traversal order. On exhaustion
+ * the cursor itself is out of bounds, including for an empty collection. */
+static SwVal sw_index_of(SwiftParser *p, SwVal v, SwVal needle, int reverse, int line) {
+    int elem = needle.type;
+    int width = sw_type_nvals(p, elem);
+    unsigned cursor = sw_new_slot(p->core);
+    sw_write_slot(cursor, reverse ? sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], sw_const(1), WIRE_NONE, 0) : sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t idx = sw_read_slot(cursor);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, idx, v.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t addr = sw_sequence_address(p, v, idx, width, line);
+    SwVal candidate = {.type = elem, .n = width};
+    for (int j = 0; j < width; j++)
+        candidate.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
+    uint16_t eq = sw_equal_value_wire(p, elem, candidate, needle, line);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(cursor, sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, idx, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t pos = sw_read_slot(cursor);
+    uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, pos, v.w[1], WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
+                   .w = {found, sw_node(OP_MUX, FLAG_PURE, 0, pos, sw_const(0), found, 0)}};
+}
+
 SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
     if (v.n != 2) sw_die(line, "malformed array value");
     SwVal args[64];
@@ -241,46 +268,8 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
     if (v.byte_literals && args[0].type >= 0 && p->types[args[0].type].kind == SW_T_UINT8)
         elem = args[0].type;
     SwVal needle = sw_convert(p, args[0], elem, line);
-    int width = sw_type_nvals(p, elem);
-
-    unsigned idx_slot = sw_new_slot(p->core);
-    unsigned found_slot = sw_new_slot(p->core);
-    sw_write_slot(idx_slot, sw_const(0));
-    sw_write_slot(found_slot, sw_const(0));
-    uint32_t loop = cf_new_label(line);
-    uint32_t body = cf_new_label(line);
-    uint32_t hit = cf_new_label(line);
-    uint32_t next = cf_new_label(line);
-    uint32_t done = cf_new_label(line);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
-    uint16_t idx = sw_read_slot(idx_slot);
-    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, idx,
-                            v.w[1], WIRE_NONE, 0);
-    sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
-    uint16_t addr = sw_sequence_address(p, v, idx, width, line);
-    SwVal candidate = {.type = elem, .n = width};
-    for (int j = 0; j < width; j++)
-        candidate.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
-    uint16_t eq = sw_equal_value_wire(p, elem, candidate, needle, line);
-    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)hit);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
-    uint16_t inc = sw_node(OP_ADD, FLAG_PURE, 0, idx, sw_const(1),
-                           WIRE_NONE, 0);
-    sw_write_slot(idx_slot, inc);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)hit);
-    sw_write_slot(found_slot, sw_const(1));
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
-    SwVal out;
-    memset(&out, 0, sizeof(out));
-    out.type = SW_TYPE_BOOL;
-    out.n = 1;
-    out.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
-                       sw_read_slot(found_slot), sw_const(0), WIRE_NONE, 0);
-    return out;
+    SwVal match = sw_index_of(p, v, needle, 0, line);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match.w[0]}};
 }
 
 
@@ -2022,6 +2011,15 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_write_slot(result, initial.w[0]);
     }
     int parens = sw_accept_sym(p, "(");
+    if (parens && (op == SW_FIRST_INDEX || op == SW_LAST_INDEX) && !strcmp(p->lex.t.text, "of")) {
+        int elem = sw_collection_element(p, input.type);
+        if (elem < 0 || input.n != 2) sw_die(line, "expected an indexed collection");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        SwVal needle = sw_convert(p, sw_typed_expr(p, elem), elem, line);
+        sw_expect_sym(p, ")");
+        return sw_index_of(p, input, needle, reverse, line);
+    }
     if (parens && ((search && !all) || op == SW_REMOVE_WHERE)) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "where")) sw_die(line, "expected where:");
         sw_next(&p->lex);
