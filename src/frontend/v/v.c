@@ -750,6 +750,14 @@ static VType bound_type(const VParser *p, CfStr name) {
     return VT_VOID;
 }
 
+static bool bound_type_argument(const VParser *p, VType type) {
+    if (!p->bindings) return false;
+    const VTypeBindings *bindings = &type_bindings.data[p->bindings - 1];
+    for (uint8_t i = 0; i < bindings->params.count; i++)
+        if (bindings->types[i] == type) return true;
+    return false;
+}
+
 static uint16_t save_type_bindings(const VTypeBindings *bindings, int at) {
     if (type_bindings.count == UINT16_MAX) cf_die(at, "V: too many generic instances");
     VTypeBindings *data = V_RESERVE(type_bindings, type_bindings.count + 1, at, "V: cannot allocate generic type arguments");
@@ -15472,7 +15480,8 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                 p->locals[slot].volatile_cell = vol[i];
                 p->locals[slot].atomic_cell = atomic_cell[i];
                 init_scalar_local(p, slot, value, addressed_name(name.text) != NULL);
-            } else if (tuple && result_type(value.type)) {
+            } else if (result_type(value.type) && (tuple || bound_type_argument(p, value.type))) {
+                /* A generic T can itself carry a result, just like a tuple slot. */
                 if (cf_str_eq(name.text, CF_STR_LIT("_"))) continue;
                 uint16_t slot = add_local(p, name, value.type, mutable[i]);
                 VValue copy = new_result(p, value.type);
