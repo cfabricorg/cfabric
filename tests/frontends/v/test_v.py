@@ -6964,6 +6964,29 @@ fn main() {
 """)
 
 
+def test_pointer_inference_and_comparisons():
+    run(CFABRIC, "--lang=v", "-e", """
+fn C.strlen(&i8) uint
+fn C.strlen(&char) usize
+fn change[T](mut item T) {
+    assert T.name == 'int'
+    item = T(42)
+}
+fn missing[T](value T) bool {
+    return value == nil
+}
+fn main() {
+    mut n := 1
+    mut ptr := &n
+    change(mut ptr)
+    assert n == 42
+    assert missing(?&int(none))
+    assert !missing(?&int(ptr))
+    assert C.strlen(c'abc') == 3
+}
+""")
+
+
 def test_instrumentation_attributes():
     run(CFABRIC, "--lang=v", "-e", """
 @[noalloc; nosuspend]
@@ -8594,6 +8617,7 @@ def main():
     test_program_arguments()
     test_voidptr_argument_storage()
     test_inline_fields_and_reference_membership()
+    test_pointer_inference_and_comparisons()
     test_instrumentation_attributes()
     test_conditional_functions()
     test_noreturn_functions()

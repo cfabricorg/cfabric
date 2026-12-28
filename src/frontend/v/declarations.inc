@@ -1829,12 +1829,10 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                         if (pointer_type(actual.type)) ptr = pointer_types.data[underlying(actual.type) - VT_POINTER_BASE];
                     }
                 }
-                /* A mut T argument written &expr / unsafe { &expr } binds
-                 * T to the pointee, not the pointer type. */
-                if (mut_param && !reference && (argument.token.kind == '&' || argument.token.kind == V_UNSAFE) && pointer_type(actual.type)) {
-                    VType pointee = single_pointer_target(actual.type);
-                    if (pointee) actual.type = pointee;
-                }
+                /* A pointer passed to mut T already supplies the reference
+                 * layer, including when it comes from a named variable. */
+                if (mut_param && !reference && !option && pointer_type(actual.type))
+                    actual.type = pointer_types.data[underlying(actual.type) - VT_POINTER_BASE].pointee;
                 if (chan) actual.type = channel_type(actual.type) ? channel_of(actual.type)->element : VT_VOID;
                 if (thread) actual.type = thread_type(actual.type) ? thread_result(actual.type) : VT_VOID;
                 if (nested >= 0 && record_type(single_pointer_target(actual.type)))

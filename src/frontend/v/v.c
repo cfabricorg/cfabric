@@ -3329,6 +3329,10 @@ static VValue constant_value(VParser *p, const VConstant *value) {
 }
 
 static bool same_abi_type(CType a, CType b) {
+    /* V uses a char pointer for C strings and void pointers for other
+     * object references. Both pass a single address at the ABI boundary. */
+    if (!a.fn_sig && !b.fn_sig && a.ptr_depth == 1 && b.ptr_depth == 1 &&
+        ((a.base == TY_VOID && b.base == TY_I8) || (b.base == TY_VOID && a.base == TY_I8))) return true;
     if (a.base != b.base || a.ptr_depth != b.ptr_depth) return false;
     if (a.fn_sig == b.fn_sig) return true;
     if (!a.fn_sig || !b.fn_sig) return false;
@@ -13437,10 +13441,23 @@ static VValue expression(VParser *p, int min_prec) {
         VValue rhs;
         if ((tok.kind == V_IN || tok.kind == V_NOT_IN) && take_empty_array(p)) {
             rhs = empty_array(p, array_tag(lhs.type, 0, tok.line));
-        } else if (equality && (c_pointer(lhs.type) || callback_type(lhs.type)) &&
-            kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil"))) {
+        } else if (equality && kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil")) &&
+                   (c_pointer(lhs.type) || callback_type(lhs.type) ||
+                    (option_type(lhs.type) && c_pointer(record_of(lhs.type)->fields[0].type)))) {
             v_advance(&p->lex);
-            rhs = constant(p, VT_NIL, 0);
+            if (option_type(lhs.type)) {
+                VValue present = load_field(p, lhs, &sum_tag_field);
+                uint16_t slot = typed_slot(p, VT_POINTER);
+                uint32_t done = label(p);
+                write_slot(p, slot, constant(p, VT_POINTER, 0));
+                branch(p, OP_BRZ, present.wire, done);
+                VValue pointer = load_field(p, lhs, &record_of(lhs.type)->fields[0]);
+                pointer.type = VT_POINTER;
+                write_slot(p, slot, pointer);
+                mark(p, done);
+                lhs = read_slot(p, VT_POINTER, slot);
+                rhs = constant(p, VT_POINTER, 0);
+            } else rhs = constant(p, VT_NIL, 0);
         } else {
             int right_prec = rhs_precedence(tok.kind);
             rhs = typed_rhs ? typed_expression(p, right_prec, expected_rhs) : expression(p, right_prec);
