@@ -295,10 +295,18 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
     } else if (count == 2 && !strcmp(name, "atomic_add")) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  atom.add.f32 %%t0, [%%r%u], %%t0;\n",
                    args[1], args[0]);
-    } else if (count == 2 && (!strcmp(name, "shuffle_down") || !strcmp(name, "shuffle_xor"))) {
+    } else if (count == 1 && !strcmp(name, "ballot")) {
+        gpu_printf("  setp.ne.u64 %%p0, %%r%u, 0;\n"
+                   "  vote.sync.ballot.b32 %%t0, %%p0, 0xffffffff;\n", args[0]);
+    } else if (count == 1 && !strcmp(name, "warp_min_u32")) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n"
+                   "  redux.sync.min.u32 %%t0, %%t0, 0xffffffff;\n", args[0]);
+    } else if (count == 2 && (!strcmp(name, "shuffle_down") || !strcmp(name, "shuffle_xor") ||
+                              !strcmp(name, "shuffle_index"))) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  cvt.u32.u64 %%t1, %%r%u;\n"
                    "  shfl.sync.%s.b32 %%t0, %%t0, %%t1, 31, 0xffffffff;\n",
-                   args[0], args[1], !strcmp(name, "shuffle_down") ? "down" : "bfly");
+                   args[0], args[1], !strcmp(name, "shuffle_down") ? "down" :
+                   !strcmp(name, "shuffle_index") ? "idx" : "bfly");
     } else if (count == 1 && (!strcmp(name, "warp_sum") || !strcmp(name, "warp_max"))) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", args[0]);
         for (unsigned mask = 16; mask; mask >>= 1)

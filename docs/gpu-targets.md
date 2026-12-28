@@ -150,6 +150,23 @@ divisible by 16, one warp per 16 outputs across eight inputs.
 ./cfabric --gpu=cuda --gpu-sm=110a -Iinclude examples/gpu/nvfp4_tile.c -o nvfp4.ptx
 ```
 
+### Warp routing
+
+[route_top8.c](../examples/gpu/route_top8.c) selects eight experts from
+8 to 256 finite logits per row, breaking ties by lowest ID. Launch one
+full warp per row in blocks divisible by 32. The GPU writes a count and
+a prefix of up to eight IDs and normalized weights per row. A zero count
+indicates invalid input. Percent 0 or 100 keeps eight. Values 1 through
+99 select the shortest prefix of 4, 6 or 8 covering that percent of
+the top-eight mass. FP32 exponentials and sums can differ from host
+double precision at a threshold.
+
+All lanes must participate in `cf_cuda_ballot(predicate)` (bit i for lane i),
+`cf_cuda_shuffle_index(value, lane)` (read lane 0 through 31) and
+`cf_cuda_warp_min_u32(value)` (unsigned minimum, requires sm_80).
+The router combines these operations without scratch storage or a host
+round trip. Pass its device buffers directly to a consuming kernel.
+
 ### Embedding
 
 `cf_compile_ptx(source, include_dir)` and `cf_compile_fab_ptx(source, include_dir)`

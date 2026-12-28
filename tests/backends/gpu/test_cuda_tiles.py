@@ -1,5 +1,6 @@
 """Compile offline everywhere, then exercise the available CUDA device via dlopen."""
 import ctypes as C
+import math
 from pathlib import Path
 import shutil
 import struct
@@ -196,6 +197,51 @@ def chapel_matrix(tmp, gpu):
         print('Chapel BF16 and FP16 projections, bias, residual and tails passed')
 
 
+def routing(tmp, gpu):
+    ptx = compile_ptx(tmp/'route.ptx', ROOT/'examples/gpu/route_top8.c')
+    assert '.target sm_80' in ptx and '.local' not in ptx
+    for op in ('shfl.sync.idx', 'redux.sync.min.u32', 'vote.sync.ballot'):
+        assert op in ptx
+    if not gpu or gpu.sm < 80:
+        return
+    widths = set()
+    for count in (8, 31, 32, 33, 155, 256):
+        cases = [[0.]*count, [-3.4e38]*count,
+                 [0. if i < 6 else -10. for i in range(count)],
+                 [float(i)-count for i in range(count)],
+                 [float((i*97+21) % 29) for i in range(count)]]
+        for x in (math.nan, math.inf, -math.inf):
+            cases.append([0.]*(count-1)+[x])
+        rows = len(cases)
+        scores = (C.c_float*(rows*count))(*(v for case in cases for v in case))
+        for pct in (0, 50, 82, 100):
+            ids = (C.c_uint*(rows*8))(*([999]*(rows*8)))
+            weights = (C.c_float*(rows*8))()
+            keep = (C.c_uint*(rows+1))(*([999]*(rows+1)))
+            gpu.run(ptx, [scores, ids, weights, keep],
+                    [(0, 0), (1, 0), (2, 0), (3, 0), rows, count, pct], 3, 128)
+            assert keep[rows] == 999
+            for r, case in enumerate(cases):
+                n = 0
+                if all(map(math.isfinite, case)):
+                    order = sorted(range(count), key=lambda i: -case[i])[:8]
+                    mass = [math.exp(case[i]-case[order[0]]) for i in order]
+                    n = 8
+                    if pct:
+                        for k in (4, 6):
+                            if sum(mass[:k])*100 >= sum(mass)*pct:
+                                n = k
+                                break
+                    widths.add(n)
+                    assert ids[r*8:r*8+n] == order[:n], (r, count, pct, ids[r*8:r*8+n], order)
+                    for i in range(n):
+                        assert abs(weights[r*8+i]-mass[i]/sum(mass[:n])) < 2e-6
+                assert keep[r] == n, (r, count, pct, keep[r], n)
+                assert ids[r*8+n:r*8+8] == [999]*(8-n)
+    assert widths == {4, 6, 8}
+    print('Warp routing, stable ties, mass thresholds and invalid scores passed')
+
+
 def test_cuda_tiles():
     try:
         cu = C.CDLL('libcuda.so.1')
@@ -203,6 +249,7 @@ def test_cuda_tiles():
         cu = None
     gpu = Device(cu) if cu and cu.cuInit(0) == 0 else None
     with tempfile.TemporaryDirectory() as d:
+        routing(Path(d), gpu)
         blackwell(Path(d), gpu)
         nvfp4_matrix(Path(d), gpu)
         chapel_matrix(Path(d), gpu)

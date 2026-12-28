@@ -14,6 +14,9 @@ extern void *cf_cuda_shared(void);
 /* All 32 lanes must participate in each shuffle or reduction. */
 extern float cf_cuda_shuffle_down(float value, unsigned delta);
 extern float cf_cuda_shuffle_xor(float value, unsigned mask);
+extern float cf_cuda_shuffle_index(float value, unsigned lane);
+extern unsigned cf_cuda_ballot(int predicate);
+extern unsigned cf_cuda_warp_min_u32(unsigned value); /* sm_80 or later */
 extern float cf_cuda_warp_sum(float value);
 extern float cf_cuda_warp_max(float value);
 extern float cf_cuda_rsqrt(float value);

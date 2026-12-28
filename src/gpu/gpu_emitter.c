@@ -1874,6 +1874,7 @@ void cf_gpu_emit_source(void) {
                 if (!strcmp(name, "tanhf") && sm < 75) sm = 75;
                 if (!strcmp(name, "cf_cuda_shared")) s_ptx_shared = true;
                 if (!strncmp(name, "cf_cuda_mma_", 12) || !strcmp(name, "cf_cuda_to_bf16") ||
+                    !strcmp(name, "cf_cuda_warp_min_u32") ||
                     !strcmp(name, "cf_cuda_pack_bf16") || !strcmp(name, "cf_cuda_pack_f16")) sm = 80;
             }
         }
