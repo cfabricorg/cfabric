@@ -7974,7 +7974,12 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (!strcmp(field, "allSatisfy") && (sw_is_string(p, v.type) ||
             (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING))) {
-            v = sw_string_all_satisfy(p, v, line);
+            SwLexer look = p->lex;
+            if (!strcmp(look.t.text, "(")) sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "{")) {
+                v.type = SW_TYPE_STRING;
+                v = sw_scalar_member(p, v, field, line);
+            } else v = sw_string_all_satisfy(p, v, line);
             continue;
         }
         if (!strcmp(field, "indices") && (sw_is_string(p, v.type) ||
