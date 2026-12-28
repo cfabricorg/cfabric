@@ -5344,14 +5344,17 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 bool is_interrupt = attrs.interrupt || (cid >= 0 && g_cf.cores[cid].is_interrupt != 0);
                 if (is_interrupt && g_cf.target_arch != ARCH_RV64 &&
                     g_cf.target_arch != ARCH_RV32 && g_cf.target_arch != ARCH_X64 &&
-                    g_cf.target_arch != ARCH_ARM32)
+                    g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_ARM64)
                     cf_die((int)cur_line(),
                            "__attribute__((interrupt)) is not supported for this target yet");
                 uint8_t interrupt_kind = attrs.interrupt_kind;
                 if (!interrupt_kind && cid >= 0) interrupt_kind = g_cf.cores[cid].interrupt_kind;
                 if (is_interrupt && g_cf.target_arch == ARCH_ARM32 && !interrupt_kind)
                     interrupt_kind = 2; /* default: undefined-instruction */
-                if (interrupt_kind && g_cf.target_arch != ARCH_ARM32)
+                if (is_interrupt && g_cf.target_arch == ARCH_ARM64 && !interrupt_kind)
+                    interrupt_kind = 1; /* default: IRQ */
+                if (interrupt_kind && g_cf.target_arch != ARCH_ARM32 &&
+                    g_cf.target_arch != ARCH_ARM64)
                     interrupt_kind = 0;
                 bool no_inline = attrs.no_inline || is_interrupt ||
                                  (cid >= 0 && g_cf.cores[cid].no_inline) ||

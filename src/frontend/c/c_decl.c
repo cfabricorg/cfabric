@@ -530,6 +530,7 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                         else if (cf_str_eq(kind, CF_STR_LIT("undef"))) attrs->interrupt_kind = 2;
                         else if (cf_str_eq(kind, CF_STR_LIT("svc"))) attrs->interrupt_kind = 3;
                         else if (cf_str_eq(kind, CF_STR_LIT("abt"))) attrs->interrupt_kind = 4;
+                        else if (cf_str_eq(kind, CF_STR_LIT("sync"))) attrs->interrupt_kind = 5;
                         else cf_die((int)cur_line(), "unknown interrupt kind '%.*s'", CF_STR_FMT(kind));
                     }
                 }

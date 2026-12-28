@@ -704,6 +704,9 @@ enum NetOp {
     OP_CP15_READ,     /* ARM32: imm = cp15 encoding, result = MRC value */
     OP_CP15_WRITE,    /* ARM32: imm = cp15 encoding, in0 = MCR value */
     OP_MRS_CPSR,      /* ARM32: read CPSR */
+    OP_A64_SYSREG_READ,  /* ARM64: imm = packed sysreg encoding, result = MRS value */
+    OP_A64_SYSREG_WRITE, /* ARM64: imm = packed sysreg encoding, in0 = MSR value */
+    OP_A64_ISB,          /* ARM64: instruction synchronization barrier */
     OP_SYSCALL,       /* in0=nr, in1=arg; result = syscall return value */
     OP_ENTER_USER,    /* in0=entry, in1=user sp; drop to user mode (no return) */
 

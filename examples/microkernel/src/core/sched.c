@@ -333,6 +333,20 @@ void mk_trap_abt(cf_trap_frame *tf) {
     hal_exit(1);
     for (;;) { }
 }
+#elif defined(CF_MK_ARCH_ARM64)
+void mk_trap_timer(cf_trap_frame *tf) {
+    (void)tf;
+    uint32_t iar = hal_irq_ack();
+    uint32_t id = iar & 0x3FFu;
+    if (id == 30u) hal_timer_rearm();
+    if (id < 1000u) hal_irq_eoi(iar);
+    if (id == 30u) sched_on_tick();
+}
+
+void mk_trap_sync(cf_trap_frame *tf) {
+    g_fault_count++;
+    tf->elr += 4u; /* undefined/BRK from EL1: skip the faulting instruction */
+}
 #else
 void mk_trap_handler(cf_trap_frame *tf) {
     uintptr_t cause = tf->mcause;

@@ -3930,6 +3930,37 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         emit_node(OP_CTX_SWITCH, 0, 0, old_sp.wire, new_sp.wire, WIRE_NONE, 0);
         return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
     }
+    if (cf_str_eq(name, CF_STR_LIT("karch_a64_sysreg_read"))) {
+        if (g_cf.target_arch != ARCH_ARM64)
+            cf_die((int)cur_line(), "karch_a64_sysreg_read is ARM64 only");
+        ExprVal a = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        int64_t enc = 0;
+        if (!synth_const_wire_value(a.wire, &enc, 0) || enc < 0 || enc > 0xffff)
+            cf_die((int)cur_line(), "karch_a64_sysreg_read requires a constant 16-bit encoding");
+        uint16_t w = emit_node(OP_A64_SYSREG_READ, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)enc);
+        return (ExprVal){ w, make_type(TY_U64) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_a64_sysreg_write"))) {
+        if (g_cf.target_arch != ARCH_ARM64)
+            cf_die((int)cur_line(), "karch_a64_sysreg_write is ARM64 only");
+        ExprVal a = synth_assign();
+        expect_tok(TOK_COMMA, "','");
+        ExprVal v = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        int64_t enc = 0;
+        if (!synth_const_wire_value(a.wire, &enc, 0) || enc < 0 || enc > 0xffff)
+            cf_die((int)cur_line(), "karch_a64_sysreg_write requires a constant 16-bit encoding");
+        emit_node(OP_A64_SYSREG_WRITE, 0, 0, v.wire, WIRE_NONE, WIRE_NONE, (int32_t)enc);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_a64_isb"))) {
+        if (g_cf.target_arch != ARCH_ARM64)
+            cf_die((int)cur_line(), "karch_a64_isb is ARM64 only");
+        expect_tok(TOK_RPAREN, "')'");
+        emit_node(OP_A64_ISB, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
     if (cf_str_eq(name, CF_STR_LIT("karch_cp15_read"))) {
         if (g_cf.target_arch != ARCH_ARM32)
             cf_die((int)cur_line(), "karch_cp15_read is ARM32 only");

@@ -260,6 +260,32 @@ static void a_mov_reg(uint32_t rd, uint32_t rm) {
     emit32(0xAA0003E0u | (rm << 16) | rd);
 }
 
+/* AArch64 system-register intrinsic encoding.  enc packs the architectural
+ * fields (op0:2, op1:3, CRn:4, CRm:4, op2:3) into 16 bits. */
+#define A64_SYSREG_ENC(op0, op1, crn, crm, op2) \
+    ((((op0) & 3u) << 14) | (((op1) & 7u) << 11) | \
+     (((crn) & 15u) << 7) | (((crm) & 15u) << 3) | ((op2) & 7u))
+#define A64_ENC_SP_EL0   A64_SYSREG_ENC(3, 0, 4, 1, 0)
+#define A64_ENC_ELR_EL1  A64_SYSREG_ENC(3, 0, 4, 0, 1)
+#define A64_ENC_SPSR_EL1 A64_SYSREG_ENC(3, 0, 4, 0, 0)
+
+static uint32_t a64_sysreg_bits(uint16_t enc) {
+    uint32_t op0 = (enc >> 14) & 3u;
+    uint32_t op1 = (enc >> 11) & 7u;
+    uint32_t crn = (enc >> 7) & 15u;
+    uint32_t crm = (enc >> 3) & 15u;
+    uint32_t op2 = enc & 7u;
+    return ((op0 & 1u) << 19) | (op1 << 16) | (crn << 12) | (crm << 8) | (op2 << 5);
+}
+
+static uint32_t a64_mrs_word(uint16_t enc, uint32_t rt) {
+    return 0xD5300000u | a64_sysreg_bits(enc) | rt;
+}
+
+static uint32_t a64_msr_word(uint16_t enc, uint32_t rt) {
+    return 0xD5100000u | a64_sysreg_bits(enc) | rt;
+}
+
 static void a_fmov_reg(uint32_t dd, uint32_t dn, bool is_f32) {
     if (dd == dn) return;
     uint32_t ft = is_f32 ? 0u : 1u;
@@ -558,6 +584,73 @@ static void store_int_dst(const Node *n, uint32_t r) {
     if (n->reg == REG_SPILLED) {
         a_frame_mem(A_STR_X, r, s_spill_base + (uint32_t)n->next * 8u, 0);
     }
+}
+
+/* Trap wrapper for __attribute__((interrupt)) on AArch64 EL1.
+ * Saves the full register state in cf_trap_frame layout (272 bytes),
+ * passes the frame pointer in x0, calls the normal C body (emitted right
+ * after this wrapper), restores the frame and returns with eret. */
+static void emit_arm64_interrupt_wrapper(void) {
+    a_sub_imm(31, 31, 272);
+    for (uint32_t r = 0; r <= 30; r++)
+        a_stack_mem(A_STR_X, r, 31, (int32_t)r * 8);
+    emit32(a64_mrs_word(A64_ENC_SP_EL0, 0));
+    a_stack_mem(A_STR_X, 0, 31, 248);
+    emit32(a64_mrs_word(A64_ENC_ELR_EL1, 0));
+    a_stack_mem(A_STR_X, 0, 31, 256);
+    emit32(a64_mrs_word(A64_ENC_SPSR_EL1, 0));
+    a_stack_mem(A_STR_X, 0, 31, 264);
+    a_add_imm(0, 31, 0); /* mov x0, sp: arg0 = cf_trap_frame* */
+    uint32_t bl_off = s_off;
+    emit32(0x94000000u); /* bl body (patched below) */
+    /* Body returned here: restore architectural state from the frame. */
+    a_stack_mem(A_LDR_X, 0, 31, 264);
+    emit32(a64_msr_word(A64_ENC_SPSR_EL1, 0));
+    a_stack_mem(A_LDR_X, 0, 31, 248);
+    emit32(a64_msr_word(A64_ENC_SP_EL0, 0));
+    a_stack_mem(A_LDR_X, 0, 31, 256);
+    emit32(a64_msr_word(A64_ENC_ELR_EL1, 0));
+    for (uint32_t r = 0; r <= 30; r++)
+        a_stack_mem(A_LDR_X, r, 31, (int32_t)r * 8);
+    a_add_imm(31, 31, 272);
+    emit32(0xD69F03E0u); /* eret */
+    int32_t delta = (int32_t)s_off - (int32_t)bl_off;
+    uint32_t word = 0x94000000u | (((uint32_t)(delta >> 2)) & 0x03FFFFFFu);
+    memcpy(g_cf.jit_buf + bl_off, &word, 4);
+}
+
+/* Inline context switch: 112-byte frame [0]=resume pc, [8..16]=x29,x30,
+ * [24..96]=x19..x28.  Matches the 14-word new-task frame in sched_spawn. */
+static void arm64_emit_ctx_switch(const Node *n) {
+    uint32_t oldp = load_int_op(n->in0, 16);
+    if (oldp != 16) a_mov_reg(16, oldp);
+    uint32_t newsp = load_int_op(n->in1, 17);
+    if (newsp != 17) a_mov_reg(17, newsp);
+    a_sub_imm(31, 31, 112);
+    uint32_t adr_off = s_off;
+    emit32(0x10000008u); /* adr x8, #0 placeholder -> resume label */
+    a_stack_mem(A_STR_X, 8, 31, 0);
+    a_stack_mem(A_STR_X, 29, 31, 8);
+    a_stack_mem(A_STR_X, 30, 31, 16);
+    for (uint32_t k = 0; k < 10; k++)
+        a_stack_mem(A_STR_X, 19 + k, 31, 24 + (int32_t)k * 8);
+    a_add_imm(8, 31, 0); /* mov x8, sp */
+    emit32(0xF9000000u | (16u << 5) | 8u); /* str x8, [x16] (*old_sp = sp) */
+    a_add_imm(31, 17, 0); /* mov sp, x17 */
+    a_stack_mem(A_LDR_X, 8, 31, 0);
+    a_stack_mem(A_LDR_X, 29, 31, 8);
+    a_stack_mem(A_LDR_X, 30, 31, 16);
+    for (uint32_t k = 0; k < 10; k++)
+        a_stack_mem(A_LDR_X, 19 + k, 31, 24 + (int32_t)k * 8);
+    a_add_imm(31, 31, 112);
+    emit32(0xD61F0000u | (8u << 5)); /* br x8 */
+    int32_t delta = (int32_t)s_off - (int32_t)adr_off;
+    if (delta < -(1 << 20) || delta >= (1 << 20))
+        cf_die(0, "ARM64: ctx switch ADR displacement out of range (%d)", delta);
+    uint32_t imm = (uint32_t)delta;
+    uint32_t word = 0x10000000u | ((imm & 3u) << 29) |
+                    (((imm >> 2) & 0x7FFFFu) << 5) | 8u;
+    memcpy(g_cf.jit_buf + adr_off, &word, 4);
 }
 
 /* Works in x16, with the modifier in x17.  An authentication checks its
@@ -1991,6 +2084,7 @@ static void emit_one_core_arm64(IPCore *core) {
         return;
     }
     s_dynamic_stack = core->dynamic_stack;
+    if (core->is_interrupt) emit_arm64_interrupt_wrapper();
 
     uint32_t va_gprs = 0, va_fprs = 0;
     if (core->uses_va_start) {
@@ -3496,8 +3590,8 @@ static void emit_one_core_arm64(IPCore *core) {
             uint32_t rd = dst_int_reg(n, 8);
             if (is_bm) {
                 /* In bare-metal ARM64, strings sit at load_base (0x40080000) + str_off;
-                 * _bm_meta[+8] holds runtime PC-relative load_base + str_pool_off! */
-                a_mov_imm64(16, 0x41001008ULL);
+                 * the fixed metadata word at 0x40F00000 holds runtime load_base + str_pool_off. */
+                a_mov_imm64(16, 0x40F00000ULL);
                 emit32(0xF9400000u | (16u << 5) | rd); /* ldr rd, [x16] */
                 a_add_imm(rd, rd, (uint32_t)n->imm);
             } else if (g_cf.cli_flags & CLI_HOSTED) {
@@ -4577,6 +4671,29 @@ static void emit_one_core_arm64(IPCore *core) {
             break;
         case OP_BREAKPOINT:
             emit32(0xD4200000u | ((uint32_t)n->imm << 5));
+            break;
+        case OP_IRQ_ENABLE:
+            emit32(0xD50342FFu); /* msr daifclr, #2 */
+            break;
+        case OP_IRQ_DISABLE:
+            emit32(0xD50342DFu); /* msr daifset, #2 */
+            break;
+        case OP_A64_SYSREG_READ: {
+            uint32_t rd = dst_int_reg(n, 8);
+            emit32(a64_mrs_word((uint16_t)n->imm, rd));
+            store_int_dst(n, rd);
+            break;
+        }
+        case OP_A64_SYSREG_WRITE: {
+            uint32_t v = load_int_op(n->in0, 16);
+            emit32(a64_msr_word((uint16_t)n->imm, v));
+            break;
+        }
+        case OP_A64_ISB:
+            emit32(0xD5033FDFu); /* isb */
+            break;
+        case OP_CTX_SWITCH:
+            arm64_emit_ctx_switch(n);
             break;
         case OP_WFI:
             emit32(0xD503207Fu); /* wfi */

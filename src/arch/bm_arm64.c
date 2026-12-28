@@ -1,8 +1,9 @@
 /* ============================================================================
  * CFabric — Bare-Metal ARM64 EL1 Boot Stub (--bare-metal --arch=arm64)
  * Emits standard 64-byte "ARM\x64" kernel header + EL1 FP/SIMD enable +
- * 8 MB stack @ 0x41800000 + PC-relative string-pool base @ 0x41001008 +
- * BL main + PSCI SYSTEM_OFF shutdown.
+ * 8 MB stack @ 0x41800000 + PC-relative string-pool base @ 0x40F00000 +
+ * BL main + PSCI SYSTEM_OFF shutdown.  The metadata slot is below the
+ * 0x41000000 globals region so large kernel BSS doesn't overlap it.
  * Boots directly under:
  *   qemu-system-aarch64 -M virt -cpu cortex-a72 -m 128M -nographic -kernel out.bin
  * ============================================================================ */
@@ -50,11 +51,10 @@ uint32_t cf_bm_arm64_emit_stub(uint8_t *buf, uint32_t *main_bl_off,
     put32(buf, &off, 0xD2A83000u);          /* movz x0, #0x4180, lsl #16 */
     put32(buf, &off, 0x9100001Fu);          /* mov sp, x0 */
 
-    /* Store physical string-pool base (load_base + *(uint32_t*)(load_base+0x3C)) at 0x41001008 */
+    /* Store physical string-pool base (load_base + *(uint32_t*)(load_base+0x3C)) at 0x40F00000 */
     put32(buf, &off, 0xB9403E61u);          /* ldr w1, [x19, #0x3C] */
     put32(buf, &off, 0x8B010261u);          /* add x1, x19, x1 */
-    put32(buf, &off, 0xD2820102u);          /* movz x2, #0x1008 */
-    put32(buf, &off, 0xF2A82002u);          /* movk x2, #0x4100, lsl #16 */
+    put32(buf, &off, 0xD2A81E02u);          /* movz x2, #0x40F0, lsl #16 */
     put32(buf, &off, 0xF9000041u);          /* str x1, [x2] */
 
     if (init_bl_off) {
