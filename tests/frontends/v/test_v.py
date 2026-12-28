@@ -21,6 +21,10 @@ HELLO = EXAMPLES / "hello.v"
 UPSTREAM = {
     "appended_local_address_escape_test.v": "",
     "fixed_array_mut_arg_escape_test.v": "",
+    "structs/array_compound_operator_reference_receiver_test.v": "",
+    "sumtypes/sumtype_array_accessors_test.v": "",
+    "sumtypes/sumtype_index_projection_reference_test.c.v": "",
+    "results_active_member_test.v": "",
     "assign/complex_assign_test.v": "",
     "assign/compound_assign_operators_test.v": "",
     "builtin_maps/map_guard_error_test.v": "",
@@ -6257,7 +6261,24 @@ fn collect[T](value T) []string {
 }
 fn main() {
     assert collect(Config{}) == ['route', 'done', 'route']
+    mut seen := []string{}
+    $for attr in endpoint.attributes {
+        $if attr is Endpoint && attr.count == 10 {
+            seen << attr.name
+            metadata := attr
+            assert metadata.name == 'Endpoint'
+            assert metadata.arg == attr.name
+        }
+    }
+    assert seen == ['index', 'detail']
 }
+@[attribute: 'fn'; repeatable]
+struct Endpoint {
+    name string
+    count int
+}
+@[Endpoint('index', count: 010); Endpoint('detail', 10)]
+fn endpoint() {}
 """
     run(CFABRIC, "--lang=v", "-e", source)
 
