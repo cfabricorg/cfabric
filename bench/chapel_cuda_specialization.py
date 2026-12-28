@@ -72,7 +72,7 @@ def policy_report(gpu, args, tmp):
                 # Another process can retune the shared cache between sweeps.
                 profile = tmp/f'{fmt}-{cols}.json'
                 plan = compile_projection(args.rows, cols, weights=fmt, repeats=args.repeats,
-                                          cache_dir=cache, profile_out=profile if run == 1 else None,
+                                          cache_dir=cache, specialize=False, profile_out=profile if run == 1 else None,
                                           profile_in=profile if run > 1 else None)
                 row = compare_policies(gpu, plan, kernels[fmt], profile, run)
                 if writer is None:
@@ -124,7 +124,8 @@ def main():
                     if args.autotune:
                         plan = compile_projection(args.rows, cols, weights=fmt, repeats=args.repeats,
                                                   cache_dir=args.cache_dir or Path(d)/'tuning')
-                        cases = [('tuned_' + plan.schedule, plan.ptx, plan.threads, LANES[plan.schedule])]
+                        label = plan.comparison.candidates[plan.specialization].rsplit('-', 1)[0]
+                        cases = [('tuned_' + label, plan.ptx, plan.threads, LANES[plan.schedule])]
                     else:
                         cases = [('warp', kernels['warp'], 128, 32), ('thread', kernels['thread'], 128, 1)]
                     cases.append(('auto', kernels['auto'], 128, lanes))

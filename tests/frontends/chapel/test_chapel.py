@@ -677,7 +677,7 @@ class Chapel(unittest.TestCase):
             path = Path(d)/"specialized.json"
 
             def tune(**opts):
-                return tuner.compile_projection(131, 17, weights="BF16", cache_dir=d, specialize=True, **opts)
+                return tuner.compile_projection(131, 17, weights="BF16", cache_dir=d, **opts)
 
             def rebuild(plan, *settings):
                 result = run("--gpu=cuda", "--gpu-auto-loop", "--gpu-profile="+str(plan.profile_path),
@@ -704,6 +704,19 @@ class Chapel(unittest.TestCase):
             self.assertEqual(len(first.median_us), 15)
             self.assertEqual(tune().steps, first.steps)
             self.assertEqual(tune(profile_in=path).steps, first.steps)
+            args = ["project_cuda", "--rows", "131", "--cols", "17", "--weights", "BF16", "--cache-dir", d]
+
+            def invoke(*extra):
+                with mock.patch.object(sys, "argv", [*args, *extra]), mock.patch("builtins.print") as out:
+                    tuner.main()
+                return json.loads(out.call_args.args[0])
+
+            summary = invoke()
+            self.assertTrue(summary["cached"])
+            self.assertEqual((summary["specialization"], summary["fixed_cols"]), ("fixed", 17))
+            self.assertEqual(summary["comparison"]["specialization_wins"], {"fixed": 6, "unrolled": 5})
+            with mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                invoke("--activation", "RELU", "--no-specialize")
             measure.assert_called_once()
             self.assertEqual(len(measure.call_args.args[1]), 15)
             self.assertEqual(len(list((Path(d)/"profiles").iterdir())), 1)
@@ -744,6 +757,10 @@ class Chapel(unittest.TestCase):
             original = tuner.compile_projection(131, 17, weights="BF16", cache_dir=d, specialize=False)
             self.assertFalse(original.cached)
             self.assertEqual(tune(profile_in=original.profile_path).steps, original.steps)
+            summary = invoke("--no-specialize")
+            self.assertTrue(summary["cached"])
+            self.assertEqual((summary["specialization"], summary["fixed_cols"]), ("dynamic", None))
+            self.assertEqual(len(summary["median_us"]), 6)
             self.assertEqual(tune().steps, short.steps)
 
     def test_native_cuda_profile(self):
@@ -763,7 +780,7 @@ class Chapel(unittest.TestCase):
                 times[f"{winner}-{threads}"] = [8000]*6 + [1000000]
                 measure.return_value = times
                 plan = tuner.compile_projection(131, 37, features="FP16", weights="BF16",
-                                                cache_dir=d, profile_out=path, retune=True)
+                                                cache_dir=d, profile_out=path, retune=True, specialize=False)
                 self.assertEqual((plan.schedule, plan.threads), (winner, threads))
                 for opts in (cached, cached, [*flags, "--safe"], [*flags, "-sProjectionConfig.weightFormat=BF16"]):
                     result = run(*opts, src)
@@ -774,7 +791,7 @@ class Chapel(unittest.TestCase):
                 self.assertIn("cache hit", run(*cached, src).stderr)
             # A tie keeps the automatic schedule even at the largest row count.
             measure.return_value = {name: [1000]*7 for name in times}
-            plan = tuner.compile_projection(2**31-1, 17, cache_dir=d, profile_out=path)
+            plan = tuner.compile_projection(2**31-1, 17, cache_dir=d, profile_out=path, specialize=False)
             result = run(*cached, src)
             self.assertEqual(result.stdout, plan.ptx)
             self.assertIn("schedule=warp blocks=536870912 threads=128", result.stderr)
@@ -822,7 +839,7 @@ class Chapel(unittest.TestCase):
 
             def check(cols, weights, changes, expected):
                 measure.return_value = {**base, **changes}
-                plan = tuner.compile_projection(131, cols, weights=weights, retune=True,
+                plan = tuner.compile_projection(131, cols, weights=weights, retune=True, specialize=False,
                                                 cache_dir=d, profile_out=profile)
                 self.assertEqual((plan.schedule, plan.threads), expected)
                 result = run("--gpu=cuda", "--gpu-auto-loop", "--gpu-profile="+str(profile),
@@ -878,7 +895,7 @@ class Chapel(unittest.TestCase):
             times["warp-64"] = [8000]*6 + [1000000]
             measure.return_value = times
             def tune(rows=65, cols=13, **kwargs):
-                return tuner.compile_projection(rows, cols, cache_dir=d, repeats=2, **kwargs)
+                return tuner.compile_projection(rows, cols, cache_dir=d, repeats=2, specialize=False, **kwargs)
             first = tune(device=2)
             device.assert_called_once_with(ordinal=2)
             self.assertFalse(first.cached)
@@ -939,7 +956,7 @@ class Chapel(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
                 mock.patch.object(tuner.subprocess, "check_output", return_value="ptx"):
             device.return_value.identity.return_value = {"uuid": "test"}
-            args = dict(rows=3, cols=4, repeats=1, cache_dir=d)
+            args = dict(rows=3, cols=4, repeats=1, cache_dir=d, specialize=False)
             times = {f"{s}-{t}": [1000]*7 for s in tuner.LANES for t in tuner.THREADS}
             with mock.patch.object(tuner, "measure_projections", return_value=times):
                 tuner.compile_projection(**args)
@@ -1173,7 +1190,7 @@ class Chapel(unittest.TestCase):
             gpu.sm = 90
             gpu.identity.return_value = dict(uuid="test", driver=12000)
             compile_ptx.side_effect = lambda cmd, **kw: " ".join(map(str, cmd[-4:]))
-            vector.return_value = {name: [5000]*7 for name in tuner.VECTOR_SAMPLES}
+            vector.return_value = {name: [5000]*7 for name in tuner._vector_samples(tuner.vector_sources(8))}
             vector.return_value["warp-128"] = [1000]*7
             fusion.return_value = {name: [5000]*7 for name in tuner.LAYOUT_SAMPLES}
             fusion.return_value["packed-separate"] = [2000]*7

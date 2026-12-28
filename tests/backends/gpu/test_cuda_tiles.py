@@ -822,7 +822,7 @@ def chapel_native_reader(tmp):
     with patch('project_cuda.Device', return_value=gpu), \
             patch('project_cuda.measure_projections', return_value=vector), \
             patch('project_cuda.measure_fusion', return_value=fusion):
-        up = compile_projection(16, 8, cache_dir=tmp/'native')
+        up = compile_projection(16, 8, cache_dir=tmp/'native', specialize=False)
         for uses, expected in [(4, 'fused 128 row_major'), (5, 'separate 128 packed')]:
             down = compile_residual(8, 16, 1, use_bias=False, activation='RELU',
                                     weight_uses=uses, cache_dir=tmp/'native')
@@ -911,7 +911,7 @@ def chapel_vector_cli(tmp):
     rows = list(csv.DictReader(result.stdout.splitlines()))
     assert [(r['run'], r['cols']) for r in rows] == [('1', '16'), ('1', '17'), ('2', '16'), ('2', '17')]
     for row in rows:
-        plan = compile_projection(131, int(row['cols']), repeats=2, cache_dir=tmp/'policies')
+        plan = compile_projection(131, int(row['cols']), repeats=2, cache_dir=tmp/'policies', specialize=False)
         assert plan.cached and row['paired'] == f'{plan.schedule}-{plan.threads}'
         samples = json.loads(plan.profile_path.read_bytes())['samples_ns']
         assert row['median'] == min(samples, key=lambda k: (sorted(samples[k])[3], k))
@@ -934,11 +934,11 @@ def chapel_tuning(tmp, gpu):
         args = dict(rows=rows, cols=cols, features=features, weights=weights,
                     cache_dir=tmp/'tuning', repeats=2)
         first = compile_projection(**args)
-        assert not first.cached and len(first.median_us) == 6
+        assert not first.cached and len(first.median_us) == (15 if cols <= 32 else 12)
         samples = json.loads(first.profile_path.read_bytes())['samples_ns']
         choice = first.comparison
         selected = {}
-        for mode in ('thread', 'warp'):
+        for mode in choice.threads:
             base = samples[mode+'-128']
             eligible = [(sorted(base)[3], '128')]
             for size in ('64', '256'):
@@ -952,11 +952,26 @@ def chapel_tuning(tmp, gpu):
             selected[mode] = samples[mode+'-'+threads]
         auto = 'thread' if cols <= (16 if weights == 'FP32' else 32) else 'warp'
         other = 'warp' if auto == 'thread' else 'thread'
-        wins = sum(a < b for a, b in zip(selected[other], selected[auto]))
-        assert choice.auto_schedule == auto and choice.schedule_wins[other] == wins
-        switch = wins >= 6 and sorted(selected[other])[3] < sorted(selected[auto])[3]
-        assert first.schedule == (other if switch else auto)
-        assert first.threads == choice.threads[first.schedule]
+        assert choice.auto_schedule == auto
+        for prefix, kind, counts in (('', 'dynamic', choice.schedule_wins),
+                                     ('fixed-', 'fixed', choice.fixed_schedule_wins)):
+            a, b = selected[prefix+other], selected[prefix+auto]
+            wins = sum(x < y for x, y in zip(a, b))
+            assert counts[other] == wins
+            name = prefix + (other if wins >= 6 and sorted(a)[3] < sorted(b)[3] else auto)
+            assert choice.candidates[kind] == f'{name}-{choice.threads[name]}'
+        dynamic = samples[choice.candidates['dynamic']]
+        best = 'dynamic'
+        for kind in ('fixed', 'unrolled'):
+            if kind not in choice.candidates:
+                continue
+            candidate = samples[choice.candidates[kind]]
+            wins = sum(a < b for a, b in zip(candidate, dynamic))
+            assert choice.specialization_wins[kind] == wins
+            if wins >= 6 and sorted(candidate)[3] < sorted(samples[choice.candidates[best]])[3]:
+                best = kind
+        assert first.specialization == best
+        assert choice.candidates[best].endswith(f'{first.schedule}-{first.threads}')
         hit = compile_projection(**args)
         assert hit.cached and hit.gpu.ctx is None and hit.ptx == first.ptx
         assert (hit.threads, hit.blocks, hit.comparison) == (first.threads, first.blocks, choice)

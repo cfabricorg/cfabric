@@ -623,8 +623,8 @@ def _vector_spec(rows, cols, features, weights, repeats, specialize):
 
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
                        cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric',
-                       profile_out=None, profile_in=None, specialize=False):
-    """Tune the vector schedule and optionally compare compile-time widths."""
+                       profile_out=None, profile_in=None, specialize=True):
+    """Tune launch geometry and width specialization. Set specialize=False for dynamic bounds only."""
     _profile_options(profile_in, profile_out, retune)
     key = _vector_spec(rows, cols, features, weights, repeats, specialize)
     sources = vector_sources(cols, specialize)
@@ -1247,6 +1247,8 @@ def main():
     parser.add_argument('--cols', type=int, required=True)
     parser.add_argument('--weights', choices=TYPES, help='default FP32 for vectors, BF16 for activations')
     parser.add_argument('--features', choices=TYPES, default='FP32')
+    parser.add_argument('--no-specialize', action='store_true',
+                        help='tune vector schedules with a runtime column count only')
     parser.add_argument('--device', type=int, default=0, help='visible CUDA device ordinal')
     parser.add_argument('--cache-dir', type=Path)
     profiles = parser.add_mutually_exclusive_group()
@@ -1269,6 +1271,8 @@ def main():
     if not args.activation and (args.batch is not None or args.packed or args.weight_uses is not None
                                 or args.no_bias or args.no_residual):
         parser.error('batched projection options require --activation')
+    if args.activation and args.no_specialize:
+        parser.error('--no-specialize applies only to vector projections')
     if args.activation and args.features != 'FP32':
         parser.error('batched projections require FP32 features')
     paths = {}
@@ -1295,10 +1299,12 @@ def main():
                                     use_residual=not args.no_residual)
             extra = _fusion_summary(plan, paths)
         else:
-            plan = compile_projection(**options, features=args.features, weights=args.weights or 'FP32')
+            plan = compile_projection(**options, features=args.features, weights=args.weights or 'FP32',
+                                      specialize=not args.no_specialize)
             if args.o:
                 args.o.write_text(plan.ptx)
-            extra = dict(threads=plan.threads, blocks=plan.blocks, comparison=asdict(plan.comparison))
+            extra = dict(threads=plan.threads, blocks=plan.blocks, specialization=plan.specialization,
+                         fixed_cols=plan.fixed_cols, comparison=asdict(plan.comparison))
         if args.package_out:
             save_package(args.package_out, plan)
             extra['package'] = str(args.package_out)
