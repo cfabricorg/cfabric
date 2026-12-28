@@ -1211,6 +1211,14 @@ static uint16_t chunk_bound_limit(uint16_t bound_w, uint16_t gap, const LocalVar
     return lim;
 }
 
+typedef struct {
+    SimdArr arr;
+    LocalVar *offset;
+} SimdRow;
+
+static uint16_t emit_simd_row_base(const SimdRow *row);
+static bool match_simd_reduction(uint32_t start, uint32_t end, CfStr iv, LocalVar *iv_loc,
+                                 LocalVar *bound, SimdRow *x, SimdRow *y, bool *dot);
 static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
                            CfStr iv_name, LocalVar *iv_loc, bool bound_is_const,
                            int64_t bound_c, LocalVar *bound_loc);
@@ -1428,20 +1436,17 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                                        bound_is_const, bound_c, bound_loc)) return true;
 
     /* --- V5: 32B/iter SIMD Reduction: acc += a[iv]; or acc += a[iv] * b[iv]; --- */
-    if ((in_len == 7 || in_len == 12) &&
-        g_cf.tokens[in_s].kind == TOK_IDENT &&
-        g_cf.tokens[in_s + 1].kind == TOK_PLUSEQ &&
-        tok_is_arr_iv(in_s + 2, iv_name, &n0)) {
-        bool is_dot = (in_len == 12 && g_cf.tokens[in_s + 6].kind == TOK_STAR &&
-                       tok_is_arr_iv(in_s + 7, iv_name, &n1));
-        if (in_len == 7 || is_dot) {
-            n2 = tok_name(&g_cf.tokens[in_s]);
-            int ai = cf_synth_find_local(n2);
-            SimdArr a_arr, b_arr;
+    if (in_len >= 7 && g_cf.tokens[in_s].kind == TOK_IDENT &&
+        g_cf.tokens[in_s + 1].kind == TOK_PLUSEQ) {
+        SimdRow x, y;
+        bool is_dot;
+        if (match_simd_reduction(in_s + 2, in_e - 1, iv_name, iv_loc, bound_loc, &x, &y, &is_dot)) {
+            int ai = cf_synth_find_local(tok_name(&g_cf.tokens[in_s]));
+            SimdArr a_arr = x.arr;
             if (ai >= 0 && !s_locals[ai].on_stack && s_locals[ai].type.ptr_depth == 0 &&
-                !s_locals[ai].type.is_array && &s_locals[ai] != iv_loc && &s_locals[ai] != bound_loc &&
-                resolve_simd_arr(n0, iv_loc, bound_loc, &a_arr) &&
-                (!is_dot || (resolve_simd_arr(n1, iv_loc, bound_loc, &b_arr) && b_arr.base_ty == a_arr.base_ty))) {
+                !s_locals[ai].type.is_array && !s_locals[ai].type.volatile_quals &&
+                !s_locals[ai].type.atomic_level && s_locals[ai].global_idx < 0 &&
+                &s_locals[ai] != iv_loc && &s_locals[ai] != bound_loc) {
                 LocalVar *acc_loc = &s_locals[ai];
                 bool ok_red = false;
                 if (a_arr.base_ty == TY_F64 && acc_loc->type.base == TY_F64) ok_red = true;
@@ -1483,7 +1488,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     uint16_t z_sc = is_fp ? (a_arr.base_ty == TY_F32 ? emit_const_f32(0.0f) : emit_const_f64(0))
                                           : emit_const_int(0);
                     uint16_t vz   = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, acc_kind, z_sc, WIRE_NONE, WIRE_NONE, 0);
-                    uint16_t ab   = emit_simd_arr_base(&a_arr);
+                    uint16_t ab   = emit_simd_row_base(&x);
                     uint16_t siv  = emit_simd_scaled_iv(iv0, a_arr.elem_sh);
                     uint16_t slm  = emit_simd_scaled_iv(lim, a_arr.elem_sh);
                     emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, vz, WIRE_NONE, WIRE_NONE, va0_sl);
@@ -1491,7 +1496,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ab, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p0_slot);
                     emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ab, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
                     if (is_dot) {
-                        uint16_t bb = emit_simd_arr_base(&b_arr);
+                        uint16_t bb = emit_simd_row_base(&y);
                         emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, bb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, p1_slot);
                     }
                     emit_block_label(lbl_vec);
@@ -1551,9 +1556,10 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         }
                         write_flop(acc_loc->slot, new_acc);
                         uint16_t p0   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p0_slot);
-                        uint16_t ab2  = emit_simd_arr_base(&a_arr);
+                        uint16_t ab2  = emit_simd_row_base(&x);
                         uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, p0, ab2, WIRE_NONE, 0);
-                        write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, a_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
+                        uint8_t shift = ty_is_unsigned(iv_loc->type) ? OP_LSR_IMM : OP_ASR_IMM;
+                        write_flop(iv_loc->slot, emit_node(shift, FLAG_PURE, a_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
                     }
                     flush_and_invalidate_flops();
                     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
@@ -2235,11 +2241,6 @@ static uint32_t tok_find_top(TokRange r, uint16_t kind) {
     return found;
 }
 
-typedef struct {
-    SimdArr arr;
-    LocalVar *offset;
-} SimdRow;
-
 /* Recognize p[i], p[base+i] and p[i+base]. Keep offsets in registers and
  * require signed word-wide addition so a narrower index cannot wrap. */
 static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
@@ -2264,6 +2265,23 @@ static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
         return false;
     }
     return resolve_simd_arr(tok_name(&t[r.s]), iv_loc, bound_loc, &row->arr);
+}
+
+/* Share the row recognizer with AXPY. Extended indexing is limited to
+ * native floating reductions so an integer accumulator cannot also be a
+ * changing row offset. GPU threads have their own reduction schedule. */
+static bool match_simd_reduction(uint32_t start, uint32_t end, CfStr iv, LocalVar *iv_loc,
+                                 LocalVar *bound, SimdRow *x, SimdRow *y, bool *dot) {
+    TokRange rhs = tok_strip_parens((TokRange){start, end});
+    uint32_t mul = tok_find_top(rhs, TOK_STAR);
+    *dot = mul != rhs.e;
+    if (!match_simd_row((TokRange){rhs.s, mul}, iv, iv_loc, bound, x)) return false;
+    if (*dot && (!match_simd_row((TokRange){mul + 1, rhs.e}, iv, iv_loc, bound, y) ||
+                 x->arr.base_ty != y->arr.base_ty)) return false;
+    if (!x->offset && (!*dot || !y->offset)) return true;
+    return (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) &&
+           (x->arr.base_ty == TY_F32 || x->arr.base_ty == TY_F64) &&
+           sum_register(iv_loc) && (!bound || sum_register(bound));
 }
 
 static uint16_t emit_simd_row_base(const SimdRow *row) {

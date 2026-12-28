@@ -163,6 +163,43 @@ class Chapel(unittest.TestCase):
             if platform.machine() in ("aarch64", "arm64"):
                 self.assertIn("VLOAD", result.stdout + result.stderr)
 
+    def test_project_rows(self):
+        src = ROOT / "examples/chapel/project.chpl"
+        with tempfile.TemporaryDirectory() as directory:
+            obj = Path(directory) / "projection.o"
+            for flags in ([], ["--no-simd"]):
+                result = run(*flags, "--netlist", "-c", "-o", obj, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"):
+                    self.assertEqual("VFMA" in result.stderr, not flags)
+                if platform.system() != "Linux" or platform.machine() != "aarch64":
+                    continue
+                harness = obj.with_suffix(".c")
+                harness.write_text("""
+                    extern void project(const float*, const float*, float*, int, int);
+                    int main(void) {
+                        float x[34], w[166], out[7];
+                        for (int i = 0; i < 34; ++i) x[i] = i % 7 - 3;
+                        for (int i = 0; i < 166; ++i) w[i] = i % 13 - 6;
+                        for (int n = 0; n <= 33; ++n) {
+                            for (int r = 0; r < 7; ++r) out[r] = -999;
+                            project(x+1, w+1, out+1, 5, n);
+                            if (out[0] != -999 || out[6] != -999) return 1;
+                            for (int r = 0; r < 5; ++r) {
+                                int sum = 0;
+                                for (int i = 0; i < n; ++i)
+                                    sum += (int)x[1+i] * (int)w[1+r*n+i];
+                                if (out[1+r] != sum) return 2;
+                            }
+                        }
+                        return 0;
+                    }
+                """)
+                binary = obj.with_suffix("")
+                result = run("--link", "-o", binary, harness, obj)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                subprocess.run([binary], check=True, timeout=10)
+
     def test_pointer_offset(self):
         src = """use CTypes;
             proc readAt(x: c_ptrConst(real(32))): real(32) { return x[0]; }
