@@ -50,31 +50,49 @@ class Device:
 
     def run(self, ptx, buffers, slots, blocks, threads, repeat=None, readback=None):
         """Pass packed array indices as tuples (buffer number, byte offset)."""
-        with self._active():
-            self._run(ptx, buffers, slots, blocks, threads, repeat, readback)
+        self.run_sequence([(ptx, slots, blocks, threads)], buffers, repeat, readback)
 
-    def _run(self, ptx, buffers, slots, blocks, threads, repeat, readback):
+    def run_sequence(self, kernels, buffers, repeat=None, readback=None):
+        """Run (ptx, slots, blocks, threads) steps on the same device buffers.
+
+        Run once, then call repeat(launch) if supplied. Each launch(count)
+        repeats the whole sequence on the default stream and synchronizes
+        once after the last step.
+        """
+        with self._active():
+            self._run(kernels, buffers, repeat, readback)
+
+    def _run(self, kernels, buffers, repeat, readback):
         cu = self.cu
-        mod, fn = C.c_void_p(), C.c_void_p()
-        check(cu.cuModuleLoadData(C.byref(mod), ptx.encode()))
-        allocations = []
+        allocations, modules, launches = [], [], []
+
+        def upload(buf):
+            ptr = C.c_uint64()
+            size = C.c_size_t(C.sizeof(buf))
+            check(cu.cuMemAlloc_v2(C.byref(ptr), size))
+            allocations.append(ptr)
+            check(cu.cuMemcpyHtoD_v2(ptr, buf, size))
+            return ptr
+
         try:
-            check(cu.cuModuleGetFunction(C.byref(fn), mod, b'cf_k_0'))
-            args = (C.c_uint64 * 256)()
-            for buf in [*buffers, args]:
-                ptr = C.c_uint64()
-                check(cu.cuMemAlloc_v2(C.byref(ptr), C.c_size_t(C.sizeof(buf))))
-                allocations.append(ptr)
-                if buf is args:
-                    for i, v in enumerate(slots):
-                        args[i] = allocations[v[0]].value+v[1] if isinstance(v, tuple) else v
-                check(cu.cuMemcpyHtoD_v2(ptr, buf, C.c_size_t(C.sizeof(buf))))
+            data = [upload(buf) for buf in buffers]
             zero = C.c_uint64()
-            params = (C.c_void_p * 2)(C.addressof(allocations[-1]), C.addressof(zero))
+            for ptx, slots, blocks, threads in kernels:
+                mod, fn = C.c_void_p(), C.c_void_p()
+                check(cu.cuModuleLoadData(C.byref(mod), ptx.encode()))
+                modules.append(mod)
+                check(cu.cuModuleGetFunction(C.byref(fn), mod, b'cf_k_0'))
+                args = (C.c_uint64 * 256)()
+                for i, v in enumerate(slots):
+                    args[i] = data[v[0]].value+v[1] if isinstance(v, tuple) else v
+                # The allocations list keeps every argument pointer alive.
+                params = (C.c_void_p * 2)(C.addressof(upload(args)), C.addressof(zero))
+                launches.append((fn, blocks, threads, params))
 
             def launch(count):
                 for _ in range(count):
-                    check(cu.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, None, params, None))
+                    for fn, blocks, threads, params in launches:
+                        check(cu.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, None, params, None))
                 check(cu.cuCtxSynchronize())
 
             launch(1)
@@ -82,8 +100,9 @@ class Device:
                 repeat(launch)
             for i in range(len(buffers)) if readback is None else readback:
                 buf = buffers[i]
-                check(cu.cuMemcpyDtoH_v2(buf, allocations[i], C.c_size_t(C.sizeof(buf))))
+                check(cu.cuMemcpyDtoH_v2(buf, data[i], C.c_size_t(C.sizeof(buf))))
         finally:
             for ptr in allocations:
                 check(cu.cuMemFree_v2(ptr))
-            check(cu.cuModuleUnload(mod))
+            for mod in modules:
+                check(cu.cuModuleUnload(mod))

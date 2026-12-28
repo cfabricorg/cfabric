@@ -30,6 +30,29 @@ def compile_ptx(path, source, *flags):
     return ptx
 
 
+def launch_sequence(tmp, gpu):
+    add = compile_ptx(tmp/'add.ptx', """#include "cf_cuda.h"
+        void add(int *x, int *tmp, int n) {
+            unsigned i=__cf_tid();
+            if (i<n) tmp[i]=x[i]+1;
+        }""")
+    double = compile_ptx(tmp/'double.ptx', """#include "cf_cuda.h"
+        void twice(int *tmp, int *x) {
+            unsigned i=__cf_tid();
+            x[i]=tmp[i]*2;
+        }""")
+    if not gpu:
+        return
+    data = (C.c_int * 64)(*range(64))
+    scratch = (C.c_int * 65)()
+    steps = [(add, [(0, 0), (1, 4), 64], 1, 128),
+             (double, [(1, 4), (0, 0)], 2, 32)]
+    gpu.run_sequence(steps, [data, scratch], repeat=lambda launch: launch(2), readback=[0])
+    # One initial pass and two repeats, each computing (x + 1) * 2.
+    assert list(data) == [8*i + 14 for i in range(64)]
+    assert not any(scratch)
+
+
 def blackwell(tmp, gpu):
     source = """#include "cf_cuda.h"
     void fp4(unsigned long long *out) {
@@ -404,6 +427,7 @@ def test_cuda_tiles():
         check(cu.cuCtxGetCurrent(C.byref(before)))
         assert len(gpu.identity()['uuid']) == 32
     with tempfile.TemporaryDirectory() as d:
+        launch_sequence(Path(d), gpu)
         candidate_projection(Path(d), gpu)
         verification(Path(d), gpu)
         routing(Path(d), gpu)
