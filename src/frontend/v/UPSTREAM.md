@@ -27,6 +27,27 @@ behavior on the tested revision only. Check current upstream before filing
 a new report. The examples use `v -gc none -cc clang run main.v` and
 `v -gc none -b arm64 run main.v`.
 
+### An empty generic option literal for a map crashes with Clang
+
+The Clang build below exits with status 139 (SIGSEGV). The native ARM64
+backend and CFabric print `0` followed by `{}`. The fallback handles an
+absent option, so the caller only reads a map reported as present.
+This standalone check is outside the language suite counts.
+
+```v
+fn initial[T]() ?T {
+    return ?T{}
+}
+fn main() {
+    m := initial[map[string]int]() or {
+        println('absent')
+        return
+    }
+    println(m.len)
+    println(m)
+}
+```
+
 ### A generic equality overload can make both comparisons true
 
 Both reference backends print `true` twice. CFabric prints `true` and
