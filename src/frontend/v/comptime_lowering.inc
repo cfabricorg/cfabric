@@ -1194,6 +1194,8 @@ static bool comptime_field_loop(VParser *p) {
     if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time loop body");
     VLexer body = p->lex, after = body;
     skip_block(&after);
+    if (!parameters && !methods && !values && !attributes && !variants && pointer_type(type))
+        type = method_receiver_type(type);
     const VRecord *record = !methods && !values && !attributes && comptime_struct_type(type) ? record_of(type) : NULL;
     if (variants) record = sum_type(type) ? record_of(type) : NULL;
     const VNamedType *enumeration = values || attributes ? enum_definition(type) : NULL;
