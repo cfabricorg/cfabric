@@ -1679,7 +1679,6 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_TIMER) snprintf(out, cap, "DispatchSourceTimer");
     else if (ty->kind == SW_T_QUEUE) snprintf(out, cap, "DispatchQueue");
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
-    else if (ty->kind == SW_T_PIPE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_FILE_MANAGER) snprintf(out, cap, "FileManager");
     else if (ty->kind == SW_T_PROCESS) snprintf(out, cap, "Process");

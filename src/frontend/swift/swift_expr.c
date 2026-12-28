@@ -1,5 +1,6 @@
 #include "swift_internal.h"
 static void sw_capture_writeback(SwCaptureUpdates *updates);
+static void sw_index_check(uint16_t valid, int line);
 #include "swift_objc.inc"
 
 
@@ -3637,7 +3638,6 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, const SwVal *item, int 
     return result;
 }
 
-static void sw_index_check(uint16_t valid, int line);
 
 static SwVal sw_string_repeat(SwiftParser *p, SwVal text, SwVal count, int line) {
     if (text.type < 0 || (!sw_is_string(p, text.type) && p->types[text.type].kind != SW_T_CHARACTER))
@@ -6833,7 +6833,7 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_json_encode(p, v, line);
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_PIPE || p->types[v.type].kind == SW_T_PIPE_HANDLE)) {
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_PIPE || p->types[v.type].kind == SW_T_FILE_HANDLE)) {
             v = sw_pipe_member(p, v, field, line);
             continue;
         }
@@ -6927,10 +6927,6 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_PROCESS) {
             v = sw_process_member(p, v, field, line);
-            continue;
-        }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_HANDLE) {
-            v = sw_handle_member(p, v, field, line);
             continue;
         }
         if ((v.type == SW_TYPE_DOUBLE || v.type == SW_TYPE_FLOAT) &&
