@@ -2557,6 +2557,18 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
         if (context >= 0 && (p->types[context].kind == SW_T_VALUE_ARRAY ||
                              p->types[context].kind == SW_T_SET))
             item = sw_convert(p, item, p->types[context].inner, line);
+        if (n && item.type != items[0].type) {
+            int first = items[0].type;
+            if (sw_is_optional(p, first) &&
+                (item.type == SW_TYPE_NIL || item.type == p->types[first].inner)) {
+                item = sw_convert(p, item, first, line);
+            } else if (item.type == SW_TYPE_NIL ||
+                       (sw_is_optional(p, item.type) && p->types[item.type].inner == first)) {
+                int opt = item.type == SW_TYPE_NIL ? sw_type_intern(p, SW_T_OPTIONAL, 0, first) : item.type;
+                for (int j = 0; j < n; j++) items[j] = sw_convert(p, items[j], opt, line);
+                item = sw_convert(p, item, opt, line);
+            }
+        }
         if (item.type < 0) sw_die(line, "array element needs a concrete type");
         if (n && item.type != items[0].type) sw_die(line, "array elements have different types");
         items[n++] = sw_copy_aggregate_field(p, item, item.type, line);
