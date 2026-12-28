@@ -97,15 +97,21 @@ static void gfx_tile(GfxCode *c, unsigned tokens, unsigned next) {
 
     gfx_target(c, reduce, c->n);
     gfx_target(c, done, c->n);
-    for (unsigned d = 64; d >= 4; d >>= 1) {
-        gfx_word(c, 0x3a100680 | d); /* v8 = lane byte offset xor d */
-        for (unsigned t = 0; t < tokens; t++) {
-            gfx_word(c, 0xdacc0000); /* ds_bpermute_b32 */
-            gfx_word(c, (12+t)<<24 | (4+t)<<8 | 8);
+    /* Only lane xor 16 crosses a DPP row. Share its LGKM wait across
+     * tokens, then fold the remaining pairs directly in the VALU. */
+    gfx_word(c, 0x3a1006c0); /* v8 = lane byte offset xor 64 */
+    for (unsigned t = 0; t < tokens; t++) {
+        gfx_word(c, 0xdacc0000); /* ds_bpermute_b32 */
+        gfx_word(c, (12+t)<<24 | (4+t)<<8 | 8);
+    }
+    gfx_word(c, 0xbf8cc07f);
+    for (unsigned t = 0; t < tokens; t++)
+        gfx_word(c, 0x06000100 | (4+t)<<17 | (12+t)<<9 | (4+t));
+    for (unsigned d = 8; d; d >>= 1) {
+        for (unsigned v = 4; v < 4+tokens; v++) {
+            gfx_word(c, 0x060000fa | v<<17 | v<<9); /* v_add_f32_dpp */
+            gfx_word(c, 0xff016000 | d<<8 | v); /* row_xmask:d */
         }
-        gfx_word(c, 0xbf8cc07f);
-        for (unsigned t = 0; t < tokens; t++)
-            gfx_word(c, 0x06000100 | (4+t)<<17 | (12+t)<<9 | (4+t));
     }
     gfx_word(c, 0x7d840280); /* lane == 0 */
     gfx_word(c, 0xbe923c6a);
