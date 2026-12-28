@@ -403,6 +403,21 @@ void sw_instantiate_generic_type_init(SwiftParser *p, int tpl,
 
 
 void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
+    for (int i = 0; i < gt->naliases; i++) {
+        if (gt->alias_types[i] >= 0) continue;
+        SwSave rhs = gt->alias_rhs[i];
+        if (rhs.line < 0) sw_die(rhs.t.line, "recursive generic typealias '%s'", gt->alias_names[i]);
+        gt->alias_rhs[i].line = -1;
+        SwLexer saved = p->lex;
+        int outer = p->generic_type_decl;
+        p->generic_type_decl = (int)(gt - p->gen_types);
+        p->lex.pos = rhs.pos;
+        p->lex.line = rhs.line;
+        p->lex.t = rhs.t;
+        gt->alias_types[i] = sw_parse_type(p);
+        p->generic_type_decl = outer;
+        p->lex = saved;
+    }
     for (int i = 0; i < gt->nfields + gt->nmethods; i++) {
         SwGenMethod *getter = i < gt->nfields ? NULL : &gt->methods[i - gt->nfields];
         if (getter && (!getter->is_getter || getter->ret_type >= 0)) continue;

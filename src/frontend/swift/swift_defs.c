@@ -182,15 +182,20 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
     if (*naliases == limit)
         sw_die(line, "too many typealiases");
     int idx = *naliases;
-    if (naliases == &p->module_alias_count && p->lex.t.kind == SW_ID &&
+    SwGenericType *gt = p->generic_type_decl >= 0 ? &p->gen_types[p->generic_type_decl] : NULL;
+    int member = gt && naliases == &gt->naliases && look.t.kind == SW_SYM && !strcmp(look.t.text, "<");
+    if ((member || naliases == &p->module_alias_count) && p->lex.t.kind == SW_ID &&
         sw_named_type(p, p->lex.t.text) < 0 && (bare || !sw_gen_type_find(p, p->lex.t.text)) &&
         strcmp(p->lex.t.text, "any") &&
         strcmp(p->lex.t.text, "Set") && strcmp(p->lex.t.text, "Task") &&
         strcmp(p->lex.t.text, "CheckedContinuation") &&
         strcmp(p->lex.t.text, "ContinuousClock")) {
         /* The target may be a generic declared in a later source file. */
-        p->module_alias_bare[idx] = bare;
-        p->module_alias_rhs[idx] = p->lex;
+        if (member) gt->alias_rhs[idx] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        else {
+            p->module_alias_bare[idx] = bare;
+            p->module_alias_rhs[idx] = p->lex;
+        }
         sw_next(&p->lex);
         if (sw_accept_sym(p, "<")) {
             int depth = 1;

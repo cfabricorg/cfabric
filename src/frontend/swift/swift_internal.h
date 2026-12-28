@@ -261,6 +261,7 @@ typedef struct {
     int naliases;
     char alias_names[SW_MAX_TYPEALIASES][48];
     int alias_types[SW_MAX_TYPEALIASES];
+    SwSave alias_rhs[SW_MAX_TYPEALIASES];
 } SwGenericType;
 
 typedef struct SwInitializer {
