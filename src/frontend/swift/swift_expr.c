@@ -7713,6 +7713,15 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_UTF8) {
+            if (!strcmp(field, "elementsEqual")) {
+                sw_expect_sym(p, "(");
+                SwVal other = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (other.type < 0 || p->types[other.type].kind != SW_T_UTF8)
+                    sw_die(line, "expected a UTF-8 view");
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_array_equal_wire(p, v, other, line)}};
+                continue;
+            }
             if (!strcmp(field, "prefix") || !strcmp(field, "suffix")) {
                 int suffix = !strcmp(field, "suffix");
                 uint16_t count = sw_slice_count(p, 0, line);
