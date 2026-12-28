@@ -1533,9 +1533,20 @@ int sw_parse_base_type(SwiftParser *p) {
         if (!resolved && !(g_cf.cli_flags & CLI_VERILOG) &&
             (!strcmp(name, "UnsafePointer") || !strcmp(name, "UnsafeMutablePointer"))) {
             sw_expect_sym(p, "<");
-            int pointee = sw_parse_type(p);
+            /* Match the opaque handle ABI used by the C prototype importer.
+             * An incomplete struct is never available as a by-value type. */
+            int handle = 0;
+            if (p->lex.t.kind == SW_ID)
+                for (int i = 0; i < p->c_handle_count; i++)
+                    if (!strcmp(p->lex.t.text, p->c_handles[i])) { handle = 1; break; }
+            if (handle) {
+                sw_next(&p->lex);
+                t = sw_type_intern(p, SW_T_OPAQUE_POINTER, 0, 0);
+            } else {
+                int pointee = sw_parse_type(p);
+                t = sw_type_intern(p, SW_T_C_POINTER, !strcmp(name, "UnsafeMutablePointer"), pointee);
+            }
             sw_expect_sym(p, ">");
-            t = sw_type_intern(p, SW_T_C_POINTER, !strcmp(name, "UnsafeMutablePointer"), pointee);
             resolved = 1;
         }
         if (!resolved && !strcmp(name, "ArraySlice")) {
