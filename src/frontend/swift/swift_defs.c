@@ -4498,6 +4498,15 @@ void sw_protocol_def(SwiftParser *p) {
                 if (p->lex.t.kind != SW_ID)
                     sw_die(p->lex.t.line,
                            "expected a protocol name in associatedtype constraint");
+                if (sw_source_module(p->lex.t.text)) {
+                    SwLexer look = p->lex;
+                    sw_next(&look);
+                    if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                        sw_next(&look);
+                        if (look.t.kind != SW_ID) sw_die(look.line, "expected qualified protocol name");
+                        p->lex = look;
+                    }
+                }
                 char pn[48];
                 int pline = p->lex.t.line;
                 snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
