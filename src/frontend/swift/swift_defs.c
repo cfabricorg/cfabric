@@ -2424,7 +2424,9 @@ static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared)
 static SwVal sw_capture_local_function(SwiftParser *p, SwVar *local, int type, int line,
                                         int borrowed, SwCaptureUpdates *updates);
 
-static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int borrowed, SwCaptureUpdates *updates, SwGenMethod *local) {
+enum { SW_CAPTURE_ONCE = 2 };
+
+static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returning, int capture_mode, SwCaptureUpdates *updates, SwGenMethod *local) {
     SwLexer scan = p->lex;
     int count = 0, words = 1, depth = 1, member = 0;
     SwVar *vars[16], *shadowed[16];
@@ -2459,7 +2461,7 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
             if (!strcmp(scan.t.text, "}")) depth--;
         } else if (!member && scan.t.kind == SW_ID) {
             SwVar *v = sw_find_var(p, scan.t.text);
-            if (!v && borrowed) {
+            if (!v && capture_mode) {
                 SwVar *self = sw_find_var(p, "self");
                 if (self && sw_is_struct(p, self->type)) {
                     SwStruct *sd = &p->structs[p->types[self->type].ref];
@@ -2479,7 +2481,7 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
                 int scalar = v->n == 1 && (v->type == SW_TYPE_INT || v->type == SW_TYPE_BOOL ||
                                           v->type == SW_TYPE_DOUBLE);
                 if (v != weak && ((v->is_var && !returning && !(updates && scalar)) || v->is_inout ||
-                    (!borrowed && sw_managed_type(p, v->type))))
+                    (!capture_mode && sw_managed_type(p, v->type))))
                     sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
                 vars[count++] = v;
                 words += v->local_function.line ? 1 : v->n;
@@ -2516,9 +2518,10 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
             p->default_closures[index].captures[k].mutable = 1;
         }
         SwVal field = sw_copy_aggregate_field(p, sw_read_var(p, v), v->type, line);
-        if (borrowed && v != weak && sw_managed_type(p, field.type)) {
+        if (capture_mode && v != weak && sw_managed_type(p, field.type)) {
             sw_retain_value(p, field, line);
-            sw_owned_result(p, field, line);
+            if (capture_mode == SW_CAPTURE_ONCE) p->default_closures[index].captures[k].transferred = 1;
+            else sw_owned_result(p, field, line);
         }
         for (int j = 0; j < field.n; j++)
             sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, field.w[j], offset++ * 8);
@@ -2553,6 +2556,13 @@ static SwVal sw_capture_local_function(SwiftParser *p, SwVar *local, int type, i
 
 SwVal sw_local_callback(SwiftParser *p, SwVar *local, int type, int line, SwCaptureUpdates *updates) {
     return sw_capture_local_function(p, local, type, line, 1, updates);
+}
+
+/* Dispatch invokes the closure exactly once. Transfer the retained captures
+ * to its locals instead of releasing them in the submitting scope. */
+SwVal sw_work_item(SwiftParser *p, int line) {
+    int type = sw_type_intern(p, SW_T_CALLBACK, 0, sw_type_intern(p, SW_T_UNIT, 0, 0));
+    return sw_capture_closure(p, type, line, 0, SW_CAPTURE_ONCE, NULL, NULL);
 }
 
 SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *updates) {
@@ -6000,6 +6010,8 @@ int sw_native_decl(SwiftParser *p, int declare) {
         const char *module = p->lex.t.text;
         if (cf_target_darwin() && !strcmp(module, "Foundation"))
             p->imports_foundation = 1;
+        else if (cf_target_darwin() && !strcmp(module, "Dispatch"))
+            p->imports_dispatch = 1;
         else if (cf_target_darwin() && !strcmp(module, "Observation")) {
             /* In a closed program without tracking calls the registrar has
              * no readers. Preserve Observable conformance and ordinary storage. */
@@ -6235,7 +6247,7 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                 int weak = p->default_closures[i].captures[k].weak;
                 if (weak) field = sw_load_weak(p, type, field.w[0], line);
                 sw_add_local(p, p->default_closures[i].captures[k].name, field.type, field, line);
-                if (weak) sw_release_value(p, field, line);
+                if (weak || p->default_closures[i].captures[k].transferred) sw_release_value(p, field, line);
                 SwVar *local = &p->vars[p->var_count - 1];
                 local->is_var = p->default_closures[i].captures[k].mutable;
                 if (local->is_var) {

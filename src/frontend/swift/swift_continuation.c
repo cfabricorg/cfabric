@@ -289,8 +289,8 @@ SwVal sw_main_callback(SwiftParser *p, uint16_t callback, SwVal args, int line) 
         if (g_cf.core_count == MAX_CORES) sw_die(line, "too many main actor callbacks");
         *id = g_cf.core_count++;
     }
-    uint16_t packet = sw_stack_buffer(p, 8 * (1 + args.n));
-    store_word(packet, 0, callback);
+    uint16_t packet = args.n ? sw_stack_buffer(p, 8 * (1 + args.n)) : callback;
+    if (args.n) store_word(packet, 0, callback);
     for (int j = 0; j < args.n; j++) store_word(packet, 8 * (1 + j), args.w[j]);
     uint32_t dispatch = cf_new_label(line), done = cf_new_label(line);
     uint16_t main = sw_extern_call(p, "pthread_main_np", (CType){.base = TY_I32}, NULL, 0, NULL, line);
@@ -307,6 +307,19 @@ SwVal sw_main_callback(SwiftParser *p, uint16_t callback, SwVal args, int line) 
     uint16_t call[] = {queue, packet, sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *id)};
     sw_extern_call(p, "dispatch_sync_f", unit, call, 3, params, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_void_value();
+}
+
+SwVal sw_dispatch_async(SwiftParser *p, SwVal queue, int line) {
+    SwVal work = sw_work_item(p, line);
+    unsigned *id = &p->main_thunks[0];
+    if (!*id) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many dispatch callbacks");
+        *id = g_cf.core_count++;
+    }
+    CType params[] = {ptr, ptr, ptr};
+    uint16_t args[] = {queue.w[0], work.w[0], sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *id)};
+    sw_extern_call(p, "dispatch_async_f", unit, args, 3, params, line);
     return sw_void_value();
 }
 
@@ -328,7 +341,7 @@ static void emit_main_callbacks(SwiftParser *p) {
         uint16_t packet = sw_read_slot(0);
         SwVal args = {.n = n};
         for (int j = 0; j < n; j++) args.w[j] = load_word(packet, 8 * (1 + j));
-        sw_call_callback_raw(p, load_word(packet, 0), args, sw_type_intern(p, SW_T_UNIT, 0, 0), 0, 1);
+        sw_call_callback_raw(p, n ? load_word(packet, 0) : packet, args, sw_type_intern(p, SW_T_UNIT, 0, 0), 0, 1);
         sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
         sw_batch_boundary();

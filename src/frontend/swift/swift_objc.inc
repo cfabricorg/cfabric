@@ -1991,6 +1991,29 @@ static uint16_t sw_objc_new(SwiftParser *p, const char *name) {
 static SwVal sw_queue_new(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "DispatchQueue requires native macOS");
+    if (sw_accept_sym(p, ".")) {
+        sw_expect_word(p, "global");
+        sw_expect_sym(p, "(");
+        int qos = 0x15;
+        if (!sw_accept_sym(p, ")")) {
+            sw_expect_word(p, "qos");
+            sw_expect_sym(p, ":");
+            sw_expect_sym(p, ".");
+            static const struct { const char *name; int value; } classes[] = {
+                {"userInteractive", 0x21}, {"userInitiated", 0x19}, {"default", 0x15},
+                {"utility", 0x11}, {"background", 9}, {"unspecified", 0}
+            };
+            qos = -1;
+            for (unsigned i = 0; i < sizeof(classes) / sizeof(classes[0]); i++)
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, classes[i].name)) qos = classes[i].value;
+            if (qos < 0) sw_die(line, "unknown dispatch quality of service");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ")");
+        }
+        uint16_t args[] = {sw_const(qos), sw_const(0)};
+        uint16_t queue = sw_call_import(p, cf_objc_extern("dispatch_get_global_queue", '@', "qQ"), args, 2);
+        return (SwVal){.type = sw_type_intern(p, SW_T_QUEUE, 0, 0), .n = 1, .w = {queue}};
+    }
     sw_expect_sym(p, "(");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "label")) sw_die(line, "expected DispatchQueue(label:)");
     sw_next(&p->lex);

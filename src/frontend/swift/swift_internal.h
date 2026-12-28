@@ -592,7 +592,7 @@ typedef struct {
         SwSave body;
         int type, owner, count, local_function;
         unsigned core;
-        struct { char name[48]; int type, mutable, weak; } captures[16];
+        struct { char name[48]; int type, mutable, weak, transferred; } captures[16];
     } default_closures[SW_MAX_FUNCS];
     struct { SwSave body; IPCore *core; unsigned scope; } lazy[SW_MAX_FUNCS];
     int lazy_count;
@@ -686,7 +686,7 @@ typedef struct {
     int c_constant_count, c_module_count;
     struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
     char c_modules[SW_MAX_C_MODULES][64];
-    int imports_foundation;
+    int imports_dispatch, imports_foundation;
     int dynamic_lookup;
     int main_actor_class, main_actor_protocol, in_main_actor, observable_class;
     int imports_security;
@@ -829,6 +829,8 @@ void sw_array_check_index(SwiftParser *p, int capacity, SwVal index, int line);
 uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
                        SwBorrow *borrowed, unsigned *nborrow, int line);
+SwVal sw_dispatch_async(SwiftParser *p, SwVal queue, int line);
+SwVal sw_work_item(SwiftParser *p, int line);
 SwVal sw_main_callback(SwiftParser *p, uint16_t callback, SwVal args, int line);
 SwVal sw_call_callback_raw(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native);
 SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native);
