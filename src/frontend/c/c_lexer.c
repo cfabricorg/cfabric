@@ -1090,7 +1090,10 @@ typedef struct {
 
 typedef struct {
     const char *pos, *end;
+    CfStr dir;
 } PpExpr;
+
+static bool pp_has_include(CfStr name, CfStr dir, bool quoted);
 
 typedef enum {
     PP_MUL, PP_DIV, PP_MOD, PP_ADD, PP_SUB, PP_AND, PP_XOR, PP_OR,
@@ -1241,6 +1244,18 @@ static PpInt pe_primary(PpExpr *expr, unsigned depth, bool evaluate) {
                 expr->pos = pp_defined_operand(p, end, &operand);
                 return (PpInt){evaluate && find_macro(operand) >= 0, false};
             }
+            if (cf_str_eq(name, CF_STR_LIT("__has_include"))) {
+                if (!pe_take(expr, '(')) cf_die(s_source_line, "expected '(' after __has_include");
+                const char *q = pp_expr_skip_space(expr->pos, end);
+                if (q == end || (*q != '<' && *q != '"')) cf_die(s_source_line, "expected header in __has_include");
+                bool quoted = *q++ == '"';
+                const char *header = q;
+                while (q < end && *q != (quoted ? '"' : '>')) q++;
+                if (q == end || q == header) cf_die(s_source_line, "invalid header in __has_include");
+                expr->pos = q + 1;
+                if (!pe_take(expr, ')')) cf_die(s_source_line, "expected ')' after header");
+                return (PpInt){evaluate && pp_has_include(cf_str_between(header, q), expr->dir, quoted), false};
+            }
             if (cf_str_eq(name, CF_STR_LIT("__has_attribute")) ||
                 cf_str_eq(name, CF_STR_LIT("__has_builtin")) ||
                 cf_str_eq(name, CF_STR_LIT("__has_feature")) ||
@@ -1385,20 +1400,20 @@ static PpInt pe_cond(PpExpr *expr, unsigned depth, bool evaluate) {
     return (PpInt){condition.bits ? yes.bits : no.bits, yes.is_unsigned || no.is_unsigned};
 }
 
-static bool pe_evaluate(CfStr condition) {
-    PpExpr expr = {condition.ptr, condition.ptr + condition.len};
+static bool pe_evaluate(CfStr condition, CfStr dir) {
+    PpExpr expr = {condition.ptr, condition.ptr + condition.len, dir};
     PpInt value = pe_cond(&expr, 0, true);
     if (expr.pos != expr.end) cf_die(s_source_line, "unexpected token in preprocessor expression");
     return value.bits != 0;
 }
 
-static bool eval_pp_if_cond(CfStr condition) {
+static bool eval_pp_if_cond(CfStr condition, CfStr dir) {
     if (condition.len == 1 && condition.ptr[0] >= '0' && condition.ptr[0] <= '9')
         return condition.ptr[0] != '0';
     s_if_exp.len = 0;
     if (expand_to_buf(condition, 0, &s_if_exp, NULL, NULL, EXPAND_CONDITION))
         condition = s_if_exp.len ? cf_str(s_if_exp.data, s_if_exp.len) : CF_STR_LIT("");
-    return pe_evaluate(condition);
+    return pe_evaluate(condition, dir);
 }
 
 /* The dependency scan uses the same include lookup and conditional state as
@@ -1689,7 +1704,8 @@ static bool host_include_dir(CfStr dir) {
     return false;
 }
 
-static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line) {
+/* Probe disk headers without injecting declarations or recording a dependency. */
+static bool include_lookup(CfStr name, CfStr dir, bool quoted, int depth, int line, bool probe) {
     PpBuffer *path_buf = &s_inc_paths[depth];
     struct stat st;
     bool absolute = name.ptr[0] == '/';
@@ -1710,7 +1726,7 @@ static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line
         found = include_candidate(path_buf, search, name, &st);
         /* Preserve project overrides, but use our ABI declarations for libc
          * even when a package explicitly adds a system directory with -I. */
-        if (found && native && host_include_dir(search) && cf_pp_inject_virtual_header(name)) return true;
+        if (!probe && found && native && host_include_dir(search) && cf_pp_inject_virtual_header(name)) return true;
     }
     /* Only opt tested library headers into implicit host lookup. A blanket
      * fallback would import unsupported libc headers such as sys/epoll.h.
@@ -1719,6 +1735,7 @@ static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line
         for (size_t i = 0; !found && i < sizeof(host_include_dirs) / sizeof(host_include_dirs[0]); i++)
             found = include_candidate(path_buf, host_include_dirs[i], name, &st);
     }
+    if (probe) return found;
     if (!found) return false;
     if (depth >= MAX_INC_DEPTH)
         cf_die(line, "#include nesting depth exceeded (%d)", MAX_INC_DEPTH);
@@ -1803,6 +1820,14 @@ static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line
     preprocess_text(input->data, depth + 1, child_dir, false);
     return true;
 }
+
+static bool pp_has_include(CfStr name, CfStr dir, bool quoted) {
+    return include_lookup(name, dir, quoted, MAX_INC_DEPTH, 0, true);
+}
+
+static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line) {
+    return include_lookup(name, dir, quoted, depth, line, false);
+}
 #endif
 
 static bool starts_pp_directive(const char *p) {
@@ -1858,7 +1883,7 @@ static const char *line_special(const char *p, const char *end) {
  * conditional state. `q` is just past the directive keyword, `lend` the
  * end of the line. Returns false for non-conditional directives. Mirrors
  * the main preprocess loop's handling. */
-static bool pp_apply_conditional(CfStr dname, const char *q, const char *lend,
+static bool pp_apply_conditional(CfStr dir, CfStr dname, const char *q, const char *lend,
                                  int *cond_stack, int *cond_sp, bool *active, int line) {
     if (cf_str_eq(dname, CF_STR_LIT("ifdef")) || cf_str_eq(dname, CF_STR_LIT("ifndef"))) {
         bool is_ndef = cf_str_eq(dname, CF_STR_LIT("ifndef"));
@@ -1873,7 +1898,7 @@ static bool pp_apply_conditional(CfStr dname, const char *q, const char *lend,
         return true;
     }
     if (cf_str_eq(dname, CF_STR_LIT("if"))) {
-        bool ok = *active && eval_pp_if_cond(cf_str_between(q, lend));
+        bool ok = *active && eval_pp_if_cond(cf_str_between(q, lend), dir);
         if (*cond_sp >= 256)
             cf_die(line, "nested #if exceeds %d (conditional stack full)", 256);
         cond_stack[(*cond_sp)++] = (*active ? 2 : 0) | (ok ? 1 : 0);
@@ -1888,7 +1913,7 @@ static bool pp_apply_conditional(CfStr dname, const char *q, const char *lend,
             bool was_taken = (prev & 1) != 0;
             bool ok;
             if (cf_str_eq(dname, CF_STR_LIT("elif"))) {
-                ok = parent_active && !was_taken && eval_pp_if_cond(cf_str_between(q, lend));
+                ok = parent_active && !was_taken && eval_pp_if_cond(cf_str_between(q, lend), dir);
             } else {
                 bool is_ndef = cf_str_eq(dname, CF_STR_LIT("elifndef"));
                 const char *id = q;
@@ -1972,7 +1997,7 @@ static CfStr collect_line(const char **src, const char *end, int *line, bool *in
                     CfStr dname = cf_str_between(kw, q);
                     while (q < lend && is_pp_space(*q)) q++;
                     bool was_active = *active;
-                    bool conditional = pp_apply_conditional(dname, q, lend,
+                    bool conditional = pp_apply_conditional(dir, dname, q, lend,
                                                             cond_stack, cond_sp, active, *line);
                     if (!conditional && was_active &&
                         cf_str_eq(dname, CF_STR_LIT("include"))) {
@@ -2020,7 +2045,7 @@ static CfStr collect_line(const char **src, const char *end, int *line, bool *in
                             while (cq < le && is_ident_char(*cq)) cq++;
                             CfStr cname = cf_str_between(ckw, cq);
                             while (cq < le && is_pp_space(*cq)) cq++;
-                            pp_apply_conditional(cname, cq, le, cond_stack, cond_sp, active, *line);
+                            pp_apply_conditional(dir, cname, cq, le, cond_stack, cond_sp, active, *line);
                         }
                         p = le;
                         if (*p == '\n') p++;
@@ -2214,7 +2239,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 cond_stack[cond_sp++] = (active ? 2 : 0) | (ok ? 1 : 0);
                 active = ok;
             } else if (cf_str_eq(directive, CF_STR_LIT("if"))) {
-                bool ok = active && eval_pp_if_cond(cf_str_between(q, end));
+                bool ok = active && eval_pp_if_cond(cf_str_between(q, end), dir);
                 if (cond_sp >= 256)
                     cf_die(line, "nested #if exceeds %d (conditional stack full)", 256);
                 cond_stack[cond_sp++] = (active ? 2 : 0) | (ok ? 1 : 0);
@@ -2224,7 +2249,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                     int prev = cond_stack[cond_sp - 1];
                     bool parent_active = (prev & 2) != 0;
                     bool was_taken = (prev & 1) != 0;
-                    bool ok = parent_active && !was_taken && eval_pp_if_cond(cf_str_between(q, end));
+                    bool ok = parent_active && !was_taken && eval_pp_if_cond(cf_str_between(q, end), dir);
                     active = ok;
                     if (ok) cond_stack[cond_sp - 1] |= 1;
                 }
