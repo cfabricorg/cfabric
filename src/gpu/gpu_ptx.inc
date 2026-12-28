@@ -227,7 +227,13 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
                    args[0], name + 3, idx);
         return true;
     }
-    if (count == 1 && !strcmp(name, "from_bf16")) {
+    if (count == 1 && !strcmp(name, "load_f32x2")) {
+        gpu_printf("  ld.global.b64 %%r%u, [%%r%u];\n", idx, args[0]);
+        return true;
+    }
+    if (count == 1 && !strcmp(name, "uint_as_float")) {
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n", args[0]);
+    } else if (count == 1 && !strcmp(name, "from_bf16")) {
         /* BF16 shares its exponent and high significand bits with FP32. */
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  shl.b32 %%t0, %%t0, 16;\n", args[0]);
     } else if (count == 1 && !strcmp(name, "from_f16")) {

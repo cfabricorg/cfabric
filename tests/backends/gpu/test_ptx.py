@@ -43,6 +43,11 @@ cases = {
             cf_cuda_barrier();
             if (i == 0) x[cf_cuda_block()] = s[0];
         }""", ["cvta.shared.u64", "bar.sync 0", "shfl.sync.bfly", "st.u32", "ld.u32"]),
+    "float_pair": ("""#include "cf_cuda.h"
+        void f(float *x, float *out) {
+            unsigned long long pair = cf_cuda_load_f32x2(x + 2 * __cf_tid());
+            out[__cf_tid()] = cf_cuda_uint_as_float(pair) - cf_cuda_uint_as_float(pair >> 32);
+        }""", ["ld.global.b64", "shr.u64", "sub.rn.f32", "st.global.u32"]),
     "shuffle": ("""#include "cf_cuda.h"
         float f(float *x) {
             return cf_cuda_atomic_add(x, cf_cuda_shuffle_down(cf_cuda_rsqrt(x[0]), 1));
@@ -126,7 +131,7 @@ def test_ptx():
             # Thread zero reads the second warp's sum, 33 + ... + 64, plus grid size.
             assert run.returncode == 0 and run.stdout.strip() == "result=1554", (run.stdout, run.stderr)
             subprocess.run([probe, Path(temp) / "scale.ptx", Path(temp) / "mma_f16.ptx",
-                            Path(temp) / "mma_bf16.ptx"], check=True, timeout=60)
+                            Path(temp) / "mma_bf16.ptx", Path(temp) / "float_pair.ptx"], check=True, timeout=60)
     print("PTX kernels passed:", len(paths), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")
 
 

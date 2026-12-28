@@ -35,7 +35,7 @@ static int load_kernel(CfCudaKernel *k, const char *path) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 1;
+    if (argc != 5) return 1;
     void *driver = dlopen("libcuda.so.1", RTLD_NOW);
     if (!driver) driver = dlopen("libcuda.so", RTLD_NOW);
     if (!driver) return 1;
@@ -76,6 +76,20 @@ int main(int argc, char **argv) {
             return 1;
         }
     CHECK(cf_cuda_unload(&k));
+    CHECK(load_kernel(&k, argv[4]));
+    args[0] = w;
+    CHECK(upload(device_args, args, sizeof(args)));
+    CHECK(cf_cuda_launch_device(&k, device_args, 0, 2, 64, stream));
+    CHECK(stream_sync(stream));
+    CHECK(download(values, x, sizeof(values)));
+    for (unsigned i = 0; i < 128; i++) {
+        if (values[i] != weights[2*i] - weights[2*i+1]) {
+            fprintf(stderr, "float pair mismatch at %u: %g\n", i, values[i]);
+            return 1;
+        }
+    }
+    CHECK(cf_cuda_unload(&k));
+    args[0] = x;
     int dev, major, minor;
     CHECK(get_device(&dev));
     CHECK(capability(&major, &minor, dev));

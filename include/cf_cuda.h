@@ -21,6 +21,11 @@ extern float cf_cuda_exp2(float value);
 extern float cf_cuda_log2(float value);
 extern float cf_cuda_atomic_add(float *address, float value);
 
+/* Read exactly two FP32 elements at an 8-byte aligned global address.
+ * Low bits contain x[0]. Reinterpret individual lanes without conversion. */
+extern unsigned long long cf_cuda_load_f32x2(const float *x);
+extern float cf_cuda_uint_as_float(unsigned bits);
+
 /* Storage is raw IEEE half or bfloat16. Pack puts lo in bits 0..15. */
 extern unsigned short cf_cuda_to_f16(float x);
 extern unsigned short cf_cuda_to_bf16(float x);
