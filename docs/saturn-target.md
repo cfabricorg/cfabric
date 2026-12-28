@@ -1,5 +1,13 @@
 # Sega Saturn target (`--arch=saturn`)
 
+> **Status: experimental, not yet verified on Saturn hardware or a full
+> Saturn emulator.**  The SH-2 backend is tested under QEMU and the generated
+> boot images pass structural checks, but booting one through a real Saturn
+> BIOS has not been confirmed yet.  In Ymir the BIOS accepts the disc as a
+> Saturn disc but has been observed to remain on the Sega logo/licence
+> screen instead of handing over to the compiled program.  Treat the Saturn
+> target as bring-up work rather than a working platform for now.
+
 `--arch=saturn` compiles C to **big-endian Hitachi SuperH SH-2** machine code
 for the Saturn and writes a **CD image** (`.iso`, MODE1/2048) or, with a `.ss`
 extension, a **boot ROM cartridge**:
@@ -37,7 +45,7 @@ big-endian RISC:
 - Branches have **delay slots**; the emitter fills them with `nop`.
 - There is a 32x32->64-bit hardware multiplier (`mul.l`, `dmuls.l`,
   `dmulu.l`), but **no divide instruction**: `/` and `%` call a runtime helper
-  built on the `div1` step instruction.
+  built on a restoring shift/subtract loop.
 - There is no FPU on the SH7604: floating point is not implemented yet.
 - 32-bit integers are native; `long long` is lowered to limb pairs.
 - There is no debug console: `putchar` compiles to a no-op that returns the
@@ -65,9 +73,11 @@ addressed from `R14`, so `__builtin_alloca` can move `R15` freely.
 `src/arch/bm_sh2.c` builds the initial program (IP), and either a disc image
 or a ROM cartridge around it.  The Saturn boot ROM checks for `SEGA` at
 offset 0, copies the IP to work RAM and runs it; on the disc path it lands at
-`0x06002000`, runs the security code at +0x100, then the AIP at +0x1000,
-which hands over to the first file of the ISO9660 root at its 1st-read
-address.
+`0x06002000`, runs the security code at +0x100, then the AIP at +0x1000.
+The compiled program lives in the AIP, and the first file of the ISO9660 root
+is a small stub that jumps back to the AIP, covering both possible hand-over
+addresses.  This boot path is modelled on the documented Saturn disc layout,
+but has not been confirmed end-to-end on a real BIOS.
 
 | IP offset | Contents |
 | :--- | :--- |
@@ -82,16 +92,15 @@ emulators load:
 
 | Sector | Contents |
 | :--- | :--- |
-| 0-15 | IP, with the AIP jumping to the program at `0x06010000` |
+| 0-15 | IP, with the program and startup stub in the AIP at `0x06003000` |
 | 16 | ISO9660 primary volume descriptor |
 | 17 | Volume descriptor set terminator |
 | 18, 19 | L/M path tables |
 | 20 | Root directory (`.`, `..`, `0.BIN;1`) |
-| 21+ | The program: startup stub, compiled code, string pool |
+| 21 | 16-byte stub that jumps back to the AIP |
 
-The program is loaded to `0x06010000` (the IP's 1st-read address) and runs
-there; the startup stub sets the stack to `0x060F0000`, calls the compiled
-entry point and spins.
+The AIP startup stub sets the stack to `0x060F0000`, calls the compiled
+entry point and spins.  The IP's 1st-read address/size describe the stub.
 
 **ROM cartridge (`.ss`)**: the IP at `0x06010000` with the program directly
 in the AIP at `0x06011000`, padded to a power-of-two ROM of at least 128 KiB.
@@ -145,9 +154,15 @@ writes the picture dot by dot, so the set appears progressively.
 - `tests/test_saturn.py` (`make test-saturn`) builds the Mandelbrot disc image
   and ROM cartridge and checks the boot structure: system ID, IP size and
   start address, the startup stub, the SH-2 prologue at the AIP entry, the
-  ISO9660 volume descriptors and the image sizes.
+  ISO9660 volume descriptors and the image sizes.  It also runs the SH-2
+  bitmap renderer under QEMU and compares the result with the host build.
 
-Pixel output needs a Saturn emulator and is not checked automatically.
+These tests do **not** cover a full Saturn boot.  There is no automated or
+reproducible real-emulator test yet: Ymir has only been tried manually, where
+the BIOS reaches the logo/licence screen but does not start the program.  A
+real Saturn, Mednafen, RetroArch or any other Saturn emulator has not been
+tested.  Emulator/BIOS testing still needs to be done before the target can
+be considered usable.
 
 ## Not implemented yet
 
