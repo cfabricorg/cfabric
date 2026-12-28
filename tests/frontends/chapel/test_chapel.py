@@ -1,5 +1,6 @@
 """Run standard Chapel source through CFabric's dedicated frontend."""
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 import unittest
@@ -108,6 +109,14 @@ class Chapel(unittest.TestCase):
             result = run("-c", "-o", obj, src)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertGreater(obj.stat().st_size, 0)
+            if platform.system() == "Linux" and platform.machine() == "aarch64":
+                harness = src.with_suffix(".c")
+                harness.write_text("extern long long square(long long);"
+                                   "int main(void) { return square(-13) != 169; }")
+                binary = src.with_suffix("")
+                result = run("--link", "-o", binary, harness, obj)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                subprocess.run([binary], check=True, timeout=10)
 
 
 if __name__ == "__main__":
