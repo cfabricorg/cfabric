@@ -74,9 +74,9 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-All four targets run 36 checks (`MICROKERNEL PASS 36/36`): the 25 M0 compiler
-checks, the 5 M1 kernel checks, 3 M2 user-mode/isolation checks and 3 M3
-user-IPC/pointer-validation checks.
+All four targets run 39 checks (`MICROKERNEL PASS 39/39`): the 25 M0 compiler
+checks, the 5 M1 kernel checks, 3 M2 user-mode/isolation checks, 3 M3
+user-IPC/pointer-validation checks and 3 M4 capability/yield/sleep checks.
 
 | Arch | Timer / IRQ source | Trap entry / return |
 | :--- | :--- | :--- |
@@ -174,6 +174,29 @@ Checks (on all targets): `user_ipc_sum` (sender and receiver tasks exchange
 exit cleanly), `user_badptr_rejected` (send/recv with a supervisor address
 returns `-1` and the task reports success).
 
+## M4 (all four targets): capabilities, yield, sleep and ticks
+
+Each task has a 32-bit endpoint capability mask (`mk_task.cap_mask`, default
+`0xF`; tests can restrict a spawned task with `sched_prepare_caps(mask)`).
+`sys_ipc_send`/`sys_ipc_recv` treat the message's `ep` field as a handle and
+return `-1` when the bit is not set, in addition to the existing pointer and
+range checks.
+
+The scheduler gains an `MK_SLEEPING` task state and a per-task `wake_tick`.
+On every timer tick, `sched_on_tick()` wakes sleeping tasks whose deadline
+has passed (`(int32_t)(g_tick_count - wake_tick) >= 0`, wrap-safe). New
+syscalls: `5` = `sys_yield()` (voluntary reschedule, returns 0), `6` =
+`sys_sleep(ms)` (blocks until the tick deadline, 100 Hz ticks, minimum one
+tick), and `7` = `sys_ticks()` (monotonic tick counter).
+
+Checks (on all targets): `user_caps_enforced` (a task with mask `0x2` is
+denied endpoint 0 for send and recv but receives from endpoint 1 via another
+task), `user_yield_ok` (`sys_yield()` returns 0 three times and the task
+exits), `user_sleep_wake` (a 30 ms sleep blocks for at least 3 ticks and
+resumes in user mode). The load cache in the IR optimizer now treats
+`OP_SYSCALL` as a memory clobber so values copied out to a user buffer are
+reloaded after the syscall.
+
 ## Compiler-checks in the M0 suite
 
 25 checks: 32-bit add/sub, unsigned and signed div/mod, shifts, bit ops,
@@ -194,6 +217,7 @@ the tests away; every target is little-endian.
   isolation.
 - **M3 (done, all targets)** — user IPC syscalls with copy-in/copy-out and
   user-pointer validation.
-- **M4 (ideas)** — multi-page user heaps, per-task endpoint capabilities,
-  timer-driven user sleep/timeouts, and a small in-kernel shell or test
-  launcher.
+- **M4 (done, all targets)** — per-task endpoint capabilities, cooperative
+  yield, timer sleep and tick clock.
+- **M5 (ideas)** — multi-page user heaps, endpoint creation/transfer between
+  tasks, timer timeouts on IPC, and a small in-kernel shell or test launcher.

@@ -872,7 +872,8 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             continue;
         }
 
-        if (op == OP_CORE_CALL || op == OP_CORE_TAIL || op == OP_EXTERN_CALL || op == OP_CALL_IND) {
+        if (op == OP_CORE_CALL || op == OP_CORE_TAIL || op == OP_EXTERN_CALL ||
+            op == OP_CALL_IND || op == OP_SYSCALL) {
             last_call_pos = i;
             lc_cnt = 0;
             vn_cnt = 0;

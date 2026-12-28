@@ -29,6 +29,10 @@ static uintptr_t g_m2_sp_after;
 static uintptr_t g_m2_sp_sender;
 static uintptr_t g_m2_sp_receiver;
 static uintptr_t g_m2_sp_badptr;
+static uintptr_t g_m2_sp_caprecv;
+static uintptr_t g_m2_sp_capsend;
+static uintptr_t g_m2_sp_yielder;
+static uintptr_t g_m2_sp_sleeper;
 static mk_endpoint g_m2_eps[4];
 
 typedef struct {
@@ -430,6 +434,66 @@ static void m2_enter_badptr(void) {
     karch_enter_user((uintptr_t)&m2_user_badptr, g_m2_sp_badptr);
 }
 
+/* ---- M4 user tasks: capabilities, yield, sleep ---- */
+
+static void __attribute__((noinline)) m2_user_caprecv(void) {
+    m2_ipc_msg msg;
+    msg.ep = 0;
+    msg.val = 0;
+    uintptr_t r1 = karch_syscall(3, (uintptr_t)&msg); /* denied send ep0 */
+    uintptr_t r2 = karch_syscall(4, (uintptr_t)&msg); /* denied recv ep0 */
+    if (r1 == (uintptr_t)-1 && r2 == (uintptr_t)-1) {
+        msg.ep = 1; /* allowed capability */
+        uintptr_t r3 = karch_syscall(4, (uintptr_t)&msg);
+        if (r3 == 0 && msg.val == 77u)
+            karch_syscall(1, (uintptr_t)'C');
+    }
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_capsend(void) {
+    m2_ipc_msg msg;
+    msg.ep = 1;
+    msg.val = 77;
+    karch_syscall(3, (uintptr_t)&msg);
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_yielder(void) {
+    uintptr_t ok = 1;
+    for (uintptr_t i = 0; i < 3u; i++) {
+        if (karch_syscall(5, 0) != 0) ok = 0;
+    }
+    if (ok) karch_syscall(1, (uintptr_t)'Y');
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void __attribute__((noinline)) m2_user_sleeper(void) {
+    uintptr_t t0 = karch_syscall(7, 0);
+    uintptr_t r = karch_syscall(6, 30); /* 30 ms ~= 3 ticks at 100 Hz */
+    uintptr_t t1 = karch_syscall(7, 0);
+    if (r == 0 && t1 >= t0 + 3u)
+        karch_syscall(1, (uintptr_t)'S');
+    karch_syscall(2, 0);
+    for (;;) { }
+}
+
+static void m2_enter_caprecv(void) {
+    karch_enter_user((uintptr_t)&m2_user_caprecv, g_m2_sp_caprecv);
+}
+static void m2_enter_capsend(void) {
+    karch_enter_user((uintptr_t)&m2_user_capsend, g_m2_sp_capsend);
+}
+static void m2_enter_yielder(void) {
+    karch_enter_user((uintptr_t)&m2_user_yielder, g_m2_sp_yielder);
+}
+static void m2_enter_sleeper(void) {
+    karch_enter_user((uintptr_t)&m2_user_sleeper, g_m2_sp_sleeper);
+}
+
 /* syscall handler called from the arch trap dispatcher. */
 void mk_syscall_dispatch(cf_trap_frame *tf) {
 #if defined(CF_MK_ARCH_ARM32)
@@ -468,7 +532,7 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
         if (!m2_user_ok(arg, mlen, 0)) M2_SYSCALL_RETURN(-1);
         uintptr_t ep = ((volatile uintptr_t *)arg)[0];
         uintptr_t val = ((volatile uintptr_t *)arg)[1];
-        if (ep >= 4u) M2_SYSCALL_RETURN(-1);
+        if (ep >= 4u || !(g_current->cap_mask & (1u << ep))) M2_SYSCALL_RETURN(-1);
         ep_send(&g_m2_eps[ep], val);
         M2_SYSCALL_RETURN(0);
     }
@@ -476,10 +540,29 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
         const uint32_t mlen = (uint32_t)(2u * sizeof(uintptr_t));
         if (!m2_user_ok(arg, mlen, 1)) M2_SYSCALL_RETURN(-1);
         uintptr_t ep = ((volatile uintptr_t *)arg)[0];
-        if (ep >= 4u) M2_SYSCALL_RETURN(-1);
+        if (ep >= 4u || !(g_current->cap_mask & (1u << ep))) M2_SYSCALL_RETURN(-1);
         uintptr_t val = ep_recv(&g_m2_eps[ep]);
         ((volatile uintptr_t *)arg)[1] = val;
         M2_SYSCALL_RETURN(0);
+    }
+    if (nr == 5u) { /* sys_yield() */
+        sched_yield();
+        M2_SYSCALL_RETURN(0);
+    }
+    if (nr == 6u) { /* sys_sleep(ms) */
+        if (arg == 0) {
+            sched_yield();
+            M2_SYSCALL_RETURN(0);
+        }
+        uint32_t ticks = (uint32_t)((arg + 9u) / 10u);
+        if (ticks == 0) ticks = 1;
+        g_current->wake_tick = g_tick_count + ticks;
+        g_current->state = MK_SLEEPING;
+        sched_switch_locked();
+        M2_SYSCALL_RETURN(0);
+    }
+    if (nr == 7u) { /* sys_ticks() */
+        M2_SYSCALL_RETURN(g_tick_count);
     }
     M2_SYSCALL_RETURN(-1);
 #undef M2_SYSCALL_RETURN
@@ -561,6 +644,53 @@ static void m2_user_tests(void) {
     while (!sched_task_done(id)) sched_yield();
     ktest_u64("user_badptr_rejected",
               (uint64_t)((g_m2_chars & 0xFFu) == 'B' && g_m2_exits == 1u ? 1u : 0u), 1ULL);
+
+    /* M4: per-task endpoint capability mask (only handle 1 granted). */
+    for (uint32_t i = 0; i < 4u; i++) ep_init(&g_m2_eps[i]);
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    uintptr_t sp_cr = 0, sp_cs = 0;
+    uintptr_t root_cr = m2_build_user_table((uintptr_t)&m2_user_caprecv, &sp_cr);
+    g_m2_sp_caprecv = sp_cr;
+    uintptr_t root_cs = m2_build_user_table((uintptr_t)&m2_user_capsend, &sp_cs);
+    g_m2_sp_capsend = sp_cs;
+    sched_init();
+    sched_prepare_satp(m2_satp(root_cr));
+    sched_prepare_caps(0x2u);
+    int id_cr = sched_spawn(m2_enter_caprecv);
+    sched_prepare_satp(m2_satp(root_cs));
+    int id_cs = sched_spawn(m2_enter_capsend);
+    while (!sched_task_done(id_cr) || !sched_task_done(id_cs)) sched_yield();
+    ktest_u64("user_caps_enforced",
+              (uint64_t)((g_m2_chars & 0xFFu) == 'C' && g_m2_writes == 1u &&
+                         g_m2_exits == 2u ? 1u : 0u), 1ULL);
+
+    /* M4: cooperative yield syscall returns to user mode cleanly. */
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    root = m2_build_user_table((uintptr_t)&m2_user_yielder, &sp);
+    g_m2_sp_yielder = sp;
+    sched_init();
+    sched_prepare_satp(m2_satp(root));
+    id = sched_spawn(m2_enter_yielder);
+    while (!sched_task_done(id)) sched_yield();
+    ktest_u64("user_yield_ok",
+              (uint64_t)((g_m2_chars & 0xFFu) == 'Y' && g_m2_exits == 1u ? 1u : 0u), 1ULL);
+
+    /* M4: timer sleep blocks the task until its deadline ticks elapse. */
+    g_m2_writes = g_m2_chars = g_m2_exits = 0;
+    m2_pool_reset();
+    root = m2_build_user_table((uintptr_t)&m2_user_sleeper, &sp);
+    g_m2_sp_sleeper = sp;
+    sched_init();
+    sched_prepare_satp(m2_satp(root));
+    uint32_t tick0 = g_tick_count;
+    id = sched_spawn(m2_enter_sleeper);
+    while (!sched_task_done(id)) sched_yield();
+    uint32_t elapsed = g_tick_count - tick0;
+    ktest_u64("user_sleep_wake",
+              (uint64_t)((g_m2_chars & 0xFFu) == 'S' && g_m2_exits == 1u &&
+                         elapsed >= 3u ? 1u : 0u), 1ULL);
 }
 
 #endif /* CF_MK_HAS_USER */

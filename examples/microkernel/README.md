@@ -70,6 +70,9 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
 - **M3 (all four targets)**: user-pointer validation in syscalls and blocking
   user-to-user IPC through kernel endpoints (`sys_ipc_send`, `sys_ipc_recv`)
   with copy-in/copy-out of small messages and concurrent user tasks.
+- **M4 (all four targets)**: per-task endpoint capability masks, cooperative
+  `sys_yield()`, timer-driven `sys_sleep(ms)` with scheduler wakeups, and a
+  monotonic tick clock (`sys_ticks()`).
 
 ## Current checks
 
@@ -89,6 +92,11 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
   sum 210), `user_ipc_exits` (both user tasks exit cleanly), and
   `user_badptr_rejected` (syscalls reject non-user/unmapped message pointers
   with `-1` instead of faulting the kernel).
+- **M4 (all targets, 3 checks)**: `user_caps_enforced` (restricted task's
+  capability mask denies endpoint 0 while allowing endpoint 1, receiving a
+  message from another task), `user_yield_ok` (`sys_yield()` returns cleanly),
+  and `user_sleep_wake` (task sleeps 30 ms until timer ticks elapse and
+  resumes in user mode).
 - **M1 (all targets, 5 checks)**: `trap_recover` (illegal instruction caught,
   PC advanced, execution resumes), `timer_irq` (CLINT / PIT / generic-timer
   interrupts advance a tick counter), `preempt_tasks` (two CPU-bound tasks
@@ -109,7 +117,7 @@ Compiler-provided (no header needed, callable like the `mmio_*` intrinsics):
 | `karch_idt_load(desc)` | x86-64: `lidt` a 10-byte IDT descriptor |
 | `karch_syscall(nr, arg)` | rv32/rv64: `a3=nr, a0=arg; ecall`; arm32: `r3=nr, r0=arg; svc #0`; x64: `rax=nr, rdx=arg; int 0x80`; returns in `a0`/`r0`/`rax` |
 | `karch_enter_user(entry, sp)` | rv32/rv64: clear MPP, set MPIE (+UXL on rv64), enable PMP, `mret`; arm32: System-mode SP/LR setup, `SPSR=USR`, exception return; x64: `iretq` to ring 3 (SS 0x1B, CS 0x23) |
-| `karch_syscall(nr, arg)` syscalls | `1` = `sys_write(byte)` (returns 0), `2` = `sys_exit(code)`, `3` = `sys_ipc_send(msg*)` (`{ep, val}` copied in, returns 0 or -1), `4` = `sys_ipc_recv(msg*)` (`{ep}` in, `val` copied out, returns 0 or -1) |
+| `karch_syscall(nr, arg)` syscalls | `1` = `sys_write(byte)` (returns 0), `2` = `sys_exit(code)`, `3` = `sys_ipc_send(msg*)` (`{ep, val}` copied in, capability-checked, returns 0 or -1), `4` = `sys_ipc_recv(msg*)` (`{ep}` in, `val` copied out, capability-checked, returns 0 or -1), `5` = `sys_yield()`, `6` = `sys_sleep(ms)`, `7` = `sys_ticks()` (100 Hz tick counter) |
 | `karch_lgdt(desc)` / `karch_ltr(sel)` / `karch_set_cr3(root)` | x86-64 GDT load, task register load (TSS selector 0x28), CR3 switch |
 | `karch_irq_enable()` / `karch_irq_disable()` | enable/disable maskable interrupts on every target |
 | `karch_ctx_switch(&old_sp, new_sp)` | save callee-saved context, switch stacks, resume the new context at its own post-switch point |

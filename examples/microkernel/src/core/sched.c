@@ -19,6 +19,7 @@ enum {
     MK_READY,
     MK_RUNNING,
     MK_BLOCKED,
+    MK_SLEEPING,
     MK_DEAD
 };
 
@@ -29,6 +30,8 @@ typedef struct mk_task {
     void (*entry)(void);
     uintptr_t ipc_msg;
     uintptr_t satp;
+    uint32_t wake_tick;
+    uint32_t cap_mask;
 } mk_task;
 
 typedef struct mk_endpoint {
@@ -48,6 +51,7 @@ static volatile uint32_t g_preempt_count;
 #ifdef CF_MK_HAS_USER
 static volatile uint32_t g_user_faults;
 static uintptr_t g_next_satp;
+static uint32_t g_next_cap_mask = 0xFu;
 #endif
 #if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64))
 extern uintptr_t g_kernel_ttbr;
@@ -64,12 +68,17 @@ static void sched_init(void) {
         g_tasks[i].entry = 0;
         g_tasks[i].ipc_msg = 0;
         g_tasks[i].satp = 0;
+        g_tasks[i].wake_tick = 0;
+        g_tasks[i].cap_mask = 0;
     }
     g_tasks[0].state = MK_RUNNING;
     g_tasks[0].stack = g_task_stacks[0];
     g_current = &g_tasks[0];
     g_task_slots = 1;
     g_quantum = 0;
+#ifdef CF_MK_HAS_USER
+    g_next_cap_mask = 0xFu;
+#endif
 }
 
 static int sched_spawn(void (*entry)(void)) {
@@ -84,9 +93,13 @@ static int sched_spawn(void (*entry)(void)) {
 #ifdef CF_MK_HAS_USER
     t->satp = g_next_satp;
     g_next_satp = 0;
+    t->cap_mask = g_next_cap_mask;
+    g_next_cap_mask = 0xFu;
 #else
     t->satp = 0;
+    t->cap_mask = 0xFu;
 #endif
+    t->wake_tick = 0;
     uintptr_t top = ((uintptr_t)t->stack + MK_STACK_SIZE) & ~(uintptr_t)15;
 #if defined(CF_MK_ARCH_ARM32)
     uintptr_t *frame = (uintptr_t *)(top - 10u * sizeof(uintptr_t));
@@ -152,6 +165,7 @@ static void mk_task_trampoline(void) {
 
 #ifdef CF_MK_HAS_USER
 static void sched_prepare_satp(uintptr_t satp) { g_next_satp = satp; }
+static void sched_prepare_caps(uint32_t mask) { g_next_cap_mask = mask; }
 
 /* Called from a user trap whose task must not resume (syscall exit / fault).
  * Never returns: switches to the next ready context on the abandoned stack. */
@@ -173,6 +187,13 @@ static void mk_task_exit(void) {
 /* Called from the trap handler with interrupts already masked by the trap. */
 static void sched_on_tick(void) {
     g_tick_count++;
+    /* Wake sleeping tasks whose deadline has arrived. */
+    for (uint32_t i = 0; i < MK_MAX_TASKS; i++) {
+        mk_task *t = &g_tasks[i];
+        if (t->state == MK_SLEEPING &&
+            (int32_t)(g_tick_count - t->wake_tick) >= 0)
+            t->state = MK_READY;
+    }
     g_quantum++;
     if (g_quantum < MK_QUANTUM_TICKS) return;
     g_quantum = 0;
