@@ -15,7 +15,7 @@
 
 #define CF_MK_HAS_SCHED 1
 #define CF_MK_HAS_USER 1
-#define CF_MK_USER_LEVEL 3
+#define CF_MK_USER_LEVEL 4
 #define MK_ARCH_NAME "arm64"
 #define MK_TICKS_PER_SEC 1000u
 
