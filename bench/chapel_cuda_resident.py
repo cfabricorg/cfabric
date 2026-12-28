@@ -11,7 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'examples/chapel'))
-from project_cuda import Layer, TRIALS, compile_residual, reference_inputs, resident_chain
+from project_cuda import AutoGraph, Layer, TRIALS, compile_residual, reference_inputs, resident_chain
 
 
 def measure(run, inputs, repeats):
@@ -88,7 +88,30 @@ def measure_graph(layers, inputs, out, repeats):
     return samples
 
 
-def compare_chain(up, down, repeats, *, graph=False):
+def report_graph_choices(layers, inputs, out, count, uses):
+    """Use one set of timings for several expected call counts and check the results."""
+    up, down = (layer.plan for layer in layers)
+    for n in uses:
+        with resident_chain(*layers, graph=AutoGraph(n)) as run:
+            for args, expected in inputs:
+                run.upload(*args)
+                run.launch(count)
+                if bytes(run.read(out)) != expected:
+                    raise RuntimeError(f'wrong output for {n} expected calls')
+            cost = run.comparison
+            if cost is None:
+                print(run.graph_fallback, file=sys.stderr)
+                fields = ['']*6
+            else:
+                fields = [cost.cached, cost.capture_us, cost.first_launch_extra_us,
+                          cost.min_graph_uses or '', cost.estimated_us['direct'],
+                          round(cost.estimated_us['graph'], 6)]
+            print(up.rows, up.cols, up.batch, up.weights, up.layout, up.activation,
+                  up.schedule, down.schedule, count, n, 'graph' if run.graph else 'direct',
+                  *fields, sep=',', flush=True)
+
+
+def compare_chain(up, down, repeats, *, graph=False, graph_uses=None):
     rows, cols, batch = up.rows, up.cols, up.batch
     vector, w1, _ = reference_inputs(rows, cols, up.weights)
     _, w2, _ = reference_inputs(cols, rows, down.weights)
@@ -105,6 +128,8 @@ def compare_chain(up, down, repeats, *, graph=False):
         raise RuntimeError('expected distinct outputs for the two inputs')
 
     layers = (Layer(up, w1, b1), Layer(down, w2, b2, skip_from='input'))
+    if graph_uses is not None:
+        return report_graph_choices(layers, inputs, out, repeats, graph_uses)
     if graph:
         samples = measure_graph(layers, inputs, out, repeats)
     else:
@@ -138,21 +163,30 @@ def main():
                        help='compare two resident calls with a cols → rows → cols chain and input residual')
     modes.add_argument('--graph', action='store_true',
                        help='compare direct and CUDA Graph launches of the same two-layer chain')
+    modes.add_argument('--graph-uses', type=int, nargs='+', metavar='N',
+                       help='estimate replay costs for N calls of --repeats passes each')
     parser.add_argument('--repeats', type=int, default=16)
     args = parser.parse_args()
-    if args.repeats < 2:
+    if args.graph_uses is not None:
+        if args.repeats < 1 or min(args.graph_uses) < 1:
+            parser.error('expected positive graph use and repeat counts')
+    elif args.repeats < 2:
         parser.error('expected at least two calls to exercise changing inputs')
-    chain = args.chain or args.graph
+    chain = args.chain or args.graph or args.graph_uses is not None
     schedules = 'up_schedule,down_schedule' if chain else 'schedule'
-    print(f'rows,cols,batch,weights,layout,activation,{schedules},mode,repeats,median_us,' +
-          ','.join(f'us{i}' for i in range(TRIALS)))
+    if args.graph_uses is not None:
+        fields = ('count,uses,mode,cached,capture_us,first_launch_extra_us,min_graph_uses,'
+                  'estimated_direct_us,estimated_graph_us')
+    else:
+        fields = 'mode,repeats,median_us,' + ','.join(f'us{i}' for i in range(TRIALS))
+    print(f'rows,cols,batch,weights,layout,activation,{schedules},{fields}')
     with tempfile.TemporaryDirectory() as d:
         opts = dict(weights=args.weights, packed=args.packed, activation=args.activation, cache_dir=d)
         for rows in args.rows:
             plan = compile_residual(rows, args.cols, args.batch, use_residual=not chain, **opts)
             if chain:
                 down = compile_residual(args.cols, rows, args.batch, **opts)
-                compare_chain(plan, down, args.repeats, graph=args.graph)
+                compare_chain(plan, down, args.repeats, graph=args.graph, graph_uses=args.graph_uses)
             else:
                 compare(plan, args.repeats)
 

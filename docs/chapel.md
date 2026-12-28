@@ -750,6 +750,32 @@ Complete calls were slower with replay in four comparisons. GPU load varied
 across runs. Measure your own transfer pattern and include capture cost
 for short-lived chains.
 
+#### Estimating the replay break-even point
+
+Use `--graph-uses` with expected call counts to see which mode
+`AutoGraph` selects. In this mode `--repeats` sets the number of passes
+per call. The benchmark measures each chain once per process, reuses
+the timings across call counts and checks both inputs in every selected
+mode. The CSV estimates are per call.
+
+```sh
+for count in 1 8 64; do
+    taskset -c 6 python3 bench/chapel_cuda_resident.py --graph-uses 1 4 32 256 \
+        --cols 128 --rows 128 512 2048 --repeats "$count"
+done
+```
+
+The table gives the first expected call count where replay cost less
+in the [Thor estimates](../bench/chapel_cuda_graph_uses_thor.csv).
+Each cell uses one set of seven trials. The thresholds depend on load
+and the selected kernels. They exclude the cost of collecting a profile.
+
+| Hidden width | 1 pass per call | 8 passes per call | 64 passes per call |
+|---:|---:|---:|---:|
+| 128 | 17 | 6 | 1 |
+| 512 | 16 | 2 | 1 |
+| 2,048 | 12 | 2 | 1 |
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same
