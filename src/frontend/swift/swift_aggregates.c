@@ -2047,6 +2047,12 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         if (sw_accept_sym(p, "->")) declared = sw_parse_type(p);
         sw_expect_word(p, "in");
     } else if (!function) declared = sw_transform_parameter(p, name);
+    if (map_values && declared < 0 && p->expression_type >= 0) {
+        SwType expected = p->types[p->expression_type];
+        if (expected.kind == SW_T_DICT && expected.ref == source.ref &&
+            sw_is_enum(p, expected.inner))
+            declared = expected.inner;
+    }
     int text = source.kind == SW_T_STRING || source.kind == SW_T_SUBSTRING;
     int range = source.kind == SW_T_RANGE;
     if (range) {
