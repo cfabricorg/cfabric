@@ -2768,7 +2768,7 @@ SwVal sw_float_convert(SwiftParser *p, SwVal value, int type, int line) {
         return sw_fp_result(p, type, sw_single(sw_double_bits(p, value.w[0], 1)));
     }
     int uns = value.type >= 0 && p->types[value.type].kind == SW_T_UINT64;
-    if (!uns && value.type != SW_TYPE_INT) sw_die(line, "%s requires a numeric value",
+    if (value.type != SW_TYPE_INT && !sw_fixed_integer(p, value.type)) sw_die(line, "%s requires a numeric value",
                                                   type == SW_TYPE_FLOAT ? "Float" : "Double");
     int flags = FLAG_PURE | FLAG_FLOAT | (type == SW_TYPE_FLOAT ? FLAG_F32 : 0);
     uint16_t fp = sw_node(uns ? OP_UTOF : OP_ITOF, flags, 0, value.w[0], WIRE_NONE, WIRE_NONE, 0);
@@ -5189,6 +5189,16 @@ SwVal sw_primary(SwiftParser *p) {
                 SwVal narrowed = sw_exact_integer(p, integer, kind, line);
                 narrowed.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, parsed.w[0], narrowed.w[0], WIRE_NONE, 0);
                 return narrowed;
+            }
+            if (arg.type == SW_TYPE_DOUBLE || arg.type == SW_TYPE_FLOAT) {
+                /* Check truncation to Int before narrowing to the target width. */
+                arg = sw_int_initializer(p, arg, exact, 10, line);
+                if (exact) {
+                    SwVal integer = {.type = SW_TYPE_INT, .n = 1, .w = {arg.w[1]}};
+                    SwVal narrowed = sw_exact_integer(p, integer, kind, line);
+                    narrowed.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, arg.w[0], narrowed.w[0], WIRE_NONE, 0);
+                    return narrowed;
+                }
             }
             return exact ? sw_exact_integer(p, arg, kind, line) : sw_checked_integer(p, arg, kind, line);
         }
