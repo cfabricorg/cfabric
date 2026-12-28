@@ -5217,6 +5217,11 @@ SwVal sw_primary(SwiftParser *p) {
             return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
                            .w = {present, bits.w[0]}};
         }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") && !sw_find_var(p, tok.text)) {
+            int concrete = sw_active_type(p, tok.text);
+            if (concrete == SW_TYPE_INT || sw_fixed_integer(p, concrete))
+                sw_type_display(p, concrete, tok.text, sizeof(tok.text));
+        }
         if ((!strcmp(tok.text, "Int64") || (!strcmp(tok.text, "Int") &&
             p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) && !sw_find_var(p, tok.text)) {
             int target = sw_named_type(p, tok.text);
