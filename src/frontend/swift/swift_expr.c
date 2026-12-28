@@ -661,11 +661,11 @@ unsigned sw_pack_value(SwiftParser *p, const SwVal *value, uint16_t *args, int i
 
 /* Match labels before emitting argument expressions. Nested calls and
  * collection literals can contain commas of their own. */
-static int sw_init_matches(SwLexer lex, SwInitializer *init, uint64_t *mask) {
+static int sw_call_matches(SwLexer lex, int count, char labels[][48], SwToken *defaults, uint64_t *mask) {
     if (mask) *mask = 0;
-    for (int i = 0; i < init->nparams; i++) {
-        if (!sw_init_argument(&lex, init->labels[i])) {
-            if (init->defaults[i].kind == SW_EOF) return 0;
+    for (int i = 0; i < count; i++) {
+        if (!sw_init_argument(&lex, labels[i])) {
+            if (!defaults || defaults[i].kind == SW_EOF) return 0;
             continue;
         }
         if (mask) *mask |= UINT64_C(1) << i;
@@ -682,6 +682,10 @@ static int sw_init_matches(SwLexer lex, SwInitializer *init, uint64_t *mask) {
         if (lex.t.kind == SW_SYM && !strcmp(lex.t.text, ",")) sw_next(&lex);
     }
     return lex.t.kind == SW_SYM && !strcmp(lex.t.text, ")");
+}
+
+static int sw_init_matches(SwLexer lex, SwInitializer *init, uint64_t *mask) {
+    return sw_call_matches(lex, init->nparams, init->labels, init->defaults, mask);
 }
 
 static SwVal sw_call_initializer(SwiftParser *p, int owner, int delegating, int line,
@@ -885,6 +889,18 @@ static SwFunc *sw_select_method(SwiftParser *p, SwFunc *methods, char (*names)[1
 }
 
 static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
+    if (g->static_owner && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+        SwGeneric *match = NULL;
+        SwLexer arguments = p->lex;
+        sw_next(&arguments);
+        for (SwGeneric *other = g; other < p->generics + p->generic_count; other++) {
+            if (other->owner_kind || other->static_owner != g->static_owner || strcmp(other->name, g->name)) continue;
+            if (!sw_call_matches(arguments, other->nparams, other->param_labels, NULL, NULL)) continue;
+            if (match) sw_die(line, "ambiguous generic overload '%s'", g->name);
+            match = other;
+        }
+        if (match) g = match;
+    }
     SwVal args[16];
     char labels[16][48];
     unsigned n = 0;

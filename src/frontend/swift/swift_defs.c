@@ -6407,7 +6407,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     sw_next(&p->lex);                       /* func or static var */
     if (getter && p->lex.t.kind != SW_ID) sw_die(line, "expected a static property name");
     SwToken name = sw_function_name(p, owner);
-    if ((!owner && sw_func(p, name.text)) || sw_generic(p, name.text))
+    if (!owner && (sw_func(p, name.text) || sw_generic(p, name.text)))
         sw_die(line, "duplicate function '%s'", name.text);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
@@ -6415,6 +6415,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
         sw_declare_generic_function(p, name, line);
         return;
     }
+    if (owner && sw_generic(p, name.text)) sw_die(line, "duplicate function '%s'", name.text);
     if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions (limit %d)", SW_MAX_FUNCS);
     SwFunc *f = &p->funcs[p->func_count];
     memset(f, 0, sizeof(*f));

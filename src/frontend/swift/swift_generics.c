@@ -2223,6 +2223,12 @@ static void sw_resolve_generic_function(SwiftParser *p, int gi) {
     sw_parse_where_clause(p, g->ntypes, 0, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs, line);
     p->generic_decl = -1;
+    for (int i = 0; i < gi; i++) {
+        SwGeneric *prev = &p->generics[i];
+        if (!prev->owner_kind && !strcmp(g->name, prev->name) && prev->nparams == (int)nparams &&
+            !memcmp(g->param_labels, prev->param_labels, nparams * sizeof(g->param_labels[0])))
+            sw_die(line, "duplicate generic signature '%s'", g->name);
+    }
     g->nparams = (int)nparams;
     g->ret_type = ret_type;
     g->has_result = p->sig_has_result;
