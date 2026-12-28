@@ -1696,6 +1696,14 @@ fn as_detail(e IError) !Detail {
 }
 
 fn fail() !IError { return error_with_code('outer', 7) }
+struct ErrorSlot {
+    saved &IError = unsafe { nil }
+}
+struct LoopIndex {
+mut:
+    i int
+}
+fn failure_at(i int) !int { return error_with_code('failed', i + 1) }
 fn propagated() !IError { return fail()! }
 fn rethrown() !IError { fail() or { return err } return error('unreachable') }
 fn recovered() !IError {
@@ -1709,6 +1717,14 @@ fn recovered() !IError {
 }
 
 fn main() {
+    mut first := ErrorSlot{}
+    for index := LoopIndex{}; index.i < 3; index.i++ {
+        failure_at(index.i) or {
+            if index.i == 0 { first = ErrorSlot{&err} }
+        }
+    }
+    assert first.saved.msg() == 'failed'
+    assert first.saved.code() == 1
     make_error := error
     assert make_error('shared') == error('shared')
     assert make_error('shared') != error('different')
@@ -3239,6 +3255,50 @@ fn main() {
                  "_ = Reader(declared)", "_ = consume(unsafe_device)", "_ = consume(inherited)"):
         failed = run(CFABRIC, "--lang=v", "-e", source.replace("BODY", body), check=False)
         assert failed.returncode and "does not implement Reader.read" in failed.stderr, failed
+
+
+def test_named_sum_variants():
+    run(CFABRIC, "--lang=v", "-e", """
+type Event = Start(int) | Stop(int) | Idle
+type Outcome[T] = Found(T) | Missing
+fn number(e Event) int {
+    return match e {
+        Event.Start(n) { n }
+        Event.Stop(n) { -n }
+        Event.Idle { 0 }
+    }
+}
+fn fallback[T](value Outcome[T], other T) T {
+    return match value {
+        Outcome.Found(item) { item }
+        Outcome.Missing { other }
+    }
+}
+fn main() {
+    assert Event.Start(7) != Event.Stop(7)
+    assert Event.Start(7) !is Event.Stop
+    assert number(Event.Stop(7)) == -7
+    assert number(Event.Idle) == 0
+    assert Event.Start(7).type_name() == 'Event.Start'
+    assert Event.Stop(7).str() == 'Event.Stop(7)'
+    assert Event.Idle.str() == 'Event.Idle'
+    assert fallback(Outcome[int].Found(42), 0) == 42
+    assert fallback(Outcome[string].Missing, 'empty') == 'empty'
+    mut names := []string{}
+    $for v in Event.variants {
+        names << typeof(v.typ).name
+    }
+    assert names == ['Event.Start', 'Event.Stop', 'Event.Idle']
+}
+""")
+    for source, diagnostic in (
+        ("type Bad = Item(int) | Item(string)\nfn main() {}", "duplicate named variant"),
+        ("type Value = Item(int) | Empty\nfn main() { _ = Value.Item('bad') }", "expected int"),
+        ("type Value = Item(int) | Empty\nfn main() { match Value.Empty { Value.Empty(x) {} else {} } }",
+         "expected a single variant with a payload"),
+    ):
+        failed = run(CFABRIC, "--lang=v", "-e", source, check=False)
+        assert failed.returncode and diagnostic in failed.stderr, failed
 
 
 def test_sum_types():
@@ -6355,6 +6415,11 @@ fn collect[T](value T) []string {
     mut found := []string{}
     $for field in T.fields {
         $for attr in field.attributes {
+            $if attr.has_arg {
+                assert field.name == 'handler'
+            } $else {
+                assert field.name != 'handler'
+            }
             $if attr is Route && field.name == 'handler' {
                 found << attr.name
                 found << call(value.$(field.name))
@@ -8297,6 +8362,7 @@ def main():
     test_interface_fields()
     test_float_alias_interface_methods()
     test_unsafe_interface_methods()
+    test_named_sum_variants()
     test_sum_types()
     test_interpolation()
     test_record_display()
