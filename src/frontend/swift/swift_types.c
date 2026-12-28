@@ -733,12 +733,15 @@ SwVal sw_exact_integer(SwiftParser *p, SwVal v, SwTKind kind, int line) {
     return sw_narrow_integer(p, v, kind, 1, line);
 }
 
-/* A concrete array and an existential array have different strides.
- * Box each element with the same conformance checks as a scalar upcast. */
-static SwVal sw_protocol_array(SwiftParser *p, SwVal input, int want, int line) {
-    int elem = p->types[input.type].inner;
+/* Collection upcasts change the value stride. Dictionary keys stay
+ * in place relative to the beginning of each new entry. */
+static SwVal sw_box_collection(SwiftParser *p, SwVal input, int want, int line) {
+    SwType src_type = p->types[input.type];
+    int keys = src_type.kind == SW_T_DICT ? sw_type_nvals(p, src_type.ref) : 0;
+    int elem = src_type.kind == SW_T_ARRAY ? SW_TYPE_INT : src_type.inner;
+    int width = keys + sw_type_nvals(p, p->types[want].inner);
     SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
-    uint16_t words = sw_node(OP_ADD, FLAG_PURE, 0, input.w[1], input.w[1], WIRE_NONE, 0);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, input.w[1], sw_const(width), WIRE_NONE, 0);
     uint16_t size = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0);
     SwVal out = {.type = want, .n = 2, .w = {sw_field_arena_alloc_words(p, size, line), input.w[1]}};
     unsigned index = sw_new_slot(p->core);
@@ -748,13 +751,14 @@ static SwVal sw_protocol_array(SwiftParser *p, SwVal input, int want, int line) 
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_sequence_address(p, input, i, item.n, line);
+    uint16_t src = sw_sequence_address(p, input, i, keys + item.n, line);
     for (int j = 0; j < item.n; j++)
-        item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j * 8);
+        item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, (keys + j) * 8);
     SwVal box = sw_convert(p, item, p->types[want].inner, line);
-    uint16_t dst = sw_sequence_address(p, out, i, box.n, line);
+    uint16_t dst = sw_sequence_address(p, out, i, width, line);
+    if (keys) sw_array_copy_dynamic(p, dst, src, sw_const(keys), line);
     for (int j = 0; j < box.n; j++)
-        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, box.w[j], j * 8);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, box.w[j], (keys + j) * 8);
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
@@ -820,9 +824,18 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type >= 0 && p->types[v.type].kind == SW_T_REVERSED_ARRAY &&
         (wt->kind == SW_T_VALUE_ARRAY || wt->kind == SW_T_ARRAY))
         return sw_convert(p, sw_collect_reversed(p, v, line), want, line);
-    if (wt->kind == SW_T_VALUE_ARRAY && v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY &&
-        sw_is_protocol(p, wt->inner) && !sw_managed_type(p, want))
-        return sw_protocol_array(p, v, want, line);
+    if (v.type >= 0) {
+        SwType src = p->types[v.type];
+        int dict = src.kind == SW_T_DICT && src.ref == SW_TYPE_STRING;
+        int array = src.kind == SW_T_VALUE_ARRAY || src.kind == SW_T_ARRAY;
+        if (wt->kind == SW_T_ANY && (dict || array) && !sw_any_payload(p, v.type)) {
+            int target = dict ? sw_dict_type(p, SW_TYPE_STRING, want, line) : sw_array_type(p, want, line);
+            v = sw_box_collection(p, v, target, line);
+        } else if ((array && wt->kind == SW_T_VALUE_ARRAY) || (dict && wt->kind == SW_T_DICT && wt->ref == src.ref)) {
+            if (p->types[wt->inner].kind == SW_T_ANY || (array && sw_is_protocol(p, wt->inner) && !sw_managed_type(p, want)))
+                return sw_box_collection(p, v, want, line);
+        }
+    }
     if ((wt->kind == SW_T_ANY || (wt->kind == SW_T_PROTOCOL && !p->protocols[wt->ref].class_only)) &&
         sw_managed_type(p, v.type))
         sw_die(line, "boxing values with managed references is unsupported");
