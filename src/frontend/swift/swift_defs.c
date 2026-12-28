@@ -5863,6 +5863,12 @@ void sw_class_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
         int setter = sw_class_access(p, cd, &isolated);
+        int convenience = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience");
+        if (convenience) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "init"))
+                sw_die(p->lex.line, "expected init after convenience");
+        }
         if (sw_class_static(p, cd, 1, isolated)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_def(p);
@@ -5960,12 +5966,14 @@ void sw_class_def(SwiftParser *p) {
             cd->has_init = 1;
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                if (convenience) sw_die(iline, "generic convenience initializers are unsupported");
                 sw_declare_generic_method(p, init, "init", 3, (int)(cd - p->classes), index, 0, iline);
                 memcpy(index < 0 ? cd->init_labels : cd->method_labels[index],
                        p->generics[init->gen_index].param_labels, sizeof(cd->init_labels));
                 continue;
             }
             sw_defer_class_member(p, init, "init", iline);
+            init->is_convenience = convenience;
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
             sw_next(&p->lex);
@@ -7256,7 +7264,9 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         p->class_init_mask_slot = sw_new_slot(core);
         sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
     }
-    if (f->is_getter) {
+    if (f->is_convenience) {
+        sw_delegate_class_init(p, cd, line);
+    } else if (f->is_getter) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);
         sw_expect_sym(p, "{");
@@ -7318,6 +7328,7 @@ void sw_class_functions(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
         sw_class_access(p, cd, &isolated);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "convenience")) sw_next(&p->lex);
         if (sw_class_static(p, cd, 0, isolated)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_functions(p);

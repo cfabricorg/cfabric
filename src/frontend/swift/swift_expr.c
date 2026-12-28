@@ -376,6 +376,30 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
     return sw_make_class_with_init(p, cd, cd->has_init ? &cd->init : NULL, args, nargs, line);
 }
 
+static SwVal sw_invoke_initializer(SwiftParser *p, SwClass *cd, SwFunc *init, uint16_t obj,
+                                   SwVal *args, unsigned nargs, int value_abi, int line) {
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned nf = 0;
+    flat[nf++] = obj;
+    for (unsigned i = 0; i < nargs; i++) {
+        SwVal a = sw_convert(p, args[i], init->ptypes[i], line);
+        if (a.n != sw_type_nvals(p, init->ptypes[i]))
+            sw_die(line, "argument %u of class '%s' init has the wrong shape",
+                   i, cd->name);
+        if (value_abi) {
+            if (nf + sw_value_arg_count(a.n) > MAX_CALL_ARGS)
+                sw_die(line, "too many flattened arguments");
+            nf += sw_value_args(p, &a, flat + nf, line);
+            continue;
+        }
+        for (int j = 0; j < a.n; j++) {
+            if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+            flat[nf++] = a.w[j];
+        }
+    }
+    return sw_call_flat(p, init->core, flat, nf, init->ret_type, NULL, 0, line);
+}
+
 SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *args, unsigned nargs, int line) {
     if (cd->url_protocol) sw_die(line, "URLProtocol instance construction requires Foundation runtime dispatch");
     sw_check_class_isolation(p, cd, line);
@@ -394,26 +418,7 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
     uint16_t obj = sw_alloc_object(p, cd, line);
     sw_init_class_fields(p, cd, obj, line);
     if (init) {
-        uint16_t flat[MAX_CALL_ARGS];
-        unsigned nf = 0;
-        flat[nf++] = obj;
-        for (unsigned i = 0; i < nargs; i++) {
-            SwVal a = sw_convert(p, args[i], init->ptypes[i], line);
-            if (a.n != sw_type_nvals(p, init->ptypes[i]))
-                sw_die(line, "argument %u of class '%s' init has the wrong shape",
-                       i, cd->name);
-            if (value_abi) {
-                if (nf + sw_value_arg_count(a.n) > MAX_CALL_ARGS)
-                    sw_die(line, "too many flattened arguments");
-                nf += sw_value_args(p, &a, flat + nf, line);
-                continue;
-            }
-            for (int j = 0; j < a.n; j++) {
-                if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
-                flat[nf++] = a.w[j];
-            }
-        }
-        SwVal status = sw_call_flat(p, init->core, flat, nf, init->ret_type, NULL, 0, line);
+        SwVal status = sw_invoke_initializer(p, cd, init, obj, args, nargs, value_abi, line);
         if (p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
             /* The initializer returns a success tag and Void. On failure
              * the partially constructed object must never escape. */
@@ -438,25 +443,64 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
 static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16][48],
                                     char labels[16][48], SwVal *args, unsigned n, int line);
 
+static SwFunc *sw_class_init_arguments(SwiftParser *p, SwClass *cd, SwVal *args, unsigned *nargs, int line) {
+    char labels[16][48];
+    sw_labeled_args(p, args, nargs, line, labels);
+    SwFunc *chosen = NULL;
+    int best = 0, tied = 0;
+    char (*expected)[48] = NULL;
+    for (int i = -1; i < cd->nmethods; i++) {
+        SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
+        char (*names)[48] = i < 0 ? cd->init_labels : cd->method_labels[i];
+        int positions[16];
+        if (strcmp(m->name, "init") || !sw_match_labels(m, names, labels, *nargs, positions)) continue;
+        int cost = m->nparams - (int)*nargs;
+        for (unsigned j = 0; j < *nargs; j++) {
+            int want = m->ptypes[positions[j]];
+            if (args[j].type != want) cost += sw_is_param(p, want) ? 1 : 2;
+        }
+        if (chosen && cost > best) continue;
+        if (chosen && cost == best) { tied = 1; continue; }
+        best = cost;
+        tied = 0;
+        chosen = m;
+        expected = names;
+    }
+    if (tied) sw_die(line, "ambiguous initializer for '%s'", cd->name);
+    if (!chosen) sw_die(line, "no matching initializer for '%s'", cd->name);
+    *nargs = sw_labeled_defaults(p, chosen, expected, labels, args, *nargs, line);
+    return chosen;
+}
+
+/* A forwarding convenience initializer passes its allocated receiver to
+ * the designated initializer. Only the latter owns partial-field cleanup. */
+void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line) {
+    sw_expect_sym(p, "{");
+    int mode = 0;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try")) {
+        sw_next(&p->lex);
+        mode = sw_accept_sym(p, "!") ? 2 : 3;
+    }
+    sw_expect_word(p, "self");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "init");
+    SwVal args[16];
+    unsigned n = 0;
+    SwFunc *init = sw_class_init_arguments(p, cd, args, &n, line);
+    if (init->is_convenience || init->is_generic)
+        sw_die(line, "expected delegation to a non-generic designated initializer");
+    SwVal status = sw_invoke_initializer(p, cd, init, sw_read_slot(0), args, n, 1, line);
+    p->class_init_mask_slot = 0;
+    (void)sw_effect_result(p, status, mode, line);
+    (void)sw_accept_sym(p, ";");
+    sw_expect_sym(p, "}");
+}
+
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     SwVal args[64];
     unsigned nargs = 0;
     if (!cd->from_generic && sw_class_method_index(cd, "init") >= 0) {
-        char labels[16][48];
-        sw_labeled_args(p, args, &nargs, line, labels);
-        SwFunc *chosen = NULL;
-        char (*expected)[48] = NULL;
-        for (int i = -1; i < cd->nmethods; i++) {
-            SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
-            char (*names)[48] = i < 0 ? cd->init_labels : cd->method_labels[i];
-            int positions[16];
-            if (strcmp(m->name, "init") || !sw_match_labels(m, names, labels, nargs, positions)) continue;
-            if (chosen) sw_die(line, "ambiguous initializer for '%s'", cd->name);
-            chosen = m;
-            expected = names;
-        }
-        if (!chosen) sw_die(line, "no matching initializer for '%s'", cd->name);
-        nargs = sw_labeled_defaults(p, chosen, expected, labels, args, nargs, line);
+        SwFunc *chosen = sw_class_init_arguments(p, cd, args, &nargs, line);
         return sw_make_class_with_init(p, cd, chosen, args, nargs, line);
     }
     sw_parse_call_args(p, args, &nargs, line);

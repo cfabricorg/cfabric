@@ -157,7 +157,7 @@ typedef struct {
     int ptypes[16];
     int ret_type;
     int flat_arity;
-    int is_mutating, is_consuming, error_type, overloaded;
+    int is_mutating, is_consuming, error_type, overloaded, is_convenience;
     int has_default, extension_only;
     /* S13b: generic protocol requirement/default without its own core until
      * instantiated, plus the generic default template index when present. */
@@ -1070,6 +1070,7 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args, unsign
 int sw_precedence(const char *op);
 void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line, char labels[16][48]);
 void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line);
+void sw_delegate_class_init(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *args, unsigned nargs, int line);
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m, uint16_t self_wire, int line);
