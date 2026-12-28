@@ -3555,6 +3555,35 @@ static void emit_one_core_arm64(IPCore *core) {
             if (!size) break;
             uint32_t dest = load_int_op(n->in0, 8);
             uint32_t source = copy ? load_int_op(n->in1, 17) : 0;
+            /* Bare-metal runs with the MMU off, so all memory is Device and
+             * unaligned accesses (e.g. ldp/stp on a 4-byte-aligned struct)
+             * fault.  Use a byte loop that is safe at any alignment. */
+            if (g_cf.cli_flags & CLI_BARE_METAL) {
+                /* Stage base pointers out of any allocated registers first. */
+                a_mov_reg(6, dest);
+                dest = 6;
+                if (copy) {
+                    a_mov_reg(7, source);
+                    source = 7;
+                }
+                a_mov_reg(0, dest);
+                if (copy) a_mov_reg(1, source);
+                a_mov_imm64(2, size);
+                uint32_t lbl = cf_new_label(0);
+                s_lbl_off[lbl] = s_off;
+                if (copy) {
+                    emit_arm_mem_op(false, MEM_U8, 3, 1, WIRE_NONE, 0, 0);
+                    emit_arm_mem_op(true, MEM_U8, 3, 0, WIRE_NONE, 0, 0);
+                    a_add_imm(1, 1, 1);
+                } else {
+                    emit_arm_mem_op(true, MEM_U8, 31, 0, WIRE_NONE, 0, 0);
+                }
+                a_add_imm(0, 0, 1);
+                emit32(0xF1000442u); /* subs x2, x2, #1 */
+                add_fixup(AFIX_LBL_COND19, lbl);
+                emit32(0x54000001u); /* b.ne loop */
+                break;
+            }
             /* Stage the addresses out of x0/x1 before using them as copy
              * data.  PnR never assigns x0/x1/x6/x7, but a call result is
              * legitimately returned in x0 through the ABI, so `dest` or

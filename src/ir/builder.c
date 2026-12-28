@@ -12,7 +12,11 @@ void cf_ir_copy_bytes(uint16_t dst, uint16_t src, uint32_t size, uint32_t width,
     bool plain = !(dst_aux | src_aux);
     if (!size || (plain && dst == src)) return;
     if (g_cf.node_count >= MAX_NODES) cf_die(0, "netlist node limit exceeded");
-    if (plain && size >= block_min && (cf_bulk_mem_ok() || cf_batches_object_ir())) {
+    /* Bare-metal ARM64 starts with the MMU off, so memory is Device and
+     * unaligned multi-byte accesses fault.  Use the byte-safe MEM_BLOCK path
+     * for every plain copy/zero instead of unrolling wide loads/stores. */
+    bool bm_arm64_unalg = (g_cf.cli_flags & CLI_BARE_METAL) && g_cf.target_arch == ARCH_ARM64;
+    if (plain && (size >= block_min || bm_arm64_unalg) && (cf_bulk_mem_ok() || cf_batches_object_ir())) {
         cf_ir_append(OP_MEM_BLOCK, 0, 0, dst, src, WIRE_NONE, (int32_t)size);
         return;
     }

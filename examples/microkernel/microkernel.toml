@@ -39,3 +39,10 @@ define = "CF_MK_ARCH_X64"
 qemu = ["qemu-system-x86_64", "-nographic", "-no-reboot", "-kernel", "{image}"]
 timeout = 30
 expect = ["MICROKERNEL BOOT x64", "MICROKERNEL PASS 42/42"]
+
+[archs.arm64]
+cfabric_arch = "arm64"
+define = "CF_MK_ARCH_ARM64"
+qemu = ["qemu-system-aarch64", "-M", "virt,gic-version=2", "-cpu", "cortex-a72", "-m", "128M", "-nographic", "-kernel", "{image}"]
+timeout = 30
+expect = ["MICROKERNEL BOOT arm64", "MICROKERNEL PASS 25/25"]

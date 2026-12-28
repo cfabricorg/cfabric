@@ -18,8 +18,11 @@
 #elif defined(CF_MK_ARCH_X64)
 #include "arch/x64/hal.h"
 #define CF_MK_ARCH_NAME "x64"
+#elif defined(CF_MK_ARCH_ARM64)
+#include "arch/arm64/hal.h"
+#define CF_MK_ARCH_NAME "arm64"
 #else
-#error "define one of CF_MK_ARCH_RV64, CF_MK_ARCH_RV32, CF_MK_ARCH_ARM32, CF_MK_ARCH_X64"
+#error "define one of CF_MK_ARCH_RV64, CF_MK_ARCH_RV32, CF_MK_ARCH_ARM32, CF_MK_ARCH_X64, CF_MK_ARCH_ARM64"
 #endif
 
 #include "core/console.c"
