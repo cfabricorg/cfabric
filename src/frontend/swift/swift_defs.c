@@ -5493,7 +5493,7 @@ void sw_class_def(SwiftParser *p) {
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
                 if (is_let) sw_die(fline, "computed property requires var");
-                if (cd->nmethods == SW_MAX_METHODS) sw_die(fline, "too many methods in class '%s'", cd->name);
+                if (cd->nmethods == SW_MAX_CLASS_METHODS) sw_die(fline, "too many methods in class '%s'", cd->name);
                 SwFunc *getter = &cd->methods[cd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
                 getter->is_getter = 1;
@@ -5559,7 +5559,7 @@ void sw_class_def(SwiftParser *p) {
             if (prior >= 0 && (cd->methods[prior].is_generic || cd->methods[prior].is_getter ||
                 (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
                 sw_die(mline, "duplicate method '%s'", mname);
-            if (cd->nmethods == SW_MAX_METHODS)
+            if (cd->nmethods == SW_MAX_CLASS_METHODS)
                 sw_die(mline, "too many methods in class '%s'", cd->name);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
                 SwFunc *m = &cd->methods[cd->nmethods++];
