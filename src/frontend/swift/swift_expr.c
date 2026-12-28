@@ -5802,8 +5802,12 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
             sw_next(&p->lex);
             return sw_dict_access(p, sw_read_var(p, bound), item, NULL, line);
         }
+        if (!bound && !strcmp(owner.text, "Self")) {
+            int scope = p->static_owner ? p->static_owner : p->type_scope;
+            if (scope) sw_type_display(p, scope, owner.text, sizeof(owner.text));
+        }
         if (!bound && look.t.kind == SW_ID) {
-            int type = !strcmp(owner.text, "Self") ? p->type_scope : sw_named_type(p, owner.text);
+            int type = sw_named_type(p, owner.text);
             if (sw_is_enum(p, type)) {
                 SwEnum *en = &p->enums[p->types[type].ref];
                 for (int i = 0; i < en->ncases; i++) {
