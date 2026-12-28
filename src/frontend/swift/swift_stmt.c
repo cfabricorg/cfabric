@@ -1027,6 +1027,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
             return sw_spat_add(sp, SW_SK_NIL, line);
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+            SwLexer start = p->lex;
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID)
                 sw_die(p->lex.t.line, "expected .none or .some in optional pattern");
@@ -1036,10 +1037,13 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
             sw_next(&p->lex);
             if (!strcmp(name, "none"))
                 return sw_spat_add(sp, SW_SK_NIL, ln);
-            if (!strcmp(name, "some")) {
-                sw_expect_sym(p, "(");
+            int explicit_some = !strcmp(name, "some");
+            if (explicit_some || sw_is_enum(p, inner)) {
+                if (explicit_some) sw_expect_sym(p, "(");
+                else p->lex = start;
                 int child = sw_switch_pattern(p, sp, inner, bind_mode);
-                sw_expect_sym(p, ")");
+                if (explicit_some) sw_expect_sym(p, ")");
+                else (void)sw_accept_sym(p, "?");
                 int id = sw_spat_add(sp, SW_SK_SOME, ln);
                 sp->nodes[id].child[0] = child;
                 sp->nodes[id].child_count = 1;
