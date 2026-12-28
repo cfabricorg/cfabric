@@ -3226,7 +3226,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     if (!effects && allow_effects && p->generic_decl >= 0 && p->lex.t.kind == SW_ID &&
         !strcmp(p->lex.t.text, "rethrows")) {
         SwGeneric *g = &p->generics[p->generic_decl];
-        if (g->owner_kind) sw_die(line, "rethrows requires a free or static generic function");
+        if (g->owner_kind && g->owner_kind != 1 && g->owner_kind != 2 && g->owner_kind != 5)
+            sw_die(line, "rethrows requires a generic function or value method");
         for (unsigned i = 0; i < nparams; i++) {
             SwType cb = p->types[ptypes[i]];
             if (cb.kind != SW_T_CALLBACK) continue;
