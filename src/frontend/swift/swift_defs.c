@@ -3882,6 +3882,7 @@ static void sw_resolve_functions(SwiftParser *p, unsigned first) {
         for (unsigned j = 0; j < i; j++) {
             SwFunc *other = &p->funcs[j];
             if (strcmp(other->name, f->name)) continue;
+            f->overloaded = other->overloaded = 1;
             if (f->variadic || other->variadic) sw_die(sig.line, "variadic overloads are unsupported");
             if (other->nparams != (int)nparams) continue;
             unsigned k = 0;
@@ -6556,10 +6557,11 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     sw_next(&p->lex);                       /* func or static var */
     if (getter && p->lex.t.kind != SW_ID) sw_die(line, "expected a static property name");
     SwToken name = sw_function_name(p, owner);
-    if (!owner && (sw_func(p, name.text) || sw_generic(p, name.text)))
+    if (!owner && sw_generic(p, name.text))
         sw_die(line, "duplicate function '%s'", name.text);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        if (!owner && sw_func(p, name.text)) sw_die(line, "duplicate function '%s'", name.text);
         sw_declare_generic_function(p, name, line);
         return;
     }

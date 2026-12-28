@@ -1108,7 +1108,7 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
         }
     }
     if (f->variadic) n = sw_pack_variadic(p, f, args, n, labels, line);
-    else if (strchr(f->name, '.')) f = sw_select_method(p, p->funcs, p->function_labels, p->func_count, NULL, f, args, n, labels, line);
+    else if (f->overloaded || strchr(f->name, '.')) f = sw_select_method(p, p->funcs, p->function_labels, p->func_count, NULL, f, args, n, labels, line);
     n = sw_labeled_defaults(p, f, p->function_labels[f - p->funcs], labels, args, n, line);
     return sw_call(p, f, args, n, line);
 }
