@@ -6093,9 +6093,18 @@ module main
 $comptime(check())
 fn check() { assert answer == 42 }
 const answer = 42
+fn below[T](values []T, limit T) int {
+    mut n := 0
+    for n < values.len {
+        if values[n] >= limit { return n }
+        n = n + 1
+    }
+    return n
+}
 fn main() {}
 """
-    run(CFABRIC, "--lang=v", "-e", forward)
+    run(CFABRIC, "--lang=v", "-e", forward.replace("fn main() {}",
+        "fn main() { assert $comptime(below([2, 4, 6], 5)) == 2 }"))
     failed = run(CFABRIC, "--lang=v", "-e", forward.replace("== 42", "== 41"), check=False)
     assert failed.returncode and "compile-time assertion failed" in failed.stderr, failed
     source = """

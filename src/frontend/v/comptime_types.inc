@@ -300,6 +300,20 @@ static VType comptime_type_branch(VParser *p, bool conditional, bool expression)
 }
 
 static VType comptime_function_loop(VParser *p) {
+    if (kind(p) != V_NAME || (peek(p) != V_IN && peek(p) != ',')) {
+        VLexer condition = p->lex;
+        for (;;) {
+            comptime_step(p);
+            if (!comptime_type_condition_value(p, false)) {
+                if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time loop body");
+                skip_block(&p->lex);
+                return VT_VOID;
+            }
+            VType result = comptime_function_block(p);
+            if (result) return result;
+            p->lex = condition;
+        }
+    }
     VToken item = expect(p, V_NAME, "a compile-time iteration variable"), index = {0};
     if (take(p, ',')) {
         index = item;
@@ -458,7 +472,8 @@ static VType evaluate_comptime_function(VParser *p, const VComptimeFunction *fun
         expect(p, ')', "')' after compile-time arguments");
     }
     if (!explicit_types && bindings.params.count) {
-        VGenericFunction signature = {.type_params = function->type_params, .parameters = function->parameters};
+        VGenericFunction signature = {.type_params = function->type_params, .parameters = function->parameters,
+                                      .module = function->module};
         if (!infer_call_bindings(p, &signature, argument_source, &bindings, VT_VOID, 0, arguments, count))
             cf_die(name.line, "V: compile-time function '%.*s' requires type arguments", CF_STR_FMT(name.text));
     }
@@ -576,7 +591,7 @@ static VType comptime_type_expression(VParser *p) {
     return parse_type(p);
 }
 
-static const VComptimeFunction *comptime_callee(VParser *p, VLexer *call) {
+static const VComptimeFunction *comptime_callee(VParser *p, VLexer *call, VComptimeFunction *source) {
     const VFile *scope = &p->program->files[p->file];
     VToken name = call->token;
     v_advance(call);
@@ -589,9 +604,20 @@ static const VComptimeFunction *comptime_callee(VParser *p, VLexer *call) {
         if (name.kind != V_NAME) return NULL;
         v_advance(call);
     } else if (!find_comptime_function(module, name.text)) {
-        module = v_find_import(scope, name.text, true);
+        int imported = v_find_import(scope, name.text, true);
+        if (imported >= 0) module = imported;
     }
-    const VComptimeFunction *fn = module < 0 ? NULL : find_comptime_function(module, name.text);
+    const VComptimeFunction *fn = find_comptime_function(module, name.text);
+    if (!fn && p->comptime_frame && call->token.kind == '(') {
+        int index = find_generic_function(module, name.text, VT_VOID, (CfStr){0});
+        if (index >= 0) {
+            const VGenericFunction *generic = &generic_functions.data[index];
+            *source = (VComptimeFunction){.name = name.text, .file = generic->file,
+                .module = module, .public = generic->public, .parameters = generic->parameters,
+                .type_params = generic->type_params};
+            fn = source;
+        }
+    }
     if (fn && module != current_module(p) && !fn->public)
         cf_die(name.line, "V: compile-time function '%.*s' is private", CF_STR_FMT(name.text));
     return fn;
@@ -602,7 +628,8 @@ static bool comptime_value_function(VParser *p, VLexer call) {
     VLexer next = call;
     v_advance(&next);
     if (next.token.kind != '(' && next.token.kind != '.') return false;
-    const VComptimeFunction *fn = comptime_callee(p, &call);
+    VComptimeFunction source;
+    const VComptimeFunction *fn = comptime_callee(p, &call, &source);
     if (fn) return !fn->returns_type && call.token.kind == '(';
     return next.token.kind == '(' && p->comptime_frame && find_function(p, current_module(p), name.text, VT_VOID) >= 0;
 }
@@ -698,8 +725,9 @@ static VStaticValue parse_comptime_value(VParser *p) {
         if (request.kind == '$') expand_comptime_call(p, request);
         VToken name = token(p);
         if (name.kind != V_NAME) cf_die(name.line, "V: expected a compile-time function");
-        const VComptimeFunction *fn = comptime_callee(p, &p->lex);
         VComptimeFunction source = {0};
+        const VComptimeFunction *fn = comptime_callee(p, &p->lex, &source);
+        if (fn) name.text = fn->name;
         if (!fn) {
             int id = find_function(p, current_module(p), name.text, VT_VOID);
             if (id < 0 || !functions[id].body.token.kind)
