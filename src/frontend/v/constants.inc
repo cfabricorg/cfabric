@@ -11,7 +11,7 @@ static void skip_constant_args(VParser *p);
 static void skip_constant_fallback(VParser *p);
 
 static bool static_infix(int kind) {
-    return arith_op(kind) || kind == V_AND || kind == V_OR;
+    return arith_op(kind) || kind == V_AND || kind == V_OR || static_comparison(kind);
 }
 
 static void skip_initializer_suffix(VParser *p, int at) {
@@ -146,13 +146,13 @@ static void register_field_default(VParser *p, VField *field) {
                 if (after.token.kind == V_NAME) {
                     VLexer tail = after;
                     v_advance(&tail);
-                    if (tail.token.kind != '(' && tail.token.kind != '{') {
+                    if (tail.token.kind != '(' && tail.token.kind != '{' && !static_infix(tail.token.kind)) {
                         p->lex = after;
                         v_advance(&p->lex);
                         defer = true;
                     }
                 }
-            } else if (look.token.kind != '(' && look.token.kind != '{') {
+            } else if (look.token.kind != '(' && look.token.kind != '{' && !static_infix(look.token.kind)) {
                 v_advance(&p->lex);
                 defer = true;
             }
@@ -1114,7 +1114,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
     if (kind(p) == V_CT_EVAL || (kind(p) == '$' && token(p).text.len > 1) ||
         (kind(p) == V_NAME && peek(p) == '(' && comptime_value_function(p, token(p))))
         return parse_comptime_value(p);
-    if (p->comptime_frame && take(p, '!')) {
+    if (take(p, '!')) {
         int at = line(p);
         enter(p);
         VStaticValue value = parse_static_atom(p, name, defer);
@@ -1435,8 +1435,7 @@ static VStaticValue compare_static_values(VStaticValue left, VStaticValue right,
 static VStaticValue parse_constant_expression(VParser *p, CfStr name, int min_prec, bool defer) {
     VLexer start = p->lex;
     VStaticValue value = parse_static_atom(p, name, defer);
-    while (precedence(infix_kind(&p->lex)) >= min_prec &&
-           (static_infix(kind(p)) || (p->comptime_frame && static_comparison(kind(p))))) {
+    while (precedence(infix_kind(&p->lex)) >= min_prec && static_infix(kind(p))) {
         VToken op = read_infix(&p->lex);
         enter(p);
         VType expected = p->expected_enum;
