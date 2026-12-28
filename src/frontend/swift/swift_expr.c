@@ -891,14 +891,15 @@ static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
     sw_contextual_args(p, args, &n, line, labels, NULL, NULL, NULL, 0, g, NULL);
     /* A trailing () throws -> T argument can take its result type from
      * the surrounding typed expression before the generic is specialized. */
-    if (g->rethrows_param == (int)n + 1 && g->nparams == (int)n + 1 &&
+    if (g->nparams == (int)n + 1 &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{") && g->ntypes == 1) {
         int result = p->expression_type;
         SwType callback = p->types[g->ptypes[n]];
-        if (result >= 0 && result != SW_TYPE_VOID && !callback.ref &&
-            sw_is_param(p, p->types[callback.inner].inner)) {
+        if (result >= 0 && result != SW_TYPE_VOID &&
+            (callback.kind == SW_T_CALLBACK || callback.kind == SW_T_INOUT_CALLBACK) &&
+            sw_is_param(p, sw_inference_pattern(p, g->ptypes[n]))) {
             int type = sw_subst_type(p, g->ptypes[n], &result, 1);
-            if (!p->try_mode) type = sw_type_intern(p, SW_T_CALLBACK, 0, result);
+            if (g->rethrows_param == (int)n + 1 && !p->try_mode) type = sw_type_intern(p, callback.kind, callback.ref, result);
             args[n] = (g->escaping_mask & (1u << n)) ? sw_closure_value(p, type, line) :
                                                      sw_argument_closure(p, type, line, NULL);
             strcpy(labels[n], g->param_labels[n]);
