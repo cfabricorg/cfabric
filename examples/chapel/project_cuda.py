@@ -237,7 +237,7 @@ def _time_batch(launch, repeats):
     return time.perf_counter_ns() - start
 
 
-def _measure(gpu, cases, repeats, verify):
+def _measure(gpu, cases, repeats, verify, *, before_trial=None):
     """Time each launch sequence with its own inputs and verify the last buffer."""
     names = list(cases)
     samples = {name: [] for name in names}
@@ -249,6 +249,8 @@ def _measure(gpu, cases, repeats, verify):
     # Rotate first place. Driver JIT, allocation, transfers and result
     # checks stay outside the timed batch, which synchronizes only once.
     for trial in range(TRIALS):
+        if before_trial:
+            before_trial()
         shift = trial % len(names)
         for name in names[shift:] + names[:shift]:
             times = samples[name]
@@ -285,12 +287,12 @@ def _pack_step(pack, rows, cols):
     return pack, [(0, 0), (1, 0), rows, cols], *_pack_grid(_weight_count(rows, cols, True))
 
 
-def _prepare_weights(gpu, pack, w, rows, cols, repeat=None):
+def _prepare_weights(gpu, pack, w, rows, cols):
     _check_array('w', w, C.c_uint16, rows*cols)
     if not pack:
         return w
     packed = (C.c_uint16*_weight_count(rows, cols, True))()
-    gpu.run_sequence([_pack_step(pack, rows, cols)], [w, packed], repeat=repeat, readback=[1])
+    gpu.run_sequence([_pack_step(pack, rows, cols)], [w, packed], readback=[1])
     return packed
 
 
@@ -366,18 +368,23 @@ def measure_fusion(gpu, kernels, rows, cols, batch, weights, activation, repeats
         add_layout(_prepare_weights(gpu, kernels.get('pack'), w, rows, cols))
         return _measure(gpu, cases, repeats, verify)
 
-    # Packing happens once per weight matrix, outside the projection loop.
+    # Pair one packing measurement with the four projection paths in
+    # each trial. Both packed paths consume that trial's prepared matrix.
+    packed = (C.c_uint16*_weight_count(rows, cols, True))()
+    step = _pack_step(kernels['pack'], rows, cols)
     pack_times = []
 
     def time_pack(launch):
         launch(repeats)
-        for _ in range(TRIALS):
-            pack_times.append(_time_batch(launch, repeats))
+        pack_times.append(_time_batch(launch, repeats))
 
-    packed = _prepare_weights(gpu, kernels['pack'], w, rows, cols, repeat=time_pack)
+    def prepare():
+        C.memset(packed, 255, C.sizeof(packed))
+        gpu.run_sequence([step], [w, packed], time_pack, readback=[1])
+
     add_layout(w, 'row_major-')
     add_layout(packed, 'packed-')
-    samples = _measure(gpu, cases, repeats, verify)
+    samples = _measure(gpu, cases, repeats, verify, before_trial=prepare)
     samples['pack'] = pack_times
     return samples
 
@@ -450,13 +457,16 @@ def _profile_options(profile_in, profile_out, retune):
         raise ValueError('profile_in cannot be combined with retune or profile_out')
 
 
-def _measurements(profiles, key, kernels, names, measure, retune, profile_out, profile_in=None):
+def _measurements(profiles, key, kernels, names, measure, retune, profile_out, profile_in=None,
+                  *, previous_version=None):
     key['ptx'] = _ptx_hashes(kernels)
     path = Path(profile_in) if profile_in is not None else profiles/(_digest(key) + '.json')
     samples = None
     if not retune:
         try:
             stored, samples = _read_profile(path, names)
+            if profile_in is not None and previous_version is not None and stored.get('version') == previous_version:
+                key = dict(key, version=previous_version)
             _check_profile_key(path, stored, key)
         except ValueError:
             if profile_in is not None:
@@ -858,7 +868,8 @@ def _residual_spec(rows, cols, batch, weights, activation, use_bias, use_residua
                threads=MATRIX_THREADS, trials=TRIALS, repeats=repeats)
     if layout == 'auto':
         # Reuse the same verified measurements for different weight lifetimes.
-        key.update(version=3, layout='auto')
+        # Version 3 timed the packer in one block before the projection trials.
+        key.update(version=4, layout='auto')
         names = LAYOUT_SAMPLES
     else:
         key.update(version=2, packed=packed)
@@ -889,7 +900,7 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
                               use_bias, use_residual)
 
     profile, cached = _measurements(root/'fusion', key, kernels, names, measure, retune,
-                                    profile_out, profile_in)
+                                    profile_out, profile_in, previous_version=3 if layout == 'auto' else None)
     return _residual_plan(gpu, profile, kernels, cached, root, weight_uses)
 
 
@@ -944,6 +955,8 @@ def _package_plan(path, gpu, identity, record, binaries):
         layout, expected, names = _residual_spec(
             key['rows'], key['cols'], key['batch'], key['weights'], key['activation'],
             key['use_bias'], key['use_residual'], key.get('packed', False), uses, key['repeats'])
+        if layout == 'auto' and key['version'] == 3:
+            expected['version'] = 3
         sources = {name for name, _, _ in fusion_sources(key['activation'], key['weights'], layout,
                                                          key['use_bias'], key['use_residual'])}
     hashes = key['ptx']

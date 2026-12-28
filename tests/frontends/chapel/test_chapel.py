@@ -853,6 +853,31 @@ class Chapel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "sm_80"):
                 tune()
 
+    def test_cuda_pack_trials(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        gpu, order = mock.Mock(), []
+        kernels = {name: name for name, *_ in tuner.fusion_sources("RELU", "BF16", "auto")}
+
+        def launch(steps, buffers, repeat, readback):
+            name = steps[0][0]
+            order.append(name)
+            repeat(lambda count: self.assertEqual(count, 2))
+            if name == "pack":
+                buffers[-1][0] = order.count("pack")
+            else:
+                if name.startswith("packed-"):
+                    self.assertEqual(buffers[1][0], order.count("pack"))
+                buffers[-1][0] = 0  # ReLU of the negative reference dot.
+
+        gpu.run_sequence.side_effect = launch
+        with mock.patch.object(tuner, "_time_batch", side_effect=lambda *args: len(order)):
+            times = tuner.measure_fusion(gpu, kernels, 1, 1, 1, "BF16", "RELU", 2)
+        self.assertEqual(set(times), tuner.LAYOUT_SAMPLES)
+        for i in range(tuner.TRIALS):
+            self.assertEqual(times["pack"][i], 5*i+1)
+            self.assertEqual(sorted(t[i] for t in times.values()), list(range(5*i+1, 5*i+6)))
+
     def test_cuda_weight_reuse(self):
         with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
             import project_cuda as tuner
@@ -898,6 +923,12 @@ class Chapel(unittest.TestCase):
             self.assertEqual((reused.ptx, reused.pack_ptx), ("packed-fused", "pack"))
             self.assertEqual(reused.comparison.estimated_us["packed"], 9.25)
             self.assertEqual(reused.median_us, {"fused": 7, "separate": 8})
+            # An explicitly supplied older profile remains usable without a probe.
+            legacy = Path(d)/"old-layout.json"
+            key = json.loads(single.profile_path.read_text())["key"]
+            self.assertEqual(key["version"], 4)
+            tuner._save(legacy, dict(key, version=3), times)
+            self.assertEqual(tune(4, profile_in=legacy).steps, reused.steps)
             measure.assert_called_once()
 
             # Neither a partial retune nor an invalid profile can select a layout.

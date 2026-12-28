@@ -224,7 +224,7 @@ static bool residual(const Json *j, size_t key, size_t times, size_t uses, unsig
         uint64_t rf = median(j, times, "row_major-fused"), rs = median(j, times, "row_major-separate");
         uint64_t pf = median(j, times, "packed-fused"), ps = median(j, times, "packed-separate");
         uint64_t pack = median(j, times, "pack"), n = number(j, uses);
-        if (version != 3 || !n || !rf || !rs || !pf || !ps || !pack ||
+        if ((version != 3 && version != 4) || !n || !rf || !rs || !pf || !ps || !pack ||
             !equals(j, json_get(j, key, "layout"), "auto") ||
             fields(j, times) != 5 || !candidates(j, map, names, 6)) return false;
         uint64_t row = rf < rs ? rf : rs, packed = pf < ps ? pf : ps;
@@ -250,7 +250,7 @@ static bool read_plan(const Json *j, size_t record, CfCudaPackage *p, CfPackageP
     m->weights = format(j, json_get(j, key, "weights"));
     if (fields(j, record) != 3 || !m->rows || !m->cols || !m->weights ||
         !dimension(j, json_get(j, key, "repeats")) || !device_key(j, key, p) ||
-        (version != 3 && !json_is(j, uses, 'n'))) return false;
+        (version < 3 && !json_is(j, uses, 'n'))) return false;
     if (version == 1) return vector(j, key, times, p, plan);
     return residual(j, key, times, uses, version, p, plan);
 }
