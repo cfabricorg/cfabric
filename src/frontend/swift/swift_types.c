@@ -287,8 +287,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Substring")) return sw_type_intern(p, SW_T_SUBSTRING, 0, 0);
     if (p->imports_foundation && !strcmp(name, "CharacterSet")) return sw_type_intern(p, SW_T_CHARACTER_SET, 0, 0);
     if (!strcmp(name, "Character")) return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
-    for (int i = 0; i < p->enum_count; i++)
-        if (!strcmp(p->enums[i].name, name)) return p->enums[i].type_id;
+    SwEnum *named_enum = sw_enum_find(p, name);
+    if (named_enum) return named_enum->type_id;
     for (int i = 0; i < p->struct_count; i++)
         if (!strcmp(p->structs[i].name, name)) return p->structs[i].type_id;
     for (int i = 0; i < p->class_count; i++)
@@ -311,7 +311,10 @@ int sw_named_type(SwiftParser *p, const char *name) {
 }
 
 int sw_type_lookup(SwiftParser *p, const char *name, int line) {
+    int saved = p->lex.t.line;
+    p->lex.t.line = line;
     int type = sw_named_type(p, name);
+    p->lex.t.line = saved;
     if (type < 0) sw_die(line, "unknown type '%s'", name);
     return type;
 }
@@ -2063,7 +2066,9 @@ SwStruct *sw_struct_find(SwiftParser *p, const char *name) {
 
 SwEnum *sw_enum_find(SwiftParser *p, const char *name) {
     for (int i = 0; i < p->enum_count; i++)
-        if (!strcmp(p->enums[i].name, name)) return &p->enums[i];
+        if (!strcmp(p->enums[i].name, name) &&
+            (!p->enums[i].internal_module || p->enums[i].internal_module == sw_source_owner(p->lex.t.line)))
+            return &p->enums[i];
     return NULL;
 }
 

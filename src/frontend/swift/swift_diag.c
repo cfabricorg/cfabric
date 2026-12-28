@@ -10,7 +10,7 @@
 typedef struct {
     const char *path;
     size_t offset;
-    int first;
+    int first, module;
 } SwFile;
 static SwFile *files;
 static char *source;
@@ -184,7 +184,7 @@ static void sw_order_sources(int explicit_count, size_t used, int line) {
     for (int i = 0; i < n; i++) {
         int k = order[i];
         size_t len = (k + 1 < n ? files[k+1].offset : used) - files[k].offset;
-        sorted[i] = (SwFile){files[k].path, off, first};
+        sorted[i] = (SwFile){files[k].path, off, first, files[k].module};
         memcpy(buf + off, source + files[k].offset, len);
         off += len;
         first += (k + 1 < n ? files[k+1].first : line) - files[k].first;
@@ -234,6 +234,7 @@ static void sw_compile_inputs(const char *const *paths, int count, const char *s
         if (i >= count)
             for (int j = 0; j < module_count; j++)
                 if (modules[j].loaded && i >= modules[j].first && i < modules[j].end) { owner = j; break; }
+        files[i].module = owner + 1;
         sw_find_imports(&inputs, owner, part, files[i].path);
         files[i].offset = used;
         files[i].first = line;
@@ -279,6 +280,10 @@ int sw_source_file(int line) {
         else lo = mid;
     }
     return lo + 1;
+}
+
+int sw_source_owner(int line) {
+    return file_count && line > 0 ? files[sw_source_file(line) - 1].module : 0;
 }
 
 static int sw_source_line(int line) {

@@ -1149,6 +1149,8 @@ static void sw_parse_enum_def(SwiftParser *p, int local) {
     if (p->enum_count == SW_MAX_ENUMS) sw_die(line, "too many enums");
     SwEnum *en = &p->enums[p->enum_count];
     memset(en, 0, sizeof(*en));
+    if (!owner && !local && p->internal_enum_line == line)
+        en->internal_module = sw_source_owner(line);
     en->decl_line = line;
     en->pending_layout = 1;
     snprintf(en->name, sizeof(en->name), "%s", ename);
@@ -6618,7 +6620,10 @@ int sw_native_decl(SwiftParser *p, int declare) {
         sw_next(&p->lex);
         if (main_line) break;
     }
+    int internal = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "internal");
     sw_access_modifier(p);
+    if (declare && internal && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum"))
+        p->internal_enum_line = p->lex.t.line;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
         SwLexer look = p->lex;
         sw_next(&look);

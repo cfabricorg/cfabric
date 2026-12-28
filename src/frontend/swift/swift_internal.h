@@ -367,6 +367,7 @@ typedef struct {
     int naliases;
     char alias_names[SW_MAX_TYPEALIASES][48];
     int alias_types[SW_MAX_TYPEALIASES];
+    int internal_module;
 } SwEnum;
 
 
@@ -736,6 +737,7 @@ typedef struct {
     char c_modules[SW_MAX_C_MODULES][64];
     int imports_dispatch, imports_foundation, imports_darwin;
     int dynamic_lookup;
+    int internal_enum_line;
     int main_actor_class, main_actor_protocol, in_main_actor, observable_class;
     int imports_security;
     int imports_notifications, imports_observation, imports_power;
@@ -1022,6 +1024,7 @@ SwEnum *sw_enum_find(SwiftParser *p, const char *name);
 SwClass *sw_class_find(SwiftParser *p, const char *name);
 SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
 int sw_source_file(int line);
+int sw_source_owner(int line);
 int sw_import_kind(const char *name);
 int sw_source_module(const char *name);
 void sw_compile_unit(const char *source, const char *path);
