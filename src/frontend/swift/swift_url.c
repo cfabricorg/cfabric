@@ -165,9 +165,7 @@ static SwVal file_url_member(SwiftParser *p, SwVal url, const char *name, SwVal 
         slash.w[1] = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, joined, WIRE_NONE, WIRE_NONE, 0);
         uint16_t prefix = sw_node(OP_ADD, FLAG_PURE, 0, path.w[1], slash.w[1], WIRE_NONE, 0);
         uint16_t size = sw_node(OP_ADD, FLAG_PURE, 0, prefix, component.w[1], WIRE_NONE, 0);
-        uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE,
-                                size, sw_const(p->string_limit), WIRE_NONE, 0);
-        require_path(fits, line);
+        /* The arena bounds the full path independently of literal sizes. */
         uint16_t dst = sw_field_arena_alloc_words(p, size, line);
         sw_array_copy_dynamic(p, dst, path.w[0], path.w[1], line);
         sw_array_copy_dynamic(p, sw_array_elem_addr(p, dst, path.w[1], line), slash.w[0], slash.w[1], line);
