@@ -4604,6 +4604,16 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return sw_new_json_encoder(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "InputStream") && !sw_find_var(p, tok.text)) {
+            sw_expect_sym(p, "(");
+            sw_foundation_label(p, "data");
+            SwVal data = sw_convert(p, sw_expr(p, 1), sw_type_intern(p, SW_T_DATA, 0, 0), line);
+            sw_expect_sym(p, ")");
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSInputStream");
+            uint16_t raw = sw_nsdata_object(p, data, line);
+            uint16_t obj = sw_objc_send(p, "NSInputStream", "inputStreamWithData:", cls, &raw, 1);
+            return (SwVal){.type = sw_type_intern(p, SW_T_INPUT_STREAM, 0, 0), .n = 1, .w = {obj}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "FileHandle") && !sw_find_var(p, tok.text))
             return sw_file_handle(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Data") && sw_accept_sym(p, "(")) {
@@ -7174,6 +7184,19 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_ENCODER) {
             if (strcmp(field, "encode")) sw_die(line, "unsupported JSONEncoder member '%s'", field);
             v = sw_json_encode(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_INPUT_STREAM) {
+            if (!strcmp(field, "hasBytesAvailable")) {
+                uint16_t ready = sw_objc_send(p, NULL, field, v.w[0], NULL, 0);
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {ready}};
+            } else {
+                if (strcmp(field, "open") && strcmp(field, "close")) sw_die(line, "unsupported InputStream member '%s'", field);
+                sw_expect_sym(p, "(");
+                sw_expect_sym(p, ")");
+                sw_objc_send(p, NULL, field, v.w[0], NULL, 0);
+                v = sw_void_value();
+            }
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_PIPE || p->types[v.type].kind == SW_T_FILE_HANDLE)) {

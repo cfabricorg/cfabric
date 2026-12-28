@@ -2785,9 +2785,11 @@ static SwVal sw_request_init(SwiftParser *p, SwVal input, int line) {
 
 void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) {
     int body = !strcmp(field, "httpBody"), timeout = !strcmp(field, "timeoutInterval");
-    if (!body && !timeout && strcmp(field, "httpMethod"))
+    int stream = !strcmp(field, "httpBodyStream");
+    if (!body && !timeout && !stream && strcmp(field, "httpMethod"))
         sw_die(line, "unsupported URLRequest property '%s'", field);
     int payload = body ? sw_type_intern(p, SW_T_DATA, 0, 0) : SW_TYPE_STRING;
+    if (stream) payload = sw_type_intern(p, SW_T_INPUT_STREAM, 0, 0);
     int type = timeout ? SW_TYPE_DOUBLE : sw_type_intern(p, SW_T_OPTIONAL, 0, payload);
     SwVal value = sw_convert(p, sw_expr(p, 1), type, line);
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
@@ -2795,6 +2797,9 @@ void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) 
     if (timeout) {
         uint16_t arg = sw_double_bits(p, value.w[0], 1);
         sw_objc_send(p, NULL, "setTimeoutInterval:", obj, &arg, 1);
+    } else if (stream) {
+        uint16_t arg = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(0), value.w[0], 0);
+        sw_objc_send(p, NULL, "setHTTPBodyStream:", obj, &arg, 1);
     } else {
         SwVal data = sw_optional_payload(p, value, line);
         uint16_t raw;
@@ -2812,6 +2817,12 @@ void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) 
 }
 
 static SwVal sw_request_member(SwiftParser *p, SwVal request, const char *name, int line) {
+    if (!strcmp(name, "httpBodyStream")) {
+        int type = sw_type_intern(p, SW_T_INPUT_STREAM, 0, 0);
+        uint16_t obj = sw_objc_send(p, NULL, "HTTPBodyStream", request.w[0], NULL, 0);
+        uint16_t present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {present, obj}};
+    }
     if (!strcmp(name, "allHTTPHeaderFields")) {
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
         uint16_t fields = sw_objc_send(p, NULL, name, request.w[0], NULL, 0);

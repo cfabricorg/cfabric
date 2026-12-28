@@ -229,6 +229,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_JSON_ENCODER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Data"))
         return sw_type_intern(p, SW_T_DATA, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "InputStream"))
+        return sw_type_intern(p, SW_T_INPUT_STREAM, 0, 0);
     if (p->imports_foundation && !strcmp(name, "FileHandle"))
         return sw_type_intern(p, SW_T_FILE_HANDLE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URLRequest"))
@@ -1717,6 +1719,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
     else if (ty->kind == SW_T_FILE_MANAGER) snprintf(out, cap, "FileManager");
     else if (ty->kind == SW_T_PROCESS) snprintf(out, cap, "Process");
+    else if (ty->kind == SW_T_INPUT_STREAM) snprintf(out, cap, "InputStream");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL_TASK) snprintf(out, cap, "URLSessionTask");
     else if (ty->kind == SW_T_URL_DATA_TASK) snprintf(out, cap, "URLSessionDataTask");
