@@ -3054,10 +3054,18 @@ int sw_duration_unit(SwiftParser *p, int line) {
 static SwVal sw_duration(SwiftParser *p, int line) {
     int factor = sw_duration_unit(p, line);
     sw_expect_sym(p, "(");
-    SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    SwVal value = sw_expr(p, 1);
     sw_expect_sym(p, ")");
+    SwVal scale = {.type = SW_TYPE_INT, .n = 1, .w = {sw_const(factor)}};
     SwVal out = {.type = sw_type_intern(p, SW_T_DURATION, 0, 0), .n = 1};
-    out.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, value.w[0], sw_const(factor), WIRE_NONE, 0);
+    if (value.type == SW_TYPE_DOUBLE) {
+        scale = sw_float_convert(p, scale, SW_TYPE_DOUBLE, line);
+        SwVal nanos = sw_binary(p, value, "*", scale, line);
+        out.w[0] = sw_int_initializer(p, nanos, 0, 10, line).w[0];
+    } else {
+        value = sw_convert(p, value, SW_TYPE_INT, line);
+        out.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, value.w[0], scale.w[0], WIRE_NONE, 0);
+    }
     return out;
 }
 
