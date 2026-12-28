@@ -74,9 +74,9 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-`rv64` and `rv32` run 33 checks (`MICROKERNEL PASS 33/33`): the 25 M0
-compiler checks, the 5 M1 kernel checks and 3 M2 user-mode/isolation checks.
-`arm32` and `x64` run 30 checks (M0 + M1).
+`rv64`, `rv32` and `arm32` run 33 checks (`MICROKERNEL PASS 33/33`): the 25
+M0 compiler checks, the 5 M1 kernel checks and 3 M2 user-mode/isolation
+checks. `x64` runs 30 checks (M0 + M1).
 
 | Arch | Timer / IRQ source | Trap entry / return |
 | :--- | :--- | :--- |
@@ -122,9 +122,9 @@ values 1..20). On ARM32 the vector table is built at runtime in an aligned
 buffer and loaded through `VBAR`; trap handlers read GIC IAR/EOIR and rearm
 CNTP.
 
-## M2 (rv64/rv32): user mode, Sv39/Sv32 and syscalls
+## M2 (rv64/rv32/arm32): user mode, page tables and syscalls
 
-`src/core/m2_user.c` builds a fresh Sv39 (rv64) or Sv32 (rv32) page table per user task from an
+`src/core/m2_user.c` builds a fresh page table per user task (Sv39 on rv64, Sv32 on rv32, ARM short descriptors on arm32) from an
 aligned pool (identity-mapped code and stack pages, everything else
 unmapped), writes `satp` when the scheduler switches to that task, and enters
 U-mode via `karch_enter_user` (clears `mstatus.MPP`, sets `MPIE`/`UXL`,
@@ -135,9 +135,17 @@ syscalls; `sys_exit` and exceptions taken with `MPP == U` mark the task dead
 and switch to the next ready context on the abandoned stack. Timer IRQs
 during U-mode preempt normally, including switching `satp` back and forth.
 
-Checks (on both rv64 and rv32): `user_syscall`, `user_fault_killed`,
-`user_after_fault`. The same mechanics for `arm32` (short descriptors) and
-`x64` (4-level paging) remain to be implemented.
+On arm32, each task gets a 16 KiB-aligned L1 table, a shared-format L2 table
+covering the `0x40000000` 1 MiB region with 4 KiB pages (kernel pages
+supervisor-only, user code/stack pages APC=full-access), and supervisor
+sections for GIC/UART and the boot stack range `0x47f00000`/`0x48000000`.
+`karch_syscall` emits `svc #0` (`r3`=nr, `r0`=arg); `karch_enter_user` sets
+SP/LR in System mode, programs `SPSR` for USR and exception-returns into user
+mode. User faults arrive via the data-abort vector and kill the task.
+
+Checks (on rv64, rv32 and arm32): `user_syscall`, `user_fault_killed`,
+`user_after_fault`. x86-64 (4-level paging, ring 3, TSS, int 0x80) remains to
+be implemented.
 
 ## Compiler-checks in the M0 suite
 

@@ -1,5 +1,6 @@
-/* Milestone 2 (rv64): user-mode tasks with Sv39 per-task page tables,
- * ecall syscalls and fault isolation. Included after sched.c and ktest.c. */
+/* Milestone 2: user-mode tasks with per-task page tables, syscalls and
+ * fault isolation. rv64 = Sv39, rv32 = Sv32, arm32 = short descriptors.
+ * Included after sched.c and ktest.c. */
 #ifndef CF_MK_CORE_M2_USER_C
 #define CF_MK_CORE_M2_USER_C
 
@@ -7,7 +8,12 @@
 
 #include <stdint.h>
 
+#if defined(CF_MK_ARCH_ARM32)
+#define M2_POOL_SIZE 40960u
+#else
 #define M2_POOL_SIZE 24576u
+#endif
+
 static uint8_t g_m2_pool[M2_POOL_SIZE];
 static uintptr_t g_m2_pool_base;
 static uintptr_t g_m2_pool_end;
@@ -25,21 +31,27 @@ static void m2_zero(uint8_t *p, uint32_t n) {
 
 static void m2_pool_reset(void) {
     uintptr_t raw = (uintptr_t)&g_m2_pool[0];
+#if defined(CF_MK_ARCH_ARM32)
+    g_m2_pool_base = (raw + 16383u) & ~(uintptr_t)16383u;
+#else
     g_m2_pool_base = (raw + 4095u) & ~(uintptr_t)4095u;
+#endif
     g_m2_pool_end = raw + M2_POOL_SIZE;
     g_m2_alloc = g_m2_pool_base;
     m2_zero(&g_m2_pool[0], M2_POOL_SIZE);
 }
 
-static uintptr_t m2_alloc_page(void) {
-    uintptr_t p = g_m2_alloc;
-    if (p + 4096u > g_m2_pool_end) hal_exit(1);
-    g_m2_alloc = p + 4096u;
+static uintptr_t m2_alloc_aligned(uint32_t align, uint32_t size) {
+    uintptr_t p = (g_m2_alloc + align - 1u) & ~(uintptr_t)(align - 1u);
+    if (p + size > g_m2_pool_end) hal_exit(1);
+    g_m2_alloc = p + size;
     return p;
 }
 
 #if defined(CF_MK_ARCH_RV64)
 /* Sv39: 3-level, 4 KiB pages. */
+static uintptr_t m2_alloc_page(void) { return m2_alloc_aligned(4096u, 4096u); }
+
 static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint64_t flags) {
     uint64_t *tbl = (uint64_t *)root;
     for (int level = 2; level >= 0; level--) {
@@ -72,8 +84,12 @@ static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
 static uintptr_t m2_satp(uintptr_t root) {
     return (8ULL << 60) | (root >> 12); /* Sv39, ASID 0 */
 }
-#else
+static void m2_mmu_init(void) { }
+
+#elif defined(CF_MK_ARCH_RV32)
 /* Sv32: 2-level, 4 KiB pages. */
+static uintptr_t m2_alloc_page(void) { return m2_alloc_aligned(4096u, 4096u); }
+
 static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint32_t flags) {
     uint32_t *l1 = (uint32_t *)root;
     uint32_t vpn1 = (uint32_t)((va >> 22) & 0x3FFu);
@@ -103,6 +119,58 @@ static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
 static uintptr_t m2_satp(uintptr_t root) {
     return 0x80000000u | (root >> 12); /* Sv32, ASID 0 */
 }
+static void m2_mmu_init(void) { }
+
+#else
+/* ARM32 short-descriptor tables: 16 KiB L1, 1 KiB L2, 4 KiB pages.
+ * Kernel memory is identity-mapped supervisor-only; user tasks add their
+ * code page(s) and stack page with AP=11 (user RW). */
+uintptr_t g_kernel_ttbr;
+static uint8_t g_m2_ktable[34816];
+
+static void m2_arm32_fill(uint32_t *l1, uint32_t *l2, uintptr_t fn, uintptr_t usp) {
+    m2_zero((uint8_t *)l1, 16384u);
+    m2_zero((uint8_t *)l2, 1024u);
+    l1[0x400] = ((uint32_t)(uintptr_t)l2 & 0xFFFFFC00u) | 1u; /* coarse table */
+    for (uint32_t i = 0; i < 256u; i++) {
+        uintptr_t pa = 0x40000000u + i * 4096u;
+        l2[i] = ((uint32_t)pa & 0xFFFFF000u) | 0x1Eu; /* small page, AP=01 sup, C/B */
+    }
+    /* Sections: GIC, UART, main kernel stack. */
+    l1[0x080] = 0x08000000u | 0x406u; /* GIC device */
+    l1[0x090] = 0x09000000u | 0x406u; /* PL011 UART */
+    l1[0x480] = 0x48000000u | 0x40Eu; /* boot stack section */
+    l1[0x47F] = 0x47F00000u | 0x40Eu; /* boot stack grows down from 0x48000000 */
+    if (fn) {
+        uintptr_t code = fn & ~(uintptr_t)4095u;
+        uint32_t ci = (uint32_t)((code - 0x40000000u) >> 12);
+        l2[ci] = ((uint32_t)code & 0xFFFFF000u) | 0x3Eu; /* user RX */
+        l2[ci + 1u] = ((uint32_t)(code + 4096u) & 0xFFFFF000u) | 0x3Eu;
+        uintptr_t spage = usp - 4096u;
+        uint32_t si = (uint32_t)((spage - 0x40000000u) >> 12);
+        l2[si] = ((uint32_t)spage & 0xFFFFF000u) | 0x3Fu; /* user RW, XN */
+    }
+}
+
+static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    m2_pool_reset();
+    uintptr_t root = m2_alloc_aligned(16384u, 16384u);
+    uint32_t *l2 = (uint32_t *)m2_alloc_aligned(1024u, 1024u);
+    uintptr_t stack = m2_alloc_aligned(4096u, 4096u);
+    *out_sp = stack + 4096u;
+    m2_arm32_fill((uint32_t *)root, l2, fn, stack + 4096u);
+    return root;
+}
+static uintptr_t m2_satp(uintptr_t root) { return root; } /* TTBR0 */
+
+static void m2_mmu_init(void) {
+    uintptr_t raw = (uintptr_t)&g_m2_ktable[0];
+    uintptr_t root = (raw + 16383u) & ~(uintptr_t)16383u;
+    uint32_t *l2 = (uint32_t *)(root + 16384u);
+    m2_arm32_fill((uint32_t *)root, l2, 0, 0);
+    g_kernel_ttbr = root;
+    hal_mmu_init(root);
+}
 #endif
 
 /* ---- user-mode code (runs in U-mode, identity mapped) ---- */
@@ -118,7 +186,7 @@ static void __attribute__((noinline)) m2_user_hello(void) {
 
 static void __attribute__((noinline)) m2_user_fault(void) {
     karch_syscall(1, (uintptr_t)'F');
-    volatile uint32_t *bad = (volatile uint32_t *)(uintptr_t)0x40000000u; /* unmapped */
+    volatile uint32_t *bad = (volatile uint32_t *)(uintptr_t)0x40000000u; /* unmapped/denied */
     *bad = 0x1234u;
     karch_syscall(2, 0);
     for (;;) { }
@@ -130,7 +198,7 @@ static void __attribute__((noinline)) m2_user_after(void) {
     for (;;) { }
 }
 
-/* M-mode task entries: drop to U-mode with the task's table already in satp. */
+/* Kernel-mode task entries: drop to user mode with the task's table active. */
 static void m2_enter_hello(void) {
     karch_enter_user((uintptr_t)&m2_user_hello, g_m2_sp_hello);
 }
@@ -141,15 +209,24 @@ static void m2_enter_after(void) {
     karch_enter_user((uintptr_t)&m2_user_after, g_m2_sp_after);
 }
 
-/* ecall handler called from mk_trap_handler with the saved U-mode frame. */
+/* syscall handler called from the arch trap dispatcher. */
 void mk_syscall_dispatch(cf_trap_frame *tf) {
+#if defined(CF_MK_ARCH_ARM32)
+    uintptr_t nr = tf->r[3];
+    uintptr_t arg = tf->r[0];
+#else
     uintptr_t nr = tf->x[13];   /* a3 */
     uintptr_t arg = tf->x[10];  /* a0 */
+#endif
     if (nr == 1u) {
         g_m2_chars = (g_m2_chars << 8) | (arg & 0xFFu);
         g_m2_writes++;
+#if defined(CF_MK_ARCH_ARM32)
+        tf->r[0] = 0;
+#else
         tf->x[10] = 0;
         tf->mepc += 4u;
+#endif
         return;
     }
     if (nr == 2u) {
@@ -157,8 +234,12 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
         sched_exit_current_from_trap(); /* never returns */
         return;
     }
+#if defined(CF_MK_ARCH_ARM32)
+    tf->r[0] = (uintptr_t)-1;
+#else
     tf->x[10] = (uintptr_t)-1;
     tf->mepc += 4u;
+#endif
 }
 
 static void m2_user_tests(void) {
@@ -166,7 +247,9 @@ static void m2_user_tests(void) {
     uintptr_t root;
     int id;
 
-    /* 1. user task enters U-mode, makes ecall syscalls and exits cleanly */
+    m2_mmu_init();
+
+    /* 1. user task enters U-mode, makes syscalls and exits cleanly */
     root = m2_build_user_table((uintptr_t)&m2_user_hello, &sp);
     g_m2_sp_hello = sp;
     g_m2_writes = g_m2_chars = g_m2_exits = 0;
@@ -177,7 +260,7 @@ static void m2_user_tests(void) {
     uint32_t ok = (g_m2_writes == 1u && (g_m2_chars & 0xFFu) == 'U' && g_m2_exits == 1u) ? 1u : 0u;
     ktest_u64("user_syscall", (uint64_t)ok, 1ULL);
 
-    /* 2. user task touches an unmapped page: killed, kernel survives */
+    /* 2. user task touches a denied page: killed, kernel survives */
     root = m2_build_user_table((uintptr_t)&m2_user_fault, &sp);
     g_m2_sp_fault = sp;
     g_m2_writes = g_m2_chars = g_m2_exits = 0;

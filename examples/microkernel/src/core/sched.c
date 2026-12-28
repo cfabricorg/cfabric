@@ -49,6 +49,9 @@ static volatile uint32_t g_preempt_count;
 static volatile uint32_t g_user_faults;
 static uintptr_t g_next_satp;
 #endif
+#if defined(CF_MK_HAS_USER) && defined(CF_MK_ARCH_ARM32)
+extern uintptr_t g_kernel_ttbr;
+#endif
 
 static void mk_task_trampoline(void);
 static void mk_task_exit(void);
@@ -123,8 +126,10 @@ static void sched_switch_locked(void) {
     if (old->state == MK_RUNNING) old->state = MK_READY;
     next->state = MK_RUNNING;
     g_current = next;
-#ifdef CF_MK_HAS_USER
+#if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_RV64) || defined(CF_MK_ARCH_RV32))
     karch_csr_write(0x180u, next->satp); /* satp; M-mode itself is untranslated */
+#elif defined(CF_MK_HAS_USER) && defined(CF_MK_ARCH_ARM32)
+    hal_set_asid(next->satp ? next->satp : g_kernel_ttbr);
 #endif
     karch_ctx_switch(&old->sp, next->sp);
 }
@@ -255,6 +260,27 @@ void mk_trap_fault(cf_trap_frame *tf) {
     g_fault_count++;
     /* UDF: the architecture sets LR_und past the faulting instruction, so
      * the wrapper's movs pc, lr resumes at the next instruction. */
+}
+
+void mk_trap_svc(cf_trap_frame *tf) {
+    mk_syscall_dispatch(tf);
+}
+
+void mk_trap_abt(cf_trap_frame *tf) {
+    if ((tf->spsr & 0x1Fu) == 0x10u) { /* data abort taken from user mode */
+        g_user_faults++;
+        sched_exit_current_from_trap();
+        return;
+    }
+    con_puts("ABORT FATAL spsr=");
+    con_put_hex64((uint64_t)tf->spsr);
+    con_puts(" lr=");
+    con_put_hex64((uint64_t)tf->lr);
+    con_puts(" dfar=");
+    con_put_hex64((uint64_t)karch_cp15_read(0x600u));
+    con_putc('\n');
+    hal_exit(1);
+    for (;;) { }
 }
 #else
 void mk_trap_handler(cf_trap_frame *tf) {

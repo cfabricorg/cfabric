@@ -62,10 +62,11 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
 - **M1 (all four targets)**: `__attribute__((interrupt))` trap entry, timer
   IRQ, preemptive round-robin scheduler, context switch and blocking
   synchronous endpoint IPC.
-- **M2 (rv64 + rv32; arm32/x64 still at M1 30/30)**: U-mode tasks with
-  per-task page tables (Sv39 / Sv32), ecall syscalls (`sys_write`,
-  `sys_exit`), timer preemption while in U-mode and page-fault isolation (a
-  faulting user task is killed while the kernel and later tasks continue).
+- **M2 (rv64, rv32, arm32; x64 still at M1 30/30)**: user-mode tasks with
+  per-task page tables (Sv39 / Sv32 / ARM short descriptors), syscalls
+  (`ecall` on RISC-V, `svc` on ARM32; `sys_write`, `sys_exit`), timer
+  preemption while in user mode and fault isolation (a faulting user task is
+  killed while the kernel and later tasks continue).
 
 ## Current checks
 
@@ -75,7 +76,7 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
   static locals, struct copy, little-endian union overlay, 2D arrays,
   function pointers, pointer walking, string literals, 64-bit signed/unsigned
   arithmetic and conversions, width conversions, and f32/f64 arithmetic.
-- **M2 (rv64/rv32, 3 checks)**: `user_syscall` (U-mode task makes ecall
+- **M2 (rv64/rv32/arm32, 3 checks)**: `user_syscall` (U-mode task makes ecall
   syscalls and exits cleanly while timer preemptions occur), `user_fault_killed`
   (store to an unmapped user address traps; task killed, kernel survives),
   `user_after_fault` (a fresh user task with its own page table runs after the
@@ -98,8 +99,8 @@ Compiler-provided (no header needed, callable like the `mmio_*` intrinsics):
 | `karch_cp15_read(enc)` / `karch_cp15_write(enc, v)` | ARM32: MRC/MCR p15 (`enc = crn<<8\|crm<<4\|opc2`) |
 | `karch_cpsr_read()` | ARM32: MRS CPSR (used for IRQ save/restore) |
 | `karch_idt_load(desc)` | x86-64: `lidt` a 10-byte IDT descriptor |
-| `karch_syscall(nr, arg)` | rv32/rv64: `a3=nr, a0=arg; ecall`, returns `a0` value |
-| `karch_enter_user(entry, sp)` | rv32/rv64: clear MPP, set MPIE (+UXL on rv64), enable PMP, `mret` to U-mode (no return) |
+| `karch_syscall(nr, arg)` | rv32/rv64: `a3=nr, a0=arg; ecall`; arm32: `r3=nr, r0=arg; svc #0`; returns `r0` value |
+| `karch_enter_user(entry, sp)` | rv32/rv64: clear MPP, set MPIE (+UXL on rv64), enable PMP, `mret`; arm32: set SP/LR in System mode, `SPSR=USR`, exception-return to user |
 | `karch_irq_enable()` / `karch_irq_disable()` | enable/disable maskable interrupts on every target |
 | `karch_ctx_switch(&old_sp, new_sp)` | save callee-saved context, switch stacks, resume the new context at its own post-switch point |
 | `__attribute__((interrupt))` | trap entry wrapper: full register frame, C body receives a trap-frame pointer, exception return (`mret` / `iretq` / ARM `subs pc,lr,#4` or `movs pc,lr`) |

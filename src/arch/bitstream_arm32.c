@@ -590,7 +590,10 @@ static uint32_t arm32_cp15_word(int load, uint32_t enc, uint8_t rt) {
 /* kind 1 = IRQ (return mode 0x12, lr biased by 4), kind 2 = undefined
  * instruction (return mode 0x1B, lr already points past the faulting insn). */
 static void emit_arm32_interrupt_wrapper(uint8_t kind) {
-    uint32_t exc_cps = kind == 1 ? 0xF1020012u : 0xF102001Bu; /* IRQ / UND */
+    uint32_t exc_cps = kind == 1 ? 0xF1020012u : /* IRQ */
+                       kind == 2 ? 0xF102001Bu : /* UND */
+                       kind == 3 ? 0xF1020013u : /* SVC */
+                                   0xF1020017u;  /* ABT */
     arm32_emit(&s_b, 0xF1020013u); /* cps #0x13 (SVC mode, flags unchanged) */
     arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_SP, ARM_SP, 64);
     for (uint8_t r = 0; r <= 12; r++)
@@ -621,6 +624,8 @@ static void emit_arm32_interrupt_wrapper(uint8_t kind) {
     arm32_emit(&s_b, exc_cps);
     if (kind == 1)
         arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, true, ARM_LR, ARM_PC, 4); /* subs pc, lr, #4 */
+    else if (kind == 4)
+        arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, true, ARM_LR, ARM_PC, 8); /* data abort */
     else
         arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, true, 0, ARM_PC, ARM_LR, ARM_SH_LSL, 0); /* movs pc, lr */
     int32_t delta = (int32_t)s_b.off - (int32_t)(bl_off + 8);
@@ -1624,6 +1629,26 @@ static void emit_core(IPCore *core) {
         case OP_BREAKPOINT:
             arm32_udf(&s_b);
             break;
+        case OP_SYSCALL:
+            load_wire(core, ARM_R0, n->in1); /* arg */
+            load_wire(core, ARM_R3, n->in0); /* nr */
+            arm32_svc(&s_b, 0);
+            store_wire(core, i, ARM_R0);
+            break;
+        case OP_ENTER_USER: {
+            load_wire(core, ARM_R0, n->in0); /* entry */
+            load_wire(core, ARM_R1, n->in1); /* user sp */
+            arm32_emit(&s_b, 0xF102001Fu);   /* cps #0x1F (System: uses user bank) */
+            arm32_mov_reg(&s_b, ARM_SP, ARM_R1);
+            arm32_mov_imm(&s_b, ARM_LR, 0);
+            arm32_emit(&s_b, 0xF1020013u);   /* cps #0x13 (SVC) */
+            arm32_mov_reg(&s_b, ARM_R2, ARM_R0);
+            arm32_mov_imm(&s_b, ARM_R3, 0x10u); /* user mode CPSR */
+            arm32_emit(&s_b, 0xE16FF003u);   /* msr spsr_cxsf, r3 */
+            arm32_mov_reg(&s_b, ARM_LR, ARM_R2);
+            arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, true, 0, ARM_PC, ARM_LR, ARM_SH_LSL, 0);
+            break;
+        }
         case OP_CTX_SWITCH:
             arm32_emit_ctx_switch(core, n);
             break;
