@@ -378,6 +378,19 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
             types[i] = fn.ptypes[i];
             width += sw_value_arg_count(sw_type_nvals(p, types[i]));
         }
+    } else if (arg < 0 && !strcmp(p->lex.t.text, "{")) {
+        SwLexer scan = p->lex;
+        sw_next(&scan);
+        if (!strcmp(scan.t.text, "[")) {
+            sw_next(&scan);
+            if (!strcmp(scan.t.text, "weak")) {
+                while (scan.t.kind != SW_EOF && strcmp(scan.t.text, "]")) sw_next(&scan);
+                sw_next(&scan);
+                if (strcmp(scan.t.text, "in")) sw_die(line, "expected in after weak capture");
+                scan.t = p->lex.t;
+                p->lex = scan;
+            }
+        }
     } else if (arg >= 0) {
         SwLexer start = p->lex;
         SwToken open = p->lex.t;
@@ -2487,15 +2500,21 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     sw_next(&scan);
     SwVar *weak = NULL;
     if (!local && (p->weak_captures || p->in_actor_method) && !strcmp(scan.t.text, "[")) {
-        const char *tokens[] = {"[", "weak", "self", "]"};
-        for (int j = 0; j < 4; j++) {
-            if (strcmp(scan.t.text, tokens[j])) sw_die(line, "expected [weak self]");
+        sw_next(&scan);
+        if (strcmp(scan.t.text, "weak")) sw_die(line, "expected weak capture");
+        sw_next(&scan);
+        if (scan.t.kind != SW_ID) sw_die(line, "expected capture name");
+        weak = sw_find_var(p, scan.t.text);
+        sw_next(&scan);
+        if (!strcmp(scan.t.text, "=")) {
+            sw_next(&scan);
+            if (!weak || strcmp(scan.t.text, weak->name)) sw_die(line, "expected same-name weak capture");
             sw_next(&scan);
         }
-        weak = sw_find_var(p, "self");
-        if (!weak || (!sw_is_actor(p, weak->type) && (!sw_is_class(p, weak->type) || p->classes[p->types[weak->type].ref].nsobject ||
-            p->classes[p->types[weak->type].ref].url_protocol ||
-            !sw_managed_type(p, weak->type)))) sw_die(line, "weak self requires a managed Swift class or actor");
+        if (strcmp(scan.t.text, "]")) sw_die(line, "expected end of weak capture list");
+        sw_next(&scan);
+        if (!weak || (!sw_is_actor(p, weak->type) && (!sw_is_class(p, weak->type) ||
+            !sw_managed_type(p, weak->type)))) sw_die(line, "weak capture requires a managed Swift class or actor");
     }
     if (local) {
         for (int i = 0; i < local->nparams; i++) shadowed[nparams++] = sw_find_var(p, local->pnames[i]);
@@ -2577,6 +2596,17 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
             p->default_closures[index].captures[k].mutable = 1;
         }
         SwVal field = sw_copy_aggregate_field(p, sw_read_var(p, v), v->type, line);
+        if (v == weak && sw_is_class(p, v->type) && p->classes[p->types[v->type].ref].url_protocol) {
+            /* The Swift state is an ivar. Register the owning Objective-C
+             * instance in a stable weak slot, never the interior pointer. */
+            CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+            CType types[] = {ptr, ptr};
+            uint16_t slot = sw_field_arena_alloc_words(p, sw_const(1), line);
+            uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), field.w[0], WIRE_NONE, WIRE_NONE, 0);
+            uint16_t args[] = {slot, obj};
+            sw_extern_call(p, "objc_initWeak", ptr, args, 2, types, line);
+            field.w[0] = slot;
+        }
         if (capture_mode && v != weak && sw_managed_type(p, field.type)) {
             sw_retain_value(p, field, line);
             if (capture_mode == SW_CAPTURE_ONCE) p->default_closures[index].captures[k].transferred = 1;

@@ -12,7 +12,17 @@ static void sw_ref_lock(SwiftParser *p, uint16_t obj, int off, int lock, int lin
 }
 
 SwVal sw_load_weak(SwiftParser *p, int type, uint16_t obj, int line) {
-    int off = p->classes[p->types[type].ref].total_nvals * 8;
+    SwClass *cd = &p->classes[p->types[type].ref];
+    if (cd->url_protocol) {
+        CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+        uint16_t native = sw_extern_call(p, "objc_loadWeakRetained", ptr, &obj, 1, &ptr, line);
+        uint16_t offset = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), sw_glob_addr(cd->objc_class_off), WIRE_NONE, WIRE_NONE, 8);
+        uint16_t state = sw_node(OP_ADD, FLAG_PURE, 0, native, offset, WIRE_NONE, 0);
+        uint16_t live = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, native, sw_const(0), WIRE_NONE, 0);
+        uint16_t value = sw_node(OP_MUX, FLAG_PURE, 0, state, sw_const(0), live, 0);
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {live, value}};
+    }
+    int off = cd->total_nvals * 8;
     sw_ref_lock(p, obj, off, 1, line);
     uint16_t refs = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), obj, WIRE_NONE, WIRE_NONE, off);
     uint16_t live = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, refs, sw_const(0), WIRE_NONE, 0);

@@ -2218,7 +2218,46 @@ static SwVal sw_timer_new(SwiftParser *p, int line) {
     return result;
 }
 
+static SwVal sw_int_initializer(SwiftParser *p, SwVal text, int exact, int radix, int line);
+
 static SwVal sw_timer_member(SwiftParser *p, SwVal value, const char *field, int line) {
+    if (!strcmp(field, "schedule")) {
+        sw_expect_sym(p, "(");
+        sw_foundation_label(p, "deadline");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "now");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        uint16_t delta = sw_const(0);
+        if (sw_accept_sym(p, "+")) {
+            SwVal seconds = sw_typed_expr(p, SW_TYPE_DOUBLE);
+            SwVal scale = {.type = SW_TYPE_INT, .n = 1, .w = {sw_const(1000000000)}};
+            if (seconds.type == SW_TYPE_DOUBLE) {
+                scale = sw_float_convert(p, scale, SW_TYPE_DOUBLE, line);
+                delta = sw_int_initializer(p, sw_binary(p, seconds, "*", scale, line), 0, 10, line).w[0];
+            } else delta = sw_binary(p, sw_convert(p, seconds, SW_TYPE_INT, line), "*", scale, line).w[0];
+        }
+        sw_expect_sym(p, ")");
+        uint16_t time[] = {sw_const(0), delta};
+        uint16_t deadline = sw_call_import(p, cf_objc_extern("dispatch_time", 'Q', "Qq"), time, 2);
+        uint16_t args[] = {value.w[0], deadline, sw_const(-1), sw_const(0)};
+        sw_call_import(p, cf_objc_extern("dispatch_source_set_timer", 'v', "@QQQ"), args, 4);
+        return sw_void_value();
+    }
+    if (!strcmp(field, "setEventHandler")) {
+        int type = sw_type_intern(p, SW_T_CALLBACK, 0, sw_type_intern(p, SW_T_UNIT, 0, 0));
+        SwVal handler = sw_closure_value(p, type, line);
+        unsigned *id = &p->main_thunks[0];
+        if (!*id) {
+            if (g_cf.core_count == MAX_CORES) sw_die(line, "too many dispatch callbacks");
+            *id = g_cf.core_count++;
+        }
+        uint16_t args[] = {value.w[0], handler.w[0]};
+        sw_call_import(p, cf_objc_extern("dispatch_set_context", 'v', "@*"), args, 2);
+        args[1] = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *id);
+        sw_call_import(p, cf_objc_extern("dispatch_source_set_event_handler_f", 'v', "@*"), args, 2);
+        return sw_void_value();
+    }
     if (!strcmp(field, "isCancelled")) {
         uint16_t raw = sw_call_import(p, cf_objc_extern("dispatch_source_testcancel", 'Q', "@"), value.w, 1);
         uint16_t flag = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, raw, sw_const(0), WIRE_NONE, 0);
