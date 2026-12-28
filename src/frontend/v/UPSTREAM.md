@@ -197,6 +197,30 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,560 of 2,598 executed files (98.54%)** on macOS ARM64.
+The full run on V `2893a7cc8c` used eight workers and a 180-second timeout.
+There were 38 failures, no timeouts and 114 unchanged skips. Including
+skips, 2,560 of 2,712 discovered files passed (94.40%).
+
+Comparing `build/v-repair16.jsonl` with `build/v-repair15-complete.jsonl`
+by path confirmed all 2,556 previous passes. Four more files now pass.
+
+- `comptime/comptime_module_enum_member_collision/main_test.v` evaluates
+  module-level calls and assertions after collecting declarations.
+- `comptime/comptime_fn_library_generic_instances_test.v` evaluates a
+  generic binary search from the arrays module at compile time.
+- `consts/const_fixed_array_containing_references_to_itself_test.v`
+  resolves pointers between elements of the same fixed array.
+- `same_name_types_str_methods/same_name_types_str_methods_test.v` keeps
+  TOML parser updates visible through borrowed maps and exercises TOML
+  and JSON2 in the same program.
+
+The local V suite and SQLite checks passed. A separate three-element
+array check followed two links in both the native JIT and a linked
+executable. The compiler also rejected an out-of-bounds link.
+
+#### Earlier run after pointer and fixed matrix fixes
+
 CFabric passed **2,556 of 2,598 executed files (98.38%)** on macOS ARM64.
 There were 42 failures, no timeouts and 114 unchanged skips. Including
 skips, 2,556 of 2,712 discovered files passed (94.25%).
