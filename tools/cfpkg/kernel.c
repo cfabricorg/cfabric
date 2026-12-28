@@ -13,6 +13,7 @@
  *   kernel tool gzip <in> <out>           fixed-Huffman gzip stream
  *   kernel tool mkpiggy <piggy.gz> <out.S>
  *   kernel tool ld-r <out> <in>...        partial link (ld -r)
+ *   kernel tool ld [ld args...]          linker-script link (GNU ld subset)
  *   kernel tool inat-tables <srcdir>      inat-tables.c generation
  *   kernel tool crc32table <srcdir>       lib/crc32table.h generation
  *   kernel tool capflags <srcdir>         cpu/capflags.c generation
@@ -20,19 +21,21 @@
  *   kernel tool offsets-probe <srcdir> <src> <guard> <out>
  *                                         bounds.h/asm-offsets.h via probe
  *
- * The ar/objcopy/gzip/mkpiggy/ld-r tools and the generated-header
+ * The ar/objcopy/gzip/mkpiggy/ld-r/ld tools and the generated-header
  * reimplementations above replace the external binutils/awk/shell
- * helpers the kernel image pipeline used to shell out to.  Remaining
- * external tools in a cfpkg kernel build: GNU ld for the linker-script
- * and shared-object links (vdso, realmode, compressed, setup, final
- * vmlinux; ld -r composites are internal), and gcc for .S assembly
- * and the compressed/setup C objects.  relocs tables are generated
- * internally (elf_relocs_generate). */
+ * helpers the kernel image pipeline used to shell out to.  The internal
+ * linker handles all of the kernel's linker-script and shared-object
+ * links (vdso, realmode, compressed, setup and the final vmlinux from
+ * built-in.a).  The only remaining external tool in a cfpkg kernel
+ * build is gcc for the 16-bit setup C objects.  relocs tables are
+ * generated internally (elf_relocs_generate). */
 #include "kernel.h"
 #include "util.h"
 
 #include <errno.h>
 #include <dirent.h>
+#include <stdarg.h>
+#include <setjmp.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1624,6 +1627,3518 @@ static int kernel_tool_ld_r(int argc, char **argv, int first) {
     }
     return elf_partial_link((const char *const *)(argv + first + 1), argc - first - 1,
                             argv[first]);
+}
+
+/* ------------------------------------------------------------------ */
+/* kernel tool ld: internal linker-script linker                      */
+/*                                                                       */
+/* Replaces the GNU ld invocations of the kernel pipeline with a       */
+/* self-contained linker for the subset of GNU ld the x86 kernel build */
+/* uses: fixed-layout ELF32/ELF64 images driven by a linker script     */
+/* (setup.elf, realmode.elf, arch/x86/boot/compressed/vmlinux), the    */
+/* vDSO shared object (dynamic tables + version script), and the final */
+/* vmlinux from built-in.a (whole-archive + kallsyms symbol table).   */
+/*                                                                       */
+/* Supported script subset: OUTPUT_FORMAT, OUTPUT_ARCH, ENTRY, PHDRS,  */
+/* SECTIONS, symbol assignments (also inside sections), PROVIDE/       */
+/* HIDDEN/PROVIDE_HIDDEN, ASSERT, input-section patterns with          */
+/* '*'/'?'/'[]' wildcards, SORT/SORT_BY_NAME, KEEP, CONSTRUCTORS,      */
+/* BYTE/SHORT/LONG/QUAD data, ALIGN/ADDR/SIZEOF/ABSOLUTE expressions,  */
+/* AT(), explicit section addresses, (INFO) sections, /DISCARD/        */
+/* sections, fill patterns and VERSION blocks.                         */
+/*                                                                       */
+/* Supported options: -m elf_x86_64|elf_i386, -z noexecstack,         */
+/* -z max-page-size=N, --build-id=sha1, --orphan-handling=warn,        */
+/* --strip-debug, -T/--script=FILE, -o FILE, --whole-archive,         */
+/* --no-whole-archive, --emit-relocs, -shared, --hash-style=both,     */
+/* --eh-frame-hdr, -Bsymbolic, -soname NAME, --no-undefined,           */
+/* --no-ld-generated-unwind-info, -pie, --no-dynamic-linker,           */
+/* --no-warn-rwx-segments.  Unsupported options and script constructs  */
+/* are rejected with a diagnostic, never silently mislinked.           */
+/* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* script lexer and expression AST                                     */
+/* ------------------------------------------------------------------ */
+
+static void sha1_compute(const unsigned char *data, size_t len, unsigned char digest[20]);
+typedef struct KLd KLd;
+static void kld_assign_symbol_sections(KLd *L);
+
+enum {
+    KEX_NUM, KEX_SYM, KEX_DOT, KEX_UNARY, KEX_BINARY, KEX_TERNARY, KEX_FUNC
+};
+
+enum {
+    KFN_ALIGN1, KFN_ALIGN2, KFN_ABSOLUTE, KFN_ADDR, KFN_SIZEOF, KFN_ASSERT
+};
+
+enum {
+    KOP_NONE, KOP_NEG, KOP_BNOT, KOP_NOT,
+    KOP_MUL, KOP_DIV, KOP_MOD, KOP_ADD, KOP_SUB, KOP_SHL, KOP_SHR,
+    KOP_LT, KOP_LE, KOP_GT, KOP_GE, KOP_EQ, KOP_NE,
+    KOP_BAND, KOP_BXOR, KOP_BOR, KOP_AND, KOP_OR
+};
+
+typedef struct KExpr {
+    int kind;
+    uint64_t num;
+    char *sym;
+    char *msg;
+    int op;
+    int fn;
+    int is_abs;       /* ABSOLUTE() used at top level */
+    struct KExpr *a, *b, *c;
+} KExpr;
+
+typedef struct {
+    const char *p;
+    const char *end;
+} KLex;
+
+static jmp_buf kld_jmp;
+static char kld_errmsg[512];
+
+static void kld_die(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(kld_errmsg, sizeof(kld_errmsg), fmt, ap);
+    va_end(ap);
+    longjmp(kld_jmp, 1);
+}
+
+static void kld_skip_ws(KLex *lx) {
+    while (lx->p < lx->end) {
+        unsigned char c = (unsigned char)*lx->p;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f') { lx->p++; continue; }
+        if (c == '/' && lx->p + 1 < lx->end && lx->p[1] == '*') {
+            lx->p += 2;
+            while (lx->p + 1 < lx->end && !(lx->p[0] == '*' && lx->p[1] == '/')) lx->p++;
+            if (lx->p + 1 < lx->end) lx->p += 2; else lx->p = lx->end;
+            continue;
+        }
+        if (c == '/' && lx->p + 1 < lx->end && lx->p[1] == '/') {
+            while (lx->p < lx->end && *lx->p != '\n') lx->p++;
+            continue;
+        }
+        break;
+    }
+}
+
+static int kld_ident_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '$';
+}
+
+static char *kld_strndup(const char *s, size_t n) {
+    char *r = (char *)malloc(n + 1);
+    if (!r) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    memcpy(r, s, n);
+    r[n] = '\0';
+    return r;
+}
+
+static int kld_try_text(KLex *lx, const char *s) {
+    kld_skip_ws(lx);
+    size_t n = strlen(s);
+    if ((size_t)(lx->end - lx->p) < n || memcmp(lx->p, s, n) != 0) return 0;
+    lx->p += n;
+    return 1;
+}
+
+static int kld_try_kw(KLex *lx, const char *kw) {
+    kld_skip_ws(lx);
+    size_t n = strlen(kw);
+    if ((size_t)(lx->end - lx->p) < n || memcmp(lx->p, kw, n) != 0) return 0;
+    if (lx->p + n < lx->end && kld_ident_char(lx->p[n])) return 0;
+    lx->p += n;
+    return 1;
+}
+
+static int kld_try_ch(KLex *lx, char ch) {
+    kld_skip_ws(lx);
+    if (lx->p < lx->end && *lx->p == ch) { lx->p++; return 1; }
+    return 0;
+}
+
+static char *kld_read_ident(KLex *lx, const char *what) {
+    kld_skip_ws(lx);
+    const char *s = lx->p;
+    while (lx->p < lx->end && (kld_ident_char(*lx->p) || *lx->p == '.')) lx->p++;
+    if (lx->p == s) kld_die("expected %s", what);
+    return kld_strndup(s, (size_t)(lx->p - s));
+}
+
+static char *kld_read_string(KLex *lx, const char *what) {
+    kld_skip_ws(lx);
+    if (lx->p >= lx->end || *lx->p != '"') kld_die("expected %s", what);
+    lx->p++;
+    const char *s = lx->p;
+    while (lx->p < lx->end && *lx->p != '"') lx->p++;
+    if (lx->p >= lx->end) kld_die("unterminated string");
+    char *r = kld_strndup(s, (size_t)(lx->p - s));
+    lx->p++;
+    return r;
+}
+
+static uint64_t kld_read_number(KLex *lx) {
+    kld_skip_ws(lx);
+    if (lx->p >= lx->end) kld_die("expected number");
+    uint64_t v = 0;
+    if (lx->p[0] == '0' && lx->p + 1 < lx->end && (lx->p[1] == 'x' || lx->p[1] == 'X')) {
+        lx->p += 2;
+        const char *hs = lx->p;
+        while (lx->p < lx->end && ((*lx->p >= '0' && *lx->p <= '9') ||
+                                    (*lx->p >= 'a' && *lx->p <= 'f') ||
+                                    (*lx->p >= 'A' && *lx->p <= 'F'))) {
+            char c = *lx->p++;
+            v = v * 16 + (uint64_t)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+        }
+        if (lx->p == hs) kld_die("malformed hex number");
+    } else if (*lx->p >= '0' && *lx->p <= '9') {
+        while (lx->p < lx->end && *lx->p >= '0' && *lx->p <= '9') {
+            v = v * 10 + (uint64_t)(*lx->p - '0');
+            lx->p++;
+        }
+    } else {
+        kld_die("expected number");
+    }
+    if (lx->p < lx->end) {
+        char c = *lx->p;
+        if (c == 'K' || c == 'k') { v *= 1024ULL; lx->p++; }
+        else if (c == 'M') { v *= 1024ULL * 1024ULL; lx->p++; }
+        else if (c == 'G') { v *= 1024ULL * 1024ULL * 1024ULL; lx->p++; }
+    }
+    return v;
+}
+
+static KExpr *kld_new_expr(int kind) {
+    KExpr *e = (KExpr *)calloc(1, sizeof(*e));
+    if (!e) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    e->kind = kind;
+    return e;
+}
+
+static KExpr *kld_parse_expr(KLex *lx);
+
+static KExpr *kld_parse_primary(KLex *lx) {
+    kld_skip_ws(lx);
+    if (lx->p >= lx->end) kld_die("unexpected end of expression");
+    char c = *lx->p;
+    if (c == '(') {
+        lx->p++;
+        KExpr *e = kld_parse_expr(lx);
+        if (!kld_try_ch(lx, ')')) kld_die("missing ')' in expression");
+        return e;
+    }
+    if (c == '.' && (lx->p + 1 >= lx->end || !kld_ident_char(lx->p[1]))) {
+        lx->p++;
+        return kld_new_expr(KEX_DOT);
+    }
+    if (c >= '0' && c <= '9') {
+        KExpr *e = kld_new_expr(KEX_NUM);
+        e->num = kld_read_number(lx);
+        return e;
+    }
+    if (c == '-' || c == '+' || c == '~' || c == '!') {
+        lx->p++;
+        KExpr *e = kld_new_expr(KEX_UNARY);
+        e->op = c == '-' ? KOP_NEG : c == '+' ? KOP_NONE : c == '~' ? KOP_BNOT : KOP_NOT;
+        e->a = kld_parse_primary(lx);
+        return e;
+    }
+    if (kld_ident_char(c) || c == '.') {
+        char *name = kld_read_ident(lx, "expression operand");
+        KLex save = *lx;
+        kld_skip_ws(&save);
+        if (save.p < save.end && *save.p == '(' && kld_ident_char(name[0])) {
+            *lx = save;
+            lx->p++;
+            KExpr *e = kld_new_expr(KEX_FUNC);
+            if (!strcmp(name, "ALIGN")) {
+                e->a = kld_parse_expr(lx);
+                if (kld_try_ch(lx, ',')) {
+                    e->fn = KFN_ALIGN2;
+                    e->b = kld_parse_expr(lx);
+                } else {
+                    e->fn = KFN_ALIGN1;
+                }
+            } else if (!strcmp(name, "ABSOLUTE") || !strcmp(name, "CONSTANT")) {
+                e->fn = KFN_ABSOLUTE;
+                e->a = kld_parse_expr(lx);
+            } else if (!strcmp(name, "ADDR") || !strcmp(name, "SIZEOF")) {
+                e->fn = !strcmp(name, "ADDR") ? KFN_ADDR : KFN_SIZEOF;
+                e->a = kld_new_expr(KEX_SYM);
+                e->a->sym = kld_read_ident(lx, "section name");
+            } else if (!strcmp(name, "ASSERT")) {
+                e->fn = KFN_ASSERT;
+                e->a = kld_parse_expr(lx);
+                if (kld_try_ch(lx, ',')) e->msg = kld_read_string(lx, "ASSERT message");
+            } else {
+                kld_die("unsupported linker-script function '%s'", name);
+            }
+            if (!kld_try_ch(lx, ')')) kld_die("missing ')' after %s(", name);
+            free(name);
+            return e;
+        }
+        KExpr *e = kld_new_expr(KEX_SYM);
+        e->sym = name;
+        return e;
+    }
+    kld_die("unexpected character '%c' in expression", c);
+    return NULL;
+}
+
+static int kld_peek_binop(KLex *lx, int *prec_out) {
+    KLex save = *lx;
+    kld_skip_ws(&save);
+    static const struct { const char *text; int op; int prec; } tab[] = {
+        {"||", KOP_OR, 1}, {"&&", KOP_AND, 2},
+        {"==", KOP_EQ, 6}, {"!=", KOP_NE, 6},
+        {"<=", KOP_LE, 7}, {">=", KOP_GE, 7},
+        {"<<", KOP_SHL, 8}, {">>", KOP_SHR, 8},
+        {"|", KOP_BOR, 3}, {"^", KOP_BXOR, 4}, {"&", KOP_BAND, 5},
+        {"<", KOP_LT, 7}, {">", KOP_GT, 7},
+        {"+", KOP_ADD, 9}, {"-", KOP_SUB, 9},
+        {"*", KOP_MUL, 10}, {"/", KOP_DIV, 10}, {"%", KOP_MOD, 10},
+    };
+    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+        size_t n = strlen(tab[i].text);
+        if ((size_t)(save.end - save.p) < n) continue;
+        if (memcmp(save.p, tab[i].text, n) != 0) continue;
+        lx->p = save.p + n;
+        *prec_out = tab[i].prec;
+        return tab[i].op;
+    }
+    return KOP_NONE;
+}
+
+static KExpr *kld_parse_bin(KLex *lx, int min_prec) {
+    KExpr *lhs = kld_parse_primary(lx);
+    for (;;) {
+        KLex probe = *lx;
+        int prec = 0;
+        int op = kld_peek_binop(&probe, &prec);
+        if (op == KOP_NONE || prec < min_prec) break;
+        *lx = probe;
+        KExpr *rhs = kld_parse_bin(lx, prec + 1);
+        KExpr *e = kld_new_expr(KEX_BINARY);
+        e->op = op;
+        e->a = lhs;
+        e->b = rhs;
+        lhs = e;
+    }
+    return lhs;
+}
+
+static KExpr *kld_parse_expr(KLex *lx) {
+    KExpr *e = kld_parse_bin(lx, 1);
+    KLex save = *lx;
+    kld_skip_ws(&save);
+    if (save.p < save.end && *save.p == '?') {
+        *lx = save;
+        lx->p++;
+        KExpr *t = kld_parse_expr(lx);
+        if (!kld_try_ch(lx, ':')) kld_die("expected ':' in ternary expression");
+        KExpr *f = kld_parse_expr(lx);
+        KExpr *te = kld_new_expr(KEX_TERNARY);
+        te->a = e; te->b = t; te->c = f;
+        return te;
+    }
+    return e;
+}
+
+/* ------------------------------------------------------------------ */
+/* script data structures                                              */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char **pats;
+    int n_pats;
+    int keep;
+    int sort;    /* 0 = none, 1 = by name, 2 = by alignment */
+} KInputSpec;
+
+enum { KI_INPUT, KI_DOT, KI_ASSIGN, KI_PROVIDE, KI_DATA, KI_ASSERT };
+
+struct KInSec;
+
+typedef struct KItem {
+    int kind;
+    KInputSpec inp;      /* KI_INPUT */
+    char *sym;            /* KI_DOT/KI_ASSIGN/KI_PROVIDE */
+    int op;               /* assignment operator: 0 '=', 1 '+=', ... */
+    KExpr *expr;
+    int data_size;
+    char *msg;            /* KI_ASSERT */
+    struct KInSec **ps;  /* input sections matched by this item */
+    int n_ps, cap_ps;
+    uint64_t data_val;   /* evaluated data directive value */
+} KItem;
+
+/* A placement entry within an output section: either an input section or a
+ * script item (data directive). */
+typedef struct {
+    int kind;            /* 0 = input section, 1 = data directive */
+    struct KInSec *isec;
+    int data_size;
+    uint64_t data_val;
+} KPlace;
+
+typedef struct KOutSec {
+    char *name;
+    int is_discard;
+    int is_info;
+    int has_addr;
+    KExpr *addr_expr;
+    KExpr *at_expr;
+    KExpr *align_expr;
+    uint64_t fill;
+    int has_fill;
+    char *phdr_names[8];
+    int n_phdr_names;
+    KItem *items;
+    int n_items, cap_items;
+    /* matched input sections in script-item order */
+    struct KInSec **ps;
+    int n_ps, cap_ps;
+    /* layout */
+    uint64_t addr, lma, size, align;
+    int use_count;
+    uint32_t type;
+    uint64_t flags;
+    uint32_t entsize;
+    int emitted;
+    int index;          /* 1-based ELF section index */
+    Buf data;
+    uint64_t file_off;
+    int has_data;
+    int is_dynsec;
+    int force_emit;
+    int has_fixed_size;
+    uint32_t sym_idx;
+    int matching_done;
+} KOutSec;
+
+enum { KT_SECTION, KT_ASSIGN, KT_PROVIDE, KT_ASSERT, KT_DOT };
+
+typedef struct {
+    int kind;
+    KOutSec *sec;
+    char *sym;
+    int op;
+    KExpr *expr;
+    char *msg;
+} KTop;
+
+typedef struct {
+    char *name;
+    uint32_t type;
+    uint32_t flags;
+    int has_flags;
+    int filehdr, phdrs;
+} KPhdr;
+
+typedef struct {
+    char *name;
+    char **globals;
+    int n_globals;
+    char **locals;
+    int n_locals;
+    uint32_t str_off;
+} KVersion;
+
+typedef struct {
+    int machine;
+    int is64;
+    char *entry;
+    char *soname;
+    KPhdr *phdrs;
+    int n_phdrs;
+    KTop *tops;
+    int n_tops, cap_tops;
+    KOutSec **secs;
+    int n_secs, cap_secs;
+    KVersion *versions;
+    int n_versions;
+    int has_versions;
+} KScript;
+
+/* ------------------------------------------------------------------ */
+/* script parser                                                        */
+/* ------------------------------------------------------------------ */
+
+static void kld_add_top(KScript *sc, KTop top) {
+    if (sc->n_tops == sc->cap_tops) {
+        sc->cap_tops = sc->cap_tops ? sc->cap_tops * 2 : 64;
+        sc->tops = (KTop *)realloc(sc->tops, (size_t)sc->cap_tops * sizeof(KTop));
+        if (!sc->tops) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    sc->tops[sc->n_tops++] = top;
+}
+
+static void kld_add_sec(KScript *sc, KOutSec *sec) {
+    if (sc->n_secs == sc->cap_secs) {
+        sc->cap_secs = sc->cap_secs ? sc->cap_secs * 2 : 64;
+        sc->secs = (KOutSec **)realloc(sc->secs, (size_t)sc->cap_secs * sizeof(KOutSec *));
+        if (!sc->secs) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    sc->secs[sc->n_secs++] = sec;
+    kld_add_top(sc, (KTop){ .kind = KT_SECTION, .sec = sec });
+}
+
+static void kld_sec_add_item(KOutSec *sec, KItem item) {
+    if (sec->n_items == sec->cap_items) {
+        sec->cap_items = sec->cap_items ? sec->cap_items * 2 : 16;
+        sec->items = (KItem *)realloc(sec->items, (size_t)sec->cap_items * sizeof(KItem));
+        if (!sec->items) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    sec->items[sec->n_items++] = item;
+}
+
+static void kld_parse_input_spec(KLex *lx, KItem *item) {
+    if (!kld_try_ch(lx, '(')) kld_die("expected '(' in input section list near '%.40s'", lx->p);
+    int depth = 0;
+    for (;;) {
+        kld_skip_ws(lx);
+        if (lx->p >= lx->end) kld_die("unterminated input section list");
+        if (*lx->p == ')') {
+            lx->p++;
+            if (depth > 0) { depth--; continue; }
+            break;
+        }
+        if (kld_try_kw(lx, "SORT") || kld_try_kw(lx, "SORT_BY_NAME")) {
+            item->inp.sort = 1;
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after SORT");
+            depth++;
+            continue;
+        }
+        if (kld_try_kw(lx, "SORT_BY_ALIGNMENT")) {
+            item->inp.sort = 2;
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after SORT_BY_ALIGNMENT");
+            depth++;
+            continue;
+        }
+        if (kld_try_kw(lx, "SORT_BY_INIT_PRIORITY")) {
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after SORT_BY_INIT_PRIORITY");
+            depth++;
+            continue;
+        }
+        if (*lx->p == '(') { lx->p++; depth++; continue; }
+        const char *s = lx->p;
+        while (lx->p < lx->end && *lx->p != ' ' && *lx->p != '\t' &&
+               *lx->p != '\r' && *lx->p != '\n' && *lx->p != ')') lx->p++;
+        if (lx->p == s) kld_die("bad input section pattern");
+        item->inp.pats = (char **)realloc(item->inp.pats,
+                                          (size_t)(item->inp.n_pats + 1) * sizeof(char *));
+        if (!item->inp.pats) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        item->inp.pats[item->inp.n_pats++] = kld_strndup(s, (size_t)(lx->p - s));
+    }
+}
+
+static int kld_try_assignment(KLex *lx, char **name_out, int *op_out, KExpr **expr_out) {
+    KLex save = *lx;
+    kld_skip_ws(&save);
+    if (save.p >= save.end) return 0;
+    const char *ns = save.p;
+    if (*ns == '.' && (ns + 1 >= save.end || !kld_ident_char(ns[1]))) {
+        save.p++;
+    } else if (kld_ident_char(*ns) || *ns == '.') {
+        while (save.p < save.end && (kld_ident_char(*save.p) || *save.p == '.')) save.p++;
+    } else {
+        return 0;
+    }
+    size_t nlen = (size_t)(save.p - ns);
+    while (save.p < save.end && (*save.p == ' ' || *save.p == '\t' || *save.p == '\r' || *save.p == '\n')) save.p++;
+    int op = -1;
+    if (save.p < save.end) {
+        if (*save.p == '=' && !(save.p + 1 < save.end && save.p[1] == '=')) op = 0;
+        else if (save.p + 1 < save.end && save.p[1] == '=') {
+            switch (*save.p) {
+            case '+': op = 1; break;
+            case '-': op = 2; break;
+            case '*': op = 3; break;
+            case '/': op = 4; break;
+            case '&': op = 5; break;
+            case '|': op = 6; break;
+            default: break;
+            }
+        }
+    }
+    if (op < 0) return 0;
+    save.p += (op == 0 ? 1 : 2);
+    *lx = save;
+    *name_out = kld_strndup(ns, nlen);
+    *op_out = op;
+    *expr_out = kld_parse_expr(lx);
+    if (!kld_try_ch(lx, ';')) kld_die("expected ';' after assignment to '%s'", *name_out);
+    return 1;
+}
+
+static void kld_parse_section_body(KLex *lx, KOutSec *sec) {
+    for (;;) {
+        kld_skip_ws(lx);
+        if (lx->p >= lx->end) kld_die("unterminated section '%s'", sec->name);
+        if (*lx->p == '}') return;
+        if (kld_try_ch(lx, ';')) continue;
+        if (*lx->p == '*') {
+            lx->p++;
+            KItem item;
+            memset(&item, 0, sizeof(item));
+            item.kind = KI_INPUT;
+            kld_parse_input_spec(lx, &item);
+            kld_sec_add_item(sec, item);
+            continue;
+        }
+        if (kld_try_kw(lx, "KEEP")) {
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after KEEP");
+            if (!kld_try_ch(lx, '*')) kld_die("expected '*(' inside KEEP");
+            KItem item;
+            memset(&item, 0, sizeof(item));
+            item.kind = KI_INPUT;
+            item.inp.keep = 1;
+            kld_parse_input_spec(lx, &item);
+            if (!kld_try_ch(lx, ')')) kld_die("expected ')' after KEEP");
+            kld_sec_add_item(sec, item);
+            continue;
+        }
+        if (kld_try_kw(lx, "CONSTRUCTORS")) {
+            continue;
+        }
+        if (kld_try_kw(lx, "PROVIDE") || kld_try_kw(lx, "HIDDEN") ||
+            kld_try_kw(lx, "PROVIDE_HIDDEN")) {
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after PROVIDE");
+            KItem item;
+            memset(&item, 0, sizeof(item));
+            item.kind = KI_PROVIDE;
+            item.sym = kld_read_ident(lx, "symbol name");
+            if (!kld_try_ch(lx, '=')) kld_die("expected '=' in PROVIDE");
+            item.expr = kld_parse_expr(lx);
+            if (!kld_try_ch(lx, ')')) kld_die("expected ')' after PROVIDE");
+            if (!kld_try_ch(lx, ';')) kld_die("expected ';' after PROVIDE");
+            kld_sec_add_item(sec, item);
+            continue;
+        }
+        if (kld_try_kw(lx, "ASSERT")) {
+            KItem item;
+            memset(&item, 0, sizeof(item));
+            item.kind = KI_ASSERT;
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after ASSERT");
+            item.expr = kld_parse_expr(lx);
+            if (kld_try_ch(lx, ',')) item.msg = kld_read_string(lx, "ASSERT message");
+            if (!kld_try_ch(lx, ')')) kld_die("expected ')' after ASSERT");
+            (void)kld_try_ch(lx, ';');
+            kld_sec_add_item(sec, item);
+            continue;
+        }
+        {
+            static const struct { const char *name; int sz; } data_dirs[] = {
+                {"BYTE", 1}, {"SHORT", 2}, {"LONG", 4}, {"QUAD", 8}
+            };
+            int handled = 0;
+            for (size_t di = 0; di < sizeof(data_dirs) / sizeof(data_dirs[0]); di++) {
+                if (kld_try_kw(lx, data_dirs[di].name)) {
+                    KItem item;
+                    memset(&item, 0, sizeof(item));
+                    item.kind = KI_DATA;
+                    item.data_size = data_dirs[di].sz;
+                    if (!kld_try_ch(lx, '(')) kld_die("expected '(' after %s", data_dirs[di].name);
+                    item.expr = kld_parse_expr(lx);
+                    if (!kld_try_ch(lx, ')')) kld_die("expected ')' after %s", data_dirs[di].name);
+                    (void)kld_try_ch(lx, ';');
+                    kld_sec_add_item(sec, item);
+                    handled = 1;
+                    break;
+                }
+            }
+            if (handled) continue;
+        }
+        {
+            char *name = NULL;
+            int op = 0;
+            KExpr *expr = NULL;
+            KLex save = *lx;
+            if (kld_try_assignment(lx, &name, &op, &expr)) {
+                KItem item;
+                memset(&item, 0, sizeof(item));
+                if (!strcmp(name, ".")) {
+                    item.kind = KI_DOT;
+                    free(name);
+                } else {
+                    item.kind = KI_ASSIGN;
+                    item.sym = name;
+                }
+                item.op = op;
+                item.expr = expr;
+                kld_sec_add_item(sec, item);
+                continue;
+            }
+            *lx = save;
+        }
+        kld_die("unsupported linker-script statement in section '%s' near '%.24s'",
+                 sec->name, lx->p);
+    }
+}
+
+static KOutSec *kld_parse_section_def(KLex *lx) {
+    KOutSec *sec = (KOutSec *)calloc(1, sizeof(*sec));
+    if (!sec) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    if (kld_try_text(lx, "/DISCARD/")) {
+        sec->name = xstrdup("/DISCARD/");
+        sec->is_discard = 1;
+    } else {
+        sec->name = kld_read_ident(lx, "section name");
+    }
+    kld_skip_ws(lx);
+    if (lx->p < lx->end && *lx->p == '(') {
+        KLex save = *lx;
+        lx->p++;
+        if (kld_try_kw(lx, "INFO") && kld_try_ch(lx, ')')) {
+            sec->is_info = 1;
+        } else {
+            *lx = save;
+        }
+    }
+    kld_skip_ws(lx);
+    if (lx->p < lx->end && *lx->p != ':') {
+        sec->addr_expr = kld_parse_expr(lx);
+        sec->has_addr = 1;
+    }
+    if (!kld_try_ch(lx, ':')) kld_die("expected ':' after section name '%s'", sec->name);
+    for (;;) {
+        KLex save = *lx;
+        if (kld_try_kw(lx, "AT")) {
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after AT");
+            sec->at_expr = kld_parse_expr(lx);
+            if (!kld_try_ch(lx, ')')) kld_die("expected ')' after AT");
+            continue;
+        }
+        if (kld_try_kw(lx, "ALIGN")) {
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after ALIGN");
+            sec->align_expr = kld_parse_expr(lx);
+            if (!kld_try_ch(lx, ')')) kld_die("expected ')' after ALIGN");
+            continue;
+        }
+        if (kld_try_kw(lx, "SUBALIGN")) {
+            if (!kld_try_ch(lx, '(')) kld_die("expected '(' after SUBALIGN");
+            (void)kld_parse_expr(lx);
+            if (!kld_try_ch(lx, ')')) kld_die("expected ')' after SUBALIGN");
+            continue;
+        }
+        *lx = save;
+        break;
+    }
+    if (!kld_try_ch(lx, '{')) kld_die("expected '{' for section '%s'", sec->name);
+    kld_parse_section_body(lx, sec);
+    if (!kld_try_ch(lx, '}')) kld_die("expected '}' after section '%s'", sec->name);
+    while (kld_try_ch(lx, ':')) {
+        char *pn = kld_read_ident(lx, "program header name");
+        if (sec->n_phdr_names < 8) sec->phdr_names[sec->n_phdr_names++] = pn;
+        else free(pn);
+    }
+    if (kld_try_ch(lx, '=')) {
+        KExpr *fe = kld_parse_expr(lx);
+        if (fe->kind != KEX_NUM) kld_die("unsupported fill expression in section '%s'", sec->name);
+        sec->fill = fe->num;
+        sec->has_fill = 1;
+    }
+    return sec;
+}
+
+static void kld_parse_phdrs(KLex *lx, KScript *sc) {
+    if (!kld_try_ch(lx, '{')) kld_die("expected '{' after PHDRS");
+    for (;;) {
+        kld_skip_ws(lx);
+        if (lx->p >= lx->end) kld_die("unterminated PHDRS");
+        if (kld_try_ch(lx, '}')) break;
+        if (kld_try_ch(lx, ';')) continue;
+        KPhdr ph;
+        memset(&ph, 0, sizeof(ph));
+        ph.name = kld_read_ident(lx, "program header name");
+        kld_skip_ws(lx);
+        if (lx->p < lx->end && *lx->p >= '0' && *lx->p <= '9') {
+            ph.type = (uint32_t)kld_read_number(lx);
+        } else {
+            char *tn = kld_read_ident(lx, "program header type");
+            if (!strcmp(tn, "PT_NULL")) ph.type = 0;
+            else if (!strcmp(tn, "PT_LOAD")) ph.type = 1;
+            else if (!strcmp(tn, "PT_DYNAMIC")) ph.type = 2;
+            else if (!strcmp(tn, "PT_INTERP")) ph.type = 3;
+            else if (!strcmp(tn, "PT_NOTE")) ph.type = 4;
+            else if (!strcmp(tn, "PT_SHLIB")) ph.type = 5;
+            else if (!strcmp(tn, "PT_PHDR")) ph.type = 6;
+            else if (!strcmp(tn, "PT_TLS")) ph.type = 7;
+            else if (!strcmp(tn, "PT_GNU_EH_FRAME")) ph.type = 0x6474e550;
+            else if (!strcmp(tn, "PT_GNU_STACK")) ph.type = 0x6474e551;
+            else kld_die("unsupported program header type '%s'", tn);
+            free(tn);
+        }
+        for (;;) {
+            if (kld_try_kw(lx, "FLAGS")) {
+                if (!kld_try_ch(lx, '(')) kld_die("expected '(' after FLAGS");
+                KExpr *e = kld_parse_expr(lx);
+                if (e->kind != KEX_NUM) kld_die("unsupported FLAGS expression");
+                ph.flags = (uint32_t)e->num;
+                ph.has_flags = 1;
+                if (!kld_try_ch(lx, ')')) kld_die("expected ')' after FLAGS");
+                continue;
+            }
+            if (kld_try_kw(lx, "FILEHDR")) { ph.filehdr = 1; continue; }
+            if (kld_try_kw(lx, "PHDRS")) { ph.phdrs = 1; continue; }
+            if (kld_try_kw(lx, "AT")) {
+                if (!kld_try_ch(lx, '(')) kld_die("expected '(' after AT");
+                (void)kld_parse_expr(lx);
+                if (!kld_try_ch(lx, ')')) kld_die("expected ')' after AT");
+                continue;
+            }
+            break;
+        }
+        if (!kld_try_ch(lx, ';')) kld_die("expected ';' after program header '%s'", ph.name);
+        sc->phdrs = (KPhdr *)realloc(sc->phdrs, (size_t)(sc->n_phdrs + 1) * sizeof(KPhdr));
+        if (!sc->phdrs) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        sc->phdrs[sc->n_phdrs++] = ph;
+    }
+}
+
+static int kld_at_version_keyword(KLex *lx) {
+    KLex p = *lx;
+    if (kld_try_kw(&p, "global") && kld_try_ch(&p, ':')) return 1;
+    p = *lx;
+    if (kld_try_kw(&p, "local") && kld_try_ch(&p, ':')) return 1;
+    return 0;
+}
+
+static void kld_parse_version(KLex *lx, KScript *sc) {
+    if (!kld_try_ch(lx, '{')) kld_die("expected '{' after VERSION");
+    for (;;) {
+        kld_skip_ws(lx);
+        if (lx->p >= lx->end) kld_die("unterminated VERSION block");
+        if (kld_try_ch(lx, '}')) break;
+        if (kld_try_ch(lx, ';')) continue;
+        KVersion ver;
+        memset(&ver, 0, sizeof(ver));
+        ver.name = kld_read_ident(lx, "version name");
+        if (!kld_try_ch(lx, '{')) kld_die("expected '{' after version '%s'", ver.name);
+        for (;;) {
+            kld_skip_ws(lx);
+            if (lx->p >= lx->end) kld_die("unterminated version '%s'", ver.name);
+            if (kld_try_ch(lx, '}')) break;
+            if (kld_try_ch(lx, ';')) continue;
+            int is_global;
+            if (kld_try_kw(lx, "global") && kld_try_ch(lx, ':')) is_global = 1;
+            else if (kld_try_kw(lx, "local") && kld_try_ch(lx, ':')) is_global = 0;
+            else kld_die("expected global: or local: in version '%s'", ver.name);
+            for (;;) {
+                kld_skip_ws(lx);
+                if (lx->p >= lx->end) kld_die("unterminated version list");
+                if (*lx->p == ';') { lx->p++; continue; }
+                if (*lx->p == '}') break;
+                if (kld_at_version_keyword(lx)) break;
+                const char *s = lx->p;
+                while (lx->p < lx->end && *lx->p != ' ' && *lx->p != '\t' &&
+                       *lx->p != '\r' && *lx->p != '\n' && *lx->p != ';' && *lx->p != '}')
+                    lx->p++;
+                if (lx->p == s) break;
+                char *pat = kld_strndup(s, (size_t)(lx->p - s));
+                if (is_global) {
+                    ver.globals = (char **)realloc(ver.globals, (size_t)(ver.n_globals + 1) * sizeof(char *));
+                    if (!ver.globals) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+                    ver.globals[ver.n_globals++] = pat;
+                } else {
+                    ver.locals = (char **)realloc(ver.locals, (size_t)(ver.n_locals + 1) * sizeof(char *));
+                    if (!ver.locals) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+                    ver.locals[ver.n_locals++] = pat;
+                }
+            }
+        }
+        sc->versions = (KVersion *)realloc(sc->versions, (size_t)(sc->n_versions + 1) * sizeof(KVersion));
+        if (!sc->versions) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        sc->versions[sc->n_versions++] = ver;
+        sc->has_versions = 1;
+    }
+}
+
+static void kld_parse_script(const char *text, size_t len, KScript *sc) {
+    KLex lx;
+    lx.p = text;
+    lx.end = text + len;
+    memset(sc, 0, sizeof(*sc));
+    for (;;) {
+        kld_skip_ws(&lx);
+        if (lx.p >= lx.end) break;
+        if (kld_try_ch(&lx, ';')) continue;
+        if (kld_try_kw(&lx, "OUTPUT_FORMAT")) {
+            if (!kld_try_ch(&lx, '(')) kld_die("expected '(' after OUTPUT_FORMAT");
+            char *fmt = kld_read_string(&lx, "OUTPUT_FORMAT string");
+            if (strstr(fmt, "64")) sc->is64 = 1;
+            free(fmt);
+            if (!kld_try_ch(&lx, ')')) kld_die("expected ')' after OUTPUT_FORMAT");
+            (void)kld_try_ch(&lx, ';');
+            continue;
+        }
+        if (kld_try_kw(&lx, "OUTPUT_ARCH")) {
+            if (!kld_try_ch(&lx, '(')) kld_die("expected '(' after OUTPUT_ARCH");
+            while (lx.p < lx.end && *lx.p != ')') lx.p++;
+            if (!kld_try_ch(&lx, ')')) kld_die("expected ')' after OUTPUT_ARCH");
+            (void)kld_try_ch(&lx, ';');
+            continue;
+        }
+        if (kld_try_kw(&lx, "ENTRY")) {
+            if (!kld_try_ch(&lx, '(')) kld_die("expected '(' after ENTRY");
+            free(sc->entry);
+            sc->entry = kld_read_ident(&lx, "entry symbol");
+            if (!kld_try_ch(&lx, ')')) kld_die("expected ')' after ENTRY");
+            (void)kld_try_ch(&lx, ';');
+            continue;
+        }
+        if (kld_try_kw(&lx, "PHDRS")) { kld_parse_phdrs(&lx, sc); continue; }
+        if (kld_try_kw(&lx, "VERSION")) { kld_parse_version(&lx, sc); continue; }
+        if (kld_try_kw(&lx, "SECTIONS")) {
+            if (!kld_try_ch(&lx, '{')) kld_die("expected '{' after SECTIONS");
+            for (;;) {
+                kld_skip_ws(&lx);
+                if (lx.p >= lx.end) kld_die("unterminated SECTIONS");
+                if (kld_try_ch(&lx, '}')) break;
+                if (kld_try_ch(&lx, ';')) continue;
+                if (kld_try_kw(&lx, "PROVIDE") || kld_try_kw(&lx, "HIDDEN") ||
+                    kld_try_kw(&lx, "PROVIDE_HIDDEN")) {
+                    if (!kld_try_ch(&lx, '(')) kld_die("expected '(' after PROVIDE");
+                    KTop t;
+                    memset(&t, 0, sizeof(t));
+                    t.kind = KT_PROVIDE;
+                    t.sym = kld_read_ident(&lx, "symbol name");
+                    if (!kld_try_ch(&lx, '=')) kld_die("expected '=' in PROVIDE");
+                    t.expr = kld_parse_expr(&lx);
+                    if (!kld_try_ch(&lx, ')')) kld_die("expected ')' after PROVIDE");
+                    if (!kld_try_ch(&lx, ';')) kld_die("expected ';' after PROVIDE");
+                    kld_add_top(sc, t);
+                    continue;
+                }
+                if (kld_try_kw(&lx, "ASSERT")) {
+                    KTop t;
+                    memset(&t, 0, sizeof(t));
+                    t.kind = KT_ASSERT;
+                    if (!kld_try_ch(&lx, '(')) kld_die("expected '(' after ASSERT");
+                    t.expr = kld_parse_expr(&lx);
+                    if (kld_try_ch(&lx, ',')) t.msg = kld_read_string(&lx, "ASSERT message");
+                    if (!kld_try_ch(&lx, ')')) kld_die("expected ')' after ASSERT");
+                    (void)kld_try_ch(&lx, ';');
+                    kld_add_top(sc, t);
+                    continue;
+                }
+                {
+                    KLex save = lx;
+                    char *name = NULL;
+                    int op = 0;
+                    KExpr *expr = NULL;
+                    if (kld_try_assignment(&lx, &name, &op, &expr)) {
+                        KTop t;
+                        memset(&t, 0, sizeof(t));
+                        t.op = op;
+                        t.expr = expr;
+                        if (!strcmp(name, ".")) {
+                            t.kind = KT_DOT;
+                            free(name);
+                        } else {
+                            t.kind = KT_ASSIGN;
+                            t.sym = name;
+                        }
+                        kld_add_top(sc, t);
+                        continue;
+                    }
+                    lx = save;
+                }
+                kld_add_sec(sc, kld_parse_section_def(&lx));
+                (void)kld_try_ch(&lx, ',');   /* optional comma after a section */
+            }
+            continue;
+        }
+        if (kld_try_kw(&lx, "PROVIDE") || kld_try_kw(&lx, "HIDDEN") ||
+            kld_try_kw(&lx, "PROVIDE_HIDDEN")) {
+            if (!kld_try_ch(&lx, '(')) kld_die("expected '(' after PROVIDE");
+            KTop t;
+            memset(&t, 0, sizeof(t));
+            t.kind = KT_PROVIDE;
+            t.sym = kld_read_ident(&lx, "symbol name");
+            if (!kld_try_ch(&lx, '=')) kld_die("expected '=' in PROVIDE");
+            t.expr = kld_parse_expr(&lx);
+            if (!kld_try_ch(&lx, ')')) kld_die("expected ')' after PROVIDE");
+            if (!kld_try_ch(&lx, ';')) kld_die("expected ';' after PROVIDE");
+            kld_add_top(sc, t);
+            continue;
+        }
+        {
+            char *name = NULL;
+            int op = 0;
+            KExpr *expr = NULL;
+            if (kld_try_assignment(&lx, &name, &op, &expr)) {
+                KTop t;
+                memset(&t, 0, sizeof(t));
+                t.op = op;
+                t.expr = expr;
+                if (!strcmp(name, ".")) {
+                    t.kind = KT_DOT;
+                    free(name);
+                } else {
+                    t.kind = KT_ASSIGN;
+                    t.sym = name;
+                }
+                kld_add_top(sc, t);
+                continue;
+            }
+        }
+        kld_die("unsupported linker-script statement near '%.32s'", lx.p);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* input objects / archives                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct KInSec {
+    struct KIn *in;
+    unsigned shndx;
+    char *name;
+    uint32_t type, link, info;
+    uint64_t flags, align, size, entsize;
+    const unsigned char *data;
+    KOutSec *out;
+    uint64_t out_off;
+    int placed;
+    int discard;
+    int matched;
+} KInSec;
+
+typedef struct KIn {
+    unsigned char *data;
+    size_t len;
+    int owns_data;
+    char *name;
+    int is64;
+    uint16_t machine;
+    Elf elf;
+    KInSec *secs;
+    unsigned nsecs;
+    uint64_t sym_off, sym_size, sym_entsize, str_off, str_size;
+    uint32_t first_global;
+    uint32_t nsyms;
+    uint32_t *sym_out;
+} KIn;
+
+typedef struct KLdSym {
+    char *name;
+    /* definition source */
+    KIn *in;
+    uint32_t in_sym;      /* symbol index in input, or UINT32_MAX for script symbol */
+    uint8_t bind, type, other;
+    uint16_t shndx;       /* input section index, SHN_*, or SHN_ABS for script */
+    uint64_t value, size;
+    uint64_t addr;
+    uint16_t out_shndx;
+    int is_script;
+    int is_defined;
+    int referenced;
+    int provide_only;
+    int has_abs_expr;
+    KExpr *expr;
+    int out_idx;
+    /* for common symbols */
+    int is_common;
+    uint64_t common_size, common_align, common_off, common_addr;
+    /* for script symbols: value computed each layout pass */
+    uint64_t script_val;
+    int script_defined;
+    struct KLdSym *hnext;
+} KLdSym;
+
+typedef struct {
+    char *name;
+    KLdSym *sym;
+    uint8_t bind, type;
+    uint16_t shndx;
+    uint64_t value, size;
+    uint32_t name_off;
+    uint16_t ver_index;
+} KDynSym;
+
+struct KLd {
+    KScript script;
+    KIn *ins;
+    int n_ins, cap_ins;
+    /* global symbol table */
+    KLdSym **gsyms;        /* hash table */
+    size_t gcap;
+    int gcount;
+    KLdSym **sym_list;     /* all script-defined symbols and global definitions */
+    int n_sym_list, cap_sym_list;
+    /* options */
+    int shared, pie, emit_relocs, strip_debug, build_id, hash_style;
+    int eh_frame_hdr, symbolic, no_undefined;
+    int max_page_size, noexecstack, orphan_warn;
+    int machine, is64;
+    char *output_path;
+    char *soname;
+    int cur_pass;
+    KInSec *build_id_isec;
+    uint64_t file_end;
+    KDynSym *dynsyms;
+    int n_dynsyms;
+    int dyn_nbucket, dyn_gnu_nbucket, dyn_bloom_size, dyn_bloom_shift;
+    int dyn_ndyn, dyn_written;
+    Buf dynstr;
+    uint32_t dyn_soname_off;
+    uint64_t size_headers;
+};
+
+static uint64_t kld_align_up(uint64_t v, uint64_t a) {
+    if (a <= 1) return v;
+    return (v + a - 1) & ~(a - 1);
+}
+
+/* --- wildcard match (fnmatch-like: * ? [..]) --- */
+static int kld_glob(const char *pat, const char *str) {
+    while (*pat) {
+        if (*pat == '*') {
+            pat++;
+            while (*pat == '*') pat++;
+            if (!*pat) return 1;
+            for (;;) {
+                if (kld_glob(pat, str)) return 1;
+                if (!*str) return 0;
+                str++;
+            }
+        } else if (*pat == '?') {
+            if (!*str) return 0;
+            pat++; str++;
+        } else if (*pat == '[') {
+            const char *p = pat + 1;
+            int neg = 0;
+            if (*p == '!' || *p == '^') { neg = 1; p++; }
+            int match = 0;
+            while (*p && *p != ']') {
+                if (p[1] == '-' && p[2] && p[2] != ']') {
+                    if (*str >= p[0] && *str <= p[2]) match = 1;
+                    p += 3;
+                } else {
+                    if (*str == *p) match = 1;
+                    p++;
+                }
+            }
+            if (*p == ']') p++;
+            if (!*str) return 0;
+            if (match == neg) return 0;
+            pat = p; str++;
+        } else {
+            if (*pat != *str) return 0;
+            pat++; str++;
+        }
+    }
+    return *str == '\0';
+}
+
+/* --- symbol hash table --- */
+static uint32_t kld_hash(const char *s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+    return h;
+}
+
+static KLdSym *kld_find_sym(KLd *L, const char *name) {
+    if (!L->gcap) return NULL;
+    uint32_t h = kld_hash(name) & (uint32_t)(L->gcap - 1);
+    for (KLdSym *s = L->gsyms[h]; s; s = s->hnext)
+        if (!strcmp(s->name, name)) return s;
+    return NULL;
+}
+
+static void kld_grow_syms(KLd *L) {
+    if ((size_t)(L->gcount + 1) * 10 <= L->gcap * 7) return;
+    size_t ncap = L->gcap ? L->gcap * 2 : 1024;
+    KLdSym **nt = (KLdSym **)calloc(ncap, sizeof(KLdSym *));
+    if (!nt) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    for (size_t i = 0; i < L->gcap; i++) {
+        KLdSym *s = L->gsyms[i];
+        while (s) {
+            KLdSym *nx = s->hnext;
+            uint32_t h = kld_hash(s->name) & (uint32_t)(ncap - 1);
+            s->hnext = nt[h];
+            nt[h] = s;
+            s = nx;
+        }
+    }
+    free(L->gsyms);
+    L->gsyms = nt;
+    L->gcap = ncap;
+}
+
+static KLdSym *kld_insert_sym(KLd *L, const char *name) {
+    KLdSym *ex = kld_find_sym(L, name);
+    if (ex) return ex;
+    kld_grow_syms(L);
+    KLdSym *s = (KLdSym *)calloc(1, sizeof(*s));
+    if (!s) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    s->name = xstrdup(name);
+    s->in_sym = UINT32_MAX;
+    uint32_t h = kld_hash(name) & (uint32_t)(L->gcap - 1);
+    s->hnext = L->gsyms[h];
+    L->gsyms[h] = s;
+    L->gcount++;
+    if (L->n_sym_list == L->cap_sym_list) {
+        L->cap_sym_list = L->cap_sym_list ? L->cap_sym_list * 2 : 1024;
+        L->sym_list = (KLdSym **)realloc(L->sym_list, (size_t)L->cap_sym_list * sizeof(KLdSym *));
+        if (!L->sym_list) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    L->sym_list[L->n_sym_list++] = s;
+    return s;
+}
+
+static const char *kld_in_sym_name(KIn *in, uint32_t name_off) {
+    return elf_string(&in->elf, in->str_off, in->str_size, name_off);
+}
+
+typedef struct {
+    uint32_t name_off;
+    uint8_t info, other;
+    uint16_t shndx;
+    uint64_t value, size;
+} KSymRaw;
+
+static void kld_in_read_sym(KIn *in, uint32_t idx, KSymRaw *out) {
+    const unsigned char *p = in->data + in->sym_off + (uint64_t)idx * in->sym_entsize;
+    memset(out, 0, sizeof(*out));
+    if (in->is64) {
+        out->name_off = elf_u32(p);
+        out->info = p[4];
+        out->other = p[5];
+        out->shndx = elf_u16(p + 6);
+        out->value = elf_u64(p + 8);
+        out->size = elf_u64(p + 16);
+    } else {
+        out->name_off = elf_u32(p);
+        out->value = elf_u32(p + 4);
+        out->size = elf_u32(p + 8);
+        out->info = p[12];
+        out->other = p[13];
+        out->shndx = elf_u16(p + 14);
+    }
+}
+
+static void kld_load_object(KLd *L, const char *display, unsigned char *data, size_t len, int owns) {
+    Elf elf;
+    if (elf_open(&elf, data, len) != 0) kld_die("'%s' is not a little-endian ELF object", display);
+    if (elf_u16(data + 16) != 1) kld_die("'%s' is not an ELF relocatable object", display);
+    if (L->n_ins == L->cap_ins) {
+        L->cap_ins = L->cap_ins ? L->cap_ins * 2 : 64;
+        L->ins = (KIn *)realloc(L->ins, (size_t)L->cap_ins * sizeof(KIn));
+        if (!L->ins) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    KIn *in = &L->ins[L->n_ins++];
+    memset(in, 0, sizeof(*in));
+    in->data = data;
+    in->len = len;
+    in->owns_data = owns;
+    in->name = xstrdup(display);
+    in->is64 = elf.is64;
+    in->machine = elf_u16(data + 18);
+    in->elf = elf;
+    in->nsecs = elf.shnum;
+    in->secs = (KInSec *)calloc(elf.shnum ? elf.shnum : 1, sizeof(KInSec));
+    if (!in->secs) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    for (unsigned s = 0; s < elf.shnum; s++) {
+        uint32_t name, type, link;
+        uint64_t flags, addr, offset, size;
+        if (elf_shdr(&elf, s, &name, &type, &flags, &addr, &offset, &size, &link) != 0) continue;
+        KInSec *is = &in->secs[s];
+        is->in = in;
+        is->shndx = s;
+        is->name = NULL;
+        {
+            uint32_t sn, st, sl;
+            uint64_t sf, sa, so, ss;
+            if (elf.shstrndx < elf.shnum &&
+                elf_shdr(&elf, elf.shstrndx, &sn, &st, &sf, &sa, &so, &ss, &sl) == 0)
+                is->name = xstrdup(elf_string(&elf, so, ss, name));
+            else
+                is->name = xstrdup("");
+        }
+        is->type = type;
+        is->flags = flags;
+        is->align = 1;
+        {
+            uint64_t sh_align = 1;
+            if (elf.is64) {
+                const unsigned char *p = data + elf.shoff + (uint64_t)s * elf.shentsize;
+                sh_align = elf_u64(p + 48);
+                is->entsize = elf_u64(p + 56);
+                is->info = elf_u32(p + 44);
+            } else {
+                const unsigned char *p = data + elf.shoff + (uint64_t)s * elf.shentsize;
+                sh_align = elf_u32(p + 32);
+                is->entsize = elf_u32(p + 36);
+                is->info = elf_u32(p + 28);
+            }
+            is->align = sh_align ? sh_align : 1;
+            is->link = link;
+        }
+        is->size = size;
+        is->data = (type == 8 /* NOBITS */ || type == 0) ? NULL : data + offset;
+        if (offset + size > len && type != 8 && type != 0)
+            kld_die("'%s': section %s extends past end of file", display, is->name);
+    }
+    /* find symtab */
+    for (unsigned s = 0; s < elf.shnum; s++) {
+        KInSec *is = &in->secs[s];
+        if (is->type != 2 /* SYMTAB */) continue;
+        in->sym_off = 0;
+        {
+            uint32_t sn, st, sl;
+            uint64_t sf, sa, so, ss;
+            if (elf_shdr(&elf, s, &sn, &st, &sf, &sa, &so, &ss, &sl) != 0) continue;
+            in->sym_off = so;
+            in->sym_size = ss;
+            in->sym_entsize = elf.is64 ? 24 : 16;
+            in->first_global = is->info;
+            in->nsyms = (uint32_t)(ss / in->sym_entsize);
+            uint32_t sn2, st2, sl2;
+            uint64_t sf2, sa2, so2, ss2;
+            if (elf_shdr(&elf, sl, &sn2, &st2, &sf2, &sa2, &so2, &ss2, &sl2) == 0) {
+                in->str_off = so2;
+                in->str_size = ss2;
+            }
+        }
+        break;
+    }
+    if (!in->sym_off) {
+        in->sym_off = 0;
+        in->str_off = 0;
+        in->str_size = 0;
+        in->nsyms = 0;
+    }
+}
+
+static void kld_load_archive(KLd *L, const char *path) {
+    unsigned char *data = NULL;
+    size_t len = 0;
+    if (read_whole(path, &data, &len) != 0) kld_die("cannot read '%s'", path);
+    if (len < 8 || memcmp(data, "!<arch>\n", 8) != 0)
+        kld_die("'%s' is not an archive", path);
+    size_t pos = 8;
+    const char *longnames = NULL;
+    size_t longnames_len = 0;
+    while (pos + 60 <= len) {
+        const unsigned char *hdr = data + pos;
+        if (hdr[58] != '`' || hdr[59] != '\n')
+            kld_die("'%s': malformed archive header", path);
+        char raw_name[17];
+        memcpy(raw_name, hdr, 16);
+        raw_name[16] = '\0';
+        for (int k = 15; k >= 0 && (raw_name[k] == ' ' || raw_name[k] == '\0'); k--) raw_name[k] = '\0';
+        size_t size = (size_t)strtoull((const char *)hdr + 48, NULL, 10);
+        pos += 60;
+        if (pos + size > len) kld_die("'%s': truncated archive member", path);
+        if (raw_name[0] == '/' && raw_name[1] == '/') {
+            longnames = (const char *)(data + pos);
+            longnames_len = size;
+        } else if (raw_name[0] == '/' && (raw_name[1] == ' ' || raw_name[1] == '\0')) {
+            /* symbol table */
+        } else {
+            char mname[512];
+            if (raw_name[0] == '/' && raw_name[1] >= '0' && raw_name[1] <= '9' && longnames) {
+                size_t off = (size_t)strtoull(raw_name + 1, NULL, 10);
+                size_t k = 0;
+                while (off + k < longnames_len && longnames[off + k] != '/' &&
+                       longnames[off + k] != '\n' && k + 1 < sizeof(mname)) {
+                    mname[k] = longnames[off + k];
+                    k++;
+                }
+                mname[k] = '\0';
+            } else {
+                size_t k = 0;
+                while (k < 16 && raw_name[k] && raw_name[k] != '/' && k + 1 < sizeof(mname)) {
+                    mname[k] = raw_name[k];
+                    k++;
+                }
+                mname[k] = '\0';
+            }
+            if (size >= 4 && memcmp(data + pos, "\177ELF", 4) == 0) {
+                char display[600];
+                snprintf(display, sizeof(display), "%s(%s)", path, mname);
+                kld_load_object(L, display, data + pos, size, 0);
+            }
+        }
+        pos += size;
+        if (pos & 1) pos++;
+    }
+}
+
+/* --- symbol resolution --- */
+static int kld_obj_sym_addr(KLdSym *s, uint64_t *out) {
+    if (s->shndx == 0xfff1) { *out = s->value; return 1; }
+    if (s->shndx == 0) { *out = 0; return 0; }
+    if (s->in && s->shndx < s->in->nsecs) {
+        KInSec *is = &s->in->secs[s->shndx];
+        if (!is->out || is->discard) return 0;
+        *out = is->out->addr + is->out_off + s->value;
+        return 1;
+    }
+    *out = s->value;
+    return 1;
+}
+
+static int kld_sym_value(KLd *L, const char *name, uint64_t *out, int *undefined) {
+    KLdSym *s = kld_find_sym(L, name);
+    if (!s) {
+        if (!strcmp(name, "SIZEOF_HEADERS")) {
+            *out = L->size_headers;
+            return 1;
+        }
+        if (undefined) (*undefined)++;
+        return 0;
+    }
+    if (s->is_script) {
+        if (!s->script_defined) {
+            if (undefined) (*undefined)++;
+            return 0;
+        }
+        *out = s->script_val;
+        return 1;
+    }
+    if (s->is_defined) {
+        if (kld_obj_sym_addr(s, out)) return 1;
+        if (undefined) (*undefined)++;
+        return 0;
+    }
+    if (s->is_common) {
+        *out = s->common_addr;
+        return 1;
+    }
+    *out = 0;
+    return 1;
+}
+
+
+static uint64_t kld_eval(KLd *L, KExpr *e, uint64_t dot, int *undefined) {
+    if (!e) return 0;
+    switch (e->kind) {
+    case KEX_NUM: return e->num;
+    case KEX_DOT: return dot;
+    case KEX_SYM: {
+        uint64_t v = 0;
+        (void)kld_sym_value(L, e->sym, &v, undefined);
+        return v;
+    }
+    case KEX_UNARY: {
+        uint64_t v = kld_eval(L, e->a, dot, undefined);
+        if (e->op == KOP_NEG) return (uint64_t)(-(int64_t)v);
+        if (e->op == KOP_BNOT) return ~v;
+        if (e->op == KOP_NOT) return v ? 0 : 1;
+        return v;
+    }
+    case KEX_BINARY: {
+        uint64_t a = kld_eval(L, e->a, dot, undefined);
+        uint64_t b = kld_eval(L, e->b, dot, undefined);
+        switch (e->op) {
+        case KOP_MUL: return a * b;
+        case KOP_DIV: return b ? a / b : 0;
+        case KOP_MOD: return b ? a % b : 0;
+        case KOP_ADD: return a + b;
+        case KOP_SUB: return a - b;
+        case KOP_SHL: return a << (b & 63);
+        case KOP_SHR: return a >> (b & 63);
+        case KOP_LT: return a < b;
+        case KOP_LE: return a <= b;
+        case KOP_GT: return a > b;
+        case KOP_GE: return a >= b;
+        case KOP_EQ: return a == b;
+        case KOP_NE: return a != b;
+        case KOP_BAND: return a & b;
+        case KOP_BXOR: return a ^ b;
+        case KOP_BOR: return a | b;
+        case KOP_AND: return a && b;
+        case KOP_OR: return a || b;
+        default: return 0;
+        }
+    }
+    case KEX_TERNARY: {
+        uint64_t c = kld_eval(L, e->a, dot, undefined);
+        return c ? kld_eval(L, e->b, dot, undefined) : kld_eval(L, e->c, dot, undefined);
+    }
+    case KEX_FUNC: {
+        if (e->fn == KFN_ALIGN1) {
+            uint64_t a = kld_eval(L, e->a, dot, undefined);
+            return kld_align_up(dot, a);
+        }
+        if (e->fn == KFN_ALIGN2) {
+            uint64_t a = kld_eval(L, e->a, dot, undefined);
+            uint64_t b = kld_eval(L, e->b, dot, undefined);
+            return kld_align_up(a, b);
+        }
+        if (e->fn == KFN_ABSOLUTE) return kld_eval(L, e->a, dot, undefined);
+        if (e->fn == KFN_ASSERT) {
+            uint64_t v = kld_eval(L, e->a, dot, undefined);
+            if (!v) kld_die("assertion failed: %s", e->msg ? e->msg : "ASSERT");
+            return dot;
+        }
+        if (e->fn == KFN_ADDR || e->fn == KFN_SIZEOF) {
+            const char *sname = e->a ? e->a->sym : "";
+            for (int i = 0; i < L->script.n_secs; i++) {
+                KOutSec *os = L->script.secs[i];
+                if (os->is_discard) continue;
+                if (!strcmp(os->name, sname))
+                    return e->fn == KFN_ADDR ? os->addr : os->size;
+            }
+            return 0;
+        }
+        return 0;
+    }
+    default: return 0;
+    }
+}
+
+static uint64_t kld_apply_op(uint64_t old, uint64_t val, int op) {
+    switch (op) {
+    case 0: return val;
+    case 1: return old + val;
+    case 2: return old - val;
+    case 3: return old * val;
+    case 4: return val ? old / val : 0;
+    case 5: return old & val;
+    case 6: return old | val;
+    default: return val;
+    }
+}
+
+/* --- global symbol collection --- */
+static void kld_collect_symbols(KLd *L) {
+    for (int ii = 0; ii < L->n_ins; ii++) {
+        KIn *in = &L->ins[ii];
+        for (uint32_t si = 1; si < in->nsyms; si++) {
+            KSymRaw raw;
+            kld_in_read_sym(in, si, &raw);
+            uint8_t bind = raw.info >> 4;
+            uint8_t type = raw.info & 0xf;
+            if (bind == 0) continue;
+            if (type == 3 || type == 4) continue;
+            const char *name = kld_in_sym_name(in, raw.name_off);
+            if (!name[0]) continue;
+            KLdSym *s = kld_insert_sym(L, name);
+            if (raw.shndx == 0) { s->referenced = 1; continue; }   /* undefined reference */
+            if (raw.shndx == 0xfff2) {            /* COMMON */
+                if (!s->is_common) {
+                    s->is_common = 1;
+                    s->common_size = raw.size;
+                    s->common_align = raw.value ? raw.value : 1;
+                } else {
+                    if (raw.size > s->common_size) s->common_size = raw.size;
+                    if (raw.value > s->common_align) s->common_align = raw.value;
+                }
+                continue;
+            }
+            int rank = (bind == 2) ? 2 : 3;
+            if (s->is_defined && !s->is_script) {
+                int old_rank = (s->bind == 2) ? 2 : 3;
+                if (old_rank == 3 && rank == 3)
+                    kld_die("multiple definition of '%s': first defined in '%s', also in '%s'",
+                            name, s->in ? s->in->name : "?", in->name);
+                if (old_rank >= rank) continue;
+            }
+            s->in = in;
+            s->in_sym = si;
+            s->bind = bind;
+            s->type = type;
+            s->other = raw.other;
+            s->shndx = raw.shndx;
+            s->value = raw.value;
+            s->size = raw.size;
+            s->is_defined = 1;
+            s->is_script = 0;
+        }
+    }
+    /* script-defined symbols */
+    for (int t = 0; t < L->script.n_tops; t++) {
+        KTop *top = &L->script.tops[t];
+        if (top->kind == KT_ASSIGN || top->kind == KT_PROVIDE) {
+            KLdSym *s = kld_insert_sym(L, top->sym);
+            if (top->kind == KT_ASSIGN) {
+                s->is_script = 1;
+                s->expr = top->expr;
+                s->has_abs_expr = (top->expr && top->expr->kind == KEX_FUNC &&
+                                    top->expr->fn == KFN_ABSOLUTE);
+                if (top->expr && top->expr->kind == KEX_SYM) {
+                    KLdSym *r = kld_find_sym(L, top->expr->sym);
+                    if (r && r->is_defined && !r->is_script) s->type = r->type;
+                }
+            } else {
+                /* PROVIDE: only if referenced and not defined */
+                if (s->referenced && !s->is_defined && !s->is_script) {
+                    s->is_script = 1;
+                    s->expr = top->expr;
+                    s->has_abs_expr = (top->expr && top->expr->kind == KEX_FUNC &&
+                                        top->expr->fn == KFN_ABSOLUTE);
+                } else if (!s->is_defined && !s->is_script) {
+                    s->provide_only = 1;
+                }
+            }
+        }
+        if (top->kind == KT_SECTION && top->sec && !top->sec->is_discard) {
+            KOutSec *os = top->sec;
+            for (int i = 0; i < os->n_items; i++) {
+                KItem *it = &os->items[i];
+                if (it->kind != KI_ASSIGN && it->kind != KI_PROVIDE) continue;
+                KLdSym *s = kld_insert_sym(L, it->sym);
+                if (it->kind == KI_ASSIGN) {
+                    s->is_script = 1;
+                    s->expr = it->expr;
+                    s->has_abs_expr = (it->expr && it->expr->kind == KEX_FUNC &&
+                                        it->expr->fn == KFN_ABSOLUTE);
+                    if (it->expr && it->expr->kind == KEX_SYM) {
+                        KLdSym *r = kld_find_sym(L, it->expr->sym);
+                        if (r && r->is_defined && !r->is_script) s->type = r->type;
+                    }
+                } else if (s->referenced && !s->is_defined && !s->is_script) {
+                    s->is_script = 1;
+                    s->expr = it->expr;
+                    s->has_abs_expr = (it->expr && it->expr->kind == KEX_FUNC &&
+                                        it->expr->fn == KFN_ABSOLUTE);
+                } else if (!s->is_defined && !s->is_script) {
+                    s->provide_only = 1;
+                }
+            }
+        }
+    }
+}
+
+/* --- section matching --- */
+static int kld_pattern_match(const char *pat, const char *name) {
+    return kld_glob(pat, name);
+}
+
+static int kld_item_matches(KItem *it, const char *name) {
+    for (int k = 0; k < it->inp.n_pats; k++) {
+        const char *pat = it->inp.pats[k];
+        if (!strcmp(pat, "COMMON")) continue;
+        if (kld_pattern_match(pat, name)) return 1;
+    }
+    return 0;
+}
+
+static int kld_item_wants_common(KItem *it) {
+    for (int k = 0; k < it->inp.n_pats; k++)
+        if (!strcmp(it->inp.pats[k], "COMMON")) return 1;
+    return 0;
+}
+
+static void kld_item_add_ps(KItem *it, KInSec *is) {
+    if (it->n_ps == it->cap_ps) {
+        it->cap_ps = it->cap_ps ? it->cap_ps * 2 : 16;
+        it->ps = (KInSec **)realloc(it->ps, (size_t)it->cap_ps * sizeof(KInSec *));
+        if (!it->ps) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    it->ps[it->n_ps++] = is;
+}
+
+static void kld_sort_item_ps(KItem *it, int mode) {
+    for (int i = 1; i < it->n_ps; i++) {
+        KInSec *cur = it->ps[i];
+        int j = i - 1;
+        while (j >= 0) {
+            KInSec *prev = it->ps[j];
+            int cmp;
+            if (mode == 1) {
+                cmp = strcmp(prev->name, cur->name);
+            } else {
+                if (prev->align != cur->align) cmp = prev->align < cur->align ? 1 : -1;
+                else cmp = strcmp(prev->name, cur->name);
+            }
+            if (cmp <= 0) break;
+            it->ps[j + 1] = prev;
+            j--;
+        }
+        it->ps[j + 1] = cur;
+    }
+}
+
+static int kld_sec_is_special(KInSec *is) {
+    if (is->type == 0 || is->type == 2 || is->type == 3 || is->type == 4 ||
+        is->type == 5 || is->type == 6 || is->type == 9 || is->type == 17 ||
+        is->type == 18)
+        return 1;
+    if (!strcmp(is->name, ".note.GNU-stack")) return 1;
+    return 0;
+}
+
+static void kld_match_sections(KLd *L) {
+    for (int t = 0; t < L->script.n_tops; t++) {
+        KTop *top = &L->script.tops[t];
+        if (top->kind != KT_SECTION || !top->sec) continue;
+        KOutSec *os = top->sec;
+        for (int i = 0; i < os->n_items; i++) {
+            KItem *it = &os->items[i];
+            if (it->kind != KI_INPUT) continue;
+            for (int ii = 0; ii < L->n_ins; ii++) {
+                KIn *in = &L->ins[ii];
+                for (unsigned si = 1; si < in->nsecs; si++) {
+                    KInSec *is = &in->secs[si];
+                    if (is->matched || kld_sec_is_special(is)) continue;
+                    if (!kld_item_matches(it, is->name)) continue;
+                    is->matched = 1;
+                    if (os->is_discard) {
+                        is->discard = 1;
+                        continue;
+                    }
+                    kld_item_add_ps(it, is);
+                }
+            }
+            if (it->inp.sort == 1 || it->inp.sort == 2)
+                kld_sort_item_ps(it, it->inp.sort);
+        }
+    }
+    /* Unmatched sections: drop zero-sized ones; keep real orphans in an
+     * appended section per name (GNU ld orphan placement). */
+    for (int ii = 0; ii < L->n_ins; ii++) {
+        KIn *in = &L->ins[ii];
+        for (unsigned si = 1; si < in->nsecs; si++) {
+            KInSec *is = &in->secs[si];
+            if (is->matched || kld_sec_is_special(is)) continue;
+            is->matched = 1;
+            if (is->size == 0) { is->discard = 1; continue; }
+            KOutSec *os = NULL;
+            for (int k = 0; k < L->script.n_secs; k++) {
+                KOutSec *c = L->script.secs[k];
+                if (!c->is_discard && c->emitted == 2 && !strcmp(c->name, is->name)) { os = c; break; }
+            }
+            if (!os) {
+                os = (KOutSec *)calloc(1, sizeof(*os));
+                if (!os) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+                os->name = xstrdup(is->name);
+                os->emitted = 2;  /* orphan marker */
+                if (!(is->flags & 0x2)) {
+                    /* Non-alloc orphan (debug info etc.): GNU ld gives it
+                     * address 0 rather than continuing the location counter. */
+                    os->has_addr = 1;
+                    os->addr_expr = kld_new_expr(KEX_NUM);
+                    os->addr_expr->num = 0;
+                }
+                kld_add_sec(&L->script, os);
+                if (L->orphan_warn)
+                    fprintf(stderr, "ld: warning: orphan section `%s' from `%s' being placed in section `%s'\n",
+                            is->name, in->name, is->name);
+            }
+            /* add a synthetic item at the end of the section for bookkeeping */
+            KItem it;
+            memset(&it, 0, sizeof(it));
+            it.kind = KI_INPUT;
+            it.inp.pats = (char **)malloc(sizeof(char *));
+            it.inp.pats[0] = xstrdup(is->name);
+            it.inp.n_pats = 1;
+            kld_sec_add_item(os, it);
+            kld_item_add_ps(&os->items[os->n_items - 1], is);
+        }
+    }
+}
+
+/* --- relocation application --- */
+static int kld_sym_addr(KLd *L, int in_idx, uint32_t sym_idx, uint64_t *out) {
+    KIn *in = &L->ins[in_idx];
+    if (sym_idx == 0) { *out = 0; return 1; }
+    if (sym_idx >= in->nsyms) { *out = 0; return 0; }
+    KSymRaw raw;
+    kld_in_read_sym(in, sym_idx, &raw);
+    uint8_t bind = raw.info >> 4;
+    uint8_t type = raw.info & 0xf;
+    if (bind == 0) {
+        if (type == 3) {
+            if (raw.shndx == 0) { *out = 0; return 1; }
+            if (raw.shndx >= in->nsecs) { *out = raw.value; return 1; }
+            KInSec *is = &in->secs[raw.shndx];
+            if (!is->out || is->discard) return 0;
+            *out = is->out->addr + is->out_off + raw.value;
+            return 1;
+        }
+        if (raw.shndx == 0xfff1) { *out = raw.value; return 1; }
+        if (raw.shndx == 0) return 0;
+        if (raw.shndx == 0xfff2) return 0;
+        if (raw.shndx < in->nsecs) {
+            KInSec *is = &in->secs[raw.shndx];
+            if (!is->out || is->discard) return 0;
+            *out = is->out->addr + is->out_off + raw.value;
+            return 1;
+        }
+        *out = raw.value;
+        return 1;
+    }
+    const char *name = kld_in_sym_name(in, raw.name_off);
+    KLdSym *s = kld_find_sym(L, name);
+    if (!s) return 0;
+    if (s->is_script) {
+        if (!s->script_defined) return 0;
+        *out = s->script_val;
+        return 1;
+    }
+    if (s->is_defined) return kld_obj_sym_addr(s, out);
+    if (s->is_common) { *out = s->common_addr; return 1; }
+    if (bind == 2) { *out = 0; return 1; }
+    return 0;
+}
+
+static void kld_put64(unsigned char *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) p[i] = (unsigned char)(v >> (8 * i));
+}
+static void kld_put32(unsigned char *p, uint32_t v) {
+    for (int i = 0; i < 4; i++) p[i] = (unsigned char)(v >> (8 * i));
+}
+static void kld_put16(unsigned char *p, uint16_t v) {
+    p[0] = (unsigned char)v;
+    p[1] = (unsigned char)(v >> 8);
+}
+
+static void kld_apply_relocs(KLd *L) {
+    for (int ii = 0; ii < L->n_ins; ii++) {
+        KIn *in = &L->ins[ii];
+        for (unsigned si = 1; si < in->nsecs; si++) {
+            KInSec *rs = &in->secs[si];
+            if (rs->type != 4 && rs->type != 9) continue;
+            if (!rs->data || rs->size == 0) continue;
+            uint32_t target = rs->info;
+            if (target == 0 || target >= in->nsecs) continue;
+            KInSec *ts = &in->secs[target];
+            if (!ts->out || ts->discard || ts->out->is_discard) continue;
+            KOutSec *os = ts->out;
+            if (os->type == 8 || !os->data.data) continue;
+            int stride = rs->type == 4 ? 24 : 8;
+            for (uint64_t off = 0; off + (uint64_t)stride <= rs->size; off += (uint64_t)stride) {
+                const unsigned char *e = rs->data + off;
+                uint64_t r_offset;
+                uint32_t r_type, r_sym;
+                int64_t addend;
+                if (in->is64) {
+                    r_offset = elf_u64(e);
+                    uint64_t r_info = elf_u64(e + 8);
+                    addend = (int64_t)elf_u64(e + 16);
+                    r_sym = (uint32_t)(r_info >> 32);
+                    r_type = (uint32_t)(r_info & 0xffffffffu);
+                } else {
+                    r_offset = elf_u32(e);
+                    uint32_t r_info = elf_u32(e + 4);
+                    r_sym = r_info >> 8;
+                    r_type = r_info & 0xff;
+                    addend = 0;
+                }
+                if (r_offset + 1 > ts->size)
+                    kld_die("relocation offset out of range in '%s'", in->name);
+                uint64_t in_loc = ts->out_off + r_offset;
+                if (in_loc + 8 > os->data.len && in_loc + 1 > os->data.len)
+                    kld_die("relocation outside section '%s'", os->name);
+                uint64_t P = os->addr + in_loc;
+                uint64_t S = 0;
+                if (r_sym != 0 && !kld_sym_addr(L, ii, r_sym, &S)) {
+                    KSymRaw rw;
+                    kld_in_read_sym(in, r_sym, &rw);
+                    const char *nm = kld_in_sym_name(in, rw.name_off);
+                    if ((rw.info >> 4) == 2) S = 0;
+                    else kld_die("undefined reference to '%s'", nm ? nm : "?");
+                }
+                if (!in->is64) {
+                    /* REL: addend lives in the input bytes */
+                    const unsigned char *src = ts->data + r_offset;
+                    if (r_type == 1 || r_type == 2 || r_type == 3 || r_type == 4 ||
+                        r_type == 9 || r_type == 10) {
+                        addend = (int32_t)elf_u32(src);
+                    } else if (r_type == 20 || r_type == 21) {
+                        addend = (int16_t)elf_u16(src);
+                    } else if (r_type == 22 || r_type == 23) {
+                        addend = (int8_t)src[0];
+                    }
+                }
+                unsigned char *loc = os->data.data + in_loc;
+                if (in->is64) {
+                    switch (r_type) {
+                    case 0: break;
+                    case 1: { uint64_t v = S + (uint64_t)addend; kld_put64(loc, v); break; }
+                    case 2: case 4: {
+                        int64_t v = (int64_t)S + addend - (int64_t)P;
+                        if (v < -2147483648LL || v > 2147483647LL)
+                            kld_die("relocation truncated to fit in '%s'", in->name);
+                        kld_put32(loc, (uint32_t)(int32_t)v);
+                        break;
+                    }
+                    case 9: case 41: case 42: {
+                        /* GOTPCREL: relax `mov r64, [rip+disp]` to `lea r64, [rip+disp]` */
+                        if (in_loc >= 2 && loc[-2] == 0x8Bu && (loc[-1] & 0xC7u) == 0x05u) {
+                            loc[-2] = 0x8Du;
+                            kld_put32(loc, (uint32_t)(int32_t)((int64_t)S + addend - (int64_t)P));
+                        } else {
+                            kld_die("GOTPCREL relocation at non-relaxable instruction in '%s'", in->name);
+                        }
+                        break;
+                    }
+                    case 10: {
+                        uint64_t v = S + (uint64_t)addend;
+                        if (v > 0xffffffffULL) kld_die("relocation truncated to fit: R_X86_64_32 in '%s'", in->name);
+                        kld_put32(loc, (uint32_t)v);
+                        break;
+                    }
+                    case 11: {
+                        int64_t v = (int64_t)S + addend;
+                        if ((int64_t)(int32_t)v != v)
+                            kld_die("relocation truncated to fit: R_X86_64_32S in '%s'", in->name);
+                        kld_put32(loc, (uint32_t)(int32_t)v);
+                        break;
+                    }
+                    case 12: { uint64_t v = S + (uint64_t)addend; kld_put16(loc, (uint16_t)v); break; }
+                    case 13: { int64_t v = (int64_t)S + addend - (int64_t)P; kld_put16(loc, (uint16_t)(int16_t)v); break; }
+                    case 14: { uint64_t v = S + (uint64_t)addend; loc[0] = (unsigned char)v; break; }
+                    case 15: { int64_t v = (int64_t)S + addend - (int64_t)P; loc[0] = (unsigned char)(int8_t)v; break; }
+                    case 24: { int64_t v = (int64_t)S + addend - (int64_t)P; kld_put64(loc, (uint64_t)v); break; }
+                    default:
+                        kld_die("unsupported x86-64 relocation type %u in '%s'", r_type, in->name);
+                    }
+                } else {
+                    switch (r_type) {
+                    case 0: break;
+                    case 1: { uint64_t v = S + (uint64_t)addend; kld_put32(loc, (uint32_t)v); break; }
+                    case 2: case 4: {
+                        int64_t v = (int64_t)S + addend - (int64_t)P;
+                        kld_put32(loc, (uint32_t)(int32_t)v);
+                        break;
+                    }
+                    case 20: { uint64_t v = S + (uint64_t)addend; kld_put16(loc, (uint16_t)v); break; }
+                    case 21: { int64_t v = (int64_t)S + addend - (int64_t)P; kld_put16(loc, (uint16_t)(int16_t)v); break; }
+                    case 22: { uint64_t v = S + (uint64_t)addend; loc[0] = (unsigned char)v; break; }
+                    case 23: { int64_t v = (int64_t)S + addend - (int64_t)P; loc[0] = (unsigned char)(int8_t)v; break; }
+                    default:
+                        kld_die("unsupported i386 relocation type %u in '%s'", r_type, in->name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* --- finalize output sections and script symbols --- */
+static uint16_t kld_sec_for_addr(KLd *L, uint64_t v) {
+    KOutSec *best = NULL;
+    for (int i = 0; i < L->script.n_secs; i++) {
+        KOutSec *os = L->script.secs[i];
+        if (!os->emitted) continue;
+        if (os->size > 0) {
+            if (v >= os->addr && v < os->addr + os->size) return (uint16_t)os->index;
+        }
+    }
+    for (int i = 0; i < L->script.n_secs; i++) {
+        KOutSec *os = L->script.secs[i];
+        if (!os->emitted) continue;
+        if (os->addr <= v) best = os;
+    }
+    return best ? (uint16_t)best->index : 0xfff1;
+}
+
+static int kld_expr_has_ref(KExpr *e) {
+    if (!e) return 0;
+    if (e->kind == KEX_SYM || e->kind == KEX_DOT) return 1;
+    if (e->kind == KEX_FUNC && e->fn != KFN_ABSOLUTE) return 1;
+    return kld_expr_has_ref(e->a) || kld_expr_has_ref(e->b) || kld_expr_has_ref(e->c);
+}
+
+/* ------------------------------------------------------------------ */
+/* output symbol table                                                 */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    uint32_t name_off;
+    uint8_t info, other;
+    uint16_t shndx;
+    uint64_t value, size;
+} KOutSym;
+
+typedef struct {
+    KOutSym *v;
+    int n, cap;
+    Buf strtab;
+    int first_global;
+} KOutSymTab;
+
+static uint32_t kld_strtab_add(Buf *b, const char *s) {
+    if (!s || !s[0]) return 0;
+    uint32_t off = (uint32_t)b->len;
+    buf_puts(b, s);
+    buf_put(b, "", 1);
+    return off;
+}
+
+static int kld_osym_add(KOutSymTab *t, const char *name, uint8_t bind, uint8_t type,
+                         uint8_t other, uint16_t shndx, uint64_t value, uint64_t size) {
+    if (t->n == t->cap) {
+        t->cap = t->cap ? t->cap * 2 : 1024;
+        t->v = (KOutSym *)realloc(t->v, (size_t)t->cap * sizeof(KOutSym));
+        if (!t->v) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    KOutSym *s = &t->v[t->n];
+    s->name_off = kld_strtab_add(&t->strtab, name);
+    s->info = (uint8_t)((bind << 4) | (type & 0xf));
+    s->other = other;
+    s->shndx = shndx;
+    s->value = value;
+    s->size = size;
+    return t->n++;
+}
+
+typedef struct {
+    char *name;
+    uint32_t type;
+    uint64_t flags;
+    uint64_t addr;
+    uint64_t size;
+    uint32_t link, info;
+    uint64_t align, entsize;
+    unsigned char *data;
+    uint64_t file_off;
+    int is_nobits;
+    int orig_sec;      /* index into L->script.secs, or -1 */
+} KOutSh;
+
+typedef struct {
+    KOutSh *v;
+    int n, cap;
+} KOutShList;
+
+static int kld_sh_add(KOutShList *l) {
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->v = (KOutSh *)realloc(l->v, (size_t)l->cap * sizeof(KOutSh));
+        if (!l->v) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    }
+    int idx = l->n++;
+    memset(&l->v[idx], 0, sizeof(KOutSh));
+    l->v[idx].orig_sec = -1;
+    return idx;
+}
+
+static int kld_in_has_relocs(KIn *in, unsigned target_shndx) {
+    for (unsigned s = 1; s < in->nsecs; s++) {
+        KInSec *rs = &in->secs[s];
+        if ((rs->type == 4 || rs->type == 9) && rs->info == target_shndx && rs->size > 0)
+            return 1;
+    }
+    return 0;
+}
+
+static uint32_t kld_reloc_sym_out(KLd *L, KIn *in, uint32_t rsym) {
+    if (rsym == 0 || rsym >= in->nsyms) return 0;
+    KSymRaw raw;
+    kld_in_read_sym(in, rsym, &raw);
+    uint8_t bind = raw.info >> 4;
+    uint8_t type = raw.info & 0xf;
+    if (bind == 0) {
+        if (type == 3) {
+            if (raw.shndx < in->nsecs && in->secs[raw.shndx].out) {
+                KOutSec *os = in->secs[raw.shndx].out;
+                return (uint32_t)os->sym_idx;
+            }
+            return 0;
+        }
+        return in->sym_out ? in->sym_out[rsym] : 0;
+    }
+    const char *name = kld_in_sym_name(in, raw.name_off);
+    KLdSym *s = kld_find_sym(L, name);
+    return (s && (uint32_t)s->out_idx != 0xffffffffu) ? (uint32_t)s->out_idx : 0;
+}
+
+static void kld_append_relocs(KLd *L, KOutSec *os, Buf *out) {
+    for (int j = 0; j < os->n_items; j++) {
+        KItem *it = &os->items[j];
+        if (it->kind != KI_INPUT) continue;
+        for (int k = 0; k < it->n_ps; k++) {
+            KInSec *ts = it->ps[k];
+            KIn *in = ts->in;
+            for (unsigned s = 1; s < in->nsecs; s++) {
+                KInSec *rs = &in->secs[s];
+                if (rs->type != 4 && rs->type != 9) continue;
+                if (rs->info != ts->shndx || rs->size == 0 || !rs->data) continue;
+                int stride = rs->type == 4 ? 24 : 8;
+                for (uint64_t off = 0; off + (uint64_t)stride <= rs->size; off += (uint64_t)stride) {
+                    const unsigned char *e = rs->data + off;
+                    uint64_t r_offset;
+                    uint32_t r_type, r_sym;
+                    int64_t addend;
+                    if (L->script.is64) {
+                        r_offset = elf_u64(e);
+                        uint64_t r_info = elf_u64(e + 8);
+                        addend = (int64_t)elf_u64(e + 16);
+                        r_sym = (uint32_t)(r_info >> 32);
+                        r_type = (uint32_t)(r_info & 0xffffffffu);
+                    } else {
+                        r_offset = elf_u32(e);
+                        uint32_t r_info = elf_u32(e + 4);
+                        r_sym = r_info >> 8;
+                        r_type = r_info & 0xff;
+                        addend = 0;
+                    }
+                    uint64_t roff = os->addr + ts->out_off + r_offset;
+                    uint32_t rsym_out = kld_reloc_sym_out(L, in, r_sym);
+                    unsigned char ent[24];
+                    memset(ent, 0, sizeof(ent));
+                    if (L->script.is64) {
+                        kld_put64(ent, roff);
+                        kld_put64(ent + 8, ((uint64_t)rsym_out << 32) | r_type);
+                        kld_put64(ent + 16, (uint64_t)addend);
+                        buf_put(out, ent, 24);
+                    } else {
+                        kld_put32(ent, (uint32_t)roff);
+                        kld_put32(ent + 4, (rsym_out << 8) | r_type);
+                        buf_put(out, ent, 8);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* GNU ld fills padding in executable output sections without an explicit
+ * fill pattern with NOPs of the recommended lengths (i386 uses repeated
+ * 2-byte NOPs, x86-64 uses the 10-byte NOP plus the 1..9-byte table). */
+static void kld_fill_nops(unsigned char *buf, uint64_t off, uint64_t len, int is64) {
+    static const unsigned char nop64[10][10] = {
+        {0},
+        {0x90},
+        {0x66, 0x90},
+        {0x0f, 0x1f, 0x00},
+        {0x0f, 0x1f, 0x40, 0x00},
+        {0x0f, 0x1f, 0x44, 0x00, 0x00},
+        {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+        {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00},
+        {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+    };
+    static const unsigned char nop64_10[10] = {
+        0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    if (!is64) {
+        while (len >= 2) { memcpy(buf + off, "\x66\x90", 2); off += 2; len -= 2; }
+        if (len) buf[off] = 0x90;
+        return;
+    }
+    while (len >= 10) {
+        memcpy(buf + off, nop64_10, 10);
+        off += 10;
+        len -= 10;
+    }
+    if (len) memcpy(buf + off, nop64[len], (size_t)len);
+}
+
+static void kld_fill_sec_data(KLd *L) {
+    for (int i = 0; i < L->script.n_secs; i++) {
+        KOutSec *os = L->script.secs[i];
+        if (!os->emitted) continue;
+        if (os->type == 8 || os->size == 0) continue;
+        unsigned char *buf = (unsigned char *)malloc((size_t)os->size);
+        if (!buf) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        memset(buf, 0, (size_t)os->size);
+        if (os->has_fill) {
+            unsigned char fp[4];
+            fp[0] = (unsigned char)(os->fill & 0xff);
+            fp[1] = (unsigned char)((os->fill >> 8) & 0xff);
+            fp[2] = (unsigned char)((os->fill >> 16) & 0xff);
+            fp[3] = (unsigned char)((os->fill >> 24) & 0xff);
+            for (uint64_t o = 0; o < os->size; o++) buf[o] = fp[o & 3];
+        }
+        int nop_fill = !os->has_fill && (os->flags & 0x4);
+        uint64_t filled = 0;
+        uint64_t cur = 0;
+        for (int j = 0; j < os->n_items; j++) {
+            KItem *it = &os->items[j];
+            if (it->kind == KI_INPUT) {
+                for (int k = 0; k < it->n_ps; k++) {
+                    KInSec *is = it->ps[k];
+                    uint64_t a = is->align ? is->align : 1;
+                    cur = kld_align_up(os->addr + cur, a) - os->addr;
+                    if (nop_fill && cur > filled)
+                        kld_fill_nops(buf, filled, cur - filled, L->is64);
+                    if (is->data && is->size && cur + is->size <= os->size)
+                        memcpy(buf + cur, is->data, (size_t)is->size);
+                    cur += is->size;
+                    filled = cur;
+                }
+            } else if (it->kind == KI_DATA) {
+                unsigned char v[8];
+                memset(v, 0, sizeof(v));
+                kld_put64(v, it->data_val);
+                if (nop_fill && cur > filled)
+                    kld_fill_nops(buf, filled, cur - filled, L->is64);
+                if (cur + (uint64_t)it->data_size <= os->size)
+                    memcpy(buf + cur, v, (size_t)it->data_size);
+                cur += (uint64_t)it->data_size;
+                filled = cur;
+            } else if (it->kind == KI_DOT) {
+                uint64_t nd = kld_eval(L, it->expr, os->addr + cur, NULL);
+                nd = kld_apply_op(os->addr + cur, nd, it->op);
+                if (nd >= os->addr) cur = nd - os->addr; else cur = 0;
+            }
+        }
+        if (nop_fill && os->size > filled)
+            kld_fill_nops(buf, filled, os->size - filled, L->is64);
+        os->data.data = buf;
+        os->data.len = (size_t)os->size;
+        os->data.cap = (size_t)os->size;
+    }
+}
+
+/* --- dynamic sections for -shared (vDSO) --- */
+static uint32_t kld_elf_hash(const char *s) {
+    uint32_t h = 0;
+    for (; *s; s++) {
+        h = (h << 4) + (unsigned char)*s;
+        uint32_t g = h & 0xf0000000u;
+        if (g) h ^= g >> 24;
+        h &= ~g;
+    }
+    return h;
+}
+
+static uint32_t kld_gnu_hash(const char *s) {
+    uint32_t h = 5381;
+    for (; *s; s++) h = h * 33 + (unsigned char)*s;
+    return h;
+}
+
+static KOutSec *kld_out_sec_by_name(KLd *L, const char *name) {
+    for (int i = 0; i < L->script.n_secs; i++) {
+        KOutSec *os = L->script.secs[i];
+        if (!os->is_discard && !strcmp(os->name, name)) return os;
+    }
+    return NULL;
+}
+
+static int kld_dynsec_size_dynsym(KLd *L) { return L->n_dynsyms + 1; }
+static int kld_dynsec_size_hash(KLd *L) { return 4 * (L->dyn_nbucket + kld_dynsec_size_dynsym(L)); }
+static int kld_dynsec_size_gnuhash(KLd *L) {
+    int n = kld_dynsec_size_dynsym(L);
+    int chains = n > 1 ? n - 1 : 0;
+    return 16 + 8 * L->dyn_bloom_size + 4 * L->dyn_gnu_nbucket + 4 * chains;
+}
+static int kld_dynsec_size_versym(KLd *L) { return 2 * kld_dynsec_size_dynsym(L); }
+static int kld_dynsec_size_verdef(KLd *L) { return 28 * (1 + L->script.n_versions); }
+static int kld_dynsec_size_dynamic(KLd *L) { return 16 * (L->dyn_ndyn + 1); }
+
+static void kld_plan_dynamic(KLd *L) {
+    if (!L->shared || !L->script.has_versions) return;
+    L->dynsyms = NULL;
+    L->n_dynsyms = 0;
+    int cap = 64;
+    L->dynsyms = (KDynSym *)calloc((size_t)cap, sizeof(KDynSym));
+    if (!L->dynsyms) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    /* version indices: base = 1, first user version = 2 */
+    for (int vi = 0; vi < L->script.n_versions; vi++) {
+        KVersion *ver = &L->script.versions[vi];
+        for (int pi = 0; pi < ver->n_globals; pi++) {
+            const char *pat = ver->globals[pi];
+            for (int si = 0; si < L->n_sym_list; si++) {
+                KLdSym *s = L->sym_list[si];
+                if (!s->is_script && !s->is_defined) continue;
+                if (s->is_script && !s->script_defined) continue;
+                if (!kld_glob(pat, s->name)) continue;
+                int dup = 0;
+                for (int k = 0; k < L->n_dynsyms; k++)
+                    if (L->dynsyms[k].sym == s) { dup = 1; break; }
+                if (dup) continue;
+                if (L->n_dynsyms == cap) {
+                    cap *= 2;
+                    L->dynsyms = (KDynSym *)realloc(L->dynsyms, (size_t)cap * sizeof(KDynSym));
+                    if (!L->dynsyms) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+                }
+                KDynSym *ds = &L->dynsyms[L->n_dynsyms++];
+                memset(ds, 0, sizeof(*ds));
+                ds->name = s->name;
+                ds->sym = s;
+                ds->bind = s->bind ? s->bind : 1;
+                ds->type = s->type;
+                ds->ver_index = (uint16_t)(2 + vi);
+            }
+        }
+        /* version symbol itself */
+        if (L->n_dynsyms == cap) {
+            cap *= 2;
+            L->dynsyms = (KDynSym *)realloc(L->dynsyms, (size_t)cap * sizeof(KDynSym));
+            if (!L->dynsyms) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        }
+        KDynSym *vs = &L->dynsyms[L->n_dynsyms++];
+        memset(vs, 0, sizeof(*vs));
+        vs->name = ver->name;
+        vs->sym = NULL;
+        vs->bind = 1;
+        vs->type = 1;      /* OBJECT */
+        vs->shndx = 0xfff1;
+        vs->value = 0;
+        vs->ver_index = (uint16_t)(2 + vi);
+    }
+    int n = kld_dynsec_size_dynsym(L);
+    L->dyn_nbucket = n > 1 ? n : 1;
+    L->dyn_gnu_nbucket = n > 1 ? (n < 3 ? n : 3) : 1;
+    L->dyn_bloom_size = 2;
+    L->dyn_bloom_shift = 6;
+    L->dyn_ndyn = 0;
+    /* count dynamic entries */
+    int nent = 0;
+    nent++;                                  /* DT_SONAME */
+    if (L->symbolic) nent += 2;            /* DT_SYMBOLIC + DT_FLAGS */
+    if (L->hash_style & 1) nent++;          /* DT_HASH */
+    if (L->hash_style & 2) nent++;          /* DT_GNU_HASH */
+    nent += 4;                              /* STRTAB, SYMTAB, STRSZ, SYMENT */
+    nent += 2;                              /* VERDEF, VERDEFNUM */
+    nent += 1;                              /* VERSYM */
+    L->dyn_ndyn = nent;
+    /* Set fixed sizes and metadata on dynamic sections */
+    struct { const char *name; uint32_t type; uint64_t align; uint32_t entsize; int size; } defs[] = {
+        {".hash", 5, 8, 4, kld_dynsec_size_hash(L)},
+        {".gnu.hash", 0x6ffffff6, 8, 0, kld_dynsec_size_gnuhash(L)},
+        {".dynsym", 11, 8, 24, kld_dynsec_size_dynsym(L) * 24},
+        {".dynstr", 3, 1, 0, 0},
+        {".gnu.version", 0x6fffffff, 2, 2, kld_dynsec_size_versym(L)},
+        {".gnu.version_d", 0x6ffffffd, 8, 0, kld_dynsec_size_verdef(L)},
+        {".dynamic", 6, 8, 16, kld_dynsec_size_dynamic(L)},
+    };
+    /* dynstr: build name offsets */
+    buf_put(&L->dynstr, "", 1);
+    if (L->soname) L->dyn_soname_off = kld_strtab_add(&L->dynstr, L->soname);
+    for (int vi = 0; vi < L->script.n_versions; vi++) {
+        L->script.versions[vi].str_off = kld_strtab_add(&L->dynstr, L->script.versions[vi].name);
+    }
+    for (int i = 0; i < L->n_dynsyms; i++) {
+        L->dynsyms[i].name_off = kld_strtab_add(&L->dynstr, L->dynsyms[i].name);
+    }
+    defs[3].size = (int)L->dynstr.len;
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        KOutSec *os = kld_out_sec_by_name(L, defs[i].name);
+        if (!os) {
+            os = (KOutSec *)calloc(1, sizeof(*os));
+            if (!os) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+            os->name = xstrdup(defs[i].name);
+            kld_add_sec(&L->script, os);
+        }
+        os->is_dynsec = 1;
+        os->type = defs[i].type;
+        os->flags = (defs[i].type == 6) ? 3 : 2;   /* DYNAMIC is WA, rest A */
+        os->align = defs[i].align;
+        os->entsize = defs[i].entsize;
+        os->size = (uint64_t)defs[i].size;
+        os->has_fixed_size = 1;
+    }
+}
+
+static int kld_build_symtab(KLd *L, KOutSymTab *st, int symtab_index) {
+    kld_assign_symbol_sections(L);
+    memset(st, 0, sizeof(*st));
+    buf_put(&st->strtab, "", 1);
+    /* null symbol */
+    kld_osym_add(st, "", 0, 0, 0, 0, 0, 0);
+    /* section symbols when output carries relocations or is shared */
+    int want_sec_syms = L->emit_relocs || L->shared;
+    if (want_sec_syms) {
+        for (int i = 0; i < L->script.n_secs; i++) {
+            KOutSec *os = L->script.secs[i];
+            if (!os->emitted) continue;
+            os->sym_idx = (uint32_t)kld_osym_add(st, "", 0, 3, 0, (uint16_t)os->index,
+                                                  os->addr, 0);
+        }
+    }
+    /* locals */
+    for (int ii = 0; ii < L->n_ins; ii++) {
+        KIn *in = &L->ins[ii];
+        in->sym_out = (uint32_t *)malloc((in->nsyms ? in->nsyms : 1) * sizeof(uint32_t));
+        if (!in->sym_out) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        for (uint32_t si = 0; si < in->nsyms; si++) in->sym_out[si] = 0xffffffffu;
+        for (uint32_t si = 1; si < in->nsyms; si++) {
+            KSymRaw raw;
+            kld_in_read_sym(in, si, &raw);
+            uint8_t bind = raw.info >> 4;
+            uint8_t type = raw.info & 0xf;
+            if (bind != 0) continue;
+            const char *name = kld_in_sym_name(in, raw.name_off);
+            if (type == 3) {
+                if (raw.shndx < in->nsecs && in->secs[raw.shndx].out) {
+                    KOutSec *os = in->secs[raw.shndx].out;
+                    in->sym_out[si] = os->sym_idx;
+                }
+                continue;
+            }
+            if (type == 4) {
+                in->sym_out[si] = (uint32_t)kld_osym_add(st, name, 0, 4, 0, 0xfff1, 0, 0);
+                continue;
+            }
+            if (raw.shndx == 0) continue;
+            if (raw.shndx == 0xfff1) {
+                in->sym_out[si] = (uint32_t)kld_osym_add(st, name, 0, type, raw.other,
+                                                          0xfff1, raw.value, raw.size);
+                continue;
+            }
+            if (raw.shndx == 0xfff2) continue;
+            if (raw.shndx < in->nsecs) {
+                KInSec *is = &in->secs[raw.shndx];
+                if (!is->out || is->discard || !is->out->emitted) continue;
+                uint64_t v = is->out->addr + is->out_off + raw.value;
+                in->sym_out[si] = (uint32_t)kld_osym_add(st, name, 0, type, raw.other,
+                                                          (uint16_t)is->out->index, v, raw.size);
+            }
+        }
+    }
+    st->first_global = st->n;
+    /* globals */
+    for (int si = 0; si < L->n_sym_list; si++) {
+        KLdSym *s = L->sym_list[si];
+        s->out_idx = 0xffffffffu;
+        if (s->is_script) {
+            if (!s->script_defined) continue;
+            uint16_t shndx = s->out_shndx;
+            s->out_idx = (uint32_t)kld_osym_add(st, s->name, 1, s->type ? s->type : 0,
+                                                  s->other, shndx, s->addr, 0);
+        } else if (s->is_defined) {
+            uint16_t shndx;
+            uint64_t value;
+            if (s->shndx == 0xfff1) {
+                shndx = 0xfff1;
+                value = s->value;
+            } else if (s->in && s->shndx < s->in->nsecs && s->in->secs[s->shndx].out &&
+                       s->in->secs[s->shndx].out->emitted) {
+                KInSec *is = &s->in->secs[s->shndx];
+                shndx = (uint16_t)is->out->index;
+                value = is->out->addr + is->out_off + s->value;
+            } else {
+                continue;
+            }
+            s->out_idx = (uint32_t)kld_osym_add(st, s->name, s->bind, s->type, s->other,
+                                                  shndx, value, s->size);
+        } else if (s->is_common) {
+            uint16_t shndx = kld_sec_for_addr(L, s->common_addr);
+            s->out_idx = (uint32_t)kld_osym_add(st, s->name, 1, 0, 0, shndx,
+                                                  s->common_addr, s->common_size);
+        } else if (s->provide_only) {
+            s->out_idx = 0xffffffffu;
+        } else if (s->bind == 2) {
+            s->out_idx = (uint32_t)kld_osym_add(st, s->name, 2, s->type, s->other,
+                                                  0, 0, 0);
+        } else if (!L->shared) {
+            kld_die("undefined reference to '%s'", s->name);
+        }
+    }
+    (void)symtab_index;
+    return 0;
+}
+
+static void kld_sort_dynsyms(KLd *L) {
+    for (int i = 1; i < L->n_dynsyms; i++) {
+        KDynSym cur = L->dynsyms[i];
+        uint32_t cb = kld_gnu_hash(cur.name) % (uint32_t)L->dyn_gnu_nbucket;
+        uint32_t ch = kld_gnu_hash(cur.name);
+        int j = i - 1;
+        while (j >= 0) {
+            uint32_t pb = kld_gnu_hash(L->dynsyms[j].name) % (uint32_t)L->dyn_gnu_nbucket;
+            uint32_t ph = kld_gnu_hash(L->dynsyms[j].name);
+            if (pb < cb || (pb == cb && ph <= ch)) break;
+            L->dynsyms[j + 1] = L->dynsyms[j];
+            j--;
+        }
+        L->dynsyms[j + 1] = cur;
+    }
+}
+
+static void kld_fill_dynamic(KLd *L) {
+    if (!L->shared || !L->script.has_versions) return;
+    kld_sort_dynsyms(L);
+    KOutSec *s_hash = kld_out_sec_by_name(L, ".hash");
+    KOutSec *s_gnu = kld_out_sec_by_name(L, ".gnu.hash");
+    KOutSec *s_dynsym = kld_out_sec_by_name(L, ".dynsym");
+    KOutSec *s_dynstr = kld_out_sec_by_name(L, ".dynstr");
+    KOutSec *s_versym = kld_out_sec_by_name(L, ".gnu.version");
+    KOutSec *s_verdef = kld_out_sec_by_name(L, ".gnu.version_d");
+    KOutSec *s_dynamic = kld_out_sec_by_name(L, ".dynamic");
+    if (!s_hash || !s_gnu || !s_dynsym || !s_dynstr || !s_versym || !s_verdef || !s_dynamic)
+        kld_die("shared link is missing dynamic sections");
+    int n = L->n_dynsyms + 1;
+    /* dynstr data */
+    memcpy(s_dynstr->data.data, L->dynstr.data, L->dynstr.len);
+    s_dynstr->data.len = L->dynstr.len;
+    /* dynsym */
+    unsigned char *dbuf = s_dynsym->data.data;
+    memset(dbuf, 0, (size_t)(n * 24));
+    for (int i = 0; i < L->n_dynsyms; i++) {
+        KDynSym *ds = &L->dynsyms[i];
+        uint8_t bind = ds->bind, type = ds->type;
+        uint16_t shndx = ds->shndx;
+        uint64_t value = ds->value, size = 0;
+        if (ds->sym) {
+            KLdSym *s = ds->sym;
+            bind = s->bind ? s->bind : 1;
+            type = s->type;
+            value = s->addr;
+            size = s->size;
+            if (s->is_script) shndx = s->out_shndx;
+            else if (s->shndx == 0xfff1) shndx = 0xfff1;
+            else if (s->in && s->shndx < s->in->nsecs && s->in->secs[s->shndx].out)
+                shndx = (uint16_t)s->in->secs[s->shndx].out->index;
+            else shndx = 0;
+        }
+        unsigned char *e = dbuf + (size_t)(i + 1) * 24;
+        kld_put32(e, ds->name_off);
+        e[4] = (unsigned char)((bind << 4) | (type & 0xf));
+        e[5] = 0;
+        kld_put16(e + 6, shndx);
+        kld_put64(e + 8, value);
+        kld_put64(e + 16, size);
+        ds->shndx = shndx;
+        ds->value = value;
+    }
+    /* SysV hash */
+    {
+        int nb = L->dyn_nbucket;
+        unsigned char *hb = s_hash->data.data;
+        uint32_t *buckets = (uint32_t *)calloc((size_t)nb, sizeof(uint32_t));
+        uint32_t *chains = (uint32_t *)calloc((size_t)n, sizeof(uint32_t));
+        for (int i = 1; i < n; i++) {
+            const char *nm = L->dynsyms[i - 1].name;
+            uint32_t b = kld_elf_hash(nm) % (uint32_t)nb;
+            chains[i] = buckets[b];
+            buckets[b] = (uint32_t)i;
+        }
+        kld_put32(hb, (uint32_t)nb);
+        kld_put32(hb + 4, (uint32_t)n);
+        for (int i = 0; i < nb; i++) kld_put32(hb + 8 + 4 * i, buckets[i]);
+        for (int i = 0; i < n; i++) kld_put32(hb + 8 + 4 * nb + 4 * i, chains[i]);
+        free(buckets);
+        free(chains);
+    }
+    /* GNU hash */
+    {
+        int nb = L->dyn_gnu_nbucket;
+        int bs = L->dyn_bloom_size;
+        int shift = L->dyn_bloom_shift;
+        unsigned char *gb = s_gnu->data.data;
+        uint64_t *bloom = (uint64_t *)calloc((size_t)bs, sizeof(uint64_t));
+        uint32_t *buckets = (uint32_t *)calloc((size_t)nb, sizeof(uint32_t));
+        uint32_t *hashes = (uint32_t *)calloc((size_t)n, sizeof(uint32_t));
+        for (int i = 1; i < n; i++) {
+            uint32_t h = kld_gnu_hash(L->dynsyms[i - 1].name);
+            hashes[i] = h;
+            bloom[(h / 64) % (uint32_t)bs] |= (1ULL << (h % 64)) | (1ULL << ((h >> shift) % 64));
+        }
+        /* dynsyms are sorted by bucket; build runs */
+        int i = 1;
+        while (i < n) {
+            uint32_t b = hashes[i] % (uint32_t)nb;
+            uint32_t first = (uint32_t)i;
+            buckets[b] = first;
+            while (i < n && hashes[i] % (uint32_t)nb == b) i++;
+            /* symbols [first, i) are in this bucket; mark last */
+            for (int k = (int)first; k < i; k++) {
+                uint32_t h = hashes[k];
+                uint32_t chain = (h & ~1u) | (k == i - 1 ? 1u : 0u);
+                kld_put32(gb + 16 + 8 * bs + 4 * nb + 4 * (k - 1), chain);
+            }
+        }
+        kld_put32(gb, (uint32_t)nb);
+        kld_put32(gb + 4, 1);             /* symoffset */
+        kld_put32(gb + 8, (uint32_t)bs);
+        kld_put32(gb + 12, (uint32_t)shift);
+        for (int k = 0; k < bs; k++) kld_put64(gb + 16 + 8 * k, bloom[k]);
+        for (int k = 0; k < nb; k++) kld_put32(gb + 16 + 8 * bs + 4 * k, buckets[k]);
+        free(bloom);
+        free(buckets);
+        free(hashes);
+    }
+    /* versym */
+    {
+        unsigned char *vb = s_versym->data.data;
+        for (int i = 0; i < n; i++) kld_put16(vb + 2 * i, i == 0 ? 0 : L->dynsyms[i - 1].ver_index);
+    }
+    /* verdef */
+    {
+        unsigned char *vd = s_verdef->data.data;
+        size_t off = 0;
+        int nver = L->script.n_versions;
+        /* base entry: VER_FLG_BASE, soname */
+        const char *base_name = L->soname ? L->soname : (nver ? L->script.versions[0].name : "");
+        uint32_t base_off = L->soname ? L->dyn_soname_off : L->script.versions[0].str_off;
+        kld_put16(vd + off, 1); kld_put16(vd + off + 2, 1);
+        kld_put16(vd + off + 4, 1); kld_put16(vd + off + 6, 1);
+        kld_put32(vd + off + 8, kld_elf_hash(base_name));
+        kld_put32(vd + off + 12, 20);
+        kld_put32(vd + off + 16, 28);
+        kld_put32(vd + off + 20, base_off);
+        kld_put32(vd + off + 24, 0);
+        off += 28;
+        for (int v = 0; v < nver; v++) {
+            KVersion *ver = &L->script.versions[v];
+            kld_put16(vd + off, 1); kld_put16(vd + off + 2, 0);
+            kld_put16(vd + off + 4, (uint16_t)(2 + v)); kld_put16(vd + off + 6, 1);
+            kld_put32(vd + off + 8, kld_elf_hash(ver->name));
+            kld_put32(vd + off + 12, 20);
+            kld_put32(vd + off + 16, (v + 1 == nver) ? 0 : 28);
+            kld_put32(vd + off + 20, ver->str_off);
+            kld_put32(vd + off + 24, 0);
+            off += 28;
+        }
+    }
+    /* dynamic */
+    {
+        unsigned char *dd = s_dynamic->data.data;
+        int k = 0;
+        #define KLD_DT(tag, val) do { \
+            kld_put64(dd + 16 * k, (uint64_t)(tag)); \
+            kld_put64(dd + 16 * k + 8, (uint64_t)(val)); k++; } while (0)
+        KLD_DT(14, L->dyn_soname_off);          /* DT_SONAME */
+        if (L->symbolic) KLD_DT(16, 0);         /* DT_SYMBOLIC */
+        if (L->hash_style & 1) KLD_DT(4, s_hash->addr);       /* DT_HASH */
+        if (L->hash_style & 2) KLD_DT(0x6ffffef5, s_gnu->addr); /* DT_GNU_HASH */
+        KLD_DT(5, s_dynstr->addr);              /* DT_STRTAB */
+        KLD_DT(6, s_dynsym->addr);              /* DT_SYMTAB */
+        KLD_DT(10, L->dynstr.len);              /* DT_STRSZ */
+        KLD_DT(11, 24);                          /* DT_SYMENT */
+        KLD_DT(0x6ffffffc, s_verdef->addr);     /* DT_VERDEF */
+        KLD_DT(0x6ffffffd, 1 + L->script.n_versions); /* DT_VERDEFNUM */
+        if (L->symbolic) KLD_DT(30, 2);         /* DT_FLAGS = DF_SYMBOLIC */
+        KLD_DT(0x6ffffff0, s_versym->addr);     /* DT_VERSYM */
+        KLD_DT(0, 0);                            /* DT_NULL */
+        #undef KLD_DT
+        L->dyn_written = k;
+    }
+}
+
+typedef struct {
+    uint32_t type, flags;
+    uint64_t offset, vaddr, paddr, filesz, memsz, align;
+    uint64_t vmin, vmax, lmin;
+    int has_secs;
+    int filehdr, phdrs_hdr;
+} KOutPhdr;
+
+static int kld_phdr_by_name(KScript *sc, const char *name) {
+    for (int i = 0; i < sc->n_phdrs; i++)
+        if (!strcmp(sc->phdrs[i].name, name)) return i;
+    return -1;
+}
+
+static void kld_write_output(KLd *L) {
+    KScript *sc = &L->script;
+    int is64 = sc->is64;
+    int header_size = is64 ? 64 : 52;
+    int phdr_size = is64 ? 56 : 32;
+    int shdr_size = is64 ? 64 : 40;
+
+    /* 1. build section header list: null, regular sections with reloc
+     * sections interleaved after their target */
+    KOutShList osh = {0};
+    kld_sh_add(&osh);
+    int *reloc_sh = (int *)malloc((size_t)(sc->n_secs ? sc->n_secs : 1) * sizeof(int));
+    if (!reloc_sh) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    for (int i = 0; i < sc->n_secs; i++) {
+        KOutSec *os = sc->secs[i];
+        reloc_sh[i] = -1;
+        if (!os->emitted) continue;
+        os->index = osh.n;
+        int si = kld_sh_add(&osh);
+        KOutSh *sh = &osh.v[si];
+        sh->name = os->name;
+        sh->type = os->type;
+        sh->flags = os->flags;
+        sh->addr = os->addr;
+        sh->size = os->size;
+        sh->align = os->align ? os->align : 1;
+        sh->entsize = os->entsize;
+        sh->is_nobits = (os->type == 8);
+        sh->data = (os->type == 8) ? NULL : os->data.data;
+        sh->orig_sec = i;
+        if (L->emit_relocs) {
+            int has = 0;
+            for (int j = 0; j < os->n_items && !has; j++) {
+                KItem *it = &os->items[j];
+                if (it->kind != KI_INPUT) continue;
+                for (int k = 0; k < it->n_ps; k++)
+                    if (kld_in_has_relocs(it->ps[k]->in, it->ps[k]->shndx)) { has = 1; break; }
+            }
+            if (has) {
+                int ri = kld_sh_add(&osh);
+                KOutSh *rsh = &osh.v[ri];
+                char nm[512];
+                snprintf(nm, sizeof(nm), "%s%s", is64 ? ".rela" : ".rel", os->name);
+                rsh->name = xstrdup(nm);
+                rsh->type = is64 ? 4u : 9u;
+                rsh->flags = 0x40;   /* SHF_INFO_LINK */
+                rsh->info = (uint32_t)os->index;
+                rsh->align = is64 ? 8 : 4;
+                rsh->entsize = is64 ? 24 : 8;
+                rsh->orig_sec = -1;
+                reloc_sh[i] = ri;
+            }
+        }
+    }
+    int symtab_index = osh.n;
+    int strtab_index = symtab_index + 1;
+    int shstrtab_index = symtab_index + 2;
+
+    /* 2. symbol table */
+    KOutSymTab st;
+    kld_build_symtab(L, &st, symtab_index);
+
+    /* 3. relocation section contents */
+    for (int i = 0; i < sc->n_secs; i++) {
+        if (reloc_sh[i] < 0) continue;
+        Buf rb = {0};
+        kld_append_relocs(L, sc->secs[i], &rb);
+        KOutSh *rsh = &osh.v[reloc_sh[i]];
+        rsh->data = rb.data;
+        rsh->size = rb.len;
+        rsh->link = (uint32_t)symtab_index;
+    }
+
+    /* 4. dynamic sections (vDSO) */
+    kld_fill_dynamic(L);
+    if (L->shared && sc->has_versions) {
+        KOutSec *s_hash = kld_out_sec_by_name(L, ".hash");
+        KOutSec *s_gnu = kld_out_sec_by_name(L, ".gnu.hash");
+        KOutSec *s_dynsym = kld_out_sec_by_name(L, ".dynsym");
+        KOutSec *s_dynstr = kld_out_sec_by_name(L, ".dynstr");
+        KOutSec *s_versym = kld_out_sec_by_name(L, ".gnu.version");
+        KOutSec *s_verdef = kld_out_sec_by_name(L, ".gnu.version_d");
+        KOutSec *s_dynamic = kld_out_sec_by_name(L, ".dynamic");
+        if (s_hash && s_dynsym) osh.v[s_hash->index].link = (uint32_t)s_dynsym->index;
+        if (s_gnu && s_dynsym) osh.v[s_gnu->index].link = (uint32_t)s_dynsym->index;
+        if (s_dynsym && s_dynstr) {
+            osh.v[s_dynsym->index].link = (uint32_t)s_dynstr->index;
+            osh.v[s_dynsym->index].info = 1;
+        }
+        if (s_versym && s_dynsym) osh.v[s_versym->index].link = (uint32_t)s_dynsym->index;
+        if (s_verdef && s_dynstr) {
+            osh.v[s_verdef->index].link = (uint32_t)s_dynstr->index;
+            osh.v[s_verdef->index].info = (uint32_t)(1 + sc->n_versions);
+        }
+        if (s_dynamic && s_dynstr) osh.v[s_dynamic->index].link = (uint32_t)s_dynstr->index;
+    }
+
+    /* 5. append symtab, strtab, shstrtab */
+    {
+        int si = kld_sh_add(&osh);
+        KOutSh *sh = &osh.v[si];
+        sh->name = xstrdup(".symtab");
+        sh->type = 2;
+        sh->link = (uint32_t)strtab_index;
+        sh->info = (uint32_t)st.first_global;
+        sh->align = is64 ? 8 : 4;
+        sh->entsize = is64 ? 24 : 16;
+        Buf sb = {0};
+        for (int k = 0; k < st.n; k++) {
+            KOutSym *sym = &st.v[k];
+            unsigned char ent[24];
+            memset(ent, 0, sizeof(ent));
+            if (is64) {
+                kld_put32(ent, sym->name_off);
+                ent[4] = sym->info;
+                ent[5] = sym->other;
+                kld_put16(ent + 6, sym->shndx);
+                kld_put64(ent + 8, sym->value);
+                kld_put64(ent + 16, sym->size);
+                buf_put(&sb, ent, 24);
+            } else {
+                kld_put32(ent, sym->name_off);
+                kld_put32(ent + 4, (uint32_t)sym->value);
+                kld_put32(ent + 8, (uint32_t)sym->size);
+                ent[12] = sym->info;
+                ent[13] = sym->other;
+                kld_put16(ent + 14, sym->shndx);
+                buf_put(&sb, ent, 16);
+            }
+        }
+        sh->data = sb.data;
+        sh->size = sb.len;
+        sh->orig_sec = -1;
+
+        si = kld_sh_add(&osh);
+        sh = &osh.v[si];
+        sh->name = xstrdup(".strtab");
+        sh->type = 3;
+        sh->align = 1;
+        sh->data = st.strtab.data;
+        sh->size = st.strtab.len;
+        sh->orig_sec = -1;
+
+        si = kld_sh_add(&osh);
+        sh = &osh.v[si];
+        sh->name = xstrdup(".shstrtab");
+        sh->type = 3;
+        sh->align = 1;
+        sh->orig_sec = -1;
+    }
+    /* shstrtab */
+    Buf shstr = {0};
+    buf_put(&shstr, "", 1);
+    uint32_t *sh_name_off = (uint32_t *)calloc((size_t)osh.n, sizeof(uint32_t));
+    if (!sh_name_off) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    for (int i = 1; i < osh.n; i++) {
+        if (osh.v[i].name && osh.v[i].name[0])
+            sh_name_off[i] = kld_strtab_add(&shstr, osh.v[i].name);
+    }
+    osh.v[osh.n - 1].data = shstr.data;
+    osh.v[osh.n - 1].size = shstr.len;
+
+    /* 6. program headers */
+    KOutPhdr ph[16];
+    memset(ph, 0, sizeof(ph));
+    int nph = 0;
+    uint32_t *sh_phmask = (uint32_t *)calloc((size_t)osh.n, sizeof(uint32_t));
+    if (!sh_phmask) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    if (sc->n_phdrs > 0) {
+        if (sc->n_phdrs > 16) kld_die("too many program headers");
+        for (int i = 0; i < sc->n_phdrs; i++) {
+            KPhdr *sp = &sc->phdrs[i];
+            ph[nph].type = sp->type;
+            ph[nph].flags = sp->has_flags ? sp->flags : 0;
+            ph[nph].align = sp->type == 1 ? (uint64_t)L->max_page_size
+                            : sp->type == 2 ? 8 : sp->type == 4 ? 4 : 8;
+            ph[nph].filehdr = sp->filehdr;
+            ph[nph].phdrs_hdr = sp->phdrs;
+            nph++;
+        }
+        for (int si = 1; si < osh.n; si++) {
+            KOutSh *sh = &osh.v[si];
+            if (sh->orig_sec < 0) continue;
+            KOutSec *os = sc->secs[sh->orig_sec];
+            for (int k = 0; k < os->n_phdr_names; k++) {
+                int pi = kld_phdr_by_name(sc, os->phdr_names[k]);
+                if (pi < 0) kld_die("unknown program header '%s'", os->phdr_names[k]);
+                sh_phmask[si] |= (1u << pi);
+            }
+        }
+        /* explicit ranges for PT_LOAD */
+        for (int p = 0; p < nph; p++) {
+            if (ph[p].type != 1) continue;
+            ph[p].vmin = UINT64_MAX;
+            for (int si = 1; si < osh.n; si++) {
+                if (!(sh_phmask[si] & (1u << p))) continue;
+                if (osh.v[si].orig_sec < 0 || osh.v[si].size == 0) continue;
+                uint64_t a = osh.v[si].addr, b = a + osh.v[si].size;
+                if (a < ph[p].vmin) ph[p].vmin = a;
+                if (b > ph[p].vmax) ph[p].vmax = b;
+                ph[p].has_secs = 1;
+            }
+        }
+        int last_load = -1;
+        for (int si = 1; si < osh.n; si++) {
+            KOutSh *sh = &osh.v[si];
+            if (sh->orig_sec < 0) continue;
+            uint32_t load_bits = 0;
+            for (int p = 0; p < nph; p++) if (ph[p].type == 1) load_bits |= (1u << p);
+            if (sh_phmask[si] & load_bits) {
+                for (int p = 0; p < nph; p++)
+                    if (ph[p].type == 1 && (sh_phmask[si] & (1u << p))) { last_load = p; break; }
+                continue;
+            }
+            if (!(sh->flags & 0x2) || sh->size == 0) continue;
+            int chosen = -1;
+            for (int p = 0; p < nph; p++) {
+                if (ph[p].type != 1 || !ph[p].has_secs) continue;
+                if (sh->addr >= ph[p].vmin && sh->addr < ph[p].vmax) { chosen = p; break; }
+            }
+            if (chosen < 0) chosen = last_load;
+            if (chosen < 0) {
+                for (int p = 0; p < nph; p++) if (ph[p].type == 1) { chosen = p; break; }
+            }
+            if (chosen >= 0) sh_phmask[si] |= (1u << chosen);
+        }
+    } else {
+        /* synthesize PT_LOAD segments like GNU ld: separate code/data for
+         * ELF64, one merged segment for ELF32 */
+        int groups[2] = {-1, -1};
+        for (int si = 1; si < osh.n; si++) {
+            KOutSh *sh = &osh.v[si];
+            if (sh->orig_sec < 0 || !(sh->flags & 0x2) || sh->size == 0) continue;
+            int grp = (is64 && (sh->flags & 1)) ? 1 : 0;
+            if (groups[grp] < 0) {
+                if (nph >= 16) kld_die("too many synthesized program headers");
+                memset(&ph[nph], 0, sizeof(ph[nph]));
+                ph[nph].type = 1;
+                ph[nph].flags = 4;   /* PF_R */
+                ph[nph].align = (uint64_t)L->max_page_size;
+                groups[grp] = nph++;
+            }
+            sh_phmask[si] |= (1u << groups[grp]);
+            if (sh->flags & 4) ph[groups[grp]].flags |= 1;   /* PF_X */
+            if (sh->flags & 1) ph[groups[grp]].flags |= 2;   /* PF_W */
+        }
+        if (nph < 16) {
+            ph[nph].type = 0x6474e551;   /* PT_GNU_STACK */
+            ph[nph].flags = L->noexecstack ? 6 : 7;
+            ph[nph].align = 16;
+            nph++;
+        }
+    }
+    int header_end = header_size + nph * phdr_size;
+    /* compute PT_LOAD vaddr/lma ranges and file offsets in vaddr order */
+    {
+        int order[16], nload = 0;
+        for (int p = 0; p < nph; p++) {
+            if (ph[p].type != 1) continue;
+            uint64_t vmin = UINT64_MAX, vmax = 0, lmin = UINT64_MAX;
+            int cnt = 0;
+            for (int si = 1; si < osh.n; si++) {
+                KOutSh *sh = &osh.v[si];
+                if (!(sh_phmask[si] & (1u << p))) continue;
+                if (sh->orig_sec < 0 || sh->size == 0) continue;
+                KOutSec *os = sc->secs[sh->orig_sec];
+                if (sh->addr < vmin) vmin = sh->addr;
+                if (sh->addr + sh->size > vmax) vmax = sh->addr + sh->size;
+                if (os->lma < lmin) lmin = os->lma;
+                cnt++;
+            }
+            if (!cnt) continue;
+            ph[p].vaddr = vmin;
+            ph[p].paddr = lmin;
+            ph[p].memsz = vmax - vmin;
+            order[nload++] = p;
+        }
+        for (int a = 1; a < nload; a++) {
+            int cur = order[a];
+            int b = a - 1;
+            while (b >= 0 && ph[order[b]].vaddr > ph[cur].vaddr) { order[b + 1] = order[b]; b--; }
+            order[b + 1] = cur;
+        }
+        uint64_t prev_end = (uint64_t)header_end;
+        for (int a = 0; a < nload; a++) {
+            int p = order[a];
+            uint64_t ps = ph[p].align ? ph[p].align : 1;
+            uint64_t off;
+            if (ph[p].filehdr || ph[p].phdrs_hdr) {
+                /* FILEHDR/PHDRS: the ELF header and program headers are
+                 * mapped at the start of the segment. */
+                uint64_t old_vaddr = ph[p].vaddr;
+                uint64_t new_vaddr = (old_vaddr / ps) * ps;
+                ph[p].paddr = new_vaddr + (ph[p].paddr - old_vaddr);
+                ph[p].vaddr = new_vaddr;
+                ph[p].memsz += old_vaddr - new_vaddr;
+                off = 0;
+            } else {
+                uint64_t want = ph[p].vaddr % ps;
+                off = (prev_end / ps) * ps + want;
+                if (off < prev_end) off += ps;
+                if (off < (uint64_t)header_end)
+                    off += ((uint64_t)header_end - off + ps - 1) / ps * ps;
+            }
+            ph[p].offset = off;
+            uint64_t fend = 0;
+            for (int si = 1; si < osh.n; si++) {
+                KOutSh *sh = &osh.v[si];
+                if (!(sh_phmask[si] & (1u << p))) continue;
+                if (sh->orig_sec < 0) continue;
+                if (sh->is_nobits) {
+                    sh->file_off = 0;   /* filled below once filesz known */
+                } else {
+                    sh->file_off = off + (sh->addr - ph[p].vaddr);
+                    if (sh->size && sh->addr + sh->size > ph[p].vaddr + fend)
+                        fend = sh->addr + sh->size - ph[p].vaddr;
+                }
+            }
+            ph[p].filesz = fend;
+            for (int si = 1; si < osh.n; si++) {
+                KOutSh *sh = &osh.v[si];
+                if (!(sh_phmask[si] & (1u << p))) continue;
+                if (sh->orig_sec < 0) continue;
+                if (sh->is_nobits) sh->file_off = off + ph[p].filesz;
+            }
+            prev_end = off + ph[p].filesz;
+        }
+        /* non-LOAD phdrs */
+        for (int p = 0; p < nph; p++) {
+            if (ph[p].type == 1) continue;
+            uint64_t vmin = UINT64_MAX, vmax = 0, fmin = UINT64_MAX;
+            int cnt = 0;
+            for (int si = 1; si < osh.n; si++) {
+                KOutSh *sh = &osh.v[si];
+                if (!(sh_phmask[si] & (1u << p))) continue;
+                if (sh->orig_sec < 0 || sh->size == 0) continue;
+                if (sh->addr < vmin) vmin = sh->addr;
+                if (sh->addr + sh->size > vmax) vmax = sh->addr + sh->size;
+                if (sh->file_off < fmin) fmin = sh->file_off;
+                cnt++;
+            }
+            if (!cnt) {
+                ph[p].offset = ph[p].vaddr = ph[p].paddr = ph[p].filesz = ph[p].memsz = 0;
+            } else {
+                ph[p].vaddr = ph[p].paddr = vmin;
+                ph[p].offset = fmin;
+                ph[p].filesz = ph[p].memsz = vmax - vmin;
+            }
+        }
+        /* non-loadable sections (debug, symtab/strtab/shstrtab) after
+         * loadable file data */
+        for (int si = 1; si < osh.n; si++) {
+            KOutSh *sh = &osh.v[si];
+            if (sh_phmask[si] != 0) continue;
+            if (sh->size == 0) { sh->file_off = prev_end; continue; }
+            uint64_t a = sh->align ? sh->align : 1;
+            prev_end = kld_align_up(prev_end, a);
+            sh->file_off = prev_end;
+            if (!sh->is_nobits) prev_end += sh->size;
+        }
+        L->file_end = prev_end;
+    }
+    /* 7. layout section headers */
+    uint64_t shoff = kld_align_up(L->file_end, 8);
+    uint64_t total = shoff + (uint64_t)osh.n * (uint64_t)shdr_size;
+    unsigned char *out = (unsigned char *)calloc((size_t)total ? (size_t)total : 1, 1);
+    if (!out) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+    /* ELF header */
+    uint16_t etype = (uint16_t)((L->shared || L->pie) ? 3 : 2);
+    out[0] = 0x7f; out[1] = 'E'; out[2] = 'L'; out[3] = 'F';
+    out[4] = is64 ? 2 : 1;
+    out[5] = 1;
+    out[6] = 1;
+    uint64_t entry = 0;
+    if (sc->entry) {
+        KLdSym *es = kld_find_sym(L, sc->entry);
+        if (es) entry = es->addr;
+    }
+    if (is64) {
+        elf_put_u16(out + 16, etype);
+        elf_put_u16(out + 18, (uint16_t)L->machine);
+        elf_put_u32(out + 20, 1);
+        elf_put_u64(out + 24, entry);
+        elf_put_u64(out + 32, 64);
+        elf_put_u64(out + 40, shoff);
+        elf_put_u32(out + 48, 0);
+        elf_put_u16(out + 52, 64);
+        elf_put_u16(out + 54, (uint16_t)phdr_size);
+        elf_put_u16(out + 56, (uint16_t)nph);
+        elf_put_u16(out + 58, (uint16_t)shdr_size);
+        elf_put_u16(out + 60, (uint16_t)osh.n);
+        elf_put_u16(out + 62, (uint16_t)shstrtab_index);
+    } else {
+        elf_put_u16(out + 16, etype);
+        elf_put_u16(out + 18, (uint16_t)L->machine);
+        elf_put_u32(out + 20, 1);
+        elf_put_u32(out + 24, (uint32_t)entry);
+        elf_put_u32(out + 28, 52);
+        elf_put_u32(out + 32, (uint32_t)shoff);
+        elf_put_u32(out + 36, 0);
+        elf_put_u16(out + 40, 52);
+        elf_put_u16(out + 42, (uint16_t)phdr_size);
+        elf_put_u16(out + 44, (uint16_t)nph);
+        elf_put_u16(out + 46, (uint16_t)shdr_size);
+        elf_put_u16(out + 48, (uint16_t)osh.n);
+        elf_put_u16(out + 50, (uint16_t)shstrtab_index);
+    }
+    /* program headers */
+    for (int p = 0; p < nph; p++) {
+        unsigned char *phb = out + (is64 ? 64 : 52) + (uint64_t)p * (uint64_t)phdr_size;
+        if (is64) {
+            elf_put_u32(phb + 0, ph[p].type);
+            elf_put_u32(phb + 4, ph[p].flags);
+            elf_put_u64(phb + 8, ph[p].offset);
+            elf_put_u64(phb + 16, ph[p].vaddr);
+            elf_put_u64(phb + 24, ph[p].paddr);
+            elf_put_u64(phb + 32, ph[p].filesz);
+            elf_put_u64(phb + 40, ph[p].memsz);
+            elf_put_u64(phb + 48, ph[p].align);
+        } else {
+            elf_put_u32(phb + 0, ph[p].type);
+            elf_put_u32(phb + 4, (uint32_t)ph[p].offset);
+            elf_put_u32(phb + 8, (uint32_t)ph[p].vaddr);
+            elf_put_u32(phb + 12, (uint32_t)ph[p].paddr);
+            elf_put_u32(phb + 16, (uint32_t)ph[p].filesz);
+            elf_put_u32(phb + 20, (uint32_t)ph[p].memsz);
+            elf_put_u32(phb + 24, ph[p].flags);
+            elf_put_u32(phb + 28, (uint32_t)ph[p].align);
+        }
+    }
+    /* section contents */
+    for (int i = 0; i < osh.n; i++) {
+        KOutSh *sh = &osh.v[i];
+        if (!sh->data || !sh->size || sh->is_nobits) continue;
+        if (sh->file_off + sh->size > total) kld_die("section '%s' extends past end of output", sh->name ? sh->name : "?");
+        memcpy(out + sh->file_off, sh->data, (size_t)sh->size);
+    }
+    /* section headers */
+    for (int i = 0; i < osh.n; i++) {
+        KOutSh *sh = &osh.v[i];
+        unsigned char *h = out + shoff + (uint64_t)i * (uint64_t)shdr_size;
+        if (is64) {
+            elf_put_u32(h + 0, sh_name_off[i]);
+            elf_put_u32(h + 4, sh->type);
+            elf_put_u64(h + 8, sh->flags);
+            elf_put_u64(h + 16, sh->addr);
+            elf_put_u64(h + 24, sh->file_off);
+            elf_put_u64(h + 32, sh->size);
+            elf_put_u32(h + 40, sh->link);
+            elf_put_u32(h + 44, sh->info);
+            elf_put_u64(h + 48, sh->align);
+            elf_put_u64(h + 56, sh->entsize);
+        } else {
+            elf_put_u32(h + 0, sh_name_off[i]);
+            elf_put_u32(h + 4, sh->type);
+            elf_put_u32(h + 8, (uint32_t)sh->flags);
+            elf_put_u32(h + 12, (uint32_t)sh->addr);
+            elf_put_u32(h + 16, (uint32_t)sh->file_off);
+            elf_put_u32(h + 20, (uint32_t)sh->size);
+            elf_put_u32(h + 24, sh->link);
+            elf_put_u32(h + 28, sh->info);
+            elf_put_u32(h + 32, (uint32_t)sh->align);
+            elf_put_u32(h + 36, (uint32_t)sh->entsize);
+        }
+    }
+    /* 8. build-id */
+    if (L->build_id && L->build_id_isec) {
+        KInSec *bi = L->build_id_isec;
+        if (bi->out) {
+            uint64_t pos = osh.v[bi->out->index].file_off + bi->out_off + 16;
+            unsigned char digest[20];
+            sha1_compute(out, (size_t)total, digest);
+            memcpy(out + pos, digest, 20);
+        }
+    }
+    {
+        Elf chk;
+        if (elf_open(&chk, out, (size_t)total) != 0)
+            kld_die("internal error: produced output is not a valid ELF file (total=%llu shoff=%llu nsh=%d type=%u ent=%u)",
+                    (unsigned long long)total, (unsigned long long)shoff, osh.n,
+                    (unsigned)elf_u16(out + 16), (unsigned)elf_u16(out + 18));
+    }
+    int rc = write_whole(L->output_path, out, (size_t)total);
+    free(out);
+    if (rc != 0) kld_die("cannot write '%s'", L->output_path);
+#ifndef _WIN32
+    {
+        mode_t um = umask(0);
+        umask(um);
+        (void)chmod(L->output_path, (mode_t)(0777 & ~um));
+    }
+#endif
+}
+
+
+/* --- layout passes --- */
+static uint64_t kld_layout_section(KLd *L, KOutSec *os, uint64_t dot, int *changed) {
+    if (os->is_discard) return dot;
+    uint64_t align = os->align ? os->align : 1;
+    for (int j = 0; j < os->n_items; j++) {
+        KItem *it = &os->items[j];
+        if (it->kind != KI_INPUT) continue;
+        for (int k = 0; k < it->n_ps; k++)
+            if (it->ps[k]->align > align) align = it->ps[k]->align;
+    }
+    if (os->align_expr) {
+        uint64_t a = kld_eval(L, os->align_expr, dot, NULL);
+        if (a > align) align = a;
+    }
+    if (align & (align - 1)) kld_die("section '%s' alignment %llu is not a power of two",
+                                      os->name, (unsigned long long)align);
+    uint64_t addr = dot;
+    if (os->has_addr) addr = kld_eval(L, os->addr_expr, dot, NULL);
+    if (align > 1) addr = kld_align_up(addr, align);
+    if (os->addr != addr) *changed = 1;
+    os->addr = addr;
+    os->align = align;
+    os->lma = os->at_expr ? kld_eval(L, os->at_expr, addr, NULL) : addr;
+    uint64_t cur = 0;
+    for (int j = 0; j < os->n_items; j++) {
+        KItem *it = &os->items[j];
+        if (it->kind == KI_INPUT) {
+            if (kld_item_wants_common(it)) {
+                for (int si = 0; si < L->n_sym_list; si++) {
+                    KLdSym *sy = L->sym_list[si];
+                    if (!sy->is_common || sy->is_defined || sy->is_script) continue;
+                    uint64_t a = sy->common_align ? sy->common_align : 1;
+                    cur = kld_align_up(addr + cur, a) - addr;
+                    sy->common_off = cur;
+                    sy->common_addr = addr + cur;
+                    cur += sy->common_size;
+                }
+            }
+            for (int k = 0; k < it->n_ps; k++) {
+                KInSec *is = it->ps[k];
+                uint64_t a = is->align ? is->align : 1;
+                cur = kld_align_up(addr + cur, a) - addr;
+                is->out = os;
+                is->out_off = cur;
+                is->placed = 1;
+                cur += is->size;
+            }
+        } else if (it->kind == KI_DATA) {
+            it->data_val = kld_eval(L, it->expr, addr + cur, NULL);
+            cur += (uint64_t)it->data_size;
+        } else if (it->kind == KI_DOT) {
+            uint64_t v = kld_eval(L, it->expr, addr + cur, NULL);
+            uint64_t nd = kld_apply_op(addr + cur, v, it->op);
+            cur = nd >= addr ? nd - addr : 0;
+        } else if (it->kind == KI_ASSIGN) {
+            KLdSym *sy = kld_find_sym(L, it->sym);
+            if (sy) {
+                uint64_t v = kld_eval(L, it->expr, addr + cur, NULL);
+                if (it->op) v = kld_apply_op(sy->script_defined ? sy->script_val : 0, v, it->op);
+                if (!sy->script_defined || sy->script_val != v) *changed = 1;
+                sy->script_val = v;
+                sy->script_defined = 1;
+            }
+        } else if (it->kind == KI_PROVIDE) {
+            KLdSym *sy = kld_find_sym(L, it->sym);
+            if (sy && !sy->is_defined && !sy->script_defined && sy->referenced) {
+                sy->script_val = kld_eval(L, it->expr, addr + cur, NULL);
+                sy->script_defined = 1;
+                *changed = 1;
+            }
+        }
+    }
+    if (os->has_fixed_size) cur = os->size;
+    else os->size = cur;
+    return addr + cur;
+}
+
+static void kld_layout(KLd *L) {
+    for (int pass = 0; pass < 10; pass++) {
+        L->cur_pass = pass;
+        uint64_t dot = 0;
+        int changed = (pass == 0);
+        for (int t = 0; t < L->script.n_tops; t++) {
+            KTop *top = &L->script.tops[t];
+            if (top->kind == KT_DOT) {
+                uint64_t v = kld_eval(L, top->expr, dot, NULL);
+                dot = kld_apply_op(dot, v, top->op);
+            } else if (top->kind == KT_ASSIGN) {
+                KLdSym *sy = kld_find_sym(L, top->sym);
+                if (!sy) continue;
+                uint64_t v = kld_eval(L, top->expr, dot, NULL);
+                if (top->op) v = kld_apply_op(sy->script_defined ? sy->script_val : 0, v, top->op);
+                if (!sy->script_defined || sy->script_val != v) changed = 1;
+                sy->script_val = v;
+                sy->script_defined = 1;
+            } else if (top->kind == KT_PROVIDE) {
+                KLdSym *sy = kld_find_sym(L, top->sym);
+                if (!sy || sy->is_defined || sy->script_defined || !sy->referenced) continue;
+                sy->script_val = kld_eval(L, top->expr, dot, NULL);
+                sy->script_defined = 1;
+                changed = 1;
+            } else if (top->kind == KT_SECTION) {
+                dot = kld_layout_section(L, top->sec, dot, &changed);
+            }
+        }
+        if (pass >= 1 && !changed) break;
+    }
+}
+
+/* --- driver --- */
+static int kld_check_asserts(KLd *L) {
+    for (int t = 0; t < L->script.n_tops; t++) {
+        KTop *top = &L->script.tops[t];
+        if (top->kind == KT_ASSERT) {
+            uint64_t v = kld_eval(L, top->expr, 0, NULL);
+            if (!v) kld_die("assertion failed: %s", top->msg ? top->msg : "ASSERT");
+        }
+        if (top->kind == KT_SECTION && top->sec && !top->sec->is_discard) {
+            KOutSec *os = top->sec;
+            for (int i = 0; i < os->n_items; i++) {
+                KItem *it = &os->items[i];
+                if (it->kind != KI_ASSERT) continue;
+                uint64_t v = kld_eval(L, it->expr, os->addr, NULL);
+                if (!v) kld_die("assertion failed: %s", it->msg ? it->msg : "ASSERT");
+            }
+        }
+    }
+    return 0;
+}
+
+static void kld_finalize_flags(KLd *L) {
+    for (int i = 0; i < L->script.n_secs; i++) {
+        KOutSec *os = L->script.secs[i];
+        if (os->is_discard) continue;
+        if (os->is_dynsec || os->has_fixed_size) {
+            os->use_count = 0;
+            for (int j = 0; j < os->n_items; j++)
+                if (os->items[j].kind == KI_INPUT) os->use_count += os->items[j].n_ps;
+            continue;
+        }
+        uint64_t flags = 0;
+        uint32_t first_type = 0;
+        uint32_t entsize = 0;
+        int any_data = 0, count = 0, count_progbits = 0, count_nobits = 0;
+        for (int j = 0; j < os->n_items; j++) {
+            KItem *it = &os->items[j];
+            if (it->kind == KI_DATA) any_data = 1;
+            if (it->kind != KI_INPUT) continue;
+            for (int k = 0; k < it->n_ps; k++) {
+                KInSec *is = it->ps[k];
+                flags |= is->flags;
+                if (is->type == 1) count_progbits++;
+                else if (is->type == 8) count_nobits++;
+                else if (is->type != 0 && !first_type) first_type = is->type;
+                if (is->type != 8 && is->type != 0 && is->type != 1 && !first_type)
+                    first_type = is->type;
+                if (is->entsize && !entsize) entsize = is->entsize;
+                count++;
+            }
+        }
+        os->use_count = count;
+        if (os->force_emit && count == 0) {
+            os->flags = 2;   /* SHF_ALLOC */
+            os->type = 1;
+            os->entsize = 0;
+            os->has_data = 0;
+            continue;
+        }
+        /* Input SHF_MERGE|SHF_STRINGS sections are concatenated verbatim
+         * (no string deduplication), so the merged output is an ordinary
+         * PROGBITS section. */
+        if (flags & 0x30) { flags &= ~0x30ULL; entsize = 0; }
+        if (count == 0 && any_data) flags |= 3;   /* ALLOC|WRITE */
+        os->flags = flags;
+        if (first_type) os->type = first_type;
+        else if (count_progbits > 0 && count_nobits > 0) os->type = 1;
+        else if (count_progbits > 0) os->type = 1;
+        else if (count_nobits > 0) os->type = 8;
+        else os->type = 1;
+        os->entsize = entsize;
+        os->has_data = any_data;
+        if (os->is_info && os->size > 0) os->flags |= 0x40;
+    }
+}
+
+static void kld_decide_emitted(KLd *L) {
+    for (int i = 0; i < L->script.n_secs; i++) {
+        KOutSec *os = L->script.secs[i];
+        os->emitted = 0;
+        os->index = 0;
+        if (os->is_discard) continue;
+        if (os->is_info && os->size == 0) continue;
+        if (os->is_dynsec) { os->emitted = 1; continue; }
+        if (os->force_emit) { os->emitted = 1; continue; }
+        if (os->use_count == 0 && !os->has_data && os->size == 0) continue;
+        os->emitted = 1;
+    }
+}
+
+static void kld_assign_symbol_sections(KLd *L) {
+    for (int i = 0; i < L->n_sym_list; i++) {
+        KLdSym *s = L->sym_list[i];
+        if (s->is_script) {
+            if (!s->script_defined) { s->addr = 0; s->out_shndx = 0; continue; }
+            s->addr = s->script_val;
+            if (s->has_abs_expr || !kld_expr_has_ref(s->expr)) s->out_shndx = 0xfff1;
+            else s->out_shndx = kld_sec_for_addr(L, s->addr);
+        } else if (s->is_defined) {
+            (void)kld_obj_sym_addr(s, &s->addr);
+        } else if (s->is_common) {
+            s->addr = s->common_addr;
+        }
+    }
+}
+
+static int kernel_tool_ld_impl(int argc, char **argv, int first) {
+    KLd L;
+    memset(&L, 0, sizeof(L));
+    L.max_page_size = 0x1000;
+    L.hash_style = 3;
+    L.noexecstack = 1;
+    const char *script_path = NULL;
+    const char *output = NULL;
+    const char *soname = NULL;
+    int machine = 0;
+    int is64_flag = -1;
+    int whole_archive = 0;
+    const char **inputs = NULL;
+    int *input_whole = NULL;
+    int n_inputs = 0, cap_inputs = 0;
+
+    for (int i = first; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-m") && i + 1 < argc) {
+            i++;
+            if (!strcmp(argv[i], "elf_x86_64")) { machine = 62; is64_flag = 1; }
+            else if (!strcmp(argv[i], "elf_i386")) { machine = 3; is64_flag = 0; }
+            else kld_die("unsupported emulation '%s'", argv[i]);
+        } else if (!strcmp(a, "-z") && i + 1 < argc) {
+            i++;
+            if (!strcmp(argv[i], "noexecstack")) L.noexecstack = 1;
+            else if (!strcmp(argv[i], "execstack")) L.noexecstack = 0;
+            else if (!strncmp(argv[i], "max-page-size=", 14))
+                L.max_page_size = (int)strtoul(argv[i] + 14, NULL, 0);
+            else if (!strcmp(argv[i], "separate-code") || !strcmp(argv[i], "noseparate-code")) { }
+            else kld_die("unsupported -z option '%s'", argv[i]);
+        } else if (!strncmp(a, "-z", 2) && a[2]) {
+            /* -zNoExecStack style not needed; reject */
+            kld_die("unsupported option '%s'", a);
+        } else if (!strcmp(a, "--build-id=sha1") || !strcmp(a, "--build-id")) {
+            L.build_id = 1;
+        } else if (!strncmp(a, "--build-id=", 11)) {
+            if (!strcmp(a + 11, "none")) L.build_id = 0;
+            else kld_die("unsupported build-id style '%s'", a);
+        } else if (!strcmp(a, "--orphan-handling=warn") || !strcmp(a, "--orphan-handling=place")) {
+            L.orphan_warn = 1;
+        } else if (!strcmp(a, "--strip-debug")) {
+            L.strip_debug = 1;
+        } else if ((!strcmp(a, "-T") || !strcmp(a, "--script")) && i + 1 < argc) {
+            script_path = argv[++i];
+        } else if (!strncmp(a, "--script=", 9)) {
+            script_path = a + 9;
+        } else if (!strcmp(a, "-o") && i + 1 < argc) {
+            output = argv[++i];
+        } else if (!strcmp(a, "-soname") && i + 1 < argc) {
+            soname = argv[++i];
+        } else if (!strncmp(a, "-soname=", 8)) {
+            soname = a + 8;
+        } else if (!strcmp(a, "-shared") || !strcmp(a, "--shared")) {
+            L.shared = 1;
+        } else if (!strcmp(a, "-pie") || !strcmp(a, "--pie")) {
+            L.pie = 1;
+        } else if (!strcmp(a, "--emit-relocs")) {
+            L.emit_relocs = 1;
+        } else if (!strcmp(a, "--hash-style=both")) {
+            L.hash_style = 3;
+        } else if (!strcmp(a, "--hash-style=gnu")) {
+            L.hash_style = 2;
+        } else if (!strcmp(a, "--hash-style=sysv")) {
+            L.hash_style = 1;
+        } else if (!strcmp(a, "--eh-frame-hdr")) {
+            L.eh_frame_hdr = 1;
+        } else if (!strcmp(a, "-Bsymbolic") || !strcmp(a, "--Bsymbolic")) {
+            L.symbolic = 1;
+        } else if (!strcmp(a, "--no-undefined")) {
+            L.no_undefined = 1;
+        } else if (!strcmp(a, "--no-ld-generated-unwind-info") ||
+                   !strcmp(a, "--no-dynamic-linker") ||
+                   !strcmp(a, "--no-warn-rwx-segments") ||
+                   !strcmp(a, "--no-as-needed") ||
+                   !strcmp(a, "-nostdlib")) {
+            /* accepted, no effect */
+        } else if (!strcmp(a, "--whole-archive")) {
+            whole_archive = 1;
+        } else if (!strcmp(a, "--no-whole-archive")) {
+            whole_archive = 0;
+        } else if (a[0] == '-' && a[1]) {
+            kld_die("unsupported option '%s'", a);
+        } else {
+            if (n_inputs == cap_inputs) {
+                cap_inputs = cap_inputs ? cap_inputs * 2 : 32;
+                inputs = (const char **)realloc(inputs, (size_t)cap_inputs * sizeof(char *));
+                input_whole = (int *)realloc(input_whole, (size_t)cap_inputs * sizeof(int));
+                if (!inputs || !input_whole) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+            }
+            input_whole[n_inputs] = whole_archive;
+            inputs[n_inputs++] = a;
+        }
+    }
+    if (!output) kld_die("no output file specified (-o)");
+    if (!script_path) kld_die("no linker script specified (-T)");
+    L.output_path = xstrdup(output);
+    L.soname = soname ? xstrdup(soname) : NULL;
+
+    /* read and parse script */
+    unsigned char *script_data = NULL;
+    size_t script_len = 0;
+    if (read_whole(script_path, &script_data, &script_len) != 0)
+        kld_die("cannot read linker script '%s'", script_path);
+    kld_parse_script((const char *)script_data, script_len, &L.script);
+    if (is64_flag >= 0) L.script.is64 = is64_flag;
+    if (machine) L.script.machine = machine;
+    else L.script.machine = L.script.is64 ? 62 : 3;
+    if (!L.script.is64 && !L.script.machine) L.script.machine = 3;
+    L.machine = L.script.machine;
+    L.is64 = L.script.is64;
+    L.size_headers = (uint64_t)(L.is64 ? 64 : 52) +
+                      (uint64_t)L.script.n_phdrs * (uint64_t)(L.is64 ? 56 : 32);
+
+    /* build-id note pseudo input (prepended so it comes first in .notes) */
+    if (L.build_id) {
+        KInSec *bis = NULL;
+        /* construct after inputs so array indices are stable; prepend via separate
+         * mechanism: add as last input, matching order still yields a note in .notes */
+        unsigned char *note = (unsigned char *)calloc(1, 36);
+        if (!note) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        elf_put_u32(note, 4);
+        elf_put_u32(note + 4, 20);
+        elf_put_u32(note + 8, 3);
+        memcpy(note + 12, "GNU\0", 4);
+        if (L.n_ins == L.cap_ins) {
+            L.cap_ins = L.cap_ins ? L.cap_ins * 2 : 64;
+            L.ins = (KIn *)realloc(L.ins, (size_t)L.cap_ins * sizeof(KIn));
+            if (!L.ins) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        }
+        KIn *in = &L.ins[L.n_ins++];
+        memset(in, 0, sizeof(*in));
+        in->name = xstrdup("<build-id>");
+        in->is64 = L.is64;
+        in->machine = (uint16_t)L.machine;
+        in->nsecs = 2;
+        in->secs = (KInSec *)calloc(2, sizeof(KInSec));
+        if (!in->secs) { fprintf(stderr, "cfpkg kernel: out of memory\n"); exit(1); }
+        bis = &in->secs[1];
+        bis->in = in;
+        bis->shndx = 1;
+        bis->name = xstrdup(".note.gnu.build-id");
+        bis->type = 7;
+        bis->flags = 2;
+        bis->align = 4;
+        bis->size = 36;
+        bis->data = note;
+        L.build_id_isec = bis;
+    }
+
+    for (int i = 0; i < n_inputs; i++) {
+        const char *path = inputs[i];
+        unsigned char *data = NULL;
+        size_t len = 0;
+        if (read_whole(path, &data, &len) != 0) kld_die("cannot read '%s'", path);
+        if (len >= 8 && memcmp(data, "!<arch>\n", 8) == 0) {
+            free(data);
+            if (!input_whole[i])
+                kld_die("archive '%s' requires --whole-archive", path);
+            kld_load_archive(&L, path);
+        } else {
+            kld_load_object(&L, path, data, len, 1);
+        }
+    }
+    if (L.n_ins == 0) kld_die("no input files");
+    if (L.script.n_phdrs == 0 && L.script.n_secs == 0)
+        kld_die("linker script defines no sections");
+
+    kld_collect_symbols(&L);
+    if (L.shared) kld_plan_dynamic(&L);
+    kld_match_sections(&L);
+    if (L.eh_frame_hdr) {
+        /* GNU ld materializes an empty .eh_frame output section for
+         * --eh-frame-hdr when the script names one but no input has one. */
+        for (int i = 0; i < L.script.n_secs; i++) {
+            KOutSec *os = L.script.secs[i];
+            if (!os->is_discard && !strcmp(os->name, ".eh_frame")) {
+                os->force_emit = 1;
+                if (os->align < 8) os->align = 8;
+            }
+        }
+    }
+    kld_layout(&L);
+    kld_check_asserts(&L);
+    kld_finalize_flags(&L);
+    kld_decide_emitted(&L);
+    kld_fill_sec_data(&L);
+    kld_apply_relocs(&L);
+    kld_write_output(&L);
+    free(inputs);
+    free(input_whole);
+    return 0;
+}
+
+static int kernel_tool_ld(int argc, char **argv, int first) {
+    if (setjmp(kld_jmp)) {
+        fprintf(stderr, "cfpkg kernel: ld: %s\n", kld_errmsg);
+        return 1;
+    }
+    return kernel_tool_ld_impl(argc, argv, first);
+}
+
+/* Run the internal linker in dir (replacing the external ld invocation). */
+static int run_ld_in_dir(const char *dir, char **argv, int argc, int first) {
+    char saved[CFPKG_PATH_MAX];
+    char *cwd = getcwd(saved, sizeof(saved));
+    if (dir && chdir(dir) != 0) {
+        fprintf(stderr, "cfpkg kernel: cannot enter '%s'\n", dir);
+        return 1;
+    }
+    int rc = kernel_tool_ld(argc, argv, first);
+    if (cwd) (void)chdir(saved);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -7406,7 +10921,7 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
         argv[argc++] = "--no-whole-archive";
         argv[argc++] = current_kallsyms_buf;
         argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
+        if (run_ld_in_dir(srcdir, argv, argc, 1) != 0) {
             fprintf(stderr, "cfpkg kernel: temporary vmlinux link (pass %d) failed\n", pass);
             return 1;
         }
@@ -7444,7 +10959,7 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
         argv[argc++] = "--no-whole-archive";
         argv[argc++] = current_kallsyms_buf;
         argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
+        if (run_ld_in_dir(srcdir, argv, argc, 1) != 0) {
             fprintf(stderr, "cfpkg kernel: final vmlinux link failed\n");
             return 1;
         }
@@ -7923,7 +11438,7 @@ static int kernel_gen_vdso_image(const char *srcdir, const char *cfabric_path) {
         argv[argc++] = "arch/x86/entry/vdso/vgetrandom.o";
         argv[argc++] = "arch/x86/entry/vdso/vgetrandom-chacha.o";
         argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
+        if (run_ld_in_dir(srcdir, argv, argc, 1) != 0) {
             fprintf(stderr, "cfpkg kernel: linking vdso64.so.dbg failed\n");
             return -1;
         }
@@ -8179,7 +11694,7 @@ static int kernel_gen_realmode_image(const char *srcdir) {
         argv[argc++] = "-o";
         argv[argc++] = "arch/x86/realmode/rm/realmode.elf";
         argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
+        if (run_ld_in_dir(srcdir, argv, argc, 1) != 0) {
             fprintf(stderr, "cfpkg kernel: linking realmode.elf failed\n");
             return -1;
         }
@@ -8987,7 +12502,7 @@ static int kernel_gen_images(const char *srcdir) {
         largv[largc++] = "-o";
         largv[largc++] = "arch/x86/boot/compressed/vmlinux";
         largv[largc] = NULL;
-        if (run_in_dir(largv, srcdir) != 0) {
+        if (run_ld_in_dir(srcdir, largv, largc, 1) != 0) {
             fprintf(stderr, "cfpkg kernel: linking compressed vmlinux failed\n");
             return -1;
         }
@@ -9154,7 +12669,7 @@ static int kernel_gen_images(const char *srcdir) {
             largv[largc++] = "-o";
             largv[largc++] = "arch/x86/boot/setup.elf";
             largv[largc] = NULL;
-            if (run_in_dir(largv, srcdir) != 0) {
+            if (run_ld_in_dir(srcdir, largv, largc, 1) != 0) {
                 fprintf(stderr, "cfpkg kernel: linking setup.elf failed\n");
                 return -1;
             }
@@ -10250,6 +13765,8 @@ int cfpkg_cmd_kernel(int argc, char **argv) {
             return gen_offsets_via_probe(argv[4], argv[5], argv[6], argv[7]) == 0 ? 0 : 1;
         if (!strcmp(argv[3], "ld-r") && argc >= 6)
             return kernel_tool_ld_r(argc, argv, 4);
+        if (!strcmp(argv[3], "ld") && argc >= 5)
+            return kernel_tool_ld(argc, argv, 4);
         if (!strcmp(argv[3], "capflags") && argc == 5)
             return gen_capflags(argv[4]) == 0 ? 0 : 1;
         if (!strcmp(argv[3], "cpustr") && argc == 5)
