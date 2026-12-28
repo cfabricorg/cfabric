@@ -507,6 +507,23 @@ void sw_next(SwLexer *l) {
                 continue;
             }
         }
+        if (l->src[l->pos] == '/' && l->src[l->pos + 1] == '*') {
+            int depth = 1, start = l->line;
+            l->pos += 2;
+            while (depth) {
+                char ch = l->src[l->pos++];
+                if (!ch) sw_die(start, "unterminated block comment");
+                if (ch == '\n') l->line++;
+                if (ch == '/' && l->src[l->pos] == '*') {
+                    depth++;
+                    l->pos++;
+                } else if (ch == '*' && l->src[l->pos] == '/') {
+                    depth--;
+                    l->pos++;
+                }
+            }
+            continue;
+        }
         if (l->src[l->pos] == '/' && l->src[l->pos + 1] == '/') {
             while (l->src[l->pos] && l->src[l->pos] != '\n') l->pos++;
             continue;
