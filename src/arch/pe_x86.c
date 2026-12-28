@@ -103,10 +103,13 @@ static const char *xg_base_name(const char *name) {
 static const char *xg_export_name(const char *name, char *buf, size_t cap) {
     if (!strcmp(name, "stat")) return "_stat64";
     if (!strcmp(name, "fstat")) return "_fstat64";
+    if (!strcmp(name, "lstat")) return "_stat64";
     if (!strcmp(name, "mkdir")) return "_mkdir";
     if (!strcmp(name, "chmod")) return "_chmod";
     if (!strcmp(name, "unlink")) return "_unlink";
     if (!strcmp(name, "strdup")) return "_strdup";
+    if (!strcmp(name, "gmtime_s")) return "_gmtime64_s";
+    if (!strcmp(name, "localtime_s")) return "_localtime64_s";
     if (!strcmp(name, "strcasecmp")) return "_stricmp";
     if (!strcmp(name, "strncasecmp")) return "_strnicmp";
     if (!strcmp(name, "errno")) return "_errno";
@@ -114,21 +117,113 @@ static const char *xg_export_name(const char *name, char *buf, size_t cap) {
     return name;
 }
 
+static bool win_kernel32_export(const char *export_name) {
+    static const char *const names[] = {
+        "ExitProcess",
+        "GetCurrentProcess",
+        "LoadLibraryA",
+        "LoadLibraryW",
+        "LoadLibraryExA",
+        "FreeLibrary",
+        "GetProcAddress",
+        "GetModuleHandleA",
+        "GetModuleHandleW",
+        "GetCommandLineA",
+        "GetCommandLineW",
+        "GetStdHandle",
+        "SetStdHandle",
+        "WriteFile",
+        "ReadFile",
+        "GetFileType",
+        "Sleep",
+        "GetLastError",
+        "SetLastError",
+        "VirtualAlloc",
+        "VirtualFree",
+        "VirtualProtect",
+        "VirtualQuery",
+        "FlushInstructionCache",
+        "GetFullPathNameA",
+        "GetCurrentDirectoryA",
+        "SetCurrentDirectoryA",
+        "GetTempPathA",
+        "GetFileAttributesA",
+        "GetFileAttributesExA",
+        "CreateDirectoryA",
+        "RemoveDirectoryA",
+        "DeleteFileA",
+        "MoveFileExA",
+        "SetHandleInformation",
+        "CreateSymbolicLinkA",
+        "CreateSymbolicLinkW",
+        "GetFinalPathNameByHandleA",
+        "GetFinalPathNameByHandleW",
+        "FindFirstFileA",
+        "FindNextFileA",
+        "FindClose",
+        "CreateProcessA",
+        "CreateProcessW",
+        "WaitForSingleObject",
+        "WaitForMultipleObjects",
+        "GetExitCodeProcess",
+        "CloseHandle",
+        "GetExitCodeThread",
+        "CreateThread",
+        "ExitThread",
+        "GetCurrentThreadId",
+        "GetCurrentProcessId",
+        "QueryPerformanceCounter",
+        "QueryPerformanceFrequency",
+        "GetTickCount64",
+        "GetSystemTimeAsFileTime",
+        "GetSystemInfo",
+        "TlsAlloc",
+        "TlsFree",
+        "TlsGetValue",
+        "TlsSetValue",
+        "InterlockedIncrement",
+        "InterlockedDecrement",
+        "InterlockedExchange",
+        "InterlockedCompareExchange",
+        "InitializeCriticalSection",
+        "EnterCriticalSection",
+        "LeaveCriticalSection",
+        "DeleteCriticalSection",
+        "GetEnvironmentStringsA",
+        "GetEnvironmentStringsW",
+        "FreeEnvironmentStringsA",
+        "FreeEnvironmentStringsW",
+        "GetModuleFileNameA",
+        "LoadResource",
+        "FindResource",
+        "LockResource",
+        "SizeofResource",
+        "GetProcAddress",
+        "For"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (!strcmp(export_name, names[i])) return true;
+    return false;
+}
+
 static const char *xg_dll_name(const char *export_name) {
-    if (!strcmp(export_name, "ExitProcess") || !strcmp(export_name, "LoadLibraryA") ||
-        !strcmp(export_name, "LoadLibraryW") || !strcmp(export_name, "GetProcAddress") ||
-        !strcmp(export_name, "GetCommandLineA") || !strcmp(export_name, "GetStdHandle") ||
-        !strcmp(export_name, "WriteFile") || !strcmp(export_name, "Sleep"))
+    if (win_kernel32_export(export_name))
         return "kernel32.dll";
     if (cf_safe_getenv("CF_WIN_MSVCRT")) {
         if (!strcmp(export_name, "printf") || !strcmp(export_name, "puts") ||
             !strcmp(export_name, "putchar") || !strcmp(export_name, "getchar") ||
             !strcmp(export_name, "snprintf") || !strcmp(export_name, "sprintf") ||
+            !strcmp(export_name, "atexit") ||
+            !strcmp(export_name, "sscanf") || !strcmp(export_name, "fscanf") ||
+            !strcmp(export_name, "scanf") ||
             !strcmp(export_name, "vsnprintf") || !strcmp(export_name, "vsprintf") ||
             !strcmp(export_name, "vprintf") || !strcmp(export_name, "time") ||
             !strcmp(export_name, "clock") || !strcmp(export_name, "difftime") ||
             !strcmp(export_name, "mktime") || !strcmp(export_name, "localtime") ||
-            !strcmp(export_name, "gmtime") || !strcmp(export_name, "strftime"))
+            !strcmp(export_name, "gmtime") || !strcmp(export_name, "strftime") ||
+            !strcmp(export_name, "__iob_func") ||
+            !strcmp(export_name, "_get_initial_narrow_environment") ||
+            !strcmp(export_name, "_initialize_narrow_environment"))
             return "msvcrt.dll";
     }
     return "ucrtbase.dll";

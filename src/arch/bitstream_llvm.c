@@ -683,7 +683,12 @@ static void function(Module *m, IPCore *c) {
 
 char *cf_llvm_ir(size_t *length) {
     char *text = NULL;
+#ifdef _WIN32
+    FILE *stream = tmpfile();
+    Module m = {.out = stream};
+#else
     Module m = {.out = open_memstream(&text, length)};
+#endif
     if (!m.out) cf_die(0, "llvm: cannot open output stream");
     m.wires = calloc(g_cf.node_count ? g_cf.node_count : 1, sizeof(*m.wires));
     m.imports = calloc(g_cf.extern_count + 1, sizeof(*m.imports));
@@ -709,6 +714,18 @@ char *cf_llvm_ir(size_t *length) {
     free(m.labels);
     free(m.imports);
     free(m.wires);
+#ifdef _WIN32
+    if (fflush(m.out) || fseek(m.out, 0, SEEK_END)) cf_die(0, "llvm: cannot finish module");
+    long sz = ftell(m.out);
+    if (sz < 0 || fseek(m.out, 0, SEEK_SET)) cf_die(0, "llvm: cannot finish module");
+    text = (char *)malloc((size_t)sz + 1);
+    if (!text || (sz > 0 && fread(text, 1, (size_t)sz, m.out) != (size_t)sz))
+        cf_die(0, "llvm: cannot finish module");
+    text[sz] = 0;
+    if (length) *length = (size_t)sz;
+    fclose(m.out);
+#else
     if (ferror(m.out) || fclose(m.out)) cf_die(0, "llvm: cannot finish module");
+#endif
     return text;
 }

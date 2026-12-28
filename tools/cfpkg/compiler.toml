@@ -9,7 +9,7 @@ includes = ["src", "src/ir", "src/frontend", "src/arch", "src/gpu", "src/fpga", 
 defines = ["CF_RT_HTTP=${CF_RT_HTTP}"]
 
 [group.core]
-sources = ["src/policy.c", "src/runtime.c", "src/util.c", "src/link_api.c", "src/rt_core.c",
+sources = ["src/policy.c", "src/runtime.c", "src/util.c", "src/host_win32.c", "src/link_api.c", "src/rt_core.c",
            "src/pkgconfig/*.c", "src/frontend/*.c", "src/link/*.c",
            "src/ir/*.c", "src/runtime/pyhost/pyhost_core.c", "src/arch/*.c", "src/gpu/*.c",
            "src/fpga/*.c", "src/binopt/*.c"]

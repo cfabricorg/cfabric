@@ -64,7 +64,13 @@ typedef struct JitThread {
     JitTlsBlock *blocks;
 } JitThread;
 
+#ifdef _WIN32
+/* The Windows-host compiler runs single-threaded; its JIT TLS pool is
+ * process-local and avoids COFF TLS relocations in the self-bootstrapped exe. */
+static JitThread *s_thread;
+#else
 static _Thread_local JitThread *s_thread;
+#endif
 static JitThread *s_threads;
 static pthread_mutex_t tls_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t s_jit_tls_key;
@@ -302,13 +308,14 @@ int cf_link_slab_shared(void) { return s_slab_shared; }
 
 static size_t cf_planned_slab_size(int *out_shared) {
     *out_shared = 0;
-    if (s_plan_jobs <= 1 || s_plan_tus < 2) return JIT_BUF_SIZE;
+    if (s_plan_tus < 2) return JIT_BUF_SIZE;
     size_t need = (size_t)s_plan_tus * CF_LINK_CODE_SLICE + (1u << 20);
     if (need > CF_LINK_SLAB_MAX) return JIT_BUF_SIZE;/* fall back to serial */
     /* Any explicit parallel plan gets the shared mapping, even when the
      * ordinary 4 MB slab is big enough: --jobs N must mean the same thing on a
-     * four-TU program as on Doom. */
-    *out_shared = 1;
+     * four-TU program as on Doom.  Serial links over many TUs (including a
+     * Windows host) still need a slab large enough for every TU's code. */
+    *out_shared = s_plan_jobs > 1;
     return need < JIT_BUF_SIZE ? JIT_BUF_SIZE : need;
 }
 
@@ -483,7 +490,9 @@ void cf_fabric_exec_enable(void) {
 
 void cf_fabric_flush_icache(void *ptr, size_t len) {
     if (s_output_only) return;
-#if CF_ABI_DARWIN && (defined(__aarch64__) || defined(__riscv))
+#if defined(_WIN32)
+    cf_win_flush_icache(ptr, len);
+#elif CF_ABI_DARWIN && (defined(__aarch64__) || defined(__riscv))
     /* Split I/D caches: the written range has to be invalidated, and Darwin's
      * call is the platform one.  It is declared by <libkern/OSCacheControl.h>
      * above for a native build and by the virtual <unistd.h> for a
@@ -540,6 +549,8 @@ int64_t cf_now_ns(void) {
 #if defined(__APPLE__)
     uint64_t t = mach_absolute_time();
     return (int64_t)((t * g_timebase.numer) / g_timebase.denom);
+#elif defined(_WIN32)
+    return cf_win_now_ns();
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -566,7 +577,11 @@ int cf_hw_threads(void) {
     static int s_cached = 0;
     if (s_par_cap > 0) return s_par_cap;
     if (s_cached > 0) return s_cached;
+#ifdef _WIN32
+    long n = cf_win_hw_threads();
+#else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     s_cached = (n > 0) ? (int)n : 4;
     if (s_cached > CF_PAR_MAX_THREADS) s_cached = CF_PAR_MAX_THREADS;
     return s_cached;

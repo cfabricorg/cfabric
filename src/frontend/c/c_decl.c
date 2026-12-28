@@ -610,7 +610,7 @@ bool cf_is_type_start(uint32_t pos) {
                 g_cf.tokens[pos + 1].kind == TOK_LPAREN) ||
                cf_str_eq(name, CF_STR_LIT("_Thread_local")) ||
                cf_str_eq(name, CF_STR_LIT("__thread")) ||
-               (g_cf.c_std >= 23 && (cf_str_eq(name, CF_STR_LIT("thread_local")) ||
+               (g_cf.c_std == 23 && (cf_str_eq(name, CF_STR_LIT("thread_local")) ||
                                      cf_str_eq(name, CF_STR_LIT("constexpr")) ||
                                      cf_str_eq(name, CF_STR_LIT("_BitInt")))) ||
                cf_str_eq(name, CF_STR_LIT("_Noreturn")) ||
@@ -1361,11 +1361,11 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
          * under CONFIG_SMP + CONFIG_CC_HAS_NAMED_AS. Treat as no-ops. */
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_gs")) ||
             tok_is_ident_eq(cur_tok(), CF_STR_LIT("__seg_fs"))) { cf_token_pos++; continue; }
-        if (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("constexpr"))) {
+        if (g_cf.c_std == 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("constexpr"))) {
             cf_token_pos++;
             continue;
         }
-        if (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("_BitInt"))) {
+        if (g_cf.c_std == 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("_BitInt"))) {
             cf_token_pos++;
             expect_tok(TOK_LPAREN, "'(' after _BitInt");
             int64_t bits = cf_parse_const_expr();
@@ -1382,7 +1382,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
         }
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("_Thread_local")) ||
             tok_is_ident_eq(cur_tok(), CF_STR_LIT("__thread")) ||
-            (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("thread_local")))) {
+            (g_cf.c_std == 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("thread_local")))) {
             if (!attrs ||
                 (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_ARM64 &&
                  g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_ARM32 &&

@@ -2090,6 +2090,21 @@ suffix %s %c\n", TEXT, symbol);
             return 0;
         }
     """
+    # sizeof(*array) on an array of function pointers is sizeof(the function
+    # pointer), not 1: dereferencing the decayed pointer-to-function-pointer
+    # must not be mistaken for dereferencing a function pointer designator.
+    out["sizeof_array_of_fnptr"] = r"""
+        #include <stdio.h>
+        typedef int (*Task)(int);
+        static int inc(int x) { return x + 1; }
+        static int dec(int x) { return x - 1; }
+        int main(void) {
+            Task tasks[] = { inc, dec };
+            printf("%zu %zu %zu %zu", sizeof(tasks), sizeof(*tasks),
+                   sizeof(tasks[0]), sizeof(tasks) / sizeof(*tasks));
+            return 0;
+        }
+    """
     return out
 
 

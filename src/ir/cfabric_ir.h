@@ -1922,6 +1922,11 @@ int      cf_fabric_init(void);
 int      cf_fabric_init_output(void);
 void     cf_fabric_write_enable(void);
 void     cf_fabric_exec_enable(void);
+#ifdef _WIN32
+int64_t  cf_win_now_ns(void);
+void     cf_win_flush_icache(void *ptr, size_t len);
+int      cf_win_hw_threads(void);
+#endif
 void     cf_fabric_flush_icache(void *ptr, size_t len);
 /* Bytes still available at g_cf.jit_buf.  The emitters bound against this
  * rather than JIT_BUF_SIZE because in library mode jit_buf is an *advanced*

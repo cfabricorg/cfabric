@@ -49,6 +49,7 @@ static const char *win_export_name(const char *name) {
     /* UCRT uses underscored names for a few POSIX-flavoured entry points. */
     if (!strcmp(name, "stat"))        return "_stat64";
     if (!strcmp(name, "fstat"))       return "_fstat64";
+    if (!strcmp(name, "lstat"))       return "_stat64";
     if (!strcmp(name, "mkdir"))       return "_mkdir";
     if (!strcmp(name, "chmod"))       return "_chmod";
     if (!strcmp(name, "unlink"))      return "_unlink";
@@ -56,18 +57,102 @@ static const char *win_export_name(const char *name) {
     if (!strcmp(name, "strcasecmp"))  return "_stricmp";
     if (!strcmp(name, "strncasecmp")) return "_strnicmp";
     if (!strcmp(name, "errno"))       return "_errno";
+    if (!strcmp(name, "gmtime_s"))    return "_gmtime64_s";
+    if (!strcmp(name, "localtime_s")) return "_localtime64_s";
     return name;
 }
 
+static bool win_kernel32_export(const char *export_name) {
+    static const char *const names[] = {
+        "ExitProcess",
+        "GetCurrentProcess",
+        "LoadLibraryA",
+        "LoadLibraryW",
+        "LoadLibraryExA",
+        "FreeLibrary",
+        "GetProcAddress",
+        "GetModuleHandleA",
+        "GetModuleHandleW",
+        "GetCommandLineA",
+        "GetCommandLineW",
+        "GetStdHandle",
+        "SetStdHandle",
+        "WriteFile",
+        "ReadFile",
+        "GetFileType",
+        "Sleep",
+        "GetLastError",
+        "SetLastError",
+        "VirtualAlloc",
+        "VirtualFree",
+        "VirtualProtect",
+        "VirtualQuery",
+        "FlushInstructionCache",
+        "GetFullPathNameA",
+        "GetCurrentDirectoryA",
+        "SetCurrentDirectoryA",
+        "GetTempPathA",
+        "GetFileAttributesA",
+        "GetFileAttributesExA",
+        "CreateDirectoryA",
+        "RemoveDirectoryA",
+        "DeleteFileA",
+        "MoveFileExA",
+        "SetHandleInformation",
+        "CreateSymbolicLinkA",
+        "CreateSymbolicLinkW",
+        "GetFinalPathNameByHandleA",
+        "GetFinalPathNameByHandleW",
+        "FindFirstFileA",
+        "FindNextFileA",
+        "FindClose",
+        "CreateProcessA",
+        "CreateProcessW",
+        "WaitForSingleObject",
+        "WaitForMultipleObjects",
+        "GetExitCodeProcess",
+        "CloseHandle",
+        "GetExitCodeThread",
+        "CreateThread",
+        "ExitThread",
+        "GetCurrentThreadId",
+        "GetCurrentProcessId",
+        "QueryPerformanceCounter",
+        "QueryPerformanceFrequency",
+        "GetTickCount64",
+        "GetSystemTimeAsFileTime",
+        "GetSystemInfo",
+        "TlsAlloc",
+        "TlsFree",
+        "TlsGetValue",
+        "TlsSetValue",
+        "InterlockedIncrement",
+        "InterlockedDecrement",
+        "InterlockedExchange",
+        "InterlockedCompareExchange",
+        "InitializeCriticalSection",
+        "EnterCriticalSection",
+        "LeaveCriticalSection",
+        "DeleteCriticalSection",
+        "GetEnvironmentStringsA",
+        "GetEnvironmentStringsW",
+        "FreeEnvironmentStringsA",
+        "FreeEnvironmentStringsW",
+        "GetModuleFileNameA",
+        "LoadResource",
+        "FindResource",
+        "LockResource",
+        "SizeofResource",
+        "GetProcAddress",
+        "For"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (!strcmp(export_name, names[i])) return true;
+    return false;
+}
+
 static const char *win_dll_name(const char *export_name) {
-    if (!strcmp(export_name, "ExitProcess") ||
-        !strcmp(export_name, "LoadLibraryA") ||
-        !strcmp(export_name, "LoadLibraryW") ||
-        !strcmp(export_name, "GetProcAddress") ||
-        !strcmp(export_name, "GetCommandLineA") ||
-        !strcmp(export_name, "GetStdHandle") ||
-        !strcmp(export_name, "WriteFile") ||
-        !strcmp(export_name, "Sleep"))
+    if (win_kernel32_export(export_name))
         return "kernel32.dll";
     /* Wine's UCRT currently exports printf-family entry points as stubs.
      * msvcrt.dll is present on every supported Windows release and implements
@@ -81,10 +166,15 @@ static const char *win_dll_name(const char *export_name) {
         if (!strcmp(export_name, "printf") || !strcmp(export_name, "puts") ||
             !strcmp(export_name, "putchar") || !strcmp(export_name, "getchar") ||
             !strcmp(export_name, "snprintf") || !strcmp(export_name, "sprintf") ||
+            !strcmp(export_name, "atexit") ||
+            !strcmp(export_name, "sscanf") || !strcmp(export_name, "fscanf") ||
+            !strcmp(export_name, "scanf") ||
             !strcmp(export_name, "vsnprintf") || !strcmp(export_name, "vsprintf") ||
             !strcmp(export_name, "vprintf") || !strcmp(export_name, "fprintf") ||
             !strcmp(export_name, "vfprintf") || !strcmp(export_name, "fputs") ||
             !strcmp(export_name, "fputc") || !strcmp(export_name, "fgetc") ||
+            !strcmp(export_name, "fgets") || !strcmp(export_name, "fputs") ||
+            !strcmp(export_name, "perror") || !strcmp(export_name, "freopen") ||
             !strcmp(export_name, "getc") || !strcmp(export_name, "fread") ||
             !strcmp(export_name, "fwrite") || !strcmp(export_name, "fclose") ||
             !strcmp(export_name, "fflush") || !strcmp(export_name, "fseek") ||
@@ -97,7 +187,10 @@ static const char *win_dll_name(const char *export_name) {
             !strcmp(export_name, "tmpfile") || !strcmp(export_name, "time") ||
             !strcmp(export_name, "clock") || !strcmp(export_name, "difftime") ||
             !strcmp(export_name, "mktime") || !strcmp(export_name, "localtime") ||
-            !strcmp(export_name, "gmtime") || !strcmp(export_name, "strftime"))
+            !strcmp(export_name, "gmtime") || !strcmp(export_name, "strftime") ||
+            !strcmp(export_name, "__iob_func") ||
+            !strcmp(export_name, "_get_initial_narrow_environment") ||
+            !strcmp(export_name, "_initialize_narrow_environment"))
             return "msvcrt.dll";
     }
     return "ucrtbase.dll";
@@ -137,6 +230,89 @@ static FILE *open_output(const char *path) {
 static void write_padded(FILE *f, const uint8_t *data, uint32_t size) {
     if (size && fwrite(data, 1, size, f) != size) cf_die(0, "short write to Windows image");
     cf_write_zeros(f, align_up(size, PE_FILE_ALIGN) - size);
+}
+
+typedef struct {
+    uint32_t start, vmsize, raw_size;
+} PeDataSec;
+
+typedef struct {
+    uint32_t start;      /* page-aligned RVA of first byte of this block */
+    uint32_t raw_end;    /* end of last nonzero byte in this block */
+} PeDataRun;
+
+/* Split a huge .data image into a handful of PE sections.  A section can map
+ * more virtual memory than it stores on disk; the loader zero-fills the tail.
+ * We keep small zero gaps inline, and turn every larger gap into the
+ * zero-filled tail of the preceding section.  This preserves a fully mapped
+ * .data range while avoiding hundreds of megabytes of sparse file data and
+ * staying under the PE header's 4 KiB / ~96-section practical limit. */
+static uint32_t pe_scan_data_sections(const uint8_t *data, uint32_t size,
+                                      PeDataSec *out, uint32_t max) {
+    const uint32_t page = PE_SECTION_ALIGN;
+    const uint32_t inline_gap = 64u * 1024u;
+    const uint32_t max_blocks = max > 2 ? max - 1 : max; /* leave header room */
+    if (!size) return 0;
+
+    uint32_t pages = (size + page - 1u) / page;
+    PeDataRun *runs = malloc((size_t)pages * sizeof(*runs));
+    if (!runs) cf_die(0, "cannot allocate Windows image section map");
+    uint32_t nruns = 0;
+
+    for (uint32_t p = 0; p < pages; p++) {
+        uint32_t lo = p * page;
+        uint32_t hi = lo + page < size ? lo + page : size;
+        uint32_t last = hi;
+        while (last > lo && data[last - 1] == 0) last--;
+        if (last == lo) continue;
+        if (!nruns) {
+            /* The first section covers RVA 0, including any leading BSS. */
+            runs[0].start = 0;
+            runs[0].raw_end = last;
+            nruns = 1;
+            continue;
+        }
+        uint32_t prev_end = align_up(runs[nruns - 1].raw_end, page);
+        if (lo >= prev_end && lo - prev_end <= inline_gap) {
+            runs[nruns - 1].raw_end = last;
+        } else {
+            runs[nruns].start = lo;
+            runs[nruns].raw_end = last;
+            nruns++;
+        }
+    }
+
+    if (!nruns) {
+        out[0].start = 0;
+        out[0].vmsize = align_up(size, PE_SECTION_ALIGN);
+        out[0].raw_size = 0;
+        free(runs);
+        return 1;
+    }
+
+    /* If an unusual image still has too many blocks for the PE header, merge
+     * the smallest virtual gaps until it fits. */
+    while (nruns > max_blocks) {
+        uint32_t best = 0;
+        uint32_t best_gap = UINT32_MAX;
+        for (uint32_t i = 0; i + 1 < nruns; i++) {
+            uint32_t gap = runs[i + 1].start - align_up(runs[i].raw_end, page);
+            if (gap < best_gap) { best_gap = gap; best = i; }
+        }
+        runs[best].raw_end = runs[best + 1].raw_end;
+        memmove(&runs[best + 1], &runs[best + 2],
+                (size_t)(nruns - best - 2) * sizeof(*runs));
+        nruns--;
+    }
+
+    for (uint32_t i = 0; i < nruns; i++) {
+        uint32_t next = i + 1 < nruns ? runs[i + 1].start : size;
+        out[i].start = runs[i].start;
+        out[i].vmsize = next - runs[i].start;
+        out[i].raw_size = runs[i].raw_end - runs[i].start;
+    }
+    free(runs);
+    return nruns;
 }
 
 typedef struct {
@@ -358,6 +534,18 @@ int cf_pe_x64_write(const char *path, bool linked) {
     if (!text || !rdata || !data || (has_tls && !tls))
         cf_die(0, "cannot allocate Windows image buffers");
 
+    /* Populate .data before scanning it for sparse sections below. */
+    if (data_used) memcpy(data + globals_off, g_cf.data_arena, data_used);
+    for (uint32_t i = 0; i < s_imports.count; i++) {
+        /* Initial IAT contents mirror the ILT. */
+        put64(data + s_imports.imports[i].iat_off,
+              (uint64_t)(s_string_rva + s_imports.imports[i].hint_off));
+    }
+    (void)iat_off;
+
+    PeDataSec dsecs[80];
+    uint32_t ndsec = pe_scan_data_sections(data, data_size, dsecs, 80);
+
     /* Assign thunk offsets before patching extern references. */
     for (uint32_t i = 0; i < s_imports.count; i++)
         s_imports.imports[i].thunk_off = thunk_off + i * 6u;
@@ -557,15 +745,6 @@ int cf_pe_x64_write(const char *path, bool linked) {
         put32(desc + 16, s_data_rva + s_imports.imports[first].iat_off);
     }
 
-    /* --- Fill .data ------------------------------------------------------ */
-    if (data_used) memcpy(data + globals_off, g_cf.data_arena, data_used);
-    for (uint32_t i = 0; i < s_imports.count; i++) {
-        /* Initial IAT contents mirror the ILT. */
-        put64(data + s_imports.imports[i].iat_off,
-              (uint64_t)(s_string_rva + s_imports.imports[i].hint_off));
-    }
-    (void)iat_off;
-
     /* --- Fill .tls ------------------------------------------------------ */
     if (has_tls) {
         memcpy(tls, s_pe_tls.buf, data_used < s_pe_tls.size ? data_used : s_pe_tls.size);
@@ -581,22 +760,28 @@ int cf_pe_x64_write(const char *path, bool linked) {
     /* --- PE headers ------------------------------------------------------ */
     uint32_t text_raw = align_up(text_size, PE_FILE_ALIGN);
     uint32_t rdata_raw = align_up(rdata_size, PE_FILE_ALIGN);
-    uint32_t data_raw = align_up(data_size, PE_FILE_ALIGN);
+    uint32_t data_raw_total = 0;
+    for (uint32_t i = 0; i < ndsec; i++)
+        data_raw_total += align_up(dsecs[i].raw_size, PE_FILE_ALIGN);
     uint32_t tls_raw_file = has_tls ? align_up(tls_size, PE_FILE_ALIGN) : 0u;
-    uint32_t text_raw_off = PE_HEADERS_SIZE;
+    uint32_t nsec = 2u + ndsec + (has_tls ? 1u : 0u);
+    uint32_t headers_size = align_up(0x44u + 20u + 240u + nsec * 40u, PE_FILE_ALIGN);
+    if (headers_size < PE_HEADERS_SIZE) headers_size = PE_HEADERS_SIZE;
+    if (headers_size > 0x1000u) cf_die(0, "Windows PE header table too large");
+    uint32_t text_raw_off = headers_size;
     uint32_t rdata_raw_off = text_raw_off + text_raw;
     uint32_t data_raw_off = rdata_raw_off + rdata_raw;
-    uint32_t tls_raw_off = data_raw_off + data_raw;
+    uint32_t tls_raw_off = data_raw_off + data_raw_total;
 
-    uint8_t header[PE_HEADERS_SIZE];
-    memset(header, 0, sizeof(header));
+    uint8_t *header = calloc(1, headers_size);
+    if (!header) cf_die(0, "cannot allocate Windows PE headers");
     header[0] = 'M'; header[1] = 'Z';
     put32(header + 0x3C, 0x40);
     memcpy(header + 0x40, "PE\0\0", 4);
 
     uint8_t *coff = header + 0x44;
     put16(coff + 0, 0x8664);          /* IMAGE_FILE_MACHINE_AMD64 */
-    put16(coff + 2, has_tls ? 4 : 3); /* NumberOfSections */
+    put16(coff + 2, (uint16_t)nsec);  /* NumberOfSections */
     put16(coff + 16, 240);            /* SizeOfOptionalHeader */
     put16(coff + 18, 0x0022);         /* EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE */
 
@@ -604,7 +789,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
     put16(opt + 0, 0x20B);            /* PE32+ */
     opt[2] = 1;                       /* MajorLinkerVersion */
     put32(opt + 4, text_raw);         /* SizeOfCode */
-    put32(opt + 8, rdata_raw + data_raw + tls_raw_file); /* SizeOfInitializedData */
+    put32(opt + 8, rdata_raw + data_raw_total + tls_raw_file); /* SizeOfInitializedData */
     put32(opt + 12, 0);
     put32(opt + 16, s_text_rva + entry_off); /* AddressOfEntryPoint */
     put32(opt + 20, s_text_rva);      /* BaseOfCode */
@@ -614,7 +799,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
     put16(opt + 40, 6);               /* MajorOperatingSystemVersion */
     put16(opt + 48, 6);               /* MajorSubsystemVersion */
     put32(opt + 56, image_size);
-    put32(opt + 60, PE_HEADERS_SIZE);
+    put32(opt + 60, headers_size);
     put32(opt + 64, 0);               /* CheckSum */
     put16(opt + 68, 3);               /* IMAGE_SUBSYSTEM_WINDOWS_CUI */
     put16(opt + 70, 0);               /* DllCharacteristics: no ASLR */
@@ -635,21 +820,34 @@ int cf_pe_x64_write(const char *path, bool linked) {
     }
 
     uint8_t *sec = header + 0x44 + 20 + 240;
-    write_section_header(sec + 0, ".text", text_size, s_text_rva, text_raw, text_raw_off, 0x60000020);
+    write_section_header(sec, ".text", text_size, s_text_rva, text_raw, text_raw_off, 0x60000020);
     write_section_header(sec + 40, ".rdata", rdata_size, s_string_rva, rdata_raw, rdata_raw_off, 0x40000040);
-    write_section_header(sec + 80, ".data", data_size, s_data_rva, data_raw, data_raw_off, 0xC0000040);
+    uint32_t dat_raw_cur = data_raw_off;
+    for (uint32_t i = 0; i < ndsec; i++) {
+        char nm[9];
+        if (i == 0) snprintf(nm, sizeof(nm), ".data");
+        else snprintf(nm, sizeof(nm), ".data%u", i);
+        uint32_t rs = align_up(dsecs[i].raw_size, PE_FILE_ALIGN);
+        write_section_header(sec + 80u + i * 40u, nm, dsecs[i].vmsize,
+                             s_data_rva + dsecs[i].start, rs, dat_raw_cur,
+                             dsecs[i].raw_size ? 0xC0000040u : 0xC0000080u);
+        dat_raw_cur += rs;
+    }
     if (has_tls)
-        write_section_header(sec + 120, ".tls", tls_size, tls_rva, tls_raw_file, tls_raw_off, 0xC0000040);
+        write_section_header(sec + 80u + ndsec * 40u, ".tls", tls_size, tls_rva,
+                             tls_raw_file, tls_raw_off, 0xC0000040);
 
     FILE *f = open_output(path);
-    if (fwrite(header, 1, sizeof(header), f) != sizeof(header))
+    if (fwrite(header, 1, headers_size, f) != headers_size)
         cf_die(0, "short write to '%s'", path);
     write_padded(f, text, text_size);
     write_padded(f, rdata, rdata_size);
-    write_padded(f, data, data_size);
+    for (uint32_t i = 0; i < ndsec; i++)
+        write_padded(f, data + dsecs[i].start, dsecs[i].raw_size);
     if (has_tls) write_padded(f, tls, tls_size);
     if (fclose(f) != 0) cf_die(0, "cannot finish '%s'", path);
 
+    free(header);
     free(text);
     free(rdata);
     free(data);

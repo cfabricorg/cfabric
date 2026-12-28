@@ -3875,11 +3875,22 @@ static void pass_sibling_tail_calls(IPCore *core, uint32_t cid) {
 
         if (cur_pending != (uint32_t)n->aux) continue;
         bool regs_ok = true;
-        for (uint32_t a = 0; a < cur_pending; a++) {
-            const Node *an = &g_cf.nodes[pending_args[a]];
-            if (an->next != 0xFFFFu || (an->aux & ARG_QUAD)) { regs_ok = false; break; }
-            uint32_t limit = (an->flags & FLAG_FLOAT) ? 8u : max_int_reg;
-            if ((uint32_t)an->aux >= limit) { regs_ok = false; break; }
+        if (cf_target_windows()) {
+            /* Win64 has four positional argument slots total; arguments past
+             * those live in the caller's outgoing stack area, which tail-call
+             * epilogue restoration discards. */
+            if (cur_pending > 4u) regs_ok = false;
+            for (uint32_t a = 0; regs_ok && a < cur_pending; a++) {
+                const Node *an = &g_cf.nodes[pending_args[a]];
+                if (an->next != 0xFFFFu || (an->aux & ARG_QUAD)) regs_ok = false;
+            }
+        } else {
+            for (uint32_t a = 0; a < cur_pending; a++) {
+                const Node *an = &g_cf.nodes[pending_args[a]];
+                if (an->next != 0xFFFFu || (an->aux & ARG_QUAD)) { regs_ok = false; break; }
+                uint32_t limit = (an->flags & FLAG_FLOAT) ? 8u : max_int_reg;
+                if ((uint32_t)an->aux >= limit) { regs_ok = false; break; }
+            }
         }
         if (!regs_ok) continue;
 

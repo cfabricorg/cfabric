@@ -68,7 +68,7 @@ ifneq ($(CHECKED_C),1)
     FRONTEND_SRCS := $(filter-out src/frontend/c/c_checked.c,$(FRONTEND_SRCS))
 endif
 
-CORE_SRCS := src/policy.c src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $(FRONTEND_SRCS) \
+CORE_SRCS := src/policy.c src/runtime.c src/util.c src/host_win32.c src/link_api.c src/pkgconfig/pkgconfig.c $(FRONTEND_SRCS) \
              src/link/link_core.c src/link/link_elf.c src/link/link_image.c src/link/link_targets.c \
              src/link/link_s390x.c src/link/link_zos.c \
              src/ir/builder.c src/ir/codegen.c src/ir/debug_lines.c src/arch/dwarf.c src/ir/function_gc.c src/ir/types.c \
@@ -202,6 +202,36 @@ CFPKG_HEADERS   := tools/cfpkg/native.h tools/cfpkg/graph.h tools/cfpkg/feature_
                    tools/cfpkg/import_cargo.h tools/cfpkg/import_pyproject.h \
                    tools/cfpkg/import_requirements.h tools/cfpkg/kernel.h src/lsp/json.h
 CFPKG_SELFTEST  := build/cfpkg_selftest
+# Windows-hosted C/x86 kernel toolchain: cross-compile the compiler and cfpkg
+# with CFabric itself, then run them under Wine on Windows.  Other frontends
+# and checked C remain host-only for now.
+WIN_HOST_EXCLUDE := src/frontend/ada/% src/frontend/cpp/% src/frontend/chapel/% \
+                    src/frontend/fab/% src/frontend/vala/% src/frontend/v/% src/frontend/ts/% \
+                    src/frontend/qasm/% \
+                    src/frontend/ruby/% src/frontend/lua/% src/frontend/tforth/% \
+                    src/frontend/lisp/% src/frontend/swift/% src/frontend/rust/% \
+                    src/frontend/python/% src/frontend/holyc/% src/frontend/cfperl/% \
+                    src/frontend/c/c_checked.c src/ir/checked.c src/micro/% \
+                    src/frontend/wrenvm/% third_party/%
+WIN_HOST_SRCS := $(filter-out $(WIN_HOST_EXCLUDE),$(CLI_SRCS))
+WIN_HOST_CFLAGS := -DCF_RT_HTTP=$(CF_RT_HTTP) --arch=x64 --target=x86_64-windows \
+                   --grow-buffers -std=c99 -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch \
+                   -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude \
+                   -DCF_WIN_HOST_MSVCRT=1 \
+                   -DCF_FRONTEND_ADA=0 -DCF_FRONTEND_C=1 -DCF_FRONTEND_CHAPEL=0 \
+                   -DCF_FRONTEND_FAB=0 -DCF_FRONTEND_VALA=0 -DCF_FRONTEND_V=0 \
+                   -DCF_FRONTEND_RUBY=0 -DCF_FRONTEND_LUA=0 -DCF_FRONTEND_TS=0 \
+                   -DCF_FRONTEND_TYPED_FORTH=0 -DCF_FRONTEND_LISP=0 -DCF_FRONTEND_HOLYC=0 \
+                   -DCF_FRONTEND_SWIFT=0 -DCF_FRONTEND_CFPERL=0 -DCF_FRONTEND_RUST=0 \
+                   -DCF_FRONTEND_PYTHON=0 -DCF_FRONTEND_CPP=0 -DCF_FRONTEND_QASM=0 \
+                   -DCF_LEGACY_MICRO=0 -DCF_FRONTEND_CHECKED_C=0
+WIN_CFPKG_FLAGS := --arch=x64 --target=x86_64-windows --grow-buffers \
+                   -DCF_RT_HTTP=$(CF_RT_HTTP) -std=c99 -Itools/cfpkg -Itools/cfpkg/.. \
+                   -Isrc -Isrc/lsp
+WINDOWS_HOST_DIR ?= build/windows-host
+WIN_HOST_CFABRIC := $(WINDOWS_HOST_DIR)/cfabric.exe
+WIN_HOST_CFPKG := $(WINDOWS_HOST_DIR)/cfpkg.exe
+
 
 # Keep the loader ABI independent of the release patch and minor version.
 # Match [lib].soversion in cfabric.toml.
@@ -285,6 +315,18 @@ $(SESSION_WORKERS): $(LIB_TARGET)
 
 $(CFPKG_TARGET): $(CFPKG_SRCS) $(CFPKG_HEADERS)
 	$(CC) $(CFPKG_CFLAGS) -o $@ $(CFPKG_SRCS)
+
+$(WINDOWS_HOST_DIR):
+	mkdir -p $@
+
+$(WIN_HOST_CFABRIC): $(TARGET) $(WIN_HOST_SRCS) | $(WINDOWS_HOST_DIR)
+	CF_WIN_MSVCRT=1 ./$(TARGET) $(WIN_HOST_CFLAGS) --link -o $@ $(WIN_HOST_SRCS)
+
+$(WIN_HOST_CFPKG): $(TARGET) $(CFPKG_SRCS) $(CFPKG_HEADERS) | $(WINDOWS_HOST_DIR)
+	CF_WIN_MSVCRT=1 ./$(TARGET) $(WIN_CFPKG_FLAGS) --link -o $@ $(CFPKG_SRCS)
+
+.PHONY: windows-host
+windows-host: $(WIN_HOST_CFABRIC) $(WIN_HOST_CFPKG)
 
 $(CFPKG_SELFTEST): tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c tools/cfpkg/manifest.c tools/cfpkg/sha256.c tools/cfpkg/util.c tools/cfpkg/import_requirements.c $(CFPKG_HEADERS) | build
 	$(CC) $(CFPKG_CFLAGS) -o $@ tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c tools/cfpkg/manifest.c tools/cfpkg/sha256.c tools/cfpkg/util.c tools/cfpkg/import_requirements.c
@@ -1330,6 +1372,14 @@ test-portable: all
 test-windows: all
 	python3 tests/linker/test_windows_target.py
 	python3 tests/linker/test_windows_other_targets.py
+
+# Windows-hosted compiler/cfpkg smoke test, including self-hosted relink under
+# Wine.  Set CF_WINE_KERNEL_SRC=/path/to/configured/linux to also run the full
+# kernel build from the Windows-hosted cfpkg.
+test-windows-host: windows-host
+	python3 tests/windows_host/test_windows_host.py \
+	    --cfabric $(WIN_HOST_CFABRIC) --cfpkg $(WIN_HOST_CFPKG) \
+	    --sources '$(WIN_HOST_SRCS)' --flags '$(WIN_HOST_CFLAGS)'
 
 test-macho: all
 	python3 tests/linker/test_macho_selfcontained.py

@@ -332,6 +332,8 @@ static uint32_t     s_inc_cache_used;
 static int64_t inc_mtime_ns(const struct stat *st) {
 #if defined(__APPLE__)
     return (int64_t)st->st_mtimespec.tv_sec * 1000000000 + st->st_mtimespec.tv_nsec;
+#elif defined(_WIN32)
+    return (int64_t)st->st_mtime * 1000000000LL;
 #else
     return (int64_t)st->st_mtim.tv_sec * 1000000000 + st->st_mtim.tv_nsec;
 #endif
@@ -579,7 +581,7 @@ static const char *pp_number_end(const char *p, const char *end) {
     p = digit + 1;
     while (p < end) {
         if (is_ident_char(*p) || *p == '.') p++;
-        else if (*p == '\'' && g_cf.c_std >= 23 && p + 1 < end && is_ident_char(p[1])) p++;
+        else if (*p == '\'' && g_cf.c_std == 23 && p + 1 < end && is_ident_char(p[1])) p++;
         else if ((*p == '+' || *p == '-') && strchr("eEpP", p[-1])) p++;
         else break;
     }
@@ -1138,7 +1140,7 @@ static PpInt pe_integer(PpExpr *expr) {
             cf_die(s_source_line, "integer too large in preprocessor expression");
         value = value * base + digit;
         p++;
-        if (end - p > 1 && *p == '\'' && g_cf.c_std >= 23 && hex_digit((unsigned char)p[1]) < base)
+        if (end - p > 1 && *p == '\'' && g_cf.c_std == 23 && hex_digit((unsigned char)p[1]) < base)
             p++;
     }
     if (p == digits) cf_die(s_source_line, "expected digits in preprocessor integer");
@@ -1278,7 +1280,7 @@ static PpInt pe_primary(PpExpr *expr, unsigned depth, bool evaluate) {
                 return (PpInt){evaluate && known, false};
             }
             /* After macro expansion, remaining identifiers are zero except C23 true. */
-            return (PpInt){g_cf.c_std >= 23 && cf_str_eq(name, CF_STR_LIT("true")), false};
+            return (PpInt){g_cf.c_std == 23 && cf_str_eq(name, CF_STR_LIT("true")), false};
         }
     }
     cf_die(s_source_line, "expected operand in preprocessor expression");
@@ -2625,7 +2627,7 @@ static uint16_t lookup_keyword(const char *s, size_t len) {
         if (memcmp(s, "goto", 4) == 0) return TOK_KW_GOTO;
         if (memcmp(s, "true", 4) == 0) return TOK_KW_TRUE;
         if (memcmp(s, "NULL", 4) == 0) return TOK_KW_NULL;
-        if (g_cf.c_std >= 23 && memcmp(s, "bool", 4) == 0) return TOK_KW_BOOL;
+        if (g_cf.c_std == 23 && memcmp(s, "bool", 4) == 0) return TOK_KW_BOOL;
         break;
     case 5:
         if (memcmp(s, "short", 5) == 0) return TOK_KW_SHORT;
@@ -2651,7 +2653,7 @@ static uint16_t lookup_keyword(const char *s, size_t len) {
     case 7:
         if (memcmp(s, "_Atomic", 7) == 0) return TOK_KW_ATOMIC;
         if (memcmp(s, "typedef", 7) == 0) return TOK_KW_TYPEDEF;
-        if (g_cf.c_std >= 23) {
+        if (g_cf.c_std == 23) {
             if (memcmp(s, "alignof", 7) == 0) return TOK_KW_ALIGNOF;
             if (memcmp(s, "alignas", 7) == 0) return TOK_KW_ALIGNAS;
             if (memcmp(s, "nullptr", 7) == 0) return TOK_KW_NULL;
@@ -3410,18 +3412,18 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__x86_64__", "1");
     }
 
-    /* lib_mode compiles (link_api run_link, the cf_compile API) target the
-     * host by construction but strip CLI_HOSTED* from cli_flags, so they
-     * need the host macros too -- otherwise hosted sources lose e.g.
-     * __linux__ and everything guarded by it (CF_HOSTED_POSIX in main.c). */
+    /* Hosted compilations (including a Windows-hosted compiler targeting
+     * Linux for the kernel build) identify the target OS to the preprocessor.
+     * lib_mode strips CLI_HOSTED* from cli_flags but still needs these for
+     * sources guarded by __linux__/__APPLE__. */
     if ((g_cf.analysis_only || g_cf.lib_mode || (g_cf.cli_flags & CLI_HOSTED)) &&
-        g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS) {
-#if defined(__linux__)
-        DEFINE_MACRO("__linux__", "1");
-#elif defined(__APPLE__)
-        DEFINE_MACRO("__APPLE__", "1");
-        DEFINE_MACRO("__MACH__", "1");
-#endif
+        g_cf.target_arch == HOST_ARCH) {
+        if (g_cf.target_os == CF_OS_LINUX) {
+            DEFINE_MACRO("__linux__", "1");
+        } else if (g_cf.target_os == CF_OS_DARWIN) {
+            DEFINE_MACRO("__APPLE__", "1");
+            DEFINE_MACRO("__MACH__", "1");
+        }
     }
     if (use_cli_defines) {
         for (uint32_t i = 0; i < g_cf.cli_undef_count; i++)

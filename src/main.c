@@ -83,7 +83,7 @@ static CfLanguage input_language(const char *path) {
 #include <sys/stat.h>
 #include "binopt/binopt.h"
 
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
 #define CF_HOSTED_POSIX 1
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -93,6 +93,24 @@ static CfLanguage input_language(const char *path) {
 #include <sys/wait.h>
 
 extern char **environ;
+#endif
+
+static bool g_self_contained_shared;
+static bool g_windows_dll;
+#ifndef CF_HOSTED_POSIX
+static bool uses_macho_objects(void) { return false; }
+static bool self_contained_macho_exe(void) { return false; }
+static bool self_contained_macho_x64_exe(void) { return false; }
+static bool self_contained_elf_target(void) { return false; }
+static bool self_contained_elf_arm64_exe(void) { return false; }
+static bool self_contained_elf_rv64_exe(void) { return false; }
+static bool self_contained_elf_x64_exe(void) { return false; }
+static bool self_contained_elf_x86_exe(void) { return false; }
+static bool self_contained_elf32_exe(void) { return false; }
+static bool elf32_arch(void) { return false; }
+static bool native_object_target(void) { return false; }
+static bool native_link_target(void) { return false; }
+static char *native_gc_flag(void) { return (char *)0; }
 #endif
 
 static bool path_ends_with(const char *path, const char *suffix) {
@@ -1393,9 +1411,18 @@ static void apply_target_triple(const char *triple) {
 }
 
 static bool same_file(const char *input, const char *output) {
+#ifdef _WIN32
+    /* Windows _stat64 leaves st_ino/st_dev zero for ordinary files, so
+     * compare canonical paths case-insensitively instead. */
+    char a[PATH_MAX], b[PATH_MAX];
+    const char *ra = realpath(input, a);
+    const char *rb = realpath(output, b);
+    return ra && rb && _stricmp(ra, rb) == 0;
+#else
     struct stat src, dst;
     return stat(input, &src) == 0 && stat(output, &dst) == 0 &&
            src.st_dev == dst.st_dev && src.st_ino == dst.st_ino;
+#endif
 }
 
 #if CF_FRONTEND_CHAPEL
@@ -1421,9 +1448,6 @@ static bool uses_macho_objects(void) {
 #endif
     return g_os_sel == OS_SEL_MACOS || g_os_sel == OS_SEL_IOS;
 }
-
-static bool g_self_contained_shared;
-static bool g_windows_dll;
 
 static bool self_contained_macho_exe(void) {
     return uses_macho_objects() && g_os_sel != OS_SEL_IOS &&
@@ -5250,7 +5274,8 @@ static int run_cli(int argc, char **argv) {
         bool win_dll_src = shared && native_inputs && native_count == 1 && !link_mode &&
                            !(g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) &&
                            input_language(native_inputs[0]) == CF_LANG_C;
-        if ((shared || native_inputs) && !win_dll_src && !(link_mode && shared))
+        if (!preprocess_only && (shared || native_inputs) && !win_dll_src &&
+            !(link_mode && shared))
             cf_die(0, "Windows DLL/shared-library output requires one C source or --link");
         if (g_cf.cli_flags & (CLI_BARE_METAL | CLI_VERILOG) ||
             g_cf.target_arch == ARCH_WASM || g_cf.target_arch == ARCH_CUDA ||

@@ -22,6 +22,11 @@ static int alloc_temp_int_slot(void);
 static uint16_t complex_negate(CType elem, uint16_t value);
 static ExprVal complex_increment(LVal lv, bool subtract, bool updated);
 
+/* Set by unary `*` when its operand was a function pointer designator
+ * rather than an array/pointer-to-function-pointer object.  sizeof/typeof use
+ * this to report the unevaluated function type without mis-typing `*array`. */
+static bool s_deref_fn_designator;
+
 static uint8_t volatile_mem_aux(CType type) {
     return cf_volatile_qualified(type) ? MEM_AUX_VOLATILE : 0;
 }
@@ -4313,11 +4318,13 @@ static CType synth_unevaluated_operand_type(void) {
     CType ty;
     uint16_t operand = peek_kind();
     if (parens && !paren_group_is_lvalue(cf_token_pos - 1) && !is_compound_literal(cf_token_pos)) {
+        s_deref_fn_designator = false;
         ty = synth_expr().type;
         /* A bare function designator has function type, not pointer type;
          * likewise `*fp` where fp is a function pointer: the decay-back in
          * synth_unary's STAR case must not leak into typeof's result. */
-        if ((operand == TOK_IDENT || operand == TOK_STAR) && ty.fn_sig && ty.ptr_depth == 1)
+        if ((operand == TOK_IDENT || (operand == TOK_STAR && s_deref_fn_designator)) &&
+            ty.fn_sig && ty.ptr_depth == 1)
             ty.ptr_depth = 0;
     } else if (operand == TOK_IDENT && tok_is_ident_eq(cur_tok(), CF_STR_LIT("_Generic"))) {
         ty = synth_unary(NULL).type;
@@ -4325,8 +4332,10 @@ static CType synth_unevaluated_operand_type(void) {
                operand == TOK_PLUS || operand == TOK_MINUS || operand == TOK_BANG ||
                operand == TOK_TILDE || operand == TOK_INC || operand == TOK_DEC ||
                operand == TOK_KW_SIZEOF || operand == TOK_KW_ALIGNOF) {
+        s_deref_fn_designator = false;
         ty = synth_unary(NULL).type;
-        if (operand == TOK_STAR && ty.fn_sig && ty.ptr_depth == 1) ty.ptr_depth = 0;
+        if (operand == TOK_STAR && s_deref_fn_designator && ty.fn_sig && ty.ptr_depth == 1)
+            ty.ptr_depth = 0;
     } else {
         LVal lv;
         ExprVal ev = synth_postfix(&lv, false);
@@ -4795,12 +4804,15 @@ static ExprVal synth_unary(LVal *assignment) {
         cf_token_pos++;
         ExprVal p = synth_unary(NULL);
         if (assignment && is_assign_op(peek_kind())) {
+            s_deref_fn_designator = false;
             *assignment = (LVal){LV_MEM, 0, p.wire, WIRE_NONE, 0, 0, cf_deref_type(p.type)};
             return (ExprVal){0};
         }
         if (p.type.fn_sig > 0 && p.type.ptr_depth == 1 && !p.type.is_array) {
+            s_deref_fn_designator = true;
             return p; /* A function designator decays back to the same pointer. */
         }
+        s_deref_fn_designator = false;
         CType dt = cf_deref_type(p.type);
         if (dt.is_array && !dt.ptr_to_arr) {
             ExprVal r = { p.wire, dt };

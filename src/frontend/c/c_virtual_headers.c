@@ -125,7 +125,8 @@ enum {
     VH_TERMIOS = 31, VH_RESOURCE, VH_SOCKET, VH_INET, VH_ARPA_INET, VH_UNIX, VH_IOCTL, VH_GRP,
     VH_NETDB, VH_NET_IF, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
     VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT,
-    VH_COMPLEX, VH_CRT_EXTERNS, VH_PROCESS, VH_IO, VH_DIRENT, VH_FNMATCH, VH_GLOB, VH_SYSEXITS, VH_COUNT
+    VH_COMPLEX, VH_CRT_EXTERNS, VH_PROCESS, VH_IO, VH_DIRENT, VH_FNMATCH, VH_GLOB, VH_SYSEXITS,
+    VH_UNISTD, VH_MMAN, VH_DLFCN, VH_SETJMP, VH_STRINGS, VH_PTHREAD, VH_SIGNAL, VH_COUNT
 };
 static uint8_t  s_vhdr_seen[VH_COUNT]; /* prevent duplicate virtual header injection */
 static void     emit_extra_math_decls(void);
@@ -1027,6 +1028,9 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("LONG_MIN",   "(-2147483647L - 1)");
             DEFINE_MACRO("LONG_MAX",   "2147483647L");
             DEFINE_MACRO("ULONG_MAX",  "4294967295UL");
+            DEFINE_MACRO("LLONG_MIN",  "(-9223372036854775807LL - 1)");
+            DEFINE_MACRO("LLONG_MAX",  "9223372036854775807LL");
+            DEFINE_MACRO("ULLONG_MAX", "18446744073709551615ULL");
             DEFINE_MACRO("SIZE_MAX",   "18446744073709551615ULL");
             DEFINE_MACRO("PTRDIFF_MIN", "(-9223372036854775807LL - 1)");
             DEFINE_MACRO("PTRDIFF_MAX", "9223372036854775807LL");
@@ -1034,6 +1038,8 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("WCHAR_MAX", "65535");
             DEFINE_MACRO("WINT_MIN",  "0");
             DEFINE_MACRO("WINT_MAX",  "65535");
+            DEFINE_MACRO("PATH_MAX",  "4096");
+            DEFINE_MACRO("NAME_MAX",  "255");
             cf_pp_emit_str("typedef long long intmax_t;\n"
                            "typedef unsigned long long uintmax_t;\n");
             const CfStr value = CF_STR_LIT("n");
@@ -1053,19 +1059,23 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
     if (cf_str_eq(hdr, CF_STR_LIT("inttypes.h"))) {
         if (!s_vhdr_seen[21]) {
             s_vhdr_seen[21] = 1;
-            DEFINE_MACRO("PRId8", "\"d\"");   DEFINE_MACRO("PRIi8", "\"i\"");
+            DEFINE_MACRO("PRId8", "\"d\"");   DEFINE_MACRO("PRIi8", "\"i\""); DEFINE_MACRO("PRIo8", "\"o\"");
             DEFINE_MACRO("PRIu8", "\"u\"");   DEFINE_MACRO("PRIx8", "\"x\"");
-            DEFINE_MACRO("PRIX8", "\"X\"");   DEFINE_MACRO("PRId16", "\"d\"");
+            DEFINE_MACRO("PRIX8", "\"X\"");   DEFINE_MACRO("PRIo16", "\"o\""); DEFINE_MACRO("PRId16", "\"d\"");
             DEFINE_MACRO("PRIi16", "\"i\"");  DEFINE_MACRO("PRIu16", "\"u\"");
             DEFINE_MACRO("PRIx16", "\"x\"");  DEFINE_MACRO("PRIX16", "\"X\"");
-            DEFINE_MACRO("PRId32", "\"d\"");  DEFINE_MACRO("PRIi32", "\"i\"");
+            DEFINE_MACRO("PRId32", "\"d\"");  DEFINE_MACRO("PRIi32", "\"i\""); DEFINE_MACRO("PRIo32", "\"o\"");
             DEFINE_MACRO("PRIu32", "\"u\"");  DEFINE_MACRO("PRIx32", "\"x\"");
             DEFINE_MACRO("PRIX32", "\"X\"");  DEFINE_MACRO("PRId64", "\"lld\"");
-            DEFINE_MACRO("PRIi64", "\"lli\""); DEFINE_MACRO("PRIu64", "\"llu\"");
+            DEFINE_MACRO("PRIi64", "\"lli\""); DEFINE_MACRO("PRIo64", "\"llo\""); DEFINE_MACRO("PRIu64", "\"llu\"");
             DEFINE_MACRO("PRIx64", "\"llx\""); DEFINE_MACRO("PRIX64", "\"llX\"");
-            DEFINE_MACRO("PRIdPTR", "\"lld\""); DEFINE_MACRO("PRIuPTR", "\"llu\"");
-            DEFINE_MACRO("PRIxPTR", "\"llx\""); DEFINE_MACRO("PRIdMAX", "\"lld\"");
-            DEFINE_MACRO("PRIuMAX", "\"llu\""); DEFINE_MACRO("PRIxMAX", "\"llx\"");
+            DEFINE_MACRO("PRIi64", "\"lli\""); DEFINE_MACRO("PRIo64", "\"llo\"");
+            DEFINE_MACRO("PRIdPTR", "\"lld\""); DEFINE_MACRO("PRIiPTR", "\"lli\"");
+            DEFINE_MACRO("PRIoPTR", "\"llo\""); DEFINE_MACRO("PRIuPTR", "\"llu\"");
+            DEFINE_MACRO("PRIxPTR", "\"llx\""); DEFINE_MACRO("PRIXPTR", "\"llX\"");
+            DEFINE_MACRO("PRIdMAX", "\"lld\""); DEFINE_MACRO("PRIiMAX", "\"lli\"");
+            DEFINE_MACRO("PRIoMAX", "\"llo\""); DEFINE_MACRO("PRIuMAX", "\"llu\"");
+            DEFINE_MACRO("PRIxMAX", "\"llx\""); DEFINE_MACRO("PRIXMAX", "\"llX\"");
         }
         return true;
     }
@@ -1081,19 +1091,29 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("SEEK_SET", "0");
             DEFINE_MACRO("SEEK_CUR", "1");
             DEFINE_MACRO("SEEK_END", "2");
-            DEFINE_MACRO("stdin",  "(__acrt_iob_func(0))");
-            DEFINE_MACRO("stdout", "(__acrt_iob_func(1))");
-            DEFINE_MACRO("stderr", "(__acrt_iob_func(2))");
+            const char *win_msvcrt = getenv("CF_WIN_MSVCRT");
+            if (win_msvcrt && *win_msvcrt && strcmp(win_msvcrt, "0") != 0) {
+                /* Link against Wine-compatible msvcrt.dll stdio: its three
+                 * FILE structures are adjacent and 48 bytes each on x64. */
+                DEFINE_MACRO("stdin",  "((FILE *)(__iob_func() + 48 * 0))");
+                DEFINE_MACRO("stdout", "((FILE *)(__iob_func() + 48 * 1))");
+                DEFINE_MACRO("stderr", "((FILE *)(__iob_func() + 48 * 2))");
+                cf_pp_emit_str("typedef void FILE;\nextern char *__iob_func(void);\n");
+            } else {
+                DEFINE_MACRO("stdin",  "(__acrt_iob_func(0))");
+                DEFINE_MACRO("stdout", "(__acrt_iob_func(1))");
+                DEFINE_MACRO("stderr", "(__acrt_iob_func(2))");
+                cf_pp_emit_str("typedef void FILE;\nextern FILE *__acrt_iob_func(unsigned);\n");
+            }
             DEFINE_MACRO("fileno", "_fileno");
             DEFINE_MACRO("fdopen", "_fdopen");
             cf_pp_emit_str(
-                "typedef void FILE;\n"
-                "extern FILE *__acrt_iob_func(unsigned);\n"
                 "extern int printf(const char *, ...);\n"
                 "extern int fprintf(FILE *, const char *, ...);\n"
                 "extern int snprintf(char *, size_t, const char *, ...);\n"
                 "extern int sprintf(char *, const char *, ...);\n"
                 "extern int vsnprintf(char *, size_t, const char *, __builtin_va_list);\n"
+                "extern int vdprintf(int, const char *, __builtin_va_list);\n"
                 "extern int vfprintf(FILE *, const char *, __builtin_va_list);\n"
                 "extern int vprintf(const char *, __builtin_va_list);\n"
                 "extern int puts(const char *);\n"
@@ -1125,6 +1145,7 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern void perror(const char *);\n"
                 "extern int sscanf(const char *, const char *, ...);\n"
                 "extern int fscanf(FILE *, const char *, ...);\n"
+                "extern long long getline(char **, size_t *, FILE *);\n"
                 "extern FILE *tmpfile(void);\n"
                 "extern char *tmpnam(char *);\n");
         }
@@ -1154,6 +1175,7 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern unsigned long long strtoull(const char *, char **, int);\n"
                 "extern float strtof(const char *, char **);\n"
                 "extern double strtod(const char *, char **);\n"
+                "extern long double strtold(const char *, char **);\n"
                 "extern void exit(int);\n"
                 "extern void _exit(int);\n"
                 "extern int atexit(void (*)(void));\n"
@@ -1166,6 +1188,9 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern void qsort(void *, size_t, size_t, int (*)(const void *, const void *));\n"
                 "extern void *bsearch(const void *, const void *, size_t, size_t, int (*)(const void *, const void *));\n"
                 "extern int _putenv_s(const char *, const char *);\n"
+                "extern int setenv(const char *, const char *, int);\n"
+                "extern int unsetenv(const char *);\n"
+                "extern char *realpath(const char *, char *);\n"
                 "extern char *_dupenv_s(char **, size_t *, const char *);\n");
         }
         return true;
@@ -1213,7 +1238,14 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("ENOENT", "2");
             DEFINE_MACRO("EINTR", "4");
             DEFINE_MACRO("EIO", "5");
+            DEFINE_MACRO("ENOEXEC", "8");
             DEFINE_MACRO("EBADF", "9");
+            DEFINE_MACRO("ECHILD", "10");
+            DEFINE_MACRO("EBUSY", "16");
+            DEFINE_MACRO("ENOTTY", "25");
+            DEFINE_MACRO("EPIPE", "32");
+            DEFINE_MACRO("ENAMETOOLONG", "38");
+            DEFINE_MACRO("ENOTEMPTY", "41");
             DEFINE_MACRO("EAGAIN", "11");
             DEFINE_MACRO("ENOMEM", "12");
             DEFINE_MACRO("EACCES", "13");
@@ -1269,12 +1301,16 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "            int tm_mon; int tm_year; int tm_wday; int tm_yday;\n"
                 "            int tm_isdst; };\n"
                 "extern int timespec_get(struct timespec *, int);\n"
+                "extern int clock_gettime(int, struct timespec *);\n"
+                "extern int nanosleep(const struct timespec *, struct timespec *);\n"
                 "extern time_t time(time_t *);\n"
                 "extern clock_t clock(void);\n"
                 "extern double difftime(time_t, time_t);\n"
                 "extern time_t mktime(struct tm *);\n"
                 "extern struct tm *gmtime(const time_t *);\n"
                 "extern struct tm *localtime(const time_t *);\n"
+                "extern struct tm *gmtime_r(const time_t *, struct tm *);\n"
+                "extern int gmtime_s(struct tm *, const long long *);\n"
                 "extern size_t strftime(char *, size_t, const char *, const struct tm *);\n"
                 "extern char *asctime(const struct tm *);\n"
                 "extern char *ctime(const time_t *);\n");
@@ -1331,7 +1367,10 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern float roundf(float);\n"
                 "extern float sinf(float);\n"
                 "extern float cosf(float);\n"
-                "extern float powf(float, float);\n");
+                "extern float powf(float, float);\n"
+                "extern long double fabsl(long double);\n"
+                "extern long double frexpl(long double, int *);\n"
+                "extern long double ldexpl(long double, int);\n");
             emit_extra_math_decls();
         }
         return true;
@@ -1381,7 +1420,11 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("O_EXCL",   "1024");
             DEFINE_MACRO("O_BINARY", "32768");
             DEFINE_MACRO("O_TEXT",   "16384");
-            cf_pp_emit_str("extern int _open(const char *, int, ...);\n"
+            DEFINE_MACRO("O_CLOEXEC", "0");
+            DEFINE_MACRO("O_NOFOLLOW", "0");
+            DEFINE_MACRO("O_DIRECTORY", "65536");
+            cf_pp_emit_str("extern int openat(int, const char *, int, ...);\n"
+                           "extern int _open(const char *, int, ...);\n"
                            "extern int _close(int);\n"
                            "extern int _read(int, void *, unsigned int);\n"
                            "extern int _write(int, const void *, unsigned int);\n"
@@ -1441,9 +1484,13 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
     if (cf_str_eq(hdr, CF_STR_LIT("process.h"))) {
         if (!s_vhdr_seen[VH_PROCESS]) {
             s_vhdr_seen[VH_PROCESS] = 1;
-            DEFINE_MACRO("P_WAIT", "1");
-            DEFINE_MACRO("P_NOWAIT", "2");
-            DEFINE_MACRO("P_OVERLAY", "3");
+            DEFINE_MACRO("P_WAIT", "0");
+            DEFINE_MACRO("P_NOWAIT", "1");
+            DEFINE_MACRO("P_OVERLAY", "2");
+            DEFINE_MACRO("_P_WAIT", "0");
+            DEFINE_MACRO("_P_NOWAIT", "1");
+            DEFINE_MACRO("_P_OVERLAY", "2");
+            DEFINE_MACRO("_P_NOWAITO", "3");
             cf_pp_emit_str("typedef long long intptr_t;\n"
                            "extern int _getpid(void);\n"
                            "extern char *_getcwd(char *, int);\n"
@@ -1481,6 +1528,7 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                            "extern int _close(int);\n"
                            "extern int _read(int, void *, unsigned int);\n"
                            "extern int _write(int, const void *, unsigned int);\n"
+                           "extern int _isatty(int);\n"
                            "extern int _setmode(int, int);\n"
                            "extern int _chdir(const char *);\n"
                            "extern char *_getcwd(char *, int);\n"
@@ -1528,6 +1576,209 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                            "glob_t *);\n"
                            "extern void globfree(glob_t *);\n");
         }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("setjmp.h"))) {
+        if (!s_vhdr_seen[VH_SETJMP]) {
+            s_vhdr_seen[VH_SETJMP] = 1;
+            /* UCRT x64 jmp_buf is 256 bytes; use an array type so the
+             * standard call `setjmp(buf)` decays to the pointer argument. */
+            cf_pp_emit_str(
+                "typedef struct __attribute__((aligned(16))) {\n"
+                "    unsigned long long __d[32];\n"
+                "} jmp_buf[1];\n"
+                "extern int setjmp(jmp_buf);\n"
+                "extern void longjmp(jmp_buf, int);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("strings.h"))) {
+        if (!s_vhdr_seen[VH_STRINGS]) {
+            s_vhdr_seen[VH_STRINGS] = 1;
+            DEFINE_MACRO("strcasecmp", "_stricmp");
+            DEFINE_MACRO("strncasecmp", "_strnicmp");
+            cf_pp_emit_str("extern int _stricmp(const char *, const char *);\n"
+                           "extern int _strnicmp(const char *, const char *, size_t);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("unistd.h"))) {
+        if (!s_vhdr_seen[VH_UNISTD]) {
+            s_vhdr_seen[VH_UNISTD] = 1;
+            DEFINE_MACRO("STDIN_FILENO", "0");
+            DEFINE_MACRO("STDOUT_FILENO", "1");
+            DEFINE_MACRO("STDERR_FILENO", "2");
+            DEFINE_MACRO("F_OK", "0");
+            DEFINE_MACRO("X_OK", "1");
+            DEFINE_MACRO("W_OK", "2");
+            DEFINE_MACRO("R_OK", "4");
+            DEFINE_MACRO("_SC_NPROCESSORS_ONLN", "84");
+            cf_pp_emit_str(
+                "typedef long long ssize_t;\n"
+                "typedef int pid_t;\n"
+                "extern ssize_t read(int, void *, size_t);\n"
+                "extern ssize_t write(int, const void *, size_t);\n"
+                "extern int close(int);\n"
+                "extern int dup(int);\n"
+                "extern int dup2(int, int);\n"
+                "extern int pipe(int *);\n"
+                "extern int open(const char *, int, ...);\n"
+                "extern int isatty(int);\n"
+                "extern int access(const char *, int);\n"
+                "extern int chdir(const char *);\n"
+                "extern char *getcwd(char *, size_t);\n"
+                "extern int unlink(const char *);\n"
+                "extern int rmdir(const char *);\n"
+                "extern int getpid(void);\n"
+                "extern pid_t fork(void);\n"
+                "extern pid_t setsid(void);\n"
+                "extern int execv(const char *, char *const *);\n"
+                "extern int execvp(const char *, char *const *);\n"
+                "extern int execl(const char *, const char *, ...);\n"
+                "extern int execlp(const char *, const char *, ...);\n"
+                "extern unsigned int alarm(unsigned int);\n"
+                "extern long sysconf(int);\n"
+                "extern int mkstemp(char *);\n"
+                "extern char *mkdtemp(char *);\n"
+                "extern char *realpath(const char *, char *);\n"
+                "extern int getopt(int, char *const *, const char *);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("sys/wait.h"))) {
+        if (!s_vhdr_seen[VH_WAIT]) {
+            s_vhdr_seen[VH_WAIT] = 1;
+            const CfStr st = CF_STR_LIT("status");
+            cf_pp_define_macro(CF_STR_LIT("WIFEXITED"), CF_STR_LIT("(((status) & 127) == 0)"), &st, 1, false, true);
+            cf_pp_define_macro(CF_STR_LIT("WEXITSTATUS"), CF_STR_LIT("(((status) >> 8) & 255)"), &st, 1, false, true);
+            cf_pp_define_macro(CF_STR_LIT("WIFSIGNALED"), CF_STR_LIT("(((signed char)(((status) & 127) + 1) >> 1) > 0)"), &st, 1, false, true);
+            cf_pp_define_macro(CF_STR_LIT("WTERMSIG"), CF_STR_LIT("((status) & 127)"), &st, 1, false, true);
+            DEFINE_MACRO("WNOHANG", "1");
+            cf_pp_emit_str("extern pid_t waitpid(pid_t, int *, int);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("sys/mman.h"))) {
+        if (!s_vhdr_seen[VH_MMAN]) {
+            s_vhdr_seen[VH_MMAN] = 1;
+            DEFINE_MACRO("PROT_NONE", "0");
+            DEFINE_MACRO("PROT_READ", "1");
+            DEFINE_MACRO("PROT_WRITE", "2");
+            DEFINE_MACRO("PROT_EXEC", "4");
+            DEFINE_MACRO("MAP_SHARED", "1");
+            DEFINE_MACRO("MAP_PRIVATE", "2");
+            DEFINE_MACRO("MAP_ANON", "32");
+            DEFINE_MACRO("MAP_ANONYMOUS", "32");
+            DEFINE_MACRO("MAP_FAILED", "((void *)-1)");
+            cf_pp_emit_str(
+                "extern void *mmap(void *, size_t, int, int, int, long long);\n"
+                "extern int munmap(void *, size_t);\n"
+                "extern int mprotect(void *, size_t, int);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("dlfcn.h"))) {
+        if (!s_vhdr_seen[VH_DLFCN]) {
+            s_vhdr_seen[VH_DLFCN] = 1;
+            DEFINE_MACRO("RTLD_LAZY", "1");
+            DEFINE_MACRO("RTLD_NOW", "2");
+            DEFINE_MACRO("RTLD_GLOBAL", "256");
+            DEFINE_MACRO("RTLD_LOCAL", "0");
+            DEFINE_MACRO("RTLD_DEFAULT", "((void *)0)");
+            cf_pp_emit_str(
+                "extern void *dlopen(const char *, int);\n"
+                "extern int dlclose(void *);\n"
+                "extern void *dlsym(void *, const char *);\n"
+                "extern char *dlerror(void);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("poll.h")) || cf_str_eq(hdr, CF_STR_LIT("sys/poll.h"))) {
+        if (!s_vhdr_seen[VH_POLL]) {
+            s_vhdr_seen[VH_POLL] = 1;
+            DEFINE_MACRO("POLLIN", "1");
+            DEFINE_MACRO("POLLOUT", "4");
+            DEFINE_MACRO("POLLERR", "8");
+            cf_pp_emit_str(
+                "typedef unsigned int nfds_t;\n"
+                "struct pollfd { int fd; short events; short revents; };\n"
+                "extern int poll(struct pollfd *, nfds_t, int);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("pthread.h"))) {
+        if (!s_vhdr_seen[VH_PTHREAD]) {
+            s_vhdr_seen[VH_PTHREAD] = 1;
+            DEFINE_MACRO("PTHREAD_MUTEX_INITIALIZER", "0");
+            DEFINE_MACRO("PTHREAD_COND_INITIALIZER", "0");
+            DEFINE_MACRO("PTHREAD_ONCE_INIT", "0");
+            cf_pp_emit_str(
+                "typedef unsigned long pthread_t;\n"
+                "typedef int pthread_mutex_t;\n"
+                "typedef int pthread_mutexattr_t;\n"
+                "typedef int pthread_cond_t;\n"
+                "typedef int pthread_condattr_t;\n"
+                "typedef int pthread_rwlock_t;\n"
+                "typedef int pthread_rwlockattr_t;\n"
+                "typedef int pthread_attr_t;\n"
+                "typedef unsigned int pthread_key_t;\n"
+                "typedef int pthread_once_t;\n"
+                "extern int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);\n"
+                "extern int pthread_join(pthread_t, void **);\n"
+                "extern int pthread_detach(pthread_t);\n"
+                "extern pthread_t pthread_self(void);\n"
+                "extern int pthread_equal(pthread_t, pthread_t);\n"
+                "extern void pthread_exit(void *);\n"
+                "extern int pthread_once(pthread_once_t *, void (*)(void));\n"
+                "extern int pthread_key_create(pthread_key_t *, void (*)(void *));\n"
+                "extern int pthread_key_delete(pthread_key_t);\n"
+                "extern void *pthread_getspecific(pthread_key_t);\n"
+                "extern int pthread_setspecific(pthread_key_t, const void *);\n"
+                "extern int pthread_mutex_init(pthread_mutex_t *, const pthread_mutexattr_t *);\n"
+                "extern int pthread_mutex_destroy(pthread_mutex_t *);\n"
+                "extern int pthread_mutex_lock(pthread_mutex_t *);\n"
+                "extern int pthread_mutex_unlock(pthread_mutex_t *);\n"
+                "extern int pthread_mutex_trylock(pthread_mutex_t *);\n"
+                "extern int pthread_cond_init(pthread_cond_t *, const pthread_condattr_t *);\n"
+                "extern int pthread_cond_destroy(pthread_cond_t *);\n"
+                "extern int pthread_cond_signal(pthread_cond_t *);\n"
+                "extern int pthread_cond_broadcast(pthread_cond_t *);\n"
+                "extern int pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("signal.h"))) {
+        if (!s_vhdr_seen[VH_SIGNAL]) {
+            s_vhdr_seen[VH_SIGNAL] = 1;
+            DEFINE_MACRO("SIGKILL", "9");
+            DEFINE_MACRO("SIGTERM", "15");
+            DEFINE_MACRO("SIGINT", "2");
+            DEFINE_MACRO("SIGSEGV", "11");
+            cf_pp_emit_str(
+                "typedef void (*cf_sighandler_t)(int);\n"
+                "extern cf_sighandler_t signal(int, cf_sighandler_t);\n"
+                "extern int kill(int, int);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("spawn.h"))) {
+        if (!s_vhdr_seen[VH_SPAWN]) {
+            s_vhdr_seen[VH_SPAWN] = 1;
+            cf_pp_emit_str(
+                "typedef struct { int __dummy; } posix_spawn_file_actions_t;\n"
+                "typedef struct { int __dummy; } posix_spawnattr_t;\n"
+                "extern int posix_spawn(int *, const char *, const posix_spawn_file_actions_t *, "
+                "const posix_spawnattr_t *, char *const *, char *const *);\n"
+                "extern int posix_spawnp(int *, const char *, const posix_spawn_file_actions_t *, "
+                "const posix_spawnattr_t *, char *const *, char *const *);\n");
+        }
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("direct.h"))) {
+        cf_pp_emit_str("extern char *_getcwd(char *, int);\n");
+        return true;
+    }
+    if (cf_str_eq(hdr, CF_STR_LIT("sched.h"))) {
         return true;
     }
     return false;
@@ -1618,14 +1869,17 @@ static bool cf_pp_inject_dos_header(CfStr hdr) {
             DEFINE_MACRO("LONG_MIN", "(-2147483647L - 1)");
             DEFINE_MACRO("LONG_MAX", "2147483647L");
             DEFINE_MACRO("ULONG_MAX", "4294967295UL");
+            DEFINE_MACRO("LLONG_MIN", "(-9223372036854775807LL - 1)");
+            DEFINE_MACRO("LLONG_MAX", "9223372036854775807LL");
+            DEFINE_MACRO("ULLONG_MAX", "18446744073709551615ULL");
         }
         return true;
     }
     if (cf_str_eq(hdr, CF_STR_LIT("inttypes.h"))) {
         cf_pp_inject_virtual_header(CF_STR_LIT("stdint.h"));
-        DEFINE_MACRO("PRId8", "\"d\"");   DEFINE_MACRO("PRIi8", "\"i\"");
+        DEFINE_MACRO("PRId8", "\"d\"");   DEFINE_MACRO("PRIi8", "\"i\""); DEFINE_MACRO("PRIo8", "\"o\"");
         DEFINE_MACRO("PRIu8", "\"u\"");   DEFINE_MACRO("PRIx8", "\"x\"");
-        DEFINE_MACRO("PRId16", "\"d\"");  DEFINE_MACRO("PRIi16", "\"i\"");
+        DEFINE_MACRO("PRIo16", "\"o\""); DEFINE_MACRO("PRId16", "\"d\"");  DEFINE_MACRO("PRIi16", "\"i\"");
         DEFINE_MACRO("PRIu16", "\"u\"");  DEFINE_MACRO("PRIx16", "\"x\"");
         DEFINE_MACRO("PRId32", "\"ld\""); DEFINE_MACRO("PRIi32", "\"li\"");
         DEFINE_MACRO("PRIu32", "\"lu\""); DEFINE_MACRO("PRIx32", "\"lx\"");
@@ -2165,6 +2419,9 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_MACRO("LONG_MIN",   "(-9223372036854775807L - 1)");
             DEFINE_MACRO("LONG_MAX",   "9223372036854775807L");
             DEFINE_MACRO("ULONG_MAX",  "18446744073709551615UL");
+            DEFINE_MACRO("LLONG_MIN",  "(-9223372036854775807LL - 1)");
+            DEFINE_MACRO("LLONG_MAX",  "9223372036854775807LL");
+            DEFINE_MACRO("ULLONG_MAX", "18446744073709551615ULL");
             DEFINE_MACRO("SIZE_MAX",   "18446744073709551615ULL");
             if (cf_target_int16()) {
                 /* ILP16: 16-bit int and pointers, 32-bit long. */
