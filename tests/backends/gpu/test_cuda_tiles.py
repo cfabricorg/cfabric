@@ -861,9 +861,34 @@ def chapel_tuning(tmp, gpu):
     print('Chapel device-specific tuning, cached launches and format checks passed')
 
 
+def chapel_layout_cli():
+    cmd = [sys.executable, ROOT/'bench/chapel_cuda_fusion.py', '--rows', '16', '--cols', '32',
+           '--weight-uses', '1', '32', '--runs', '2', '--repeats', '2']
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    assert not result.returncode, result.stderr[-500:]
+    rows = list(csv.DictReader(result.stdout.splitlines()))
+    assert [(r['run'], r['activation'], r['weight_uses']) for r in rows] == [
+        (run, kind, n) for run in ('1', '2') for kind in ('RELU', 'SILU') for n in ('1', '32')]
+    for first, second in zip(rows[::2], rows[1::2]):
+        samples = {}
+        for name in ('row_major_fused', 'row_major_separate', 'packed_fused', 'packed_separate', 'pack'):
+            keys = [f'{name}_ns{i}' for i in range(7)]
+            assert all(first[k] == second[k] for k in keys)
+            samples[name] = [int(first[k]) for k in keys]
+        for row in (first, second):
+            n = int(row['weight_uses'])
+            a = samples['row_major_'+row['row_major_schedule']]
+            b = samples['packed_'+row['packed_schedule']]
+            wins = sum(n*r > fee+n*p for r, p, fee in zip(a, b, samples['pack']))
+            assert int(row['packed_wins']) == wins
+            assert (row['layout'] == 'packed') == (0 < int(row['min_packed_uses'] or 0) <= n)
+            assert row['schedule'] == row[row['layout']+'_schedule']
+
+
 def chapel_fusion_tuning(tmp, gpu):
     if not gpu or gpu.sm < 80:
         return
+    chapel_layout_cli()
     rows, batch = 67, 11
     for cols, layout, fmt, kind, add_bias, add_skip in [
             (32, 'row_major', 'BF16', 'RELU', True, True),
