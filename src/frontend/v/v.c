@@ -13894,6 +13894,7 @@ static VType path_value_type(VParser *p, VType type, VLexer *path, bool read) {
             type = record_of(type)->fields[0].type;
             v_advance(path);
         } else if (path->token.kind == '[') {
+            if (read && path->newline_before) break;
             VType array = array_pointer_target(type);
             if (read && array) type = array;
             VType map = map_pointer_target(type);
@@ -21577,7 +21578,7 @@ suffix:
     }
     if (result_type(type) && kind(p) == V_OR_BLOCK) type = result_payload_type(type);
     if (static_infix(kind(p)) && !(kind(p) == '+' && type == VT_STRING)) {
-        type = infer_infix_result(p, &p->lex, 1, 0, (VNumericOperand){.type = type}).type;
+        type = infer_infix_result(p, &p->lex, 1, 0, (VNumericOperand){.type = type}, value->expression.indent).type;
         if (!type) cf_die(name.line, "V: cannot infer constant initializer type");
     }
 inferred:
