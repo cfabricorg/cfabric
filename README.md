@@ -6,10 +6,10 @@
 Verilog-2001 FPGA HLS toolchain.**
 
 CFabric compiles C99 (plus Ada, Chapel, Fab, HolyC, Rust, Vala, V, Python,
-TypeScript and other frontends) through a **zero-`malloc` flat 16-byte circuit
-netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows
-PE32+/COFF), WebAssembly, bare-metal images, ELF64 objects, or synthesizable
-Verilog-2001 RTL.
+TypeScript, Swift, C++, Objective-C, CFPerl and other frontends) through a
+**zero-`malloc` flat 16-byte circuit netlist IR** into native machine code
+(ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly,
+bare-metal images, ELF64 objects, or synthesizable Verilog-2001 RTL.
 
 ![CFabric running the Game Boy emulator, the 1987 Juggler raytracer, and the TIGR rasteriser](docs/images/hero.png)
 
@@ -49,8 +49,9 @@ Graham's 1987 Juggler, and the TIGR rasteriser.*
   source language: [`docs/architecture.md`](docs/architecture.md) ·
   [`docs/fpga-hls.md`](docs/fpga-hls.md) ·
   [C99 (ISO/IEC 9899:1999)](https://www.iso.org/standard/29237.html)
-- **Every other frontend** (Ada, Fab, HolyC, Rust, Vala, V, Python, TypeScript,
-  Ruby, Lua, Lisp, DYNAMO, Wren, Typed Forth and the micro-languages):
+- **Every other frontend** (Ada, C++, Objective-C, Swift, CFPerl, Fab, HolyC,
+  Rust, Vala, V, Python, TypeScript, Ruby, Lua, Lisp, DYNAMO, Wren, Typed
+  Forth, assembly and the micro-languages):
   [`doc/languages.md`](doc/languages.md)
 
 ## Quick start

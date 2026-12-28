@@ -8,8 +8,11 @@ The README links here instead of inlining the whole table.
 | Frontend | Status | Extensions / `--lang` | Scope & Role |
 | :--- | :--- | :--- | :--- |
 | **C99 + `libc` FFI** | **Mature (Primary)** | `.c`, `.h` / `--lang=c` | Full C99 compiler, micro-JIT, and primary `--verilog` HLS frontend. |
+| **C++** | **Experimental** | `.cpp`, `.cc`, `.cxx` / `--lang=cpp` | Direct netlist-IR frontend with a self-hosted mini-STL (`iostream`, `std::vector`), classes/virtuals, inheritance, templates, exceptions, namespaces, lambdas and C++17/20/23 slices; JIT, native executables and objects. [Guide](../docs/cpp.md) · [Examples](../examples/cpp/) |
 | **Ada** | **Experimental** | `.adb`, `.ads`, `.ada` / `--lang=ada` | Protected objects, guarded entries, tasks and scalar programs. [Guide](../docs/ada.md) · [Mailbox](../examples/ada/mailbox.adb) |
 | **Objective-C** | **Experimental** | `.m`, `.objc` / `--lang=objc` | macOS Clang integration, native JIT subset and mixed Swift/C linking. [Guide](../docs/objc.md) · [Examples](../examples/objc/) |
+| **Swift** | **Experimental** | `.swift` / `--lang=swift` | Direct netlist-IR frontend for a Swift 6 subset: functions, structs/classes, generics, protocols, enums with payloads, optionals, dictionaries, ObjC/Foundation interop, multi-file compilation, JIT/native/`--verilog`. [Guide](../docs/swift.md) · [Examples](../examples/swift/) |
+| **Assembly** | **Experimental** | `.s` / `--lang=asm` | In-process encoder for ARM64, x86-64 and RV64 assembly (text labels, straight-line routines, exported symbols), also used for C inline assembly. [Guide](../docs/assembly.md) · [Examples](../examples/asm/) |
 | **HolyC** | **Experimental** | `.HC`, `.hc`, `.holyc` / `--lang=holyc` | TempleOS-style core (`-std=holyc`) and [holyc-lang](https://github.com/Jamesbarford/holyc-lang) extensions (`-std=holyc-lang`, default), with direct IR generation, host-JIT `#exe` and native assembly. [Guide](../docs/holyc.md) · [Examples](../examples/holyc/) |
 | **Chapel** | **Experimental** | `.chpl` / `--lang=chapel` | Typed numerical subset, strided input views, `forall`, reductions and CUDA/MLX projections. [Guide](../docs/chapel.md) · [Examples](../examples/chapel/) |
 | **Fab** | **Stable** | `.fab` / `--lang=fab` | Indentation-based systems & HLS language lowering through the C frontend. |
