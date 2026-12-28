@@ -150,7 +150,7 @@ static bool part_owned_fn(const RsFn *fn, size_t index) {
     if (s_rust_part_count <= 1) return false;
     if (fn->type_param_count > 0) return false;
     if (fn->emitted_generic_copy) return false;
-    if (fn->name_len >= 12 && memcmp(fn->name, "_rs_closure_", 12) == 0)
+    if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
         return false;
     return (int)(index % (size_t)s_rust_part_count) == s_rust_part_index;
 }
@@ -170,7 +170,7 @@ static bool lower_name_base_is(const char *name, size_t len,
                                const char *prefix) {
     if (!name) return false;
     size_t start = 0;
-    if (len > 5 && memcmp(name, "_rs_m", 5) == 0) {
+    if (RS_STR_PREFIX_GT(name, len, "_rs_m")) {
         for (size_t i = 5; i + 1 < len; i++) {
             if (name[i] == '_' && name[i + 1] == '_') {
                 start = i + 2;
@@ -191,7 +191,7 @@ static bool lower_name_base_is(const char *name, size_t len,
 }
 static bool lower_is_synthetic_ref_guard(const char *name, size_t len) {
     if (!name || len < 3) return false;
-    if (len >= 5 && memcmp(name, "_rs_m", 5) == 0) return false;
+    if (RS_STR_PREFIX(name, len, "_rs_m")) return false;
     return lower_name_base_is(name, len, "Ref") ||
            lower_name_base_is(name, len, "RefMut");
 }
@@ -399,8 +399,7 @@ static Layout layout(Lower *l, Type t) {
         const RsPtrDef *pd9 = &m->ptrs[t.id];
         for (size_t fi9 = 0; fi9 < m->fn_count; fi9++) {
             const RsFn *cf9 = &m->fns[fi9];
-            if (cf9->name_len < 12 ||
-                memcmp(cf9->name, "_rs_closure_", 12) != 0)
+            if (!RS_STR_PREFIX(cf9->name, cf9->name_len, "_rs_closure_"))
                 continue;
             if (!cf9->closure_cap_count ||
                 cf9->closure_cap_count > cf9->param_count)
@@ -978,6 +977,25 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
         return;
     }
     if (e->kind == RS_EXPR_INDEX) {
+        const RsExpr *ibase0 = e->u.index.base;
+        if (!e->u.index.is_range && ibase0 && ibase0->kind == RS_EXPR_VAR) {
+            Binding sb0 = l->locals[ibase0->binding];
+            if (sb0.value.type.kind == RS_TY_SLICE) {
+                Wire idx0 = expression(l, e->u.index.index).w;
+                Type el0 = element(l, sb0.value.type);
+                Wire data0;
+                if (sb0.memory)
+                    data0 = load(scalar(RS_TY_PTR), sb0.value.w, 0);
+                else if (sb0.slots)
+                    data0 = read_slot(scalar(RS_TY_PTR), sb0.value.w);
+                else
+                    data0 = sb0.value.w;
+                *out_addr = indexed(l, data0, el0, idx0);
+                *out_off = 0;
+                *out_type = el0;
+                return;
+            }
+        }
         lvalue_addr(l, e->u.index.base, out_addr, out_off, out_type);
         Wire idx = expression(l, e->u.index.index).w;
         if (out_type->kind == RS_TY_SLICE) {
@@ -1083,10 +1101,8 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
         const RsExpr *op = e->u.unary.operand;
         if (op && op->kind == RS_EXPR_METHOD_CALL &&
             op->u.method_call.args.count == 0 &&
-            ((op->u.method_call.name_len == 3 &&
-              memcmp(op->u.method_call.name, "get", 3) == 0) ||
-             (op->u.method_call.name_len == 7 &&
-              memcmp(op->u.method_call.name, "get_mut", 7) == 0)) &&
+            ((RS_STR_EQ(op->u.method_call.name, op->u.method_call.name_len, "get")) ||
+             (RS_STR_EQ(op->u.method_call.name, op->u.method_call.name_len, "get_mut"))) &&
             op->u.method_call.receiver &&
             op->u.method_call.receiver->type >= RS_TY_BOOL &&
             op->u.method_call.receiver->type <= RS_TY_F64) {
@@ -1438,10 +1454,8 @@ static void assignment(Lower *l, const RsStmt *s) {
 
         if (dt && dt->kind == RS_EXPR_METHOD_CALL &&
             dt->u.method_call.args.count == 0 &&
-            ((dt->u.method_call.name_len == 3 &&
-              memcmp(dt->u.method_call.name, "get", 3) == 0) ||
-             (dt->u.method_call.name_len == 7 &&
-              memcmp(dt->u.method_call.name, "get_mut", 7) == 0)) &&
+            ((RS_STR_EQ(dt->u.method_call.name, dt->u.method_call.name_len, "get")) ||
+             (RS_STR_EQ(dt->u.method_call.name, dt->u.method_call.name_len, "get_mut"))) &&
             dt->u.method_call.receiver &&
             dt->u.method_call.receiver->type >= RS_TY_BOOL &&
             dt->u.method_call.receiver->type <= RS_TY_F64) {
@@ -1577,7 +1591,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                         off = 0;
                         continue;
                     }
-                    if (bsd->name_len >= 3 && memcmp(bsd->name, "Box", 3) == 0 &&
+                    if (RS_STR_PREFIX(bsd->name, bsd->name_len, "Box") &&
                         bsd->field_count >= 1 &&
                         bsd->fields[0].elem_type == RS_TY_STRUCT &&
                         bsd->fields[0].elem_struct_id >= 0 &&
@@ -2378,8 +2392,7 @@ static void let_statement(Lower *l, const RsStmt *s) {
                        e->u.path.member_len);
                 for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
                     const RsFn *cf9 = &l->mod->fns[fi9];
-                    if (cf9->name_len == mnn9 &&
-                        memcmp(cf9->name, mm9, mnn9) == 0) {
+                    if (rs_slice_eq(cf9->name, cf9->name_len, mm9, mnn9)) {
                         fid = (int)fi9;
                         break;
                     }
@@ -2594,8 +2607,7 @@ static void statement(Lower *l, const RsStmt *s) {
     case RS_STMT_CONTINUE: {
         Loop *to = l->loop;
         while (to && s->label &&
-               !(to->label && to->label_len == s->label_len &&
-                 memcmp(to->label, s->label, s->label_len) == 0))
+               !(to->label && rs_slice_eq(to->label, to->label_len, s->label, s->label_len)))
             to = to->parent;
         if (!to)
             cf_micro_diag_error_at(s->span.line, s->span.col,
@@ -2648,8 +2660,7 @@ static bool stmt_diverges(Lower *l, const RsStmt *s) {
     if (e->kind == RS_EXPR_CALL && e->u.call.name) {
         for (size_t i = 0; i < l->mod->fn_count; i++) {
             const RsFn *f = &l->mod->fns[i];
-            if (f->name_len == e->u.call.name_len &&
-                memcmp(f->name, e->u.call.name, e->u.call.name_len) == 0)
+            if (rs_slice_eq(f->name, f->name_len, e->u.call.name, e->u.call.name_len))
                 return f->ret_never;
         }
     }
@@ -2821,15 +2832,15 @@ static bool block_uses_iter_method_on(const RsBlock *b, const char *name,
                                       size_t name_len, int depth);
 
 static bool iter_consumer_name(const char *n, size_t len) {
-    return (len == 4 && memcmp(n, "next", 4) == 0) ||
-           (len == 9 && memcmp(n, "next_back", 9) == 0) ||
-           (len == 3 && memcmp(n, "nth", 3) == 0) ||
-           (len == 5 && memcmp(n, "count", 5) == 0) ||
-           (len == 4 && memcmp(n, "last", 4) == 0) ||
-           (len == 3 && memcmp(n, "sum", 3) == 0) ||
-           (len == 7 && memcmp(n, "for_each", 7) == 0) ||
-           (len == 4 && memcmp(n, "find", 4) == 0) ||
-           (len == 8 && memcmp(n, "position", 8) == 0);
+    return (RS_STR_EQ(n, len, "next")) ||
+           (RS_STR_EQ(n, len, "next_back")) ||
+           (RS_STR_EQ(n, len, "nth")) ||
+           (RS_STR_EQ(n, len, "count")) ||
+           (RS_STR_EQ(n, len, "last")) ||
+           (RS_STR_EQ(n, len, "sum")) ||
+           RS_STR_EQ(n, len, "for_each") ||
+           (RS_STR_EQ(n, len, "find")) ||
+           (RS_STR_EQ(n, len, "position"));
 }
 
 static bool expr_uses_iter_method_on(const RsExpr *e, const char *name,
@@ -2838,8 +2849,7 @@ static bool expr_uses_iter_method_on(const RsExpr *e, const char *name,
     switch (e->kind) {
     case RS_EXPR_METHOD_CALL: {
         const RsExpr *r = e->u.method_call.receiver;
-        if (r && r->kind == RS_EXPR_VAR && r->u.var.len == name_len &&
-            memcmp(r->u.var.name, name, name_len) == 0 &&
+        if (r && r->kind == RS_EXPR_VAR && rs_slice_eq(r->u.var.name, r->u.var.len, name, name_len) &&
             iter_consumer_name(e->u.method_call.name,
                                e->u.method_call.name_len))
             return true;
@@ -3468,8 +3478,7 @@ static void lower_function(Lower *l, unsigned fn_idx) {
                        init9->u.path.member_len);
                 for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
                     const RsFn *cf9 = &l->mod->fns[fi9];
-                    if (cf9->name_len == mnn9 &&
-                        memcmp(cf9->name, mm9, mnn9) == 0) {
+                    if (rs_slice_eq(cf9->name, cf9->name_len, mm9, mnn9)) {
                         fid9 = (int)fi9;
                         break;
                     }
@@ -3524,6 +3533,12 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         if (record(l, t)) {
             Wire addr = read_slot(scalar(RS_TY_PTR), slot++);
             b = direct(fetch(l, t, addr, 0));
+        } else if (p->is_ref && t.kind == RS_TY_SLICE && pair(t)) {
+            /* Scalarized borrowed-slice ABI: two words arrive directly. */
+            b = direct(value(t, slot++));
+            b.value.hi = slot++;
+            b.slots = true;
+            if (!p->is_mut) b = direct(get(l, b));
         } else if (p->is_ref) {
             Wire addr = read_slot(scalar(RS_TY_PTR), slot++);
             b = (Binding){.value = value(t, addr), .memory = true,
@@ -3680,7 +3695,7 @@ static int reach_find_name(const FnReach *r, const char *name, size_t len) {
         int slot = r->slots[at];
         if (slot == 0) return -1;
         const RsFn *fn = &r->mod->fns[slot - 1];
-        if (fn->name_len == len && memcmp(fn->name, name, len) == 0)
+        if (rs_slice_eq(fn->name, fn->name_len, name, len))
             return slot - 1;
         at = (at + 1) & (r->slot_count - 1);
     }
@@ -3692,8 +3707,7 @@ static void reach_mark(FnReach *r, int idx) {
     const RsFn *fn = &r->mod->fns[idx];
     if (!rs_module_crate_active(fn->module_id)) return;
     if (r->cross && !fn->emitted_generic_copy &&
-        !(fn->name_len >= 12 &&
-          memcmp(fn->name, "_rs_closure_", 12) == 0))
+        !(RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_")))
         ((RsFn *)fn)->export_symbol = true;
     if (r->keep[idx]) return;
     r->keep[idx] = true;
@@ -3827,9 +3841,9 @@ static void reach_expr(FnReach *r, const RsExpr *e) {
                     }
                 }
                 bool fn_trait =
-                    (sl == 2 && memcmp(seg, "Fn", 2) == 0) ||
-                    (sl == 5 && memcmp(seg, "FnMut", 5) == 0) ||
-                    (sl == 6 && memcmp(seg, "FnOnce", 6) == 0);
+                    (RS_STR_EQ(seg, sl, "Fn")) ||
+                    (RS_STR_EQ(seg, sl, "FnMut")) ||
+                    (RS_STR_EQ(seg, sl, "FnOnce"));
                 if (fn_trait) {
                     ReachDynSig *ds = &r->dyns[r->dyn_count++];
                     memset(ds, 0, sizeof(*ds));
@@ -4076,26 +4090,22 @@ static bool reach_trait_impl_is_dyn_trait(RsModule *mod, const RsFn *fn) {
             }
         }
         if (type_dyn_related) return true;
-        bool primitive = (ti->type_len == 3 &&
-                          (memcmp(ti->type_name, "f32", 3) == 0 ||
-                           memcmp(ti->type_name, "f64", 3) == 0 ||
-                           memcmp(ti->type_name, "i32", 3) == 0 ||
-                           memcmp(ti->type_name, "u32", 3) == 0 ||
-                           memcmp(ti->type_name, "i64", 3) == 0 ||
-                           memcmp(ti->type_name, "u64", 3) == 0 ||
-                           memcmp(ti->type_name, "i16", 3) == 0 ||
-                           memcmp(ti->type_name, "u16", 3) == 0)) ||
-                         (ti->type_len == 2 &&
-                          (memcmp(ti->type_name, "i8", 2) == 0 ||
-                           memcmp(ti->type_name, "u8", 2) == 0)) ||
-                         (ti->type_len == 4 &&
-                          (memcmp(ti->type_name, "bool", 4) == 0 ||
-                           memcmp(ti->type_name, "char", 4) == 0));
+        bool primitive = ((RS_STR_EQ(ti->type_name, ti->type_len, "f32") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "f64") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "i32") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "u32") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "i64") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "u64") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "i16") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "u16"))) ||
+                         ((RS_STR_EQ(ti->type_name, ti->type_len, "i8") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "u8"))) ||
+                         ((RS_STR_EQ(ti->type_name, ti->type_len, "bool") ||
+                           RS_STR_EQ(ti->type_name, ti->type_len, "char")));
         if (primitive) {
             for (size_t t = 0; t < mod->trait_count; t++) {
                 const RsTraitDef *td = &mod->traits[t];
-                if (td->name_len == ti->trait_len &&
-                    memcmp(td->name, ti->trait_name, ti->trait_len) == 0 &&
+                if (rs_slice_eq(td->name, td->name_len, ti->trait_name, ti->trait_len) &&
                     td->is_public)
                     return true;
             }
@@ -4107,13 +4117,11 @@ static bool reach_trait_impl_is_dyn_trait(RsModule *mod, const RsFn *fn) {
             if (!dd->trait_name) continue;
             for (size_t t = 0; t < mod->trait_count; t++) {
                 const RsTraitDef *td = &mod->traits[t];
-                if (td->name_len != dd->trait_len ||
-                    memcmp(td->name, dd->trait_name, dd->trait_len) != 0)
+                if (!rs_slice_eq(td->name, td->name_len, dd->trait_name, dd->trait_len))
                     continue;
                 for (size_t m = 0; m < td->method_count; m++) {
                     const RsTraitMethodSig *ms = &td->methods[m];
-                    if (ms->name_len == mlen &&
-                        memcmp(ms->name, mname, mlen) == 0)
+                    if (rs_slice_eq(ms->name, ms->name_len, mname, mlen))
                         return true;
                 }
             }
@@ -4160,7 +4168,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
         if (rs_module_crate_active(fn->module_id) &&
-            fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0) {
+            RS_STR_EQ(fn->name, fn->name_len, "main")) {
             active_has_main = true;
             break;
         }
@@ -4168,8 +4176,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
         if (!rs_module_crate_active(fn->module_id)) continue;
-        bool is_closure = fn->name_len >= 12 &&
-                          memcmp(fn->name, "_rs_closure_", 12) == 0;
+        bool is_closure = RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_");
         bool root;
         if (small_crate) {
             root = !active_has_main || !fn->emitted_generic_copy ||
@@ -4181,13 +4188,13 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
             bool any_trait_impl = fn->is_trait_impl;
             bool vec_index_overload =
                 (fn_name_ends(fn, "__index") || fn_name_ends(fn, "__index_mut")) &&
-                ((fn->name_len >= 5 && memcmp(fn->name, "Vec__", 5) == 0) ||
-                 (fn->name_len >= 9 && memcmp(fn->name, "VecDeque__", 9) == 0));
+                (RS_STR_PREFIX(fn->name, fn->name_len, "Vec__") ||
+                 RS_STR_PREFIX(fn->name, fn->name_len, "VecDeque__"));
             root = (fn->is_public && root_public_api) ||
                     part_owned_fn(fn, i) ||
                     local_trait || any_trait_impl ||
                     fn->is_test ||
-                    (fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0) ||
+                    (RS_STR_EQ(fn->name, fn->name_len, "main")) ||
                     fn_name_ends(fn, "__default") ||
                     fn_name_ends(fn, "__drop") ||
                     fn_name_ends(fn, "__from") ||
@@ -4257,7 +4264,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
         if (!rs_module_crate_active(fn->module_id)) continue;
         if (!keep[i] || fn->type_param_count > 0) continue;
         if (fn->emitted_generic_copy) continue;
-        if (fn->name_len >= 12 && memcmp(fn->name, "_rs_closure_", 12) == 0)
+        if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
             continue;
         fn->export_symbol = true;
     }
@@ -4268,7 +4275,7 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
  * specialized copies are callable, so the template must not be lowered. */
 static bool skip_closure_template(const RsModule *mod, size_t i) {
     const RsFn *fn = &mod->fns[i];
-    if (fn->name_len < 12 || memcmp(fn->name, "_rs_closure_", 12) != 0)
+    if (!RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
         return false;
     bool unresolved = false;
     for (size_t pi = 0; pi < fn->param_count; pi++)
@@ -4310,8 +4317,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
             if (!rs_module_crate_active(fn->module_id)) continue;
             if (fn->type_param_count > 0) continue;
             if (fn->emitted_generic_copy) continue;
-            if (fn->name_len >= 12 &&
-                memcmp(fn->name, "_rs_closure_", 12) == 0)
+            if (RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
                 continue;
             if ((int)(i % (size_t)s_rust_part_count) != s_rust_part_index)
                 reachable[i] = false;
@@ -4521,7 +4527,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
      * captures persist across calls. */
     for (size_t i = 0; i < mod->fn_count; i++) {
         RsFn *fn = &mod->fns[i];
-        if (fn->name_len < 12 || memcmp(fn->name, "_rs_closure_", 12) != 0)
+        if (!RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_"))
             continue;
         if (!fn->closure_cap_count ||
             fn->closure_cap_count > fn->param_count)

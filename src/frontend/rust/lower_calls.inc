@@ -56,7 +56,12 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
     for (size_t i = 0; i < fn->param_count; i++) {
         const RsParam *p = &fn->params[i];
         Type t = param_type(p);
-        if (record(l, t) || p->is_ref) t = scalar(RS_TY_PTR);
+        /* Borrowed slices are already a (data, len) pair.  Pass them as two
+         * scalar words instead of a pointer to a caller-built descriptor
+         * frame; this keeps slice indexing and recursive slice calls out of
+         * memory and removes per-call descriptor copies. */
+        bool fat_slice_ref = p->is_ref && t.kind == RS_TY_SLICE && pair(t);
+        if (record(l, t) || (p->is_ref && !fat_slice_ref)) t = scalar(RS_TY_PTR);
         params[n++] = part(t, 0);
         if (pair(t)) params[n++] = part(t, 1);
     }
@@ -302,9 +307,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 const RsExpr *ce2 = args->items[i];
                 if (ce2 && ce2->kind == RS_EXPR_VAR &&
                     ce2->binding < l->count &&
-                    ((l->local_name_lens[ce2->binding] == p->name_len &&
-                      memcmp(l->local_names[ce2->binding], p->name,
-                             p->name_len) == 0) ||
+                    ((rs_slice_eq(l->local_names[ce2->binding], l->local_name_lens[ce2->binding], p->name, p->name_len)) ||
                      (l->local_name_lens[ce2->binding] > p->name_len + 1 &&
                       memcmp(l->local_names[ce2->binding] +
                              l->local_name_lens[ce2->binding] - p->name_len,
@@ -316,8 +319,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             for (unsigned li2 = l->count; li < 0 && li2 > 0; li2--) {
                 size_t ln = l->local_name_lens[li2 - 1];
                 const char *lname = l->local_names[li2 - 1];
-                if ((ln == p->name_len &&
-                     memcmp(lname, p->name, p->name_len) == 0) ||
+                if ((rs_slice_eq(lname, ln, p->name, p->name_len)) ||
                     (ln > p->name_len + 1 &&
                      memcmp(lname + ln - p->name_len, p->name,
                             p->name_len) == 0 &&
@@ -362,8 +364,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                         for (unsigned lj9 = l->count; lj9 > 0; lj9--) {
                             size_t ln9 = l->local_name_lens[lj9 - 1];
                             const char *lname9 = l->local_names[lj9 - 1];
-                            if ((ln9 == pp9->name_len &&
-                                 memcmp(lname9, pp9->name, ln9) == 0) ||
+                            if ((rs_slice_eq(lname9, ln9, pp9->name, pp9->name_len)) ||
                                 (ln9 > pp9->name_len + 1 &&
                                  memcmp(lname9 + ln9 - pp9->name_len,
                                         pp9->name, pp9->name_len) == 0 &&
@@ -414,6 +415,9 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                     bp->slots = false;
                 }
                 argv[n++] = bp->value.w;
+            } else if (p->is_ref && t.kind == RS_TY_SLICE && pair(t)) {
+                argv[n++] = v.w;
+                argv[n++] = v.hi;
             } else {
                 if (p->is_ref && !record(l, t)) {
                     Wire tmp = frame(l, t);
@@ -443,18 +447,14 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
              * arguments; resolve by name when it does not match. */
             int bli = -1;
             if (e && e->binding < l->count &&
-                l->local_name_lens[e->binding] == e->u.var.len &&
-                memcmp(l->local_names[e->binding], e->u.var.name,
-                       e->u.var.len) == 0)
+                rs_slice_eq(l->local_names[e->binding], l->local_name_lens[e->binding], e->u.var.name, e->u.var.len))
                 bli = (int)e->binding;
             if (bli < 0)
                 for (unsigned li2 = l->count; li2 > 0; li2--) {
                     size_t ln = l->local_name_lens[li2 - 1];
                     const char *lname = l->local_names[li2 - 1];
-                    if ((ln == e->u.var.len &&
-                         memcmp(lname, e->u.var.name, ln) == 0) ||
-                        (ln == p->name_len &&
-                         memcmp(lname, p->name, ln) == 0) ||
+                    if ((rs_slice_eq(lname, ln, e->u.var.name, e->u.var.len)) ||
+                        (rs_slice_eq(lname, ln, p->name, p->name_len)) ||
                         (ln > p->name_len + 1 &&
                          memcmp(lname + ln - p->name_len, p->name,
                                 p->name_len) == 0 &&
@@ -492,9 +492,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
              * against the local names and fall back to a name lookup. */
             int cli = -1;
             if (e && e->binding < l->count &&
-                l->local_name_lens[e->binding] == e->u.var.len &&
-                memcmp(l->local_names[e->binding], e->u.var.name,
-                       e->u.var.len) == 0)
+                rs_slice_eq(l->local_names[e->binding], l->local_name_lens[e->binding], e->u.var.name, e->u.var.len))
                 cli = (int)e->binding;
             if (cli < 0) {
                 size_t spos = 10;
@@ -505,12 +503,10 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 for (unsigned li2 = l->count; li2 > 0; li2--) {
                     size_t ln = l->local_name_lens[li2 - 1];
                     const char *lname = l->local_names[li2 - 1];
-                    if ((ln == p->name_len &&
-                         memcmp(lname, p->name, p->name_len) == 0) ||
+                    if ((rs_slice_eq(lname, ln, p->name, p->name_len)) ||
                         (ln == p->name_len - spos &&
                          memcmp(lname, p->name + spos, ln) == 0) ||
-                        (e && ln == e->u.var.len &&
-                         memcmp(lname, e->u.var.name, ln) == 0)) {
+                        (e && rs_slice_eq(lname, ln, e->u.var.name, e->u.var.len))) {
                         cli = (int)(li2 - 1);
                         break;
                     }
@@ -544,15 +540,11 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
              * Resolve the binding by index, falling back to name. */
             Binding *bp9 = NULL;
             if (e && e->binding < l->count &&
-                l->local_name_lens[e->binding] == e->u.var.len &&
-                memcmp(l->local_names[e->binding], e->u.var.name,
-                       e->u.var.len) == 0)
+                rs_slice_eq(l->local_names[e->binding], l->local_name_lens[e->binding], e->u.var.name, e->u.var.len))
                 bp9 = &l->locals[e->binding];
             else
                 for (unsigned li9 = l->count; li9 > 0; li9--) {
-                    if (l->local_name_lens[li9 - 1] == e->u.var.len &&
-                        memcmp(l->local_names[li9 - 1], e->u.var.name,
-                               e->u.var.len) == 0) {
+                    if (rs_slice_eq(l->local_names[li9 - 1], l->local_name_lens[li9 - 1], e->u.var.name, e->u.var.len)) {
                         bp9 = &l->locals[li9 - 1];
                         break;
                     }
@@ -637,7 +629,10 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             if (record(l, rt9) && !temp_is_registered(l, v.w))
                 temp_register(l, v.w, rt9);
         }        if (p->is_ref && !record(l, t)) {
-            if (direct_ref || borrow_ref) {
+            if (t.kind == RS_TY_SLICE && pair(t)) {
+                argv[n++] = v.w;
+                argv[n++] = v.hi;
+            } else if (direct_ref || borrow_ref) {
                 argv[n++] = v.w;
             } else {
                 Wire tmp = frame(l, t);
@@ -683,7 +678,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             bool capture9 = fn->closure_cap_count > 0 &&
                             pi9 >= call_arity2;
             if (pp9->is_ref) {
-                if (capture9 && pair(pt9)) {
+                if ((capture9 || pt9.kind == RS_TY_SLICE) && pair(pt9)) {
                     store(scalar(RS_TY_PTR), buf, (int)eoff9, argv[hw9]);
                     store(scalar(RS_TY_PTR), buf, (int)eoff9 + 8, argv[hw9 + 1]);
                     store(scalar(RS_TY_I64), buf, (int)eoff9 + 16, num(2));
@@ -793,14 +788,10 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             if (wexpr->kind == RS_EXPR_VAR && !wexpr->constant) {
                 unsigned bi = wexpr->binding;
                 bool ok = bi < l->count &&
-                          l->local_name_lens[bi] == wexpr->u.var.len &&
-                          memcmp(l->local_names[bi], wexpr->u.var.name,
-                                 wexpr->u.var.len) == 0;
+                          rs_slice_eq(l->local_names[bi], l->local_name_lens[bi], wexpr->u.var.name, wexpr->u.var.len);
                 if (!ok) {
                     for (unsigned li2 = l->count; li2 > 0; li2--) {
-                        if (l->local_name_lens[li2 - 1] == wexpr->u.var.len &&
-                            memcmp(l->local_names[li2 - 1], wexpr->u.var.name,
-                                   wexpr->u.var.len) == 0) {
+                        if (rs_slice_eq(l->local_names[li2 - 1], l->local_name_lens[li2 - 1], wexpr->u.var.name, wexpr->u.var.len)) {
                             bi = li2 - 1;
                             break;
                         }
@@ -887,11 +878,11 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                 store(scalar(RS_TY_PTR), wv.w, 0, np);
                 store(scalar(RS_TY_USIZE), wv.w, 8, op2(OP_ADD, oldlen, dlen));
             }
-        if (wsd && ((wsd->name_len == 6 && memcmp(wsd->name, "Stdout", 6) == 0) ||
+        if (wsd && ((RS_STR_EQ(wsd->name, wsd->name_len, "Stdout")) ||
 
-                      (wsd->name_len == 6 && memcmp(wsd->name, "Stderr", 6) == 0))) {
+                      (RS_STR_EQ(wsd->name, wsd->name_len, "Stderr")))) {
 
-            int fd9 = wsd->name_len == 6 && memcmp(wsd->name, "Stderr", 6) == 0 ? 2 : 1;
+            int fd9 = RS_STR_EQ(wsd->name, wsd->name_len, "Stderr") ? 2 : 1;
 
             Type fp9[3] = { scalar(RS_TY_I32), scalar(RS_TY_PTR),
 
@@ -930,9 +921,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         int fid = -1;
         if (carg->kind == RS_EXPR_VAR) {
             for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
-                if (l->mod->fns[fi9].name_len == carg->u.var.len &&
-                    memcmp(l->mod->fns[fi9].name, carg->u.var.name,
-                           carg->u.var.len) == 0) {
+                if (rs_slice_eq(l->mod->fns[fi9].name, l->mod->fns[fi9].name_len, carg->u.var.name, carg->u.var.len)) {
                     fid = (int)fi9;
                     break;
                 }
@@ -1108,7 +1097,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         call(l, true, runtime_alloc_fn("free", 1, false), scalar(RS_TY_VOID), &ptr, 1);
         return unit();
     }
-    if (e->u.call.name_len > 5 && !memcmp(e->u.call.name, "cfrt_", 5)) {
+    if (RS_STR_PREFIX_GT(e->u.call.name, e->u.call.name_len, "cfrt_")) {
         if (g_cf.cli_flags & CLI_VERILOG)
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "CORE runtime '%.*s' is not supported with --verilog",
@@ -1490,7 +1479,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
         const RsStructDef *sd = &l->mod->structs[t.id];
-        if ((sd->name_len >= 3 && memcmp(sd->name, "Vec", 3) == 0 &&
+        if ((RS_STR_PREFIX(sd->name, sd->name_len, "Vec") &&
              (sd->name_len == 3 || sd->name[3] == '_')) &&
             sd->template_arg_count >= 1) {
             /* Vec<T> Debug prints like a slice: [e0, e1, ...]. */
@@ -1529,7 +1518,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             debug_append_lit(l, buf, pos, "]");
             return;
         }
-        if (sd->name_len >= 6 && memcmp(sd->name, "String", 6) == 0 &&
+        if (RS_STR_PREFIX(sd->name, sd->name_len, "String") &&
             sd->field_count >= 1) {
             Wire data = load(scalar(RS_TY_PTR), v.w, 0);
             Wire dl = load(scalar(RS_TY_USIZE), v.w, 8);
@@ -1731,8 +1720,7 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
         bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY || bt.kind == RS_TY_TUPLE ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
-                        l->mod->structs[bt.id].name_len >= 3 &&
-                        memcmp(l->mod->structs[bt.id].name, "Vec", 3) == 0 &&
+                        RS_STR_PREFIX(l->mod->structs[bt.id].name, l->mod->structs[bt.id].name_len, "Vec") &&
                         (l->mod->structs[bt.id].name_len == 3 ||
                          l->mod->structs[bt.id].name[3] == '_')) ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
@@ -1768,8 +1756,8 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
                 for (size_t i = 0; i + 1 < bl; i++)
                     if (bn[i] == '_' && bn[i + 1] == '_') { bl = i; break; }
             }
-            derived = (bl == 6 && memcmp(bn, "Option", 6) == 0) ||
-                      (bl == 6 && memcmp(bn, "Result", 6) == 0);
+            derived = (RS_STR_EQ(bn, bl, "Option")) ||
+                      (RS_STR_EQ(bn, bl, "Result"));
         }
         if (!derived) return false;
         Wire buf = load(scalar(RS_TY_PTR), fmtframe, 0);
@@ -1832,8 +1820,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             bool str_like =
                 (t.kind == RS_TY_STRUCT && t.id >= 0 &&
                  (size_t)t.id < l->mod->struct_count &&
-                 l->mod->structs[t.id].name_len >= 6 &&
-                 memcmp(l->mod->structs[t.id].name, "String", 6) == 0) ||
+                 RS_STR_PREFIX(l->mod->structs[t.id].name, l->mod->structs[t.id].name_len, "String")) ||
                 (t.kind == RS_TY_PTR && t.id >= 0 &&
                  (size_t)t.id < l->mod->ptr_count &&
                  l->mod->ptrs[t.id].elem_type == RS_TY_U8) ||
@@ -1902,8 +1889,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         bool str_like =
             (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
              (size_t)v.type.id < l->mod->struct_count &&
-             l->mod->structs[v.type.id].name_len >= 6 &&
-             memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0) ||
+             RS_STR_PREFIX(l->mod->structs[v.type.id].name, l->mod->structs[v.type.id].name_len, "String")) ||
             (v.type.kind == RS_TY_PTR && v.type.id >= 0 &&
              (size_t)v.type.id < l->mod->ptr_count &&
              l->mod->ptrs[v.type.id].elem_type == RS_TY_U8) ||
@@ -1914,8 +1900,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             /* A String value is a handle; %s needs its data pointer. */
             if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
                 (size_t)v.type.id < l->mod->struct_count &&
-                l->mod->structs[v.type.id].name_len >= 6 &&
-                memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0) {
+                RS_STR_PREFIX(l->mod->structs[v.type.id].name, l->mod->structs[v.type.id].name_len, "String")) {
                 Wire h9 = load(scalar(RS_TY_PTR), v.w, 0);
                 Wire l9 = load(scalar(RS_TY_USIZE), v.w, 8);
                 /* Empty strings may carry a NULL handle (String::new):
@@ -2098,8 +2083,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
 
                     if (pd9->elem_type == RS_TY_STRUCT && pd9->elem_struct_id >= 0 &&
                         (size_t)pd9->elem_struct_id < l->mod->struct_count &&
-                        l->mod->structs[pd9->elem_struct_id].name_len >= 6 &&
-                        memcmp(l->mod->structs[pd9->elem_struct_id].name, "String", 6) == 0)
+                        RS_STR_PREFIX(l->mod->structs[pd9->elem_struct_id].name, l->mod->structs[pd9->elem_struct_id].name_len, "String"))
                         v = fetch(l, type(RS_TY_STRUCT, pd9->elem_struct_id), v.w, 0);
                     else if (pd9->elem_type >= RS_TY_BOOL &&
                              pd9->elem_type <= RS_TY_F64 &&
@@ -2111,8 +2095,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 Wire data = WIRE_NONE, dlen = WIRE_NONE;
                 if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
                     (size_t)v.type.id < l->mod->struct_count &&
-                    l->mod->structs[v.type.id].name_len >= 6 &&
-                    memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0) {
+                    RS_STR_PREFIX(l->mod->structs[v.type.id].name, l->mod->structs[v.type.id].name_len, "String")) {
                     data = load(scalar(RS_TY_PTR), v.w, 0);
                     dlen = load(scalar(RS_TY_USIZE), v.w, 8);
                     is_string = true;
@@ -2238,8 +2221,8 @@ static bool lower_box_pointee(Lower *l, Type t, Type *out) {
         (size_t)t.id >= l->mod->struct_count)
         return false;
     const RsStructDef *sd = &l->mod->structs[t.id];
-    bool is_box = (sd->name_len == 3 && memcmp(sd->name, "Box", 3) == 0) ||
-                  (sd->name_len > 5 && memcmp(sd->name, "Box__", 5) == 0);
+    bool is_box = (RS_STR_EQ(sd->name, sd->name_len, "Box")) ||
+                  (RS_STR_PREFIX_GT(sd->name, sd->name_len, "Box__"));
     if (!is_box || sd->field_count < 1) return false;
     /* Instances like Box__array_<hash> keep the pointee in template
      * args; the pointer field's elem info can be incomplete (no array
@@ -2645,8 +2628,7 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
         unsigned end9 = s_bind_reuse_base + s_bind_reuse_count;
         if (end9 > l->count) end9 = l->count;
         for (unsigned i = s_bind_reuse_base; i < end9; i++) {
-            if (l->local_name_lens[i] == name_len &&
-                memcmp(l->local_names[i], name, name_len) == 0) {
+            if (rs_slice_eq(l->local_names[i], l->local_name_lens[i], name, name_len)) {
                 set(l, l->locals[i], b.value);
                 return;
             }

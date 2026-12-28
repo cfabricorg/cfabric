@@ -88,7 +88,7 @@ void rs_module_free(RsModule *mod) {
 int rs_find_trait(const RsModule *mod, const char *name, size_t len) {
     for (size_t i = 0; i < mod->trait_count; i++) {
         const RsTraitDef *td = &mod->traits[i];
-        if (td->name_len == len && memcmp(td->name, name, len) == 0) return (int)i;
+        if (rs_slice_eq(td->name, td->name_len, name, len)) return (int)i;
     }
     return -1;
 }
@@ -237,8 +237,7 @@ int rs_intern_dyn_assoc_args(RsModule *mod, const char *trait_name, size_t trait
     if (trait_arg_count > 4) trait_arg_count = 4;
     for (size_t i = 0; i < mod->dyn_count; i++) {
         const RsDynDef *d = &mod->dyns[i];
-        if (d->trait_len == trait_len &&
-            memcmp(d->trait_name, trait_name, trait_len) == 0 &&
+        if (rs_slice_eq(d->trait_name, d->trait_len, trait_name, trait_len) &&
             d->is_mut == is_mut && d->is_fn == is_fn) {
             bool same = d->fn_arg_count == fn_arg_count &&
                         d->fn_ret_type == fn_ret_type &&
@@ -251,8 +250,7 @@ int rs_intern_dyn_assoc_args(RsModule *mod, const char *trait_name, size_t trait
                     same = false;
             }
             for (size_t k = 0; same && k < assoc_count; k++) {
-                if (d->assoc_lens[k] != assoc_lens[k] ||
-                    memcmp(d->assoc_names[k], assoc_names[k], assoc_lens[k]) != 0 ||
+                if (!rs_slice_eq(d->assoc_names[k], d->assoc_lens[k], assoc_names[k], assoc_lens[k]) ||
                     d->assoc_types[k] != assoc_types[k] ||
                     d->assoc_sids[k] != assoc_sids[k] ||
                     d->assoc_elem_types[k] != assoc_elem_types[k] ||
@@ -481,7 +479,7 @@ int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_id
 int rs_find_const(const RsModule *mod, const char *name, size_t len) {
     for (size_t i = 0; i < mod->const_count; i++) {
         const RsConstDef *cd = &mod->consts[i];
-        if (!cd->local && cd->name_len == len && memcmp(cd->name, name, len) == 0) {
+        if (!cd->local && rs_slice_eq(cd->name, cd->name_len, name, len)) {
             return (int)i;
         }
     }
@@ -492,7 +490,7 @@ int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
     int found = -1;
     for (size_t i = 0; i < mod->enum_count; i++) {
         const RsEnumDef *ed = &mod->enums[i];
-        if (ed->name_len == len && memcmp(ed->name, name, len) == 0) {
+        if (rs_slice_eq(ed->name, ed->name_len, name, len)) {
             /* User definitions shadow prelude ones of the same name. */
             if (!ed->is_prelude) return (int)i;
             if (found < 0) found = (int)i;
@@ -504,8 +502,7 @@ int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len) {
     if (!ed) return -1;
     for (size_t i = 0; i < ed->variant_count; i++) {
-        if (ed->variants[i].name_len == len &&
-            memcmp(ed->variants[i].name, name, len) == 0) {
+        if (rs_slice_eq(ed->variants[i].name, ed->variants[i].name_len, name, len)) {
             return (int)i;
         }
     }
@@ -516,7 +513,7 @@ int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
     int found = -1;
     for (size_t i = 0; i < mod->struct_count; i++) {
         const RsStructDef *sd = &mod->structs[i];
-        if (sd->name_len == len && memcmp(sd->name, name, len) == 0) {
+        if (rs_slice_eq(sd->name, sd->name_len, name, len)) {
             /* User definitions shadow prelude ones of the same name
              * (e.g. a user `struct Box<T>` vs the prelude Box). */
             if (!sd->is_prelude) return (int)i;
@@ -526,55 +523,87 @@ int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
     return found;
 }
 
-RsTypeKind rs_parse_type_name(const char *s, size_t len) {
-    if (len == 2 && memcmp(s, "()", 2) == 0) return RS_TY_VOID;
-    if (len == 2 && memcmp(s, "i8", 2) == 0) return RS_TY_I8;
-    if (len == 2 && memcmp(s, "u8", 2) == 0) return RS_TY_U8;
-    if (len == 3 && memcmp(s, "i16", 3) == 0) return RS_TY_I16;
-    if (len == 3 && memcmp(s, "u16", 3) == 0) return RS_TY_U16;
-    if (len == 3 && memcmp(s, "i32", 3) == 0) return RS_TY_I32;
-    if (len == 3 && memcmp(s, "u32", 3) == 0) return RS_TY_U32;
-    if (len == 3 && memcmp(s, "i64", 3) == 0) return RS_TY_I64;
-    if (len == 3 && memcmp(s, "u64", 3) == 0) return RS_TY_U64;
-    if (len == 3 && memcmp(s, "f32", 3) == 0) return RS_TY_F32;
-    if (len == 3 && memcmp(s, "f64", 3) == 0) return RS_TY_F64;
-    if (len == 3 && memcmp(s, "f16", 3) == 0) return RS_TY_F16;
-    if (len == 4 && memcmp(s, "f128", 4) == 0) return RS_TY_F128;
-    if (len == 4 && memcmp(s, "i128", 4) == 0) return RS_TY_I128;
-    if (len == 4 && memcmp(s, "u128", 4) == 0) return RS_TY_U128;
-    if (len == 4 && memcmp(s, "bool", 4) == 0) return RS_TY_BOOL;
-    if (len == 4 && memcmp(s, "char", 4) == 0) return RS_TY_U32;
-    if (len == 5 && memcmp(s, "isize", 5) == 0) return RS_TY_ISIZE;
-    if (len == 5 && memcmp(s, "usize", 5) == 0) return RS_TY_USIZE;
-    /* C ABI aliases (core::ffi / libc prelude). */
-    if (len == 6 && memcmp(s, "c_char", 6) == 0) return RS_TY_I8;
-    if (len == 7 && memcmp(s, "c_schar", 7) == 0) return RS_TY_I8;
-    if (len == 7 && memcmp(s, "c_uchar", 7) == 0) return RS_TY_U8;
-    if (len == 7 && memcmp(s, "c_short", 7) == 0) return RS_TY_I16;
-    if (len == 8 && memcmp(s, "c_ushort", 8) == 0) return RS_TY_U16;
-    if (len == 5 && memcmp(s, "c_int", 5) == 0) return RS_TY_I32;
-    if (len == 6 && memcmp(s, "c_uint", 6) == 0) return RS_TY_U32;
-    if (len == 6 && memcmp(s, "c_long", 6) == 0) return RS_TY_I64;
-    if (len == 7 && memcmp(s, "c_ulong", 7) == 0) return RS_TY_U64;
-    if (len == 10 && memcmp(s, "c_longlong", 10) == 0) return RS_TY_I64;
-    if (len == 11 && memcmp(s, "c_ulonglong", 11) == 0) return RS_TY_U64;
-    if (len == 7 && memcmp(s, "c_float", 7) == 0) return RS_TY_F32;
-    if (len == 8 && memcmp(s, "c_double", 8) == 0) return RS_TY_F64;
-    if (len == 6 && memcmp(s, "c_void", 6) == 0) return RS_TY_U8;
-    if (len == 7 && memcmp(s, "size_t", 7) == 0) return RS_TY_USIZE;
-    if (len == 8 && memcmp(s, "ssize_t", 8) == 0) return RS_TY_ISIZE;
-    if (len == 9 && memcmp(s, "ptrdiff_t", 9) == 0) return RS_TY_ISIZE;
-    if (len == 9 && memcmp(s, "intptr_t", 9) == 0) return RS_TY_ISIZE;
-    if (len == 10 && memcmp(s, "uintptr_t", 10) == 0) return RS_TY_USIZE;
-    if (len == 6 && memcmp(s, "int8_t", 6) == 0) return RS_TY_I8;
-    if (len == 7 && memcmp(s, "int16_t", 7) == 0) return RS_TY_I16;
-    if (len == 7 && memcmp(s, "int32_t", 7) == 0) return RS_TY_I32;
-    if (len == 7 && memcmp(s, "int64_t", 7) == 0) return RS_TY_I64;
-    if (len == 7 && memcmp(s, "uint8_t", 7) == 0) return RS_TY_U8;
-    if (len == 8 && memcmp(s, "uint16_t", 8) == 0) return RS_TY_U16;
-    if (len == 8 && memcmp(s, "uint32_t", 8) == 0) return RS_TY_U32;
-    if (len == 8 && memcmp(s, "uint64_t", 8) == 0) return RS_TY_U64;
+typedef struct {
+    const char *name;
+    size_t len;
+    RsTypeKind kind;
+} RsTypeNameEntry;
+
+#define RS_TY_ENTRY(lit, kind) { "" lit, sizeof("" lit) - 1, (kind) }
+
+static const RsTypeNameEntry k_prim_type_names[] = {
+    RS_TY_ENTRY("()",    RS_TY_VOID),
+    RS_TY_ENTRY("i8",    RS_TY_I8),
+    RS_TY_ENTRY("u8",    RS_TY_U8),
+    RS_TY_ENTRY("i16",   RS_TY_I16),
+    RS_TY_ENTRY("u16",   RS_TY_U16),
+    RS_TY_ENTRY("i32",   RS_TY_I32),
+    RS_TY_ENTRY("u32",   RS_TY_U32),
+    RS_TY_ENTRY("i64",   RS_TY_I64),
+    RS_TY_ENTRY("u64",   RS_TY_U64),
+    RS_TY_ENTRY("f32",   RS_TY_F32),
+    RS_TY_ENTRY("f64",   RS_TY_F64),
+    RS_TY_ENTRY("f16",   RS_TY_F16),
+    RS_TY_ENTRY("f128",  RS_TY_F128),
+    RS_TY_ENTRY("i128",  RS_TY_I128),
+    RS_TY_ENTRY("u128",  RS_TY_U128),
+    RS_TY_ENTRY("bool",  RS_TY_BOOL),
+    RS_TY_ENTRY("char",  RS_TY_U32),
+    RS_TY_ENTRY("isize", RS_TY_ISIZE),
+    RS_TY_ENTRY("usize", RS_TY_USIZE),
+};
+
+/* C ABI aliases (core::ffi / libc prelude). */
+static const RsTypeNameEntry k_c_abi_type_names[] = {
+    RS_TY_ENTRY("c_char",      RS_TY_I8),
+    RS_TY_ENTRY("c_schar",     RS_TY_I8),
+    RS_TY_ENTRY("c_uchar",     RS_TY_U8),
+    RS_TY_ENTRY("c_short",     RS_TY_I16),
+    RS_TY_ENTRY("c_ushort",    RS_TY_U16),
+    RS_TY_ENTRY("c_int",       RS_TY_I32),
+    RS_TY_ENTRY("c_uint",      RS_TY_U32),
+    RS_TY_ENTRY("c_long",      RS_TY_I64),
+    RS_TY_ENTRY("c_ulong",     RS_TY_U64),
+    RS_TY_ENTRY("c_longlong",  RS_TY_I64),
+    RS_TY_ENTRY("c_ulonglong", RS_TY_U64),
+    RS_TY_ENTRY("c_float",     RS_TY_F32),
+    RS_TY_ENTRY("c_double",    RS_TY_F64),
+    RS_TY_ENTRY("c_void",      RS_TY_U8),
+    RS_TY_ENTRY("size_t",      RS_TY_USIZE),
+    RS_TY_ENTRY("ssize_t",     RS_TY_ISIZE),
+    RS_TY_ENTRY("ptrdiff_t",   RS_TY_ISIZE),
+    RS_TY_ENTRY("intptr_t",    RS_TY_ISIZE),
+    RS_TY_ENTRY("uintptr_t",   RS_TY_USIZE),
+    RS_TY_ENTRY("int8_t",      RS_TY_I8),
+    RS_TY_ENTRY("int16_t",     RS_TY_I16),
+    RS_TY_ENTRY("int32_t",     RS_TY_I32),
+    RS_TY_ENTRY("int64_t",     RS_TY_I64),
+    RS_TY_ENTRY("uint8_t",     RS_TY_U8),
+    RS_TY_ENTRY("uint16_t",    RS_TY_U16),
+    RS_TY_ENTRY("uint32_t",    RS_TY_U32),
+    RS_TY_ENTRY("uint64_t",    RS_TY_U64),
+};
+
+static RsTypeKind rs_lookup_type_table(const RsTypeNameEntry *tab, size_t n,
+                                       const char *s, size_t len) {
+    for (size_t i = 0; i < n; i++) {
+        if (rs_slice_eq(s, tab[i].len, tab[i].name, len))
+            return tab[i].kind;
+    }
     return RS_TY_INFER;
+}
+
+RsTypeKind rs_parse_c_abi_type_name(const char *s, size_t len) {
+    return rs_lookup_type_table(
+        k_c_abi_type_names,
+        sizeof(k_c_abi_type_names) / sizeof(k_c_abi_type_names[0]), s, len);
+}
+
+RsTypeKind rs_parse_type_name(const char *s, size_t len) {
+    RsTypeKind prim = rs_lookup_type_table(
+        k_prim_type_names,
+        sizeof(k_prim_type_names) / sizeof(k_prim_type_names[0]), s, len);
+    return prim != RS_TY_INFER ? prim : rs_parse_c_abi_type_name(s, len);
 }
 
 bool rs_type_is_unresolved(RsTypeKind kind) {

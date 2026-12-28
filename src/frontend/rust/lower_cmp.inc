@@ -4,22 +4,22 @@ static bool any_dyn_method(Lower *l, const RsExpr *e, Value *out) {
     const char *mn = e->u.method_call.name;
     size_t ml = e->u.method_call.name_len;
     Type ret = expr_type(e);
-    if (ml == 7 && memcmp(mn, "type_id", 7) == 0) {
+    if (RS_STR_EQ(mn, ml, "type_id")) {
         *out = value(scalar(RS_TY_U64), num(0));
         return true;
     }
-    if ((ml == 12 && memcmp(mn, "downcast_ref", 12) == 0) ||
-        (ml == 12 && memcmp(mn, "downcast_mut", 12) == 0)) {
+    if ((RS_STR_EQ(mn, ml, "downcast_ref")) ||
+        (RS_STR_EQ(mn, ml, "downcast_mut"))) {
         if (ret.kind == RS_TY_ENUM) *out = default_value(l, ret);
         else *out = value(ret, num(0));
         return true;
     }
-    if ((ml == 22 && memcmp(mn, "downcast_ref_unchecked", 22) == 0) ||
-        (ml == 22 && memcmp(mn, "downcast_mut_unchecked", 22) == 0)) {
+    if ((RS_STR_EQ(mn, ml, "downcast_ref_unchecked")) ||
+        (RS_STR_EQ(mn, ml, "downcast_mut_unchecked"))) {
         *out = value(ret, num(0));
         return true;
     }
-    if (ml == 2 && memcmp(mn, "is", 2) == 0 && ret.kind == RS_TY_BOOL) {
+    if (RS_STR_EQ(mn, ml, "is") && ret.kind == RS_TY_BOOL) {
         *out = value(ret, num(0));
         return true;
     }

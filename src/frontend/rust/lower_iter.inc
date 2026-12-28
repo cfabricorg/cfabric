@@ -76,9 +76,9 @@ static int slice_iter_want_ptr(const RsExpr *recv) {
     if (recv && recv->kind == RS_EXPR_METHOD_CALL) {
         const char *n = recv->u.method_call.name;
         size_t nl = recv->u.method_call.name_len;
-        if (nl == 9 && memcmp(n, "into_iter", 9) == 0) return -1;
-        if ((nl == 4 && memcmp(n, "iter", 4) == 0) ||
-            (nl == 8 && memcmp(n, "iter_mut", 8) == 0))
+        if (RS_STR_EQ(n, nl, "into_iter")) return -1;
+        if ((RS_STR_EQ(n, nl, "iter")) ||
+            (RS_STR_EQ(n, nl, "iter_mut")))
             return 1;
     }
     return 0;

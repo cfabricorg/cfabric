@@ -143,6 +143,61 @@ typedef enum {
     RS_TY_UNKNOWN
 } RsTypeKind;
 
+/* Safe compile-time-length comparisons for (ptr, len) string slices.
+ * Passing a non-literal char* to RS_STR_* triggers a compile error via
+ * ("" lit) concatenation; s and len are evaluated once via inline helpers. */
+static inline bool rs_str_eq_n(const char *s, size_t len,
+                               const char *lit, size_t lit_len) {
+    return len == lit_len && (lit_len == 0 || memcmp(s, lit, lit_len) == 0);
+}
+static inline bool rs_str_prefix_n(const char *s, size_t len,
+                                   const char *lit, size_t lit_len) {
+    return len >= lit_len && (lit_len == 0 || memcmp(s, lit, lit_len) == 0);
+}
+static inline bool rs_str_prefix_gt_n(const char *s, size_t len,
+                                      const char *lit, size_t lit_len) {
+    return len > lit_len && (lit_len == 0 || memcmp(s, lit, lit_len) == 0);
+}
+static inline bool rs_str_suffix_n(const char *s, size_t len,
+                                   const char *lit, size_t lit_len) {
+    return len >= lit_len &&
+           (lit_len == 0 || memcmp(s + (len - lit_len), lit, lit_len) == 0);
+}
+static inline bool rs_slice_eq(const char *a, size_t alen,
+                               const char *b, size_t blen) {
+    return alen == blen && (alen == 0 || memcmp(a, b, alen) == 0);
+}
+#define RS_STR_EQ(s, len, lit) \
+    rs_str_eq_n((s), (len), ("" lit), sizeof("" lit) - 1)
+#define RS_STR_PREFIX(s, len, lit) \
+    rs_str_prefix_n((s), (len), ("" lit), sizeof("" lit) - 1)
+#define RS_STR_PREFIX_GT(s, len, lit) \
+    rs_str_prefix_gt_n((s), (len), ("" lit), sizeof("" lit) - 1)
+#define RS_STR_SUFFIX(s, len, lit) \
+    rs_str_suffix_n((s), (len), ("" lit), sizeof("" lit) - 1)
+
+/* Shared builtin method-name classifiers (used by both check.c and lower). */
+static inline bool rs_is_duration_total_method(const char *s, size_t len) {
+    return RS_STR_EQ(s, len, "as_nanos") ||
+           RS_STR_EQ(s, len, "as_millis") ||
+           RS_STR_EQ(s, len, "as_micros");
+}
+static inline bool rs_is_duration_arith_method(const char *s, size_t len) {
+    return RS_STR_EQ(s, len, "checked_add") ||
+           RS_STR_EQ(s, len, "checked_sub") ||
+           RS_STR_EQ(s, len, "saturating_add") ||
+           RS_STR_EQ(s, len, "saturating_sub");
+}
+static inline bool rs_is_map_iter_method(const char *s, size_t len) {
+    return RS_STR_EQ(s, len, "iter") ||
+           RS_STR_EQ(s, len, "iter_mut") ||
+           RS_STR_EQ(s, len, "into_iter") ||
+           RS_STR_EQ(s, len, "drain") ||
+           RS_STR_EQ(s, len, "keys") ||
+           RS_STR_EQ(s, len, "values") ||
+           RS_STR_EQ(s, len, "values_mut");
+}
+
 /* Real values for primitive float associated constants (f32/f64). */
 static inline bool rs_name_eq(const char *name, size_t len, const char *lit) {
     size_t i = 0;
@@ -156,24 +211,24 @@ static inline double rs_float_const_value(const char *name, size_t len,
                                           RsTypeKind ty) {
     double v = 0.0;
     union { uint64_t u; double d; } pun;
-    if (rs_name_eq(name, len, "NAN")) {
+    if (RS_STR_EQ(name, len, "NAN")) {
         pun.u = UINT64_C(0x7ff8000000000000);
         v = pun.d;
-    } else if (rs_name_eq(name, len, "INFINITY")) {
+    } else if (RS_STR_EQ(name, len, "INFINITY")) {
         pun.u = UINT64_C(0x7ff0000000000000);
         v = pun.d;
-    } else if (rs_name_eq(name, len, "NEG_INFINITY")) {
+    } else if (RS_STR_EQ(name, len, "NEG_INFINITY")) {
         pun.u = UINT64_C(0xfff0000000000000);
         v = pun.d;
-    } else if (rs_name_eq(name, len, "EPSILON")) {
+    } else if (RS_STR_EQ(name, len, "EPSILON")) {
         v = ty == RS_TY_F32 ? (double)(float)1.1920928955078125e-7f
                             : 2.2204460492503131e-16;
-    } else if (rs_name_eq(name, len, "MIN_POSITIVE")) {
+    } else if (RS_STR_EQ(name, len, "MIN_POSITIVE")) {
         v = ty == RS_TY_F32 ? (double)(float)1.1754943508222875e-38f
                             : 2.2250738585072014e-308;
-    } else if (rs_name_eq(name, len, "MAX_DIGITS10")) {
+    } else if (RS_STR_EQ(name, len, "MAX_DIGITS10")) {
         v = ty == RS_TY_F32 ? 9.0 : 17.0;
-    } else if (rs_name_eq(name, len, "MIN_DIGITS10")) {
+    } else if (RS_STR_EQ(name, len, "MIN_DIGITS10")) {
         v = ty == RS_TY_F32 ? 6.0 : 15.0;
     }
     return ty == RS_TY_F32 ? (double)(float)v : v;
@@ -722,6 +777,11 @@ typedef struct RsFn {
     bool closure_is_move; /* move closure: captures are by-value env fields */
     RsTypeKind ret_type;
     int ret_struct_id;
+    RsTypeKind ret_elem_type;
+    int ret_elem_struct_id;
+    size_t ret_array_len;
+    size_t ret_array_inner_len;
+    size_t ret_array_len_param1; /* 1-based const param index for [T; N] */
     const char *ret_type_param;
     size_t ret_type_param_len;
     bool inferred_ret; /* closure return type inferred from body tail */
@@ -754,6 +814,7 @@ typedef struct RsFn {
     RsTypeKind template_arg_elem_types[8];
     int template_arg_elem_sids[8];
     size_t template_arg_array_lens[8];
+    size_t template_const_args[8];
     bool ret_never; /* declared `-> !` return type */
     int import_scope; /* fn-local import scope recorded at parse time */
     bool closure_moves_capture; /* closure body moves a by-value capture */
@@ -1136,10 +1197,10 @@ static inline bool rs_int_type_alias(RsTypeKind a, RsTypeKind b) {
 static inline const char *rs_int_alias_name(const char *name, size_t len,
                                             size_t *out_len) {
     const char *alias = NULL;
-    if (len == 3 && memcmp(name, "i64", 3) == 0) alias = "isize";
-    else if (len == 5 && memcmp(name, "isize", 5) == 0) alias = "i64";
-    else if (len == 3 && memcmp(name, "u64", 3) == 0) alias = "usize";
-    else if (len == 5 && memcmp(name, "usize", 5) == 0) alias = "u64";
+    if (RS_STR_EQ(name, len, "i64")) alias = "isize";
+    else if (RS_STR_EQ(name, len, "isize")) alias = "i64";
+    else if (RS_STR_EQ(name, len, "u64")) alias = "usize";
+    else if (RS_STR_EQ(name, len, "usize")) alias = "u64";
     if (alias && out_len) *out_len = strlen(alias);
     return alias;
 }
@@ -1167,6 +1228,7 @@ void rs_clone_block(RsArena *arena, const RsBlock *src, RsBlock *dst);
 RsTypeKind rs_type_unknown(RsModule *mod, RsSpan span, RsShimId shim,
                            const char *reason);
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
+RsTypeKind rs_parse_c_abi_type_name(const char *s, size_t len);
 int rs_find_struct(const RsModule *mod, const char *name, size_t len);
 bool rs_lookup_impl_assoc_type(const char *self_name, size_t self_len,
                                const char *name, size_t name_len,
@@ -1289,6 +1351,7 @@ const char *rs_mono_instantiate_fn(RsModule *mod, int owner_module_id,
                                    const RsTypeKind *tp_elem_types,
                                    const int *tp_elem_sids,
                                    const size_t *tp_arr_lens,
+                                   const size_t *const_args,
                                    size_t *out_len);
 int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
                              const RsTypeKind *args, const int *arg_sids,

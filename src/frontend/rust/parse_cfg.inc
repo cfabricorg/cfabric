@@ -48,7 +48,7 @@ static int rs_cfg_value_eq(const char *value, size_t vlen,
                            const char *expected) {
     if (!value || !expected) return 0;
     size_t elen = strlen(expected);
-    return elen == vlen && memcmp(value, expected, vlen) == 0;
+    return rs_slice_eq(value, elen, expected, vlen);
 }
 
 static const char *rs_cfg_arch(void) {
@@ -238,7 +238,7 @@ static int cfg_eval_expr(RsCfgEval *e) {
         cfg_fail_at(e, tok, "expected identifier");
         return 0;
     }
-    if (tok->text_len == 3 && memcmp(tok->text, "not", 3) == 0) {
+    if (RS_STR_EQ(tok->text, tok->text_len, "not")) {
         cfg_advance(e);
         if (!cfg_match_kind(e, RS_TOK_LPAREN)) {
             cfg_fail_at(e, cfg_peek(e), "expected '(' after not");
@@ -251,11 +251,11 @@ static int cfg_eval_expr(RsCfgEval *e) {
         }
         return !value;
     }
-    if (tok->text_len == 3 && memcmp(tok->text, "all", 3) == 0) {
+    if (RS_STR_EQ(tok->text, tok->text_len, "all")) {
         cfg_advance(e);
         return cfg_eval_list(e, 1);
     }
-    if (tok->text_len == 3 && memcmp(tok->text, "any", 3) == 0) {
+    if (RS_STR_EQ(tok->text, tok->text_len, "any")) {
         cfg_advance(e);
         return cfg_eval_list(e, 0);
     }

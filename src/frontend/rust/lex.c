@@ -95,45 +95,42 @@ static void lex_skip_ws_and_comments(RsLexer *lex) {
 }
 
 static RsTokKind lex_keyword(const char *s, size_t len) {
-    switch (len) {
-    case 2:
-        if (memcmp(s, "fn", 2) == 0) return RS_TOK_FN;
-        if (memcmp(s, "if", 2) == 0) return RS_TOK_IF;
-        if (memcmp(s, "in", 2) == 0) return RS_TOK_IN;
-        if (memcmp(s, "as", 2) == 0) return RS_TOK_AS;
-        break;
-    case 3:
-        if (memcmp(s, "let", 3) == 0) return RS_TOK_LET;
-        if (memcmp(s, "mut", 3) == 0) return RS_TOK_MUT;
-        if (memcmp(s, "for", 3) == 0) return RS_TOK_FOR;
-        if (memcmp(s, "pub", 3) == 0) return RS_TOK_PUB;
-        if (memcmp(s, "mod", 3) == 0) return RS_TOK_MOD;
-        if (memcmp(s, "use", 3) == 0) return RS_TOK_USE;
-        break;
-    case 4:
-        if (memcmp(s, "else", 4) == 0) return RS_TOK_ELSE;
-        if (memcmp(s, "loop", 4) == 0) return RS_TOK_LOOP;
-        if (memcmp(s, "true", 4) == 0) return RS_TOK_TRUE;
-        if (memcmp(s, "enum", 4) == 0) return RS_TOK_ENUM;
-        if (memcmp(s, "impl", 4) == 0) return RS_TOK_IMPL;
-        break;
-    case 5:
-        if (memcmp(s, "while", 5) == 0) return RS_TOK_WHILE;
-        if (memcmp(s, "break", 5) == 0) return RS_TOK_BREAK;
-        if (memcmp(s, "false", 5) == 0) return RS_TOK_FALSE;
-        if (memcmp(s, "match", 5) == 0) return RS_TOK_MATCH;
-        if (memcmp(s, "const", 5) == 0) return RS_TOK_CONST;
-        if (memcmp(s, "trait", 5) == 0) return RS_TOK_TRAIT;
-        break;
-    case 6:
-        if (memcmp(s, "return", 6) == 0) return RS_TOK_RETURN;
-        if (memcmp(s, "struct", 6) == 0) return RS_TOK_STRUCT;
-        break;
-    case 8:
-        if (memcmp(s, "continue", 8) == 0) return RS_TOK_CONTINUE;
-        break;
-    default:
-        break;
+    static const struct {
+        const char *kw;
+        size_t len;
+        RsTokKind kind;
+    } k_keywords[] = {
+#define KW(lit, kind) { "" lit, sizeof("" lit) - 1, (kind) }
+        KW("fn",       RS_TOK_FN),
+        KW("if",       RS_TOK_IF),
+        KW("in",       RS_TOK_IN),
+        KW("as",       RS_TOK_AS),
+        KW("let",      RS_TOK_LET),
+        KW("mut",      RS_TOK_MUT),
+        KW("for",      RS_TOK_FOR),
+        KW("pub",      RS_TOK_PUB),
+        KW("mod",      RS_TOK_MOD),
+        KW("use",      RS_TOK_USE),
+        KW("else",     RS_TOK_ELSE),
+        KW("loop",     RS_TOK_LOOP),
+        KW("true",     RS_TOK_TRUE),
+        KW("enum",     RS_TOK_ENUM),
+        KW("impl",     RS_TOK_IMPL),
+        KW("while",    RS_TOK_WHILE),
+        KW("break",    RS_TOK_BREAK),
+        KW("false",    RS_TOK_FALSE),
+        KW("match",    RS_TOK_MATCH),
+        KW("const",    RS_TOK_CONST),
+        KW("trait",    RS_TOK_TRAIT),
+        KW("return",   RS_TOK_RETURN),
+        KW("struct",   RS_TOK_STRUCT),
+        KW("continue", RS_TOK_CONTINUE),
+#undef KW
+    };
+    if (len < 2 || len > 8) return RS_TOK_ID;
+    for (size_t i = 0; i < sizeof(k_keywords) / sizeof(k_keywords[0]); i++) {
+        if (rs_slice_eq(s, k_keywords[i].len, k_keywords[i].kw, len))
+            return k_keywords[i].kind;
     }
     return RS_TOK_ID;
 }

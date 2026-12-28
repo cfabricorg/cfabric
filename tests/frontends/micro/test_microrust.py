@@ -5659,6 +5659,32 @@ def test_leading_core_path_call():
     """, expect_out="17")
 
 
+def test_c_abi_type_aliases_and_duration_micros():
+    run_rs("""
+        use core::time::Duration;
+        fn take_aliases(a: size_t, b: ssize_t, c: intptr_t, d: uintptr_t) -> usize {
+            a + (b as usize) + (c as usize) + d
+        }
+        fn main() -> i32 {
+            let s = take_aliases(1, 2, 3, 4);
+            let d = Duration::new(2, 500_000_000);
+            let us = d.as_micros();
+            let ms = d.as_millis();
+            let d2 = d.saturating_add(Duration::new(1, 0));
+            let ok_r: Result<i32, i32> = Ok(7);
+            let err_r: Result<i32, i32> = Err(9);
+            assert_eq!(s, 10);
+            assert_eq!(us, 2_500_000);
+            assert_eq!(ms, 2_500);
+            assert_eq!(d2.as_secs(), 3);
+            assert!(ok_r.is_ok());
+            assert!(err_r.is_err());
+            println!("ok");
+            0
+        }
+    """, expect_out="ok")
+
+
 def test_general_layout_intrinsics():
     # Unit layout, offset_of!, size_of_val/align_of_val, and const-generic
     # array lengths all go through the same monomorphized IR.
@@ -11616,7 +11642,44 @@ def test_general_global_array_index_expr():
     run_rs(src, expect_out="0 22")
 
 
+def test_macro_use_chain_in_file_module_with_disabled_cfg():
+    # `debug!` expands to `log!(log::debug!(...))`; `log!` then emits a
+    # cfg-disabled logging block. The qualified `log::debug!` must not be
+    # re-matched against the unrelated bare `debug!` rule on later passes.
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {
+            "main.rs": (
+                "#[macro_use]\n"
+                "mod macros;\n"
+                "mod user;\n"
+                "fn main() -> i32 { println!(\"{}\", user::answer()); 0 }\n"
+            ),
+            "macros.rs": (
+                "macro_rules! log {\n"
+                "    ($($tt:tt)*) => {\n"
+                "        #[cfg(feature = \"logging\")]\n"
+                "        { $($tt)* }\n"
+                "    }\n"
+                "}\n"
+                "macro_rules! debug {\n"
+                "    ($($tt:tt)*) => { log!(log::debug!($($tt)*)) }\n"
+                "}\n"
+            ),
+            "user.rs": "pub fn answer() -> i32 { debug!(\"disabled\"); 42 }\n",
+        }
+        for name, body in files.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+        result = subprocess.run(
+            [CF, os.path.join(tmp, "main.rs")],
+            capture_output=True, text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "42", result.stdout
+
+
 def main():
+    test_macro_use_chain_in_file_module_with_disabled_cfg()
     test_general_large_static_array_storage()
     test_general_slice_param_field_assign()
     test_general_global_array_index_expr()
@@ -12041,6 +12104,7 @@ def main():
     test_glob_import_enum_variant_resolution()
     test_nonnull_as_ptr_mutable()
     test_leading_core_path_call()
+    test_c_abi_type_aliases_and_duration_micros()
     test_diagnostics()
     test_integer_range_updates()
     test_direct_ir()

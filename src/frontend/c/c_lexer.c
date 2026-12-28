@@ -1184,7 +1184,7 @@ static bool pp_has_builtin(CfStr name) {
         return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_METAL ||
                g_cf.target_arch == ARCH_CUDA;
     if (name.len > 9 && !memcmp(name.ptr, "__atomic_", 9)) return true;
-    if (name.len > 8 && !memcmp(name.ptr, "__sync_", 8)) return true;
+    if (name.len > 7 && !memcmp(name.ptr, "__sync_", 7)) return true;
     static const char *const known[] = {
         "__builtin_expect", "__builtin_offsetof", "__builtin_constant_p",
         "__builtin_choose_expr", "__builtin_types_compatible_p",

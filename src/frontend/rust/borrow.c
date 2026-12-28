@@ -187,7 +187,7 @@ static bool expr_conflicts_receiver_borrow(const RsExpr *e, unsigned binding,
     switch (e->kind) {
     case RS_EXPR_VAR:
         return !e->constant && e->binding == binding &&
-               e->u.var.len == rlen && memcmp(e->u.var.name, rname, rlen) == 0;
+               rs_slice_eq(e->u.var.name, e->u.var.len, rname, rlen);
     case RS_EXPR_BORROW:
         return e->u.borrow.is_mut &&
                expr_mentions_var(e->u.borrow.expr, binding);
@@ -332,16 +332,14 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         if (e->constant) break;
         bool is_fn = false;
         for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
-            if (ctx->mod->fns[fi].name_len == e->u.var.len &&
-                memcmp(ctx->mod->fns[fi].name, e->u.var.name, e->u.var.len) == 0) {
+            if (rs_slice_eq(ctx->mod->fns[fi].name, ctx->mod->fns[fi].name_len, e->u.var.name, e->u.var.len)) {
                 is_fn = true;
                 break;
             }
         }
         if (is_fn) break;
         if (e->binding == (unsigned)-1) break;
-        if (e->u.var.len > 5 &&
-            memcmp(e->u.var.name, "_rs_m", 5) == 0)
+        if (RS_STR_PREFIX_GT(e->u.var.name, e->u.var.len, "_rs_m"))
             break;
         RsBorrowSlot *slot = &ctx->slots[e->binding];
         check_live(slot, e->u.var.name, e->u.var.len, e->span);
@@ -385,8 +383,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         for (size_t i = 0; i < e->u.call.args.count; i++) {
             bool consume_arg = !(cap_count > 0 && i >= call_arity);
             /* write! borrows its writer mutably; it is not moved. */
-            if (i == 0 && e->u.call.name_len == 14 &&
-                memcmp(e->u.call.name, "__cf_write_fmt", 14) == 0)
+            if (i == 0 && RS_STR_EQ(e->u.call.name, e->u.call.name_len, "__cf_write_fmt"))
                 consume_arg = false;
             if (e->callee && i < e->callee->param_count &&
                 (e->callee->params[i].is_ref ||
@@ -489,14 +486,9 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
               (size_t)subject_base->struct_id < ctx->mod->ptr_count &&
               ctx->mod->ptrs[subject_base->struct_id].is_mut) ||
              (subject_base->kind == RS_EXPR_METHOD_CALL &&
-              ((subject_base->u.method_call.name_len >= 4 &&
-                memcmp(subject_base->u.method_call.name +
-                           subject_base->u.method_call.name_len - 4,
-                       "_mut", 4) == 0) ||
-               (subject_base->u.method_call.name_len == 4 &&
-                memcmp(subject_base->u.method_call.name, "lock", 4) == 0) ||
-               (subject_base->u.method_call.name_len == 8 &&
-                memcmp(subject_base->u.method_call.name, "try_lock", 8) == 0))));
+              ((RS_STR_SUFFIX(subject_base->u.method_call.name, subject_base->u.method_call.name_len, "_mut")) ||
+               (RS_STR_EQ(subject_base->u.method_call.name, subject_base->u.method_call.name_len, "lock")) ||
+               (RS_STR_EQ(subject_base->u.method_call.name, subject_base->u.method_call.name_len, "try_lock")))));
         if (subject_mut_ref) RS_SHIM(RS_SHIM_BORROW_MATCH_ERGONOMICS, subject->span);
         borrow_expr(ctx, e->u.match_expr.subject, false);
         size_t base = ctx->count;
@@ -604,9 +596,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         bool base_is_fn = false;
         if (base->kind == RS_EXPR_VAR) {
             for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
-                if (ctx->mod->fns[fi].name_len == base->u.var.len &&
-                    memcmp(ctx->mod->fns[fi].name, base->u.var.name,
-                           base->u.var.len) == 0) {
+                if (rs_slice_eq(ctx->mod->fns[fi].name, ctx->mod->fns[fi].name_len, base->u.var.name, base->u.var.len)) {
                     base_is_fn = true;
                     break;
                 }
@@ -664,13 +654,13 @@ static bool borrow_expr_is_mut_place(const RsExpr *e) {
     case RS_EXPR_METHOD_CALL: {
         const char *mn = e->u.method_call.name;
         size_t ml = e->u.method_call.name_len;
-        return (ml >= 4 && memcmp(mn + ml - 4, "_mut", 4) == 0) ||
-               (ml == 4 && memcmp(mn, "lock", 4) == 0) ||
-               (ml == 8 && memcmp(mn, "try_lock", 8) == 0) ||
-               (ml == 7 && memcmp(mn, "get_mut", 7) == 0) ||
-               (ml == 6 && memcmp(mn, "as_mut", 6) == 0) ||
-               (ml == 10 && memcmp(mn, "as_pin_mut", 10) == 0) ||
-               (ml == 7 && memcmp(mn, "project", 7) == 0);
+        return (RS_STR_SUFFIX(mn, ml, "_mut")) ||
+               (RS_STR_EQ(mn, ml, "lock")) ||
+               (RS_STR_EQ(mn, ml, "try_lock")) ||
+               (RS_STR_EQ(mn, ml, "get_mut")) ||
+               (RS_STR_EQ(mn, ml, "as_mut")) ||
+               (RS_STR_EQ(mn, ml, "as_pin_mut")) ||
+               (RS_STR_EQ(mn, ml, "project"));
     }
     case RS_EXPR_BORROW:
         return e->u.borrow.is_mut;
@@ -857,7 +847,7 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
 }
 
 static bool borrow_is_closure_fn(const RsFn *fn) {
-    return fn->name_len >= 12 && memcmp(fn->name, "_rs_closure_", 12) == 0;
+    return RS_STR_PREFIX(fn->name, fn->name_len, "_rs_closure_");
 }
 
 void rs_borrow_check_crate(RsModule *mod, int crate) {
