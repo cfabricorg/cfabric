@@ -3669,8 +3669,22 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, const SwVal *item, int 
         args[0] = sw_convert(p, *item, fn.ptypes[0], line);
     } else {
         sw_expect_sym(p, "(");
+        int consumed = 0;
         for (int i = 0; i < fn.nparams; i++) {
-            if (i) sw_expect_sym(p, ",");
+            if (fn.default_mask & (1u << i)) {
+                SwLexer look = p->lex;
+                if (consumed && !strcmp(look.t.text, ",")) sw_next(&look);
+                if ((look.t.kind == SW_SYM && !strcmp(look.t.text, ")")) ||
+                    (strcmp(fn.labels[i], "_") && strcmp(fn.labels[i], look.t.text))) {
+                    SwFunc defaults = {.enum_literal_mask = fn.enum_literal_mask};
+                    defaults.ptypes[i] = fn.ptypes[i];
+                    defaults.default_int[i] = fn.default_int[i];
+                    args[i] = sw_default_argument(p, &defaults, i, line);
+                    continue;
+                }
+            }
+            if (consumed) sw_expect_sym(p, ",");
+            consumed = 1;
             if (strcmp(fn.labels[i], "_")) {
                 sw_expect_word(p, fn.labels[i]);
                 sw_expect_sym(p, ":");
