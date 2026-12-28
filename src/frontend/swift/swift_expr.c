@@ -6408,6 +6408,42 @@ static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
     return sw_string_view(p, s, lo, hi, range ? SW_T_SUBSTRING : SW_T_CHARACTER, line);
 }
 
+static SwVal sw_whole_number(SwiftParser *p, SwVal v, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "wholeNumberValue requires native macOS");
+    unsigned number = sw_new_slot(p->core), present = sw_new_slot(p->core);
+    uint32_t unicode = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_NE, v.w[1], sw_const(1)), WIRE_NONE, WIRE_NONE, unicode);
+    uint16_t byte = sw_index_byte(p, v, sw_const(0), line);
+    uint16_t digit = sw_node(OP_SUB, FLAG_PURE, 0, byte, sw_const('0'), WIRE_NONE, 0);
+    sw_write_slot(number, digit);
+    sw_write_slot(present, sw_compare(CC_LO, digit, sw_const(10)));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unicode);
+    /* ICU returns a negative sentinel for nonnumeric scalars. Fractions
+     * have a numeric value but cannot be represented by this property. */
+    uint16_t code = sw_scalar_code(p, v, line);
+    uint16_t open[] = {sw_url_cstring("/usr/lib/libicucore.A.dylib"), sw_const(1)};
+    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
+    sw_require_objc(lib, line);
+    uint16_t lookup[] = {lib, sw_url_cstring("u_getNumericValue")};
+    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    sw_require_objc(fn, line);
+    uint16_t arg = sw_node(OP_ARG, 0, 0, code, WIRE_NONE, WIRE_NONE, 8);
+    g_cf.nodes[arg].next = UINT16_MAX;
+    uint16_t fp = sw_node(OP_CALL_IND, FLAG_FLOAT, 1, fn, WIRE_NONE, WIRE_NONE, 2);
+    g_cf.nodes[fp].next = 0;
+    uint16_t n = sw_node(OP_FTOI, FLAG_PURE, 0, fp, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t back = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, n, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t exact = sw_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, fp, back, WIRE_NONE, 0);
+    sw_write_slot(number, n);
+    sw_write_slot(present, sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, exact, sw_compare(CC_GE, n, sw_const(0)), WIRE_NONE, 0));
+    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
+                   .w = {sw_read_slot(present), sw_read_slot(number)}};
+}
+
 static uint16_t sw_character_class(SwiftParser *p, SwVal v, const char *field, int line) {
     int letter = !strcmp(field, "isLetter");
     /* Avoid allocating Foundation objects for ASCII identifiers. */
@@ -7854,6 +7890,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
             (!strcmp(field, "split") || (p->imports_foundation && !strcmp(field, "components")))) {
             v = sw_string_split(p, v, !strcmp(field, "components"), line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER && !strcmp(field, "wholeNumberValue")) {
+            v = sw_whole_number(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER &&
