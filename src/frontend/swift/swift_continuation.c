@@ -729,6 +729,7 @@ SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line) {
         }
         if (mode == 1 && !sw_is_optional(p, type.inner)) {
             value.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
+            value.try_payload = 1;
             return value;
         }
     }

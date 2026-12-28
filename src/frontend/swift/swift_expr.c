@@ -6715,6 +6715,19 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
     uint32_t missing = 0;
     SwVal v = sw_primary(p);
     for (;;) {
+        /* try? wraps the complete postfix expression. A failed call skips
+         * every following projection, including subscript arguments. */
+        if (v.try_payload) {
+            v.try_payload = 0;
+            if (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ".") || !strcmp(p->lex.t.text, "["))) {
+                if (!chain_line) {
+                    chain_line = p->lex.t.line;
+                    missing = cf_new_label(chain_line);
+                }
+                sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, missing);
+                v = sw_optional_payload(p, v, chain_line);
+            }
+        }
         if (stop_kind >= 0 && v.type >= 0 && (int)p->types[v.type].kind == stop_kind) break;
         if (v.type >= 0 && p->lex.t.kind == SW_SYM) {
             int optional = sw_is_optional(p, v.type);
