@@ -1746,7 +1746,7 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     unsigned n = 0;
     mi = sw_actor_method_args(p, ac, mi, args, &n, line);
     SwFunc *method = &ac->methods[mi];
-    if (ac->template_id[mi] || p->types[method->ret_type].kind == SW_T_EFFECT_RESULT)
+    if (ac->template_id[mi])
         sw_die(line, "expected a synchronous actor method");
     uint16_t flat[SW_MAX_WIRES];
     sw_actor_prepare_args(p, ac, method, args, n, line, flat);
@@ -1758,6 +1758,9 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     memcpy(locals, p->vars, bytes);
     if (ac->active_method[mi]) sw_die(line, "recursive isolated method call");
     ac->active_method[mi] = true;
+    int mode = p->try_mode, awaiting = p->awaiting, hint = p->expression_type;
+    p->try_mode = p->awaiting = 0;
+    p->expression_type = SW_TYPE_INVALID;
     SwTransformScope *transform = p->transform;
     int floor = p->break_floor;
     p->break_floor = p->break_depth;
@@ -1768,6 +1771,9 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     p->lex.t = method->body_tok;
     SwVal result = sw_actor_body(p, ac, &ac->inst[p->actor_self_id], method, flat, line);
     ac->active_method[mi] = false;
+    p->try_mode = mode;
+    p->awaiting = awaiting;
+    p->expression_type = hint;
     p->transform = transform;
     p->break_floor = floor;
     memcpy(p->vars, locals, bytes);
@@ -1777,7 +1783,7 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     result.n = sw_type_nvals(p, method->ret_type);
     sw_actor_writeback(p, method, args, result.w + result.n, line);
     sw_owned_result(p, result, line);
-    return result;
+    return sw_effect_result(p, result, mode, line);
 }
 
 static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
