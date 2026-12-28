@@ -109,7 +109,8 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
                     raise OverflowError("dimension exceeds int(32)")
         rows = sizes[extent]
         shape = (sizes[batch], rows) if matrix else (rows,)
-        if 0 in shape or (matrix and not sizes[cols]):
+        # A zero-length dot can still have a bias or residual to add.
+        if 0 in shape or (matrix and not sizes[cols] and len(inputs) == 2):
             return mx.zeros(shape, dtype=outputs[0])
         groups = rows
         if simdgroup_matrix and sizes[batch] >= 8 and rows % 8 == 0 and sizes[cols] % 8 == 0:

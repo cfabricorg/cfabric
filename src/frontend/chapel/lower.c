@@ -584,19 +584,41 @@ static bool grid_expr(Expr *e, Symbol *output, Symbol *iv) {
     }
 }
 
+/* Allow a named dot followed by left-associated FP32 additions. A bias
+ * reads the current row and a residual reads the current output index.
+ * Never fuse a read of another output or a second reduction. */
+static bool matrix_epilogue(Expr *e, Stmt *rows, Stmt *dot) {
+    while (e->kind == BINARY && !strcmp(e->token.text, "+")) {
+        Expr *a = e->right;
+        if (a->kind != INDEX || a->type != F32 || !a->symbol->pointer ||
+            !a->symbol->immutable || a->symbol->domain || a->symbol->view ||
+            !((a->left->kind == VARIABLE && a->left->symbol == rows->symbol) ||
+              grid_index(a->left, rows->body->symbol, rows->high->symbol, rows->symbol)))
+            return false;
+        e = e->left;
+    }
+    return e->kind == VARIABLE && e->symbol == dot->symbol;
+}
+
 static bool grid_matrix(Stmt *rows) {
     Stmt *batch = rows->body;
     if (!batch || batch->next || batch->kind != FOR_STMT || batch->domain || batch->inclusive ||
         !strcmp(batch->token.text, "for") || batch->value->kind != LITERAL ||
         strcmp(batch->value->token.text, "0") || batch->high->kind != VARIABLE ||
         batch->high->type != I32 || rows->high->kind != VARIABLE || rows->high->type != I32) return false;
-    Stmt *store = batch->body;
+    Stmt *dot = batch->body, *store = dot;
+    if (dot && dot->kind == DECL) {
+        if (!dot->symbol->immutable || dot->symbol->type != F32 ||
+            dot->symbol->domain || !dot->value) return false;
+        store = dot->next;
+    }
     if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
         !store->symbol->pointer || store->symbol->type != F32 ||
         !store->target || store->target->kind != INDEX ||
         !grid_index(store->target->left, batch->symbol, rows->high->symbol, rows->symbol)) return false;
-    Expr *sum = store->value;
-    if (sum->kind != REDUCE || !sum->right || sum->right->kind != VARIABLE ||
+    if (dot != store && !matrix_epilogue(store->value, rows, dot)) return false;
+    Expr *sum = dot->value;
+    if (sum->kind != REDUCE || sum->type != F32 || !sum->right || sum->right->kind != VARIABLE ||
         sum->right->type != I32) return false;
     Expr *mul = sum->left;
     return mul->kind == BINARY && !strcmp(mul->token.text, "*") &&

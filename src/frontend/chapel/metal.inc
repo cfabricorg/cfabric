@@ -137,13 +137,17 @@ static void metal_matrix_mma(Parser *p, Stmt *rows, Stmt *store, Symbol *xs, Sym
 /* Keep each inner loop statically bounded, including for a short batch.
  * Each input vector feeds four rows and each weight feeds width inputs. */
 static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
-    Expr *sum = store->value, *x = sum->left->left, *w = sum->left->right;
+    Stmt *dot = rows->body->body;
+    Expr *sum = dot->value, *x = sum->left->left, *w = sum->left->right;
     Symbol *xs = (x->kind == PACKED_LOAD ? x->left : x)->symbol;
     Symbol *ws = (w->kind == PACKED_LOAD ? w->left : w)->symbol;
     Symbol *cols = sum->right->symbol, *batch = rows->body->high->symbol;
     emit(p, "// cf_matrix %s %s %s %s\n// cf_row_tile 4 %s\n",
          xs->name.text, ws->name.text, batch->name.text, cols->name.text, cols->name.text);
-    metal_matrix_mma(p, rows, store, xs, ws);
+    /* Matrix fragment stores bypass the scalar expression. Use the
+     * vector grid whenever an epilogue needs the reduced value. */
+    if (dot == store) metal_matrix_mma(p, rows, store, xs, ws);
+    else emit(p, "long ch_start = 0;\n");
     emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & 3) == 0 && "
             "v%d > 0 && (v%d & 3) == 0 && "
             "(uint64_t(v%d) & %d) == 0 && (uint64_t(v%d) & %d) == 0) {\n",
@@ -179,9 +183,17 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
         emit(p, ";\n#pragma unroll\nfor (uint t = 0; t < %d; t++) ch_acc[r][t] += dot(x[t], w);\n"
                 "}\n}\n#pragma unroll\nfor (uint t = 0; t < %d; t++) {\n"
                 "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
-                "float value = simd_sum(ch_acc[r][t]);\n"
-                "if (!ch_lane) v%d[(ch_t + t) * ch_end + base + r] = value;\n"
-                "}\n}\n}\n}\n", width, width, store->symbol->id);
+                "float value = simd_sum(ch_acc[r][t]);\n", width, width);
+        if (dot == store) {
+            emit(p, "if (!ch_lane) v%d[(ch_t + t) * ch_end + base + r] = value;\n",
+                 store->symbol->id);
+        } else {
+            emit(p, "if (!ch_lane) {\nlong v%d = base + r, v%d = ch_t + t;\n"
+                    "float v%d = value;\n", iv, rows->body->symbol->id, dot->symbol->id);
+            lower_statements(p, store, NULL);
+            emit(p, "}\n");
+        }
+        emit(p, "}\n}\n}\n}\n");
     }
     emit(p, "}\nreturn;\n}\n");
 }
@@ -189,7 +201,7 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
 static void metal_grid(Parser *p, Stmt *entry) {
     Stmt *loop = entry->body, *store = simd_store(loop);
     bool matrix = grid_matrix(loop);
-    if (matrix) store = loop->body->body;
+    if (matrix) store = simd_store(loop->body);
     Symbol *params = entry->symbol->params;
     for (Symbol *a = params; a; a = a->next_param) {
         if (a->domain || a->type == BOOL || a->type == F64 ||
@@ -239,7 +251,7 @@ static void metal_grid(Parser *p, Stmt *entry) {
         Stmt *batch = loop->body;
         int t = batch->symbol->id;
         emit(p, "for (long v%d = 0; v%d < v%d; ++v%d) {\n", t, t, batch->high->symbol->id, t);
-        lower_statements(p, store, store);
+        lower_statements(p, batch->body, store);
         emit(p, "}\n");
     } else lower_statements(p, loop->body, store);
     emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n", iv, iv);

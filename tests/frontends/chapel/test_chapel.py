@@ -241,6 +241,24 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0, bad)
 
+    def test_matrix_epilogue(self):
+        code = (ROOT / "examples/chapel/project_residual.chpl").read_text()
+        for source in (code, code.replace(" + skip[t*rows + row]", "")):
+            for target in ("metal", "cuda"):
+                result = run("--gpu=" + target, "--gpu-auto-loop", "--lang=chapel", "-e", source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if target == "metal":
+                    self.assertIn(" = ch_t + t;", result.stdout)
+                    self.assertIn("float value = simd_sum(", result.stdout)
+                    self.assertNotIn("cf_simdgroup_matrix", result.stdout)
+        for bad in (code.replace("bias[row]", "bias[t]"),
+                    code.replace("skip[t*rows", "skip[t*cols"),
+                    code.replace("skip[t*rows", "y[t*rows"),
+                    code.replace("const sum", "var sum"),
+                    code.replace("sum + bias", "sum * bias")):
+            result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
+            self.assertNotEqual(result.returncode, 0, bad)
+
     def test_batch_projection(self):
         src = ROOT / "examples/chapel/project_batch.chpl"
         code = src.read_text()

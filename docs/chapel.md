@@ -188,7 +188,17 @@ infers both input shapes and returns `[batch, rows]`. The matrix grid
 header requires a matching adapter so older adapters cannot allocate a
 single row of results. CUDA uses the general outer grid loop.
 
-On Apple GPUs with SIMD-group matrix support, opt in at kernel creation.
+[project_residual.chpl](../examples/chapel/project_residual.chpl) names the
+FP32 reduction with `const sum` and stores
+`sum + bias[row] + skip[t*rows + row]`. The Metal vector grid performs
+the additions in source order on the lane that stores each output.
+The bias and residual are optional read-only FP32 arrays. Pass their
+axes to MLX with `shapes={"bias": ("rows",), "skip": ("batch", "rows")}`.
+The scalar grid also evaluates the additions when the dot length is zero.
+The fused form uses the vector or scalar grid exclusively.
+
+On Apple GPUs with SIMD-group matrix support, opt in for a direct
+reduction store at kernel creation.
 
 ```python
 from cfabric_mlx import compile_kernel
