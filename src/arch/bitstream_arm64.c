@@ -2356,18 +2356,11 @@ static void emit_one_core_arm64(IPCore *core) {
                    * The 32-bit binary instruction needs both registers. */
                   !s_arm_skip_emit[sn->in0] && !s_arm_skip_emit[sn->in1] &&
                   !arm64_is_ror32_node(sn)))) {
-                bool safe_fuse = true;
-                for (uint32_t m = (uint32_t)kn->in0 + 1; m < k; m++) {
-                    uint8_t mop = g_cf.nodes[m].op;
-                    if (mop == OP_LABEL || mop == OP_JMP || mop == OP_JMP_IND ||
-                        mop == OP_BRZ || mop == OP_BRNZ || mop == OP_BR_CMP ||
-                        mop == OP_BR_CMP_IMM || mop == OP_BR_FCMP ||
-                        mop == OP_CALL_IND || mop == OP_RET) {
-                        safe_fuse = false;
-                        break;
-                    }
-                }
-                if (safe_fuse) s_arm_skip_emit[kn->in0] = 1;
+                /* PnR only keeps operands live through the arithmetic node.
+                 * Deferring it across even one load can read a reused register
+                 * or spill slot. Fold only into the next emitted instruction. */
+                if (arm64_next_live(core, kn->in0, s_arm_skip_emit, false) == k)
+                    s_arm_skip_emit[kn->in0] = 1;
             }
         }
         if (kn->op == OP_OR && !(kn->flags & FLAG_FLOAT) &&

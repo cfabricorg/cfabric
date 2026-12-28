@@ -2410,6 +2410,40 @@ def main():
     fails = 0
     checked = 0
     with tempfile.TemporaryDirectory() as td:
+        # Compile these separately so the inlined wrapper must load both
+        # external pointers. The second load can reuse a multiply operand
+        # before the unsigned argument conversion in the first call.
+        with open(os.path.join(td, "width.c"), "w") as f:
+            f.write("""
+                extern void *first, *second;
+                extern int submit(void *, unsigned);
+                static int both(void *a, int x, void *b, int y) {
+                    if (submit(a, x)) return 1;
+                    return submit(b, y);
+                }
+                int grid(int n, int count) {
+                    return both(first, n*4*count, second, n*32);
+                }
+            """)
+        with open(os.path.join(td, "driver.c"), "w") as f:
+            f.write("""
+                void *first = "a", *second = "b";
+                int submit(void *p, unsigned n) {
+                    return n != (p == first ? 156 : 96);
+                }
+                int grid(int, int);
+                int main(void) { return grid(3, 13); }
+            """)
+        checked += 1
+        for cmd in ([CF, "-c", "-o", "width.o", "width.c"],
+                    [CF, "--link", "-o", "width", "driver.c", "width.o"],
+                    [os.path.join(td, "width")]):
+            got = run(cmd, cwd=td)
+            if got.returncode:
+                print("  [FAIL] delayed unsigned multiply", cmd, got.returncode, got.stderr[:160])
+                fails += 1
+                break
+
         for name, source, expected in memory_access_cases():
             got = run([CF, "--emit-only", "--netlist", "-e", source], cwd=td)
             ops = re.findall(r"\bw\d+\s+(MEM_LD|MEM_ST|BRZ|MUX|VLOAD|VSTORE|COMPILER_BARRIER)\b", got.stderr)
