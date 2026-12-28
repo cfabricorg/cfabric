@@ -4028,11 +4028,13 @@ static SwVal sw_string_repeat(SwiftParser *p, SwVal text, SwVal count, int line)
 
 static SwVal sw_decode_utf8_view(SwiftParser *p, int line);
 
-SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {
+SwVal sw_collect_view(SwiftParser *p, SwVal view, int line) {
     SwType type = p->types[view.type];
-    int enumerated = p->types[type.ref].kind == SW_T_ENUMERATED;
-    int width = sw_type_nvals(p, type.inner);
-    int result = type.ref;
+    int reversed = type.kind == SW_T_REVERSED_ARRAY;
+    int enumerated = reversed && p->types[type.ref].kind == SW_T_ENUMERATED;
+    int elem = type.kind == SW_T_KEYS ? type.ref : type.inner;
+    int width = sw_type_nvals(p, elem);
+    int result = reversed ? type.ref : sw_array_type(p, elem, line);
     if (enumerated) {
         int types[] = {SW_TYPE_INT, type.inner};
         char labels[][48] = {"offset", "element"};
@@ -4048,15 +4050,15 @@ SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {
     uint16_t pos = sw_read_slot(offset);
     sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, view.w[1]), WIRE_NONE, WIRE_NONE, done);
     uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, pos, sw_const(1), WIRE_NONE, 0);
-    uint16_t from = sw_node(OP_SUB, FLAG_PURE, 0, view.w[1], next, WIRE_NONE, 0);
+    uint16_t from = reversed ? sw_node(OP_SUB, FLAG_PURE, 0, view.w[1], next, WIRE_NONE, 0) : pos;
     uint16_t dst = sw_node(OP_MUL, FLAG_PURE, 0, pos, sw_const(stride), WIRE_NONE, 0);
-    uint16_t src = sw_node(OP_MUL, FLAG_PURE, 0, from, sw_const(width), WIRE_NONE, 0);
+    uint16_t src = sw_sequence_address(p, view, from, width, line);
     if (enumerated) {
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_array_elem_addr(p, base, dst, line), WIRE_NONE, from, 0);
         dst = sw_node(OP_ADD, FLAG_PURE, 0, dst, sw_const(1), WIRE_NONE, 0);
     }
     sw_array_copy_dynamic(p, sw_array_elem_addr(p, base, dst, line),
-                          sw_array_elem_addr(p, view.w[0], src, line), sw_const(width), line);
+                          src, sw_const(width), line);
     sw_write_slot(offset, next);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
@@ -4723,7 +4725,7 @@ SwVal sw_primary(SwiftParser *p) {
                 return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0),
                                .n = 2, .w = {values.w[0], values.w[1]}};
             if (values.type >= 0 && p->types[values.type].kind == SW_T_REVERSED_ARRAY)
-                return sw_collect_reversed(p, values, line);
+                return sw_collect_view(p, values, line);
             if (values.type >= 0 && p->types[values.type].kind == SW_T_VALUE_SLICE)
                 return sw_rebase_slice(p, values, line);
             if (values.type >= 0 && (sw_is_array(p, values.type) || p->types[values.type].kind == SW_T_VALUE_ARRAY))
@@ -4733,9 +4735,9 @@ SwVal sw_primary(SwiftParser *p) {
                 return (SwVal){.type = sw_array_type(p, elem, line), .n = 2,
                                .w = {values.w[0], values.w[1]}};
             }
-            if (values.type < 0 || p->types[values.type].kind != SW_T_VALUES)
-                sw_die(line, "Array conversion requires dictionary values");
-            return values;
+            if (values.type >= 0 && (p->types[values.type].kind == SW_T_KEYS || p->types[values.type].kind == SW_T_VALUES))
+                return sw_collect_view(p, values, line);
+            sw_die(line, "unsupported sequence for Array conversion");
         }
         if (!strcmp(tok.text, "Substring") && !sw_find_var(p, "Substring") && sw_accept_sym(p, "(")) {
             SwVal text;

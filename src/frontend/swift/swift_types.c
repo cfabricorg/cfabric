@@ -847,7 +847,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == want) return v;
     if (v.type >= 0 && p->types[v.type].kind == SW_T_REVERSED_ARRAY &&
         (wt->kind == SW_T_VALUE_ARRAY || wt->kind == SW_T_ARRAY))
-        return sw_convert(p, sw_collect_reversed(p, v, line), want, line);
+        return sw_convert(p, sw_collect_view(p, v, line), want, line);
     if (v.type >= 0) {
         SwType src = p->types[v.type];
         int dict = src.kind == SW_T_DICT && src.ref == SW_TYPE_STRING;
