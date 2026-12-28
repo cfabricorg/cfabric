@@ -61,40 +61,44 @@ static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
     emit(p, "}\n}\nreturn;\n}\n");
 }
 
-/* A SIMD group owns four rows and four inputs. Reuse each vector in
- * registers and keep the original per-output lane and reduction order. */
+/* Keep each inner loop statically bounded, including for a short batch.
+ * Each input vector feeds four rows and each weight feeds width inputs. */
 static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
     Expr *sum = store->value, *x = sum->left->left, *w = sum->left->right;
     Symbol *xs = (x->kind == PACKED_LOAD ? x->left : x)->symbol;
     Symbol *ws = (w->kind == PACKED_LOAD ? w->left : w)->symbol;
     Symbol *cols = sum->right->symbol, *batch = rows->body->high->symbol;
-    int iv = rows->symbol->id;
     emit(p, "// cf_matrix %s %s %s %s\n// cf_row_tile 4 %s\n",
          xs->name.text, ws->name.text, batch->name.text, cols->name.text, cols->name.text);
-    emit(p, "if (ch_width == 32 && v%d == 4 && ch_end > 0 && (ch_end & 3) == 0 && "
+    emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & 3) == 0 && "
             "v%d > 0 && (v%d & 3) == 0 && "
             "(uint64_t(v%d) & %d) == 0 && (uint64_t(v%d) & %d) == 0) {\n",
-            batch->id, cols->id, cols->id, xs->id, xs->type == U16 ? 7 : 15,
+            cols->id, cols->id, xs->id, xs->type == U16 ? 7 : 15,
             ws->id, ws->type == U16 ? 7 : 15);
-    emit(p, "uint ch_cols = uint(v%d) / 4;\n"
-            "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n"
-            "long base = tile * 4;\n"
-            "device const auto *ch_x = (device const %s *)v%d;\n"
-            "device const auto *ch_w = (device const %s *)v%d + base * ch_cols;\n"
-            "float ch_acc[4][4] = {{0}};\n"
-            "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
-            "float4 x[4];\n#pragma unroll\nfor (uint t = 0; t < 4; t++) x[t] = ",
-            cols->id, iv, xs->type == U16 ? "ushort4" : "float4", xs->id,
-            ws->type == U16 ? "ushort4" : "float4", ws->id);
-    metal_vector_load(p, x, "ch_x[t * ch_cols + k]");
-    emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\nfloat4 w = ");
-    metal_vector_load(p, w, "ch_w[r * ch_cols + k]");
-    emit(p, ";\n#pragma unroll\nfor (uint t = 0; t < 4; t++) ch_acc[r][t] += dot(x[t], w);\n"
-            "}\n}\n#pragma unroll\nfor (uint t = 0; t < 4; t++) {\n"
-            "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
-            "float value = simd_sum(ch_acc[r][t]);\n"
-            "if (!ch_lane) v%d[t * ch_end + base + r] = value;\n"
-            "}\n}\n}\nreturn;\n}\n", store->symbol->id);
+    int iv = rows->symbol->id;
+    for (int width = 1; width <= 4; width++) {
+        emit(p, "if (v%d == %d) {\n"
+                "uint ch_cols = uint(v%d) / 4;\n"
+                "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n"
+                "long base = tile * 4;\n"
+                "device const auto *ch_x = (device const %s *)v%d;\n"
+                "device const auto *ch_w = (device const %s *)v%d + base * ch_cols;\n"
+                "float ch_acc[4][%d] = {{0}};\n"
+                "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
+                "float4 x[%d];\n#pragma unroll\nfor (uint t = 0; t < %d; t++) x[t] = ",
+                batch->id, width, cols->id, iv, xs->type == U16 ? "ushort4" : "float4", xs->id,
+                ws->type == U16 ? "ushort4" : "float4", ws->id, width, width, width);
+        metal_vector_load(p, x, "ch_x[t * ch_cols + k]");
+        emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\nfloat4 w = ");
+        metal_vector_load(p, w, "ch_w[r * ch_cols + k]");
+        emit(p, ";\n#pragma unroll\nfor (uint t = 0; t < %d; t++) ch_acc[r][t] += dot(x[t], w);\n"
+                "}\n}\n#pragma unroll\nfor (uint t = 0; t < %d; t++) {\n"
+                "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
+                "float value = simd_sum(ch_acc[r][t]);\n"
+                "if (!ch_lane) v%d[t * ch_end + base + r] = value;\n"
+                "}\n}\n}\nreturn;\n}\n", width, width, store->symbol->id);
+    }
+    emit(p, "}\n");
 }
 
 static void metal_grid(Parser *p, Stmt *entry) {

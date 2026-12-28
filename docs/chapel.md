@@ -167,11 +167,12 @@ half-open loops, int(32) dimensions, read-only dense inputs and a disjoint
 FP32 output span. The compiler checks the row, column and output strides
 by symbol identity. Raw-pointer callers provide the extents and storage.
 
-On Metal a full SIMD group handles four rows and four inputs when the
-batch is four, rows and columns are multiples of four, and vector loads
-are aligned. Each operand is loaded once per four products. The 16
-accumulators stay local and the output needs no transpose. Other shapes
-and sliced pointers follow the grid loop. The MLX adapter infers the
+On Metal a full SIMD group handles four rows and one to four inputs
+when rows and columns are multiples of four and vector loads are aligned.
+Each input vector feeds four rows. Each weight vector feeds all live
+inputs. The compiler specializes the accumulator count to the batch
+width, so short batches need no padding. Other shapes and unaligned
+pointers follow the grid loop. The MLX adapter infers the
 two input shapes and returns `[batch, rows]`. The matrix grid header
 requires a matching adapter so older adapters cannot allocate a single
 row of results. CUDA uses the general outer grid loop.

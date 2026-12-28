@@ -107,7 +107,7 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
         if 0 in shape or (matrix and not sizes[cols]):
             return mx.zeros(shape, dtype=outputs[0])
         groups = rows
-        if (tile and (not matrix or sizes[batch] == 4)
+        if (tile and (not matrix or 1 <= sizes[batch] <= 4)
                 and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0):
             groups //= int(tile[1])
         threads = min(groups, (2**32 - 1) // lanes) * lanes

@@ -32,6 +32,7 @@ if __name__ == "__main__":
         batch = compile_kernel(HERE / "project_batch.chpl", "project_batch",
                                cooperative=cooperative)
         for b, m, k in [(0, 7, 9), (4, 0, 4), (4, 8, 0), (3, 8, 32),
+                        (1, 8, 128), (2, 8, 128), (3, 8, 128), (5, 8, 128),
                         (1, 7, 15), (4, 7, 128), (4, 8, 129), (4, 8, 128), (4, 16, 2880)]:
             x = (mx.arange(b*k) % 7 - 3).astype(mx.float32).reshape(b, k)
             w = (mx.arange(m*k) % 13 - 6).astype(mx.bfloat16).reshape(m, k)

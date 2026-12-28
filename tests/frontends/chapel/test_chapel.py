@@ -246,7 +246,11 @@ class Chapel(unittest.TestCase):
         code = src.read_text()
         result = run("--gpu=metal", "--gpu-auto-loop", src)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for marker in ("// cf_matrix x w batch cols", "ch_acc[4][4]", "simd_sum(",
+        for width in range(1, 5):
+            self.assertIn(f"ch_acc[4][{width}]", result.stdout)
+            self.assertIn(f"float4 x[{width}]", result.stdout)
+            self.assertIn(f"t < {width}; t++) ch_acc[r][t]", result.stdout)
+        for marker in ("// cf_matrix x w batch cols", "simd_sum(",
                        "+= ch_width", "ch_end + base + r"):
             self.assertIn(marker, result.stdout)
         for bad in (code.replace("t*rows", "t*cols"),
