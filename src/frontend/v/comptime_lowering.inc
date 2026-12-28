@@ -105,22 +105,39 @@ static VValue comptime_member_attributes(VParser *p, VMemberAttributes attribute
     return value;
 }
 
-static VValue attribute_record(VParser *p, VRecord *record, VFieldAttribute attr, int at) {
+static VValue attribute_record(VParser *p, VRecord *record, VFieldAttribute attr, int at, bool runtime) {
     VToken arg = attr.argument;
     bool string = arg.kind == V_STRING || arg.kind == V_RAWSTRING;
-    CfStr kind = (string || attr.quoted.kind) ? CF_STR_LIT("string") :
+    CfStr kind = (string || (!runtime && attr.quoted.kind)) ? CF_STR_LIT("string") :
                  (arg.kind == V_INTEGER || arg.kind == V_FLOAT) ? CF_STR_LIT("number") :
                  (arg.kind == V_TRUE || arg.kind == V_FALSE) ? CF_STR_LIT("bool") : CF_STR_LIT("plain");
+    uint32_t name = attr.quoted.kind ? field_attribute_literal(&attr, at) : v_store_string_text(attr.name, at);
+    /* v.reflection interprets quoted legacy attributes after decoding,
+     * while compile-time .attributes preserves the original string kind. */
+    uint32_t legacy = 0;
+    if (runtime && attr.quoted.kind) {
+        const char *text = g_cf.str_pool + name, *colon = strchr(text, ':');
+        if (colon) {
+            size_t end = colon - text, begin = end + 1;
+            while (end && isspace((unsigned char)text[end - 1])) end--;
+            while (isspace((unsigned char)text[begin])) begin++;
+            legacy = name + begin;
+            uint32_t key = cf_reserve_literal(end + 1);
+            memcpy(g_cf.str_pool + key, g_cf.str_pool + name, end);
+            g_cf.str_pool[key + end] = 0;
+            name = key;
+        }
+    }
     VValue value = new_record(p, record_tag(record));
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *field = &record->fields[i];
         VValue item;
         if (cf_str_eq(field->name, CF_STR_LIT("name")))
-            item = literal(p, attr.quoted.kind ? field_attribute_literal(&attr, at) : v_store_string_text(attr.name, at));
+            item = literal(p, name);
         else if (cf_str_eq(field->name, CF_STR_LIT("has_arg")))
-            item = constant(p, VT_BOOL, arg.kind != 0);
+            item = constant(p, VT_BOOL, legacy || arg.kind != 0);
         else if (cf_str_eq(field->name, CF_STR_LIT("arg")))
-            item = !arg.kind ? string_constant(p, "") :
+            item = legacy ? literal(p, legacy) : !arg.kind ? string_constant(p, "") :
                    literal(p, string ? v_store_string(arg) : v_store_string_text(arg.text, at));
         else if (cf_str_eq(field->name, CF_STR_LIT("kind")))
             item = constant(p, field->type, find_enum_member(field->type, (VToken){kind, V_NAME, at}));
@@ -139,13 +156,13 @@ static VRecord *metadata_type(VParser *p, CfStr spelling, int at) {
     return record;
 }
 
-static VValue typed_attributes(VParser *p, VMemberAttributes attrs, int at) {
+static VValue typed_attributes(VParser *p, VMemberAttributes attrs, int at, bool runtime) {
     VRecord *record = metadata_type(p, CF_STR_LIT("VAttribute"), at);
     VType type = array_tag(record_tag(record), 0, at);
     if (!attrs.count) return empty_array(p, type);
     VValue array = reserve_array_literal(p, type, attrs.count);
     for (uint32_t i = 0; i < attrs.count; i++) {
-        VValue item = attribute_record(p, record, field_attributes.data[attrs.start + i], at);
+        VValue item = attribute_record(p, record, field_attributes.data[attrs.start + i], at, runtime);
         store_array_literal_element(p, array, i, item);
     }
     return array;
@@ -222,7 +239,7 @@ static VType comptime_base_type(VType type);
 
 static VValue binding_property(VParser *p, const VComptimeField *binding, VToken member) {
     if (cf_str_eq(member.text, CF_STR_LIT("attributes")))
-        return typed_attributes(p, binding_attributes(binding), member.line);
+        return typed_attributes(p, binding_attributes(binding), member.line, false);
     if (cf_str_eq(member.text, CF_STR_LIT("attrs")))
         return comptime_member_attributes(p, binding_attributes(binding), member.line);
     if (binding->method) {
@@ -279,7 +296,7 @@ static VValue binding_property(VParser *p, const VComptimeField *binding, VToken
 
 static VValue binding_record(VParser *p, const VComptimeField *binding, int at) {
     VRecord *record = binding_record_type(p, binding, at);
-    if (binding->attribute.name.len) return attribute_record(p, record, binding->attribute, at);
+    if (binding->attribute.name.len) return attribute_record(p, record, binding->attribute, at, false);
     VValue value = new_record(p, record_tag(record));
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *field = &record->fields[i];

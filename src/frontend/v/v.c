@@ -8440,7 +8440,7 @@ static int32_t reflected_index(VType type) {
     switch (type) {
     case VT_VOID: return 1;
     case VT_POINTER: return 2;
-    case VT_C_STRING: return 4;
+    case VT_C_STRING: return reflected_index(VT_BYTE) | (1 << 16);
     case VT_I8: return 5;
     case VT_I16: return 6;
     case VT_I32: return 7;
@@ -18803,7 +18803,7 @@ static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at) {
         VType item = items[i];
         add_field(record, (VField){.type = item}, at);
         int n = snprintf(record->name + name_len, sizeof(record->name) - name_len,
-                         "%c%s", i ? ',' : '(', type_name(item));
+                         "%s%s", i ? ", " : "(", type_name(item));
         if (n < 0 || (size_t)n >= sizeof(record->name) - name_len - 1)
             cf_die(at, "V: return tuple type name is too long");
         name_len += (size_t)n;

@@ -61,14 +61,16 @@ static VValue reflection_function(VReflection r, const VFunction *fn) {
     VParser *p = r.p;
     VValue item = reflection_record(r, "Function");
     reflection_text(r, item, "name", fn->name);
-    reflection_text(r, item, "mod_name", p->program->modules[p->program->files[fn->file].module].name);
+    uint16_t module = p->program->files[fn->file].module;
+    reflection_text(r, item, "mod_name", module == V_BUILTIN_NAMESPACE ?
+                    CF_STR_LIT("builtin") : p->program->modules[module].name);
     reflection_number(r, item, "file_idx", fn->file);
     reflection_number(r, item, "line_start", fn->name_line);
     reflection_number(r, item, "is_pub", fn->public);
     reflection_number(r, item, "is_variadic", fn->variadic);
     reflection_number(r, item, "return_typ", reflection_flags(fn->result));
     if (fn->receiver) reflection_number(r, item, "receiver_typ", reflection_flags(fn->receiver));
-    if (fn->attributes.count) reflection_set(r, item, "attrs", typed_attributes(p, fn->attributes, 1));
+    if (fn->attributes.count) reflection_set(r, item, "attrs", typed_attributes(p, fn->attributes, 1, true));
     unsigned start = fn->receiver != 0;
     if (fn->param_count > start) {
         VValue args = reserve_array_literal(p, reflection_field(item, "args")->type, fn->param_count - start);
@@ -109,7 +111,23 @@ static void reflection_type(VReflection r, VType type) {
     const char *kind = type == VT_USIZE ? "uint" : type_name(type);
     int module = -1;
     VValue info = {0};
-    if (type == isize_type) kind = "isize";
+    if (type == VT_ERROR) {
+        kind = "interface";
+        info = reflection_record(r, "Interface");
+        reflection_text(r, info, "name", name);
+        VValue methods = reserve_array_literal(r.p, reflection_field(info, "methods")->type, 2);
+        for (unsigned i = 0; i < 2; i++) {
+            VValue method = reflection_record(r, "Function");
+            reflection_text(r, method, "name", i ? CF_STR_LIT("code") : CF_STR_LIT("msg"));
+            reflection_text(r, method, "mod_name", CF_STR_LIT("builtin"));
+            reflection_number(r, method, "receiver_typ", reflection_flags(type));
+            reflection_number(r, method, "return_typ", reflection_flags(i ? VT_INT : VT_STRING));
+            reflection_number(r, method, "is_pub", 1);
+            store_array_literal_element(r.p, methods, i, method);
+        }
+        reflection_set(r, info, "methods", methods);
+        reflection_set(r, symbol, "methods", methods);
+    } else if (type == isize_type) kind = "isize";
     else if (alias_type(type)) {
         const VNamedType *alias = alias_of(type);
         module = alias->module;
@@ -157,7 +175,7 @@ static void reflection_type(VReflection r, VType type) {
             kind = record->is_interface ? "interface" : "struct";
             info = reflection_record(r, record->is_interface ? "Interface" : "Struct");
             if (record->is_interface) reflection_text(r, info, "name", name);
-            else if (record->attributes.count) reflection_set(r, info, "attrs", typed_attributes(p, record->attributes, 1));
+            else if (record->attributes.count) reflection_set(r, info, "attrs", typed_attributes(p, record->attributes, 1, true));
             if (record->field_count && !record->is_interface) {
                 VValue list = reserve_array_literal(p, reflection_field(info, "fields")->type, record->field_count);
                 for (unsigned i = 0; i < record->field_count; i++) {
@@ -167,7 +185,7 @@ static void reflection_type(VReflection r, VType type) {
                     reflection_number(r, entry, "typ", reflection_flags(field->type));
                     reflection_number(r, entry, "is_pub", field->public);
                     reflection_number(r, entry, "is_mut", field->mutable);
-                    if (field->attributes.count) reflection_set(r, entry, "attrs", typed_attributes(p, field->attributes, 1));
+                    if (field->attributes.count) reflection_set(r, entry, "attrs", typed_attributes(p, field->attributes, 1, true));
                     store_array_literal_element(p, list, i, entry);
                 }
                 reflection_set(r, info, "fields", list);
@@ -191,7 +209,27 @@ static void reflection_type(VReflection r, VType type) {
 static void lower_reflection(VParser *p, uint16_t module) {
     if (!cf_str_eq(p->program->modules[module].name, CF_STR_LIT("reflection")) ||
         !find_global(module, CF_STR_LIT("g_reflection"))) return;
+    /* Intrinsic calls bypass ordinary method registration. Read signatures
+     * from the active vlib so reflection sees their parameters and files. */
+    static const char *const text_methods[] = {
+        "all_before", "all_before_last", "all_after", "all_after_first", "all_after_last",
+        "contains", "starts_with", "ends_with", "count", "trim", "trim_left", "trim_right",
+        "trim_space", "to_upper", "to_lower"
+    };
+    for (unsigned i = 0; i < sizeof(text_methods) / sizeof(*text_methods); i++)
+        register_vlib_function(p, VT_STRING, (VToken){cf_str_cstr(text_methods[i]), V_NAME, 1});
+    VType strings = array_tag(VT_STRING, 0, 1);
+    register_vlib_function(p, strings, (VToken){CF_STR_LIT("join"), V_NAME, 1});
+    register_vlib_function(p, strings, (VToken){CF_STR_LIT("join_lines"), V_NAME, 1});
     VReflection r = {p, module, g_cf.core_count};
+    int add_string = find_function(p, module, CF_STR_LIT("add_string"), VT_VOID);
+    if (add_string < 0) cf_die(0, "V: missing reflection.add_string");
+    for (unsigned i = 0; i < p->program->file_count; i++) {
+        const char *path = p->program->files[i].path;
+        if (!path) continue;
+        VValue args[] = {string_constant(p, path), constant(p, VT_INT, i)};
+        invoke(p, OP_CORE_CALL, add_string, VT_VOID, args, 2);
+    }
     unsigned records = record_count, aliases = named_types.count, collections = arrays.count;
     for (unsigned i = 0; i < p->program->module_count; i++) {
         CfStr name = i == module ? CF_STR_LIT("v.reflection") : p->program->modules[i].name;
@@ -202,7 +240,7 @@ static void lower_reflection(VParser *p, uint16_t module) {
         if (!fn->name.len || fn->receiver || fn->inactive || p->program->files[fn->file].module) continue;
         reflection_add(r, "add_func", reflection_function(r, fn));
     }
-    VType scalars[] = {VT_VOID, VT_INT, VT_I64, isize_type, VT_BYTE, VT_USIZE, VT_STRING, VT_F64, VT_BOOL};
+    VType scalars[] = {VT_VOID, VT_INT, VT_I64, isize_type, VT_BYTE, VT_USIZE, VT_STRING, VT_F64, VT_BOOL, VT_ERROR};
     for (unsigned i = 0; i < sizeof(scalars) / sizeof(*scalars); i++) reflection_type(r, scalars[i]);
     for (unsigned i = 0; i < aliases; i++)
         if (!named_types.data[i].module) reflection_type(r, VT_ALIAS_BASE + i);
