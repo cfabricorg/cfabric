@@ -874,16 +874,7 @@ static uint16_t sw_permission_attributes(SwiftParser *p, uint16_t mode, uint32_t
     return attributes;
 }
 
-static SwVal sw_create_file(SwiftParser *p, SwVal manager, int line) {
-    sw_expect_sym(p, "(");
-    sw_foundation_label(p, "atPath");
-    SwVal path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-    sw_expect_sym(p, ",");
-    sw_foundation_label(p, "contents");
-    SwVal data = sw_expr(p, 1);
-    int type = sw_type_intern(p, SW_T_DATA, 0, 0);
-    if (data.type != SW_TYPE_NIL && data.type != type && data.type != sw_type_intern(p, SW_T_OPTIONAL, 0, type))
-        sw_die(line, "createFile contents must be Data?");
+static uint16_t sw_creation_permissions(SwiftParser *p, int line) {
     uint16_t mode = WIRE_NONE;
     if (sw_accept_sym(p, ",")) {
         sw_foundation_label(p, "attributes");
@@ -897,6 +888,20 @@ static SwVal sw_create_file(SwiftParser *p, SwVal manager, int line) {
             sw_expect_sym(p, "]");
         } else sw_expect_word(p, "nil");
     }
+    return mode;
+}
+
+static SwVal sw_create_file(SwiftParser *p, SwVal manager, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "atPath");
+    SwVal path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "contents");
+    SwVal data = sw_expr(p, 1);
+    int type = sw_type_intern(p, SW_T_DATA, 0, 0);
+    if (data.type != SW_TYPE_NIL && data.type != type && data.type != sw_type_intern(p, SW_T_OPTIONAL, 0, type))
+        sw_die(line, "createFile contents must be Data?");
+    uint16_t mode = sw_creation_permissions(p, line);
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     unsigned result = sw_new_slot(p->core);
@@ -1108,6 +1113,10 @@ static SwVal sw_replace_item(SwiftParser *p, SwVal manager, int line) {
 }
 
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
+    if (!strcmp(field, "temporaryDirectory")) {
+        uint16_t url = sw_objc_send(p, NULL, field, manager.w[0], NULL, 0);
+        return sw_url_snapshot(p, url, line);
+    }
     if (!strcmp(field, "replaceItemAt")) return sw_replace_item(p, manager, line);
     if (!strcmp(field, "enumerator")) return sw_directory_enumerator(p, manager, line);
     if (!strcmp(field, "createFile")) return sw_create_file(p, manager, line);
@@ -1211,7 +1220,7 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         sw_expect_sym(p, "(");
         SwVal file = sw_file_argument(p, "at", line);
         SwVal destination = {0};
-        uint16_t parents = WIRE_NONE;
+        uint16_t parents = WIRE_NONE, mode = WIRE_NONE;
         if (transfer) {
             sw_expect_sym(p, ",");
             destination = sw_file_argument(p, "to", line);
@@ -1219,6 +1228,7 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
             sw_expect_sym(p, ",");
             sw_foundation_label(p, "withIntermediateDirectories");
             parents = sw_bool_wire(p, sw_expr(p, 1), field, line);
+            mode = sw_creation_permissions(p, line);
         }
         sw_expect_sym(p, ")");
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
@@ -1229,6 +1239,15 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
             "createDirectoryAtURL:withIntermediateDirectories:attributes:error:";
         int nargs = transfer ? 3 : remove ? 2 : 4;
         args[nargs - 1] = sw_file_error_out(p);
+        if (mode != WIRE_NONE) {
+            unsigned success = sw_new_slot(p->core);
+            sw_write_slot(success, sw_const(0));
+            uint32_t done = cf_new_label(line);
+            args[2] = sw_permission_attributes(p, mode, done);
+            sw_write_slot(success, sw_objc_send(p, NULL, selector, manager.w[0], args, nargs));
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            return sw_file_unit(p, sw_read_slot(success), args[3], pool, line);
+        }
         uint16_t raw = sw_objc_send(p, NULL, selector, manager.w[0], args, nargs);
         return sw_file_unit(p, raw, args[nargs - 1], pool, line);
     }
