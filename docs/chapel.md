@@ -170,7 +170,9 @@ The other arguments, including the unpadded dimensions, stay unchanged.
 [pack_mma](../examples/gpu/pack_mma.c) takes separate source and
 destination pointers followed by `rows` and `cols`. Round each extent up
 to a multiple of 16. Allocate the product of those extents in 16-bit words,
-and launch at least that many threads. Each 16 by 16 tile stores its left
+and launch one thread per eight padded words, rounding the grid up to
+a whole block. The packer copies aligned groups using two 64-bit loads.
+Misaligned rows and partial groups use individual words. Each tile stores its left
 16 by 8 half in row-major order followed by the right half. This lets
 a warp fetch each fragment in a contiguous 128-byte stripe. Padding is
 zeroed. The scalar fallback also expects the packed layout. Keep the

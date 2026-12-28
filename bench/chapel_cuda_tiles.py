@@ -47,7 +47,7 @@ def compare(gpu, rows, pack, kernels):
         ref.append((struct.pack('<16f', *first)*((rows+15)//16))[:4*rows])
     expected = b''.join(ref)
     reps = 3 if rows > 16384 else 24
-    gpu.run(pack, [w, packed], [(0, 0), (1, 0), rows, K], len(packed)//128, 128,
+    gpu.run(pack, [w, packed], [(0, 0), (1, 0), rows, K], (len(packed)+1023)//1024, 128,
             timer('pack', rows, reps), [1])
     for name in [*kernels, *reversed(kernels)]:
         C.memset(y, 255, C.sizeof(y))

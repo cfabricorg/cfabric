@@ -186,7 +186,7 @@ def chapel_matrix(tmp, gpu):
                 packed = (C.c_uint16*(length+2))()
                 packed[0] = packed[-1] = 12345
                 gpu.run(pack, [w, packed], [(0, 2*shift), (1, 2), rows, k],
-                        length//128+1, 128)
+                        length//1024+1, 128)
                 assert packed[0] == packed[-1] == 12345
                 C.memset(y, 0, C.sizeof(y))
                 y[0] = y[-1] = -9999
@@ -265,7 +265,7 @@ def candidate_projection(tmp, gpu):
     packed = (C.c_uint16*(32*k+1))()
     C.memset(packed, 0xff, C.sizeof(packed))
     gpu.run(pack, [w, packed, ids],
-            [(0, 0), (1, 0), rows, k, (2, 0), source_rows], 17, 128)
+            [(0, 0), (1, 0), rows, k, (2, 0), source_rows], 3, 128)
     assert packed[-1] == 65535
     for i in range(32*k):
         r = (i//(k*16))*16+i//8 % 16
