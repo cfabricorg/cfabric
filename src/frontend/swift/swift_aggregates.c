@@ -945,6 +945,8 @@ SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int uns, int line) {
 
 
 SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
+    if (v.type == SW_TYPE_DOUBLE && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG))
+        return sw_double_string(p, v, line);
     if (v.type >= 0 && (p->types[v.type].kind == SW_T_CHARACTER ||
                         p->types[v.type].kind == SW_T_SUBSTRING)) v.type = SW_TYPE_STRING;
     if (sw_is_string(p, v.type))

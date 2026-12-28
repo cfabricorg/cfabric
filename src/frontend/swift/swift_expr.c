@@ -3982,6 +3982,26 @@ static SwVal sw_numeric_format(SwiftParser *p, int line) {
     return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {dst, len}};
 }
 
+SwVal sw_double_string(SwiftParser *p, SwVal number, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+    uint16_t fp = sw_double_bits(p, number.w[0], 1);
+    uint16_t num = sw_objc_send(p, "NSNumber", "numberWithDouble:", cls, &fp, 1);
+    uint16_t text = sw_objc_send(p, NULL, "stringValue", num, NULL, 0);
+    SwVal value = sw_nsstring_copy(p, text, SW_TYPE_STRING, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    /* NSNumber omits Swift's decimal suffix on whole numbers. */
+    uint16_t magnitude = sw_node(OP_AND, FLAG_PURE, 0, number.w[0], sw_const(INT64_MAX), WIRE_NONE, 0);
+    uint16_t whole = sw_compare(CC_LO, magnitude, sw_const(0x7ff0000000000000LL));
+    for (const char *c = ".eE"; *c; c++) {
+        SwVal found = sw_string_contains(p, value, sw_string_value(p, c, 1, line), line);
+        whole = sw_node(OP_AND, FLAG_PURE, 0, whole, sw_compare(CC_EQ, found.w[0], sw_const(0)), WIRE_NONE, 0);
+    }
+    SwVal suffix = sw_string_value(p, ".0", 2, line);
+    suffix.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, suffix.w[1], sw_const(0), whole, 0);
+    return sw_string_concat(p, value, suffix, line);
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -4476,25 +4496,8 @@ SwVal sw_primary(SwiftParser *p) {
                                       p->types[args[0].type].kind == SW_T_SUBSTRING ||
                                       p->types[args[0].type].kind == SW_T_CHARACTER))
                 return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {args[0].w[0], args[0].w[1]}};
-            if (args[0].type == SW_TYPE_DOUBLE && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
-                uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-                uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSNumber");
-                uint16_t fp = sw_double_bits(p, args[0].w[0], 1);
-                uint16_t num = sw_objc_send(p, "NSNumber", "numberWithDouble:", cls, &fp, 1);
-                uint16_t text = sw_objc_send(p, NULL, "stringValue", num, NULL, 0);
-                SwVal value = sw_nsstring_copy(p, text, SW_TYPE_STRING, sline);
-                sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-                /* NSNumber omits Swift's decimal suffix on whole numbers. */
-                uint16_t magnitude = sw_node(OP_AND, FLAG_PURE, 0, args[0].w[0], sw_const(INT64_MAX), WIRE_NONE, 0);
-                uint16_t whole = sw_compare(CC_LO, magnitude, sw_const(0x7ff0000000000000LL));
-                for (const char *c = ".eE"; *c; c++) {
-                    SwVal found = sw_string_contains(p, value, sw_string_value(p, c, 1, sline), sline);
-                    whole = sw_node(OP_AND, FLAG_PURE, 0, whole, sw_compare(CC_EQ, found.w[0], sw_const(0)), WIRE_NONE, 0);
-                }
-                SwVal suffix = sw_string_value(p, ".0", 2, sline);
-                suffix.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, suffix.w[1], sw_const(0), whole, 0);
-                return sw_string_concat(p, value, suffix, sline);
-            }
+            if (args[0].type == SW_TYPE_DOUBLE && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG))
+                return sw_double_string(p, args[0], sline);
             if (sw_fixed_integer(p, args[0].type)) return sw_stringify(p, args[0], sline);
             SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
