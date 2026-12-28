@@ -653,6 +653,13 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             off += fn;
         }
         cd->total_nvals = off;
+        if (gt->deinit_body.line) {
+            if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many class deinitializers");
+            sw_store_callable(&cd->deinit, "deinit", g_cf.core_count++, NULL, NULL, 0, SW_TYPE_VOID, 0);
+            cd->deinit.body_tok = gt->deinit_body.t;
+            cd->deinit.body_pos = gt->deinit_body.pos;
+            cd->deinit.body_line = gt->deinit_body.line;
+        }
         if (gt->has_init) {
             if (gt->init.is_generic) {
                 sw_instantiate_generic_type_init(p, tpl, &gt->init, args, nargs,
@@ -1134,6 +1141,7 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
     out.type = cd->type_id;
     out.n = 1;
     out.w[0] = obj;
+    sw_owned_result(p, out, line);
     return out;
 }
 
@@ -1564,6 +1572,15 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             gt->init.body_line = p->lex.line;
             gt->init.body_tok = p->lex.t;
             sw_skip_definition(p);
+            continue;
+        }
+        if (gt->kind == 3 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
+            if (gt->deinit_body.line) sw_die(p->lex.line, "duplicate deinit in generic class '%s'", gt->name);
+            sw_next(&p->lex);
+            gt->deinit_body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            p->has_deinit = 1;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
             continue;
         }
         if (gt->kind == 3 && p->lex.t.kind == SW_ID &&
@@ -2491,8 +2508,10 @@ int sw_emit_generic_type_pending(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         if (!cd->from_generic) continue;
-        if (cd->has_init && !cd->init.is_generic && !cd->init.is_emitted) {
-            SwFunc *m = &cd->init;
+        SwFunc *lifecycle[] = {&cd->init, &cd->deinit};
+        for (int k = 0; k < 2; k++) {
+            SwFunc *m = lifecycle[k];
+            if (!m->name[0] || m->is_generic || m->is_emitted) continue;
             SwSave saved_lex = {p->lex.pos, p->lex.line, p->lex.t};
             p->type_gen_active = cd->gen_tpl;
             for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
