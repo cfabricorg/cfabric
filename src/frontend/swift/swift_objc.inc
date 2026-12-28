@@ -2455,26 +2455,9 @@ static SwVal sw_response_header(SwiftParser *p, SwVal response, int line) {
                    .w = {found, sw_read_slot(ptr), sw_read_slot(len)}};
 }
 
-static SwVal sw_url_error(SwiftParser *p, int line) {
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
-        SwLexer look = p->lex;
-        sw_next(&look);
-        if (look.t.kind == SW_ID && !strcmp(look.t.text, "Code")) {
-            p->lex = look;
-            sw_next(&p->lex);
-        }
-        return sw_url_error_code(p, line);
-    }
-    sw_expect_sym(p, "(");
-    int type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0);
-    SwVal code = sw_convert(p, sw_typed_expr(p, type), type, line);
-    sw_expect_sym(p, ")");
-    return (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR, 0, 0), .n = 1, .w = {code.w[0]}};
-}
-
-SwVal sw_url_error_description(SwiftParser *p, uint16_t code, int line) {
+static SwVal sw_error_description(SwiftParser *p, SwVal name, uint16_t code, int line) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t domain = sw_nsstring_object(p, sw_string_value(p, "NSURLErrorDomain", 16, line), line);
+    uint16_t domain = sw_nsstring_object(p, name, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSError");
     uint16_t object = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
     uint16_t args[] = {domain, code, sw_const(0)};
@@ -2484,6 +2467,52 @@ SwVal sw_url_error_description(SwiftParser *p, uint16_t code, int line) {
     sw_objc_reference(p, object, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     return text;
+}
+
+static SwVal sw_foundation_error(SwiftParser *p, int url, int line) {
+    if (url && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "Code")) {
+            p->lex = look;
+            sw_next(&p->lex);
+        }
+        return sw_url_error_code(p, line);
+    }
+    sw_expect_sym(p, "(");
+    SwVal domain;
+    int type = SW_TYPE_INT;
+    if (url) {
+        domain = sw_string_value(p, "NSURLErrorDomain", 16, line);
+        type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0);
+    } else {
+        sw_foundation_label(p, "domain");
+        domain = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "code");
+    }
+    SwVal code = sw_convert(p, sw_typed_expr(p, type), type, line);
+    SwVal text = {.type = SW_TYPE_INVALID};
+    if (sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "userInfo");
+        if (!url && !strcmp(p->lex.t.text, "nil")) sw_next(&p->lex);
+        else {
+            sw_expect_sym(p, "[");
+            if (!sw_accept_sym(p, ":")) {
+                sw_expect_word(p, "NSLocalizedDescriptionKey");
+                sw_expect_sym(p, ":");
+                text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+                (void)sw_accept_sym(p, ",");
+            }
+            sw_expect_sym(p, "]");
+        }
+    }
+    sw_expect_sym(p, ")");
+    if (text.type == SW_TYPE_INVALID) text = sw_error_description(p, domain, code.w[0], line);
+    else text = sw_copy_aggregate_field(p, text, SW_TYPE_STRING, line);
+    if (!url) domain = sw_copy_aggregate_field(p, domain, SW_TYPE_STRING, line);
+    return (SwVal){.type = sw_type_intern(p, url ? SW_T_URL_ERROR : SW_T_NS_ERROR, 0, 0),
+                   .n = url ? 3 : 5, .w = {code.w[0], text.w[0], text.w[1], domain.w[0], domain.w[1]}};
 }
 
 static SwVal sw_native_response(SwiftParser *p, int line) {
@@ -2917,8 +2946,9 @@ static SwVal sw_session_load(SwiftParser *p, SwVal session, int bytes, int line)
     sw_write_slot(status, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, response, sw_const(0), WIRE_NONE, 0));
     uint32_t ok = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, error, WIRE_NONE, WIRE_NONE, ok);
-    SwVal failure = {.type = sw_type_intern(p, SW_T_URL_ERROR, 0, 0), .n = 1,
-                     .w = {sw_objc_send(p, NULL, "code", error, NULL, 0)}};
+    SwVal message = sw_foundation_text(p, sw_objc_send(p, NULL, "localizedDescription", error, NULL, 0), line);
+    SwVal failure = {.type = sw_type_intern(p, SW_T_URL_ERROR, 0, 0), .n = 3,
+                     .w = {sw_objc_send(p, NULL, "code", error, NULL, 0), message.w[0], message.w[1]}};
     sw_write_slot(status, sw_error_status(p, failure, line));
     sw_objc_reference(p, error, 0);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);

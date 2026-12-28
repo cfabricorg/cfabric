@@ -199,6 +199,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL_SESSION, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "CocoaError"))
         return sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0);
+    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "NSError"))
+        return sw_type_intern(p, SW_T_NS_ERROR, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "URLError"))
         return sw_type_intern(p, SW_T_URL_ERROR, 0, 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "HTTPURLResponse"))
@@ -320,6 +322,8 @@ int sw_type_nvals(SwiftParser *p, int type) {
         if (n >= SW_MAX_WIRES) sw_die(p->lex.t.line, "tagged payload exceeds the flattened wire limit");
         return 1 + n;
     }
+    if (t->kind == SW_T_URL_ERROR) return 3; /* code, localized description */
+    if (t->kind == SW_T_NS_ERROR) return 5; /* also domain */
     if (t->kind == SW_T_ANY) return 3; /* concrete tag, inline payload or arena pointer */
     if (t->kind == SW_T_PROTOCOL) return 2;
     if (t->kind == SW_T_ENUM) {
@@ -1729,6 +1733,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_SESSION) snprintf(out, cap, "URLSession");
     else if (ty->kind == SW_T_COCOA_ERROR) snprintf(out, cap, "CocoaError");
     else if (ty->kind == SW_T_COCOA_CODE) snprintf(out, cap, "CocoaError.Code");
+    else if (ty->kind == SW_T_NS_ERROR) snprintf(out, cap, "NSError");
     else if (ty->kind == SW_T_URL_ERROR) snprintf(out, cap, "URLError");
     else if (ty->kind == SW_T_URL_ERROR_CODE) snprintf(out, cap, "URLError.Code");
     else if (ty->kind == SW_T_HTTP_RESPONSE) snprintf(out, cap, "HTTPURLResponse");

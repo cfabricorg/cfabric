@@ -4684,7 +4684,9 @@ SwVal sw_primary(SwiftParser *p) {
             return (SwVal){.type = sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0), .n = 1, .w = {code.w[0]}};
         }
         if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "URLError"))
-            return sw_url_error(p, line);
+            return sw_foundation_error(p, 1, line);
+        if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "NSError"))
+            return sw_foundation_error(p, 0, line);
         if (p->imports_foundation && cf_target_darwin() && !strcmp(tok.text, "HTTPURLResponse") && sw_accept_sym(p, "("))
             return sw_http_response(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "URLResponse") && sw_accept_sym(p, "("))
@@ -7426,8 +7428,15 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = (SwVal){.type = sw_type_intern(p, SW_T_COCOA_CODE, 0, 0), .n = 1, .w = {v.w[0]}};
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR && !strcmp(field, "localizedDescription")) {
-            v = sw_url_error_description(p, v.w[0], line);
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_URL_ERROR || p->types[v.type].kind == SW_T_NS_ERROR) &&
+            !strcmp(field, "localizedDescription")) {
+            v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {v.w[1], v.w[2]}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_ERROR) {
+            if (!strcmp(field, "domain")) v = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {v.w[3], v.w[4]}};
+            else if (!strcmp(field, "code")) v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[0]}};
+            else sw_die(line, "unsupported NSError property '%s'", field);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR && !strcmp(field, "code")) {

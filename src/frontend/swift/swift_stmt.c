@@ -2170,6 +2170,7 @@ uint16_t sw_error_status(SwiftParser *p, SwVal error, int line) {
     if (sw_is_error(p, error.type)) return error.w[1];
     SwProtocol *pr = sw_protocol_find(p, "Error");
     if (error.type < 0 || (p->types[error.type].kind != SW_T_COCOA_ERROR && p->types[error.type].kind != SW_T_URL_ERROR &&
+        p->types[error.type].kind != SW_T_NS_ERROR &&
         (!pr || !sw_type_conforms(p, error.type, (int)(pr - p->protocols)))))
         sw_die(line, "value does not conform to Error");
     /* Error records hold a description, nominal type, then the
@@ -2177,7 +2178,8 @@ uint16_t sw_error_status(SwiftParser *p, SwVal error, int line) {
     int width = sw_managed_type(p, error.type) ? 0 : error.n;
     uint16_t status = sw_field_arena_alloc_words(p, sw_const(3 + width), line);
     SwVal text = sw_string_value(p, "The operation could not be completed.", 37, line);
-    if (p->types[error.type].kind == SW_T_URL_ERROR) text = sw_url_error_description(p, error.w[0], line);
+    if (p->types[error.type].kind == SW_T_URL_ERROR || p->types[error.type].kind == SW_T_NS_ERROR)
+        text = (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {error.w[1], error.w[2]}};
     if (sw_is_enum(p, error.type)) {
         SwEnum *en = &p->enums[p->types[error.type].ref];
         SwFunc *getter = sw_find_getter(en->methods, en->nmethods, "errorDescription");
