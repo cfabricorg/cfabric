@@ -185,7 +185,7 @@ def chapel_matrix(tmp, gpu):
             assert 'mma.sync' not in scalar
             ptx = compile_ptx(tmp/'tensor.ptx', source, '--gpu-tensor-cores', *flags)
             tiled = compile_ptx(tmp/'packed.ptx', source, '--gpu-tensor-cores=packed', *flags)
-            assert 'mma.sync' in tiled
+            assert 'mma.sync' in tiled and 'ld.global.b64' in tiled
             assert f'mma.sync.aligned.m16n8k16.row.col.f32.{fmt}.{fmt}.f32' in ptx
             assert '.local' not in ptx
             if not gpu or gpu.sm < 80:
@@ -234,6 +234,19 @@ def chapel_matrix(tmp, gpu):
                     if residual:
                         ref += bias[r]+skip[i]
                     assert y[i+1] == ref, (stem, fmt, rows, k, batch, i, y[i+1], ref)
+                if k == 2048:
+                    # Inexact inputs distinguish MMA rounding from an FP32 fallback.
+                    for j in range(batch*k):
+                        x[j] /= 7
+                    gpu.run(ptx, [x, w, y, bias, skip], slots, 1, threads)
+                    expected = bytes(y)
+                    shifted = (C.c_float*len(x))(0, *x[:-1])
+                    for buf, offset in ((x, 0), (shifted, 4)):
+                        C.memset(y, 0, C.sizeof(y))
+                        y[0] = y[-1] = -9999
+                        gpu.run(tiled, [buf, packed, y, bias, skip],
+                                [(0, offset), *slots[1:]], 1, threads)
+                        assert bytes(y) == expected, (stem, fmt, offset)
     if gpu and gpu.sm >= 80:
         print('Chapel BF16 and FP16 projections, bias, residual and tails passed')
 

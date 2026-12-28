@@ -695,6 +695,33 @@ static Stmt *simd_store(Stmt *loop) {
     return NULL;
 }
 
+static void cuda_matrix_dot(Parser *p, int weight, int input, const char *type, bool aligned) {
+    emit(p, "for (long long k=0; k<ch_k; k+=16) {\n");
+    if (g_cf.gpu_packed_mma) {
+        emit(p, "const unsigned *a=(const unsigned *)(v%d+tile*ch_k+k*16)+cf_cuda_lane();\n"
+                "unsigned long long a01=a[0]|((unsigned long long)a[32]<<32);\n"
+                "unsigned long long a23=a[64]|((unsigned long long)a[96]<<32);\n", weight);
+    } else {
+        emit(p, "long long lo=r<ch_rows?r:0, hi=r+8<ch_rows?r+8:0;\n"
+                "const unsigned *a=(const unsigned *)(v%d+lo*ch_k+k)+pair;\n"
+                "const unsigned *d=(const unsigned *)(v%d+hi*ch_k+k)+pair;\n"
+                "unsigned long long a01=a[0]|((unsigned long long)d[0]<<32);\n"
+                "unsigned long long a23=a[4]|((unsigned long long)d[4]<<32);\n", weight, weight);
+    }
+    emit(p, "const float *b=v%d+input*ch_k+k+2*pair;\n", input);
+    if (aligned) {
+        emit(p, "unsigned long long x0=cf_cuda_load_f32x2(b), x1=cf_cuda_load_f32x2(b+8);\n"
+                "unsigned long long b01=cf_cuda_pack_%s(cf_cuda_uint_as_float(x0),"
+                "cf_cuda_uint_as_float(x0>>32))|"
+                "((unsigned long long)cf_cuda_pack_%s(cf_cuda_uint_as_float(x1),"
+                "cf_cuda_uint_as_float(x1>>32))<<32);\n", type, type);
+    } else {
+        emit(p, "unsigned long long b01=cf_cuda_pack_%s(b[0],b[1])|"
+                "((unsigned long long)cf_cuda_pack_%s(b[8],b[9])<<32);\n", type, type);
+    }
+    emit(p, "cf_cuda_mma_accum_%s(a01,a23,b01);\n}\n", type);
+}
+
 /* A warp owns 16 weight rows by eight activations. Each lane supplies
  * two adjacent K values for rows g,g+8 and columns k,k+8. Reuse the
  * checked Chapel store expression for the optional FP32 epilogue. */
@@ -718,25 +745,17 @@ static void cuda_matrix(Parser *p, Stmt *rows) {
             "for (long long tile=(__cf_tid()/32)*16; tile<ch_rows; "
             "tile+=(__cf_grid_threads()/32)*16) {\n"
             "long long r=tile+g;\n"
-            "cf_cuda_mma_zero();\n"
-            "for (long long k=0; k<ch_k; k+=16) {\n", weight);
+            "cf_cuda_mma_zero();\n", weight);
     if (g_cf.gpu_packed_mma) {
         p->packed_weight = w;
-        emit(p, "const unsigned *a=(const unsigned *)(v%d+tile*ch_k+k*16)+cf_cuda_lane();\n"
-                "unsigned long long a01=a[0]|((unsigned long long)a[32]<<32);\n"
-                "unsigned long long a23=a[64]|((unsigned long long)a[96]<<32);\n", weight);
-    } else {
-        emit(p, "long long lo=r<ch_rows?r:0, hi=r+8<ch_rows?r+8:0;\n"
-                "const unsigned *a=(const unsigned *)(v%d+lo*ch_k+k)+pair;\n"
-                "const unsigned *d=(const unsigned *)(v%d+hi*ch_k+k)+pair;\n"
-                "unsigned long long a01=a[0]|((unsigned long long)d[0]<<32);\n"
-                "unsigned long long a23=a[4]|((unsigned long long)d[4]<<32);\n", weight, weight);
+        /* K is a multiple of 16 and each lane starts on an even column.
+         * Select once per tile and preserve MMA rounding on shifted views. */
+        emit(p, "if (!((unsigned long long)v%d&7)) {\n", x->symbol->id);
+        cuda_matrix_dot(p, weight, x->symbol->id, type, true);
+        emit(p, "} else {\n");
     }
-    emit(p, "const float *b=v%d+input*ch_k+k+2*pair;\n"
-            "unsigned long long b01=cf_cuda_pack_%s(b[0],b[1])|"
-            "((unsigned long long)cf_cuda_pack_%s(b[8],b[9])<<32);\n"
-            "cf_cuda_mma_accum_%s(a01,a23,b01);\n}\n",
-            x->symbol->id, type, type, type);
+    cuda_matrix_dot(p, weight, x->symbol->id, type, false);
+    if (g_cf.gpu_packed_mma) emit(p, "}\n");
     for (int i = 0; i < 4; i++) {
         emit(p, "{ long long v%d=r+%d, v%d=base+pair*2+%d;\n"
                 "if (v%d<ch_batch && v%d<ch_rows) {\n", rows->symbol->id, i/2*8,
@@ -807,6 +826,8 @@ void ch_lower(Parser *p) {
                 "extern float cf_cuda_warp_sum(float);\n");
     if (grid && g_cf.gpu_tensor_cores)
         emit(p, "extern void cf_cuda_mma_zero(void); extern float cf_cuda_mma_read(unsigned);\n"
+                "extern unsigned long long cf_cuda_load_f32x2(const float *);\n"
+                "extern float cf_cuda_uint_as_float(unsigned);\n"
                 "extern unsigned cf_cuda_pack_bf16(float,float), cf_cuda_pack_f16(float,float);\n"
                 "extern void cf_cuda_mma_accum_f16(unsigned long long,unsigned long long,unsigned long long);\n"
                 "extern void cf_cuda_mma_accum_bf16(unsigned long long,unsigned long long,unsigned long long);\n");
