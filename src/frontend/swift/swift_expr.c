@@ -373,9 +373,12 @@ static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int 
 }
 
 static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
+    return sw_make_class_with_init(p, cd, cd->has_init ? &cd->init : NULL, args, nargs, line);
+}
+
+SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *args, unsigned nargs, int line) {
     if (cd->url_protocol) sw_die(line, "URLProtocol instance construction requires Foundation runtime dispatch");
     sw_check_class_isolation(p, cd, line);
-    SwFunc *init = cd->has_init ? &cd->init : NULL;
     if (init && init->is_generic)
         init = sw_generic_instantiate(p, &p->generics[init->gen_index],
                                       args, nargs, line);

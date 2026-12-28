@@ -707,7 +707,6 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                 cd->has_init = 1;
             } else {
                 sw_gen_method_to_func(p, &gt->init, args, nargs, &cd->init, line);
-                cd->init.ret_type = 0;
                 cd->has_init = 1;
             }
         }
@@ -1151,41 +1150,7 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
     }
     SwClass *cd = &p->classes[p->types[tid].ref];
     SwFunc *init = overload >= 0 ? &cd->methods[overload] : cd->has_init ? &cd->init : NULL;
-    if (init && init->is_generic)
-        init = sw_generic_instantiate(p, &p->generics[init->gen_index],
-                                      args, nargs, line);
-    if (init) {
-        if ((int)nargs != init->nparams)
-            sw_die(line, "class '%s' init expects %d arguments, got %u",
-                   gt->name, init->nparams, nargs);
-    } else if (nargs != 0) {
-        sw_die(line, "class '%s' has no init taking arguments", gt->name);
-    }
-    uint16_t obj = sw_alloc_object(p, cd, line);
-    if (init) {
-        uint16_t flat[MAX_CALL_ARGS];
-        unsigned nf = 0;
-        flat[nf++] = obj;
-        for (unsigned i = 0; i < nargs; i++) {
-            SwVal a = sw_convert(p, args[i], init->ptypes[i], line);
-            if (a.n != sw_type_nvals(p, init->ptypes[i]))
-                sw_die(line, "argument %u of class '%s' init has the wrong shape",
-                       i, gt->name);
-            for (int j = 0; j < a.n; j++) {
-                if (nf == MAX_CALL_ARGS)
-                    sw_die(line, "too many flattened arguments");
-                flat[nf++] = a.w[j];
-            }
-        }
-        (void)sw_call_flat(p, init->core, flat, nf, 0, NULL, 0, line);
-    }
-    SwVal out;
-    memset(&out, 0, sizeof(out));
-    out.type = cd->type_id;
-    out.n = 1;
-    out.w[0] = obj;
-    sw_owned_result(p, out, line);
-    return out;
+    return sw_make_class_with_init(p, cd, init, args, nargs, line);
 }
 
 
@@ -1656,6 +1621,9 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             gm->line = iline;
             sw_template_signature(p, gm, iline);
             if (gm->has_result) sw_die(iline, "init cannot declare a return type");
+            if (p->types[gm->ret_type].kind == SW_T_EFFECT_RESULT &&
+                (p->types[gm->ret_type].ref & SW_ASYNC))
+                sw_die(iline, "async class initializers are unsupported");
             if (gt->has_init) {
                 for (int i = -1; i < gt->nmethods; i++) {
                     SwGenMethod *other = i < 0 ? &gt->init : &gt->methods[i];
