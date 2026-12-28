@@ -16,11 +16,11 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
     metal = subprocess.check_output(
         [compiler, "--gpu=metal", "--gpu-auto-loop", "--gpu-kernel=" + name, source],
         text=True)
-    grid = re.search(r"^// cf_grid (\w+) (\d+)$", metal, re.M)
+    grid = re.search(r"^// cf_grid (\w+) (\d+)( matrix)?$", metal, re.M)
     helper = re.search(r"void (cf_mlx_\d+)\(", metal)
     if not grid or not helper:
         raise ValueError("expected a structured Chapel Metal grid")
-    extent, lanes = grid.groups()
+    extent, lanes, matrix_grid = grid.groups()
     lanes = int(lanes) if cooperative else 1
     tile = re.search(r"^// cf_row_tile (\d+) (\w+)$", metal, re.M) if cooperative else None
     args = [line.split()[2:] for line in metal.splitlines() if line.startswith("// cf_arg ")]
@@ -29,6 +29,14 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
     outputs = []
     dense = False
     shapes = dict(shapes or {})
+    matrix = re.search(r"^// cf_matrix (\w+) (\w+) (\w+) (\w+)$", metal, re.M)
+    if bool(matrix_grid) != bool(matrix):
+        raise ValueError("incomplete matrix grid metadata")
+    if matrix:
+        x, w, batch, cols = matrix.groups()
+        for arg, axes in ((x, (batch, cols)), (w, (extent, cols))):
+            if tuple(shapes.setdefault(arg, axes)) != axes:
+                raise ValueError(f"inconsistent matrix shape for {arg}")
     for kind, arg, dtype, *axes in args:
         if kind == "out":
             outputs.append(_TYPES[dtype])
@@ -95,14 +103,16 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
                 if size > 2**31 - 1:
                     raise OverflowError("dimension exceeds int(32)")
         rows = sizes[extent]
-        if not rows:
-            return mx.zeros((0,), dtype=outputs[0])
+        shape = (sizes[batch], rows) if matrix else (rows,)
+        if 0 in shape or (matrix and not sizes[cols]):
+            return mx.zeros(shape, dtype=outputs[0])
         groups = rows
-        if tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
+        if (tile and (not matrix or sizes[batch] == 4)
+                and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0):
             groups //= int(tile[1])
         threads = min(groups, (2**32 - 1) // lanes) * lanes
         return kernel(inputs=list(tensors), grid=(threads, 1, 1),
                       threadgroup=(min(threads, 128), 1, 1),
-                      output_shapes=[(rows,)], output_dtypes=outputs)[0]
+                      output_shapes=[shape], output_dtypes=outputs)[0]
 
     return launch

@@ -158,6 +158,24 @@ loop with one row per SIMD group or one row per thread. Strided views
 keep their original indexing. As with other parallel reductions, floating
 point rounding can differ from a serial dot product.
 
+### Batched projections
+
+[project_batch.chpl](../examples/chapel/project_batch.chpl) uses nested
+independent loops for a dense `[batch, cols]` input and `[rows, cols]`
+weights. Each inner product writes `y[t*rows + row]`. Use zero-based
+half-open loops, int(32) dimensions, read-only dense inputs and a disjoint
+FP32 output span. The compiler checks the row, column and output strides
+by symbol identity. Raw-pointer callers provide the extents and storage.
+
+On Metal a full SIMD group handles four rows and four inputs when the
+batch is four, rows and columns are multiples of four, and vector loads
+are aligned. Each operand is loaded once per four products. The 16
+accumulators stay local and the output needs no transpose. Other shapes
+and sliced pointers follow the grid loop. The MLX adapter infers the
+two input shapes and returns `[batch, rows]`. The matrix grid header
+requires a matching adapter so older adapters cannot allocate a single
+row of results. CUDA uses the general outer grid loop.
+
 ### MLX bindings and strided inputs
 
 On Apple silicon with MLX installed, run the [examples](../examples/chapel/project_mlx.py)

@@ -241,6 +241,24 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0, bad)
 
+    def test_batch_projection(self):
+        src = ROOT / "examples/chapel/project_batch.chpl"
+        code = src.read_text()
+        result = run("--gpu=metal", "--gpu-auto-loop", src)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for marker in ("// cf_matrix x w batch cols", "ch_acc[4][4]", "simd_sum(",
+                       "+= ch_width", "ch_end + base + r"):
+            self.assertIn(marker, result.stdout)
+        for bad in (code.replace("t*rows", "t*cols"),
+                    code.replace("t*cols", "row*cols"),
+                    code.replace("row*cols", "row*batch"),
+                    code.replace("foreach", "for"),
+                    code.replace("0..<batch", "1..batch"),
+                    code.replace("x[t*cols", "y[t*cols")):
+            result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("forall", result.stderr)
+
     def test_foreach(self):
         self.check("const D = {0..<9}; var x: [D] int; foreach i in D do x[i] = i*i; writeln(+ reduce x);", "204")
         src = ROOT / "examples/chapel/project_bf16.chpl"

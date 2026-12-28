@@ -61,8 +61,46 @@ static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
     emit(p, "}\n}\nreturn;\n}\n");
 }
 
+/* A SIMD group owns four rows and four inputs. Reuse each vector in
+ * registers and keep the original per-output lane and reduction order. */
+static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
+    Expr *sum = store->value, *x = sum->left->left, *w = sum->left->right;
+    Symbol *xs = (x->kind == PACKED_LOAD ? x->left : x)->symbol;
+    Symbol *ws = (w->kind == PACKED_LOAD ? w->left : w)->symbol;
+    Symbol *cols = sum->right->symbol, *batch = rows->body->high->symbol;
+    int iv = rows->symbol->id;
+    emit(p, "// cf_matrix %s %s %s %s\n// cf_row_tile 4 %s\n",
+         xs->name.text, ws->name.text, batch->name.text, cols->name.text, cols->name.text);
+    emit(p, "if (ch_width == 32 && v%d == 4 && ch_end > 0 && (ch_end & 3) == 0 && "
+            "v%d > 0 && (v%d & 3) == 0 && "
+            "(uint64_t(v%d) & %d) == 0 && (uint64_t(v%d) & %d) == 0) {\n",
+            batch->id, cols->id, cols->id, xs->id, xs->type == U16 ? 7 : 15,
+            ws->id, ws->type == U16 ? 7 : 15);
+    emit(p, "uint ch_cols = uint(v%d) / 4;\n"
+            "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n"
+            "long base = tile * 4;\n"
+            "device const auto *ch_x = (device const %s *)v%d;\n"
+            "device const auto *ch_w = (device const %s *)v%d + base * ch_cols;\n"
+            "float ch_acc[4][4] = {0};\n"
+            "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
+            "float4 x[4];\n#pragma unroll\nfor (uint t = 0; t < 4; t++) x[t] = ",
+            cols->id, iv, xs->type == U16 ? "ushort4" : "float4", xs->id,
+            ws->type == U16 ? "ushort4" : "float4", ws->id);
+    metal_vector_load(p, x, "ch_x[t * ch_cols + k]");
+    emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\nfloat4 w = ");
+    metal_vector_load(p, w, "ch_w[r * ch_cols + k]");
+    emit(p, ";\n#pragma unroll\nfor (uint t = 0; t < 4; t++) ch_acc[r][t] += dot(x[t], w);\n"
+            "}\n}\n#pragma unroll\nfor (uint t = 0; t < 4; t++) {\n"
+            "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
+            "float value = simd_sum(ch_acc[r][t]);\n"
+            "if (!ch_lane) v%d[t * ch_end + base + r] = value;\n"
+            "}\n}\n}\nreturn;\n}\n", store->symbol->id);
+}
+
 static void metal_grid(Parser *p, Stmt *entry) {
     Stmt *loop = entry->body, *store = simd_store(loop);
+    bool matrix = grid_matrix(loop);
+    if (matrix) store = loop->body->body;
     Symbol *params = entry->symbol->params;
     for (Symbol *a = params; a; a = a->next_param) {
         if (a->domain || a->type == BOOL || a->type == F64 ||
@@ -73,7 +111,8 @@ static void metal_grid(Parser *p, Stmt *entry) {
 
     /* Expose the flattened ABI alongside the helper. Dimension names tie
      * views together without requiring a second parser in the MLX adapter. */
-    emit(p, "// cf_grid %s %d\n", loop->high->token.text, store ? 32 : 1);
+    /* A rank-one-only host must reject a matrix grid before allocation. */
+    emit(p, "// cf_grid %s %d%s\n", loop->high->token.text, store ? 32 : 1, matrix ? " matrix" : "");
     int slot = 0;
     for (Symbol *a = params; a; a = a->next_param) {
         const char *type = ctype(p, a->type);
@@ -104,8 +143,15 @@ static void metal_grid(Parser *p, Stmt *entry) {
                 "if (cf_simd == 32 && ((cf_group | cf_grid_threads) & 31) == 0) {\n"
                 "ch_width = 32; ch_lane = cf_tid & 31; ch_step >>= 5; v%d >>= 5;\n}\n", iv);
     }
-    if (store) metal_row_tile(p, loop, store);
+    if (matrix) metal_matrix_tile(p, loop, store);
+    else if (store) metal_row_tile(p, loop, store);
     emit(p, "while (v%d < ch_end) {\n", iv);
-    lower_statements(p, loop->body, store);
+    if (matrix) {
+        Stmt *batch = loop->body;
+        int t = batch->symbol->id;
+        emit(p, "for (long v%d = 0; v%d < v%d; ++v%d) {\n", t, t, batch->high->symbol->id, t);
+        lower_statements(p, store, store);
+        emit(p, "}\n");
+    } else lower_statements(p, loop->body, store);
     emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n", iv, iv);
 }

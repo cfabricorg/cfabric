@@ -524,6 +524,46 @@ static bool grid_expr(Expr *e) {
     }
 }
 
+/* Recognize the affine, disjoint stores of a batch of dense projections.
+ * All dimensions are i32 and each induction variable is i64, so both the
+ * element offsets and the final loop advances fit in signed 64 bits. */
+static bool grid_index(Expr *e, Symbol *major, Symbol *stride, Symbol *minor) {
+    if (e->kind != BINARY || strcmp(e->token.text, "+") ||
+        e->right->kind != VARIABLE || e->right->symbol != minor) return false;
+    Expr *base = e->left;
+    return base->kind == BINARY && !strcmp(base->token.text, "*") &&
+           base->left->kind == VARIABLE && base->left->symbol == major &&
+           base->right->kind == VARIABLE && base->right->symbol == stride;
+}
+
+static bool grid_matrix_input(Expr *e, Symbol *major, Expr *sum) {
+    if (e->type != F32) return false;
+    if (e->kind == PACKED_LOAD) e = e->left;
+    return e->kind == INDEX && e->symbol->pointer && e->symbol->immutable &&
+           !e->symbol->view && !e->symbol->domain &&
+           grid_index(e->left, major, sum->right->symbol, sum->symbol);
+}
+
+static bool grid_matrix(Stmt *rows) {
+    Stmt *batch = rows->body;
+    if (!batch || batch->next || batch->kind != FOR_STMT || batch->domain || batch->inclusive ||
+        !strcmp(batch->token.text, "for") || batch->value->kind != LITERAL ||
+        strcmp(batch->value->token.text, "0") || batch->high->kind != VARIABLE ||
+        batch->high->type != I32 || rows->high->kind != VARIABLE || rows->high->type != I32) return false;
+    Stmt *store = batch->body;
+    if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
+        !store->symbol->pointer || store->symbol->type != F32 ||
+        !store->target || store->target->kind != INDEX ||
+        !grid_index(store->target->left, batch->symbol, rows->high->symbol, rows->symbol)) return false;
+    Expr *sum = store->value;
+    if (sum->kind != REDUCE || !sum->right || sum->right->kind != VARIABLE ||
+        sum->right->type != I32) return false;
+    Expr *mul = sum->left;
+    return mul->kind == BINARY && !strcmp(mul->token.text, "*") &&
+           grid_matrix_input(mul->left, batch->symbol, sum) &&
+           grid_matrix_input(mul->right, rows->symbol, sum);
+}
+
 static Stmt *grid_function(Parser *p) {
     if (!cf_target_gpu() || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)) return NULL;
     if (g_cf.cli_flags & (CLI_GPU_PERSIST | CLI_GPU_RUN))
@@ -544,6 +584,8 @@ static Stmt *grid_function(Parser *p) {
         loop->value->kind != LITERAL || strcmp(loop->value->token.text, "0") ||
         (loop->high->kind != VARIABLE && loop->high->kind != LITERAL))
         ch_error(p, entry->token, "expected a single forall i in 0..<n in a void GPU export");
+
+    if (grid_matrix(loop)) return entry;
 
     /* All stores must belong to distinct iterations. Raw C pointers require
      * the caller to supply disjoint input and output buffers. */
