@@ -435,6 +435,25 @@ static long long qqubit_ref(QParse *p) {
     return r->base + idx;
 }
 
+/* A gate operand: one indexed qubit, or a whole register for broadcast. */
+typedef struct {
+    long long base, size;
+} QArg;
+
+static QArg qqubit_arg(QParse *p) {
+    QTok id = qexpect_ident(p, "qubit register");
+    QReg *r = qlookup(p, &id, p->qregs, p->nqreg, id.line);
+    if (qtxt(p, qtok(p), "[")) {
+        long long idx;
+        qadvance(p);
+        idx = qexpect_int(p, "qubit index");
+        qexpect(p, "]");
+        if (idx >= r->size) qdie(id.line, "qubit index %lld out of range", idx);
+        return (QArg){ r->base + idx, 1 };
+    }
+    return (QArg){ r->base, r->size };
+}
+
 static void qcreg_ref(QParse *p, QReg **out_reg, long long *out_idx) {
     QTok id = qexpect_ident(p, "classical register");
     QReg *r = qlookup(p, &id, p->cregs, p->ncreg, id.line);
@@ -633,8 +652,9 @@ static void qemit_gate(QParse *p, const char *name, int line, char par[4][QASM_E
 static void qgate_stmt(QParse *p, QTok name_tok, const char *cond) {
     char name[64];
     char par[4][QASM_EXPR];
-    int np = 0, nq = 0;
-    long long qs[4];
+    QArg args[4];
+    int np = 0, nq = 0, i;
+    long long width = 1, t, qs[4];
     qtok_str(p, &name_tok, name, sizeof name);
     if (qtxt(p, qtok(p), "(")) {
         qadvance(p);
@@ -651,12 +671,22 @@ static void qgate_stmt(QParse *p, QTok name_tok, const char *cond) {
     }
     do {
         if (nq >= 4) qdie(qtok(p)->line, "too many qubits");
-        qs[nq++] = qqubit_ref(p);
+        args[nq++] = qqubit_arg(p);
         if (qtxt(p, qtok(p), ",")) qadvance(p);
         else break;
     } while (1);
     qexpect(p, ";");
-    qemit_gate(p, name, name_tok.line, par, np, qs, nq, cond, 0);
+    for (i = 0; i < nq; i++)
+        if (args[i].size > width) width = args[i].size;
+    for (i = 0; i < nq; i++)
+        if (args[i].size != 1 && args[i].size != width)
+            qdie(name_tok.line, "cannot broadcast '%s' over register sizes %lld and %lld",
+                 name, args[i].size, width);
+    for (t = 0; t < width; t++) {
+        for (i = 0; i < nq; i++)
+            qs[i] = args[i].base + (args[i].size > 1 ? t : 0);
+        qemit_gate(p, name, name_tok.line, par, np, qs, nq, cond, 0);
+    }
 }
 
 static void qcond_stmt(QParse *p) {
@@ -748,6 +778,32 @@ static void qparse_gate_def(QParse *p) {
 
 /* --- statements --------------------------------------------------------- */
 
+static QReg *qdeclare_reg(QParse *p, int is_q, QTok *nm, long long size) {
+    if (size < 1) qdie(nm->line, "register '%s' must have at least 1 element",
+                       p->src + nm->off);
+    if (is_q) {
+        QReg *r;
+        if (p->nqreg >= 32) qdie(nm->line, "too many quantum registers");
+        r = &p->qregs[p->nqreg++];
+        qtok_str(p, nm, r->name, sizeof r->name);
+        r->size = size;
+        r->base = p->total;
+        p->total += size;
+        if (p->total > 24) qdie(nm->line, "circuit needs more than 24 qubits");
+        return r;
+    } else {
+        QReg *r;
+        if (p->ncreg >= 32) qdie(nm->line, "too many classical registers");
+        if (size > 64) qdie(nm->line, "classical register '%s' is limited to 64 bits",
+                            p->src + nm->off);
+        r = &p->cregs[p->ncreg++];
+        qtok_str(p, nm, r->name, sizeof r->name);
+        r->size = size;
+        r->base = 0;
+        return r;
+    }
+}
+
 static void qparse_stmt(QParse *p) {
     QTok *t = qtok(p);
     if (t->kind == Q_IDENT && qtxt(p, t, "OPENQASM")) {
@@ -770,27 +826,66 @@ static void qparse_stmt(QParse *p) {
         size = qexpect_int(p, "register size");
         qexpect(p, "]");
         qexpect(p, ";");
-        if (size < 1) qdie(nm.line, "register '%s' must have at least 1 element",
-                           p->src + nm.off);
-        if (is_q) {
-            QReg *r;
-            if (p->nqreg >= 32) qdie(nm.line, "too many quantum registers");
-            r = &p->qregs[p->nqreg++];
-            qtok_str(p, &nm, r->name, sizeof r->name);
-            r->size = size;
-            r->base = p->total;
-            p->total += size;
-            if (p->total > 24) qdie(nm.line, "circuit needs more than 24 qubits");
-        } else {
-            QReg *r;
-            if (p->ncreg >= 32) qdie(nm.line, "too many classical registers");
-            if (size > 64) qdie(nm.line, "classical register '%s' is limited to 64 bits",
-                                p->src + nm.off);
-            r = &p->cregs[p->ncreg++];
-            qtok_str(p, &nm, r->name, sizeof r->name);
-            r->size = size;
-            r->base = 0;
+        qdeclare_reg(p, is_q, &nm, size);
+        return;
+    }
+    if (t->kind == Q_IDENT && (qtxt(p, t, "qubit") || qtxt(p, t, "bit"))) {
+        /* OpenQASM 3 declarations: qubit[n] q / qubit q; bit[n] c / bit c;
+         * bit c = measure q[i]; */
+        int is_q = qtxt(p, t, "qubit");
+        QTok nm;
+        long long size = 1;
+        QReg *r;
+        qadvance(p);
+        if (qtxt(p, qtok(p), "[")) {
+            qadvance(p);
+            size = qexpect_int(p, "register size");
+            qexpect(p, "]");
         }
+        nm = qexpect_ident(p, "register name");
+        if (!is_q && qtxt(p, qtok(p), "=")) {
+            QArg a;
+            long long k;
+            qadvance(p);
+            if (!(qtok(p)->kind == Q_IDENT && qtxt(p, qtok(p), "measure")))
+                qdie(qtok(p)->line, "expected 'measure' after '='");
+            qadvance(p);
+            a = qqubit_arg(p);
+            qexpect(p, ";");
+            if (a.size != size)
+                qdie(nm.line, "bit register '%s' has %lld bits, qubits have %lld",
+                     p->src + nm.off, size, a.size);
+            r = qdeclare_reg(p, 0, &nm, size);
+            for (k = 0; k < size; k++)
+                qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
+                           r->name, k, a.base + k);
+            return;
+        }
+        qexpect(p, ";");
+        qdeclare_reg(p, is_q, &nm, size);
+        return;
+    }
+    if (t->kind == Q_IDENT && p->pos + 1 < p->nt &&
+        p->t[p->pos + 1].kind == Q_SYM && qtxt(p, &p->t[p->pos + 1], "=")) {
+        /* OpenQASM 3: c = measure q; */
+        QTok id = *t;
+        QReg *r;
+        QArg a;
+        long long k;
+        qadvance(p);
+        qadvance(p);
+        r = qlookup(p, &id, p->cregs, p->ncreg, id.line);
+        if (!(qtok(p)->kind == Q_IDENT && qtxt(p, qtok(p), "measure")))
+            qdie(qtok(p)->line, "expected 'measure' after '='");
+        qadvance(p);
+        a = qqubit_arg(p);
+        qexpect(p, ";");
+        if (a.size != r->size)
+            qdie(id.line, "classical register '%s' has %lld bits, qubits have %lld",
+                 r->name, r->size, a.size);
+        for (k = 0; k < r->size; k++)
+            qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
+                       r->name, k, a.base + k);
         return;
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "gate")) {
@@ -800,6 +895,11 @@ static void qparse_stmt(QParse *p) {
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "opaque")) {
         qdie(t->line, "opaque declarations are not supported by the qasm frontend");
+    }
+    if (t->kind == Q_IDENT && (qtxt(p, t, "def") || qtxt(p, t, "for") ||
+                               qtxt(p, t, "while"))) {
+        qdie(t->line, "'%.*s' is not supported by the qasm frontend (OpenQASM 2 + declarations)",
+             t->len, p->src + t->off);
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "barrier")) {
         qadvance(p);
@@ -812,22 +912,53 @@ static void qparse_stmt(QParse *p) {
         return;
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "measure")) {
-        long long q, ci;
-        QReg *cr;
+        QArg a;
         qadvance(p);
-        q = qqubit_ref(p);
-        qexpect(p, "->");
-        qcreg_ref(p, &cr, &ci);
-        qexpect(p, ";");
-        qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);", cr->name, ci, q);
+        a = qqubit_arg(p);
+        if (qtxt(p, qtok(p), "->")) {
+            QTok cid;
+            QReg *cr;
+            long long k;
+            qadvance(p);
+            cid = qexpect_ident(p, "classical register");
+            cr = qlookup(p, &cid, p->cregs, p->ncreg, cid.line);
+            if (qtxt(p, qtok(p), "[")) {
+                long long ci;
+                qadvance(p);
+                ci = qexpect_int(p, "classical bit index");
+                qexpect(p, "]");
+                qexpect(p, ";");
+                if (ci >= cr->size)
+                    qdie(cid.line, "classical bit index %lld out of range", ci);
+                if (a.size != 1)
+                    qdie(cid.line, "cannot measure %lld qubits into one classical bit", a.size);
+                qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
+                           cr->name, ci, a.base);
+            } else {
+                qexpect(p, ";");
+                if (a.size != cr->size)
+                    qdie(cid.line, "classical register '%s' has %lld bits, qubits have %lld",
+                         cr->name, cr->size, a.size);
+                for (k = 0; k < cr->size; k++)
+                    qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
+                               cr->name, k, a.base + k);
+            }
+        } else {
+            long long k;
+            qexpect(p, ";");
+            for (k = 0; k < a.size; k++)
+                qemit_cond(p, NULL, "cfrt_q_measure(__q, %lld);", a.base + k);
+        }
         return;
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "reset")) {
-        long long q;
+        QArg a;
+        long long k;
         qadvance(p);
-        q = qqubit_ref(p);
+        a = qqubit_arg(p);
         qexpect(p, ";");
-        qemit_cond(p, NULL, "cfrt_q_reset(__q, %lld);", q);
+        for (k = 0; k < a.size; k++)
+            qemit_cond(p, NULL, "cfrt_q_reset(__q, %lld);", a.base + k);
         return;
     }
     if (t->kind == Q_IDENT) {

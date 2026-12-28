@@ -4,6 +4,7 @@ and the checked-in statevectors generated from itsubaki/qasm (oracle_golden.json
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -208,6 +209,102 @@ measure q[0] -> c[0];
 """, "c=1")
             return "sin / sqrt / ^"
         case("expressions", case_exprs)
+
+        def case_qasm3():
+            def run3(name, body, want):
+                path = tmp / name
+                path.write_text("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n" + body)
+                r = run(path)
+                assert r.returncode == 0, f"{name}: {r.stderr}"
+                assert r.stdout.strip() == want, f"{name}: got {r.stdout.strip()!r}"
+
+            run3("ghz3.qasm", """
+qubit[3] q;
+bit[3] c;
+h q[0];
+cx q[0], q[1];
+cx q[1], q[2];
+c = measure q;
+""", "c=111")
+            run3("bcast1.qasm", """
+qubit[2] q;
+bit[2] c;
+x q;
+c = measure q;
+""", "c=11")
+            run3("bcast2.qasm", """
+qubit[2] a;
+qubit[2] b;
+bit[2] c;
+x a;
+cx a, b;
+c = measure b;
+""", "c=11")
+            run3("single.qasm", """
+qubit q;
+bit m;
+x q;
+m = measure q;
+""", "m=1")
+            run3("bitinit.qasm", """
+qubit q;
+x q;
+bit m = measure q;
+""", "m=1")
+            run3("resetreg.qasm", """
+qubit[2] q;
+bit[2] c;
+x q;
+reset q;
+c = measure q;
+""", "c=00")
+            run3("mixscalar.qasm", """
+qubit a;
+qubit[2] e;
+bit[2] c;
+x a;
+cx a, e;
+c = measure e;
+""", "c=11")
+            return "qubit/bit declarations, broadcast, register measure/reset"
+        case("qasm3", case_qasm3)
+
+        def case_qasm2_regmeasure():
+            qasm_run("regmeasure.qasm", """
+qreg q[2]; creg c[2];
+x q[0];
+measure q -> c;
+""", "c=01")
+            path = write("measure_discard.qasm", """
+qubit[2] q;
+x q[0];
+measure q;
+""")
+            r = run(path)
+            assert r.returncode == 0 and r.stdout.strip() == "", (r.returncode, r.stdout)
+            return "measure q -> c and measure q;"
+        case("reg_measure", case_qasm2_regmeasure)
+
+        def case_hybrid():
+            chsh = subprocess.run([str(CFABRIC), str(ROOT / "examples" / "q" / "chsh.c")],
+                                  capture_output=True, text=True)
+            assert chsh.returncode == 0, chsh.stderr
+            m = re.search(r"S\s*=\s*([+-][0-9.]+)", chsh.stdout)
+            assert m, chsh.stdout
+            s_val = float(m.group(1))
+            assert abs(s_val - 2.8284) < 0.15, f"S={s_val}"
+            chsh2 = subprocess.run([str(CFABRIC), str(ROOT / "examples" / "q" / "chsh.c")],
+                                   capture_output=True, text=True)
+            assert chsh2.stdout == chsh.stdout, "chsh output must be reproducible"
+            qaoa = subprocess.run([str(CFABRIC), str(ROOT / "examples" / "q" / "qaoa.c")],
+                                  capture_output=True, text=True)
+            assert qaoa.returncode == 0, qaoa.stderr
+            m = re.search(r"best <cut> = ([0-9.]+)", qaoa.stdout)
+            assert m, qaoa.stdout
+            best = float(m.group(1))
+            assert 1.9 <= best <= 2.0001, f"qaoa best cut {best}"
+            return f"CHSH S={s_val:.4f}, QAOA cut={best:.4f}"
+        case("hybrid_c", case_hybrid)
 
         def case_teleport1():
             qasm_run("teleport1.qasm", """

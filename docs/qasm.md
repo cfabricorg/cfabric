@@ -12,9 +12,15 @@ make
 make test-qasm
 ```
 
-The four examples are `bell.qasm`, `ghz.qasm`, `grover2.qasm` (2-qubit search
-for `|11>` in one iteration) and `teleport.qasm` (with `if (c == N)`
-feed-forward).
+The four `.qasm` examples are `bell.qasm`, `ghz.qasm`, `grover2.qasm`
+(2-qubit search for `|11>` in one iteration) and `teleport.qasm` (with
+`if (c == N)` feed-forward). Two hybrid C programs drive `cfrt_q_*` directly
+with a classical loop:
+
+```sh
+./cfabric examples/q/chsh.c   # CHSH inequality, 2000 shots per setting -> S ~ 2.85
+./cfabric examples/q/qaoa.c   # p=1 QAOA for triangle Max-Cut, exact <cut> ~ 2
+```
 
 ## Shots and seeding
 
@@ -28,10 +34,17 @@ feed-forward).
 
 ## Language subset
 
-- `OPENQASM 2.0;`, `include "...";` (ignored), `barrier`.
-- `qreg name[n];`, `creg name[n];` (multiple registers, up to 24 qubits and
-  64-bit classical registers).
-- `measure q[i] -> c[j];`, `reset q[i];`, `if (creg == N) <gate|measure|reset>;`.
+- `OPENQASM 2.0;` / `OPENQASM 3.0;`, `include "...";` (ignored), `barrier`.
+- `qreg name[n];`, `creg name[n];`, or OpenQASM 3 declarations
+  `qubit[n] name;` / `qubit name;` and `bit[n] name;` / `bit name;` /
+  `bit name = measure q[i];` (multiple registers, up to 24 qubits and 64-bit
+  classical registers).
+- `measure q[i] -> c[j];`, `measure q -> c;`, `measure q;` (discard),
+  `c = measure q;`, `reset q[i];`, `reset q;`,
+  `if (creg == N) <gate|measure|reset>;`.
+- Broadcast: a bare register as a gate operand applies the gate to every
+  element (`h q;`, `x q;`), pairwise for equal-sized registers (`cx a, b;`), or
+  repeating a single qubit across a register (`cx ctrl, tgt;`).
 - Gates: `h x y z s sdg t tdg id rx ry rz p u1 u2 u3 cx cz cy swap crz cp cu1
   ch cu3 ccz ccx cswap` plus the `U`/`CX` primitives and aliases `cnot`,
   `toffoli`, `fredkin`, `cphase`, `cnot`.
@@ -98,5 +111,6 @@ QASM_ORACLE=/tmp/qasm-go python3 tests/frontends/qasm/oracle_itsubaki.py --write
 - 24 qubits (256 MB statevector), noiseless simulation, no density matrix.
 - Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
   loops around circuits call the `cfrt_q_*` functions directly from C.
-- OpenQASM 3 syntax (`qubit[n] q;`, `bit`, `ctrl @`, `def`, `for`) is not
-  accepted; use the QASM 2 subset above.
+- OpenQASM 3 control/definition statements (`ctrl @`, `gphase`, `def`, `for`,
+  `while`, `const`, classical expressions) are rejected with a diagnostic; the
+  accepted OpenQASM 3 subset is the declaration/broadcast/measure syntax above.

@@ -33,7 +33,10 @@ All notable changes to CFabric are recorded here. The format follows
   `examples/qasm/`,
   guide in `docs/qasm.md`; 10 statevectors verified against itsubaki/qasm in
   `tests/frontends/qasm/oracle_golden.json`, with `make test-qasm` and
-  optional `make test-qasm-oracle QASM_ORACLE=...`.
+  optional `make test-qasm-oracle QASM_ORACLE=...`. OpenQASM 3 declarations
+  (`qubit[n]`, `bit`, `bit m = measure q`, `c = measure q`, register
+  broadcast, `reset q`), plus hybrid C examples `examples/q/chsh.c` and
+  `examples/q/qaoa.c` using `cfrt_q_*` from a classical host loop.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of
