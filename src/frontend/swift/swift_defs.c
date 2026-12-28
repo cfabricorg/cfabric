@@ -4169,25 +4169,28 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         p->lex.t = m->body_tok;
         unsigned nparams = 0;
         int allowed = p->inout_allowed;
-        p->inout_allowed = i < 0 ? 0 : 2;
+        int initializer = !strcmp(m->name, "init");
+        char (*labels)[48] = i < 0 ? cd->init_labels : cd->method_labels[i];
+        p->inout_allowed = initializer ? 0 : 2;
         m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                     m->body_line, m, i < 0 ? NULL : cd->method_labels[i], 1);
+                                     m->body_line, m, labels, 1);
         p->inout_allowed = allowed;
         m->inout_mask = p->sig_inout_mask;
-        for (int j = 0; j < i; j++) {
-            SwFunc *other = &cd->methods[j];
+        for (int j = initializer ? -1 : 0; j < i; j++) {
+            SwFunc *other = j < 0 ? &cd->init : &cd->methods[j];
+            char (*prior)[48] = j < 0 ? cd->init_labels : cd->method_labels[j];
             if (strcmp(other->name, m->name) || other->nparams != (int)nparams) continue;
             unsigned k = 0;
             while (k < nparams && m->ptypes[k] == other->ptypes[k] &&
-                   !strcmp(cd->method_labels[i][k], cd->method_labels[j][k])) k++;
+                   !strcmp(labels[k], prior[k])) k++;
             if (k == nparams) sw_die(m->body_line, "duplicate method '%s'", m->name);
         }
         m->nparams = (int)nparams;
         m->has_result = p->sig_has_result;
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
             sw_die(m->body_line, "too many flattened parameters in method '%s'", m->name);
-        if (i < 0 && m->has_result) sw_die(m->body_line, "init cannot declare a return type");
-        if (i < 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT &&
+        if (initializer && m->has_result) sw_die(m->body_line, "init cannot declare a return type");
+        if (initializer && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT &&
             (p->types[m->ret_type].ref & SW_ASYNC))
             sw_die(m->body_line, "async class initializers are unsupported");
         m->body_pos = p->lex.pos;
@@ -5930,16 +5933,19 @@ void sw_class_def(SwiftParser *p) {
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
-            if (cd->has_init) sw_die(iline, "duplicate init in class '%s'", cd->name);
+            if (cd->has_init && cd->nmethods == SW_MAX_CLASS_METHODS)
+                sw_die(iline, "too many initializers in class '%s'", cd->name);
+            int index = cd->has_init ? cd->nmethods++ : -1;
+            SwFunc *init = index < 0 ? &cd->init : &cd->methods[index];
+            cd->has_init = 1;
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                cd->has_init = 1;
-                sw_declare_generic_method(p, &cd->init, "init", 3,
-                                          (int)(cd - p->classes), -1, 0, iline);
+                sw_declare_generic_method(p, init, "init", 3, (int)(cd - p->classes), index, 0, iline);
+                memcpy(index < 0 ? cd->init_labels : cd->method_labels[index],
+                       p->generics[init->gen_index].param_labels, sizeof(cd->init_labels));
                 continue;
             }
-            cd->has_init = 1;
-            sw_defer_class_member(p, &cd->init, "init", iline);
+            sw_defer_class_member(p, init, "init", iline);
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
             sw_next(&p->lex);
@@ -7166,8 +7172,8 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     if (gen_idx >= 0)
         snprintf(core->name, sizeof(core->name), "__generic_%s_%s_%d",
                  cd->name, f->name, gen_idx);
-    else if (sw_class_method_index(cd, f->name) >= 0 &&
-             f != &cd->methods[sw_class_method_index(cd, f->name)])
+    else if (!strcmp(f->name, "init") || (sw_class_method_index(cd, f->name) >= 0 &&
+             f != &cd->methods[sw_class_method_index(cd, f->name)]))
         snprintf(core->name, sizeof(core->name), "%s_%s_%u", cd->name, f->name, f->core);
     else
         snprintf(core->name, sizeof(core->name), "%s_%s", cd->name, f->name);
@@ -7175,7 +7181,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
     int flat = 0;
-    int value_abi = f->is_setter || (f == &cd->init && !cd->from_generic && !f->is_generic);
+    int value_abi = f->is_setter || (!strcmp(f->name, "init") && !cd->from_generic && gen_idx < 0);
     for (unsigned i = 0; i < nparams; i++) {
         int width = sw_type_nvals(p, ptypes[i]);
         flat += value_abi ? sw_value_arg_count(width) : width;
@@ -7222,9 +7228,11 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         if ((f->inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
     }
+    IPCore *saved_init = p->class_init_core;
+    p->class_init_core = !strcmp(f->name, "init") ? core : NULL;
     unsigned saved_mask = p->class_init_mask_slot;
     p->class_init_mask_slot = 0;
-    if (f == &cd->init && cd->deinit.name[0] && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT) {
+    if (p->class_init_core && cd->deinit.name[0] && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT) {
         p->class_init_mask_slot = sw_new_slot(core);
         sw_write_slot(p->class_init_mask_slot, sw_const(cd->default_mask));
     }
@@ -7255,6 +7263,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
     sw_batch_boundary();
+    p->class_init_core = saved_init;
     p->class_init_mask_slot = saved_mask;
     p->in_main_actor = saved_main_actor;
     p->core = saved_core;
@@ -7284,7 +7293,7 @@ void sw_class_functions(SwiftParser *p) {
             sw_next(&p->lex);
     }
     p->type_scope = cd->type_id;
-    int next_method = 0;
+    int next_method = 0, saw_init = 0;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int isolated;
@@ -7355,11 +7364,18 @@ void sw_class_functions(SwiftParser *p) {
             int iline = p->lex.t.line;
             if (!cd->has_init) sw_die(iline, "undeclared init");
             sw_next(&p->lex);
-            if (cd->init.is_generic) {
+            SwFunc *m = &cd->init;
+            if (saw_init) {
+                while (next_method < cd->nmethods && cd->methods[next_method].is_getter) next_method++;
+                if (next_method >= cd->nmethods || strcmp(cd->methods[next_method].name, "init"))
+                    sw_die(iline, "undeclared initializer overload");
+                m = &cd->methods[next_method++];
+            }
+            saw_init = 1;
+            if (m->is_generic) {
                 sw_parse_generic_skip(p);
                 continue;
             }
-            SwFunc *m = &cd->init;
             p->lex.pos = m->body_pos;
             p->lex.line = m->body_line;
             p->lex.t = m->body_tok;

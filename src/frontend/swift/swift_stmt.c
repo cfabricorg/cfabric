@@ -398,7 +398,7 @@ static void sw_leave_function(SwiftParser *p, SwVal result, int line) {
     if (!sw_is_class(p, p->type_scope)) return;
     SwClass *cd = &p->classes[p->types[p->type_scope].ref];
     uint32_t done = 0;
-    if (p->class_init_mask_slot && p->core == &g_cf.cores[cd->init.core]) {
+    if (p->class_init_mask_slot && p->core == p->class_init_core) {
         /* Failed construction runs user deinit only after every field
          * was initialized. Partial objects still own their assigned fields. */
         done = cf_new_label(line);

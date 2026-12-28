@@ -442,6 +442,7 @@ typedef struct {
     unsigned equality_core;
     int implicit_deinit;
     SwFunc deinit;
+    char init_labels[16][48];
     SwFunc init;
     int nmethods;
     char method_labels[SW_MAX_CLASS_METHODS][16][48];
@@ -753,6 +754,7 @@ typedef struct {
     unsigned redirect_completion;
     int actor_self_id;
     uint64_t pending_shared_fields;
+    IPCore *class_init_core;
     unsigned class_init_mask_slot; /* zero outside a managed throwing initializer */
     int in_mutating_method;
     int mut_self_n; /* -1 for a mutable local consuming self without writeback */

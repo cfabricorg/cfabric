@@ -379,6 +379,7 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
 SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *args, unsigned nargs, int line) {
     if (cd->url_protocol) sw_die(line, "URLProtocol instance construction requires Foundation runtime dispatch");
     sw_check_class_isolation(p, cd, line);
+    int value_abi = init && !cd->from_generic && !init->is_generic;
     if (init && init->is_generic)
         init = sw_generic_instantiate(p, &p->generics[init->gen_index],
                                       args, nargs, line);
@@ -401,7 +402,7 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
             if (a.n != sw_type_nvals(p, init->ptypes[i]))
                 sw_die(line, "argument %u of class '%s' init has the wrong shape",
                        i, cd->name);
-            if (init == &cd->init && !cd->from_generic && !init->is_generic) {
+            if (value_abi) {
                 if (nf + sw_value_arg_count(a.n) > MAX_CALL_ARGS)
                     sw_die(line, "too many flattened arguments");
                 nf += sw_value_args(p, &a, flat + nf, line);
@@ -434,9 +435,30 @@ SwVal sw_make_class_with_init(SwiftParser *p, SwClass *cd, SwFunc *init, SwVal *
 
 
 
+static unsigned sw_labeled_defaults(SwiftParser *p, SwFunc *f, char expected[16][48],
+                                    char labels[16][48], SwVal *args, unsigned n, int line);
+
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     SwVal args[64];
     unsigned nargs = 0;
+    if (!cd->from_generic && sw_class_method_index(cd, "init") >= 0) {
+        char labels[16][48];
+        sw_labeled_args(p, args, &nargs, line, labels);
+        SwFunc *chosen = NULL;
+        char (*expected)[48] = NULL;
+        for (int i = -1; i < cd->nmethods; i++) {
+            SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
+            char (*names)[48] = i < 0 ? cd->init_labels : cd->method_labels[i];
+            int positions[16];
+            if (strcmp(m->name, "init") || !sw_match_labels(m, names, labels, nargs, positions)) continue;
+            if (chosen) sw_die(line, "ambiguous initializer for '%s'", cd->name);
+            chosen = m;
+            expected = names;
+        }
+        if (!chosen) sw_die(line, "no matching initializer for '%s'", cd->name);
+        nargs = sw_labeled_defaults(p, chosen, expected, labels, args, nargs, line);
+        return sw_make_class_with_init(p, cd, chosen, args, nargs, line);
+    }
     sw_parse_call_args(p, args, &nargs, line);
     return sw_make_class(p, cd, args, nargs, line);
 }
@@ -5791,7 +5813,7 @@ SwVal sw_primary(SwiftParser *p) {
                     uint16_t obj = sw_read_slot(self->slots[0]);
                     SwVal field = sw_class_load_field(p, cd, fi, obj, line);
                     field.lv_mem = !cd->fields[fi].is_let ||
-                        (p->core == &g_cf.cores[cd->init.core] && !(cd->default_mask & (UINT64_C(1) << fi)) &&
+                        (p->core == p->class_init_core && !(cd->default_mask & (UINT64_C(1) << fi)) &&
                          p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="));
                     field.lv_base = obj;
                     field.lv_byte_off = cd->field_off[fi] * 8;
