@@ -2034,6 +2034,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     if (map_values) op = SW_MAP;
     int reverse = op == SW_LAST_INDEX || backwards;
     int into = 0, inline_closure = 0;
+    char binary[2] = {0};
     unsigned length = 0;
     int dictionary_result = 0;
     int counting = op == SW_COUNT_WHERE;
@@ -2056,6 +2057,14 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         SwVal initial = sw_expr(p, 1);
         inline_closure = sw_accept_sym(p, ",");
         if (!inline_closure) sw_expect_sym(p, ")");
+        else if (!into && p->lex.t.kind == SW_SYM && strlen(p->lex.t.text) == 1 &&
+                 strchr("+-*/", p->lex.t.text[0])) {
+            binary[0] = p->lex.t.text[0];
+            sw_next(&p->lex);
+            int element = sw_collection_element(p, input.type);
+            if (initial.integer_literal && (element == SW_TYPE_DOUBLE || element == SW_TYPE_FLOAT))
+                initial = sw_convert(p, initial, element, line);
+        }
         if (initial.integer_literal && (p->expression_type == SW_TYPE_DOUBLE ||
             (zip && p->expression_type < 0 && sw_collection_element(p, input.type) == SW_TYPE_DOUBLE &&
              sw_collection_element(p, zip->type) == SW_TYPE_DOUBLE)))
@@ -2097,7 +2106,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int path = parens && (counting || search || op == SW_REMOVE_WHERE || op == SW_FILTER || op == SW_MAP ||
                           op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     int function = parens && !path && p->lex.t.kind == SW_ID;
-    if (!path && !function) sw_expect_sym(p, "{");
+    if (!binary[0] && !path && !function) sw_expect_sym(p, "{");
     char name[48] = "$0";
     SwType source = p->types[input.type];
     char second[48] = "";
@@ -2115,7 +2124,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_next(&p->lex);
         if (sw_accept_sym(p, "->")) declared = sw_parse_type(p);
         sw_expect_word(p, "in");
-    } else if (!function) declared = sw_transform_parameter(p, name);
+    } else if (!function && !binary[0]) declared = sw_transform_parameter(p, name);
     if (map_values && declared < 0 && p->expression_type >= 0) {
         SwType expected = p->types[p->expression_type];
         if (expected.kind == SW_T_DICT && expected.ref == source.ref &&
@@ -2219,7 +2228,10 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     sw_cleanup_begin(p, &scope);
     uint32_t rejected = UINT32_MAX;
     SwVal value;
-    if (function) {
+    if (binary[0]) {
+        SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
+        value = sw_binary(p, acc, binary, item, line);
+    } else if (function) {
         if (op == SW_REDUCE) sw_die(line, "expected a reduce closure");
         value = sw_unary_transform(p, item, line);
     } else if (path) {
