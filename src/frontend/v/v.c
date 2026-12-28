@@ -10073,6 +10073,7 @@ static VValue optional_index(VParser *p, VValue collection, VValue index, int at
 
 static VValue map_entry_value(VParser *p, VValue map, VValue key, bool optional, int at) {
     const VRecord *type = record_of(map.type);
+    VDefer release = lock_map_operation(p, map, false);
     VValue index;
     if (p->comptime_field && underlying(key.type) == VT_STRING && !key.string_size) {
         uint16_t id = record_helper(map.type, V_MAP_INDEX, at);
@@ -10094,6 +10095,7 @@ static VValue map_entry_value(VParser *p, VValue map, VValue key, bool optional,
     value = option ? pack_option(p, option, (VValue){.type = VT_NONE}, at) : default_value(p, payload);
     store_join_value(p, &join, value, at);
     mark(p, done);
+    unlock_shared(p, release);
     return join_value(p, join);
 }
 
@@ -12225,7 +12227,9 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                            "array offset does not fit int");
             value.type = VT_INT;
         } else if (map_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("len"))) {
+            VDefer release = lock_map_operation(p, value, false);
             value = collection_length(p, value, member.line);
+            unlock_shared(p, release);
         } else if (sum_type(value.type)) {
             VField field;
             bool uniform = true;
@@ -13471,6 +13475,7 @@ static VValue expression(VParser *p, int min_prec) {
                 rhs.type = target;
             }
             bool map = map_type(rhs.type);
+            VDefer release = map ? lock_map_operation(p, rhs, false) : (VDefer){0};
             if (map) rhs = load_field(p, rhs, &record_of(rhs.type)->fields[0]);
             if (!array_type(rhs.type)) cf_die(tok.line, "V: membership requires an array or map");
             VType element = array_of(rhs.type).element;
@@ -13480,6 +13485,7 @@ static VValue expression(VParser *p, int min_prec) {
             }
             if (!rune_integer_pair(lhs.type, element)) lhs = coerce(p, element, lhs, tok.line, false);
             VValue index = map ? map_key_index(p, lhs, rhs) : array_index_of(p, lhs, rhs);
+            unlock_shared(p, release);
             lhs = compare(p, tok.kind == V_NOT_IN ? CC_LT : CC_GE, index, constant(p, VT_INT, 0));
         } else if (tok.kind == '+' && underlying(lhs.type) == VT_STRING && underlying(rhs.type) == VT_STRING) {
             lhs = concatenate_strings(p, lhs, rhs, tok.line);
@@ -14205,6 +14211,7 @@ static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool cle
         key = coerce(p, type, typed_expression(p, 1, type), method.line, false);
     }
     expect(p, ')', "')' after map method arguments");
+    VDefer release = lock_map_operation(p, map, true);
     VValue keys = load_field(p, map, &record->fields[0]);
     VValue length = array_length(p, keys), zero = constant(p, VT_INT, 0);
     VValue index = clear ? zero : map_key_index(p, key, keys);
@@ -14216,6 +14223,7 @@ static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool cle
     erase_array_items(p, keys, index, count, length);
     erase_array_items(p, values, index, count, length);
     mark(p, done);
+    unlock_shared(p, release);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
@@ -15839,10 +15847,7 @@ static void assignment(VParser *p, VAssignment context) {
 
 static void replay_defer(VParser *p, VDefer defer) {
     if (defer.unlock) {
-        uint32_t done = label(p);
-        if (defer.skip_unlock) branch(p, OP_BRNZ, defer.skip_unlock - 1, done);
-        shared_lock_call(p, "pthread_rwlock_unlock", (VValue){.type = VT_POINTER, .wire = defer.unlock - 1}, false);
-        mark(p, done);
+        unlock_shared(p, defer);
         return;
     }
     VLexer after = p->lex;

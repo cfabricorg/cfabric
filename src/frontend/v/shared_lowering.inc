@@ -17,6 +17,35 @@ static VValue payload_lock(VParser *p, VValue data) {
     return load_field(p, payload_lock_slot(p, data), &(VField){.type = VT_POINTER});
 }
 
+/* A map lookup must see the same version of both backing arrays. Compare
+ * lock addresses because a field or alias may already be locked by the
+ * surrounding assignment or explicit lock block. */
+static VDefer lock_map_operation(VParser *p, VValue map, bool write) {
+    if (!map.shared_address) return (VDefer){0};
+    VValue lock = payload_lock(p, (VValue){.type = VT_POINTER, .wire = map.shared_address - 1});
+    VDefer release = {.unlock = lock.wire + 1};
+    for (unsigned i = 0; i < p->defer_count; i++) {
+        if (!p->defers[i].unlock) continue;
+        VValue held = {.type = VT_POINTER, .wire = p->defers[i].unlock - 1};
+        uint16_t same = compare(p, CC_EQ, lock, held).wire;
+        if (release.skip_unlock) same = op(p, OP_OR, release.skip_unlock - 1, same);
+        release.skip_unlock = same + 1;
+    }
+    uint32_t done = label(p);
+    if (release.skip_unlock) branch(p, OP_BRNZ, release.skip_unlock - 1, done);
+    shared_lock_call(p, write ? "pthread_rwlock_wrlock" : "pthread_rwlock_rdlock", lock, false);
+    mark(p, done);
+    return release;
+}
+
+static void unlock_shared(VParser *p, VDefer release) {
+    if (!release.unlock) return;
+    uint32_t done = label(p);
+    if (release.skip_unlock) branch(p, OP_BRNZ, release.skip_unlock - 1, done);
+    shared_lock_call(p, "pthread_rwlock_unlock", (VValue){.type = VT_POINTER, .wire = release.unlock - 1}, false);
+    mark(p, done);
+}
+
 static VValue shared_payload(VParser *p, VValue value, int at) {
     if (value.shared_address)
         return (VValue){.type = VT_POINTER, .wire = value.shared_address - 1};
