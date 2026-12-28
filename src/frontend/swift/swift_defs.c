@@ -5171,6 +5171,27 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         return type;
     }
     if (cd && fi == SW_MAX_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
+    if (cd && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_DICT) &&
+        p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || (strcmp(look.t.text, "]") && strcmp(look.t.text, ":"))) {
+            int depth = 1;
+            while (depth) {
+                if (look.t.kind == SW_EOF) sw_die(line, "unterminated collection initializer");
+                if (look.t.kind == SW_SYM) {
+                    if (!strcmp(look.t.text, "[")) depth++;
+                    if (!strcmp(look.t.text, "]")) depth--;
+                }
+                sw_next(&look);
+            }
+            p->lex = look;
+            if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+            cd->field_core[fi] = g_cf.core_count++;
+            cd->default_mask |= 1u << fi;
+            return type;
+        }
+    }
     if (type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                       (ac && p->types[type].kind == SW_T_SET)) && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, "]");

@@ -327,7 +327,7 @@ static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int 
     for (int i = 0; i < cd->nfields; i++) {
         if (!(cd->default_mask & (1u << i))) continue;
         /* The zero-filled object already contains the empty (base, count) pair. */
-        if (p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
+        if (!cd->field_core[i] && p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         SwTKind kind = p->types[cd->fields[i].type].kind;
         if (cd->field_core[i]) {
             int type = cd->fields[i].type;
