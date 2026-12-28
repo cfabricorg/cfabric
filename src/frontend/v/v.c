@@ -22457,7 +22457,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     pointer_types.count = 0;
     generic_functions.count = 0;
     body_ends.count = next_body = 0;
-    comptime_functions.count = 0;
+    comptime_functions.count = comptime_statements.count = 0;
     computed_types.count = 0;
     for (size_t i = 0; i < generated_field_names.count; i++) free(generated_field_names.data[i]);
     generated_field_names.count = 0;
@@ -22490,6 +22490,12 @@ void v_compile_pipeline(const char *source, const char *path) {
             for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++)
                 layout_record(&p, record_of(type));
         }
+    }
+    for (size_t i = 0; i < comptime_statements.count; i++) {
+        p.file = comptime_statements.data[i].file;
+        p.lex = comptime_statements.data[i].start;
+        g_cf.diagnostic_file = program.files[p.file].path;
+        (void)parse_comptime_value(&p);
     }
     /* Link workers hand their source inputs to the parent via the manifest. */
     if (cli_input && !cli_object && !cli_worker && link_artifacts.count && !(g_cf.cli_flags & CLI_EMIT_ONLY))

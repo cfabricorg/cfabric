@@ -2384,6 +2384,18 @@ static void register_script(VParser *p) {
 
 static void register_declarations(VParser *p, bool allow_script) {
     while (kind(p) && kind(p) != '}') {
+        if (kind(p) == V_CT_EVAL && peek(p) == '(') {
+            /* Evaluate once, after all modules and forward callees are known. */
+            if (!p->declaring_records) {
+                VComptimeStatement *items = V_RESERVE(comptime_statements, comptime_statements.count + 1,
+                                                       line(p), "V: cannot collect compile-time statements");
+                items[comptime_statements.count++] = (VComptimeStatement){p->lex, p->file};
+            }
+            v_advance(&p->lex);
+            if (!v_skip_group(&p->lex, '(')) cf_die(line(p), "V: unterminated $comptime call");
+            take(p, ';');
+            continue;
+        }
         if (kind(p) == V_IMPORT) {
             v_skip_imports(&p->lex);
             continue;

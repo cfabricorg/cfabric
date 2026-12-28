@@ -6088,6 +6088,16 @@ fn main() {
 
 
 def test_v_comptime_execution():
+    forward = """
+module main
+$comptime(check())
+fn check() { assert answer == 42 }
+const answer = 42
+fn main() {}
+"""
+    run(CFABRIC, "--lang=v", "-e", forward)
+    failed = run(CFABRIC, "--lang=v", "-e", forward.replace("== 42", "== 41"), check=False)
+    assert failed.returncode and "compile-time assertion failed" in failed.stderr, failed
     source = """
 comptime fn word(n int) type {
     if n < 5 { return u32 }

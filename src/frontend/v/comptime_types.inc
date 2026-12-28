@@ -32,6 +32,13 @@ struct VComptimeFrame {
 };
 
 static CF_VEC(VComptimeFunction) comptime_functions;
+
+typedef struct {
+    VLexer start;
+    uint16_t file;
+} VComptimeStatement;
+
+static CF_VEC(VComptimeStatement) comptime_statements;
 static CF_VEC(VComputedType) computed_types;
 
 static VComptimeLocal *find_comptime_local(VComptimeFrame *frame, CfStr name) {
@@ -359,6 +366,11 @@ static VType comptime_function_block(VParser *p) {
                 result = comptime_type_expression(p);
                 if (precedence(kind(p))) cf_die(line(p), "V: expected a type after return");
             }
+        } else if (kind(p) == V_ASSERT) {
+            int at = line(p);
+            v_advance(&p->lex);
+            if (!comptime_type_condition_value(p, false))
+                cf_die(at, "V: compile-time assertion failed");
         } else if (kind(p) == V_IF || kind(p) == V_CT_IF) {
             bool conditional = take(p, V_CT_IF);
             if (!conditional) v_advance(&p->lex);
@@ -483,11 +495,13 @@ static VType evaluate_comptime_function(VParser *p, const VComptimeFunction *fun
     }
     if (frame.count != count) cf_die(line(p), "V: too many compile-time arguments");
     VType expected = VT_VOID;
-    if (output) expected = parse_type(p);
-    else v_advance(&p->lex); /* type */
+    bool procedure = output && kind(p) == '{';
+    if (!output) v_advance(&p->lex); /* type */
+    else if (!procedure) expected = parse_type(p);
     VType result = comptime_function_block(p);
-    if (!result) cf_die(line(p), "V: compile-time function did not return %s", output ? "a value" : "a type");
-    if (output) {
+    if (!result && !procedure) cf_die(line(p), "V: compile-time function did not return %s", output ? "a value" : "a type");
+    if (procedure && result) cf_die(name.line, "V: void compile-time function returned a value");
+    if (output && !procedure) {
         if (integer_width(expected) && integer_width(result))
             *output = integer_bits(expected, (uint64_t)output->value.integer);
         else *output = comptime_argument(*output, expected, name.line);
