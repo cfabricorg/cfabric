@@ -646,6 +646,28 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 subprocess.run([binary], check=True, timeout=10)
 
+    def test_cuda_vector_candidates(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d:
+            for cols in (1, tuner.UNROLL_LIMIT, tuner.UNROLL_LIMIT+1):
+                sources = tuner.vector_sources(cols)
+                self.assertEqual(set(tuner.vector_sources(cols, False)), {"thread", "warp"})
+                expected = {"thread", "warp", "fixed-thread", "fixed-warp"}
+                if cols <= tuner.UNROLL_LIMIT:
+                    expected.add("unrolled-thread")
+                self.assertEqual(set(sources), expected)
+                key = dict(features="FP16", weights="BF16")
+                kernels = tuner._vector_kernels(tuner.ROOT/"cfabric", Path(d), key, sources)
+                cases = tuner.vector_cases(kernels)
+                self.assertEqual(len(cases), 3*len(expected))
+                for name, ptx, size, lanes in cases:
+                    self.assertIn(".entry cf_k_0", ptx)
+                    self.assertEqual(lanes, 32 if name.endswith("warp") else 1)
+                    self.assertIn(size, tuner.THREADS)
+                    self.assertEqual(f"-sfixedCols={cols}" in sources[name], name not in tuner.LANES)
+                    self.assertEqual("-sunroll" in sources[name], name == "unrolled-thread")
+
     def test_native_cuda_profile(self):
         # Use the real compiler and profile writer with synthetic timing
         # data so this cross-compilation test also runs without a GPU.

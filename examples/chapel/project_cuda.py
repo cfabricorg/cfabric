@@ -26,6 +26,7 @@ from cfabric_cuda import Device, GraphCaptureError
 TYPES = {'FP32': C.c_float, 'FP16': C.c_uint16, 'BF16': C.c_uint16}
 LANES = {'thread': 1, 'warp': 32}
 THREADS = (64, 128, 256)
+UNROLL_LIMIT = 64
 TRIALS = 7
 MATRIX_THREADS = 128
 LAYOUTS = ('row_major', 'packed')
@@ -502,6 +503,32 @@ def auto_schedule(cols, weights):
     return 'thread' if cols <= (16 if weights == 'FP32' else 32) else 'warp'
 
 
+def vector_sources(cols, specialize=True):
+    """Map each distinct vector kernel to settings for the same project.chpl."""
+    modes = {s: ('--gpu-schedule='+s,) for s in LANES}
+    if specialize:
+        width = f'-sfixedCols={cols}'
+        for s in LANES:
+            modes['fixed-'+s] = (width, *modes[s])
+        # A for-param expansion has no reduction for a warp to share.
+        if cols <= UNROLL_LIMIT:
+            modes['unrolled-thread'] = (width, '-sunroll', *modes['thread'])
+    return modes
+
+
+def _vector_kernels(compiler, root, key, sources):
+    flags = [compiler, '--gpu=cuda', '--gpu-auto-loop', '--gpu-cache=' + str(root/'ptx'),
+             '-sinputFormat=' + key['features'], '-sweightFormat=' + key['weights']]
+    return {name: subprocess.check_output([*flags, *options, HERE/'project.chpl'], text=True)
+            for name, options in sources.items()}
+
+
+def vector_cases(kernels):
+    """Reuse each compiled kernel at every supported block size."""
+    return [(name, ptx, size, LANES[name.rsplit('-', 1)[-1]])
+            for size in THREADS for name, ptx in kernels.items()]
+
+
 def _wins(candidate, baseline):
     return sum(c < b for c, b in zip(candidate, baseline))
 
@@ -564,15 +591,11 @@ def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
     key = _vector_spec(rows, cols, features, weights, repeats)
     gpu = Device(ordinal=device)
     root = _cache_root(cache_dir)
-    flags = [compiler, '--gpu=cuda', '--gpu-auto-loop', '--gpu-cache=' + str(root/'ptx'),
-             '-sinputFormat=' + features, '-sweightFormat=' + weights]
-    kernels = {s: subprocess.check_output([*flags, '--gpu-schedule=' + s, HERE/'project.chpl'],
-                                          text=True) for s in LANES}
+    kernels = _vector_kernels(compiler, root, key, vector_sources(cols, specialize=False))
     key['gpu'] = gpu.identity()
-    cases = [(s, kernels[s], t, LANES[s]) for t in THREADS for s in LANES]
 
     def measure():
-        return measure_projections(gpu, cases, rows, cols, features, weights, repeats)
+        return measure_projections(gpu, vector_cases(kernels), rows, cols, features, weights, repeats)
 
     profile, cached = _measurements(root/'profiles', key, kernels, VECTOR_SAMPLES, measure, retune,
                                     profile_out, profile_in)
