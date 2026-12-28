@@ -3136,6 +3136,7 @@ static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes at
         g_cf.cores[cid].is_pure |= attrs.pure;
         if (attrs.interrupt) {
             g_cf.cores[cid].is_interrupt = 1;
+            if (attrs.interrupt_kind) g_cf.cores[cid].interrupt_kind = attrs.interrupt_kind;
             g_cf.cores[cid].no_inline = true;
         }
         g_cf.cores[cid].weak |= weak;
@@ -5292,6 +5293,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                     g_cf.cores[cid].is_pure |= attrs.pure;
                     if (attrs.interrupt) {
                         g_cf.cores[cid].is_interrupt = 1;
+                        if (attrs.interrupt_kind) g_cf.cores[cid].interrupt_kind = attrs.interrupt_kind;
                         g_cf.cores[cid].no_inline = true;
                     }
                     if (attrs.alignment > g_cf.cores[cid].alignment)
@@ -5341,9 +5343,16 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                                                       attrs.visibility);
                 bool is_interrupt = attrs.interrupt || (cid >= 0 && g_cf.cores[cid].is_interrupt != 0);
                 if (is_interrupt && g_cf.target_arch != ARCH_RV64 &&
-                    g_cf.target_arch != ARCH_RV32)
+                    g_cf.target_arch != ARCH_RV32 && g_cf.target_arch != ARCH_X64 &&
+                    g_cf.target_arch != ARCH_ARM32)
                     cf_die((int)cur_line(),
                            "__attribute__((interrupt)) is not supported for this target yet");
+                uint8_t interrupt_kind = attrs.interrupt_kind;
+                if (!interrupt_kind && cid >= 0) interrupt_kind = g_cf.cores[cid].interrupt_kind;
+                if (is_interrupt && g_cf.target_arch == ARCH_ARM32 && !interrupt_kind)
+                    interrupt_kind = 2; /* default: undefined-instruction */
+                if (interrupt_kind && g_cf.target_arch != ARCH_ARM32)
+                    interrupt_kind = 0;
                 bool no_inline = attrs.no_inline || is_interrupt ||
                                  (cid >= 0 && g_cf.cores[cid].no_inline) ||
                                  (eid >= 0 && g_cf.externs[eid].no_inline);
@@ -5394,6 +5403,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 c->always_inline = always_inline;
                 c->is_pure = is_pure;
                 c->is_interrupt = is_interrupt ? 1 : 0;
+                c->interrupt_kind = interrupt_kind;
                 c->weak = attrs.weak || (eid >= 0 && g_cf.externs[eid].weak);
                 c->extern_inline = is_ext && attrs.inline_hint;
                 c->section = attrs.section ? attrs.section

@@ -518,7 +518,19 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                 if (attrs) attrs->pure = true;
             } else if (cf_str_eq(name, CF_STR_LIT("interrupt"))) {
                 if (attrs) attrs->interrupt = true;
-                if (peek_kind() == TOK_LPAREN) skip_attribute_arguments();
+                if (peek_kind() == TOK_LPAREN) {
+                    cf_token_pos++;
+                    if (peek_kind() != TOK_STR)
+                        cf_die((int)cur_line(), "interrupt attribute expects a string kind");
+                    CfStr kind = cf_c_metadata_text(cur_tok());
+                    cf_token_pos++;
+                    expect_tok(TOK_RPAREN, "')' after interrupt kind");
+                    if (attrs) {
+                        if (cf_str_eq(kind, CF_STR_LIT("irq"))) attrs->interrupt_kind = 1;
+                        else if (cf_str_eq(kind, CF_STR_LIT("undef"))) attrs->interrupt_kind = 2;
+                        else cf_die((int)cur_line(), "unknown interrupt kind '%.*s'", CF_STR_FMT(kind));
+                    }
+                }
             } else if (cf_str_eq(name, CF_STR_LIT("dllimport"))) {
                 if (attrs) attrs->dll_import = true;
             } else if (cf_str_eq(name, CF_STR_LIT("nonnull")) && attrs) {
@@ -647,6 +659,7 @@ static void merge_declarator_attrs(DeclAttributes *dst, const DeclAttributes *sr
     dst->always_inline |= src->always_inline;
     dst->pure |= src->pure;
     dst->interrupt |= src->interrupt;
+    if (src->interrupt_kind) dst->interrupt_kind = src->interrupt_kind;
     dst->weak |= src->weak;
     dst->thread_local |= src->thread_local;
     dst->dll_import |= src->dll_import;

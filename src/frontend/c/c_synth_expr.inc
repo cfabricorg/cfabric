@@ -3930,6 +3930,45 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         emit_node(OP_CTX_SWITCH, 0, 0, old_sp.wire, new_sp.wire, WIRE_NONE, 0);
         return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
     }
+    if (cf_str_eq(name, CF_STR_LIT("karch_cp15_read"))) {
+        if (g_cf.target_arch != ARCH_ARM32)
+            cf_die((int)cur_line(), "karch_cp15_read is ARM32 only");
+        ExprVal a = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        int64_t enc = 0;
+        if (!synth_const_wire_value(a.wire, &enc, 0) || enc < 0 || enc > 0x3fff)
+            cf_die((int)cur_line(), "karch_cp15_read requires a constant encoding");
+        uint16_t w = emit_node(OP_CP15_READ, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)enc);
+        return (ExprVal){ w, make_type(TY_U32) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_cp15_write"))) {
+        if (g_cf.target_arch != ARCH_ARM32)
+            cf_die((int)cur_line(), "karch_cp15_write is ARM32 only");
+        ExprVal a = synth_assign();
+        expect_tok(TOK_COMMA, "','");
+        ExprVal v = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        int64_t enc = 0;
+        if (!synth_const_wire_value(a.wire, &enc, 0) || enc < 0 || enc > 0x3fff)
+            cf_die((int)cur_line(), "karch_cp15_write requires a constant encoding");
+        emit_node(OP_CP15_WRITE, 0, 0, v.wire, WIRE_NONE, WIRE_NONE, (int32_t)enc);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_cpsr_read"))) {
+        if (g_cf.target_arch != ARCH_ARM32)
+            cf_die((int)cur_line(), "karch_cpsr_read is ARM32 only");
+        expect_tok(TOK_RPAREN, "')'");
+        uint16_t w = emit_node(OP_MRS_CPSR, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){ w, make_type(TY_U32) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_idt_load"))) {
+        if (g_cf.target_arch != ARCH_X64)
+            cf_die((int)cur_line(), "karch_idt_load is x86-64 only");
+        ExprVal a = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        emit_node(OP_LIDT, 0, 0, a.wire, WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
     if (cf_str_eq(name, CF_STR_LIT("mmio_read8")) || cf_str_eq(name, CF_STR_LIT("mmio_read32")) || cf_str_eq(name, CF_STR_LIT("mmio_read64"))) {
         ExprVal a = synth_assign();
         expect_tok(TOK_RPAREN, "')'");

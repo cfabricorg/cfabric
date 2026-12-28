@@ -73,8 +73,13 @@ static int sched_spawn(void (*entry)(void)) {
     t->stack = g_task_stacks[id];
     t->ipc_msg = 0;
     uintptr_t top = ((uintptr_t)t->stack + MK_STACK_SIZE) & ~(uintptr_t)15;
+#if defined(CF_MK_ARCH_ARM32)
+    uintptr_t *frame = (uintptr_t *)(top - 10u * sizeof(uintptr_t));
+    for (uint32_t i = 0; i < 10u; i++) frame[i] = 0;
+#else
     uintptr_t *frame = (uintptr_t *)(top - 14u * sizeof(uintptr_t));
     for (uint32_t i = 0; i < 14u; i++) frame[i] = 0;
+#endif
     frame[0] = (uintptr_t)&mk_task_trampoline; /* resume PC slot */
     t->sp = (uintptr_t)frame;
     hal_irq_restore(flags);
@@ -195,8 +200,36 @@ static uintptr_t ep_recv(mk_endpoint *ep) {
     return g_current->ipc_msg;
 }
 
-/* ---- trap handler ---- */
+/* ---- trap handlers ---- */
 
+#if defined(CF_MK_ARCH_X64)
+void mk_trap_timer(cf_trap_frame *tf) {
+    (void)tf;
+    io_outb(0x20, 0x20); /* 8259 EOI before scheduling (timer auto-reloads) */
+    sched_on_tick();
+}
+
+void mk_trap_fault(cf_trap_frame *tf) {
+    g_fault_count++;
+    tf->rip += 2; /* UD2 (0F 0B) emitted by __builtin_trap() */
+}
+#elif defined(CF_MK_ARCH_ARM32)
+void mk_trap_irq(cf_trap_frame *tf) {
+    (void)tf;
+    uint32_t iar = mmio_read32(0x0801000Cu); /* GICC_IAR */
+    uint32_t id = iar & 0x3FFu;
+    if (id == 30u) hal_timer_rearm();
+    if (id < 1000u) mmio_write32(0x08010010u, iar); /* GICC_EOIR */
+    if (id == 30u) sched_on_tick();
+}
+
+void mk_trap_fault(cf_trap_frame *tf) {
+    (void)tf;
+    g_fault_count++;
+    /* UDF: the architecture sets LR_und past the faulting instruction, so
+     * the wrapper's movs pc, lr resumes at the next instruction. */
+}
+#else
 void mk_trap_handler(cf_trap_frame *tf) {
     uintptr_t cause = tf->mcause;
 #if defined(CF_MK_ARCH_RV64)
@@ -227,6 +260,7 @@ void mk_trap_handler(cf_trap_frame *tf) {
     hal_exit(1);
     for (;;) { }
 }
+#endif
 
 #endif /* CF_MK_HAS_SCHED */
 #endif

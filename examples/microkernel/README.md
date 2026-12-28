@@ -58,10 +58,9 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
 - **M0**: boot, console, pure-C compiler suite, clean shutdown on
   rv64/rv32/arm32/x64; cfpkg orchestration, caching, parallel build and QEMU
   transcript validation.
-- **M1 (rv64/rv32; arm32/x64 pending)**: `__attribute__((interrupt))` trap
-  entry, machine timer IRQ, preemptive round-robin scheduler, context switch
-  and blocking synchronous endpoint IPC. arm32/x64 still run the 25-check M0
-  suite until their HALs gain trap/timer support.
+- **M1 (all four targets)**: `__attribute__((interrupt))` trap entry, timer
+  IRQ, preemptive round-robin scheduler, context switch and blocking
+  synchronous endpoint IPC.
 - **M2**: user-mode tasks with per-task page tables, syscalls, fault
   isolation across address spaces.
 
@@ -73,11 +72,12 @@ To add a target, add an `[archs.<name>]` table and a matching HAL under
   static locals, struct copy, little-endian union overlay, 2D arrays,
   function pointers, pointer walking, string literals, 64-bit signed/unsigned
   arithmetic and conversions, width conversions, and f32/f64 arithmetic.
-- **M1 (rv64/rv32, 5 checks)**: `trap_recover` (illegal instruction caught,
-  PC advanced, execution resumes), `timer_irq` (10 MHz CLINT timer interrupts
-  advance a tick counter), `preempt_tasks` (two CPU-bound tasks make progress
-  under timer preemption and both complete), `ipc_pingpong` and `ipc_checksum`
-  (two tasks rendezvous over a blocking endpoint, 1..20 summed = 210).
+- **M1 (all targets, 5 checks)**: `trap_recover` (illegal instruction caught,
+  PC advanced, execution resumes), `timer_irq` (CLINT / PIT / generic-timer
+  interrupts advance a tick counter), `preempt_tasks` (two CPU-bound tasks
+  make progress under timer preemption and both complete), `ipc_pingpong` and
+  `ipc_sends` (two tasks rendezvous over a blocking endpoint, 1..20 summed =
+  210).
 
 ## Kernel intrinsics used by the HAL
 
@@ -85,14 +85,26 @@ Compiler-provided (no header needed, callable like the `mmio_*` intrinsics):
 
 | Intrinsic | Meaning |
 | :--- | :--- |
-| `karch_csr_read(csr)` | read a constant-numbered CSR |
-| `karch_csr_write(csr, v)` / `karch_csr_set` / `karch_csr_clear` | CSR write / set bits / clear bits |
-| `karch_irq_enable()` / `karch_irq_disable()` | enable/disable maskable interrupts |
+| `karch_csr_read(csr)` | RISC-V: read a constant-numbered CSR |
+| `karch_csr_write(csr, v)` / `karch_csr_set` / `karch_csr_clear` | RISC-V: CSR write / set bits / clear bits |
+| `karch_cp15_read(enc)` / `karch_cp15_write(enc, v)` | ARM32: MRC/MCR p15 (`enc = crn<<8\|crm<<4\|opc2`) |
+| `karch_cpsr_read()` | ARM32: MRS CPSR (used for IRQ save/restore) |
+| `karch_idt_load(desc)` | x86-64: `lidt` a 10-byte IDT descriptor |
+| `karch_irq_enable()` / `karch_irq_disable()` | enable/disable maskable interrupts on every target |
 | `karch_ctx_switch(&old_sp, new_sp)` | save callee-saved context, switch stacks, resume the new context at its own post-switch point |
-| `__attribute__((interrupt))` | function is entered from a hardware trap; compiler emits the full register/CSR frame save, calls the C body with a trap-frame pointer, and returns with `mret` |
+| `__attribute__((interrupt))` | trap entry wrapper: full register frame, C body receives a trap-frame pointer, exception return (`mret` / `iretq` / ARM `subs pc,lr,#4` or `movs pc,lr`) |
 
-RISC-V trap frame (`cf_trap_frame`): `uintptr_t x[32]` (`x[2]` = pre-trap sp),
-then `mepc`, `mstatus`, `mcause`, `mtval`. A brand-new task stack is prepared
-by writing a 14-word context frame whose first word is a trampoline address
-(see `src/core/sched.c`). `karch_*` intrinsics and `__attribute__((interrupt))`
-currently support rv32/rv64; other targets reject them at compile time.
+Trap frames (`cf_trap_frame`):
+- **rv64/rv32**: `uintptr_t x[32]` (`x[2]` = pre-trap sp), then `mepc`,
+  `mstatus`, `mcause`, `mtval` (288 / 144 bytes).
+- **x64**: `uint64_t r[15]` (rax,rbx,rcx,rdx,rsi,rdi,rbp,r8..r15), `rip`,
+  `cs`, `rflags`, `rsp`, `ss` (160 bytes).
+- **arm32**: `uint32_t r[13]` (r0..r12); the wrapper also keeps the banked
+  exception-mode LR/SPSR and the interrupted SVC LR in its 64-byte frame so
+  handlers survive preemption across context switches.
+  `__attribute__((interrupt("irq")))` and `__attribute__((interrupt("undef")))`
+  select the ARM exception mode/return sequence.
+
+A brand-new task stack is prepared by writing a small context frame whose
+first word is a trampoline address (14 words on rv/x64, 10 words on arm32; see
+`src/core/sched.c`).

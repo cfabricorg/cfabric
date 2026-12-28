@@ -578,6 +578,80 @@ static void arm32_atomic(const IPCore *core, const Node *n) {
     store_wire(core, nid, ARM_R12);
 }
 
+/* ---- trap entry wrapper and context switch ---- */
+
+static uint32_t arm32_cp15_word(int load, uint32_t enc, uint8_t rt) {
+    uint32_t opc1 = (enc >> 12) & 7u, crn = (enc >> 8) & 0xFu;
+    uint32_t crm = (enc >> 4) & 0xFu, opc2 = enc & 7u;
+    return (load ? 0xEE100F10u : 0xEE000F10u) | (opc1 << 21) | (crn << 16) |
+           ((uint32_t)rt << 12) | (opc2 << 5) | crm;
+}
+
+/* kind 1 = IRQ (return mode 0x12, lr biased by 4), kind 2 = undefined
+ * instruction (return mode 0x1B, lr already points past the faulting insn). */
+static void emit_arm32_interrupt_wrapper(uint8_t kind) {
+    uint32_t exc_cps = kind == 1 ? 0xF1020012u : 0xF102001Bu; /* IRQ / UND */
+    arm32_emit(&s_b, 0xF1020013u); /* cps #0x13 (SVC mode, flags unchanged) */
+    arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_SP, ARM_SP, 64);
+    for (uint8_t r = 0; r <= 12; r++)
+        arm32_str_imm(&s_b, r, ARM_SP, (int32_t)r * 4);
+    arm32_str_imm(&s_b, ARM_LR, ARM_SP, 60); /* interrupted SVC LR (live at fn entry) */
+    /* Banked LR/SPSR are shared with later IRQs on other tasks: copy them
+     * into the frame (r0/r1 are already saved above). */
+    arm32_emit(&s_b, exc_cps);
+    arm32_mov_reg(&s_b, ARM_R0, ARM_LR);
+    arm32_emit(&s_b, 0xE14F0000u | ((uint32_t)ARM_R1 << 12)); /* mrs r1, spsr */
+    arm32_emit(&s_b, 0xF1020013u); /* cps #0x13 */
+    arm32_str_imm(&s_b, ARM_R0, ARM_SP, 52);
+    arm32_str_imm(&s_b, ARM_R1, ARM_SP, 56);
+    arm32_mov_reg(&s_b, ARM_R0, ARM_SP); /* arg0 = cf_trap_frame* */
+    uint32_t bl_off = s_b.off;
+    arm32_bl(&s_b, 0);                    /* patched to body start below */
+    /* body returns here: restore its LR/SPSR before returning to SVC */
+    arm32_ldr_imm(&s_b, ARM_R0, ARM_SP, 52);
+    arm32_ldr_imm(&s_b, ARM_R1, ARM_SP, 56);
+    arm32_emit(&s_b, exc_cps);
+    arm32_mov_reg(&s_b, ARM_LR, ARM_R0);
+    arm32_emit(&s_b, 0xE16FF000u | (uint32_t)ARM_R1); /* msr spsr_cxsf, r1 */
+    arm32_emit(&s_b, 0xF1020013u); /* cps #0x13 */
+    for (uint8_t r = 0; r <= 12; r++)
+        arm32_ldr_imm(&s_b, r, ARM_SP, (int32_t)r * 4);
+    arm32_ldr_imm(&s_b, ARM_LR, ARM_SP, 60); /* restore interrupted SVC LR */
+    arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_SP, ARM_SP, 64);
+    arm32_emit(&s_b, exc_cps);
+    if (kind == 1)
+        arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, true, ARM_LR, ARM_PC, 4); /* subs pc, lr, #4 */
+    else
+        arm32_dp_reg(&s_b, ARM_CC_AL, ARM_OP_MOV, true, 0, ARM_PC, ARM_LR, ARM_SH_LSL, 0); /* movs pc, lr */
+    int32_t delta = (int32_t)s_b.off - (int32_t)(bl_off + 8);
+    uint32_t word = 0xEB000000u | (((uint32_t)(delta >> 2)) & 0x00FFFFFFu);
+    memcpy(s_b.buf + bl_off, &word, 4);
+}
+
+/* Inline context switch: 40-byte frame [0]=resume pc, [4..32]=r4..r11. */
+static void arm32_emit_ctx_switch(const IPCore *core, const Node *n) {
+    load_wire(core, ARM_R2, n->in0);
+    load_wire(core, ARM_R3, n->in1);
+    arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_SUB, false, ARM_SP, ARM_SP, 40);
+    uint32_t res_off = s_b.off;
+    arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_PC, ARM_R12, 0);
+    arm32_str_imm(&s_b, ARM_R12, ARM_SP, 0);
+    for (uint8_t r = 4; r <= 11; r++)
+        arm32_str_imm(&s_b, r, ARM_SP, 4 + (int32_t)(r - 4) * 4);
+    arm32_str_imm(&s_b, ARM_SP, ARM_R2, 0); /* *old_sp = sp */
+    arm32_mov_reg(&s_b, ARM_SP, ARM_R3);
+    arm32_ldr_imm(&s_b, ARM_R12, ARM_SP, 0);
+    for (uint8_t r = 4; r <= 11; r++)
+        arm32_ldr_imm(&s_b, r, ARM_SP, 4 + (int32_t)(r - 4) * 4);
+    arm32_dp_imm(&s_b, ARM_CC_AL, ARM_OP_ADD, false, ARM_SP, ARM_SP, 40);
+    arm32_bx(&s_b, ARM_R12);
+    uint32_t delta = s_b.off - (res_off + 8);
+    uint8_t patched[4];
+    Arm32Buf tmp = { patched, 0, sizeof(patched), false, false };
+    arm32_dp_imm(&tmp, ARM_CC_AL, ARM_OP_ADD, false, ARM_PC, ARM_R12, delta);
+    memcpy(s_b.buf + res_off, patched, 4);
+}
+
 static void emit_core(IPCore *core) {
     core->jit_offset = s_b.off;
     if (CF_DEBUG) cf_debug_core(core);
@@ -629,6 +703,7 @@ static void emit_core(IPCore *core) {
     uint32_t push_words = 2u + (uint32_t)s_saved_count;
     if (push_words & 1u) { push_mask |= (1u << ARM_R12); push_words++; }
     s_arg_base = 4u * push_words + 8u * (uint32_t)s_vfp_count;
+    if (core->is_interrupt) emit_arm32_interrupt_wrapper(core->interrupt_kind);
     /* Variadic: save r0-r3 contiguously with the caller's stack arguments,
      * which is exactly the area AAPCS32 va_list walks. */
     if (s_va_home) {
@@ -1527,6 +1602,30 @@ static void emit_core(IPCore *core) {
                 arm32_mov_imm(&s_b, ARM_R0, 0);
             }
             emit_epilogue();
+            break;
+        case OP_IRQ_ENABLE:
+            arm32_emit(&s_b, 0xF1080080u); /* cpsie i */
+            break;
+        case OP_IRQ_DISABLE:
+            arm32_emit(&s_b, 0xF10C0080u); /* cpsid i */
+            break;
+        case OP_CP15_READ:
+            arm32_emit(&s_b, arm32_cp15_word(1, (uint32_t)n->imm, ARM_R0));
+            store_wire(core, i, ARM_R0);
+            break;
+        case OP_CP15_WRITE:
+            load_wire(core, ARM_R0, n->in0);
+            arm32_emit(&s_b, arm32_cp15_word(0, (uint32_t)n->imm, ARM_R0));
+            break;
+        case OP_MRS_CPSR:
+            arm32_emit(&s_b, 0xE10F0000u | ((uint32_t)ARM_R0 << 12));
+            store_wire(core, i, ARM_R0);
+            break;
+        case OP_BREAKPOINT:
+            arm32_udf(&s_b);
+            break;
+        case OP_CTX_SWITCH:
+            arm32_emit_ctx_switch(core, n);
             break;
         case OP_WFI:
             arm32_emit(&s_b, 0xE320F003u); /* wfi */

@@ -31,11 +31,11 @@ cfabric_arch = "arm32"
 define = "CF_MK_ARCH_ARM32"
 qemu = ["qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-m", "128M", "-nographic", "-semihosting", "-kernel", "{image}"]
 timeout = 30
-expect = ["MICROKERNEL BOOT arm32", "MICROKERNEL PASS 25/25"]
+expect = ["MICROKERNEL BOOT arm32", "MICROKERNEL PASS 30/30"]
 
 [archs.x64]
 cfabric_arch = "x64"
 define = "CF_MK_ARCH_X64"
 qemu = ["qemu-system-x86_64", "-nographic", "-no-reboot", "-kernel", "{image}"]
 timeout = 30
-expect = ["MICROKERNEL BOOT x64", "MICROKERNEL PASS 25/25"]
+expect = ["MICROKERNEL BOOT x64", "MICROKERNEL PASS 30/30"]

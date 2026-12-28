@@ -20,6 +20,7 @@ typedef struct {
     bool always_inline;
     bool pure;
     bool interrupt;  /* __attribute__((interrupt)): hardware trap entry wrapper */
+    uint8_t interrupt_kind; /* ARM32: 0 generic, 1 "irq", 2 "undef" */
     bool weak;
     bool thread_local;
     bool dll_import;

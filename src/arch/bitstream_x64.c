@@ -1730,6 +1730,81 @@ static void x64_emit_sret_copy(uint32_t sz) {
     x_mov_rr(X_RAX, X_R10);
 }
 
+/* ---- trap entry wrapper and context switch ---- */
+
+static void x64_push_reg(int r) {
+    if (r >= 8) eb(0x41);
+    eb((uint8_t)(0x50 + (r & 7)));
+}
+
+static void x64_pop_reg(int r) {
+    if (r >= 8) eb(0x41);
+    eb((uint8_t)(0x58 + (r & 7)));
+}
+
+/* Entry for __attribute__((interrupt)): hardware pushed ss/rsp/rflags/cs/rip;
+ * save the 15 GPRs below it (frame layout cf_trap_frame), pass rsp as arg0,
+ * call the C body on a 16-byte aligned stack, then restore and iretq. */
+static void x64_emit_interrupt_wrapper(void) {
+    static const int push_order[15] = {
+        X_R15, X_R14, X_R13, X_R12, X_R11, X_R10, X_R9, X_R8,
+        X_RBP, X_RDI, X_RSI, X_RDX, X_RCX, X_RBX, X_RAX
+    };
+    static const int pop_order[15] = {
+        X_RAX, X_RBX, X_RCX, X_RDX, X_RSI, X_RDI, X_RBP,
+        X_R8, X_R9, X_R10, X_R11, X_R12, X_R13, X_R14, X_R15
+    };
+    for (int i = 0; i < 15; i++) x64_push_reg(push_order[i]);
+    x_mov_rr(X_RDI, X_RSP);
+    x_mov_rr(X_RBP, X_RSP);
+    eb(0x48); eb(0x83); eb(0xE4); eb(0xF0); /* and rsp, -16 */
+    uint32_t call_off = s_off;
+    eb(0xE8); eb(0); eb(0); eb(0); eb(0);    /* call L_body (patched) */
+    /* ret from the body lands here */
+    x_mov_rr(X_RSP, X_RBP);
+    for (int i = 0; i < 15; i++) x64_pop_reg(pop_order[i]);
+    eb(0x48); eb(0xCF);                      /* iretq */
+    int32_t disp = (int32_t)s_off - (int32_t)(call_off + 5);
+    memcpy(g_cf.jit_buf + call_off + 1, &disp, 4);
+}
+
+/* Inline context switch: frame (64 bytes) [0]=resume pc, [8..48]=rbx,rbp,
+ * r12..r15, [56]=scratch pointer slot. */
+static void x64_emit_ctx_switch(const Node *n) {
+    static const int sregs[6] = { X_RBX, X_RBP, X_R12, X_R13, X_R14, X_R15 };
+    int oldr = load_xint(n->in0, X_RAX);
+    int newr = load_xint(n->in1, X_RDX);
+    rex(true, 0, 0, X_RSP); eb(0x83); modrm_rr(5, X_RSP); eb(64); /* sub rsp, 64 */
+    for (int i = 0; i < 6; i++) {
+        rex(true, sregs[i], 0, X_RSP); eb(0x89);
+        modrm_mem(sregs[i], X_RSP, -1, 0, 8 + i * 8);
+    }
+    rex(true, oldr, 0, X_RSP); eb(0x89);
+    modrm_mem(oldr, X_RSP, -1, 0, 56);
+    uint32_t lea_off = s_off;
+    eb(0x48); eb(0x8D); eb(0x05);             /* lea rax, [rip+disp32] */
+    uint32_t disp_off = s_off;
+    eb(0); eb(0); eb(0); eb(0);
+    rex(true, X_RAX, 0, X_RSP); eb(0x89);
+    modrm_mem(X_RAX, X_RSP, -1, 0, 0);        /* mov [rsp], rax */
+    x_mov_rr(X_RAX, X_RSP);
+    rex(true, X_RCX, 0, X_RSP); eb(0x8B);
+    modrm_mem(X_RCX, X_RSP, -1, 0, 56);       /* mov rcx, [rsp+56] */
+    rex(true, X_RAX, 0, X_RCX); eb(0x89);
+    modrm_mem(X_RAX, X_RCX, -1, 0, 0);        /* mov [rcx], rax */
+    x_mov_rr(X_RSP, newr);
+    rex(true, X_RAX, 0, X_RSP); eb(0x8B);
+    modrm_mem(X_RAX, X_RSP, -1, 0, 0);        /* mov rax, [rsp] */
+    for (int i = 0; i < 6; i++) {
+        rex(true, sregs[i], 0, X_RSP); eb(0x8B);
+        modrm_mem(sregs[i], X_RSP, -1, 0, 8 + i * 8);
+    }
+    rex(true, 0, 0, X_RSP); eb(0x83); modrm_rr(0, X_RSP); eb(64); /* add rsp, 64 */
+    eb(0xFF); eb(0xE0);                       /* jmp rax */
+    int32_t d = (int32_t)s_off - (int32_t)(lea_off + 7);
+    memcpy(g_cf.jit_buf + disp_off, &d, 4);
+}
+
 static void emit_one_core_x64(IPCore *core) {
     s_emit_core_id = (int32_t)(core - g_cf.cores);
     s_dynamic_stack = core->dynamic_stack;
@@ -1894,6 +1969,7 @@ static void emit_one_core_x64(IPCore *core) {
     s_cur_x64_frameless = frameless;
 
     /* ---- Prologue ---- */
+    if (core->is_interrupt) x64_emit_interrupt_wrapper();
 #ifdef CF_EMBED
     CfEmbedX64Frame unwind = { .start = s_off, .frame = !frameless, .saved_count = (uint8_t)s_n_int_saved };
 #endif
@@ -3951,6 +4027,22 @@ static void emit_one_core_x64(IPCore *core) {
 #else
             eb(0xCC);
 #endif
+            break;
+        case OP_IRQ_ENABLE:
+            eb(0xFB); /* sti */
+            break;
+        case OP_IRQ_DISABLE:
+            eb(0xFA); /* cli */
+            break;
+        case OP_LIDT: {
+            int r = load_xint(n->in0, X_RAX);
+            rex(false, 0, 0, r);
+            eb(0x0F); eb(0x01);
+            modrm_mem(3, r, -1, 0, 0); /* lidt [r] */
+            break;
+        }
+        case OP_CTX_SWITCH:
+            x64_emit_ctx_switch(n);
             break;
         case OP_WFI:
             eb(0xF4); /* hlt */

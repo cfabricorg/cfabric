@@ -345,8 +345,8 @@ static void m1_tests(void) {
 
     uint32_t t0 = mk_tick_count();
     uint32_t guard = 0;
-    while ((uint32_t)(mk_tick_count() - t0) < 3u && guard < 20000000u) guard++;
-    ktest_u64("timer_irq", (uint64_t)((uint32_t)(mk_tick_count() - t0) >= 3u && guard < 20000000u), 1ULL);
+    while ((uint32_t)(mk_tick_count() - t0) < 3u && guard < 200000000u) guard++;
+    ktest_u64("timer_irq", (uint64_t)((uint32_t)(mk_tick_count() - t0) >= 3u && guard < 200000000u), 1ULL);
 
     sched_init();
     g_t_a = 0;

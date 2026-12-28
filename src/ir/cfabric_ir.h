@@ -697,6 +697,10 @@ enum NetOp {
     OP_IRQ_ENABLE,
     OP_IRQ_DISABLE,
     OP_CTX_SWITCH,
+    OP_LIDT,          /* x86-64: load a 10-byte IDT descriptor (in0) */
+    OP_CP15_READ,     /* ARM32: imm = cp15 encoding, result = MRC value */
+    OP_CP15_WRITE,    /* ARM32: imm = cp15 encoding, in0 = MCR value */
+    OP_MRS_CPSR,      /* ARM32: read CPSR */
 
     OP_LABEL_ADDR,    /* void * address of label imm */
     OP_JMP_IND,       /* jump to the address in in0 */
@@ -764,7 +768,7 @@ static inline bool cf_op_is_inline_asm(uint8_t op) {
  * pass: they read and write architectural state outside the C memory
  * model and must never be hoisted, duplicated, speculated or reordered. */
 static inline bool cf_op_is_arch_sys(uint8_t op) {
-    return op >= OP_CSR_READ && op <= OP_CTX_SWITCH;
+    return op >= OP_CSR_READ && op <= OP_MRS_CPSR;
 }
 
 static inline bool cf_op_is_opaque(uint8_t op) {
@@ -1096,6 +1100,7 @@ typedef struct {
                                 * returning the address of a dead frame temp. */
     uint8_t  is_static;
     uint8_t  is_interrupt;     /* __attribute__((interrupt)): trap entry wrapper. */
+    uint8_t  interrupt_kind;   /* ARM32: 1="irq", 2="undef" (default). */
     uint8_t  py_export;         /* Frontend marks this as an exported entry point (py-ext). */
     bool     is_asm;           /* A standalone assembly label uses its literal object symbol name. */
     bool     has_checked_memory;

@@ -74,14 +74,19 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-`rv64` and `rv32` run 30 checks (`MICROKERNEL PASS 30/30`): the 25 M0
+All four targets run 30 checks (`MICROKERNEL PASS 30/30`): the 25 M0
 compiler checks plus trap recovery, timer IRQ, preemptive scheduling and
-blocking endpoint IPC. `arm32` and `x64` still run the 25 M0 checks; their
-M1 trap/timer HALs are pending compiler support for those backends.
+blocking endpoint IPC.
 
-## Kernel compiler support (rv32/rv64)
+| Arch | Timer / IRQ source | Trap entry / return |
+| :--- | :--- | :--- |
+| `rv64`, `rv32` | CLINT machine timer (5 ms quantum) | `mtvec` -> `__attribute__((interrupt))`, `mret` |
+| `x64` | 8259 PIC IRQ0 + PIT (~100 Hz) | IDT gates -> `lidt`/`iretq` wrapper |
+| `arm32` | ARM generic timer (CNTP PPI 30) + GIC-400 (~100 Hz) | runtime vector table + `VBAR`, IRQ / undefined wrappers |
 
-M1 adds two features to the C frontend and RISC-V backends:
+## Kernel compiler support
+
+M1 adds two features to the C frontend and all four backends:
 
 - **Trap/context intrinsics**, callable like `mmio_*`:
   `karch_csr_read/write/set/clear(csr[, value])` with a constant CSR number,
@@ -91,18 +96,29 @@ M1 adds two features to the C frontend and RISC-V backends:
   `new_sp`, restores the target context and continues at the target's own
   post-switch point (a brand-new task's frame holds a trampoline PC).
 - **`__attribute__((interrupt))`** on a function `void h(struct tf *p)`:
-  the emitter wraps the C body with a hardware trap entry that saves all 31
-  GPRs plus `mepc`/`mstatus`/`mcause`/`mtval` in a 288-byte (rv64) or
-  144-byte (rv32) frame on the current stack, passes the frame pointer in
-  `a0`, and returns with `mret` after restoring the frame. The handler can
-  edit `mepc` (for example to skip a faulting instruction) or the saved
-  registers. Interrupt functions are never inlined and never tail-called.
+  the emitter wraps the C body with a hardware trap entry, calls the body
+  with a trap-frame pointer (then restores the frame and returns with the
+  architecture's exception return). Interrupt functions are never inlined
+  and never tail-called.
+  - RISC-V saves 31 GPRs + `mepc/mstatus/mcause/mtval` (288-byte rv64,
+    144-byte rv32) and returns with `mret`.
+  - x86-64 saves 15 GPRs beneath the hardware interrupt frame (160 bytes),
+    realigns the stack for the C body and returns with `iretq`; `a0` is
+    `rdi`.
+  - ARM32 `__attribute__((interrupt("irq")))` / `("undef")` switch into SVC
+    mode, save r0-r12 plus the banked LR/SPSR and the interrupted `LR_svc`
+    in a 64-byte frame; returning restores the banked state and executes
+    `subs pc, lr, #4` (IRQ) or `movs pc, lr` (undefined, which skips the
+    faulting instruction).
 
-Frame layout (`cf_trap_frame`): `uintptr_t x[32]`, `mepc`, `mstatus`,
-`mcause`, `mtval`. The scheduler switches contexts both cooperatively and
-from the timer trap handler; endpoints implement synchronous blocking IPC
-(two tasks ping-pong values 1..20). Other targets reject the attribute and
-intrinsics at compile time until their backends implement them.
+Additional intrinsics: `karch_cp15_read/write` (ARM32 MRC/MCR p15),
+`karch_cpsr_read` (ARM32 MRS CPSR), `karch_idt_load` (x86-64 `lidt`).
+
+The scheduler switches contexts both cooperatively and from the timer trap
+handler; endpoints implement synchronous blocking IPC (two tasks ping-pong
+values 1..20). On ARM32 the vector table is built at runtime in an aligned
+buffer and loaded through `VBAR`; trap handlers read GIC IAR/EOIR and rearm
+CNTP.
 
 ## Compiler-checks in the M0 suite
 
