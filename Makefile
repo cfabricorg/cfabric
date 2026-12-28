@@ -1600,6 +1600,15 @@ install-cfdoc: cfdoc
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/bin
 	$(INSTALL) -m 755 cfdoc $(DESTDIR)$(PREFIX)/bin/cfdoc
 
+symstall:
+	mkdir -p $(HOME)/.local/bin
+	ln -fs $(shell pwd)/cfabric $(HOME)/.local/bin
+	ln -fs $(shell pwd)/cfpkg $(HOME)/.local/bin
+
+unsymstall:
+	rm -f $(HOME)/.local/bin/cfabric
+	rm -f $(HOME)/.local/bin/cfpkg
+
 install: all install-cfdoc
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/bin
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/include
