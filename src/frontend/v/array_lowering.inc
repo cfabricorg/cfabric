@@ -153,6 +153,20 @@ static VValue convert_array_elements(VParser *p, VType type, VValue source, int 
     return converted;
 }
 
+static VValue convert_interface_map(VParser *p, VType type, VValue source, int at) {
+    /* Interface method slots depend on the destination type. Rebuild the
+     * value column and copy the keys so later inserts keep them in sync. */
+    VValue result = new_record(p, type);
+    const VRecord *from = record_of(source.type), *to = record_of(type);
+    for (unsigned i = 0; i < 2; i++) {
+        VValue column = load_field(p, source, &from->fields[i]);
+        VValue converted = convert_array_elements(p, to->fields[i].type, column, at);
+        store_field(p, result, &to->fields[i], converted);
+    }
+    set_local_map_owner(p, result);
+    return result;
+}
+
 static VValue array_growth_argument(VParser *p, VType element, int at) {
     bool spread = take(p, V_INCLUSIVE);
     if (kind(p) == '[' && peek(p) != ']' && (array_type(element) || sum_type(element))) {

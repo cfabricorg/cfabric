@@ -1247,6 +1247,7 @@ static VValue convert_anonymous(VParser *p, VType type, VValue value, int at);
 static VValue load_field(VParser *p, VValue base, const VField *field);
 static VType scalar_pointer_target(VType type);
 static VValue convert_array_elements(VParser *p, VType type, VValue source, int at);
+static VValue convert_interface_map(VParser *p, VType type, VValue source, int at);
 
 /* V int follows the target word size. C int stays 32 bits. */
 static VType c_scalar_type(VType type) {
@@ -1506,10 +1507,15 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return borrow_array_view(p, type, value);
     if (map_type(type) && map_type(value.type)) {
         const VRecord *to = record_of(type), *from = record_of(value.type);
-        if (underlying(array_of(to->fields[0].type).element) == underlying(array_of(from->fields[0].type).element) &&
-            underlying(array_of(to->fields[1].type).element) == underlying(array_of(from->fields[1].type).element)) {
-            value.type = type;
-            return value;
+        if (underlying(array_of(to->fields[0].type).element) == underlying(array_of(from->fields[0].type).element)) {
+            VType expected = array_of(to->fields[1].type).element;
+            VType actual = array_of(from->fields[1].type).element;
+            if (underlying(expected) == underlying(actual)) {
+                value.type = type;
+                return value;
+            }
+            if (interface_type(expected) && interface_type(actual))
+                return convert_interface_map(p, type, value, at);
         }
     }
     if (array_type(type) && array_type(value.type)) {
