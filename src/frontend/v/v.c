@@ -14652,6 +14652,14 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
      * runs after each element has been bound. */
     mark(p, evaluate);
     uint32_t first = g_cf.node_count;
+    /* A predicate factory runs once, before the inner loop binds it.
+     * Resolve its captures in the enclosing operation's scope. */
+    if (!map && !lambda && saved >= 0) {
+        p->local = saved;
+        VLexer look = p->lex;
+        if (find_local(p, parameter) < 0 || !callback_type(inference_expression(p, &look, 1, 0).type) ||
+            look.token.kind != ')') p->local = it;
+    }
     VValue operation;
     if (addresses) {
         v_advance(&p->lex);

@@ -496,6 +496,7 @@ static VValue sql_expression(VParser *p) {
         bool insert = !create && !drop && sql_take(p, CF_STR_LIT("insert"));
         bool select = !create && !drop && !insert && sql_take(p, CF_STR_LIT("select"));
         bool update = !create && !drop && !insert && !select && sql_take(p, CF_STR_LIT("update"));
+        bool count = select && sql_take(p, CF_STR_LIT("count"));
         VValue object = {0}, params = {0};
         if (insert) {
             VToken source = expect(p, V_NAME, "an insert variable");
@@ -512,7 +513,7 @@ static VValue sql_expression(VParser *p) {
         if (!comptime_struct_type(type) || (insert && type != (bulk ? array_of(object.type).element : object.type))) cf_die(at, "V: expected matching SQL record");
         VRecord *record = record_of(type);
         layout_record(p, record);
-        if (!result.type) result = new_result(p, result_tag(select ? array_tag(type, 0, at) : VT_INT, at));
+        if (!result.type) result = new_result(p, result_tag(select && !count ? array_tag(type, 0, at) : VT_INT, at));
         else if (select) cf_die(at, "V: select must be the only query in its block");
         sql_append(&query, select ? "SELECT " : create ? "CREATE TABLE " : drop ? "DROP TABLE " :
                    update ? "UPDATE " : "INSERT INTO ");
@@ -520,7 +521,8 @@ static VValue sql_expression(VParser *p) {
             sql_identifier(&query, cf_str_cstr(record->name), record->attributes, CF_STR_LIT("table"));
             if (create) sql_append(&query, " (");
         }
-        uint32_t columns = drop || update || insert ? 0 : sql_columns(p, &query, record, create, select);
+        if (count) sql_append(&query, "COUNT(*)");
+        uint32_t columns = drop || update || insert || count ? 0 : sql_columns(p, &query, record, create, select);
         if (update) params = sql_update(p, &query, record);
         else if (select) {
             sql_append(&query, " FROM ");
@@ -565,7 +567,20 @@ static VValue sql_expression(VParser *p) {
             sql_insert(p, &ctx, object, NULL, (VValue){0}, true);
         } else {
             VValue rows = sql_run(p, &ctx, &query, params);
-            if (select) store_result_payload(p, result, sql_rows(p, &ctx, rows, type, columns));
+            if (count) {
+                VValue zero = constant(p, VT_INT, 0);
+                guard_or_panic(p, array_length(p, rows).wire, "missing SQL count row");
+                VValue row = load_element(p, rows, zero);
+                const VRecord *r = record_of(row.type);
+                int vals = field_index(r, CF_STR_LIT("vals"));
+                if (vals < 0) cf_die(at, "V: expected SQLite row");
+                VValue values = load_field(p, row, &r->fields[vals]);
+                guard_or_panic(p, array_length(p, values).wire, "missing SQL count value");
+                VValue text = load_element(p, values, zero);
+                text.type = VT_POINTER;
+                VValue n = native_call(p, "atoll", VT_I64, &text, 1, 1);
+                store_result_payload(p, result, coerce(p, VT_INT, n, at, true));
+            } else if (select) store_result_payload(p, result, sql_rows(p, &ctx, rows, type, columns));
         }
         if (insert || update) {
             if (update) sql_affected(p, &ctx);

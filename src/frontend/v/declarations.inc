@@ -1272,6 +1272,28 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case '{': return (VNumericOperand){.type = inference_map_literal(p, start, argument, depth)};
     case V_AND: case '?': return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
     case V_NAME: {
+        if (cf_str_eq(value.text, CF_STR_LIT("sql")) && argument->token.kind == V_NAME) {
+            VLexer body = *argument;
+            v_advance(&body);
+            while (body.token.kind == '.') {
+                v_advance(&body);
+                if (body.token.kind != V_NAME) return (VNumericOperand){0};
+                v_advance(&body);
+            }
+            VLexer end = body;
+            if (body.token.kind != '{' || !v_skip_group(&end, '{')) return (VNumericOperand){0};
+            VLexer saved = p->lex;
+            p->lex = body;
+            v_advance(&p->lex);
+            VType type = VT_INT;
+            if (sql_take(p, CF_STR_LIT("select")) && sql_take(p, CF_STR_LIT("from")))
+                type = array_tag(parse_type(p), 0, value.line);
+            p->lex = saved;
+            if (end.token.kind == '!') v_advance(&end);
+            else type = result_tag(type, value.line);
+            *argument = end;
+            return (VNumericOperand){.type = type};
+        }
         if ((argument->token.kind == '[' || argument->token.kind == '{') && !local_or_global_type(p, value) &&
             ((argument->token.kind == '[' && cf_str_eq(value.text, CF_STR_LIT("map"))) ||
              unqualified_generic_record(p, value.text) >= 0))
