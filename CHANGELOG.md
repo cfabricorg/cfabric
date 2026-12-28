@@ -46,7 +46,10 @@ All notable changes to CFabric are recorded here. The format follows
   and `sqrt` unlock the remaining upstream files: all 22 itsubaki
   `testdata`/`svg` circuit files run and 11 are statevector-verified against
   itsubaki/qasm. `examples/qasm/error_correct.qasm` runs the 3-qubit bit-flip
-  code.
+  code. Runtime gains `cfrt_q_sample` (joint masked sampling) and stochastic
+  trajectory channels `cfrt_q_bitflip`, `cfrt_q_phaseflip` and
+  `cfrt_q_depolarize`; `examples/q/bitflip_code.c` demonstrates the repetition
+  code under bit-flip noise.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

@@ -310,6 +310,10 @@ typedef enum {
     CF_RT_CAP_Q_PROB,          /* P(qubit == 1) without collapse */
     CF_RT_CAP_Q_RE,            /* real part of amplitude at basis index */
     CF_RT_CAP_Q_IM,            /* imaginary part of amplitude at basis index */
+    CF_RT_CAP_Q_SAMPLE,        /* sample every qubit in a mask, collapse */
+    CF_RT_CAP_Q_BITFLIP,       /* stochastic bit-flip channel on one qubit */
+    CF_RT_CAP_Q_PHASEFLIP,     /* stochastic phase-flip channel */
+    CF_RT_CAP_Q_DEPOLARIZE,    /* stochastic 1-qubit depolarizing channel */
     CF_RT_CAP_Q_SEED,          /* seed the simulator's measurement RNG */
 
     CF_RT_CAP_COUNT

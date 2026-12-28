@@ -425,6 +425,22 @@ measure q;
             return f"CHSH S={s_val:.4f}, QAOA cut={best:.4f}"
         case("hybrid_c", case_hybrid)
 
+        def case_noise():
+            cmd = [str(CFABRIC), str(ROOT / "examples" / "q" / "bitflip_code.c")]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            m1 = re.search(r"raw error rate\s*=\s*([0-9.]+)", r.stdout)
+            m2 = re.search(r"logical error rate\s*=\s*([0-9.]+)", r.stdout)
+            assert m1 and m2, r.stdout
+            raw, logical = float(m1.group(1)), float(m2.group(1))
+            assert abs(raw - (1 - 0.95 ** 3)) < 0.02, f"raw {raw}"
+            assert abs(logical - (3 * 0.05 ** 2 - 2 * 0.05 ** 3)) < 0.01, f"logical {logical}"
+            assert logical < raw / 10, f"logical {logical} not suppressed vs raw {raw}"
+            r2 = subprocess.run(cmd, capture_output=True, text=True)
+            assert r2.stdout == r.stdout, "noise example must be reproducible"
+            return f"raw={raw:.4f} logical={logical:.4f} (p=0.05)"
+        case("noise", case_noise)
+
         def case_teleport1():
             qasm_run("teleport1.qasm", """
 qreg q[3]; creg c[2];

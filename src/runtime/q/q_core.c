@@ -419,3 +419,42 @@ long long cfrt_q_measure(void *h, long long q) {
 void cfrt_q_reset(void *h, long long q) {
     if (cfrt_q_measure(h, q)) cfrt_q_gate1(h, q, 1, 0.0);
 }
+
+/* Sample every qubit selected by mask in one call: the returned word has bit q
+ * set when qubit q was measured as 1 (bits outside mask are zero). Qubits in
+ * mask are collapsed and renormalized, equivalent to sequential measure. */
+long long cfrt_q_sample(void *h, long long mask) {
+    CfQState *s = (CfQState *)h;
+    long long out = 0, q;
+    if (!s) return 0;
+    for (q = 0; q < s->n; q++)
+        if (mask & (1LL << q))
+            if (cfrt_q_measure(h, q)) out |= 1LL << q;
+    return out;
+}
+
+/* Stochastic (trajectory) noise channels. Each call samples the channel once
+ * with the runtime PRNG; run many shots to estimate noisy expectation values.
+ * These are statevector channels, not a density matrix. */
+void cfrt_q_bitflip(void *h, long long q, double p) {
+    CfQState *s = (CfQState *)h;
+    if (!s || q < 0 || q >= s->n) return;
+    if (cfq_rand01() < p) cfrt_q_gate1(h, q, 1, 0.0);
+}
+
+void cfrt_q_phaseflip(void *h, long long q, double p) {
+    CfQState *s = (CfQState *)h;
+    if (!s || q < 0 || q >= s->n) return;
+    if (cfq_rand01() < p) cfrt_q_gate1(h, q, 3, 0.0);
+}
+
+void cfrt_q_depolarize(void *h, long long q, double p) {
+    CfQState *s = (CfQState *)h;
+    double c;
+    if (!s || q < 0 || q >= s->n) return;
+    if (cfq_rand01() >= p) return;
+    c = cfq_rand01() * 3.0;
+    if (c < 1.0) cfrt_q_gate1(h, q, 1, 0.0);        /* X */
+    else if (c < 2.0) cfrt_q_gate1(h, q, 2, 0.0);   /* Y */
+    else cfrt_q_gate1(h, q, 3, 0.0);                /* Z */
+}

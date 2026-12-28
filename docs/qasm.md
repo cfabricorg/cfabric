@@ -99,7 +99,18 @@ with a classical loop:
 | `cfrt_q_reset(h, q)` | measure and flip back to `|0>` |
 | `cfrt_q_prob(h, q)` | `P(qubit == 1)` without collapse |
 | `cfrt_q_re(h, i)`, `cfrt_q_im(h, i)` | amplitude at basis index `i` |
-| `cfrt_q_seed(u64)` | seed the measurement PRNG |
+| `cfrt_q_sample(h, mask)` | sample all qubits in `mask` at once, collapse; returns bits in place |
+| `cfrt_q_bitflip(h, q, p)` | stochastic X channel with probability `p` |
+| `cfrt_q_phaseflip(h, q, p)` | stochastic Z channel with probability `p` |
+| `cfrt_q_depolarize(h, q, p)` | stochastic X/Y/Z each with probability `p/3`, total `p` |
+| `cfrt_q_seed(u64)` | seed the measurement and noise PRNG |
+
+The noise channels are statevector trajectories: each call samples the channel
+once with the runtime PRNG, so run many shots (or `--qasm-shots`/a C loop) to
+estimate noisy expectation values. There is no density-matrix mode; the
+channels are not reachable from `.qasm` source, only from a C host. See
+`examples/q/bitflip_code.c` for the 3-qubit repetition code under bit-flip
+noise (logical error rate `3p^2 - 2p^3` vs raw `1-(1-p)^3`).
 
 2-qubit and 3-qubit gates iterate only the `2^(n-2)` / `2^(n-3)` amplitudes
 they touch. The catalog is available to any frontend that mentions the names;
@@ -131,7 +142,8 @@ with the 3-qubit bit-flip code; it always prints `out=1`.
 
 ## Limits
 
-- 24 qubits (256 MB statevector), noiseless simulation, no density matrix.
+- 24 qubits (256 MB statevector), no density matrix; noise is stochastic
+  statevector trajectories (`cfrt_q_bitflip`/`phaseflip`/`depolarize`).
 - Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
   loops around circuits call the `cfrt_q_*` functions directly from C.
 - Classical variables and `for` loop bounds are compile-time only: there is

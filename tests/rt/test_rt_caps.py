@@ -1380,6 +1380,27 @@ int main(void) {
     q = cfrt_q_alloc(1); cfrt_q_gate1(q, 0, 0, 0.0);
     printf("seed %d\n", same == cfrt_q_measure(q, 0));
     cfrt_q_free(q);
+    q = cfrt_q_alloc(2);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    cfrt_q_gate2(q, 0, 1, 0, 0.0);
+    same = cfrt_q_sample(q, 3);
+    printf("sample %d\n", same == 0 || same == 3);
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(1);
+    cfrt_q_bitflip(q, 0, 1.0);
+    printf("bitflip %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(1);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    cfrt_q_phaseflip(q, 0, 1.0);
+    cfrt_q_gate1(q, 0, 0, 0.0);
+    printf("phaseflip %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_free(q);
+    q = cfrt_q_alloc(1);
+    cfrt_q_gate1(q, 0, 1, 0.0);
+    cfrt_q_depolarize(q, 0, 0.0);
+    printf("depol %.4f\n", cfrt_q_prob(q, 0));
+    cfrt_q_free(q);
     extra = cfrt_q_alloc(12) != 0;
     printf("bounds %d %d %d\n", cfrt_q_alloc(0) == 0, cfrt_q_alloc(25) == 0,
            extra);
@@ -1390,7 +1411,8 @@ int main(void) {
     rc, out = build(src, tmp, "q_core")
     want = ("bell 1 100\nhh 0.0000\nx 1.0000\nrz 1.0000\nt 0.1464\n"
             "cx 1.0000 1.0000\nswap 0.0000 1.0000\nccx 1.0000\nreset 0.0000\n"
-            "seed 1\nbounds 1 1 1")
+            "seed 1\nsample 1\nbitflip 1.0000\nphaseflip 1.0000\ndepol 1.0000\n"
+            "bounds 1 1 1")
     assert rc == 0 and out == want, f"q core: rc={rc} out={out!r} want={want!r}"
     return "statevector + gates + measure", "native"
 
@@ -1495,7 +1517,9 @@ def case_list(tmp):
     for name in ("cfrt_q_alloc", "cfrt_q_free", "cfrt_q_gate1", "cfrt_q_u3",
                  "cfrt_q_gate2", "cfrt_q_gate3", "cfrt_q_cgate",
                  "cfrt_q_phase_mask", "cfrt_q_measure", "cfrt_q_reset",
-                 "cfrt_q_prob", "cfrt_q_re", "cfrt_q_im", "cfrt_q_seed"):
+                 "cfrt_q_prob", "cfrt_q_re", "cfrt_q_im", "cfrt_q_sample",
+                 "cfrt_q_bitflip", "cfrt_q_phaseflip", "cfrt_q_depolarize",
+                 "cfrt_q_seed"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     assert re.search(r"^cf_map_insert\s+u64\(void \*, void \*, u64, void \*, void \*\)",
