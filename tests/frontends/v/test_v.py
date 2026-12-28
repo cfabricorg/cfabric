@@ -3158,6 +3158,31 @@ fn main() {{}}
         assert result.returncode and diagnostic in result.stderr, result
 
 
+def test_float_alias_interface_methods():
+    run(CFABRIC, "--lang=v", "-e", """
+type Length = f64
+type Factor = f32
+interface Measurement {
+    scale(n f64) f64
+    parts(n int) (f64, int)
+}
+fn (x Length) scale(n f64) f64 { return f64(x) * n }
+fn (x Length) parts(n int) (f64, int) { return f64(x), n }
+fn (x Factor) scale(n f64) f64 { return f64(x) * n }
+fn (x Factor) parts(n int) (f64, int) { return f64(x), n }
+fn check_value(value Measurement, want f64) {
+    assert value.scale(2.0) == want * 2.0
+    amount, units := value.parts(7)
+    assert amount == want
+    assert units == 7
+}
+fn main() {
+    check_value(Length(2.25), 2.25)
+    check_value(Factor(-1.5), -1.5)
+}
+""")
+
+
 def test_unsafe_interface_methods():
     source = """
 interface Reader {
@@ -3654,8 +3679,10 @@ pub fn (value string) first_bytes() []u8 {
     return [value[0], value[1]]
 }
 pub fn unrelated_function() { unsupported_statement() }
+pub fn builtin_magnitude(x i32) i32 { return C.abs(x) }
 """
         )
+        (builtin / "math.c.v").write_text("module builtin\nfn C.abs(x i32) i32\n")
         (builtin / "cfns.c.v").write_text("""
 module builtin
 $if false {
@@ -3675,6 +3702,7 @@ $if unknown_flag {
 const probe = sample_space
 fn main() {
     assert probe == 42
+    assert builtin_magnitude(-17) == 17
     assert u8(probe).is_space() && !u8(32).is_space() && u8(49).is_digit()
     assert C.strlen(c'clock') == u64(5)
     $if !windows {
@@ -5948,6 +5976,13 @@ fn main() {
     } $else { missing() }
     assert active
     assert target == @OS
+    $if clang {
+        assert @CCOMPILER == 'clang'
+    } $else $if gcc {
+        assert @CCOMPILER == 'gcc'
+    } $else {
+        assert @CCOMPILER !in ['clang', 'gcc']
+    }
     $if @FN != 'main' || $d('disabled', false) { missing() }
     $if c_std == 'gnu11' { assert true } $else { missing() }
     value := answer
@@ -8257,6 +8292,7 @@ def main():
     test_aligned_records()
     test_mutable_slice_iteration()
     test_interface_fields()
+    test_float_alias_interface_methods()
     test_unsafe_interface_methods()
     test_sum_types()
     test_interpolation()
