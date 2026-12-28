@@ -1042,8 +1042,20 @@ def chapel_profile_cli(tmp, gpu):
         assert not result.returncode, result.stderr[-500:]
         return list(csv.DictReader(result.stdout.splitlines()))
 
+    def check_choice(row, samples):
+        # Compare total integer costs directly, independent of the threshold formula.
+        n = int(row['uses'])
+        wins = sum(d*n > c + max(f, g) + (n-1)*g for d, g, c, f in
+                   zip(samples['direct'], samples['graph'], samples['capture'], samples['first']))
+        assert int(row['graph_wins']) == wins
+        median = int(row['median_min_graph_uses'] or 0)
+        assert (row['mode'] == 'graph') == (0 < median <= n and wins >= 6)
+        assert (row['mode'] == 'graph') == (0 < int(row['min_graph_uses'] or 0) <= n)
+
     recorded = invoke('--profiles-out', directory)
     assert len(recorded) == 4 and [r['cached'] for r in recorded] == ['False', 'True']*2
+    for r in recorded:
+        check_choice(r, json.loads((directory/r['rows']/'chain.json').read_bytes())['samples_ns'])
     files = {path: path.read_bytes() for path in directory.rglob('*.json')}
     assert len(files) == 6
     # Each invocation uses a fresh process and an empty cache.
@@ -1060,16 +1072,17 @@ def chapel_profile_cli(tmp, gpu):
     assert invoke('--packages-in', calibrated) == loaded
     assert [r['runtime'] for r in costs] == ['python', 'python', 'c', 'c']*2
     for r in costs:
-        if r['runtime'] == 'python':
-            continue
         path = calibrated/(r['rows'] + '.json')
         saved = json.loads(path.read_bytes())['package']
+        if r['runtime'] == 'python':
+            check_choice(r, saved['graph']['samples_ns'])
+            continue
         samples = saved['graph'].pop('native_samples_ns')
         assert saved == json.loads(before[path.name])['package']
         assert project_cuda._valid_samples(samples, project_cuda.GRAPH_SAMPLES)
         threshold = int(r['min_graph_uses'] or 0)
         assert native_package(tmp, path).stdout.splitlines()[0] == f'2 2 {threshold}'.encode()
-        assert (r['mode'] == 'graph') == (0 < threshold <= int(r['uses']))
+        check_choice(r, samples)
     bad = subprocess.run([*cmd, '--native', '--packages-in', packages, '--packages-out', packages],
                          capture_output=True, text=True, timeout=90)
     assert bad.returncode and 'distinct directories' in bad.stderr

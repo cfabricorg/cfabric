@@ -122,6 +122,7 @@ def report_graph_choices(layers, inputs, out, count, policies, native):
             cost.estimated_us['direct'], round(cost.estimated_us['graph'], 6)]
         if native:
             fields.extend((runtime, cost.warm_graph_us if cost else ''))
+        fields.extend((cost.graph_wins, cost.median_min_graph_uses or '') if cost else ('', ''))
         print(up.rows, up.cols, up.batch, up.weights, up.layout, up.activation,
               up.schedule, down.schedule, count, uses, 'graph' if graph else 'direct',
               *fields, sep=',', flush=True)
@@ -284,6 +285,7 @@ def main():
                   'estimated_direct_us,estimated_graph_us')
         if args.native:
             fields += ',runtime,warm_graph_us'
+        fields += ',graph_wins,median_min_graph_uses'
     else:
         fields = 'mode,repeats,median_us,' + ','.join(f'us{i}' for i in range(TRIALS))
     print(f'rows,cols,batch,weights,layout,activation,{schedules},{fields}')
