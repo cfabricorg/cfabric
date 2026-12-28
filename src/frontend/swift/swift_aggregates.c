@@ -2076,7 +2076,11 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             into = sw_accept_sym(p, ":");
             if (!into) p->lex = saved;
         }
+        int hint = p->expression_type;
+        if (sw_is_optional(p, hint)) hint = p->types[hint].inner;
         SwVal initial = sw_expr(p, 1);
+        if (initial.integer_literal && sw_fixed_integer(p, hint))
+            initial = sw_convert(p, initial, hint, line);
         inline_closure = sw_accept_sym(p, ",");
         if (!inline_closure) sw_expect_sym(p, ")");
         else if (!into && p->lex.t.kind == SW_SYM && strlen(p->lex.t.text) == 1 &&
@@ -2102,8 +2106,9 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             if (sw_managed_type(p, accumulator)) sw_die(line, "managed dictionary accumulator is unsupported");
             length = sw_new_slot(p->core);
             sw_write_slot(length, initial.w[1]);
-        } else if (accumulator != SW_TYPE_INT && accumulator != SW_TYPE_BOOL && accumulator != SW_TYPE_DOUBLE)
-            sw_die(line, "reduce requires an Int, Bool or Double accumulator");
+        } else if (accumulator != SW_TYPE_INT && accumulator != SW_TYPE_BOOL && accumulator != SW_TYPE_DOUBLE &&
+                   !sw_fixed_integer(p, accumulator))
+            sw_die(line, "reduce requires an integer, Bool or Double accumulator");
         result = sw_new_slot(p->core);
         sw_write_slot(result, initial.w[0]);
     }
