@@ -3429,7 +3429,8 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     int link_arg_count = arg_end + (int)pkg_count;
     int source_count = 0, vala_count = 0, first_vala = -1;
     int swift_count = 0, first_swift = -1;
-    const char *swift_paths[256];
+    const char **swift_paths = calloc((size_t)count, sizeof(*swift_paths));
+    if (!swift_paths) cf_die(0, "cannot allocate Swift linker inputs");
     bool objc_input = false, ts_input = false;
     bool has_objc = false, has_foundation = false;
     const char **vala_paths = calloc((size_t)count, sizeof(*vala_paths));
@@ -3469,7 +3470,6 @@ static int link_native(char *const inputs[], int count, const char *output, bool
             language != CF_LANG_SWIFT && language != CF_LANG_ASM)
             continue;
         if (language == CF_LANG_SWIFT) {
-            if (swift_count == 256) cf_die(0, "too many Swift inputs (max 256)");
             swift_paths[swift_count++] = inputs[i];
             if (first_swift >= 0) {
                 args[i + first] = NULL;
@@ -3616,6 +3616,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     for (size_t i = 0; i < v_args.count; i++) free(v_args.data[i]);
     free(v_args.data);
 #endif
+    free(swift_paths);
     free(vala_paths);
     unlink(binary);
     if (core_object[0]) unlink(core_object);
@@ -4012,7 +4013,7 @@ static int run_cli(int argc, char **argv) {
     const char *out_path  = NULL;
     int prog_arg_start    = argc;
     char *link_inputs[256];
-    const char *group_inputs[256];
+    const char **group_inputs = NULL;
     int group_count = 0;
     char **native_inputs = NULL;
     int   native_count = 0;
@@ -4114,8 +4115,13 @@ static int run_cli(int argc, char **argv) {
             ((input_language(input_arg) == CF_LANG_VALA && source_suffix(a, ".vala")) ||
              (CF_FRONTEND_SWIFT && input_language(input_arg) == CF_LANG_SWIFT &&
               source_suffix(a, ".swift")))) {
-            if (!group_count) group_inputs[group_count++] = input_arg;
-            if (group_count == 256) cf_die(0, "too many source inputs (max 256)");
+            if (!group_count) {
+                group_inputs = calloc((size_t)argc, sizeof(*group_inputs));
+                if (!group_inputs) cf_die(0, "cannot allocate source inputs");
+                group_inputs[group_count++] = input_arg;
+            }
+            if (group_count == 256 && input_language(input_arg) == CF_LANG_VALA)
+                cf_die(0, "too many source inputs (max 256)");
             group_inputs[group_count++] = a;
             continue;
         }
@@ -5964,6 +5970,7 @@ static int run_cli(int argc, char **argv) {
 #else
             cf_die(0, "Vala frontend is disabled");
 #endif
+        free(group_inputs);
     } else
 #endif
     {

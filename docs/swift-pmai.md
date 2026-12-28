@@ -53,8 +53,9 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
 Across all 15 local Swift targets, 0 compiled as complete units. Eleven stopped
-at an unsupported module import. The 396 Swift files alone occupy 4.92 MB,
-exceeding both the 256-file and 4 MiB limits of a single compilation unit.
+at an unsupported module import. The 396 Swift files alone occupy 4.92 MB.
+The driver accepts this many inputs in a single compilation unit with
+`--grow-buffers`. Combining inputs does not resolve Swift module boundaries.
 The count excludes the C targets and external packages.
 
 Six MaiCore files compiled in isolation. The comparison suite runs

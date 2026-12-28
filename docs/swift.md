@@ -33,8 +33,9 @@ Run these from the repository root. Each file also runs with Apple Swift.
 ## Multiple Swift sources
 
 Pass consecutive Swift paths in declaration order, for example
-`./cfabric -o app Index.swift main.swift`. The driver reads up to 256 files
-(4 MiB combined) into one compilation unit. A struct field can refer to
+`./cfabric -o app Index.swift main.swift`. The driver combines the files
+into one compilation unit. Use `--grow-buffers` if an input exceeds 1 MiB
+or the combined sources exceed 4 MiB. A struct field can refer to
 a later named type directly, as an optional or as an array element.
 Concrete struct methods and getters, class methods and initializers,
 static methods and free functions can refer to later types in their signatures. Other declarations, including
