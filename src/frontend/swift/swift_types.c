@@ -177,6 +177,9 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!(g_cf.cli_flags & CLI_VERILOG) && (!strcmp(name, "UnsafeRawPointer") ||
         !strcmp(name, "UnsafeMutableRawPointer")))
         return sw_type_intern(p, SW_T_RAW_POINTER, !strcmp(name, "UnsafeMutableRawPointer"), 0);
+    if ((!strcmp(name, "UnsafeRawBufferPointer") || !strcmp(name, "UnsafeMutableRawBufferPointer")) &&
+        !(g_cf.cli_flags & CLI_VERILOG))
+        return sw_type_intern(p, SW_T_RAW_BUFFER, !strcmp(name, "UnsafeMutableRawBufferPointer"), 0);
     if (!strcmp(name, "OpaquePointer") && !(g_cf.cli_flags & CLI_VERILOG))
         return sw_type_intern(p, SW_T_OPAQUE_POINTER, 0, 0);
     if ((p->imports_foundation || p->imports_dispatch) && cf_target_darwin() &&
@@ -1769,7 +1772,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
         sw_type_display(p, ty->inner, inner, sizeof(inner));
         snprintf(out, cap, "Unsafe%sPointer<%s>", ty->ref ? "Mutable" : "", inner);
     }
-    else if (ty->kind == SW_T_RAW_BUFFER) snprintf(out, cap, "UnsafeRawBufferPointer");
+    else if (ty->kind == SW_T_RAW_BUFFER) snprintf(out, cap, "%s", ty->ref ? "UnsafeMutableRawBufferPointer" : "UnsafeRawBufferPointer");
     else if (ty->kind == SW_T_RAW_POINTER) snprintf(out, cap, "%s", ty->ref ? "UnsafeMutableRawPointer" : "UnsafeRawPointer");
     else if (ty->kind == SW_T_UNMANAGED)
         snprintf(out, cap, "Unmanaged<%s>", p->classes[p->types[ty->inner].ref].name);

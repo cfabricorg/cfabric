@@ -7796,7 +7796,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_RAW_BUFFER) {
             if (!strcmp(field, "baseAddress")) {
-                int pointer = sw_type_intern(p, SW_T_RAW_POINTER, 0, 0);
+                int pointer = sw_type_intern(p, SW_T_RAW_POINTER, p->types[v.type].ref, 0);
                 v = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, pointer), .n = 2,
                             .w = {sw_compare(CC_NE, v.w[0], sw_const(0)), v.w[0]}};
             } else if (!strcmp(field, "count"))
