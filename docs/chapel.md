@@ -141,8 +141,9 @@ writeln(scale(int, width, useScale));
 
 The example prints 64 by default and 32 with `-suseScale=false`.
 Each call resolves in the helper's declaration scope. Within one compilation,
-equivalent parameter expressions and the same argument types reuse a
-specialization. Only runtime arguments appear in its generated signature.
+calls with the same parameter values and types after defaults and
+conversions reuse a specialization. Only runtime arguments appear in
+its generated signature.
 A procedure returning `param` takes only compile-time arguments and must
 reduce to one constant return expression. Use positional arguments.
 Trailing parameter defaults are supported. Keep `main` and exported entry

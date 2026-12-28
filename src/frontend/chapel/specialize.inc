@@ -56,7 +56,14 @@ static void procedure(Parser *p, bool exported, bool inline_proc) {
     }
     if (!generic) {
         ch_restore_source(p, signature);
-        define_procedure(p, fn, NULL);
+        int scope = p->scope;
+        p->scope = p->next_id;
+        p->function = fn;
+        procedure_formals(p, fn, NULL);
+        procedure_body(p, fn);
+        p->symbols = fn;
+        p->function = NULL;
+        p->scope = scope;
         return;
     }
     if (exported || !strcmp(name.text, "main"))
@@ -84,6 +91,15 @@ static bool same_arguments(Formal *f, Actual *a, Actual *b) {
             strcmp(a->value->token.text, b->value->token.text)) return false;
     }
     return true;
+}
+
+static Symbol *find_instance(Parser *p, Generic *g, Actual *args) {
+    for (Instance *i = g->instances; i; i = i->next) {
+        if (!same_arguments(g->formals, args, i->key)) continue;
+        if (!i->fn) ch_error(p, g->definition->name, "recursive specialization of '%s'", g->definition->name.text);
+        return i->fn;
+    }
+    return NULL;
 }
 
 static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
@@ -116,17 +132,8 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
         }
     }
     expect(p, ")");
-    for (Instance *i = g->instances; i; i = i->next) {
-        if (!same_arguments(g->formals, args, i->key)) continue;
-        if (!i->fn) ch_error(p, g->definition->name, "recursive specialization of '%s'", g->definition->name.text);
-        return i->fn;
-    }
-    if (++p->specializations > 4096)
-        ch_error(p, g->definition->name, "procedure specialization limit exceeded");
-    Instance *i = ch_alloc(p, sizeof(*i));
-    i->key = args;
-    i->next = g->instances;
-    g->instances = i;
+    Symbol *cached = find_instance(p, g, args);
+    if (cached) return cached;
 
     /* Resolve in declaration order, outside any caller loop or reduction.
      * Keep the shared arena, generated functions and symbol counter live. */
@@ -135,7 +142,7 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
     Module *module = p->module;
     Symbol *promotion = p->promotion, *reduction = p->reduction;
     bool reducing = p->reducing, ctypes = p->ctypes, math = p->math;
-    int capture = p->forall_scope;
+    int capture = p->forall_scope, scope = p->scope;
     p->symbols = g->definition;
     p->module = g->module;
     p->ctypes = g->ctypes;
@@ -149,11 +156,23 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
     fn->name = g->definition->name;
     fn->procedure = true;
     fn->inline_proc = g->definition->inline_proc;
-    define_procedure(p, fn, args);
-    i->fn = fn;
+    p->scope = p->next_id;
+    p->function = fn;
+    if (procedure_formals(p, fn, args)) cached = find_instance(p, g, args);
+    if (!cached) {
+        if (++p->specializations > 4096)
+            ch_error(p, fn->name, "procedure specialization limit exceeded");
+        Instance *i = ch_alloc(p, sizeof(*i));
+        i->key = args;
+        i->next = g->instances;
+        g->instances = i;
+        procedure_body(p, fn);
+        i->fn = fn;
+    }
     ch_restore_source(p, resume);
     p->symbols = symbols;
     p->function = function;
+    p->scope = scope;
     p->module = module;
     p->promotion = promotion;
     p->reduction = reduction;
@@ -161,5 +180,5 @@ static Symbol *specialize(Parser *p, Generic *g, Actual **runtime) {
     p->forall_scope = capture;
     p->ctypes = ctypes;
     p->math = math;
-    return fn;
+    return cached ? cached : fn;
 }

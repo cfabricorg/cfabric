@@ -82,6 +82,12 @@ class Chapel(unittest.TestCase):
         for core in cores:
             self.assertNotIn("slot=1", core)
         self.check(src, "40\n28\n6", "-swidth=5")
+        result = self.check("""
+            proc plus(x: int, param n: int = 1+2) { return x+n; }
+            writeln(plus(1)); writeln(plus(2, 3)); writeln(plus(3, 3:int(32)));
+            writeln(plus(4, 4)); writeln(plus(5));
+        """, "4\n5\n6\n8\n8", "--netlist")
+        self.assertEqual(result.stderr.count("=== IP Core: ch_proc"), 2)
         self.check("""
             proc width() param { return 16; }
             proc twice(param n: int) param { return n * 2; }

@@ -880,17 +880,11 @@ static void add_function(Parser *p, Stmt *fn) {
     p->last_function = fn;
 }
 
-static void define_procedure(Parser *p, Symbol *fn, Actual *args) {
-    Lexeme name = fn->name;
+/* Bind formals in order so defaults and types can use earlier params.
+ * Report whether the effective specialization key changed. */
+static bool procedure_formals(Parser *p, Symbol *fn, Actual *args) {
     bool exported = fn->exported, inline_proc = fn->inline_proc;
-    int scope = p->scope;
-    Symbol *saved = p->symbols;
-    p->function = fn;
-    p->scope = p->next_id;
-    Stmt *s = ch_alloc(p, sizeof(*s));
-    s->kind = PROCEDURE;
-    s->symbol = fn;
-    s->token = name;
+    bool changed = false;
     expect(p, "(");
     Symbol **next = &fn->params;
     Domain *query = NULL;
@@ -909,9 +903,14 @@ static void define_procedure(Parser *p, Symbol *fn, Actual *args) {
                 if (!value || !constant(value))
                     ch_error(p, arg, "expected a compile-time value for param '%s'", arg.text);
                 if (!type) type = value->type;
-                if (value->kind != LITERAL) value = ch_eval(p, value, value->type);
+                if (!actual->value) value = ch_eval(p, value, value->type);
                 check_value(p, type, value);
                 if (value->type != type) value = ch_eval(p, value, type);
+                if (actual->value != value) {
+                    actual->value = value;
+                    actual->type = type;
+                    changed = true;
+                }
                 bind(p, arg, type, true)->param = value;
                 continue;
             }
@@ -994,6 +993,15 @@ static void define_procedure(Parser *p, Symbol *fn, Actual *args) {
         } while (take(p, ","));
         expect(p, ")");
     }
+    return changed;
+}
+
+static void procedure_body(Parser *p, Symbol *fn) {
+    Lexeme name = fn->name;
+    Stmt *s = ch_alloc(p, sizeof(*s));
+    s->kind = PROCEDURE;
+    s->symbol = fn;
+    s->token = name;
     fn->param_result = take(p, "param");
     if (fn->param_result && (fn->params || fn->exported))
         ch_error(p, name, "parameter procedure requires compile-time arguments and cannot be exported");
@@ -1007,7 +1015,7 @@ static void define_procedure(Parser *p, Symbol *fn, Actual *args) {
         if (!ret || ret->next || ret->kind != RETURN_STMT || !ret->value || !constant(ret->value))
             ch_error(p, name, "expected a single param return expression");
         fn->param = ch_eval(p, ret->value, fn->type);
-    } else if (inline_proc) {
+    } else if (fn->inline_proc) {
         Stmt *ret = s->body;
         if (!ret || ret->next || ret->kind != RETURN_STMT || !ret->value)
             ch_error(p, name, "inline helper requires a single return expression");
@@ -1016,9 +1024,6 @@ static void define_procedure(Parser *p, Symbol *fn, Actual *args) {
         if (fn->type != ret->value->type)
             fn->inline_body = node(p, CAST, name, fn->type, ret->value, NULL);
     } else add_function(p, s);
-    p->symbols = saved;
-    p->function = NULL;
-    p->scope = scope;
 }
 
 #include "specialize.inc"
