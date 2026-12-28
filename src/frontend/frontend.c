@@ -147,6 +147,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
 
 void cf_frontend_help_topics(void) {
 #if CF_FRONTEND_CHAPEL
+    fprintf(stderr, "  -M DIR                 Search DIR for Chapel configuration modules\n");
     fprintf(stderr, "  -sNAME=VALUE           Override a Chapel config param or config type\n");
 #endif
 #if CF_FRONTEND_HOLYC
@@ -268,7 +269,7 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_C: cf_compile_pipeline(source); return;
 #endif
 #if CF_FRONTEND_CHAPEL
-    case CF_LANG_CHAPEL: chapel_compile_pipeline(source, &chapel_options); return;
+    case CF_LANG_CHAPEL: chapel_compile_pipeline(source, path, &chapel_options); return;
 #endif
 #if CF_FRONTEND_FAB
     case CF_LANG_FAB: fab_compile_pipeline(source); return;

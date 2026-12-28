@@ -57,7 +57,7 @@ loops. Use `--parallel=N` to enable CFabric's automatic CPU loop dispatch.
 Only eligible loops are outlined. Check actual dispatch in diagnostics.
 This is not a general implementation of task intents or a race detector.
 
-Modules, overloads, general generics, slicing, user-defined iterators,
+General modules, overloads, general generics, slicing, user-defined iterators,
 `coforall`, synchronization variables, distributed locales and general GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
@@ -100,6 +100,26 @@ type Weight = if packed then uint(16) else Element;
 For example, `-s'Element=real(64)'` selects double precision. A width must
 be an integer parameter expression. An alias for `uint(16)` retains the
 restrictions on read-only packed inputs.
+
+### Shared configurations
+
+A kernel can `use KernelConfig;` or import selected names with
+`use KernelConfig only Weight, packed;`. Put the settings above in
+`KernelConfig.chpl`, optionally enclosed in `module KernelConfig { ... }`.
+The compiler looks beside the input file first, then in each `-M` directory
+from left to right. Keep the module outside the kernel directory to select
+different defaults by changing the search path.
+
+```sh
+./cfabric -M configs/cuda -sKernelConfig.packed=true -c -o kernel.o kernel.chpl
+./cfabric -M configs/cpu -c -o kernel.o kernel.chpl
+```
+
+Configuration files can use other configuration modules. Each is loaded
+once. Imports are private to the importing module. Cycles and conflicting
+names are errors. These modules support parameter and type declarations,
+not general module initialization. The main file can have one explicit
+module wrapper.
 
 ## Numerical C interop
 

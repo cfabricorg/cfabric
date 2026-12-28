@@ -483,6 +483,10 @@ static const char *setting(Parser *p, Lexeme name) {
     const char *value = NULL;
     for (int i = 0; i < p->options->count; i++) {
         const char *arg = p->options->settings[i];
+        if (p->module) {
+            size_t prefix = strlen(p->module->name);
+            if (!strncmp(arg, p->module->name, prefix) && arg[prefix] == '.') arg += prefix + 1;
+        }
         size_t n = strcspn(arg, "=");
         if (strlen(name.text) != n || strncmp(name.text, arg, n)) continue;
         if (p->configured[i] || value) ch_error(p, name, "duplicate setting for '%s'", name.text);
@@ -805,29 +809,108 @@ static Stmt *procedure(Parser *p, bool exported) {
     return s;
 }
 
+static bool config_declaration(Parser *p);
+
+static Module *load_module(Parser *p, Lexeme name) {
+    for (Module *m = p->modules; m; m = m->next) {
+        if (strcmp(m->name, name.text)) continue;
+        if (m->loading) ch_error(p, name, "cyclic use of module '%s'", name.text);
+        return m;
+    }
+    enter(p);
+    Module *m = ch_alloc(p, sizeof(*m));
+    m->name = name.text;
+    m->loading = true;
+    m->next = p->modules;
+    p->modules = m;
+    const char *source = ch_module_source(p, name, m);
+
+    /* Each configuration module has its own scope. Neither the importer's
+     * symbols nor another module's private uses leak into this one. */
+    Module *parent = p->module;
+    Symbol *saved = p->symbols;
+    int scope = p->scope;
+    p->symbols = NULL;
+    p->scope = p->next_id;
+    p->module = m;
+    Scanner scanner = ch_switch_source(p, source);
+    bool wrapped = take(p, "module");
+    if (wrapped) {
+        expect(p, name.text);
+        expect(p, "{");
+    }
+    while (config_declaration(p)) {}
+    if (wrapped) expect(p, "}");
+    if (p->token.kind != END)
+        ch_error(p, p->token, "expected a configuration module with param, type or use declarations");
+    m->symbols = p->symbols;
+    m->loading = false;
+    ch_restore_source(p, scanner);
+    p->module = parent;
+    p->symbols = saved;
+    p->scope = scope;
+    p->depth--;
+    return m;
+}
+
+static void import_symbol(Parser *p, Module *m, Symbol *s) {
+    Symbol *existing = find_symbol(p, s->name);
+    if (existing && existing->imported == m) return;
+    if (existing) ch_error(p, p->token, "conflicting import '%s' from %s", s->name.text, m->name);
+    Symbol *local = bind(p, s->name, s->type, true);
+    local->param = s->param;
+    local->alias = s->alias;
+    local->imported = m;
+}
+
+static void use_module(Parser *p) {
+    Module *m = load_module(p, identifier(p));
+    if (take(p, "only")) {
+        do {
+            Lexeme name = identifier(p);
+            Symbol *s = m->symbols;
+            while (s && (s->imported || strcmp(s->name.text, name.text))) s = s->previous;
+            if (!s) ch_error(p, name, "module '%s' has no '%s'", m->name, name.text);
+            import_symbol(p, m, s);
+        } while (take(p, ","));
+    } else {
+        for (Symbol *s = m->symbols; s; s = s->previous)
+            if (!s->imported) import_symbol(p, m, s);
+    }
+    expect(p, ";");
+}
+
+static bool config_declaration(Parser *p) {
+    bool config = take(p, "config");
+    if (at(p, "param")) {
+        Stmt decl = {0};
+        declaration(p, &decl, config);
+        expect(p, ";");
+    } else if (take(p, "type")) {
+        type_alias(p, config);
+    } else if (config) ch_error(p, p->token, "expected config param or config type");
+    else if (take(p, "use")) {
+        if (!p->module && take(p, "CTypes")) p->ctypes = true;
+        else if (!p->module && take(p, "Math")) p->math = true;
+        else {
+            use_module(p);
+            return true;
+        }
+        expect(p, ";");
+    } else return false;
+    return true;
+}
+
 void ch_parse(Parser *p) {
     ch_scan(p);
     Stmt **fn = &p->functions, **main = &p->main;
-    while (p->token.kind != END) {
-        bool config = take(p, "config");
-        if (at(p, "param")) {
-            Stmt decl = {0};
-            declaration(p, &decl, config);
-            expect(p, ";");
-            continue;
-        }
-        if (take(p, "type")) {
-            type_alias(p, config);
-            continue;
-        }
-        if (config) ch_error(p, p->token, "expected config param or config type");
-        if (take(p, "use")) {
-            if (take(p, "CTypes")) p->ctypes = true;
-            else if (take(p, "Math")) p->math = true;
-            else ch_error(p, p->token, "unsupported module");
-            expect(p, ";");
-            continue;
-        }
+    bool wrapped = take(p, "module");
+    if (wrapped) {
+        identifier(p);
+        expect(p, "{");
+    }
+    while (p->token.kind != END && !(wrapped && at(p, "}"))) {
+        if (config_declaration(p)) continue;
         if (take(p, "extern")) {
             expect(p, "proc");
             Lexeme name = p->token;
@@ -858,6 +941,8 @@ void ch_parse(Parser *p) {
             while (*main) main = &(*main)->next;
         }
     }
+    if (wrapped) expect(p, "}");
+    if (p->token.kind != END) ch_error(p, p->token, "expected one top-level module");
     for (int i = 0; i < p->options->count; i++)
         if (!p->configured[i])
             ch_error(p, p->token, "unknown config setting '%s'", p->options->settings[i]);

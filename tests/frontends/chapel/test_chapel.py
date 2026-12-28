@@ -142,6 +142,58 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("// cf_arg in w " + dtype, result.stdout)
 
+    def test_config_modules(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            first, second = root / "small", root / "large"
+            first.mkdir()
+            second.mkdir()
+            (first / "Sizes.chpl").write_text("config param width = 8;")
+            (second / "Sizes.chpl").write_text("module Sizes { config param width = 32; }")
+            config = root / "KernelConfig.chpl"
+            config.write_text("""module KernelConfig {
+                use Sizes;
+                param n = width * 2;
+                config type Element = int(32);
+            }""")
+            src = root / "kernel.chpl"
+            src.write_text("""module Kernel {
+                use KernelConfig only Element, n;
+                use KernelConfig;
+                proc main() { writeln((n:Element) / (3:Element)); }
+            }""")
+            for flags, value in [(["-M", first, "-M", second], "5"),
+                                 (["-M" + str(second), "-M", first], "21"),
+                                 (["-M", first, "-sSizes.width=6"], "4"),
+                                 (["-M", first, "-swidth=3", "-sElement=real(32)"], "2")]:
+                result = run(*flags, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), value)
+            (root / "Sizes.chpl").write_text("config param width = 9;")
+            result = run("-M", first, src)
+            self.assertEqual(result.stdout.strip(), "6", result.stderr)
+            result = run("--safe", "-M", first, "-c", "-o", root / "kernel.o", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for code, error in [("use Missing;", "cannot find module"),
+                                ("use KernelConfig; writeln(width);", "unknown"),
+                                ("use KernelConfig only width;", "has no"),
+                                ("param n = 2; use KernelConfig;", "conflicting import")]:
+                src.write_text(code)
+                self.assertIn(error, run(src).stderr)
+            src.write_text("use KernelConfig;")
+            for code, error in [("use KernelConfig;", "cyclic use"),
+                                ("module Wrong {}", "expected 'KernelConfig'"),
+                                ("param n = bad;", "unknown")]:
+                config.write_text(code)
+                result = run(src)
+                self.assertIn(str(config), result.stderr)
+                self.assertIn(error, result.stderr)
+            cfile = root / "plain.c"
+            cfile.write_text("int main(void) { return 0; }")
+            result = run("-M", cfile)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("plain.c", result.stdout)
+
     def test_scalars(self):
         self.check("""
             proc square(x: int): int { return x * x; }

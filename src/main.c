@@ -604,6 +604,16 @@ static bool chapel_input(int argc, char **argv) {
 
 static int chapel_option(int argc, char **argv, int i, ChapelOptions *options) {
     const char *arg = argv[i];
+    if (!strncmp(arg, "-M", 2) && strcmp(arg, "-MT") && strcmp(arg, "-MD") &&
+        strcmp(arg, "-MMD") && strcmp(arg, "-MP") && chapel_input(argc, argv)) {
+        const char *dir = arg[2] ? arg + 2 : i + 1 < argc ? argv[i + 1] : NULL;
+        if (!dir || !*dir || *dir == '-') cf_die(0, "Chapel -M requires a directory");
+        if (options) {
+            if (options->dir_count == CH_MAX_DIRS) cf_die(0, "too many Chapel module directories");
+            options->dirs[options->dir_count++] = dir;
+        }
+        return arg[2] ? 1 : 2;
+    }
     if (strncmp(arg, "-s", 2) || !strncmp(arg, "-std=", 5) ||
         !strcmp(arg, "-shared") || !strcmp(arg, "-static")) return 0;
     if (!arg[2] && (i + 1 == argc || argv[i + 1][0] == '-' || !strchr(argv[i + 1], '='))) return 0;
@@ -649,11 +659,11 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
             continue;
         }
         if (!strcmp(arg, "--")) break;
-        if (!files && !strcmp(arg, "-M")) return false;
 #if CF_FRONTEND_CHAPEL
         int consumed = chapel_option(argc, argv, i, NULL);
         if (consumed) { i += consumed - 1; continue; }
 #endif
+        if (!files && !strcmp(arg, "-M")) return false;
         if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--py-pkg-graph") || !strcmp(arg, "--cfg") || !strcmp(arg, "--safe-root") || cf_frontend_option_has_arg(arg)) { i++; continue; }
         if (!strcmp(arg, "-c")) { *compile_only = true; return false; }
         if (!strcmp(arg, "-e")) return false;
@@ -5148,6 +5158,9 @@ static int run_cli(int argc, char **argv) {
         for (int i = 0; i < link_count; i++) cf_safe_add_input(link_inputs[i]);
         for (int i = 0; i < group_count; i++) cf_safe_add_input(group_inputs[i]);
         for (uint32_t i = 0; i < g_cf.inc_dir_count; i++) cf_safe_add_root(g_cf.inc_dirs[i]);
+#if CF_FRONTEND_CHAPEL
+        for (int i = 0; i < chapel_options.dir_count; i++) cf_safe_add_root(chapel_options.dirs[i]);
+#endif
 #if CF_FRONTEND_VALA
         for (unsigned i = 0; i < vala_cli.vapidir_count; i++) cf_safe_add_root(vala_cli.vapidir[i]);
         for (unsigned i = 0; i < VALA_OUTPUT_COUNT; i++)

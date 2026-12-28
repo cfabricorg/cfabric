@@ -16,6 +16,12 @@ typedef enum { UNKNOWN, VOID_TYPE, U16, BOOL, I32, I64, F32, F64 } Type;
 typedef struct Symbol Symbol;
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;
+typedef struct Module {
+    const char *name, *path;
+    bool loading;
+    Symbol *symbols;
+    struct Module *next;
+} Module;
 
 enum { MAX_RANK = 2 };
 typedef struct {
@@ -29,6 +35,7 @@ struct Symbol {
     int id;
     Type type;
     bool immutable, procedure, exported, borrowed, query, pointer, alias;
+    Module *imported;
     Symbol *conversion;  /* Packed storage interpretation for host bindings. */
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
@@ -70,6 +77,8 @@ typedef struct {
 
 typedef struct {
     const ChapelOptions *options;
+    const char *path;
+    Module *module, *modules;
     bool configured[CH_MAX_SETTINGS];
     const char *cursor, *line_start;
     int line, depth, scope, next_id;
@@ -91,6 +100,7 @@ void *ch_alloc(Parser *p, size_t size);
 void ch_destroy(Parser *p);
 void ch_error(Parser *p, Lexeme t, const char *fmt, ...)
     __attribute__((noreturn, format(printf, 3, 4)));
+const char *ch_module_source(Parser *p, Lexeme name, Module *module);
 void ch_scan(Parser *p);
 Scanner ch_switch_source(Parser *p, const char *source);
 void ch_restore_source(Parser *p, Scanner saved);

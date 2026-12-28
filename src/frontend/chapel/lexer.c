@@ -25,7 +25,9 @@ void ch_error(Parser *p, Lexeme t, const char *fmt, ...) {
     char message[512];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(message, sizeof(message), fmt, ap);
+    size_t off = 0;
+    if (p->module) off = snprintf(message, sizeof(message), "%.240s: ", p->module->path);
+    vsnprintf(message + off, sizeof(message) - off, fmt, ap);
     va_end(ap);
     ch_destroy(p);
     cf_die(t.line, "chapel: column %d: %s", t.column, message);

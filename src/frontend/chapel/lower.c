@@ -864,8 +864,8 @@ void ch_lower(Parser *p) {
 
 #include "metal.inc"
 
-void chapel_compile_pipeline(const char *source, const ChapelOptions *options) {
-    Parser p = {.options = options, .cursor = source, .line_start = source, .line = 1};
+void chapel_compile_pipeline(const char *source, const char *path, const ChapelOptions *options) {
+    Parser p = {.options = options, .path = path, .cursor = source, .line_start = source, .line = 1};
     ch_parse(&p);
     ch_lower(&p);
     Parser metal = {.metal = true, .next_id = p.next_id};
