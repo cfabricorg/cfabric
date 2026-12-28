@@ -395,8 +395,22 @@ void sw_instantiate_generic_type_init(SwiftParser *p, int tpl,
 void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
     for (int i = 0; i < gt->nfields; i++) {
         SwGenField *field = &gt->fields[i];
-        if (field->ftype < 0)
+        if (field->ftype >= 0) continue;
+        if (!field->application.line) {
             field->ftype = sw_resolve_stored_type(p, &field->deferred);
+            continue;
+        }
+        if (field->application.line < 0) sw_die(field->application.t.line, "recursive generic field type");
+        SwLexer saved = p->lex;
+        int outer = p->generic_type_decl;
+        p->generic_type_decl = (int)(gt - p->gen_types);
+        p->lex.pos = field->application.pos;
+        p->lex.line = field->application.line;
+        p->lex.t = field->application.t;
+        field->application.line = -1;
+        field->ftype = sw_parse_type(p);
+        p->generic_type_decl = outer;
+        p->lex = saved;
     }
 }
 
@@ -441,7 +455,9 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
         p->gen_type_build_args[bidx][k] = k < nargs ? args[k] : 0;
 
-    int iid = p->gen_type_inst_count;
+    /* Nested field specialization must not publish into our cache slot. */
+    int iid = p->gen_type_inst_count++;
+    p->gen_type_inst_tpl[iid] = -1;
     char tname[48];
     if (snprintf(tname, sizeof(tname), "%s__g%d", gt->name, iid) >= (int)sizeof(tname))
         sw_die(line, "generic type name too long");
@@ -668,7 +684,6 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
     for (int k = 0; k < SW_MAX_GEN_PARAMS; k++)
         p->gen_type_inst_args[iid][k] = k < nargs ? args[k] : 0;
     p->gen_type_inst_type[iid] = type_id;
-    p->gen_type_inst_count++;
     p->gen_type_build_count--;
     return type_id;
 }
@@ -1609,7 +1624,25 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (gt->nfields == SW_MAX_FIELDS)
                 sw_die(fline, "too many fields in generic type '%s'", gt->name);
             sw_expect_sym(p, ":");
-            int ftype = sw_stored_type(p, &gt->fields[gt->nfields].deferred, fname);
+            SwGenField *field = &gt->fields[gt->nfields];
+            SwLexer look = p->lex;
+            if (look.t.kind == SW_ID) sw_next(&look);
+            int ftype = -1;
+            if (p->lex.t.kind == SW_ID && look.t.kind == SW_SYM && !strcmp(look.t.text, "<") &&
+                !sw_gen_type_find(p, p->lex.t.text) && sw_named_type(p, p->lex.t.text) < 0) {
+                /* A generic field may use a template declared in a later file. */
+                field->application = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+                p->lex = look;
+                int depth = 1;
+                sw_next(&p->lex);
+                while (depth) {
+                    if (p->lex.t.kind == SW_EOF) sw_die(fline, "unterminated type application");
+                    if (sw_accept_sym(p, "<")) depth++;
+                    else if (sw_accept_sym(p, ">")) depth--;
+                    else sw_next(&p->lex);
+                }
+                while (sw_accept_sym(p, "?") || sw_accept_sym(p, "!")) {}
+            } else ftype = sw_stored_type(p, &field->deferred, fname);
             if (gt->kind == 3 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "="))
                 sw_die(fline,

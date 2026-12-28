@@ -1629,7 +1629,7 @@ int sw_parse_base_type(SwiftParser *p) {
                         sw_die(line, "too many type arguments");
                     int at = sw_parse_type(p);
                     dependent |= sw_type_has_param(p, at);
-                    if (dependent && p->generic_decl < 0)
+                    if (dependent && p->generic_decl < 0 && p->generic_type_decl < 0)
                         sw_die(line,
                                "generic type argument containing a type parameter is not in the S8c subset");
                     args[nargs++] = at;

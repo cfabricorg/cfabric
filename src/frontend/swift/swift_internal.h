@@ -187,6 +187,7 @@ typedef struct {
     int ftype;
     int is_let;
     SwDeferredType deferred;
+    SwSave application;
 } SwGenField;
 
 
