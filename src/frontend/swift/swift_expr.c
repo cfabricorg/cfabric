@@ -36,7 +36,8 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     if (!path && !closure && !array && strcmp(p->lex.t.text, ".")) return -1;
     SwLexer look = p->lex;
     sw_next(&look);
-    if (array && strcmp(look.t.text, ".")) return -1;
+    int numeric = array && (look.t.kind == SW_INT || !strcmp(look.t.text, "-"));
+    if (array && !numeric && strcmp(look.t.text, ".")) return -1;
     if (!path && !closure && !array && look.t.kind != SW_ID) return -1;
     int type = -1;
     for (int i = 0; i < count; i++) {
@@ -60,6 +61,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
         }
     }
     if (path) return type;
+    if (numeric && (type < 0 || p->types[type].kind != SW_T_VALUE_ARRAY || p->types[type].inner != SW_TYPE_FLOAT)) return -1;
     if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
     if (array) return type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET) ? type : -1;
     if (type == SW_TYPE_INT || type == SW_TYPE_DOUBLE || type == SW_TYPE_FLOAT) return type;
