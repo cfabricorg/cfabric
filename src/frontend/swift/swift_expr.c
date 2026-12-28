@@ -4988,7 +4988,9 @@ SwVal sw_primary(SwiftParser *p) {
             !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
             SwVal arg = sw_expr(p, 1);
             sw_expect_sym(p, ")");
-            if (!strcmp(tok.text, "Double") && sw_is_string(p, arg.type)) return sw_parse_double(p, arg, line);
+            if (!strcmp(tok.text, "Double") && (sw_is_string(p, arg.type) ||
+                (arg.type >= 0 && p->types[arg.type].kind == SW_T_SUBSTRING)))
+                return sw_parse_double(p, arg, line);
             return sw_float_convert(p, arg, !strcmp(tok.text, "Float") ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
         }
         if (!strcmp(tok.text, "withUnsafePointer") && !(g_cf.cli_flags & CLI_VERILOG) &&
@@ -8064,7 +8066,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
             (!strcmp(field, "replacingOccurrences") || !strcmp(field, "trimmingCharacters") ||
-             !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
+             !strcmp(field, "range") || !strcmp(field, "contains") || !strcmp(field, "isEmpty") ||
              !strcmp(field, "count") || !strcmp(field, "utf8") || !strcmp(field, "uppercased") ||
              !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
              !strcmp(field, "first") || !strcmp(field, "last") || !strcmp(field, "index") ||
