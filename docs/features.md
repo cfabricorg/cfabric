@@ -59,7 +59,7 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 | **Typed Forth** (`.tforth`) | Experimental | Stack-effect-checked, with unsafe/direct lowering options |
 | **Lisp** (`.lisp`) | Experimental | Compile-time reader/compiler; lowers directly to IR, with the `LOWERED` `cfrt_lisp_vm` / `cfrt_lisp_vm_capture` as fallback and oracle |
 | **Swift** (`.swift`) | Experimental | Int subset lowered directly to IR (`src/frontend/swift/`, S1/S2: switch, enums, optionals, structs, tuples, SCC RTL mutual recursion; see [`swift.md`](swift.md)) |
-| **Chapel** (`.chpl`) | Experimental | [Typed numerical frontend](chapel.md) with domains, array promotion, `forall` and reductions |
+| **Chapel** (`.chpl`) | Experimental | [Typed numerical frontend](chapel.md) with domains, strided views, array promotion, `forall` and CUDA/MLX reductions |
 | **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, MicroLua (`--lang=microlua`), R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Odin, D, Ada, Mojo |
 | **Assembly** (`.s`) | Supported | In-process encoder for ARM64, x86-64 and RV64; standalone files and C inline `asm` |
 

@@ -41,7 +41,7 @@ select the same frontend. The legacy translator has been removed.
 | Procedures | Define before use. Typed scalar arguments, scalar or void returns and scalar C exports. Use module statements or a zero-argument `proc main()`. |
 | Control flow | Blocks, `if`, `while`, `for` and `forall` with braces or single statements. Unit ranges use `..` or `..<`. |
 | Domains | Constant rectangular domains with one or two dimensions. Nonzero origins, empty ranges and tuple iteration are supported. Each extent must fit a signed 32-bit integer. |
-| Arrays | Zero-initialized local dense storage, indexed reads and writes, `.size`, scalar fills and same-domain whole-array arithmetic. One queried rank-one domain per procedure with explicit `ref` or `const ref` arrays. |
+| Arrays | Zero-initialized local dense storage, indexed reads and writes, `.size`, scalar fills and same-domain whole-array arithmetic. One queried rank-one domain per internal procedure. Exports can borrow rank-one and rank-two strided input views. |
 | Reductions | Direct scalar results such as `return + reduce (x * y);` over one shared domain. Elements are visited in flat storage order before optimization. |
 | Output | One scalar per `writeln`. Formatting uses the C runtime and may differ from upstream. |
 
@@ -88,8 +88,9 @@ the caller's responsibility.
 The [projection](../examples/chapel/project.chpl) takes row-major weights
 and a contiguous feature vector. The common C, Fab and Chapel lowering
 recognizes FP32 and FP64 dot products with a loop-invariant signed 64-bit
-row offset. Native SIMD uses two accumulators, then handles the tail in
-scalar order. A sum of squares consumes a single input stream. Use
+row offset. Native SIMD handles the tail in scalar order. ARM64 projection
+rows with a variable width and separate inputs use four FP32 accumulators
+or eight with packed weights. A sum of squares consumes a single input stream. Use
 `CF_SIMD_DEBUG=1`, `--netlist` and a `--no-simd` control to inspect the choice.
 
 For packed weights, C can use `__builtin_cfabric_bf16(w[i])` with an
@@ -97,7 +98,8 @@ For packed weights, C can use `__builtin_cfabric_bf16(w[i])` with an
 FP32 word. In `sum += x[i] * __builtin_cfabric_bf16(w[i]);` the ARM64 and
 x64 paths can widen eight weights from a single 16-byte load with no FP32
 scratch row. Use `__has_builtin(__builtin_cfabric_bf16)` to guard the
-extension. This conversion is currently exposed through C.
+extension. The IEEE half counterpart is `__builtin_cfabric_fp16` on ARM64,
+CUDA and Metal. Chapel exposes both through typed extern declarations.
 
 ## Chapel GPU projection
 
@@ -110,8 +112,10 @@ multiple of 32 threads distributes indexed FP32 sums over a warp for
 local `const` before the output expression. If any reduction requires a
 different element type, the whole row stays on one thread.
 Every lane participates in the shuffle, including lanes with zero
-contributions. Other block sizes, HIP and Metal use one thread per output.
-Warp reductions change the addition order. The CLI rejects `--gpu-run` and
+contributions. Metal uses `simd_sum` for eligible FP32 reductions with a
+32-lane SIMD group and grid and threadgroup sizes divisible by 32.
+Other sizes and HIP use one thread per output. Cooperative reductions
+change the addition order. The CLI rejects `--gpu-run` and
 persistent launches for this pointer-based mapping.
 
 Build the [host and device probe](../bench/chapel_project.c) from the root.
@@ -133,12 +137,91 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 /tmp/project-hip /tmp/project.hip
 ```
 
-On Apple silicon with MLX installed, run
-`python3 examples/chapel/project_mlx.py`. The [adapter](../examples/chapel/project_mlx.py)
-defines `CFABRIC_MLX` and calls the Metal grid helper from an
-[MLX custom Metal kernel](https://ml-explore.github.io/mlx/build/html/dev/custom_metal_kernels.html).
-The generated Metal and HIP sources still require verification on their
-respective devices. This experiment ran on ARM64 and NVIDIA Thor.
+### MLX bindings and strided inputs
+
+On Apple silicon with MLX installed, run the [examples](../examples/chapel/project_mlx.py)
+and [benchmark](../bench/chapel_mlx.py) from the repository root.
+
+```sh
+python3 examples/chapel/project_mlx.py
+python3 bench/chapel_mlx.py
+```
+
+The [binding generator](../runtime/python/cfabric_mlx.py) reads the selected
+export's ABI from the generated Metal header. It creates an MLX custom
+kernel, derives integer dimensions from input shapes, checks repeated
+dimensions and dtypes, and allocates one vector for the output. Compile
+once and reuse the callable. With `PYTHONPATH=runtime/python` the
+[view example](../examples/chapel/project_views.chpl) needs no manual ABI mapping.
+
+```python
+import mlx.core as mx
+from cfabric_mlx import compile_kernel
+
+project = compile_kernel("examples/chapel/project_views.chpl", "project")
+x = mx.arange(128, dtype=mx.float32)[1::2]
+w = mx.ones((64, 32), dtype=mx.float32).T
+y = project(x, w)
+mx.eval(y)
+```
+
+An exported `const ref w: [0..<rows, 0..<cols] real(32)` borrows storage.
+Declare its `int(32)` extents before the view. Rank one and two are
+supported. The native and device ABI expands each view in place to a
+read-only pointer, signed 64-bit element offset, then one signed 64-bit
+element stride per axis. The logical address is
+`base[offset + row * stride0 + col * stride1]`. MLX provides a pointer
+already adjusted for slicing and supplies the actual strides. Views skip
+the contiguous copy. Native projection uses SIMD when both inner strides
+are one, including padded rows. Other strides use the general loop.
+
+These are unchecked borrowed inputs. Native callers must supply valid
+extents, accessible storage, disjoint outputs and representable offsets.
+The binding checks shapes but cannot prove arbitrary index expressions
+are in bounds. The kernel contract requires one output pointer and a
+grid bound supplied by an input dimension. Use either views or dense
+pointers for all inputs. For raw pointers supply a shape mapping such as
+`shapes={"x": ("cols",), "w": ("rows", "cols")}`. MLX can materialize
+noncontiguous inputs in this mode. Binary64 and checked arithmetic use
+the general compiler path without generated bindings.
+
+The [FP16](../examples/chapel/project_fp16.chpl) and
+[BF16](../examples/chapel/project_bf16.chpl) examples use packed input
+weights, FP32 features, FP32 accumulation and FP32 output. Each conversion
+takes one indexed read-only `uint(16)` element. The binding selects
+`mx.float16` or `mx.bfloat16` from the declared conversion. General
+half arithmetic and packed stores remain open.
+
+### M1 Max projection measurements
+
+Warm 1024 × 1024 projection times in microseconds on an Apple M1 Max.
+Each column compares schedules within its own runtime.
+
+| Weight | ARM64 --no-simd | ARM64 SIMD | MLX thread per row | MLX SIMD group per row |
+|---|---:|---:|---:|---:|
+| FP32 | 1196.08 | 85.88 | 92.24 | 22.36 |
+| FP16 | 1230.63 | 55.92 | 89.90 | 21.62 |
+| BF16 | 967.00 | 56.54 | 88.53 | 22.86 |
+
+The native probe takes the median of seven batches of 24 calls on one
+thread. For FP16 use the following commands. Repeat with `--no-simd` on
+the first command for the scalar control. For BF16 replace `fp16` and
+`FP16` with `bf16` and `BF16`. For FP32 use `project.chpl` and omit the define.
+
+```sh
+./cfabric -c -o /tmp/project.o examples/chapel/project_fp16.chpl
+cc -O3 -DPROJECT_FP16 bench/chapel_project.c /tmp/project.o -o /tmp/project
+/tmp/project
+```
+
+The MLX 0.33.0 probe takes the median of seven batches of 32 calls with
+resident inputs. It includes Python dispatch and one synchronization per
+batch. Compilation and reference checks are outside the timer. The
+`cooperative=False` control forces one thread per row. Small grids can
+be dominated by launch costs. At 64 × 64 the FP32 control took 11.89 µs
+and the SIMD group took 14.38 µs. The MLX tests also cover empty inputs,
+odd sizes, fused sums and sliced transposes. HIP device execution remains
+unverified here.
 
 ### Thor projection timings
 
@@ -197,7 +280,7 @@ selects the same conversion as C. CUDA loads a 16-bit word and shifts its
 bits into the high half of an FP32 register. This preserves the BF16 bits
 and needs only two-byte alignment. Accumulation and warp shuffles use FP32.
 
-The frontend currently accepts this specific extern signature and indexed
+The frontend accepts the BF16 and FP16 conversion signatures and indexed
 read-only storage. General `uint(16)` arithmetic and arbitrary extern
 procedures remain unsupported. The device probe offsets the weight pointer by
 one element and checks each row against an integer reference.
