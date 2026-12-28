@@ -4323,7 +4323,7 @@ static SwVal sw_imported_c_call(SwiftParser *p, const SwCFunction *fn, int line)
             continue;
         }
         SwVal value = sw_typed_expr(p, type);
-        if (t.kind == SW_T_C_POINTER && !t.ref && sw_is_string(p, value.type))
+        if (t.kind == SW_T_C_POINTER && !t.ref && p->types[t.inner].kind == SW_T_UINT8 && sw_is_string(p, value.type))
             args[i] = sw_c_string_argument(p, value, line);
         else if (params[i].ptr_depth && value.type == SW_TYPE_NIL) args[i] = sw_const(0);
         else if (params[i].ptr_depth && sw_is_optional(p, value.type) && p->types[value.type].inner == type)

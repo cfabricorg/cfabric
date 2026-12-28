@@ -81,9 +81,15 @@ static void sw_c_prototype(SwiftParser *p, const char *s, int line) {
             if (f.count) return;
             break;
         }
-        f.params[f.count++] = type;
+        /* C adjusts T *const argv[] to a pointer to constant pointers. */
+        int fixed = sw_c_take(&s, "const");
         char param[64];
         (void)sw_c_identifier(&s, param, sizeof(param));
+        if (sw_c_take(&s, "[")) {
+            if (p->types[type].kind != SW_T_C_POINTER || !sw_c_take(&s, "]")) return;
+            type = sw_type_intern(p, SW_T_C_POINTER, !fixed, type);
+        }
+        f.params[f.count++] = type;
     } while (sw_c_take(&s, ","));
     if (!sw_c_take(&s, ")") || !sw_c_take(&s, ";")) return;
     for (int i = 0; i < p->c_function_count; i++) {
@@ -184,21 +190,34 @@ static void sw_c_header(SwiftParser *p, const char *path, int line) {
         } else s++;
     }
     const char *s = sw_c_space(text);
-    int depth = 0, guard = 0;
+    int depth = 0, guard = 0, windows = -1, posix = 0;
     while (*s) {
         if (*s == '#') {
             const char *directive = sw_c_space(s + 1);
             if (!strncmp(directive, "if", 2)) {
                 if (s == sw_c_space(text) && !strncmp(directive, "ifndef ", 7)) guard = 1;
+                /* On Darwin the #else arm of #ifdef _WIN32 is active.
+                 * Keep unknown nested conditions opaque. */
+                if (depth == guard && cf_target_darwin() && !strncmp(directive, "ifdef", 5)) {
+                    const char *macro = sw_c_space(directive + 5);
+                    if (!strncmp(macro, "_WIN32", 6) && !sw_is_id(macro[6]) &&
+                        strspn(macro + 6, " \t\r") == strcspn(macro + 6, "\n"))
+                        windows = depth + 1;
+                }
                 depth++;
+            } else if (depth == windows && !strncmp(directive, "else", 4)) {
+                posix = 1;
+            } else if (depth == windows && !strncmp(directive, "elif", 4)) {
+                windows = -1;
             } else if (!strncmp(directive, "endif", 5)) {
+                if (depth == windows) { windows = -1; posix = 0; }
                 if (!depth) sw_die(line, "unmatched #endif in C header '%s'", path);
                 if (--depth == 0) guard = 0;
             } else if (depth == 1 && (!strncmp(directive, "else", 4) || !strncmp(directive, "elif", 4)))
                 guard = 0;
-        } else if (depth == guard && !strncmp(s, "typedef", 7)) {
+        } else if (depth == guard + posix && !strncmp(s, "typedef", 7)) {
             sw_c_typedef(p, s, line);
-        } else if (depth == guard && !strncmp(s, "enum", 4) && *sw_c_space(s + 4) == '{') {
+        } else if (depth == guard + posix && !strncmp(s, "enum", 4) && *sw_c_space(s + 4) == '{') {
             s = sw_c_space(sw_c_space(s + 4) + 1);
             int64_t value = 0;
             while (*s != '}') {
@@ -226,7 +245,7 @@ static void sw_c_header(SwiftParser *p, const char *path, int line) {
                 p->c_constants[i].value = (int)value++;
                 if (*s == ',') s = sw_c_space(s + 1);
             }
-        } else if (depth == guard && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG))
+        } else if (depth == guard + posix && cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG))
             sw_c_prototype(p, s, line);
         s = sw_c_space(s + strcspn(s, "\n"));
     }
