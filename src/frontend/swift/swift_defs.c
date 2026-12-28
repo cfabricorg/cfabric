@@ -2371,9 +2371,13 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
             sw_die(mline, "too many methods in struct '%s'", sd->name);
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
             if (consuming) sw_die(mline, "generic consuming methods are unsupported");
+            sd->method_signatures[sd->nmethods] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
             SwFunc *m = &sd->methods[sd->nmethods++];
-            sw_declare_generic_method(p, m, mname, 1, (int)(sd - p->structs),
-                                      sd->nmethods - 1, is_mutating, mline);
+            sw_store_callable(m, mname, 0, NULL, NULL, 0, 0, 0);
+            m->is_generic = 1;
+            m->gen_index = -1;
+            m->is_mutating = is_mutating;
+            sw_parse_generic_skip(p);
             return 1;
         }
         if (g_cf.core_count >= MAX_CORES) sw_die(mline, "too many struct methods");
@@ -3868,6 +3872,13 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
         p->lex.line = sig.line;
         p->lex.t = sig.t;
         SwFunc *m = &sd->methods[i];
+        if (m->is_generic) {
+            char name[48];
+            cf_str_copy(name, sizeof(name), m->name);
+            sw_declare_generic_method(p, m, name, 1, (int)(sd - p->structs),
+                                      i, m->is_mutating, sig.line);
+            continue;
+        }
         if (m->is_getter) {
             sw_expect_sym(p, ":");
             m->ret_type = sw_parse_type(p);
