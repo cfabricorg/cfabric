@@ -1024,6 +1024,15 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
             emit_printf_call(idx, n->aux);
             return;
         }
+        if (strcmp(ef->name, "__cf_grid_threads") == 0) {
+            if (s_persistent) cf_die(0, "GPU: grid stride requires a regular kernel");
+            if (s_ptx)
+                gpu_printf("  mov.u32 %%t0, %%nctaid.x;\n  mov.u32 %%t1, %%ntid.x;\n"
+                           "  mul.wide.u32 %%r%u, %%t0, %%t1;\n", idx);
+            else if (s_msl) gpu_printf("  r%u = (uint64_t)cf_grid_threads;\n", idx);
+            else gpu_printf("  r%u = (uint64_t)gridDim.x * blockDim.x;\n", idx);
+            return;
+        }
         if (strcmp(ef->name, "__cf_tid") == 0) {
             reg(d, sizeof(d), (uint16_t)idx);
             if (s_ptx) gpu_printf("  mov.u64 %s, %%global_id;\n", d);
@@ -1330,13 +1339,15 @@ static void emit_core(const IPCore *core) {
     for (uint32_t i = 0; i < g_cf.node_count; i++) s_case_target[i] = false;
     unsigned max_slot = 0;
     s_vec_count = 0;
-    bool has_stdout = false;
+    bool has_stdout = false, has_grid_threads = false;
     /* The dispatcher covers the entry core and every core it can call. */
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         if (!s_emit_core[c]) continue;
         const IPCore *cc = &g_cf.cores[c];
         for (uint32_t i = cc->start_node; i < cc->end_node && i < g_cf.node_count; i++) {
             const Node *n = &g_cf.nodes[i];
+            if (s_msl && n->op == OP_EXTERN_CALL && !(n->flags & FLAG_DEAD) &&
+                !strcmp(g_cf.externs[n->imm].name, "__cf_grid_threads")) has_grid_threads = true;
             if (!(n->flags & FLAG_DEAD) &&
                 ((s_ptx && is_printf_call(n)) || (s_msl && (is_printf_call(n) || is_puts_call(n))))) {
                 if (s_persistent)
@@ -1532,11 +1543,12 @@ static void emit_core(const IPCore *core) {
     } else {
         if (s_msl)
             gpu_printf("kernel void cf_k_%u(CF_DEVICE uint64_t *cf_args, CF_DEVICE uchar *cf_globals,\n"
-                       "                    %suint cf_tid [[thread_position_in_grid]]) {\n", cid,
-                       has_stdout ? CF_METAL_STDOUT_PARAM ",\n                    " : "");
+                       "                    %s%suint cf_tid [[thread_position_in_grid]]) {\n", cid,
+                       has_stdout ? CF_METAL_STDOUT_PARAM ",\n                    " : "",
+                       has_grid_threads ? "uint cf_grid_threads [[threads_per_grid]],\n                    " : "");
         else
             gpu_printf("extern \"C\" __global__ void cf_k_%u(uint64_t *cf_args, unsigned char *cf_globals) {\n"
-                       "  uint64_t cf_tid = (uint64_t)(blockIdx.x * blockDim.x + threadIdx.x);\n", cid);
+                       "  uint64_t cf_tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;\n", cid);
         if (s_msl && (g_cf.cli_flags & CLI_GPU_SERIAL_LOOP))
             gpu_printf("  if (cf_tid != 0) return;\n");
         for (uint32_t i = 0; i < g_cf.node_count; i++)
@@ -1889,6 +1901,8 @@ void cf_gpu_emit_source(void) {
     emit_core(&g_cf.cores[s_entry_core]);
     s_gpu_src[s_gpu_len] = '\0';
 }
+
+const char *cf_gpu_kernel_filter(void) { return s_kernel_filter; }
 
 void cf_gpu_set_kernel_filter(const char *name) {
     s_kernel_filter[0] = '\0';

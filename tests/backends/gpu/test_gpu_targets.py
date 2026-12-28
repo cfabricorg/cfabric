@@ -292,7 +292,7 @@ def main():
                      os.path.join(ROOT, "tests", "programs", "12_prime_sieve.c")])
     ok = (r.returncode == 0 and
           "__global__ void cf_k_0" in r.stdout and
-          "cf_tid = (uint64_t)(blockIdx.x * blockDim.x + threadIdx.x)" in r.stdout and
+          "cf_tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x" in r.stdout and
           "#include <stdint.h>" not in r.stdout and
           "typedef unsigned long long uint64_t" in r.stdout and
           heap_emit.returncode == 0 and "atomicAdd" in heap_emit.stdout)

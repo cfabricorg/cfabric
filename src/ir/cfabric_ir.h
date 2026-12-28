@@ -2525,6 +2525,7 @@ int      cf_hip_launch_batch(const char *source, const void *calls, int ncalls,
 int      cf_gpu_launch_batch(const char *source, const void *calls, int ncalls,
                              unsigned blocks, unsigned threads);
 void     cf_gpu_emit_persistent(void);
+const char *cf_gpu_kernel_filter(void);
 void     cf_gpu_set_kernel_filter(const char *name);
 uint32_t cf_gpu_device_extra_bytes(unsigned threads);
 const char *cf_gpu_autoloop(const char *src);

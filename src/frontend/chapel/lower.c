@@ -326,6 +326,67 @@ static void statements(Parser *p, Stmt *s) {
     }
 }
 
+/* GPU-auto-loop is opt-in. Work from resolved Chapel symbols so an
+ * ordinary for or a reduction loop can never become a second grid. */
+static bool grid_expr(Expr *e) {
+    if (!e) return true;
+    switch (e->kind) {
+    case LITERAL: return true;
+    case VARIABLE: return !e->symbol->domain && !e->symbol->pointer;
+    case INDEX:
+        return e->symbol->pointer && e->symbol->immutable && grid_expr(e->left);
+    case REDUCE:
+        return e->right && grid_expr(e->left) && grid_expr(e->right);
+    case UNARY: case CAST: case MATH_CALL: case BINARY: case MINIMUM: case MAXIMUM:
+        return grid_expr(e->left) && grid_expr(e->right);
+    default: return false;
+    }
+}
+
+static Stmt *grid_function(Parser *p) {
+    if (!cf_target_gpu() || !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)) return NULL;
+    if (g_cf.cli_flags & (CLI_GPU_PERSIST | CLI_GPU_RUN))
+        ch_error(p, p->token, "Chapel GPU forall requires a regular launch with device buffers");
+    const char *name = cf_gpu_kernel_filter();
+    Stmt *entry = NULL;
+    for (Stmt *fn = p->functions; fn; fn = fn->next) {
+        if (!fn->symbol->exported || (*name && strcmp(name, fn->symbol->name.text))) continue;
+        if (entry) ch_error(p, fn->token, "select one Chapel export with --gpu-kernel");
+        entry = fn;
+    }
+    if (!entry) ch_error(p, p->token, "Chapel GPU forall needs an exported kernel");
+    if (!*name) cf_gpu_set_kernel_filter(entry->symbol->name.text);
+    Stmt *loop = entry->body;
+    if (entry->symbol->type != VOID_TYPE || !loop || loop->next || loop->kind != FOR_STMT ||
+        strcmp(loop->token.text, "forall") || loop->domain || loop->inclusive ||
+        loop->value->kind != LITERAL || strcmp(loop->value->token.text, "0") ||
+        (loop->high->kind != VARIABLE && loop->high->kind != LITERAL))
+        ch_error(p, entry->token, "expected a single forall i in 0..<n in a void GPU export");
+
+    /* All stores must belong to distinct iterations. Raw C pointers require
+     * the caller to supply disjoint input and output buffers. */
+    Stmt *store = loop->body;
+    while (store && store->kind == DECL && store->symbol->immutable &&
+           !store->symbol->domain && grid_expr(store->value)) store = store->next;
+    if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
+        !store->symbol->pointer || !store->target || store->target->kind != INDEX ||
+        store->target->left->kind != VARIABLE || store->target->left->symbol != loop->symbol ||
+        !grid_expr(store->value))
+        ch_error(p, loop->token, "GPU forall needs local constants and one output[i] = expression using read-only inputs");
+    return entry;
+}
+
+static void grid_loop(Parser *p, Stmt *loop) {
+    int iv = loop->symbol->id;
+    emit(p, "long long ch_end = ");
+    expr(p, loop->high);
+    emit(p, ";\nlong long ch_step = (long long)__cf_grid_threads();\n"
+            "long long v%d = (long long)__cf_tid();\nwhile (v%d < ch_end) {\n", iv, iv);
+    statements(p, loop->body);
+    /* Do not advance past INT64_MAX, even for an overprovisioned grid. */
+    emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n", iv, iv);
+}
+
 /* Extents fit the current i32 affine proof domain. Do the subtraction
  * unsigned so empty ranges and extreme signed endpoints cannot overflow. */
 static const char array_runtime[] =
@@ -351,6 +412,9 @@ static const char array_runtime[] =
     "}\n";
 
 void ch_lower(Parser *p) {
+    Stmt *grid = grid_function(p);
+    if (grid) emit(p, "extern unsigned long long __cf_tid(void); "
+                      "extern unsigned long long __cf_grid_threads(void);\n");
     emit(p, "extern int printf(const char *, ...);\n");
     if (p->math) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n");
@@ -384,7 +448,8 @@ void ch_lower(Parser *p) {
         emit(p, ") {\n");
         for (Symbol *a = sym->params; a; a = a->next_param)
             if (a->query) emit(p, "long long size%d = n%d_0;\n", a->domain->id, a->domain->id);
-        statements(p, fn->body);
+        if (fn == grid) grid_loop(p, fn->body);
+        else statements(p, fn->body);
         emit(p, "}\n");
     }
     if (!entry && !p->main && library) return;

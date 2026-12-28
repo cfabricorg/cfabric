@@ -163,6 +163,37 @@ class Chapel(unittest.TestCase):
             if platform.machine() in ("aarch64", "arm64"):
                 self.assertIn("VLOAD", result.stdout + result.stderr)
 
+    def test_gpu_forall(self):
+        src = ROOT / "examples/chapel/project.chpl"
+        opts = ["--gpu-auto-loop", "--gpu-kernel=project"]
+        for target, instructions in {
+            "cuda": ("%nctaid.x", "%global_id;", "fma.rn.f32"),
+            "hip": ("(uint64_t)gridDim.x * blockDim.x", "(uint64_t)cf_tid"),
+            "metal": ("[[threads_per_grid]]", "(uint64_t)cf_tid"),
+        }.items():
+            result = run("--gpu=" + target, *opts, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for op in instructions:
+                self.assertIn(op, result.stdout)
+        serial = run("--gpu=cuda", "--gpu-kernel=project", src)
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertNotIn("%nctaid.x", serial.stdout)
+        source = src.read_text()
+        for bad in (source.replace("forall", "for"),
+                    source.replace("y[row]", "y[0]"),
+                    source.replace("x[i]", "y[i]"),
+                    source.replace("0..<rows", "1..rows"),
+                    source.replace("const base", "y[row] = 0; const base")):
+            result = run("--gpu=cuda", *opts, "--lang=chapel", "-e", bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("forall", result.stderr)
+        multiple = source + "export proc other(): int { return 1; }"
+        selected = run("--gpu=cuda", *opts, "--lang=chapel", "-e", multiple)
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        ambiguous = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", multiple)
+        self.assertNotEqual(ambiguous.returncode, 0)
+        self.assertIn("--gpu-kernel", ambiguous.stderr)
+
     def test_project_rows(self):
         src = ROOT / "examples/chapel/project.chpl"
         with tempfile.TemporaryDirectory() as directory:
