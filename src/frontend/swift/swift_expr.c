@@ -6534,6 +6534,7 @@ static uint16_t sw_character_class(SwiftParser *p, SwVal v, const char *field, i
 /* Scalar sequences share an immutable UTF-8 snapshot. Advancing a slice
  * changes its pointer and remaining byte count, never the source buffer. */
 static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int line) {
+    if (!strcmp(field, "map")) return sw_array_transform(p, v, SW_MAP, line);
     if (!strcmp(field, "count"))
         return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, v, 0, line)}};
     if (!strcmp(field, "isEmpty"))

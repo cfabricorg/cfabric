@@ -2116,7 +2116,9 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
             sw_is_enum(p, expected.inner))
             declared = expected.inner;
     }
-    int text = source.kind == SW_T_STRING || source.kind == SW_T_SUBSTRING;
+    int scalars = source.kind == SW_T_SCALAR_VIEW || source.kind == SW_T_SCALAR_ARRAY ||
+                  source.kind == SW_T_SCALAR_SLICE;
+    int text = scalars || source.kind == SW_T_STRING || source.kind == SW_T_SUBSTRING;
     int range = source.kind == SW_T_RANGE;
     if (range) {
         if (source.ref != SW_TYPE_INT || source.inner)
@@ -2126,7 +2128,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int dict = source.kind == SW_T_DICT;
     int elem = range || sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
     if (source.kind == SW_T_KEYS) elem = source.ref;
-    if (text) elem = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+    if (text) elem = sw_type_intern(p, scalars ? SW_T_SCALAR : SW_T_CHARACTER, 0, 0);
     if (dict) {
         elem = sw_entry_type(p, source, line);
         if (sw_managed_type(p, elem)) sw_die(line, "managed dictionary transforms are unsupported");
