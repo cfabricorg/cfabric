@@ -261,3 +261,36 @@ arbitrary U3); use the statevector or density-matrix groups for those.
   itsubaki `testdata`/`svg` directories compile and run; 11 of them (those
   without measurements) are statevector-verified against itsubaki/qasm
   (`--itsubaki-dir`, see below).
+
+## TODO
+
+- [ ] **Stabilizer gate-body recognition**: classify user `gate` definitions
+  built from `U`/`gphase`/`ctrl @` (e.g. the itsubaki `stdgates.qasm` H/X/CX)
+  as Clifford so `--qasm-backend=stab` and `auto` can use them instead of
+  rejecting or falling back.
+- [ ] **Def bodies**: local variable declarations, `if`/`while`, and
+  value-returning `def ... -> T` subroutines.
+- [ ] **Compile-time refresh**: update size/index/`for`-bound values when a
+  variable is reassigned before use, or reject such assignments explicitly.
+- [ ] **Include source maps**: keep per-token file/line so diagnostics inside
+  included files report the included path and line rather than the top-level
+  file's combined line number; add `-I` include search directories.
+- [ ] **Noise breadth**: amplitude-damping/dephasing/readout-error models and
+  per-qubit probabilities for `--qasm-noise`; wire the new QASM noise models
+  into the density-matrix backend for exact results where applicable.
+- [ ] **Runtime API polish**: multi-word masks for `cfrt_st_sample` (currently
+  0..62) and `cfrt_st_expect` (0..63), direct joint sampling without clone,
+  and Pauli-expectation helpers for the density matrix.
+- [ ] **Density-matrix observables**: partial trace / reduced density matrices,
+  fidelity, von Neumann entropy, arbitrary Pauli-string expectations, and
+  larger qubit counts (sparse or hybrid with the stabilizer backend).
+- [ ] **Statevector performance**: parallelise large gates with the pthread
+  runtime, fuse arbitrary consecutive single-qubit gates through a
+  matrix-argument capability, and add 20–24-qubit benchmarks showing
+  before/after timings.
+- [ ] **Hardening**: fuzz malformed `.qasm` inputs, run ASAN/UBSAN on the
+  parser and runtime CORE units, and cover `--exe`/hosted paths for all
+  backends and large stabilizer circuits in CI.
+- [ ] **Upstream conformance**: run more of itsubaki/qasm's executor test
+  corpus through the frontend, not just the 11 statevector-compared
+  `testdata` files.
