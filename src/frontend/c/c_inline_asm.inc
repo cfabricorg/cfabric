@@ -1021,7 +1021,69 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
     }
 }
 
+static int x86_flag_cc_index(const char *s, size_t len);
+static bool x86_template_uses_paren(CfStr text, unsigned idx, CfStr name);
+static uint16_t synth_lvalue_address(LVal lv);
+
+/* IA-32 extended asm.  Same operand model as synth_x64_asm -- named
+ * operands, matching constraints, memory constraints ("m"/"+m") carried as
+ * memory operands whose base is the staged address register, flag outputs
+ * ("=@cc<cond>") -- but the template is encoded statement by statement into
+ * one byte buffer so numeric local labels (`1:`, `1f`, `1b`) can be resolved
+ * after all statements are encoded. */
+/* Soft error path for synth_x86_asm: a body that compact_object will discard
+ * (an unreferenced static inline definition) tolerates inline asm that this
+ * encoder cannot represent, instead of aborting the whole translation unit. */
+static jmp_buf s_x86_asm_jmp;
+static bool s_x86_asm_soft;
+
+static void x86_asm_fail(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (s_x86_asm_soft) longjmp(s_x86_asm_jmp, 1);
+    cf_die(0, "%s", buf);
+}
+
 static void synth_x86_asm(CfStr text, bool is_volatile) {
+    bool saved_soft = s_x86_asm_soft;
+    jmp_buf saved_jmp;
+    memcpy(&saved_jmp, &s_x86_asm_jmp, sizeof(jmp_buf));
+    s_x86_asm_soft = cf_synth_body_pruned;
+    if (cf_synth_body_pruned && setjmp(s_x86_asm_jmp)) {
+        s_x86_asm_soft = saved_soft;
+        memcpy(&s_x86_asm_jmp, &saved_jmp, sizeof(jmp_buf));
+        return;
+    }
+    char *clean = malloc(text.len + 1);
+    if (!clean) x86_asm_fail("out of memory in IA-32 inline asm");
+    {
+        size_t w = 0;
+        bool in_str = false;
+        for (size_t i = 0; i < text.len; i++) {
+            char ch = text.ptr[i];
+            if (in_str) {
+                clean[w++] = ch;
+                if (ch == '\\' && i + 1 < text.len) clean[w++] = text.ptr[++i];
+                else if (ch == '"') in_str = false;
+                continue;
+            }
+            if (ch == '"') { in_str = true; clean[w++] = ch; continue; }
+            if (ch == '/' && i + 1 < text.len && text.ptr[i + 1] == '*') {
+                i += 2;
+                while (i + 1 < text.len && !(text.ptr[i] == '*' && text.ptr[i + 1] == '/')) i++;
+                i++;
+                clean[w++] = ' ';
+                continue;
+            }
+            clean[w++] = ch;
+        }
+        clean[w] = '\0';
+        text = cf_str(clean, w);
+    }
+
     X86AsmOperand ops[X86_ASM_MAX_OPERANDS];
     memset(ops, 0, sizeof(ops));
     unsigned count = 0;
@@ -1032,71 +1094,134 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
         bool output = group == 0;
         if (peek_kind() == TOK_COLON) cf_token_pos++;
         else break;
-        if (peek_kind() != TOK_STR) continue;
-        for (;;) {
-            if (peek_kind() != TOK_STR)
-                cf_die((int)cur_line(), "expected an assembly operand constraint");
+        while (peek_kind() == TOK_STR || peek_kind() == TOK_LBRACK) {
+            if (count == X86_ASM_MAX_OPERANDS)
+                x86_asm_fail("too many inline assembly operands");
+            CfStr name = {0};
+            if (peek_kind() == TOK_LBRACK) {
+                cf_token_pos++;
+                if (peek_kind() != TOK_IDENT)
+                    x86_asm_fail("expected assembly operand name");
+                name = tok_name(cur_tok());
+                cf_token_pos++;
+                expect_tok(TOK_RBRACK, "']' after assembly operand name");
+            }
             CfStr constraint = asm_string();
             expect_tok(TOK_LPAREN, "'(' before assembly operand");
+            const char *c = constraint.ptr;
+            size_t clen = constraint.len;
+            bool plus = false;
+            while (clen && (*c == '=' || *c == '&' || *c == '+')) {
+                if (*c == '+') plus = true;
+                c++;
+                clen--;
+            }
+            bool has_r = false, has_l = false, has_m = false;
+            for (size_t i = 0; i < clen; i++) {
+                if (c[i] == 'r' || c[i] == 'q') has_r = true;
+                else if (c[i] == 'l') has_l = true;
+                else if (c[i] == 'm') has_m = true;
+                else if (c[i] == 'g') { has_r = true; has_m = true; }
+            }
+            X86AsmOperand *op = &ops[count];
+            op->name = name;
+            op->constraint = constraint;
+            op->reg = 0xFF;
+            op->addr_wire = WIRE_NONE;
+            op->wire = WIRE_NONE;
+            op->tie = -1;
+            op->flag_cc = -1;
             if (output) {
-                if (count == X86_ASM_MAX_OPERANDS) cf_die((int)cur_line(), "too many inline assembly operands");
                 LVal target = synth_operand_lvalue();
                 if (target.kind == LV_NONE || target.kind == LV_BITFIELD)
-                    cf_die((int)cur_line(), "assembly output requires a writable lvalue");
-                ops[count].output = true;
-                ops[count].target = target;
-                ops[count].type = target.type;
-                ops[count].reg = 0xFF;
-                /* A read-modify-write ("+") constraint also supplies an input:
-                 * capture its current value now, before any later stage can
-                 * overwrite the register it lands in. */
-                if (constraint.len && constraint.ptr[0] == '+') {
-                    ExprVal cur = lval_to_rval(target);
-                    ops[count].wire = cur.wire;
-                    ops[count].also_input = true;
+                    x86_asm_fail("assembly output requires a writable lvalue");
+                op->output = true;
+                op->target = target;
+                op->type = target.type;
+                if (plus) {
+                    op->also_input = true;
+                    /* A "+m" memory operand keeps the value in memory; any
+                     * register constraint ("+D", "+c", "+r") needs the current
+                     * value staged into its register, even when the lvalue
+                     * itself is stack-resident. */
+                    if (!(has_m && !has_r && !has_l))
+                        op->wire = lval_to_rval(target).wire;
                 }
-                /* "=a" / "=b" / "=c" / "=d" / "=S" / "=D" / "=r" / "=&r" */
-                const char *c = constraint.len ? constraint.ptr : "";
-                bool also_input = false;
-                for (const char *p = constraint.ptr; p < constraint.ptr + constraint.len; p++)
-                    if (*p == '+') also_input = true;
-                while (*c == '=' || *c == '&' || *c == '+') c++;
-                if (!strcmp(c, "a")) { ops[count].reg = 0; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "b")) { ops[count].reg = 3; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "c")) { ops[count].reg = 1; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "d")) { ops[count].reg = 2; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "S")) { ops[count].reg = 6; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "D")) { ops[count].reg = 7; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "r") || !strcmp(c, "g")) { ops[count].reg = 0xFF; }
-                else cf_die((int)cur_line(), "unsupported IA-32 assembly output constraint '%.*s'", CF_STR_FMT(constraint));
-                ops[count].also_input = also_input;
+                if (clen >= 3 && c[0] == '@' && c[1] == 'c' && c[2] == 'c') {
+                    /* GCC flag output: operand receives the condition code
+                     * via a setcc emitted after the template. */
+                    op->flag_cc = x86_flag_cc_index(c + 3, clen - 3);
+                    if (op->flag_cc < 0)
+                        x86_asm_fail("unsupported IA-32 assembly output constraint '%.*s'",
+                               CF_STR_FMT(constraint));
+                } else if (clen == 1 && strchr("abcdSD", c[0])) {
+                    op->reg = (uint8_t)(c[0] == 'a' ? 0 : c[0] == 'b' ? 3 : c[0] == 'c' ? 1
+                                       : c[0] == 'd' ? 2 : c[0] == 'S' ? 6 : 7);
+                    op->fixed_reg = true;
+                } else if (has_m && !has_r && !has_l) {
+                    op->is_mem = true;
+                } else if (clen > 0 && strspn(c, "abcdSDqrlgm") == clen) {
+                    /* register constraint ("r", "q", "rm", "g", "bdS", ...) */
+                } else {
+                    x86_asm_fail("unsupported IA-32 assembly output constraint '%.*s'",
+                           CF_STR_FMT(constraint));
+                }
             } else {
-                if (count == X86_ASM_MAX_OPERANDS) cf_die((int)cur_line(), "too many inline assembly operands");
-                ExprVal input = synth_expr();
-                ops[count].output = false;
-                ops[count].wire = input.wire;
-                ops[count].type = input.type;
-                ops[count].reg = 0xFF;
-                const char *c = constraint.len ? constraint.ptr : "";
-                if (!strncmp(c, "Nd", 2) || !strcmp(c, "d")) {
-                    /* Port: the dx form is always encodable. */
-                    ops[count].reg = 2; ops[count].fixed_reg = true;
-                } else if (!strcmp(c, "a")) { ops[count].reg = 0; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "b")) { ops[count].reg = 3; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "c")) { ops[count].reg = 1; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "S")) { ops[count].reg = 6; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "D")) { ops[count].reg = 7; ops[count].fixed_reg = true; }
-                else if (!strcmp(c, "r") || !strcmp(c, "g")) { ops[count].reg = 0xFF; }
-                else if (!strcmp(c, "m") || !strcmp(c, "i") || !strcmp(c, "n") ||
-                         !strcmp(c, "I") || !strcmp(c, "J") || !strcmp(c, "K") || !strcmp(c, "L")) { ops[count].reg = 0xFF; }
-                else cf_die((int)cur_line(), "unsupported IA-32 assembly input constraint '%.*s'", CF_STR_FMT(constraint));
+                bool mem_only = has_m && !has_r && !has_l;
+                if (has_m) {
+                    uint32_t saved_pos = cf_token_pos;
+                    uint32_t saved_nodes = g_cf.node_count;
+                    LVal lv = synth_operand_lvalue();
+                    if (lv.kind == LV_MEM) {
+                        op->addr_wire = synth_lvalue_address(lv);
+                        op->wire = mem_only ? op->addr_wire : lval_to_rval(lv).wire;
+                        op->type = lv.type;
+                    } else {
+                        cf_token_pos = saved_pos;
+                        g_cf.node_count = saved_nodes;
+                        if (mem_only)
+                            x86_asm_fail(
+                                   "memory assembly constraint requires an addressable operand");
+                        ExprVal input = synth_expr();
+                        op->wire = input.wire;
+                        op->type = input.type;
+                    }
+                } else {
+                    ExprVal input = synth_expr();
+                    op->wire = input.wire;
+                    op->type = input.type;
+                }
+                op->output = false;
+                if (clen == 1 && c[0] >= '0' && c[0] <= '9') {
+                    unsigned t = (unsigned)(c[0] - '0');
+                    if (t >= count)
+                        x86_asm_fail("assembly matching constraint refers to operand %u", t);
+                    op->tie = (int)t;
+                } else if ((clen == 2 && c[0] == 'N' && c[1] == 'd') || (clen == 1 && c[0] == 'd')) {
+                    op->reg = 2;
+                    op->fixed_reg = true;
+                } else if (clen == 1 && strchr("abcSD", c[0])) {
+                    op->reg = (uint8_t)(c[0] == 'a' ? 0 : c[0] == 'b' ? 3 : c[0] == 'c' ? 1
+                                       : c[0] == 'S' ? 6 : 7);
+                    op->fixed_reg = true;
+                } else if (clen == 1 && (c[0] == 'i' || c[0] == 'n' ||
+                                        c[0] == 'I' || c[0] == 'J' || c[0] == 'K' || c[0] == 'L')) {
+                    op->is_imm = true;
+                } else if (has_m && !has_r && !has_l && !strchr(c, 'g')) {
+                    op->is_mem = true;
+                } else if (clen > 0 && strspn(c, "abcdSDqrlgmIJKLni") == clen) {
+                    /* register (or memory after the paren prescan below) */
+                } else {
+                    x86_asm_fail("unsupported IA-32 assembly input constraint '%.*s'",
+                           CF_STR_FMT(constraint));
+                }
             }
             expect_tok(TOK_RPAREN, "')' after assembly operand");
             count++;
             if (peek_kind() != TOK_COMMA) break;
             cf_token_pos++;
-            if (peek_kind() != TOK_STR)
-                cf_die((int)cur_line(), "expected an assembly operand constraint after ','");
+            if (peek_kind() != TOK_STR && peek_kind() != TOK_LBRACK)
+                x86_asm_fail("expected an assembly operand constraint after ','");
         }
     }
     if (peek_kind() == TOK_COLON) {
@@ -1105,11 +1230,6 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
             for (;;) {
                 CfStr clobber = asm_string();
                 if (cf_str_eq(clobber, CF_STR_LIT("memory"))) memory_clobber = true;
-                else if (cf_str_eq(clobber, CF_STR_LIT("cc"))) { /* flags: already a barrier */ }
-                else {
-                    /* Explicit register clobber ("ax", "eax", ...): the block is
-                     * already a full barrier, so nothing more is required. */
-                }
                 if (peek_kind() != TOK_COMMA) break;
                 cf_token_pos++;
                 if (peek_kind() != TOK_STR) break;
@@ -1118,66 +1238,170 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
     }
     expect_tok(TOK_RPAREN, "')' after inline assembly");
 
-    /* Assign the unconstrained operands physical registers.  eax/ecx/edx are
-     * emitter scratch and can never hold a live value, so they are free; the
-     * Flop registers ebx/esi/edi are free too once flops are flushed. */
+    /* "rm" operands used parenthesized in the template are memory. */
+    for (unsigned i = 0; i < count; i++) {
+        X86AsmOperand *op = &ops[i];
+        if (op->is_mem || op->is_imm || op->fixed_reg) continue;
+        const char *c = op->constraint.ptr;
+        size_t clen = op->constraint.len;
+        while (clen && (*c == '=' || *c == '&' || *c == '+')) { c++; clen--; }
+        bool has_m = false;
+        for (size_t k = 0; k < clen; k++) if (c[k] == 'm' || c[k] == 'g') has_m = true;
+        if (has_m && x86_template_uses_paren(text, i, op->name)) {
+            if (op->output) {
+                if (op->target.kind != LV_MEM)
+                    x86_asm_fail("memory assembly constraint '%.*s' on a register local in '%s'", CF_STR_FMT(op->constraint), s_cur_core ? s_cur_core->name : "?");
+            } else if (op->addr_wire == WIRE_NONE) {
+                x86_asm_fail("memory assembly constraint requires an lvalue operand");
+            }
+            op->is_mem = true;
+        }
+    }
+
+    /* Assign physical registers: fixed first, then ties, then the pool. */
     bool used[8] = { false };
-    used[4] = used[5] = true; /* esp, ebp */
+    used[4] = used[5] = true;   /* esp, ebp */
     for (unsigned i = 0; i < count; i++)
         if (ops[i].fixed_reg) used[ops[i].reg] = true;
-    static const uint8_t order[8] = { 0, 1, 2, 3, 6, 7, 4, 5 };
+    static const uint8_t order[6] = { 0, 1, 2, 3, 6, 7 };
     for (unsigned i = 0; i < count; i++) {
-        if (ops[i].reg != 0xFF) continue;
+        X86AsmOperand *op = &ops[i];
+        if (op->reg != 0xFF || op->tie >= 0) continue;
+        bool prefer_low = op->output && (op->flag_cc >= 0 || cf_type_size(op->type) == 1);
+        int ntry = prefer_low ? 4 : 6;
         bool assigned = false;
-        for (unsigned k = 0; k < 8; k++) {
-            uint8_t r = order[k];
-            if (used[r]) continue;
-            ops[i].reg = r;
-            used[r] = true;
-            assigned = true;
-            break;
+        for (int pass = 0; pass < 2 && !assigned; pass++) {
+            int lim = pass == 0 ? ntry : 6;
+            int start = pass == 0 ? 0 : ntry;
+            for (int k = start; k < lim; k++) {
+                uint8_t r = order[k];
+                if (used[r]) continue;
+                op->reg = r;
+                used[r] = true;
+                assigned = true;
+                break;
+            }
         }
-        if (!assigned) cf_die((int)cur_line(), "IA-32 inline assembly needs more registers than are available");
-        ops[i].arg.kind = X86A_REG;
-        ops[i].arg.reg = ops[i].reg;
-        ops[i].arg.size = 0;
-        ops[i].arg.cr = false;
+        if (!assigned)
+            x86_asm_fail("IA-32 inline assembly needs more registers than are available");
+    }
+    for (unsigned i = 0; i < count; i++) {
+        X86AsmOperand *op = &ops[i];
+        if (op->tie < 0) continue;
+        op->reg = ops[op->tie].reg;
+        if (op->reg == 0xFF)
+            x86_asm_fail("assembly matching constraint operand has no register");
+    }
+    for (unsigned i = 0; i < count; i++) {
+        X86AsmOperand *op = &ops[i];
+        if (op->is_mem) {
+            op->arg.kind = X86A_MEM;
+            op->arg.reg = op->reg;
+            op->arg.size = 0;
+        } else {
+            op->arg.kind = X86A_REG;
+            op->arg.reg = op->reg;
+            op->arg.size = 0;
+            op->arg.cr = false;
+        }
     }
 
     flush_and_invalidate_flops();
 
-    /* Stage inputs, including read-modify-write ("+") outputs whose incoming
-     * value the template reads (rep movsl's "+D"/"+S"/"+c").  Every input is
-     * first parked in its own frame temp: a stage into a fixed register must
-     * not clobber a value another operand still needs from that register. */
-    uint16_t staged[MAX_LOCALS < 64 ? MAX_LOCALS : X86_ASM_MAX_OPERANDS];
-    if (count > sizeof(staged) / sizeof(staged[0]))
-        cf_die((int)cur_line(), "too many inline assembly operands");
+    /* Park every needed value (or memory operand address) in its own frame
+     * temp before any physical register is overwritten. */
+    uint16_t staged[X86_ASM_MAX_OPERANDS];
+    for (unsigned i = 0; i < count; i++) staged[i] = WIRE_NONE;
     for (unsigned i = 0; i < count; i++) {
-        if (ops[i].output && !ops[i].also_input) continue;
+        X86AsmOperand *op = &ops[i];
+        uint16_t val = WIRE_NONE;
+        if (op->is_mem) {
+            if (op->output) {
+                if (op->target.kind != LV_MEM)
+                    x86_asm_fail("memory assembly constraint '%.*s' on a register local in '%s'", CF_STR_FMT(op->constraint), s_cur_core ? s_cur_core->name : "?");
+                val = synth_lvalue_address(op->target);
+            } else {
+                val = op->addr_wire;
+            }
+        } else if (op->output) {
+            if (op->also_input) val = op->wire;
+            else continue;
+        } else {
+            val = op->wire;
+        }
+        if (val == WIRE_NONE)
+            x86_asm_fail("missing value for inline assembly operand %u (constraint '%.*s')",
+                          i, CF_STR_FMT(op->constraint));
         int32_t off = (int32_t)reserve_local_storage(make_type(TY_U32), 0);
         uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
         LVal tmp = { LV_MEM, 0, addr, WIRE_NONE, 0, 0, make_type(TY_U32) };
-        emit_mem_store(tmp, ops[i].wire);
+        emit_mem_store(tmp, val);
         staged[i] = emit_mem_load(tmp);
     }
-    /* Last operand first: a stage into a fixed register must not clobber a
-     * wire whose home that fixed register already holds (e.g. rep movsl's
-     * "+c" counter vs the "+D" destination). */
+    /* Last operand first for read-modify-write outputs so a stage into a
+     * fixed register cannot clobber a value another operand still needs. */
     for (unsigned k = count; k-- > 0;) {
-        if (!ops[k].output || !ops[k].also_input) continue;
+        if (!ops[k].output || !ops[k].also_input || ops[k].is_mem) continue;
         emit_node(OP_X86_ASM_STAGE, 0, 0, staged[k], WIRE_NONE, WIRE_NONE, (int32_t)ops[k].reg);
     }
     for (unsigned i = 0; i < count; i++) {
-        if (ops[i].output) continue;
+        if (ops[i].output && !ops[i].is_mem) continue;   /* plain outputs need no staging */
+        if (ops[i].output && ops[i].also_input && !ops[i].is_mem) continue; /* done above */
+        if (staged[i] == WIRE_NONE) continue;
         emit_node(OP_X86_ASM_STAGE, 0, 0, staged[i], WIRE_NONE, WIRE_NONE, (int32_t)ops[i].reg);
     }
 
-    /* Encode and emit each statement. */
+    /* Encode statements into one buffer so numeric labels can be resolved. */
+    typedef struct { unsigned char *data; uint32_t len, cap; } X86AsmBytes;
+    X86AsmBytes code = {0};
+    typedef struct { int number; uint32_t pos; } X86LblDef;
+    X86LblDef *ldefs = NULL;
+    int n_ldefs = 0, cap_ldefs = 0;
+    typedef struct { int number; int dir; uint32_t field; int width; } X86LblRef;
+    X86LblRef *lrefs = NULL;
+    int n_lrefs = 0, cap_lrefs = 0;
+    #define X86B_PUT(src_, len_) do { \
+        uint32_t _n = (uint32_t)(len_); \
+        if (code.len + _n > code.cap) { \
+            uint32_t _nc = code.cap ? code.cap * 2 : 128; \
+            while (_nc < code.len + _n) _nc *= 2; \
+            code.data = realloc(code.data, _nc); \
+            if (!code.data) x86_asm_fail("out of memory in IA-32 inline asm"); \
+            code.cap = _nc; \
+        } \
+        memcpy(code.data + code.len, (src_), _n); \
+        code.len += _n; \
+    } while (0)
+
     for (CfStr rest = text; rest.len; ) {
         CfStr statement = asm_statement(&rest);
         if (!statement.len) continue;
-        if (statement.ptr[0] == '#') continue;   /* assembler comment line */
+        asm_skip_space(&statement);
+        if (!statement.len) continue;
+        if (statement.ptr[0] == '#') continue;
+
+        /* numeric local label definition: `1:` (maybe followed by more) */
+        if (statement.len >= 2 && statement.ptr[0] >= '0' && statement.ptr[0] <= '9') {
+            size_t d = 0;
+            while (d < statement.len && statement.ptr[d] >= '0' && statement.ptr[d] <= '9') d++;
+            if (d < statement.len && statement.ptr[d] == ':') {
+                int num = 0;
+                for (size_t k = 0; k < d; k++) num = num * 10 + (statement.ptr[k] - '0');
+                if (n_ldefs == cap_ldefs) {
+                    cap_ldefs = cap_ldefs ? cap_ldefs * 2 : 16;
+                    ldefs = realloc(ldefs, (size_t)cap_ldefs * sizeof(*ldefs));
+                    if (!ldefs) x86_asm_fail("out of memory in IA-32 inline asm");
+                }
+                ldefs[n_ldefs].number = num;
+                ldefs[n_ldefs].pos = code.len;
+                n_ldefs++;
+                statement.ptr += d + 1;
+                statement.len -= d + 1;
+                statement = asm_trim(statement);
+                if (!statement.len) continue;
+            }
+        }
+
         size_t len = 0;
         while (len < statement.len && !asm_space(statement.ptr[len])) len++;
         CfStr mnemonic = cf_str(statement.ptr, len);
@@ -1185,9 +1409,7 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
         asm_skip_space(&operand_text);
         uint8_t size = x86_asm_size(mnemonic);
 
-        /* Assembler directives that only steer layout (`reboot.c`'s
-         * `.rept 64 / hlt / .endr` fault handler) are ignored: emitting the
-         * body once keeps the semantics and the code stays a halt loop. */
+        /* layout-only directives: ignore */
         if (mnemonic.len && mnemonic.ptr[0] == '.' &&
             (cf_str_eq(mnemonic, CF_STR_LIT(".rept")) ||
              cf_str_eq(mnemonic, CF_STR_LIT(".endr")) ||
@@ -1196,14 +1418,12 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
              cf_str_eq(mnemonic, CF_STR_LIT(".p2align"))))
             continue;
 
-        /* `rep` and `lock` prefixes: emit the prefix byte, then the rest. */
         uint8_t seg_prefix = cf_str_eq(mnemonic, CF_STR_LIT("cs")) ? 0x2E
             : cf_str_eq(mnemonic, CF_STR_LIT("ss")) ? 0x36
             : cf_str_eq(mnemonic, CF_STR_LIT("ds")) ? 0x3E
             : cf_str_eq(mnemonic, CF_STR_LIT("es")) ? 0x26
             : cf_str_eq(mnemonic, CF_STR_LIT("fs")) ? 0x64
             : cf_str_eq(mnemonic, CF_STR_LIT("gs")) ? 0x65 : 0;
-        /* rep/repe/repz = F3, repne/repnz = F2 (GAS aliases) */
         bool rep_prefix = cf_str_eq(mnemonic, CF_STR_LIT("rep")) ||
                           cf_str_eq(mnemonic, CF_STR_LIT("repe")) ||
                           cf_str_eq(mnemonic, CF_STR_LIT("repz")) ||
@@ -1214,10 +1434,10 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
                 : (cf_str_eq(mnemonic, CF_STR_LIT("repne")) ||
                    cf_str_eq(mnemonic, CF_STR_LIT("repnz"))) ? 0xF2
                 : rep_prefix ? 0xF3 : 0xF0;
-            emit_node(OP_ASM_BYTES, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                      (int32_t)cf_store_literal(&prefix, 1));
-            /* reparse the remainder as the next statement */
+            X86B_PUT(&prefix, 1);
+            /* reparse the remainder */
             statement = asm_trim(operand_text);
+            if (!statement.len) continue;
             len = 0;
             while (len < statement.len && !asm_space(statement.ptr[len])) len++;
             mnemonic = cf_str(statement.ptr, len);
@@ -1229,14 +1449,15 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
         X86AsmArg args[4];
         unsigned nargs = 0;
         while (operand_text.len) {
-            if (nargs == 4) cf_die((int)cur_line(), "too many operands in one IA-32 assembly instruction");
+            if (nargs == 4)
+                x86_asm_fail("too many operands in one IA-32 assembly instruction");
             CfStr one = operand_text;
             const char *comma = memchr(one.ptr, ',', one.len);
             size_t take = comma ? (size_t)(comma - one.ptr) : one.len;
             one.len = take;
             one = asm_trim(one);
             if (!x86_asm_operand(&one, (const X86AsmOperand *)ops, count, size, false, &args[nargs]))
-                cf_die((int)cur_line(), "unsupported IA-32 assembly operand '%.*s'",
+                x86_asm_fail("unsupported IA-32 assembly operand '%.*s'",
                        CF_STR_FMT(one));
             nargs++;
             operand_text.ptr += take;
@@ -1245,17 +1466,104 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
         }
 
         X86AsmInsn insn;
-        if (!cf_x86_asm_encode(mnemonic, args, nargs, &insn))
-            cf_die((int)cur_line(), "unsupported IA-32 assembly instruction '%.*s'", CF_STR_FMT(statement));
-        if (insn.len) {
-            uint32_t off = cf_store_literal(insn.bytes, insn.len);
-            emit_node(OP_ASM_BYTES, 0, insn.len, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        bool asm_ok = g_cf.code16gcc
+            ? cf_x86_asm_encode16(mnemonic, args, nargs, &insn)
+            : cf_x86_asm_encode(mnemonic, args, nargs, &insn);
+        if (!asm_ok)
+            x86_asm_fail("unsupported IA-32 assembly instruction '%.*s'",
+                    CF_STR_FMT(statement));
+        for (unsigned ai = 0; ai < nargs; ai++) {
+            X86AsmArg *a = &args[ai];
+            if (a->kind == X86A_IRLABEL)
+                x86_asm_fail("unsupported C label reference in IA-32 inline assembly");
+            if (a->kind == X86A_LABEL && a->sym.len)
+                x86_asm_fail("named labels inside IA-32 inline assembly are not supported");
+            if (a->kind == X86A_LABEL && !a->sym.len) {
+                if (n_lrefs == cap_lrefs) {
+                    cap_lrefs = cap_lrefs ? cap_lrefs * 2 : 16;
+                    lrefs = realloc(lrefs, (size_t)cap_lrefs * sizeof(*lrefs));
+                    if (!lrefs) x86_asm_fail("out of memory in IA-32 inline asm");
+                }
+                lrefs[n_lrefs].number = (int)a->imm64;
+                lrefs[n_lrefs].dir = (int)a->imm;
+                lrefs[n_lrefs].field = code.len + insn.reloc_off;
+                lrefs[n_lrefs].width = insn.reloc_width ? insn.reloc_width : 4;
+                n_lrefs++;
+            } else if (a->kind == X86A_MEM && a->sym.len) {
+                x86_asm_fail("symbolic memory operand in IA-32 inline assembly");
+            }
+        }
+        if (insn.reloc_kind != X86_RELOC_NONE && n_lrefs == 0)
+            x86_asm_fail("unsupported relocation in IA-32 inline assembly statement '%.*s'",
+                    CF_STR_FMT(statement));
+        X86B_PUT(insn.bytes, insn.len);
+    }
+    /* Resolve numeric local label references. */
+    for (int i = 0; i < n_lrefs; i++) {
+        X86LblRef *lr = &lrefs[i];
+        uint32_t best = UINT32_MAX;
+        int found = 0;
+        for (int k = 0; k < n_ldefs; k++) {
+            if (ldefs[k].number != lr->number) continue;
+            if (lr->dir > 0) {
+                if (ldefs[k].pos >= lr->field + (uint32_t)lr->width &&
+                    (!found || ldefs[k].pos < best)) { best = ldefs[k].pos; found = 1; }
+            } else {
+                if (ldefs[k].pos <= lr->field && (!found || ldefs[k].pos > best)) {
+                    best = ldefs[k].pos; found = 1;
+                }
+            }
+        }
+        if (!found)
+            x86_asm_fail("undefined local label %d%c in IA-32 inline assembly",
+                    lr->number, lr->dir > 0 ? 'f' : 'b');
+        int64_t delta = (int64_t)best - (int64_t)(lr->field + (uint32_t)lr->width);
+        if (lr->width == 4) {
+            uint32_t v = (uint32_t)(int32_t)delta;
+            memcpy(code.data + lr->field, &v, 4);
+        } else if (lr->width == 2) {
+            uint16_t v = (uint16_t)(int16_t)delta;
+            memcpy(code.data + lr->field, &v, 2);
+        } else if (lr->width == 1) {
+            code.data[lr->field] = (uint8_t)(int8_t)delta;
         }
     }
+    free(ldefs);
+    free(lrefs);
 
-    /* Store outputs back to their frame homes, then reload everything. */
+    /* Flag outputs ("=@cc<cond>"): setcc right after the template. */
     for (unsigned i = 0; i < count; i++) {
-        if (!ops[i].output) continue;
+        X86AsmOperand *op = &ops[i];
+        if (!op->output || op->flag_cc < 0) continue;
+        static const char *const cc_names[] = {
+            "o", "no", "b", "ae", "e", "ne", "be", "a",
+            "s", "ns", "p", "np", "l", "ge", "le", "g",
+        };
+        char mnem[8];
+        snprintf(mnem, sizeof(mnem), "set%s", cc_names[op->flag_cc]);
+        X86AsmArg sarg;
+        memset(&sarg, 0, sizeof(sarg));
+        sarg.kind = X86A_REG;
+        sarg.reg = op->reg;
+        sarg.size = 1;
+        X86AsmInsn sinsn;
+        bool sok = g_cf.code16gcc
+            ? cf_x86_asm_encode16(cf_str_cstr(mnem), &sarg, 1, &sinsn)
+            : cf_x86_asm_encode(cf_str_cstr(mnem), &sarg, 1, &sinsn);
+        if (!sok) x86_asm_fail("unsupported flag-output condition code");
+        X86B_PUT(sinsn.bytes, sinsn.len);
+    }
+    if (code.len) {
+        uint32_t off = cf_store_literal(code.data, code.len);
+        emit_node(OP_ASM_BYTES, 0, code.len, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+    }
+    free(code.data);
+    #undef X86B_PUT
+
+    /* Store register outputs back to their frame homes; memory outputs are
+     * already in place. */
+    for (unsigned i = 0; i < count; i++) {
+        if (!ops[i].output || ops[i].is_mem) continue;
         int32_t off = (int32_t)reserve_local_storage(make_type(TY_U32), 0);
         emit_node(OP_X86_ASM_STORE, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
         g_cf.nodes[g_cf.node_count - 1].aux = ops[i].reg;
@@ -1267,6 +1575,9 @@ static void synth_x86_asm(CfStr text, bool is_volatile) {
     }
     if (is_volatile || memory_clobber) asm_emit_barrier(WIRE_NONE);
     flush_and_invalidate_flops();
+    free(clean);
+    s_x86_asm_soft = saved_soft;
+    memcpy(&s_x86_asm_jmp, &saved_jmp, sizeof(jmp_buf));
 }
 
 /* Does the template use operand idx/name inside parentheses (callers who
@@ -2038,7 +2349,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
         for (size_t k = 0; k < clen; k++) if (c[k] == 'm' || c[k] == 'g') has_m = true;
         if (has_m && x86_template_uses_paren(text, i, op->name)) {
             if (op->output && op->target.kind == LV_FLOP)
-                cf_die((int)cur_line(), "memory assembly constraint on a register local");
+                cf_die((int)cur_line(), "memory assembly constraint '%.*s' on a register local in '%s'", CF_STR_FMT(op->constraint), s_cur_core ? s_cur_core->name : "?");
             if (!op->output && op->addr_wire == WIRE_NONE)
                 cf_die((int)cur_line(), "memory assembly constraint requires an lvalue operand");
             op->is_mem = true;
