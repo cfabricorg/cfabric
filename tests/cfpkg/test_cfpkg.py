@@ -492,6 +492,30 @@ def _elf_rela_types(path):
     return types
 
 
+def test_repro_date_macros():
+    # __DATE__/__TIME__ are deterministic: SOURCE_DATE_EPOCH formatted
+    # in UTC when set (invalid values fall back to the epoch).
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "date.c"
+        src.write_text(
+            '#include <stdio.h>\n'
+            'int main(void){ printf("%s %s\\n", __DATE__, __TIME__); return 0; }\n')
+        for env, expect in (({}, "Jan 01 1970 00:00:00"),
+                            ({"SOURCE_DATE_EPOCH": "1700000000"}, "Nov 14 2023 22:13:20"),
+                            ({"SOURCE_DATE_EPOCH": "bogus"}, "Jan 01 1970 00:00:00")):
+            exe = td / "date"
+            run_env = dict(os.environ)
+            run_env.pop("SOURCE_DATE_EPOCH", None)
+            run_env.update(env)
+            res = subprocess.run([str(CFABRIC), "--exe", str(src), "-o", str(exe)],
+                                 capture_output=True, text=True, env=run_env)
+            assert res.returncode == 0, res.stderr
+            out = subprocess.run([str(exe)], capture_output=True, text=True)
+            assert out.returncode == 0, out.stderr
+            assert out.stdout.strip() == expect, (env, out.stdout)
+
+
 def test_pie_absolute_fold_and_regparm():
     # `&sym +/- const` folds to an absolute materialization (movabs +
     # R_X86_64_64) for absolute-linked early-boot code, but must stay
@@ -5706,6 +5730,7 @@ def main():
         test_pie_absolute_fold_and_regparm,
         test_code16_assembler,
         test_asm_altinstr_and_encodings,
+        test_repro_date_macros,
         test_watch_providers,
         test_build_watch,
         test_watch_build_script_input,

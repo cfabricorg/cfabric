@@ -287,6 +287,14 @@ Implemented so far (Phase 1 + tools):
   space-blanked special-member header and trailing-newline
   terminator, mode fields `0`/`644`). Byte-identical to
   `ar rcsD` on tested archives including long member names.
+* Reproducible builds: utsversion/compile.h stamps are pinned by
+  default (build `#1`, epoch date, `cfabric@reproducible`) instead of
+  incrementing `.version`/wall-clock time. Standard kbuild env vars
+  override: `KBUILD_BUILD_TIMESTAMP` (verbatim date string),
+  `SOURCE_DATE_EPOCH` (UTC date derived from it; also honored by
+  cfabric's `__DATE__`/`__TIME__`), `KBUILD_BUILD_VERSION`,
+  `KBUILD_BUILD_USER`, `KBUILD_BUILD_HOST`. Two clean builds of the
+  same tree produce byte-identical objects, `vmlinux` and `bzImage`.
 * `cfpkg kernel tool objcopy-binary <in> <out> [section...]` —
   ELF32/ELF64 little-endian `objcopy -O binary`: PT_LOAD segments
   laid out by `p_paddr` with zero-filled gaps, or named sections
