@@ -285,7 +285,7 @@ void sw_isolated_args(SwiftParser *p, SwFunc *m, char labels[16][48], SwVal *arg
     sw_contextual_args(p, args, n, line, labels, m, m, &g->param_labels, 1, g, NULL);
 }
 
-static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
+void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                             int line, char labels[16][48]) {
     sw_contextual_args(p, args, out_n, line, labels, NULL, NULL, NULL, 0, NULL, NULL);
 }

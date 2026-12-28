@@ -1051,6 +1051,7 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs, int line);
 void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args, unsigned nargs, int line, int *types);
 SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args, unsigned nargs, int line);
 int sw_precedence(const char *op);
+void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line, char labels[16][48]);
 void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line);
 SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m, uint16_t self_wire, int line);

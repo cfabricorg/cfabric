@@ -625,6 +625,12 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         memset(cd, 0, sizeof(*cd));
         snprintf(cd->name, sizeof(cd->name), "%s", tname);
         cd->type_id = sw_type_intern(p, SW_T_CLASS, idx, 0);
+        /* Class references have a fixed layout. Publish identity before
+         * substituting the class's own name into field and init signatures. */
+        p->gen_type_inst_tpl[iid] = tpl;
+        p->gen_type_inst_nargs[iid] = nargs;
+        memcpy(p->gen_type_inst_args[iid], args, nargs * sizeof(*args));
+        p->gen_type_inst_type[iid] = cd->type_id;
         cd->nproto = gt->nproto;
         for (int i = 0; i < gt->nproto; i++) cd->protos[i] = gt->protos[i];
         cd->from_generic = 1;
@@ -1033,7 +1039,22 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
                                         int explicit_tid, int line) {
     SwVal args[64];
     unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, line);
+    char labels[16][48] = {0};
+    sw_labeled_args(p, args, &nargs, line, labels);
+    SwGenMethod *chosen = &gt->init;
+    int overload = -1;
+    if (gt->has_init && !gt->init.is_generic) {
+        for (int i = -1; i < gt->nmethods; i++) {
+            SwGenMethod *candidate = i < 0 ? &gt->init : &gt->methods[i];
+            if (strcmp(candidate->name, "init") || candidate->nparams != (int)nargs) continue;
+            unsigned j = 0;
+            while (j < nargs && !strcmp(candidate->labels[j], labels[j])) j++;
+            if (j == nargs) { chosen = candidate; overload = i; break; }
+        }
+        if (overload < 0 && chosen->nparams == (int)nargs)
+            for (unsigned j = 0; j < nargs; j++)
+                if (strcmp(chosen->labels[j], labels[j])) sw_die(line, "incorrect initializer label for '%s'", gt->name);
+    }
     int tid = explicit_tid;
     if (tid < 0) {
         if (!gt->has_init) {
@@ -1045,8 +1066,8 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
         int types[SW_MAX_GEN_PARAMS];
         int bound[SW_MAX_GEN_PARAMS];
         for (int k = 0; k < SW_MAX_GEN_PARAMS; k++) { types[k] = 0; bound[k] = 0; }
-        if (gt->init.is_generic) {
-            SwGeneric *tg = &p->generics[gt->init.gen_index];
+        if (chosen->is_generic) {
+            SwGeneric *tg = &p->generics[chosen->gen_index];
             if ((int)nargs != tg->nparams)
                 sw_die(line, "class '%s' init expects %d arguments, got %u",
                        gt->name, tg->nparams, nargs);
@@ -1064,11 +1085,11 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
             sw_check_generic_equalities(p, "init", tg->neq, tg->eq_lhs,
                                         tg->eq_rhs, types, tg->ntypes, line);
         } else {
-            if ((int)nargs != gt->init.nparams)
+            if ((int)nargs != chosen->nparams)
                 sw_die(line, "class '%s' init expects %d arguments, got %u",
-                       gt->name, gt->init.nparams, nargs);
+                       gt->name, chosen->nparams, nargs);
             for (unsigned i = 0; i < nargs; i++)
-                sw_infer_bind(p, gt->init.ptypes[i], args[i].type, bound, types,
+                sw_infer_bind(p, chosen->ptypes[i], args[i].type, bound, types,
                               gt->ntypes, gt->tnames, gt->name, line);
             for (int k = 0; k < gt->ntypes; k++)
                 if (!bound[k])
@@ -1079,7 +1100,7 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt,
         tid = sw_instantiate_generic_type(p, gt, types, gt->ntypes, line);
     }
     SwClass *cd = &p->classes[p->types[tid].ref];
-    SwFunc *init = cd->has_init ? &cd->init : NULL;
+    SwFunc *init = overload >= 0 ? &cd->methods[overload] : cd->has_init ? &cd->init : NULL;
     if (init && init->is_generic)
         init = sw_generic_instantiate(p, &p->generics[init->gen_index],
                                       args, nargs, line);
@@ -1548,30 +1569,29 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
         if (gt->kind == 3 && p->lex.t.kind == SW_ID &&
             !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
-            if (gt->has_init)
-                sw_die(iline, "duplicate init in generic class '%s'", gt->name);
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                if (gt->has_init) sw_die(iline, "overloaded generic initializer templates are unsupported");
                 sw_declare_generic_init_template(p, gt, &gt->init, iline);
                 gt->has_init = 1;
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            p->inout_allowed = 0;
-            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
-            if (ret_type != 0)
-                sw_die(iline, "init cannot declare a return type");
-            SwGenMethod *gm = &gt->init;
+            if (gt->has_init && (gt->init.is_generic || gt->nmethods == SW_MAX_METHODS))
+                sw_die(iline, "cannot add initializer to generic class '%s'", gt->name);
+            SwGenMethod *gm = gt->has_init ? &gt->methods[gt->nmethods] : &gt->init;
             memset(gm, 0, sizeof(*gm));
-            snprintf(gm->name, sizeof(gm->name), "init");
+            strcpy(gm->name, "init");
             gm->line = iline;
-            gm->nparams = (int)nparams;
-            for (unsigned i = 0; i < nparams; i++) {
-                snprintf(gm->pnames[i], sizeof(gm->pnames[0]), "%s", params[i]);
-                gm->ptypes[i] = ptypes[i];
+            sw_template_signature(p, gm, iline);
+            if (gm->has_result) sw_die(iline, "init cannot declare a return type");
+            if (gt->has_init) {
+                for (int i = -1; i < gt->nmethods; i++) {
+                    SwGenMethod *other = i < 0 ? &gt->init : &gt->methods[i];
+                    if (!strcmp(other->name, "init") && other->nparams == gm->nparams &&
+                        !memcmp(other->labels, gm->labels, gm->nparams * sizeof(gm->labels[0])))
+                        sw_die(iline, "duplicate init in generic class '%s'", gt->name);
+                }
+                gt->nmethods++;
             }
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
             gm->body_pos = body.pos;

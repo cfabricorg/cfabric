@@ -1648,6 +1648,12 @@ int sw_parse_base_type(SwiftParser *p) {
                 t = dependent ? sw_type_intern(p, SW_T_APPLICATION, (int)(gt - p->gen_types),
                                                sw_callback_parameters(p, args, nargs) - 1)
                               : sw_instantiate_generic_type(p, gt, args, nargs, line);
+            } else if (gt && p->generic_type_decl == (int)(gt - p->gen_types) && gt->kind == 3) {
+                /* A class name in its own signature means the current specialization. */
+                int args[SW_MAX_GEN_PARAMS];
+                for (int i = 0; i < gt->ntypes; i++) args[i] = sw_type_intern(p, SW_T_PARAM, i, 0);
+                t = sw_type_intern(p, SW_T_APPLICATION, p->generic_type_decl,
+                                   sw_callback_parameters(p, args, gt->ntypes) - 1);
             } else if (gt) {
                 sw_die(line,
                        "generic type '%s' requires type arguments in the S8c subset",
