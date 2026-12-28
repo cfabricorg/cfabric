@@ -147,7 +147,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
 
 void cf_frontend_help_topics(void) {
 #if CF_FRONTEND_CHAPEL
-    fprintf(stderr, "  -sNAME=VALUE           Override a Chapel config param at compile time\n");
+    fprintf(stderr, "  -sNAME=VALUE           Override a Chapel config param or config type\n");
 #endif
 #if CF_FRONTEND_HOLYC
     fprintf(stderr, "  -std=holyc|holyc-lang  HolyC core or extended syntax (default: holyc-lang)\n");

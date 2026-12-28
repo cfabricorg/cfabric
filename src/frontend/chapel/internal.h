@@ -28,7 +28,7 @@ struct Symbol {
     Lexeme name;
     int id;
     Type type;
-    bool immutable, procedure, exported, borrowed, query, pointer;
+    bool immutable, procedure, exported, borrowed, query, pointer, alias;
     Symbol *conversion;  /* Packed storage interpretation for host bindings. */
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */

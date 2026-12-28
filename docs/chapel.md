@@ -86,6 +86,21 @@ input formats. A conditional expression such as
 `const x = if enabled then a[i] else b[i];` requires a parameter condition.
 Ordinary runtime `if` statements remain available on the host.
 
+Type aliases resolve before checking arguments and casts. Use a
+`config type` for a type that callers can set directly or derive a type
+from earlier parameters.
+
+```chapel
+config param bits = 32;
+config type Element = real(bits);
+config param packed = false;
+type Weight = if packed then uint(16) else Element;
+```
+
+For example, `-s'Element=real(64)'` selects double precision. A width must
+be an integer parameter expression. An alias for `uint(16)` retains the
+restrictions on read-only packed inputs.
+
 ## Numerical C interop
 
 `use CTypes;` enables typed `c_ptr(T)` and `c_ptrConst(T)` formals for

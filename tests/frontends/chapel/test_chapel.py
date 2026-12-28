@@ -104,6 +104,44 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(direct.returncode, 0, direct.stderr)
                 self.assertEqual(result.stdout, direct.stdout)
 
+    def test_config_types(self):
+        src = """
+            config param bits = 32;
+            config type Element = int(bits);
+            type T = Element;
+            proc half(x: T): T { return x / (2:T); }
+            proc main() {
+                { type T = bool; var flag: T = true; writeln(flag); }
+                writeln(half(5:T));
+            }"""
+        self.check(src, "true\n2")
+        self.check(src, "true\n2.5", "-sElement=real(bits)")
+        self.check(src, "true\n2.5", "-sbits=64", "-sElement=if bits == 64 then real else int")
+        self.reject("type T = real(16);", "unsupported type")
+        self.reject("type T = uint(16); var x: T;", "packed storage")
+        self.reject("type T = int; writeln(T);", "used as a value")
+        self.reject("var bits = 32; var x: real(bits);", "integer param")
+        self.reject("type T = int; type T = real;", "duplicate")
+        self.reject("type T = int; use CTypes; export proc f(y: c_ptr(uint(16))) {}", "packed storage")
+        result = run("--lang=chapel", "-sElement=int; writeln(3)", "-e", src)
+        self.assertIn("invalid type setting", result.stderr)
+
+    def test_conditional_weight_type(self):
+        src = """
+            use CTypes;
+            config param packed = false;
+            type Weight = if packed then uint(16) else real(32);
+            extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
+            export proc convert(w: c_ptrConst(Weight), y: c_ptr(real(32)), n: int(32)) {
+                forall i in 0..<n {
+                    y[i] = if packed then __builtin_cfabric_bf16(w[i]) else w[i];
+                }
+            }"""
+        for packed, dtype in [("false", "f32"), ("true", "bf16")]:
+            result = run("--gpu=metal", "--gpu-auto-loop", "-spacked=" + packed, "--lang=chapel", "-e", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("// cf_arg in w " + dtype, result.stdout)
+
     def test_scalars(self):
         self.check("""
             proc square(x: int): int { return x * x; }

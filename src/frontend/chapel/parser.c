@@ -26,10 +26,17 @@ static Lexeme identifier(Parser *p) {
     return pop(p);
 }
 
-static Symbol *lookup(Parser *p, Lexeme name) {
+static Symbol *find_symbol(Parser *p, Lexeme name) {
     for (Symbol *s = p->symbols; s; s = s->previous)
         if (!strcmp(s->name.text, name.text)) return s;
-    ch_error(p, name, "unknown or unsupported name '%s'", name.text);
+    return NULL;
+}
+
+static Symbol *lookup(Parser *p, Lexeme name) {
+    Symbol *s = find_symbol(p, name);
+    if (!s) ch_error(p, name, "unknown or unsupported name '%s'", name.text);
+    if (s->alias) ch_error(p, name, "type '%s' used as a value", name.text);
+    return s;
 }
 
 static Symbol *bind(Parser *p, Lexeme name, Type type, bool immutable) {
@@ -43,29 +50,6 @@ static Symbol *bind(Parser *p, Lexeme name, Type type, bool immutable) {
     s->previous = p->symbols;
     p->symbols = s;
     return s;
-}
-
-/* Only raw, read-only packed storage currently uses uint(16). Do not
- * implicitly give general unsigned arithmetic signed C promotions. */
-static Type storage_type(Parser *p) {
-    expect(p, "uint");
-    expect(p, "(");
-    expect(p, "16");
-    expect(p, ")");
-    return U16;
-}
-
-static Type parse_type(Parser *p) {
-    if (take(p, "bool")) return BOOL;
-    bool real = take(p, "real");
-    if (!real && !take(p, "int")) ch_error(p, p->token, "unsupported type '%s'", p->token.text);
-    bool narrow = false;
-    if (take(p, "(")) {
-        narrow = take(p, "32");
-        if (!narrow) expect(p, "64");
-        expect(p, ")");
-    }
-    return real ? (narrow ? F32 : F64) : (narrow ? I32 : I64);
 }
 
 static void enter(Parser *p) {
@@ -258,6 +242,50 @@ static void skip_statement(Parser *p) {
         }
     }
     p->depth--;
+}
+
+static Type type_expr(Parser *p) {
+    if (take(p, "if")) {
+        enter(p);
+        bool test = param_condition(p, expression(p, 1));
+        expect(p, "then");
+        Type chosen = UNKNOWN;
+        if (test) chosen = type_expr(p);
+        else skip_expr(p);
+        expect(p, "else");
+        if (test) skip_expr(p);
+        else chosen = type_expr(p);
+        p->depth--;
+        return chosen;
+    }
+    if (take(p, "bool")) return BOOL;
+    Lexeme name = identifier(p);
+    bool real = !strcmp(name.text, "real"), packed = !strcmp(name.text, "uint");
+    if (!real && !packed && strcmp(name.text, "int")) {
+        Symbol *s = find_symbol(p, name);
+        if (!s || !s->alias) ch_error(p, name, "unsupported type '%s'", name.text);
+        return s->type;
+    }
+    long long width = 64;
+    if (take(p, "(")) {
+        Expr *e = expression(p, 1);
+        if (!constant(e) || (e->type != I32 && e->type != I64))
+            ch_error(p, name, "type width requires an integer param");
+        width = strtoll(ch_eval(p, e, I64)->token.text, NULL, 10);
+        expect(p, ")");
+    }
+    if (packed && width == 16) return U16;
+    if (packed || (width != 32 && width != 64))
+        ch_error(p, name, "unsupported type '%s(%lld)'", name.text, width);
+    return real ? (width == 32 ? F32 : F64) : (width == 32 ? I32 : I64);
+}
+
+/* Follow aliases before enforcing the packed-storage restriction. */
+static Type parse_type(Parser *p) {
+    Lexeme name = p->token;
+    Type type = type_expr(p);
+    if (type == U16) ch_error(p, name, "uint(16) requires read-only packed storage");
+    return type;
 }
 
 static Expr *primary(Parser *p) {
@@ -464,6 +492,21 @@ static const char *setting(Parser *p, Lexeme name) {
     return value;
 }
 
+static void type_alias(Parser *p, bool config) {
+    Lexeme name = identifier(p);
+    expect(p, "=");
+    Type type = type_expr(p);
+    const char *override = config ? setting(p, name) : NULL;
+    if (override) {
+        Scanner saved = ch_switch_source(p, override);
+        type = type_expr(p);
+        if (p->token.kind != END) ch_error(p, name, "invalid type setting for '%s'", name.text);
+        ch_restore_source(p, saved);
+    }
+    expect(p, ";");
+    bind(p, name, type, true)->alias = true;
+}
+
 static void declaration(Parser *p, Stmt *s, bool config) {
     bool immutable = !at(p, "var");
     bool param = at(p, "param");
@@ -570,6 +613,11 @@ static Stmt *statement(Parser *p) {
     enter(p);
     Stmt *s = ch_alloc(p, sizeof(*s));
     s->token = p->token;
+    if (take(p, "type")) {
+        type_alias(p, false);
+        p->depth--;
+        return NULL;
+    }
     if (at(p, "{")) {
         s->kind = BLOCK;
         s->body = body(p, false);
@@ -692,7 +740,7 @@ static Stmt *procedure(Parser *p, bool exported) {
                 bool pointee_const = at(p, "c_ptrConst");
                 pop(p);
                 expect(p, "(");
-                Type elem = pointee_const && at(p, "uint") ? storage_type(p) : parse_type(p);
+                Type elem = pointee_const ? type_expr(p) : parse_type(p);
                 expect(p, ")");
                 *next = bind(p, arg, elem, pointee_const);
                 (*next)->pointer = true;
@@ -714,7 +762,7 @@ static Stmt *procedure(Parser *p, bool exported) {
                         view->hi[view->rank++] = reference(p, dim, extent);
                     } while (take(p, ","));
                     expect(p, "]");
-                    Type elem = at(p, "uint") ? storage_type(p) : parse_type(p);
+                    Type elem = type_expr(p);
                     *next = bind(p, arg, elem, true);
                     (*next)->pointer = true;
                     (*next)->view = view;
@@ -768,7 +816,11 @@ void ch_parse(Parser *p) {
             expect(p, ";");
             continue;
         }
-        if (config) ch_error(p, p->token, "expected config param");
+        if (take(p, "type")) {
+            type_alias(p, config);
+            continue;
+        }
+        if (config) ch_error(p, p->token, "expected config param or config type");
         if (take(p, "use")) {
             if (take(p, "CTypes")) p->ctypes = true;
             else if (take(p, "Math")) p->math = true;
@@ -784,7 +836,7 @@ void ch_parse(Parser *p) {
             expect(p, "(");
             identifier(p);
             expect(p, ":");
-            storage_type(p);
+            if (type_expr(p) != U16) ch_error(p, name, "packed conversion requires uint(16)");
             expect(p, ")");
             expect(p, ":");
             if (parse_type(p) != F32) ch_error(p, name, "packed conversion returns real(32)");
