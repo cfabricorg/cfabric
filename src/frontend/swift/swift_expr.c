@@ -4206,6 +4206,55 @@ SwVal sw_double_string(SwiftParser *p, SwVal number, int line) {
     return sw_string_concat(p, value, suffix, line);
 }
 
+/* The token carries the class pointer without participating in ARC.
+ * Only explicit ownership transfers change the object's retain count. */
+static SwVal sw_unmanaged_init(SwiftParser *p, int line) {
+    int type = -1;
+    if (sw_accept_sym(p, "<")) {
+        type = sw_parse_type(p);
+        if (!sw_is_class(p, type)) sw_die(line, "Unmanaged requires a class");
+        sw_expect_sym(p, ">");
+    }
+    sw_expect_sym(p, ".");
+    int opaque = !strcmp(p->lex.t.text, "fromOpaque");
+    int retained = !strcmp(p->lex.t.text, "passRetained");
+    if (!opaque && !retained && strcmp(p->lex.t.text, "passUnretained"))
+        sw_die(line, "unknown Unmanaged constructor");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    SwVal input = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (opaque) {
+        if (type < 0 || input.type < 0 || p->types[input.type].kind != SW_T_RAW_POINTER)
+            sw_die(line, "fromOpaque requires an explicit class type and a raw pointer");
+    } else {
+        if (type < 0) type = input.type;
+        if (!sw_is_class(p, type)) sw_die(line, "Unmanaged requires a class");
+        input = sw_convert(p, input, type, line);
+        if (retained) sw_retain_value(p, input, line);
+    }
+    return (SwVal){.type = sw_type_intern(p, SW_T_UNMANAGED, 0, type), .n = 1, .w = {input.w[0]}};
+}
+
+static SwVal sw_unmanaged_member(SwiftParser *p, SwVal token, const char *name, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    SwVal object = {.type = p->types[token.type].inner, .n = 1, .w = {token.w[0]}};
+    if (!strcmp(name, "toOpaque"))
+        return (SwVal){.type = sw_type_intern(p, SW_T_RAW_POINTER, 1, 0), .n = 1, .w = {token.w[0]}};
+    if (!strcmp(name, "release")) {
+        sw_release_value(p, object, line);
+        return sw_void_value();
+    }
+    if (!strcmp(name, "retain")) {
+        sw_retain_value(p, object, line);
+        return token;
+    }
+    if (!strcmp(name, "takeRetainedValue")) sw_owned_result(p, object, line);
+    else if (strcmp(name, "takeUnretainedValue")) sw_die(line, "unknown Unmanaged operation '%s'", name);
+    return object;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -4527,6 +4576,8 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
+        if (!strcmp(tok.text, "Unmanaged") && !sw_find_var(p, tok.text) && !sw_class_find(p, tok.text))
+            return sw_unmanaged_init(p, line);
         if (!strcmp(tok.text, "withExtendedLifetime") && !sw_func(p, tok.text) && !sw_find_var(p, tok.text))
             return sw_extended_lifetime(p, line);
         if (cf_target_darwin() && !strcmp(tok.text, "withThrowingTaskGroup") && !sw_func(p, tok.text))
@@ -5310,6 +5361,8 @@ SwVal sw_primary(SwiftParser *p) {
         /* A typealias may already identify a specialized generic struct. */
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             int type = sw_named_type(p, tok.text);
+            if (sw_is_class(p, type))
+                return sw_class_construct(p, &p->classes[p->types[type].ref], line);
             if (sw_is_struct(p, type))
                 return sw_construct_struct(p, &p->structs[p->types[type].ref], line);
         }
@@ -7493,6 +7546,10 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "range")) {
             v = sw_data_range(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_UNMANAGED) {
+            v = sw_unmanaged_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "removeSubrange")) {

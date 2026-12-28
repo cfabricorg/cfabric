@@ -1535,6 +1535,14 @@ int sw_parse_base_type(SwiftParser *p) {
                 resolved = 1;
             }
         }
+        if (!resolved && !strcmp(name, "Unmanaged")) {
+            sw_expect_sym(p, "<");
+            int object = sw_parse_type(p);
+            if (!sw_is_class(p, object)) sw_die(line, "Unmanaged requires a class");
+            sw_expect_sym(p, ">");
+            t = sw_type_intern(p, SW_T_UNMANAGED, 0, object);
+            resolved = 1;
+        }
         if (!resolved && (!strcmp(name, "Range") || !strcmp(name, "ClosedRange"))) {
             sw_expect_sym(p, "<");
             int bound = sw_parse_type(p);
@@ -1738,6 +1746,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
         snprintf(out, cap, "Unsafe%sPointer<%s>", ty->ref ? "Mutable" : "", inner);
     }
     else if (ty->kind == SW_T_RAW_POINTER) snprintf(out, cap, "%s", ty->ref ? "UnsafeMutableRawPointer" : "UnsafeRawPointer");
+    else if (ty->kind == SW_T_UNMANAGED)
+        snprintf(out, cap, "Unmanaged<%s>", p->classes[p->types[ty->inner].ref].name);
     else if (ty->kind == SW_T_OPAQUE_POINTER) snprintf(out, cap, "OpaquePointer");
     else if (ty->kind == SW_T_TIMER) snprintf(out, cap, "DispatchSourceTimer");
     else if (ty->kind == SW_T_QUEUE) snprintf(out, cap, "DispatchQueue");
