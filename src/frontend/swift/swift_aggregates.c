@@ -2062,6 +2062,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     if (map_values) op = SW_MAP;
     int reverse = op == SW_LAST_INDEX || backwards;
     int into = 0;
+    unsigned length = 0;
+    int dictionary_result = 0;
     int counting = op == SW_COUNT_WHERE;
     int all = op == SW_ALL_SATISFY;
     int search = op == SW_LAST_INDEX || op == SW_FIRST_INDEX || all;
@@ -2082,8 +2084,18 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_expect_sym(p, ")");
         if (initial.integer_literal && p->expression_type == SW_TYPE_DOUBLE)
             initial = sw_convert(p, initial, SW_TYPE_DOUBLE, line);
+        if (into && initial.type == SW_TYPE_EMPTY_DICT) {
+            int target = p->expression_type;
+            if (target < 0 || p->types[target].kind != SW_T_DICT) target = input.type;
+            initial = sw_convert(p, initial, target, line);
+        }
         accumulator = initial.type;
-        if (accumulator != SW_TYPE_INT && accumulator != SW_TYPE_BOOL && accumulator != SW_TYPE_DOUBLE)
+        dictionary_result = into && accumulator >= 0 && p->types[accumulator].kind == SW_T_DICT;
+        if (dictionary_result) {
+            if (sw_managed_type(p, accumulator)) sw_die(line, "managed dictionary accumulator is unsupported");
+            length = sw_new_slot(p->core);
+            sw_write_slot(length, initial.w[1]);
+        } else if (accumulator != SW_TYPE_INT && accumulator != SW_TYPE_BOOL && accumulator != SW_TYPE_DOUBLE)
             sw_die(line, "reduce requires an Int, Bool or Double accumulator");
         result = sw_new_slot(p->core);
         sw_write_slot(result, initial.w[0]);
@@ -2219,6 +2231,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     } else {
         if (op == SW_REDUCE) {
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
+            if (dictionary_result) acc.w[acc.n++] = sw_read_slot(length);
             sw_add_local(p, name, accumulator, acc, line);
             if (into) p->vars[p->var_count - 1].is_var = 1;
             sw_transform_binding(p, second[0] ? second : "$1", item, line);
@@ -2264,6 +2277,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         if (op == SW_REDUCE) {
             value = sw_convert(p, value, accumulator, line);
             sw_write_slot(result, value.w[0]);
+            if (dictionary_result) sw_write_slot(length, value.w[1]);
         }
         sw_release_locals(p, saved, line);
         p->var_count = saved;
@@ -2289,6 +2303,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         if (op == SW_FOR_EACH) return sw_void_value();
+        if (dictionary_result)
+            return (SwVal){.type = accumulator, .n = 2, .w = {sw_read_slot(result), sw_read_slot(length)}};
         if (counting || op == SW_REDUCE)
             return (SwVal){.type = counting ? SW_TYPE_INT : accumulator, .n = 1, .w = {sw_read_slot(result)}};
         uint16_t pos = sw_read_slot(index);
@@ -2977,6 +2993,7 @@ SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
 }
 
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
+    if (!strcmp(name, "reduce")) return sw_array_transform(p, dict, SW_REDUCE, line);
     if (!strcmp(name, "merging") || !strcmp(name, "merge")) {
         int mutate = !strcmp(name, "merge");
         if (mutate) dict_mutable(p, dict, line);
