@@ -922,6 +922,12 @@ schedule without opening the driver. Inspect the layer count and each
 plan with `cf_cuda_package_count` and `cf_cuda_package_plan`. Plan pointers
 remain valid until `cf_cuda_package_free`.
 
+For a vector plan, `fixed_cols` means the compiled dot product has exactly
+`cols` terms. `unrolled` identifies the fully expanded form and implies
+`fixed_cols`. Rebuild and relink the library for version 5 vector profiles.
+The loader checks the choice against the timings, and the package ships
+only the selected PTX for each vector.
+
 Pass one `CfCudaBinding` per plan to `cf_cuda_package_bind`. It checks the
 target GPU and driver, uploads row-major weights and any FP32 biases, and
 packs weights once when the selected layout requires it. Use raw
@@ -1395,11 +1401,13 @@ python3 examples/chapel/project_cuda.py --device 0 --rows 16384 --cols 8 \
   --weights BF16 --cache-dir "$HOME/.cfabric-chapel" -o /tmp/project.ptx
 ```
 
-The command writes the winning PTX and prints JSON with the schedule,
-block count, threads per block, all six median times in microseconds and
-whether the tuning profile was reused. Launch the PTX with those grid
-dimensions and the usual `x, w, y, rows, cols` argument slots. Both
-`--features` and `--weights` accept `FP32` (default), `BF16` and `FP16`.
+The command writes the winning PTX and prints JSON with the specialization,
+schedule, grid, median times in microseconds and cache status. Launch
+the PTX with those grid dimensions and the usual `x, w, y, rows, cols`
+argument slots. **Always pass the measured column count** when `fixed_cols`
+is set. The kernel uses it as the row stride and reads a compile-time
+number of elements per row. Both `--features` and `--weights` accept
+`FP32` (default), `BF16` and `FP16`.
 Rows and columns must be positive and fit in `int(32)`.
 
 The Python API also accepts flat ctypes arrays. Pack BF16 and FP16
@@ -1421,36 +1429,62 @@ with project.resident(w) as run:
     assert list(run(x)) == [4, 5]
 ```
 
-On first use the adapter tries one thread and one warp per row with
-64, 128 and 256 threads per block. It rotates the order over seven
-trials and checks every output against exact integral dot products.
+#### Automatic width specialization
+
+The adapter generates the candidates from the same
+[`project.chpl`](../examples/chapel/project.chpl) source. The JSON
+`specialization` field and Python's `project.specialization` report the
+selected form.
+
+| Form | Chapel settings | Mapping |
+|---|---|---|
+| `dynamic` | Runtime reduction bound | Thread or warp |
+| `fixed` | `-sfixedCols=N` | Thread or warp |
+| `unrolled` | `-sfixedCols=N -sunroll` | Thread only |
+
+The tuner tries 64, 128 and 256 threads per block for each mapping.
+Up to 32 columns it compares 15 launches. Wider vectors use 12,
+omitting full unrolling to limit code growth and tuning time. To keep
+the runtime bound and compare only the six dynamic launches, pass
+`--no-specialize` or `specialize=False` to `compile_projection`.
+
+The tuner rotates the launch order over seven trials and checks every
+output against exact integral dot products.
 By default, each sample times 64 launches and one synchronization.
 The timer excludes warmup, transfers, allocation and driver compilation.
 The two reductions may round general floating-point inputs differently.
 
-The tuner changes a block size or schedule only for **a lower median
+The tuner changes a block size, schedule or bound only for **a lower median
 and at least six wins in seven paired trials**. Equal times count as
 ties. Both checks use integer nanoseconds before rounding.
 
 1. For each schedule, compare both 64 and 256 threads with 128. If both
    qualify, take the lower median. Equal qualifying medians favor 256
    by the lexical order of the profile keys.
-2. Compare the selected thread and warp launches. Keep the mapping
+2. Compare the selected thread and warp launches separately for the
+   dynamic and fixed reductions. Keep the mapping
    from `--gpu-schedule=auto` unless the other one passes both checks.
    The starting point is one thread per row through 16 FP32 weights
    or 32 BF16/FP16 weights, then one warp per row.
+3. Compare each specialization directly with the tuned dynamic launch.
+   If both qualify, take the lower median and prefer fixed on a tie.
+   If neither qualifies, keep the dynamic launch.
 
 The JSON `comparison` object and Python's `project.comparison` explain
 the choice. `block_wins` counts wins against 128 threads, and `threads`
 gives the selected block size for each schedule. `auto_schedule` names
-the starting schedule. `schedule_wins` counts how often each selected
-launch beat the other. The two counts can sum to less than seven on ties.
+the starting schedule. `schedule_wins` and `fixed_schedule_wins` report
+the thread and warp wins for each reduction. `candidates` gives the
+launch selected for each form. `specialization_wins` counts wins over
+the dynamic launch. Ties count for neither side.
 
 The default cache is `$XDG_CACHE_HOME/cfabric/chapel` or
 `~/.cache/cfabric/chapel`. Compiled kernels live in `ptx/`. The
-`profiles/` directory holds measurements keyed by GPU UUID, compute
+`profiles/` directory holds the measurements keyed by GPU UUID, compute
 capability, driver API version, shape, formats, timing settings and
-both PTX digests. A hit checks the generated code and reuses the
+every candidate's PTX digest. Version 5 profiles also store the winning
+launch in `selected`, for example `fixed-warp-128`. The checksum covers
+the selection, key and raw timings. A hit checks the code and reuses the
 measurements without launching any probes. Use `--retune` or
 `retune=True` to replace a profile after a successful run. Changes in
 clock settings or competing workloads can affect the measurements.
@@ -1478,29 +1512,67 @@ also work.
 cmp measured.ptx rebuilt.ptx
 ```
 
-CFabric checks the profile checksum, applies the same paired comparisons
-as the adapter, and uses the recorded input and weight formats. Omit
-`--gpu-schedule` and any conflicting format settings. Before writing
-output, CFabric checks the generated PTX against the measured kernel's
+CFabric checks the profile checksum, verifies the winner with the same
+paired comparisons as the adapter, and restores the input and weight
+formats, `fixedCols` and `unroll`. Omit `--gpu-schedule` and conflicting
+settings. Before writing output, CFabric checks the generated PTX
+against the measured kernel's
 digest, including on a `--gpu-cache` hit. If compiler changes, source
 edits or extra flags change the PTX, retune with the intended build.
 
-The compiler reports `blocks`, `threads`, dimensions, formats and the
-measured device UUID, compute capability and driver API version on
+The compiler reports `specialization`, `blocks`, `threads`, dimensions,
+formats, device UUID, compute capability and driver API version on
 stderr. Use that launch geometry with the recorded shape. The caller
 is responsible for matching the target device. The generated PTX keeps
-the five argument slots and accepts runtime dimensions. The profile
-selects a schedule for one shape and does not check dimensions at launch.
+the five argument slots. The PTX performs no runtime check that the
+stride matches a fixed or unrolled bound.
 
-Older vector profiles already contain the paired samples. The updated
-adapter and compiler can choose a different launch from those timings.
+Version 1 vector profiles contain only dynamic trials. The compiler and
+`--profile-in` still accept them. Ordinary tuning uses a separate version 5
+cache entry so it can measure the additional kernels. Use a fresh profile
+to enable specialization when moving an existing deployment to version 5.
 If the launch changes, refresh any graph timings for that sequence.
 Existing [deployment packages](#deploying-compiled-ptx-with-its-timings)
 keep their original choice.
 
+#### Measuring specialization against tuned dynamic bounds
+
+The [Thor measurements](../bench/chapel_cuda_vector_specialization_thor.csv)
+cover 72 profiles on a shared GPU. Each shape used FP32 inputs, one of
+three weight formats, and seven batches of 64 launches per candidate.
+A separate sweep timed each form again using the block size and mapping
+chosen during tuning. The speedup is the fresh dynamic median divided
+by the fresh selected median. It excludes compilation and tuning.
+
+| Selected form | Profiles | Faster on fresh trials | Median speedup |
+|---|---:|---:|---:|
+| Dynamic | 59 | Same launch | 1.00× |
+| Fixed | 8 | 7 | 1.09× |
+| Unrolled | 5 | 2 | 1.00× |
+
+Across the 13 changed launches, the median speedup was 1.06×. Three
+passed both selection checks again, and four had slower fresh medians.
+The largest gain was 2.33× for 16,384 rows of 31 FP32 weights. The
+largest slowdown was 2.40× for 16,384 rows of eight FP32 weights.
+Measure under representative load before deploying a profile.
+
+```sh
+for rows in 1024 16384; do
+  taskset -c 6 python3 bench/chapel_cuda_specialization.py --compare-specializations \
+    --rows "$rows" --cols 4 8 16 17 31 32 33 48 64 65 128 512 \
+    --weights FP32 BF16 FP16 --repeats 64 --cache-dir "$HOME/.cfabric-chapel" \
+    > "specializations-$rows.csv"
+done
+```
+
+Use an empty cache directory for new tuning trials. `--runs N` repeats
+the fresh sweep N times with the same profile. The `fresh_*_us` fields
+give medians per launch. Each `_ns0` through `_ns6` column records a
+batch time in nanoseconds. Unrolled fields are empty above 32 columns.
+
 #### Checking vector choices on fresh trials
 
-The [Thor comparison](../bench/chapel_cuda_vector_thor.csv) covers 66
+The dynamic-only [Thor comparison](../bench/chapel_cuda_vector_thor.csv) covers 66
 profiles with 1,024 or 16,384 rows, 11 widths, FP32 inputs and three
 weight formats. Each profile was reused for three fresh sweeps on a
 shared device. Both selection rules used the same six sets of tuning
