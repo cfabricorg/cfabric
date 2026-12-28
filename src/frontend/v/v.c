@@ -193,6 +193,7 @@ typedef struct {
     VDefer function_defers[V_MAX_DEPTH], root_defers[V_MAX_DEPTH];
     VLabel labels[MAX_LOCALS];
     unsigned defer_count, function_defer_count, root_defer_count, label_count, depth, block_depth, guard_depth;
+    unsigned addressed_expression_depth;
     unsigned mutable_argument_depth, pointer_argument_depth, discard_expression_depth, expected_branch_depth, match_subject_depth;
     unsigned result_return_depth, display_depth;
     const char *assignment_selector;
@@ -3978,7 +3979,8 @@ static VValue allocate_application(VParser *p, VValue capacity, uint32_t alignme
 static VValue retain_record_storage(VParser *p, VValue value, int at) {
     VType type = value.type;
     if (borrows_array(type))
-        value = transfer_array_value(p, value, application_allocations(p, at));
+        value = copy_array_value(p, value, application_allocations(p, at),
+                                 sum_type(type) ? V_RECORD_SHARE : V_RECORD_TRANSFER);
     VValue size = constant(p, VT_USIZE, record_of(type)->size);
     VValue storage = allocate_application(p, size, storage_alignment(type), "struct references", at);
     storage.type = type;
@@ -9087,6 +9089,8 @@ static VValue operand(VParser *p) {
     if (take(p, V_CT_TEMPLATE) || take(p, V_CT_HTML) || take(p, V_CT_EMBED)) return file_directive(p, tok);
     if (take(p, V_SPAWN)) return spawn_call(p, tok.line, false);
     if (tok.kind == '?') {
+        VLexer payload_type = p->lex;
+        v_advance(&payload_type);
         VType type = parse_type(p);
         VType item = record_of(type)->fields[0].type;
         if (kind(p) == '{') {
@@ -9095,6 +9099,10 @@ static VValue operand(VParser *p) {
                     check_literal_fields(p, record_of(item), SIZE_MAX, tok.line);
                 v_advance(&p->lex);
                 v_advance(&p->lex);
+                /* ?T{} initializes a present generic payload. Concrete
+                 * ?Type{} initializes an absent option. */
+                if (payload_type.token.kind == V_NAME && bound_type(p, payload_type.token.text) == item && item)
+                    return pack_option(p, type, default_value(p, item), tok.line);
                 return default_value(p, type);
             }
             if (array_type(item)) return pack_option(p, type, sized_array_literal(p, item), tok.line);
@@ -9674,7 +9682,8 @@ static VValue variant_cast(VParser *p, VValue value, VToken cast, bool selector)
         guard_or_panic(p, matches.wire, "sum type cast failed");
         VValue payload = load_field(p, value, &sum->fields[index]);
         payload.type = target;
-        if (record_type(target)) payload.stable_record = value.stable_record || value.reference_result;
+        if (record_type(target) || array_type(target))
+            payload.stable_record = value.stable_record || value.reference_result;
         return payload;
     }
     guard_or_panic(p, matches.wire, "interface cast failed");
@@ -10544,8 +10553,14 @@ static VValue variable_address(VParser *p, int at) {
             expect(p, ')', "')' after pointer cast");
             return (VValue){.type = typed_pointer_tag(cast, 1, at), .wire = inner.wire};
         }
+        unsigned outer = p->addressed_expression_depth;
+        p->addressed_expression_depth = !path && (p->unsafe || v_is_c_file(p->program->files[p->file].path))
+            ? p->depth + 1 : 0;
         VValue pointer = expression(p, 1);
+        p->addressed_expression_depth = outer;
         expect(p, ')', "')' after pointer expression");
+        if (pointer.scalar_address && !path && kind(p) != '[')
+            return (VValue){.type = typed_pointer_tag(pointer.type, 1, at), .wire = pointer.scalar_address - 1};
         if (!path && (record_type(pointer.type) || array_type(pointer.type))) {
             VType type = pointer.type;
             if (array_type(type))
@@ -12042,7 +12057,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 v_warning(p, member.line, "reading a union field requires unsafe");
             }
             if (field.inline_array && record_type(target)) value.stable_record = true;
-            value = read_selected_field(p, value, field);
+            if (p->addressed_expression_depth == p->depth && kind(p) == ')' &&
+                !field.interface_field && !field.embedded_pointer && !field.shared && uses_mutable_cell(field.type)) {
+                if (!value.stable_record) value = retain_record_storage(p, value, member.line);
+                VValue address = record_at(p, value, VT_POINTER, field.offset);
+                value = load_field(p, value, &field);
+                value.scalar_address = address.wire + 1;
+            } else value = read_selected_field(p, value, field);
             if (kind(p) == V_AS && option_type(value.type)) {
                 VToken cast = expect(p, V_AS, "'as'");
                 value = variant_cast(p, value, cast, true);
@@ -12386,7 +12407,10 @@ static VValue prefix(VParser *p) {
         if (array_type(target)) {
             uint16_t valid = compare(p, CC_NE, address, constant(p, VT_POINTER, 0)).wire;
             guard_or_panic(p, valid, "cannot dereference a nil array reference");
-            return snapshot_array(p, record_at(p, address, underlying(target), 0));
+            VValue view = snapshot_array(p, record_at(p, address, underlying(target), 0));
+            /* The copied descriptor still points at the referenced elements. */
+            view.stable_record = true;
+            return view;
         }
         if (record_type(target)) {
             guard_or_panic(p, address.wire, "cannot dereference a nil struct reference");
@@ -20605,7 +20629,7 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
                 v_advance(&operand);
                 if (operand.token.kind == V_NAME) interface_operand = operand.token.text.ptr;
             }
-            if ((cast && cast->is_interface) || cf_str_eq(previous.text, CF_STR_LIT("try_push")))
+            if ((cast && (cast->is_interface || cast->is_sum)) || cf_str_eq(previous.text, CF_STR_LIT("try_push")))
                 send_end = send_operand_end(lex);
         }
         /* A mutable iteration variable aliases the source element.
