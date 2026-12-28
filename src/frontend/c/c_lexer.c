@@ -1660,6 +1660,30 @@ static IncludeGuard scan_include_guard(const char *s, size_t n) {
     return g;
 }
 
+/* Installed libraries can share an include root with libc. For example,
+ * Debian's libcurl.pc adds the multiarch directory containing sys/types.h. */
+static const CfStr host_include_dirs[] = {
+#if defined(__APPLE__) && defined(__aarch64__)
+    CF_STR_INIT("/opt/homebrew/include"),
+#endif
+    CF_STR_INIT("/usr/local/include"),
+#if defined(__linux__) && defined(__aarch64__)
+    CF_STR_INIT("/usr/include/aarch64-linux-gnu"),
+#elif defined(__linux__) && defined(__x86_64__)
+    CF_STR_INIT("/usr/include/x86_64-linux-gnu"),
+#elif defined(__linux__) && defined(__riscv) && __riscv_xlen == 64
+    CF_STR_INIT("/usr/include/riscv64-linux-gnu"),
+#endif
+    CF_STR_INIT("/usr/include"),
+};
+
+static bool host_include_dir(CfStr dir) {
+    while (dir.len && dir.ptr[dir.len - 1] == '/') dir.len--;
+    for (size_t i = 0; i < sizeof(host_include_dirs) / sizeof(host_include_dirs[0]); i++)
+        if (cf_str_eq(dir, host_include_dirs[i])) return true;
+    return false;
+}
+
 static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line) {
     PpBuffer *path_buf = &s_inc_paths[depth];
     struct stat st;
@@ -1673,8 +1697,23 @@ static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line
     }
     if (!found && (quoted || absolute))
         found = include_candidate(path_buf, CF_STR_LIT(""), name, &st);
-    for (uint32_t i = 0; !absolute && !found && i < g_cf.inc_dir_count; i++)
-        found = include_candidate(path_buf, cf_str_cstr(g_cf.inc_dirs[i]), name, &st);
+    bool native = !absolute && !g_cf.no_stdinc && !cf_safe_enabled() &&
+                  g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS &&
+                  !(g_cf.cli_flags & (CLI_BARE_METAL | CLI_VERILOG));
+    for (uint32_t i = 0; !absolute && !found && i < g_cf.inc_dir_count; i++) {
+        CfStr search = cf_str_cstr(g_cf.inc_dirs[i]);
+        found = include_candidate(path_buf, search, name, &st);
+        /* Preserve project overrides, but use our ABI declarations for libc
+         * even when a package explicitly adds a system directory with -I. */
+        if (found && native && host_include_dir(search) && cf_pp_inject_virtual_header(name)) return true;
+    }
+    /* Only opt tested library headers into implicit host lookup. A blanket
+     * fallback would import unsupported libc headers such as sys/epoll.h.
+     * curl.h includes its version-matched siblings by relative path. */
+    if (!found && native && !quoted && cf_str_eq(name, CF_STR_LIT("curl/curl.h"))) {
+        for (size_t i = 0; !found && i < sizeof(host_include_dirs) / sizeof(host_include_dirs[0]); i++)
+            found = include_candidate(path_buf, host_include_dirs[i], name, &st);
+    }
     if (!found) return false;
     if (depth >= MAX_INC_DEPTH)
         cf_die(line, "#include nesting depth exceeded (%d)", MAX_INC_DEPTH);

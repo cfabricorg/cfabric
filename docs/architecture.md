@@ -245,10 +245,16 @@ Doom's largest TU is a fraction of that.
 
 ## 8. Virtual headers
 
-Angle-bracket includes search `-I` directories before the virtual header table in
-`c_virtual_headers.c`. Unknown names are ignored. Quoted includes look beside the including
-file first, then in the translation unit directory, the working directory, and
-the `-I` directories.
+Angle-bracket includes search project `-I` directories before the virtual header
+table in `c_virtual_headers.c`. Quoted includes look beside the including file
+first, then in the translation unit directory, the working directory, and the
+`-I` directories. Unknown angle-bracket names are ignored.
+
+Native builds also look for `<curl/curl.h>` in standard host include directories,
+including the Linux multiarch directory. If `-I` or `--pkg` adds a standard host
+directory, CFabric still uses its virtual declarations for headers such as
+`<sys/types.h>` there. Safe mode, cross-compilation, bare-metal builds, Verilog
+and `-nostdinc` disable this implicit lookup.
 
 Declared today:
 

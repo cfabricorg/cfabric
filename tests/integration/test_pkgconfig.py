@@ -11,6 +11,46 @@ ROOT = Path(__file__).resolve().parents[2]
 CFABRIC = ROOT / "cfabric"
 
 
+def check_libcurl(root, pc, run):
+    (root / "lookup.c").write_text(
+        "#include <curl/curl.h>\n"
+        "#ifdef LIBCURL_VERSION\n#error unexpected host header\n#endif\n"
+        "int main(void) { return 0; }\n")
+    run(CFABRIC, "-nostdinc", "lookup.c")
+    (root / "local/curl").mkdir(parents=True)
+    (root / "local/curl/curl.h").write_text("#error project header selected\n")
+    assert "project header selected" in run(CFABRIC, "-Ilocal", "lookup.c", code=1)
+
+    # Exercise the installed header, including the variadic option API,
+    # without requiring a network connection or a particular curl version.
+    (root / "curl_test.c").write_text("""\
+#include <curl/curl.h>
+int main(void) {
+    CURL *easy = curl_easy_init();
+    if (!easy) return 1;
+    CURLcode rc = curl_easy_setopt(easy, CURLOPT_URL, "file:///dev/null");
+    curl_easy_cleanup(easy);
+    return rc != CURLE_OK;
+}
+""")
+    probe = subprocess.run(["cc", "-o", "reference", "curl_test.c", "-lcurl"],
+                           cwd=root, capture_output=True, timeout=30)
+    if probe.returncode:
+        print("SKIP: system cc cannot build against libcurl")
+        return
+    run("./reference")
+    run(CFABRIC, "-o", "curl_test", "curl_test.c", "-lcurl")
+    run("./curl_test")
+
+    # Model a package that adds a system root also containing libc headers.
+    (pc / "libcurl.pc").write_text(
+        "Name: libcurl\nVersion: 1\nCflags: -I/usr/include\nLibs: -lcurl\n")
+    run(CFABRIC, "--pkg", "libcurl", "curl_test.c")
+    run(CFABRIC, "--pkg", "libcurl", "-o", "curl_pkg", "curl_test.c")
+    run("./curl_pkg")
+    print("PASS: native -lcurl and --pkg libcurl with installed headers")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="cf-pkg-config-") as work:
         root = Path(work)
@@ -70,6 +110,8 @@ def main():
             run(CFABRIC, "--pkg=fixture", "-shared", "-o", "demo.so", "demo.c")
             run(sys.executable, "-c", "import ctypes, sys; sys.exit(ctypes.CDLL('./demo.so').main())",
                 code=42)
+            if sys.platform == "linux":
+                check_libcurl(root, pc, run)
     print("PASS: native pkg-config package flags, dependencies, and version checks")
 
 

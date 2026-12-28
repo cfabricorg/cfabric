@@ -230,6 +230,16 @@ See [`docs/performance.md`](docs/performance.md) for the complete ARM64, x86-64,
 ```
 Includes real-world demos: **Doom** ([`docs/doom.md`](docs/doom.md)), **TIGR** (`examples/c/tigr`), **1987 Juggler** (`examples/c/juggler`), and **SQLite 3.55** (`make test-sqlite`, [`docs/sqlite.md`](docs/sqlite.md)).
 
+For C programs using `<curl/curl.h>`, install the libcurl development files.
+Select executable output before the source and put libraries after it.
+In JIT mode, arguments after the source go to the program, so use `--pkg`
+before the source to load the library.
+
+```sh
+./cfabric -o app main.c -lcurl
+./cfabric --pkg libcurl main.c
+```
+
 Use `-` to read one source file from standard input. A pipe or redirected
 file also works without the final `-` when no input file is named. The default
 frontend is C. Select TypeScript with `--lang=ts` or `-x ts`.
