@@ -1064,6 +1064,7 @@ pmai-cli-object: $(TARGET)
 	./$(TARGET) -I "$(MAICORE_SOURCES)/CMaiWinHTTP/include" -c -o build/mai_winhttp.o "$(MAICORE_SOURCES)/CMaiWinHTTP/mai_winhttp.c"
 	./$(TARGET) --grow-buffers -I "$(MAICORE_SOURCES)" \
 		$(PMAI_SWIFT_FLAGS) $(foreach package,$(PMAI_SWIFT_PACKAGES),-I "$(PMAI_CHECKOUTS)/$(package)/Sources") \
+		-I "$(PMAI_CHECKOUTS)/swift-crypto/Sources/CXKCP/include" \
 		-I "$(PMAI_CHECKOUTS)/swift-crypto/Sources/CCryptoBoringSSL/include" \
 		-c -o build/MaiCommand.o "$(MAICORE_SOURCES)/MaiCommand/Main.swift"
 
