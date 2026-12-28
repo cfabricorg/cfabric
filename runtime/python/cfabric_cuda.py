@@ -137,11 +137,16 @@ class _Session:
 
     def prepare(self, kernels, buffers):
         """Bind device buffers once and return a reusable synchronous launch function."""
+        return self.prepare_chain([(kernels, buffers)])
+
+    def prepare_chain(self, stages):
+        """Bind (kernels, buffers) stages sharing device storage, with one final sync."""
         self.check_active()
         cu = self.device.cu
         owners = {self}
         launches = []
-        for ptx, slots, blocks, threads in kernels:
+        steps = ((step, buffers) for kernels, buffers in stages for step in kernels)
+        for (ptx, slots, blocks, threads), buffers in steps:
             mod, fn = C.c_void_p(), C.c_void_p()
             check(cu.cuModuleLoadData(C.byref(mod), ptx.encode()))
             self.cleanup.callback(_release, cu.cuModuleUnload, mod)
@@ -163,6 +168,9 @@ class _Session:
             ptr = self.upload(args).ptr
             params = (C.c_void_p * 2)(C.addressof(ptr), C.addressof(self.zero))
             launches.append((fn, blocks, threads, params))
+
+        if not launches:
+            raise ValueError('expected at least one CUDA kernel')
 
         def launch(count=1):
             for owner in owners:

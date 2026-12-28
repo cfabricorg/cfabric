@@ -50,6 +50,8 @@ def session_lifetime():
     data = (C.c_int*4)()
     steps = [('kernel', [(0, 0), (1, 0)], 1, 32)]
     with gpu.session() as session:
+        with test.assertRaises(ValueError):
+            session.prepare_chain([])
         x, y = session.upload(data), session.empty(type(data))
         launch = session.prepare(steps, [x, y])
         launch(3)
@@ -68,10 +70,12 @@ def session_lifetime():
     for op in (launch, lambda: x.write(data), lambda: y.read(data), lambda: session.upload(data)):
         with test.assertRaisesRegex(RuntimeError, 'closed'):
             op()
-    # Failure loading the second entry must release the first entry and its arguments.
+    # Failure binding the second stage must release the first and its arguments.
     cu.cuModuleGetFunction.side_effect = [0, 42]
     with test.assertRaisesRegex(RuntimeError, 'driver error 42'):
-        gpu.run_sequence(steps*2, [data, data])
+        with gpu.session() as session:
+            x, y = session.upload(data), session.empty(type(data))
+            session.prepare_chain([(steps, [x, y]), (steps, [y, x])])
     assert cu.cuMemFree_v2.call_count == cu.cuMemAlloc_v2.call_count == 6
     assert cu.cuModuleUnload.call_count == cu.cuModuleLoadData.call_count == 3
     assert cu.cuCtxPopCurrent_v2.call_count == cu.cuCtxPushCurrent_v2.call_count == 2
@@ -136,7 +140,10 @@ def launch_sequence(tmp, gpu):
     assert not any(scratch)
     with gpu.session() as session:
         x = session.empty(type(data))
-        launch = session.prepare(steps, [x, session.empty(type(scratch))])
+        temp = session.empty(type(scratch))
+        # Stage two sees the same allocation in a different argument position.
+        launch = session.prepare_chain([([steps[0]], [x, temp]),
+                                        ([(double, [(0, 4), (1, 0)], 2, 32)], [temp, x])])
         for offset in (10, -20):
             x.write((C.c_int*64)(*(i+offset for i in range(64))))
             launch(2)
