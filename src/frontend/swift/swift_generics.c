@@ -79,22 +79,32 @@ int sw_find_alias_type(SwiftParser *p, int type_id, const char *name) {
 
 
 
-int sw_find_param_assoc(SwiftParser *p, int ncon,
-                               const int *constraints, const char *aname,
-                               int *out_proto, int *out_assoc) {
-    for (int c = 0; c < ncon; c++) {
-        SwProtocol *pr = &p->protocols[constraints[c]];
-        for (int ai = 0; ai < pr->nassocs; ai++)
-            if (!strcmp(pr->assoc_names[ai], aname)) {
-                *out_proto = constraints[c];
-                *out_assoc = ai;
-                return 1;
-            }
+/* Generic signatures can use a parent requirement before inheritance
+ * is flattened. Visit each declaration at most once, even in a cycle. */
+static int sw_find_inherited_assoc(SwiftParser *p, int index, const char *name,
+                                   int *proto, int *assoc, unsigned char *seen) {
+    if (seen[index]) return 0;
+    seen[index] = 1;
+    SwProtocol *pr = &p->protocols[index];
+    for (int i = 0; i < pr->nassocs; i++) {
+        if (strcmp(pr->assoc_names[i], name)) continue;
+        *proto = index;
+        *assoc = i;
+        return 1;
     }
+    for (int i = 0; i < pr->nparents; i++)
+        if (sw_find_inherited_assoc(p, pr->parents[i], name, proto, assoc, seen)) return 1;
     return 0;
 }
 
-
+int sw_find_param_assoc(SwiftParser *p, int ncon,
+                        const int *constraints, const char *aname,
+                        int *out_proto, int *out_assoc) {
+    unsigned char seen[SW_MAX_PROTOCOLS] = {0};
+    for (int c = 0; c < ncon; c++)
+        if (sw_find_inherited_assoc(p, constraints[c], aname, out_proto, out_assoc, seen)) return 1;
+    return 0;
+}
 
 /* Generic aliases can be instantiated before protocol layouts and their
  * transitive inheritance tables have been resolved. Walk the declarations
