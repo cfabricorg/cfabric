@@ -89,6 +89,19 @@ static SwVal inline_result(SwiftParser *p, int snapshot, int line) {
     return result;
 }
 
+static void inline_void_body(SwiftParser *p, int line) {
+    SwTransformScope *outer = p->transform;
+    SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = p->var_count,
+                              .type = SW_TYPE_VOID, .done = cf_new_label(line)};
+    int floor = p->break_floor;
+    p->break_floor = p->break_depth;
+    p->transform = &scope;
+    sw_block_contents(p, 0, line);
+    p->transform = outer;
+    p->break_floor = floor;
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
+}
+
 /* Eager tasks own a shared record: cancellation flag, success tag, payload.
  * A later cancel marks the handle without replacing a completed result. */
 SwVal sw_make_task(SwiftParser *p, int line) {
@@ -107,18 +120,10 @@ SwVal sw_make_task(SwiftParser *p, int line) {
         expect(p, "self");
         sw_expect_sym(p, "]");
         expect(p, "in");
-        SwTransformScope *outer = p->transform;
-        SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = p->var_count,
-                                  .type = SW_TYPE_VOID, .done = cf_new_label(line)};
-        int weak = p->weak_actor_self, floor = p->break_floor;
-        p->break_floor = p->break_depth;
+        int weak = p->weak_actor_self;
         p->weak_actor_self = 1;
-        p->transform = &scope;
-        sw_block_contents(p, 0, line);
-        p->transform = outer;
+        inline_void_body(p, line);
         p->weak_actor_self = weak;
-        p->break_floor = floor;
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
         result = (SwVal){.type = sw_type_intern(p, SW_T_UNIT, 0, 0), .n = 1, .w = {sw_const(0)}};
     } else result = inline_result(p, 1, line);
     int throwing = p->types[result.type].kind == SW_T_EFFECT_RESULT;
@@ -1043,20 +1048,41 @@ int sw_stream_type(SwiftParser *p, int throwing, int member, int line) {
 SwVal sw_make_stream(SwiftParser *p, int throwing, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "async streams require native macOS");
-    int stream = sw_stream_type(p, throwing, 0, line);
+    int stream = !strcmp(p->lex.t.text, "<") ? sw_stream_type(p, throwing, 0, line) : p->expression_type;
+    if (stream < 0 || p->types[stream].kind != SW_T_STREAM || p->types[stream].ref != throwing)
+        sw_die(line, "cannot infer async stream element type");
     int elem = p->types[stream].inner;
-    if ((sw_managed_type(p, elem) && !sw_objc_kind(p->types[elem].kind)) || sw_type_nvals(p, elem) > SW_MAX_WIRES - 2)
+    if (sw_type_nvals(p, elem) > SW_MAX_WIRES - 2)
         sw_die(line, "unsupported stream element type");
-    sw_expect_sym(p, ".");
-    expect(p, "makeStream");
-    sw_expect_sym(p, "(");
-    sw_expect_sym(p, ")");
-    int types[] = {stream, sw_type_intern(p, SW_T_STREAM_WRITER, throwing, elem)};
-    char labels[][48] = {"stream", "continuation"};
-    int pair = sw_tuple_type(p, types, labels, 2, line);
+    int writer = sw_type_intern(p, SW_T_STREAM_WRITER, throwing, elem);
+    int factory = sw_accept_sym(p, ".");
+    if (factory) expect(p, "makeStream");
+    if (factory || !strcmp(p->lex.t.text, "(")) {
+        sw_expect_sym(p, "(");
+        if (word(p, "bufferingPolicy")) {
+            sw_expect_sym(p, ":");
+            sw_expect_sym(p, ".");
+            expect(p, "unbounded");
+        }
+        sw_expect_sym(p, ")");
+    }
     uint16_t base = sw_alloc_words(p, 7, "AsyncStream", line);
     /* Tail points to the next empty link, initially the head itself. */
     store_word(base, TAIL, sw_node(OP_ADD, FLAG_PURE, 0, base, sw_const(HEAD), WIRE_NONE, 0));
+    if (!factory) {
+        sw_expect_sym(p, "{");
+        SwToken name = p->lex.t;
+        if (name.kind != SW_ID || p->var_count == SW_MAX_VARS) sw_die(line, "expected continuation binding");
+        sw_next(&p->lex);
+        expect(p, "in");
+        sw_add_local(p, name.text, writer, (SwVal){.type = writer, .n = 1, .w = {base}}, line);
+        inline_void_body(p, line);
+        p->var_count--;
+        return (SwVal){.type = stream, .n = 1, .w = {base}};
+    }
+    int types[] = {stream, writer};
+    char labels[][48] = {"stream", "continuation"};
+    int pair = sw_tuple_type(p, types, labels, 2, line);
     return (SwVal){.type = pair, .n = 2, .w = {base, base}};
 }
 
@@ -1138,7 +1164,7 @@ static SwVal stream_write(SwiftParser *p, SwVal v, const char *name, int line) {
             } else if (error.type != SW_TYPE_NIL) status = sw_error_status(p, error, line);
         }
     } else if (!finish) {
-        value = sw_convert(p, sw_expr(p, 1), type.inner, line);
+        value = sw_convert(p, sw_typed_expr(p, type.inner), type.inner, line);
     }
     sw_expect_sym(p, ")");
     uint16_t base = v.w[0];
