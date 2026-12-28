@@ -115,6 +115,7 @@ static uint32_t s_stage_base;      /* outgoing stack-arg extent (16-aligned): th
                                     * area sits above it so the two can never overlap */
 static uint32_t s_stage_fp_off;    /* FP part of the staging area */
 static uint32_t s_indirect_off;    /* slot for the indirect-call target, above staging */
+static int32_t  s_sret_off;        /* saved struct-return buffer address, above staging */
 static uint8_t  s_saved_gprs[8];
 static int      s_n_int_saved;
 static uint32_t s_epi_lbl;
@@ -1122,19 +1123,18 @@ static bool x64_bundle_sret(const Node *cn) {
     return false;
 }
 
-static void x64_load_sret_r10(const Node *cn) {
-    int rd = load_xint(cn->in2, X_R10);
-    x_mov_rr(X_R10, rd);
-}
-
 static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uint32_t call_idx, bool is_bm) {
     Node *cn = &g_cf.nodes[call_idx];
     bool bundle_sret = x64_bundle_sret(cn);
-    /* Load the sret buffer address into r10 before any argument moves:
-     * load_xint uses rax/rcx/rdx as scratch, so loading late would clobber
-     * argument registers that are already in place.  Nothing in the arg
-     * setup below touches r10, so the value survives to the call. */
-    if (bundle_sret) x64_load_sret_r10(cn);
+    /* Park the sret buffer address in its stage slot before moving arguments:
+     * loading it into r10 now could clobber an argument wire homed in r10,
+     * while loading it after the argument moves could read a wire those
+     * moves already overwrote.  It is reloaded into r10 just before the call. */
+    if (bundle_sret) {
+        int rd = load_xint(cn->in2, X_RAX);
+        rex(true, rd, 0, X_RBP); eb(0x89);
+        modrm_mem(rd, X_RBP, -1, 0, x64_stage_disp((uint32_t)s_sret_off));
+    }
 
     /* For indirect calls, save target fn ptr into [rsp + 144] before moving arguments */
     if (cn->op == OP_CALL_IND) {
@@ -1402,6 +1402,13 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
         }
     }
 
+    if (bundle_sret) {
+        /* All argument moves are done: r10 is free now (it is not an ABI
+         * argument register), so load the struct-return buffer address. */
+        rex(true, X_R10, 0, X_RBP); eb(0x8B);
+        modrm_mem(X_R10, X_RBP, -1, 0, x64_stage_disp((uint32_t)s_sret_off));
+    }
+
     bool tail = cn->op == OP_CORE_TAIL;
     if (tail || cn->op == OP_CORE_CALL) {
         uint32_t target = (uint32_t)cn->imm;
@@ -1468,7 +1475,13 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
     bool rfp  = (cn->flags & FLAG_FLOAT) != 0;
     bool rf32 = (cn->flags & FLAG_F32) != 0;
     if (bundle_sret) {
-        /* The record already sits in the caller's in2 buffer. */
+        /* The record already sits in the caller's in2 buffer; the callee
+         * also returns its address in rax, which is the call's value. */
+        if (cn->reg != REG_NONE) {
+            int rd = dst_xint(cn, X_RAX);
+            x_mov_rr(rd, X_RAX);
+            store_xint(cn, rd);
+        }
     } else if (cn->in2 != WIRE_NONE) {
         /* x87 `long double` result: the frontend passed a 16-byte slot and
          * the callee left the value in st(0). */
@@ -1644,6 +1657,39 @@ static void emit_x64_atomic(const Node *n) {
 
 static int32_t s_emit_core_id = -1;
 
+/* Copy a returned record from [rax] to [r10] (the caller's struct-return
+ * buffer).  Small records are the overwhelming majority (pte_t, pmd_t,
+ * kuid_t... are 1/2/4/8 bytes), so use direct loads/stores instead of
+ * `rep movsb`; larger records still go through rep movsb.  Leaves the
+ * buffer address in rax, which is the call's value.  Clobbers rcx. */
+static void x64_emit_sret_copy(uint32_t sz) {
+    if (sz == 1) {
+        eb(0x0F); eb(0xB6); modrm_mem(X_RCX, X_RAX, -1, 0, 0);   /* movzbl (%rax),%ecx */
+        rex_force(false, X_RCX, 0, X_R10); eb(0x88); modrm_mem(X_RCX, X_R10, -1, 0, 0);
+    } else if (sz == 2) {
+        eb(0x0F); eb(0xB7); modrm_mem(X_RCX, X_RAX, -1, 0, 0);   /* movzwl (%rax),%ecx */
+        eb(0x66); rex(false, X_RCX, 0, X_R10); eb(0x89); modrm_mem(X_RCX, X_R10, -1, 0, 0);
+    } else if (sz == 4 || sz == 8) {
+        bool q = sz == 8;
+        rex(q, X_RCX, 0, X_RAX); eb(0x8B); modrm_mem(X_RCX, X_RAX, -1, 0, 0);
+        rex(q, X_RCX, 0, X_R10); eb(0x89); modrm_mem(X_RCX, X_R10, -1, 0, 0);
+    } else if (sz > 8 && sz <= 16) {
+        /* Two overlapping 8-byte moves cover 9..16 bytes. */
+        rex(true, X_RCX, 0, X_RAX); eb(0x8B); modrm_mem(X_RCX, X_RAX, -1, 0, 0);
+        rex(true, X_RCX, 0, X_R10); eb(0x89); modrm_mem(X_RCX, X_R10, -1, 0, 0);
+        int32_t d = (int32_t)sz - 8;
+        rex(true, X_RCX, 0, X_RAX); eb(0x8B); modrm_mem(X_RCX, X_RAX, -1, 0, d);
+        rex(true, X_RCX, 0, X_R10); eb(0x89); modrm_mem(X_RCX, X_R10, -1, 0, d);
+    } else if (sz > 16) {
+        x_mov_rr(X_RSI, X_RAX);
+        x_mov_rr(X_RDI, X_R10);
+        x_mov_ri64(X_RCX, sz);
+        eb(0xFC);             /* cld */
+        eb(0xF3); eb(0xA4);   /* rep movsb */
+    }
+    x_mov_rr(X_RAX, X_R10);
+}
+
 static void emit_one_core_x64(IPCore *core) {
     s_emit_core_id = (int32_t)(core - g_cf.cores);
     s_dynamic_stack = core->dynamic_stack;
@@ -1725,6 +1771,7 @@ static void emit_one_core_x64(IPCore *core) {
     uint32_t arg_pos = 0;
     uint32_t int_regs = 0, fp_regs = 0, stage_int = 0, stage_fp = 0;
     bool has_indirect = false, has_fp_cycle = false;
+    bool has_sret = false;
     bool has_large_block = false;
     bool has_x87_scratch = false;
     for (uint32_t ni = core->start_node; ni < core->end_node; ni++) {
@@ -1754,6 +1801,7 @@ static void emit_one_core_x64(IPCore *core) {
             }
             if (fp_regs > 1u) has_fp_cycle = true;
             if (an->op == OP_CALL_IND) has_indirect = true;
+            if (x64_bundle_sret(an)) has_sret = true;
             stack_ext = int_regs = fp_regs = 0;
             arg_pos = 0;
         } else if (an->op == OP_MEM_BLOCK && (uint32_t)an->imm > 64) {
@@ -1781,6 +1829,11 @@ static void emit_one_core_x64(IPCore *core) {
     s_stage_fp_off = s_stage_base + stage_int * 8u;
     s_indirect_off = s_stage_fp_off + stage_fp * 8u;
     uint32_t stage_end = s_indirect_off + (has_fp_cycle || s_win64 ? 16u : has_indirect ? 8u : 0u);
+    s_sret_off = 0;
+    if (has_sret) {
+        s_sret_off = (int32_t)stage_end;
+        stage_end += 8u;
+    }
     uint32_t call_stage = (core->has_calls || has_any_tail) ? ((stage_end + 15u) & ~15u) : 0u;
     uint32_t total_below_rbp = (uint32_t)cur + call_stage;
     total_below_rbp = (total_below_rbp + 15u) & ~15u;
@@ -3334,12 +3387,7 @@ static void emit_one_core_x64(IPCore *core) {
                     x_mov_rr(X_RAX, rn);
                     rex(true, X_R10, 0, X_RBP); eb(0x8B);
                     modrm_mem(X_R10, X_RBP, -1, 0, -(int32_t)(s_n_int_saved * 8));
-                    x_mov_rr(X_RSI, X_RAX);
-                    x_mov_rr(X_RDI, X_R10);
-                    x_mov_ri64(X_RCX, cf_type_size(core->ret_type));
-                    eb(0xFC);             /* cld */
-                    eb(0xF3); eb(0xA4);   /* rep movsb */
-                    x_mov_rr(X_RAX, X_R10);
+                    x64_emit_sret_copy(cf_type_size(core->ret_type));
                 } else if (n->aux & ARG_QUAD) {
                     /* x87 extended result is returned in st(0). */
                     int rn = load_xint(n->in0, X_RAX);

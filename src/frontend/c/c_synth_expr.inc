@@ -4147,9 +4147,16 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         g_cf.nodes[call_w].next = vararg_cnt;   /* nvarargs, not an operand */
         /* A wide integer result is an address.  On IA-32 the call writes the pair to
      * the hidden result slot and leaves nothing in a register, so the slot is
-     * the value; elsewhere the call's own result wire already carries it. */
+     * the value; elsewhere the call's own result wire already carries it.
+     * x86-64 struct returns: `result` is the caller buffer passed in r10
+     * (in2) and the call's own result wire is its address; using call_w as
+     * the value keeps IR-inlined calls correct, since the inliner maps the
+     * call node to the callee's returned object address. */
+    uint16_t val_w = result != WIRE_NONE
+        ? ((g_cf.target_arch == ARCH_X64 && ty_is_struct(cal->ret_type)) ? call_w : result)
+        : normalize_incoming(call_w, cal->ret_type);
     ExprVal r = { ((g_cf.target_arch == ARCH_X86 || cf_target_int16()) && wide != WIRE_NONE) ? wide
-                   : result != WIRE_NONE ? result : normalize_incoming(call_w, cal->ret_type), cal->ret_type };
+                   : val_w, cal->ret_type };
         if (ty_is_struct(cal->ret_type) && result == WIRE_NONE) {
             /* The callee returns the address of its own frame object. Copy it into a
              * caller temp immediately: the next callee's prologue reuses that memory,
@@ -4229,7 +4236,7 @@ static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, 
     /* A wide integer result is an address.  On IA-32 the call writes the pair to
      * the hidden result slot and leaves nothing in a register, so the slot is
      * the value; elsewhere the call's own result wire already carries it. */
-    ExprVal r = { sret != WIRE_NONE ? sret
+    ExprVal r = { sret != WIRE_NONE ? call_w
                    : ((g_cf.target_arch == ARCH_X86 || cf_target_int16()) && wide != WIRE_NONE) ? wide
                    : quad != WIRE_NONE ? quad : normalize_incoming(call_w, ef->ret_type), ef->ret_type };
     return r;

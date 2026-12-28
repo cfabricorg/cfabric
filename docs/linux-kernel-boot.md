@@ -211,6 +211,30 @@ Bugs fixed on the way from a working exec to a printing `/init`:
   (`c_synth.c`, `c_synth_init.inc`); the section now carries
   alignment 4096 in the object.
 
+* **Struct return read from a dead stack frame** (the intermittent
+  early-boot corruption): the C frontend and x64 backend returned the
+  address of a struct temporary in the callee's own frame, and the
+  caller copied the record from that address *after* `ret`. An
+  interrupt between `ret` and the copy reuses the dead frame for
+  `pt_regs`, so the caller reads garbage. It corrupted direct-map
+  page tables (`pfn_pte` returned the pgprot instead of the PTE,
+  filling the direct-map PTE page with `PAGE_KERNEL` for PFN 0),
+  slab freelist pointers (a `kernfs_node_cache` freepointer holding a
+  code pointer, then a saved-EFLAGS value `0x10292`) and page-table
+  pages; the rate depended on host load (~4% unloaded, ~20% under
+  load, and 3/3 deterministic under QEMU `-icount shift=8,sleep=off`).
+  Fix: x86-64 struct returns now pass the caller's result buffer
+  address in `r10` (the call node's `in2`); the callee prologue saves
+  `r10` and `OP_RET` copies the record into that buffer (direct
+  load/store for 1/2/4/8/16-byte records, `rep movsb` otherwise) and
+  returns the buffer address in `rax`. Core, extern and indirect calls
+  are covered; the C synth marks callees (`IPCore.sret_r10`) and
+  indirect calls (`imm` bit 28). Verified with 15/15 + 5/5 clean
+  boots including 3/3 under the icount repro that failed 3/3 before,
+  and two clean builds byte-identical (760 objects, vmlinux, bzImage).
+  Regression coverage: `test_struct_return_by_value` in
+  `tests/cfpkg/test_cfpkg.py`.
+
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
 (257 checks), including object-level checks for the `%c[func]` direct
 call, symbolic `"m"` RIP-relative encoding, `_Generic` after a branch,
@@ -483,22 +507,13 @@ word as major and major as minor), so the builtin
 node could not replace it. Fixed in cfpkg's
 `gen_initramfs_inc` (words[6]/words[7]); boots are now clean
 3/3 with the /init marker printing (poweroff then halts, as on
-GCC with this config). A separate intermittent `/init` crash
-remains (~1/6 boots): `Bad page map`/`Corrupted page table`
-during exec. Trace (via `-d int` capture + nm resolution):
-`elf_load -> do_mmap -> ramfs_mmu_get_unmapped_area ->
-exc_page_fault`, faulting in `rep_stos_alternative`/
-`clear_page_orig` when zeroing a freshly mapped user page at
-~0x4a5ac0; the PTE there contains a kernel-pointer-like value
-(`fbffffff813614e7`, i.e. a 0xffffffff81... text address with
-NX/accessed bits) instead of a physical frame -- page-table
-corruption during ELF segment mapping, in the same family as
-the earlier exec-teardown investigations (pmd_install /
-by-value `pte_t` struct-return area in `set_pte_vaddr` /
-`fill_pte`). Next step when resumed: gdbstub watchpoint on
-the PTE slot during exec to catch the writer, comparing
-CF vs GCC `set_pte_vaddr`/`fill_pte` codegen. Not yet
-root-caused.
+GCC with this config). The separate intermittent `/init` crash
+(`Bad page map`/`Corrupted page table` during exec, PTE holding a
+kernel-pointer-like value such as `fbffffff813614e7`, or a `#PF` in
+`rep_stos_alternative`/`clear_page_orig`) was the by-value
+struct-return bug described above: page-table corruption caused by
+reading a returned struct from the callee's dead stack frame. Fixed by
+the x86-64 `r10` struct-return buffer.
 
 Compile-time work (per-TU phase profile via `CF_LINK_TRACE` over a
 40-TU sample: lex 36%, synth 41%, opt 20%, PnR 2%, emit ~0%;
@@ -650,13 +665,17 @@ for `record_param_consts` and the empty-body func-body lookup
   aggregates by reference (address of the caller's object / callee
   frame copy), which is self-consistent among CF objects but not the
   SysV x86-64 ABI (single-eightbyte structs such as `pte_t` travel in
-  a register). Mixed CF/GNU object linking breaks wherever a
-  struct-by-value signature crosses (`pte_mkwrite`, `set_pte_vaddr`,
-  `ptep_set_access_flags`, …), which also limits object-substitution
-  debugging. Embed/JIT boundaries already go through generated ABI
-  adapters (`src/embed/abi.c`); hosted-object output does not.
-  Implementing SysV eightbyte classification for the object backend
-  (integer-class aggregates up to 16 bytes first) is the general fix.
+  a register). On x86-64 the callee now copies a struct return into
+  the caller's buffer (address in `r10`, see the struct-return bullet
+  above) rather than returning a frame pointer, but that is still not
+  the SysV `rax` convention: mixed CF/GNU object linking breaks
+  wherever a struct-by-value signature crosses (`pte_mkwrite`,
+  `set_pte_vaddr`, `ptep_set_access_flags`, …), which also limits
+  object-substitution debugging. Embed/JIT boundaries already go
+  through generated ABI adapters (`src/embed/abi.c`); hosted-object
+  output does not. Implementing SysV eightbyte classification for the
+  object backend (integer-class aggregates up to 16 bytes first) is the
+  general fix.
 * **Cross-TU frontend state**: a second C compile in one process
   produces different code than a fresh process (see the `--c-batch`
   experiment above). The state that survives `cf_reset_ir` /

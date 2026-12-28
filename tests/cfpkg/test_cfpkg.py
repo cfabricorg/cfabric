@@ -579,6 +579,123 @@ def test_repro_date_macros():
             assert out.stdout.strip() == expect, (env, out.stdout)
 
 
+def test_struct_return_by_value():
+    # x86-64 struct returns copy into a caller-provided buffer whose address
+    # travels in r10 (the callee saves r10 in its prologue and copies the
+    # record there before returning).  Nothing may be read from the callee's
+    # dead stack frame after `ret`, which is what used to corrupt returns
+    # when an interrupt reused that frame.  Covers the kernel's pfn_pte shape
+    # (inline helper returning a compound literal), larger records, struct
+    # arguments, nested calls, indirect calls and a cross-TU callee.
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        lib = td / "sret_lib.c"
+        lib.write_text(
+            "struct Big { long a, b, c, d; };\n"
+            "struct Big lib_make(long v) {\n"
+            "    struct Big g = { v, v + 1, v + 2, v + 3 };\n"
+            "    return g;\n"
+            "}\n")
+        lib_o = td / "sret_lib.o"
+        res = subprocess.run([str(CFABRIC), "--arch=x64", "-c", str(lib),
+                              "-o", str(lib_o)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+
+        src = td / "sret_main.c"
+        src.write_text(
+            "#include <stdio.h>\n"
+            "typedef struct { unsigned long pte; } pte_t;\n"
+            "typedef struct { unsigned long pgprot; } pgprot_t;\n"
+            "struct Big { long a, b, c, d; };\n"
+            "struct Big lib_make(long v);\n"
+            "static inline pte_t native_make_pte(unsigned long x) {\n"
+            "    return (pte_t){ .pte = x };\n"
+            "}\n"
+            "static inline pte_t pfn_pte(unsigned long page_nr, pgprot_t pgprot) {\n"
+            "    unsigned long pfn = page_nr << 12;\n"
+            "    pfn &= 0xffffffffff000UL;\n"
+            "    return native_make_pte(pfn | pgprot.pgprot);\n"
+            "}\n"
+            "__attribute__((noinline)) pte_t mk_pte(unsigned long a, pgprot_t b) {\n"
+            "    return pfn_pte(a, b);\n"
+            "}\n"
+            "__attribute__((noinline)) pte_t mk_pte_var(unsigned long a, pgprot_t b) {\n"
+            "    pte_t p = pfn_pte(a, b);\n"
+            "    return p;\n"
+            "}\n"
+            "__attribute__((noinline)) struct Big grow(struct Big g) {\n"
+            "    g.a += 100; g.b += 200; g.c += 300; g.d += 400;\n"
+            "    return g;\n"
+            "}\n"
+            "__attribute__((noinline)) struct Big make_big(long v) {\n"
+            "    struct Big g = { v, v * 2, v * 3, v * 4 };\n"
+            "    return g;\n"
+            "}\n"
+            "static struct Big (*big_fp)(long) = make_big;\n"
+            "int main(void) {\n"
+            "    int bad = 0;\n"
+            "    for (long i = 0; i < 20000; i++) {\n"
+            "        pgprot_t prot = { 0x8000000000000163UL };\n"
+            "        unsigned long want = ((i << 12) & 0xffffffffff000UL) |\n"
+            "                             0x8000000000000163UL;\n"
+            "        pte_t a = mk_pte((unsigned long)i, prot);\n"
+            "        pte_t b = mk_pte_var((unsigned long)i, prot);\n"
+            "        if (a.pte != want || b.pte != want) bad++;\n"
+            "        struct Big g = grow(make_big(i));\n"
+            "        if (g.a != i + 100 || g.b != i * 2 + 200 ||\n"
+            "            g.c != i * 3 + 300 || g.d != i * 4 + 400) bad++;\n"
+            "        struct Big h = grow(big_fp(i));\n"
+            "        if (h.a != i + 100 || h.d != i * 4 + 400) bad++;\n"
+            "        struct Big l = lib_make(i);\n"
+            "        if (l.a != i || l.b != i + 1 || l.c != i + 2 || l.d != i + 3) bad++;\n"
+            "    }\n"
+            "    printf(\"bad=%d\\n\", bad);\n"
+            "    return bad != 0;\n"
+            "}\n")
+        exe = td / "sret_main"
+        res = subprocess.run([str(CFABRIC), "--arch=x64", "--exe", str(src),
+                              str(lib_o), "-o", str(exe)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        out = subprocess.run([str(exe)], capture_output=True, text=True)
+        assert out.returncode == 0, (out.stdout, out.stderr)
+        assert out.stdout.strip() == "bad=0", out.stdout
+
+        # The call expression must also work when the callee is IR-inlined
+        # (small static helper returning a struct): the caller uses the
+        # callee's returned address rather than an uninitialized temp.
+        inl = td / "sret_inl.c"
+        inl.write_text(
+            "#include <stdio.h>\n"
+            "struct P { unsigned long v; };\n"
+            "static inline struct P bump(unsigned long x) {\n"
+            "    return (struct P){ .v = x + 3 };\n"
+            "}\n"
+            "__attribute__((noinline)) struct P f(unsigned long x) {\n"
+            "    return bump(x);\n"
+            "}\n"
+            "__attribute__((noinline)) struct P g(unsigned long x) {\n"
+            "    struct P p = bump(x);\n"
+            "    return p;\n"
+            "}\n"
+            "int main(void) {\n"
+            "    int bad = 0;\n"
+            "    for (unsigned long i = 0; i < 20000; i++) {\n"
+            "        struct P a = f(i), b = g(i);\n"
+            "        if (a.v != i + 3 || b.v != i + 3) bad++;\n"
+            "    }\n"
+            "    printf(\"bad=%d\\n\", bad);\n"
+            "    return bad != 0;\n"
+            "}\n")
+        exe2 = td / "sret_inl"
+        res = subprocess.run([str(CFABRIC), "--arch=x64", "--exe", str(inl),
+                              "-o", str(exe2)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        out = subprocess.run([str(exe2)], capture_output=True, text=True)
+        assert out.returncode == 0, (out.stdout, out.stderr)
+        assert out.stdout.strip() == "bad=0", out.stdout
+
+
 def test_pie_absolute_fold_and_regparm():
     # `&sym +/- const` folds to an absolute materialization (movabs +
     # R_X86_64_64) for absolute-linked early-boot code, but must stay
@@ -5794,6 +5911,7 @@ def main():
         test_code16_assembler,
         test_asm_altinstr_and_encodings,
         test_repro_date_macros,
+        test_struct_return_by_value,
         test_asm_suffix_prefix_audit,
         test_watch_providers,
         test_build_watch,
