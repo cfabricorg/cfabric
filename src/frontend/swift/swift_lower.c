@@ -694,6 +694,12 @@ uint16_t sw_extern_call(SwiftParser *p, const char *name, CType ret,
     return sw_call_import(p, sw_extern_id(p, name, ret, nparams, ptypes), args, nparams);
 }
 
+static int sw_import_fp_flags(CType t) {
+    if (t.ptr_depth) return 0;
+    if (t.base == TY_F32) return FLAG_FLOAT | FLAG_F32;
+    return t.base == TY_F64 ? FLAG_FLOAT : 0;
+}
+
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams) {
     const ExternFn *fn = &g_cf.externs[eid];
     uint8_t integer_index = 0, float_index = 0;
@@ -701,14 +707,14 @@ uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t n
         int fp = 0;
         if (i < fn->num_params) {
             CType t = g_cf.param_types[fn->param_offset + i];
-            fp = !t.ptr_depth && t.base == TY_F64;
+            fp = sw_import_fp_flags(t);
         }
-        uint16_t an = sw_node(OP_ARG, fp ? FLAG_FLOAT : 0, fp ? float_index++ : integer_index++,
-                              args[i], WIRE_NONE, WIRE_NONE, 8);
+        uint16_t an = sw_node(OP_ARG, fp, fp ? float_index++ : integer_index++,
+                              args[i], WIRE_NONE, WIRE_NONE, fp & FLAG_F32 ? 4 : 8);
         g_cf.nodes[an].next = UINT16_MAX;
     }
-    int fp = !fn->ret_type.ptr_depth && fn->ret_type.base == TY_F64;
-    uint16_t call = sw_node(OP_EXTERN_CALL, fp ? FLAG_FLOAT : 0, nparams, WIRE_NONE,
+    int fp = sw_import_fp_flags(fn->ret_type);
+    uint16_t call = sw_node(OP_EXTERN_CALL, fp, nparams, WIRE_NONE,
                             WIRE_NONE, WIRE_NONE, eid);
     g_cf.nodes[call].next = 0;
     p->core->has_calls = true;

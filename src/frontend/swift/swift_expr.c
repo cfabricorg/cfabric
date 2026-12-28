@@ -4997,6 +4997,20 @@ SwVal sw_primary(SwiftParser *p) {
             lock.w[0] = sw_make_lock(p, lock.type, line);
             return lock;
         }
+        if (p->imports_foundation && !(g_cf.cli_flags & CLI_VERILOG) &&
+            (!strcmp(tok.text, "log") || !strcmp(tok.text, "sqrt")) &&
+            !sw_find_var(p, tok.text) && !sw_func(p, tok.text) && !sw_static_callable(p, &tok, NULL) &&
+            sw_accept_sym(p, "(")) {
+            SwVal arg = sw_typed_expr(p, SW_TYPE_DOUBLE);
+            sw_expect_sym(p, ")");
+            int single = arg.type == SW_TYPE_FLOAT;
+            if (!single) arg = sw_convert(p, arg, SW_TYPE_DOUBLE, line);
+            uint16_t x = sw_double_bits(p, arg.w[0], 1);
+            if (single) x = sw_single(x);
+            CType fp = {.base = single ? TY_F32 : TY_F64};
+            const char *function = !strcmp(tok.text, "log") ? (single ? "logf" : "log") : (single ? "sqrtf" : "sqrt");
+            return sw_fp_result(p, arg.type, sw_extern_call(p, function, fp, &x, 1, &fp, line));
+        }
         if ((!strcmp(tok.text, "Double") || !strcmp(tok.text, "Float")) &&
             p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
             return sw_float_constant(p, !strcmp(tok.text, "Double") ? SW_TYPE_DOUBLE : SW_TYPE_FLOAT, line);
