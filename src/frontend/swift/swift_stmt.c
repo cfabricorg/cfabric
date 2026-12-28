@@ -3101,6 +3101,13 @@ assigned:
                 }
             }
             SwVar *v = sw_var(p, name.text, name.line);
+            if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_URL_REQUEST &&
+                sw_objc_kind(SW_T_URL_REQUEST)) {
+                if (!v->is_var) sw_die(path_line, "URLRequest mutation requires a variable");
+                sw_request_set(p, sw_read_var(p, v), path[0], path_line);
+                (void)sw_accept_sym(p, ";");
+                return;
+            }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_SESSION_CONFIGURATION) {
                 sw_session_config_set(p, sw_read_var(p, v), path[0], path_line);
                 (void)sw_accept_sym(p, ";");

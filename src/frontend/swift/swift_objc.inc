@@ -2443,7 +2443,42 @@ static SwVal sw_request_init(SwiftParser *p, SwVal input, int line) {
     return result;
 }
 
+void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) {
+    int body = !strcmp(field, "httpBody"), timeout = !strcmp(field, "timeoutInterval");
+    if (!body && !timeout && strcmp(field, "httpMethod"))
+        sw_die(line, "unsupported URLRequest property '%s'", field);
+    int payload = body ? sw_type_intern(p, SW_T_DATA, 0, 0) : SW_TYPE_STRING;
+    int type = timeout ? SW_TYPE_DOUBLE : sw_type_intern(p, SW_T_OPTIONAL, 0, payload);
+    SwVal value = sw_convert(p, sw_expr(p, 1), type, line);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t obj = sw_objc_send(p, NULL, "mutableCopy", request.w[0], NULL, 0);
+    if (timeout) {
+        uint16_t arg = sw_double_bits(p, value.w[0], 1);
+        sw_objc_send(p, NULL, "setTimeoutInterval:", obj, &arg, 1);
+    } else {
+        SwVal data = sw_optional_payload(p, value, line);
+        uint16_t raw;
+        if (body) {
+            uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
+            uint16_t bytes[] = {sw_packed_bytes(p, data, 0, line), data.w[1]};
+            raw = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
+        } else raw = sw_nsstring_object(p, data, line);
+        uint16_t arg = sw_node(OP_MUX, FLAG_PURE, 0, raw, sw_const(0), value.w[0], 0);
+        sw_objc_send(p, NULL, body ? "setHTTPBody:" : "setHTTPMethod:", obj, &arg, 1);
+        if (!body) sw_objc_reference(p, raw, 0);
+    }
+    SwVal copy = {.type = request.type, .n = 1, .w = {obj}};
+    sw_owned_result(p, copy, line);
+    sw_store_binding(p, request, copy, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+}
+
 static SwVal sw_request_member(SwiftParser *p, SwVal request, const char *name, int line) {
+    if (!strcmp(name, "httpMethod") || !strcmp(name, "httpBody")) {
+        int text = !strcmp(name, "httpMethod");
+        uint16_t raw = sw_objc_send(p, NULL, text ? "HTTPMethod" : "HTTPBody", request.w[0], NULL, 0);
+        return sw_native_bytes_optional(p, raw, text, line);
+    }
     if (!strcmp(name, "url")) return sw_components_get(p, request, name, line);
     if (!strcmp(name, "timeoutInterval")) {
         uint16_t raw = sw_objc_send(p, NULL, name, request.w[0], NULL, 0);

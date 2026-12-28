@@ -1159,6 +1159,7 @@ void sw_notification_set(SwiftParser *p, SwVal target, const char *name, int lin
 SwVal sw_calendar_zone(SwiftParser *p, SwVal cal, SwVal zone, int line);
 void sw_formatter_set(SwiftParser *p, SwVal formatter, const char *name, SwVal value, int line);
 SwVal sw_components_set(SwiftParser *p, SwVal receiver, const char *name, SwVal value, int line);
+void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line);
 void sw_session_config_set(SwiftParser *p, SwVal config, const char *field, int line);
 void sw_task_delegate_set(SwiftParser *p, SwVal task, SwVal value, int line);
 SwVal sw_load_weak(SwiftParser *p, int type, uint16_t obj, int line);
