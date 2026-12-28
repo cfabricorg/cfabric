@@ -3017,16 +3017,23 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
 
 static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     sw_expect_sym(p, "(");
-    int type = sw_parse_type(p);
+    SwVar *local = p->lex.t.kind == SW_ID ? sw_find_var(p, p->lex.t.text) : NULL;
+    int type;
+    if (local && local->type >= 0 && p->types[local->type].kind == SW_T_METATYPE) {
+        type = p->types[local->type].inner;
+        sw_next(&p->lex);
+    } else {
+        type = sw_parse_type(p);
+        sw_expect_sym(p, ".");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "self")) sw_die(line, "expected .self");
+        sw_next(&p->lex);
+    }
     SwInitializer *init = NULL;
     if (sw_is_struct(p, type)) {
         SwStruct *sd = &p->structs[p->types[type].ref];
         init = sw_decoder_initializer(p, sd->initializers);
         if (!sd->decodable) sw_die(line, "expected a Decodable struct");
     }
-    sw_expect_sym(p, ".");
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "self")) sw_die(line, "expected .self");
-    sw_next(&p->lex);
     SwVal data = receiver;
     if (p->types[receiver.type].kind == SW_T_JSON_DECODER) {
         sw_expect_sym(p, ",");
