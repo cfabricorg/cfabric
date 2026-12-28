@@ -2828,6 +2828,15 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
         sw_expect_sym(p, "{");
         sw_lock_operation(p, lock, "lock", line);
         unsigned saved = p->var_count;
+        /* Catch inside the critical section so even an enclosing do/catch
+         * cannot bypass unlock. Apply the caller's try mode after the join. */
+        SwCatch failure = {.label = cf_new_label(line), .first = saved,
+                           .status = sw_new_slot(p->core), .cleanup = p->cleanup};
+        SwCatch *handler = p->handler;
+        int *task_failure = p->task_failure, mode = p->try_mode;
+        p->handler = &failure;
+        p->task_failure = &failure.label;
+        p->try_mode = 0;
         int floor = p->break_floor;
         p->break_floor = p->break_depth;
         SwTransformScope *outer = p->in_locked_body, *transform = p->transform;
@@ -2840,7 +2849,7 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
             SwToken t = p->lex.t;
             if (t.kind == SW_EOF) sw_die(line, "unterminated withLock closure");
             if (statements || (t.kind == SW_ID &&
-                (!strcmp(t.text, "return") || !strcmp(t.text, "let") || !strcmp(t.text, "var") ||
+                (!strcmp(t.text, "throw") || !strcmp(t.text, "return") || !strcmp(t.text, "let") || !strcmp(t.text, "var") ||
                  !strcmp(t.text, "if") || !strcmp(t.text, "for") || !strcmp(t.text, "guard") ||
                  !strcmp(t.text, "while") || !strcmp(t.text, "switch") ||
                  sw_assignment_ahead(&p->lex, 1)))) {
@@ -2873,6 +2882,32 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
         }
         p->var_count = saved;
         p->break_floor = floor;
+        p->handler = handler;
+        p->task_failure = task_failure;
+        p->try_mode = mode;
+        if (failure.reached) {
+            if (!mode) sw_die(line, "throwing withLock closure requires try");
+            int type = result.type == SW_TYPE_VOID ? sw_type_intern(p, SW_T_UNIT, 0, 0) : result.type;
+            if (result.n >= SW_MAX_WIRES) sw_die(line, "withLock result too wide");
+            unsigned slots[SW_MAX_WIRES];
+            for (int j = 0; j < result.n; j++) {
+                slots[j] = sw_new_slot(p->core);
+                sw_write_slot(slots[j], result.w[j]);
+            }
+            sw_write_slot(failure.status, sw_const(1));
+            uint32_t unlock = cf_new_label(line);
+            sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, failure.label);
+            for (int j = 0; j < result.n; j++) sw_write_slot(slots[j], sw_const(0));
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
+            for (unsigned j = 0; j < saved; j++)
+                if (p->vars[j].deferred != failure.deferred[j]) p->vars[j].deferred = SW_LOCAL_MAYBE;
+            SwVal effect = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type),
+                            .n = result.n + 1, .w = {sw_read_slot(failure.status)}};
+            for (int j = 0; j < result.n; j++) effect.w[j+1] = sw_read_slot(slots[j]);
+            sw_lock_operation(p, lock, "unlock", line);
+            return sw_effect_result(p, effect, mode, line);
+        }
         sw_lock_operation(p, lock, "unlock", line);
         result.lv_var = NULL;
         result.lv_mem = 0;
