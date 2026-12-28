@@ -6963,10 +6963,26 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_UTF8 && !strcmp(field, "allSatisfy")) {
-            v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
-            v = sw_array_transform(p, v, SW_ALL_SATISFY, line);
-            continue;
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_UTF8) {
+            if (!strcmp(field, "prefix") || !strcmp(field, "suffix")) {
+                int suffix = !strcmp(field, "suffix");
+                uint16_t count = sw_slice_count(p, 0, line);
+                uint16_t less = sw_compare(CC_LO, count, v.w[1]);
+                uint16_t n = sw_node(OP_MUX, FLAG_PURE, 0, count, v.w[1], less, 0);
+                if (suffix) {
+                    uint16_t start = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], n, WIRE_NONE, 0);
+                    v.w[0] = sw_array_elem_addr(p, v.w[0], start, line);
+                }
+                v.w[1] = n;
+                v = sw_materialize_field_payload(p, v, v.type, line);
+                continue;
+            }
+            if (!strcmp(field, "contains") || !strcmp(field, "allSatisfy")) {
+                v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
+                v = !strcmp(field, "contains") ? sw_array_contains(p, v, line)
+                                               : sw_array_transform(p, v, SW_ALL_SATISFY, line);
+                continue;
+            }
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA || p->types[v.type].kind == SW_T_UTF8 ||
                             p->types[v.type].kind == SW_T_SET ||
@@ -7660,28 +7676,11 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             }
             if (!strcmp(field, "utf8")) {
                 int type = sw_type_intern(p, SW_T_UTF8, 0, 0);
-                if (sw_accept_sym(p, ".")) {
-                    if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "prefix") || !strcmp(p->lex.t.text, "suffix"))) {
-                        int suffix = !strcmp(p->lex.t.text, "suffix");
-                        sw_next(&p->lex);
-                        uint16_t count = sw_slice_count(p, 0, line);
-                        uint16_t less = sw_compare(CC_LO, count, v.w[1]);
-                        uint16_t n = sw_node(OP_MUX, FLAG_PURE, 0, count, v.w[1], less, 0);
-                        if (suffix) {
-                            uint16_t start = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], n, WIRE_NONE, 0);
-                            v.w[0] = sw_array_elem_addr(p, v.w[0], start, line);
-                        }
-                        v.w[1] = n;
-                        v = sw_materialize_field_payload(p, v, type, line);
-                    } else if (!strcmp(p->lex.t.text, "allSatisfy")) {
-                        sw_next(&p->lex);
-                        v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
-                        v = sw_array_transform(p, v, SW_ALL_SATISFY, line);
-                    } else {
-                        sw_expect_word(p, "count");
-                        v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
-                    }
-                } else v = sw_materialize_field_payload(p, v, type, line);
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+                    v.type = type;
+                    continue;
+                }
+                v = sw_materialize_field_payload(p, v, type, line);
                 continue;
             }
             if (!strcmp(field, "isEmpty")) {
