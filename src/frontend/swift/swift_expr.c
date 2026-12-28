@@ -5767,7 +5767,8 @@ static uint16_t sw_sort_closure(SwiftParser *p, int elem, uint16_t lhs, uint16_t
 /* Insert after equal elements. Sort addresses so wide indirect arguments
  * go straight to the comparator and each payload is copied only once. */
 static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
-    int elem = sw_collection_element(p, v.type);
+    int range = sw_is_range(p, v.type);
+    int elem = range ? SW_TYPE_INT : sw_collection_element(p, v.type);
     int width = sw_type_nvals(p, elem);
     int view = p->types[v.type].kind == SW_T_VALUES || p->types[v.type].kind == SW_T_KEYS ||
                p->types[v.type].kind == SW_T_SET;
@@ -5800,6 +5801,14 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
         } else f = sw_sort_comparator(p, elem, line);
     }
     uint16_t size = v.w[1];
+    if (range) {
+        SwType bounds = p->types[v.type];
+        if (bounds.ref != SW_TYPE_INT) sw_die(line, "sorted requires an Int range");
+        sw_index_check(sw_compare(CC_LE, v.w[0], size), line);
+        size = sw_node(OP_SUB, FLAG_PURE, 0, size, v.w[0], WIRE_NONE, 0);
+        sw_index_check(sw_compare(CC_LO, size, sw_const(INT64_MAX / 2)), line);
+        if (bounds.inner) size = sw_node(OP_ADD, FLAG_PURE, 0, size, sw_const(1), WIRE_NONE, 0);
+    }
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, size, sw_const(width + 1), WIRE_NONE, 0);
     uint16_t order = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), size, 0), line);
     uint16_t output = sw_array_elem_addr(p, order, size, line);
@@ -5810,7 +5819,14 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t i = sw_read_slot(index);
     sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, i, size), WIRE_NONE, WIRE_NONE, copy);
-    uint16_t item = sw_sequence_address(p, v, i, width, line);
+    uint16_t item;
+    if (range) {
+        /* Generate range elements in the scratch half as the sort visits
+         * them. The gather pass can overwrite each consumed pointer. */
+        item = sw_array_elem_addr(p, output, i, line);
+        uint16_t value = sw_node(OP_ADD, FLAG_PURE, 0, v.w[0], i, WIRE_NONE, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), item, WIRE_NONE, value, 0);
+    } else item = sw_sequence_address(p, v, i, width, line);
     sw_write_slot(low, sw_const(0));
     sw_write_slot(high, i);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, search);
@@ -5870,6 +5886,7 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, copy);
+    if (range) output = order;
     uint32_t gather = cf_new_label(line), done = cf_new_label(line);
     sw_write_slot(index, sw_const(0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, gather);
@@ -5882,7 +5899,7 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, gather);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-    return (SwVal){.type = view ? sw_array_type(p, elem, line) : v.type, .n = 2, .w = {output, size}};
+    return (SwVal){.type = (view || range) ? sw_array_type(p, elem, line) : v.type, .n = 2, .w = {output, size}};
 }
 
 uint16_t sw_slice_count(SwiftParser *p, int drop, int line) {
@@ -6867,7 +6884,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
                             p->types[v.type].kind == SW_T_KEYS || p->types[v.type].kind == SW_T_VALUES ||
-                            p->types[v.type].kind == SW_T_SET) && !strcmp(field, "sorted")) {
+                            p->types[v.type].kind == SW_T_SET || sw_is_range(p, v.type)) && !strcmp(field, "sorted")) {
             v = sw_array_sorted(p, v, line);
             continue;
         }
