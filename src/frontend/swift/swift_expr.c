@@ -4536,6 +4536,9 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_current_calendar(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "Range") && !sw_find_var(p, "Range") &&
+            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(") && cf_target_darwin())
+            return sw_range_from_nsrange(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Date") && !sw_find_var(p, "Date")) {
             SwLexer look = p->lex;
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
@@ -7211,7 +7214,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_REGEX) {
             if (p->checking_result && !strcmp(field, "matches")) v = sw_regex_matches(p, v, line);
-            else if (!strcmp(field, "firstMatch")) v = sw_regex_has_match(p, v, line);
+            else if (!strcmp(field, "firstMatch")) v = sw_regex_first_match(p, v, line);
             else if (!strcmp(field, "numberOfCaptureGroups"))
                 v = (SwVal){.type = SW_TYPE_INT, .n = 1,
                             .w = {sw_objc_send(p, NULL, field, v.w[0], NULL, 0)}};

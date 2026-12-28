@@ -1351,6 +1351,41 @@ static SwVal sw_foundation_replace(SwiftParser *p, SwVal text, int line) {
     return out;
 }
 
+/* Foundation offsets count UTF-16 code units. A nonempty prefix with
+ * no UTF-8 representation ends between the two halves of a surrogate. */
+static SwVal sw_string_index_range(SwiftParser *p, uint16_t src, uint16_t match, uint16_t found, int line) {
+    unsigned valid = sw_new_slot(p->core);
+    sw_write_slot(valid, sw_const(0));
+    unsigned bounds[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
+    for (int i = 0; i < 2; i++) sw_write_slot(bounds[i], sw_const(0));
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
+    uint16_t lo = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), match, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t size = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), match, WIRE_NONE, WIRE_NONE, 8);
+    uint16_t length = sw_objc_send(p, NULL, "length", src, NULL, 0);
+    uint16_t remaining = sw_node(OP_SUB, FLAG_PURE, 0, length, lo, WIRE_NONE, 0);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, lo, length, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, done);
+    fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, size, remaining, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, done);
+    uint16_t positions[] = {lo, sw_node(OP_ADD, FLAG_PURE, 0, lo, size, WIRE_NONE, 0)};
+    uint16_t encoding = sw_const(4);
+    for (int i = 0; i < 2; i++) {
+        uint16_t prefix = sw_objc_send(p, NULL, "substringToIndex:", src, &positions[i], 1);
+        uint16_t bytes = sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", prefix, &encoding, 1);
+        uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, positions[i], sw_const(0), WIRE_NONE, 0);
+        uint16_t ok = sw_node(OP_OR, FLAG_PURE, 0, bytes, empty, WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, ok, WIRE_NONE, WIRE_NONE, done);
+        sw_write_slot(bounds[i], bytes);
+    }
+    sw_write_slot(valid, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
+    int range = sw_type_intern(p, SW_T_RANGE, index, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, range), .n = 3,
+                   .w = {sw_read_slot(valid), sw_read_slot(bounds[0]), sw_read_slot(bounds[1])}};
+}
+
 static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "of");
@@ -1379,32 +1414,58 @@ static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
         uint16_t args[] = {src, query, sw_const(0), len, sw_const(cf_flags), match};
         found = sw_actor_norm(sw_call_import(p, cf_objc_extern("CFStringFindWithOptions", 'B', "@@qqQ*"), args, 6), 1, true);
     }
-    unsigned bounds[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
-    for (int i = 0; i < 2; i++) sw_write_slot(bounds[i], sw_const(0));
-    uint32_t done = cf_new_label(line);
-    sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
-    uint16_t lo = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), match, WIRE_NONE, WIRE_NONE, 0);
-    uint16_t size = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), match, WIRE_NONE, WIRE_NONE, 8);
-    uint16_t positions[] = {lo, sw_node(OP_ADD, FLAG_PURE, 0, lo, size, WIRE_NONE, 0)};
-    uint16_t encoding = sw_const(4);
-    for (int i = 0; i < 2; i++) {
-        uint16_t prefix = sw_objc_send(p, NULL, "substringToIndex:", src, &positions[i], 1);
-        sw_write_slot(bounds[i], sw_objc_send(p, NULL, "lengthOfBytesUsingEncoding:", prefix, &encoding, 1));
-    }
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    SwVal result = sw_string_index_range(p, src, match, found, line);
     sw_objc_send(p, NULL, "release", query, NULL, 0);
     sw_objc_send(p, NULL, "release", src, NULL, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    int index = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
-    int range = sw_type_intern(p, SW_T_RANGE, index, 0);
-    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, range), .n = 3,
-                   .w = {found, sw_read_slot(bounds[0]), sw_read_slot(bounds[1])}};
+    return result;
 }
 
 static SwVal sw_nsrange_argument(SwiftParser *p, int line) {
     SwStruct *range = sw_struct_find(p, "NSRange");
     if (!range) sw_die(line, "expected NSRange");
     return sw_convert(p, sw_typed_expr(p, range->type_id), range->type_id, line);
+}
+
+static SwVal sw_match_ranges(SwiftParser *p, uint16_t match, uint16_t call, uint16_t index, int line) {
+    unsigned inner = sw_new_slot(p->core);
+    uint16_t zero = sw_const(0);
+    uint16_t n = sw_objc_send(p, NULL, "numberOfRanges", match, NULL, 0);
+    uint16_t size = sw_node(OP_MUL, FLAG_PURE, 0, n, sw_const(2), WIRE_NONE, 0);
+    uint16_t ranges = sw_field_arena_alloc_words(p, size, line);
+    uint32_t capture = cf_new_label(line);
+    sw_write_slot(inner, zero);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, capture);
+    uint16_t j = sw_read_slot(inner);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), index, WIRE_NONE, j, 0);
+    uint16_t param[] = {index, sw_const(2)};
+    sw_objc_send(p, NULL, "setArgument:atIndex:", call, param, 2);
+    sw_objc_send(p, NULL, "invokeWithTarget:", call, &match, 1);
+    uint16_t dest = sw_array_elem_addr(p, ranges, sw_node(OP_MUL, FLAG_PURE, 0, j, sw_const(2), WIRE_NONE, 0), line);
+    sw_objc_send(p, NULL, "getReturnValue:", call, &dest, 1);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, j, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(inner, next);
+    sw_node(OP_BRNZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, next, n, WIRE_NONE, 0),
+            WIRE_NONE, WIRE_NONE, capture);
+    return (SwVal){.type = p->checking_result, .n = 2, .w = {ranges, n}};
+}
+
+static SwVal sw_range_from_nsrange(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    SwVal range = sw_nsrange_argument(p, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "in");
+    SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t src = sw_nsstring_object(p, text, line);
+    uint16_t match = sw_stack_buffer(p, 16);
+    for (int j = 0; j < 2; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), match, WIRE_NONE, range.w[j], j*8);
+    SwVal result = sw_string_index_range(p, src, match, sw_const(1), line);
+    sw_objc_reference(p, src, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
 }
 
 /* Snapshot each match as an array of UTF-16 ranges, including group 0.
@@ -1437,32 +1498,16 @@ static SwVal sw_regex_matches(SwiftParser *p, SwVal regex, int line) {
     uint16_t first = sw_objc_send(p, NULL, "objectAtIndex:", matches, &zero, 1);
     uint16_t call = sw_range_invocation(p, first, "rangeAtIndex:");
     uint16_t index = sw_stack_buffer(p, 8);
-    unsigned outer = sw_new_slot(p->core), inner = sw_new_slot(p->core);
+    unsigned outer = sw_new_slot(p->core);
     sw_write_slot(outer, zero);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t i = sw_read_slot(outer);
     uint16_t match = sw_objc_send(p, NULL, "objectAtIndex:", matches, &i, 1);
-    uint16_t n = sw_objc_send(p, NULL, "numberOfRanges", match, NULL, 0);
-    uint16_t size = sw_node(OP_MUL, FLAG_PURE, 0, n, sw_const(2), WIRE_NONE, 0);
-    uint16_t ranges = sw_field_arena_alloc_words(p, size, line);
+    SwVal captures = sw_match_ranges(p, match, call, index, line);
     uint16_t row = sw_array_elem_addr(p, base, sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(2), WIRE_NONE, 0), line);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), row, WIRE_NONE, ranges, 0);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), row, WIRE_NONE, n, 8);
-    uint32_t capture = cf_new_label(line);
-    sw_write_slot(inner, zero);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, capture);
-    uint16_t j = sw_read_slot(inner);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), index, WIRE_NONE, j, 0);
-    uint16_t param[] = {index, sw_const(2)};
-    sw_objc_send(p, NULL, "setArgument:atIndex:", call, param, 2);
-    sw_objc_send(p, NULL, "invokeWithTarget:", call, &match, 1);
-    uint16_t dest = sw_array_elem_addr(p, ranges, sw_node(OP_MUL, FLAG_PURE, 0, j, sw_const(2), WIRE_NONE, 0), line);
-    sw_objc_send(p, NULL, "getReturnValue:", call, &dest, 1);
-    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, j, sw_const(1), WIRE_NONE, 0);
-    sw_write_slot(inner, next);
-    sw_node(OP_BRNZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, next, n, WIRE_NONE, 0),
-            WIRE_NONE, WIRE_NONE, capture);
-    next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), row, WIRE_NONE, captures.w[0], 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), row, WIRE_NONE, captures.w[1], 8);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
     sw_write_slot(outer, next);
     sw_node(OP_BRNZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, next, count, WIRE_NONE, 0),
             WIRE_NONE, WIRE_NONE, loop);
@@ -1474,7 +1519,7 @@ static SwVal sw_regex_matches(SwiftParser *p, SwVal regex, int line) {
 
 /* A nil test only needs match existence. NSRange offsets refer to
  * UTF-16 code units, whereas Swift String.Index here holds a byte offset. */
-static SwVal sw_regex_has_match(SwiftParser *p, SwVal regex, int line) {
+static SwVal sw_regex_first_match(SwiftParser *p, SwVal regex, int line) {
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "in");
     SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
@@ -1490,9 +1535,8 @@ static SwVal sw_regex_has_match(SwiftParser *p, SwVal regex, int line) {
     SwVal source = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
     sw_expect_sym(p, ")");
     sw_expect_sym(p, ")");
-    int equal = sw_accept_sym(p, "==");
-    if (!equal) sw_expect_sym(p, "!=");
-    sw_expect_word(p, "nil");
+    int nil_test = p->lex.t.kind == SW_SYM &&
+                   (!strcmp(p->lex.t.text, "==") || !strcmp(p->lex.t.text, "!="));
     uint32_t ok = cf_new_label(line);
     uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, start.w[0], source.w[1], WIRE_NONE, 0);
     sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
@@ -1506,10 +1550,26 @@ static SwVal sw_regex_has_match(SwiftParser *p, SwVal regex, int line) {
     uint16_t text = sw_nsstring_object(p, input, line);
     uint16_t args[] = {text, sw_const(0), location, length};
     uint16_t match = sw_objc_send(p, NULL, "firstMatchInString:options:range:", regex.w[0], args, 4);
-    sw_objc_send(p, NULL, "release", text, NULL, 0);
+    uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, match, sw_const(0), WIRE_NONE, 0);
+    SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, p->checking_result), .n = 3,
+                    .w = {found, sw_const(0), sw_const(0)}};
+    if (!nil_test) {
+        unsigned ranges = sw_new_slot(p->core), count = sw_new_slot(p->core);
+        sw_write_slot(ranges, sw_const(0));
+        sw_write_slot(count, sw_const(0));
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, done);
+        uint16_t call = sw_range_invocation(p, match, "rangeAtIndex:");
+        SwVal captures = sw_match_ranges(p, match, call, sw_stack_buffer(p, 8), line);
+        sw_write_slot(ranges, captures.w[0]);
+        sw_write_slot(count, captures.w[1]);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        result.w[1] = sw_read_slot(ranges);
+        result.w[2] = sw_read_slot(count);
+    }
+    sw_objc_reference(p, text, 0);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    uint16_t result = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, equal ? CC_EQ : CC_NE, match, sw_const(0), WIRE_NONE, 0);
-    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {result}};
+    return result;
 }
 
 static SwVal sw_unicode_match(SwiftParser *p, SwVal value, const char *pattern, int line) {
