@@ -599,6 +599,37 @@ cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c
 /tmp/project-fixed /tmp/fixed.ptx
 ```
 
+### Short vector projections on Thor
+
+Run `python3 bench/chapel_cuda_specialization.py` with a CUDA device to
+compare the dynamic reduction, a fixed bound and full unrolling. The
+[Thor samples](../bench/chapel_cuda_specialization_thor.csv) use 16,384
+rows, FP32 features and the indicated weight format. Each timing is the
+median of seven batches of 256 launches after warmup. Timing includes
+launch and batch synchronization, excludes JIT and transfers, and rotates
+the case order between batches. Each trial checks all outputs against an
+exact host reference. Other GPU workloads were running during the test.
+
+The table gives dynamic time divided by unrolled time with 128 threads
+per block. Values above 1 favor the unrolled version.
+
+| Columns | FP32 | FP16 | BF16 |
+|---:|---:|---:|---:|
+| 4 | 4.66× | 4.61× | 4.61× |
+| 8 | 3.54× | 3.77× | 4.93× |
+| 16 | 2.21× | 3.74× | 3.44× |
+| 32 | 0.82× | 1.48× | 1.46× |
+| 64 | 0.59× | 0.62× | 0.60× |
+| 128 | 0.40× | 0.34× | 0.38× |
+
+With 128 threads, the dynamic reduction assigns a warp to each row and
+the unrolled version assigns a single thread. At 127 threads, the fixed
+reduction also uses one thread per row. Across the 18 shape and format
+pairs, the median ratio of fixed to unrolled time at 127 threads was
+1.00×. The short-row gains here come mainly from the work distribution.
+Keep the warp reduction for long rows and measure both paths near the
+crossover on the target device.
+
 ### BF16 input weights
 
 The [mixed projection](../examples/chapel/project.chpl) with `-sweightFormat=BF16` takes read-only
