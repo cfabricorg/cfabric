@@ -6155,7 +6155,7 @@ int sw_native_decl(SwiftParser *p, int declare) {
             p->imports_power = 1;
         } else if (cf_target_darwin() && !strcmp(module, "UserNotifications"))
             sw_import_notifications(p);
-        else if (!sw_import_c_module(p, module, p->lex.t.line))
+        else if (!sw_source_module(module) && !sw_import_c_module(p, module, p->lex.t.line))
             sw_die(p->lex.t.line, "unsupported Swift module '%s' for this target", module);
         sw_next(&p->lex);
         (void)sw_accept_sym(p, ";");

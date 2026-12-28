@@ -7,7 +7,7 @@ static void sw_trace_phase(const char *phase) {
         fprintf(stderr, "swift-phase: %s\n", phase);
 }
 
-void swift_compile_pipeline(const char *source, const char *path) {
+void sw_compile_unit(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     /* The fixed tables are several MiB. Keep them off the host stack and
      * reset them for each compilation, as with the shared IR state. */

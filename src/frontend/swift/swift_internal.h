@@ -992,6 +992,8 @@ SwEnum *sw_enum_find(SwiftParser *p, const char *name);
 SwClass *sw_class_find(SwiftParser *p, const char *name);
 SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
 int sw_source_file(int line);
+int sw_source_module(const char *name);
+void sw_compile_unit(const char *source, const char *path);
 int sw_struct_setter_visible(SwiftParser *p, SwStruct *sd, int fi, int line);
 int sw_class_setter_visible(SwiftParser *p, SwClass *cd, int fi, int line);
 int sw_class_field_index(SwClass *cd, const char *name);
