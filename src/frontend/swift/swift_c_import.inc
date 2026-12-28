@@ -20,6 +20,7 @@ static int sw_c_take(const char **cursor, const char *token) {
 }
 
 static void sw_c_alias(SwiftParser *p, const char *name, size_t len, int type, int line) {
+    p->c_saw_declaration = 1;
     int index = p->module_alias_count;
     for (int i = 0; i < index; i++) {
         const char *alias = p->module_alias_names[i];
@@ -96,6 +97,7 @@ static void sw_c_prototype(SwiftParser *p, const char *s, int line) {
         f.params[f.count++] = type;
     } while (sw_c_take(&s, ","));
     if (!sw_c_take(&s, ")") || !sw_c_take(&s, ";")) return;
+    p->c_saw_declaration = 1;
     for (int i = 0; i < p->c_function_count; i++) {
         SwCFunction *prev = &p->c_functions[i];
         if (strcmp(prev->name, f.name)) continue;
@@ -114,6 +116,7 @@ static void sw_c_typedef(SwiftParser *p, const char *s, int line) {
         char tag[64], alias[64];
         if (sw_c_identifier(&s, tag, sizeof(tag)) && sw_c_identifier(&s, alias, sizeof(alias)) &&
             sw_c_take(&s, ";")) {
+            p->c_saw_declaration = 1;
             for (int i = 0; i < p->c_handle_count; i++)
                 if (!strcmp(p->c_handles[i], alias)) return;
             if (p->c_handle_count == sizeof(p->c_handles) / sizeof(p->c_handles[0])) sw_die(line, "too many opaque C types");
@@ -222,6 +225,7 @@ static void sw_c_declarations(SwiftParser *p, const char *text, const char *path
                     const char *prior = p->c_constants[i].name;
                     if (strlen(prior) == len && !memcmp(prior, name, len)) break;
                 }
+                p->c_saw_declaration = 1;
                 if (i == p->c_constant_count) {
                     if (i == SW_MAX_C_CONSTANTS) sw_die(line, "too many C enumerators");
                     snprintf(p->c_constants[i].name, sizeof(p->c_constants[i].name), "%.*s", (int)len, name);
@@ -312,8 +316,9 @@ static int sw_import_c_module(SwiftParser *p, const char *module, int line) {
         char dir[4096];
         if (snprintf(dir, sizeof(dir), "%s/%s/include", g_cf.inc_dirs[i], module) >= (int)sizeof(dir) ||
             !cf_safe_read_allowed(dir)) continue;
-        int before = p->c_constant_count, aliases = p->module_alias_count;
-        int functions = p->c_function_count;
+        /* A shim can re-export declarations that another module already
+         * supplied. Deduplication must not make its header appear empty. */
+        p->c_saw_declaration = 0;
         if (!sw_c_mapped_module(p, module, dir, line)) {
             DIR *folder = opendir(dir);
             if (!folder) continue;
@@ -332,7 +337,7 @@ static int sw_import_c_module(SwiftParser *p, const char *module, int line) {
             if (!*header || !cf_safe_read_allowed(header) || stat(header, &st) || !S_ISREG(st.st_mode)) continue;
             sw_c_header(p, header, line);
         }
-        if (before == p->c_constant_count && aliases == p->module_alias_count && functions == p->c_function_count) return 0;
+        if (!p->c_saw_declaration) return 0;
         if (p->c_module_count == SW_MAX_C_MODULES) sw_die(line, "too many C modules");
         strcpy(p->c_modules[p->c_module_count++], module);
         return 1;

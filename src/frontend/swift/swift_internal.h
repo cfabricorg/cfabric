@@ -714,6 +714,7 @@ typedef struct {
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
     int c_constant_count, c_module_count, c_function_count, c_handle_count;
+    int c_saw_declaration;
     SwCFunction c_functions[4096];
     char c_handles[512][64];
     struct { char name[64]; int value; } c_constants[SW_MAX_C_CONSTANTS];
