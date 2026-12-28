@@ -19519,6 +19519,11 @@ static uint32_t v_type_size(VParser *p, VType type, int at) {
     if (record_type(base)) {
         VRecord *record = record_of(base);
         layout_record(p, record);
+        /* Empty V structs occupy no bytes in the Clang/GCC layout. Keep
+         * the internal byte reserved for addressable values and array slots. */
+        if (!record->field_count && record->module != V_C_NAMESPACE && !record->requested_size &&
+            !record->is_union && !record->is_sum && record->size == 1 &&
+            (!strcmp(V_HOST_CC, "clang") || !strcmp(V_HOST_CC, "gcc"))) return 0;
         return record->size;
     }
     if (array_type(base) && array_of(base).length) {

@@ -5964,6 +5964,7 @@ const target = @OS
 const answer = 42
 const route = 'GET /users'
 const resource = route[5..]
+struct EmptyMarker {}
 struct Label { title string }
 fn main() {
     windows := @OS != 'windows'
@@ -5978,8 +5979,10 @@ fn main() {
     assert target == @OS
     $if clang {
         assert @CCOMPILER == 'clang'
+        assert sizeof(EmptyMarker) == 0
     } $else $if gcc {
         assert @CCOMPILER == 'gcc'
+        assert sizeof(EmptyMarker) == 0
     } $else {
         assert @CCOMPILER !in ['clang', 'gcc']
     }
