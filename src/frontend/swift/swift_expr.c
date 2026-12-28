@@ -6610,6 +6610,7 @@ static SwVal sw_whole_number(SwiftParser *p, SwVal v, int line) {
 }
 
 static uint16_t sw_character_class(SwiftParser *p, SwVal v, const char *field, int line) {
+    int upper = !strcmp(field, "isUppercase"), lower = !strcmp(field, "isLowercase");
     int letter = !strcmp(field, "isLetter");
     /* Avoid allocating Foundation objects for ASCII identifiers. */
     unsigned result = sw_new_slot(p->core);
@@ -6617,11 +6618,11 @@ static uint16_t sw_character_class(SwiftParser *p, SwVal v, const char *field, i
     sw_node(OP_BRNZ, 0, 0, sw_compare(CC_NE, v.w[1], sw_const(1)), WIRE_NONE, WIRE_NONE, unicode);
     uint16_t byte = sw_index_byte(p, v, sw_const(0), line);
     if (letter) byte = sw_node(OP_OR, FLAG_PURE, 0, byte, sw_const(32), WIRE_NONE, 0);
-    uint16_t offset = sw_node(OP_SUB, FLAG_PURE, 0, byte, sw_const(letter ? 'a' : '0'), WIRE_NONE, 0);
-    sw_write_slot(result, sw_compare(CC_LO, offset, sw_const(letter ? 26 : 10)));
+    uint16_t offset = sw_node(OP_SUB, FLAG_PURE, 0, byte, sw_const(upper ? 'A' : letter || lower ? 'a' : '0'), WIRE_NONE, 0);
+    sw_write_slot(result, sw_compare(CC_LO, offset, sw_const(letter || upper || lower ? 26 : 10)));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unicode);
-    const char *pattern = letter ? "\\p{Alphabetic}" : "\\P{Numeric_Type=None}";
+    const char *pattern = upper ? "\\p{Uppercase}" : lower ? "\\p{Lowercase}" : letter ? "\\p{Alphabetic}" : "\\P{Numeric_Type=None}";
     sw_write_slot(result, sw_unicode_match(p, v, pattern, line).w[0]);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     return sw_read_slot(result);
@@ -8099,7 +8100,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER &&
-            (!strcmp(field, "isLetter") || !strcmp(field, "isNumber"))) {
+            (!strcmp(field, "isLetter") || !strcmp(field, "isNumber") ||
+             !strcmp(field, "isUppercase") || !strcmp(field, "isLowercase"))) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_character_class(p, v, field, line)}};
             continue;
         }
