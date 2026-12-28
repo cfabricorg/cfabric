@@ -176,6 +176,29 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,546 of 2,598 executed files (98.00%)** on macOS ARM64.
+The full run used eight workers and a 180-second timeout. There were
+52 failures, no timeouts and 114 unchanged skips. Including skips,
+2,546 of 2,712 discovered files passed (93.88%).
+
+Comparing `build/v-repair13.jsonl` with `build/v-repair12.jsonl` by path
+confirmed all 2,542 previous passes. Four more files now pass.
+
+- `concurrency/break_in_lock_test.v` passes shared parameters to a spawned
+  function literal and verifies that breaking out of a loop releases the lock.
+- `concurrency/shared_map_autolock_test.v` covers concurrent updates,
+  generic shared arguments and conditional select. The test also passed
+  five consecutive focused reruns after synchronizing map reads and deletes.
+- `fns/fn_test.c.v` accepts consecutive bodyless prototypes.
+- `generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v`
+  resolves recursive generic records through dynamic arrays.
+
+The global fixed-array pointer test still fails at line 63. CFabric can
+now scan array addresses and match initializers, but type inference fails
+for the multi-statement `unsafe` block returning `&global_shared_array`.
+
+#### Earlier run after named variant fixes
+
 CFabric passed **2,542 of 2,598 executed files (97.84%)** on macOS ARM64.
 The full run used eight workers and a 180-second timeout. There were
 56 failures, no timeouts and 114 unchanged skips. Including skips,
