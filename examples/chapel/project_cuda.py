@@ -64,6 +64,7 @@ class Projection:
     ptx: str = field(repr=False)
     median_us: dict
     cached: bool
+    profile_path: Path
 
     @property
     def blocks(self):
@@ -143,7 +144,8 @@ def _save(path, key, samples):
 
 
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
-                       cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric'):
+                       cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric',
+                       profile_out=None):
     """Time six configurations on first use and return the fastest verified projection."""
     if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, repeats)):
         raise ValueError('rows, cols and repeats must be positive int32 values')
@@ -169,12 +171,17 @@ def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
         cases = [(s, kernels[s], t, LANES[s]) for t in THREADS for s in LANES]
         samples = measure_projections(gpu, cases, rows, cols, features, weights, repeats)
         _save(path, key, samples)
+    if profile_out is not None:
+        # Export the exact measurements used below, even if another
+        # process has just refreshed the shared profile.
+        path = Path(profile_out)
+        _save(path, key, samples)
     times = {k: statistics.median(v)/repeats/1000 for k, v in samples.items()}
     # Resolve ties identically after reading a sorted profile.
     best = min(times, key=lambda k: (times[k], k))
     schedule, threads = best.split('-')
     return Projection(gpu, rows, cols, features, weights, schedule, int(threads),
-                      kernels[schedule], times, cached)
+                      kernels[schedule], times, cached, path)
 
 
 def main():
@@ -185,11 +192,14 @@ def main():
     parser.add_argument('--features', choices=TYPES, default='FP32')
     parser.add_argument('--device', type=int, default=0, help='visible CUDA device ordinal')
     parser.add_argument('--cache-dir', type=Path)
+    parser.add_argument('--profile-out', type=Path, help='export measurements for cfabric --gpu-profile')
     parser.add_argument('--retune', action='store_true', help='replace the timings after verification')
     parser.add_argument('--repeats', type=int, default=64, help='launches per timed batch')
     parser.add_argument('-o', type=Path, help='write the selected PTX')
     args = parser.parse_args()
     output = vars(args).pop('o')
+    if output and args.profile_out and output.resolve() == args.profile_out.resolve():
+        parser.error('PTX and profile outputs must be different files')
     try:
         plan = compile_projection(**vars(args))
         if output:
@@ -199,7 +209,7 @@ def main():
     print(json.dumps(dict(gpu=plan.gpu.identity()['name'], rows=plan.rows, cols=plan.cols,
                           features=plan.features, weights=plan.weights, cached=plan.cached,
                           schedule=plan.schedule, threads=plan.threads, blocks=plan.blocks,
-                          median_us=plan.median_us), sort_keys=True))
+                          profile=str(plan.profile_path), median_us=plan.median_us), sort_keys=True))
 
 
 if __name__ == '__main__':

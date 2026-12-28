@@ -629,11 +629,16 @@ class Chapel(unittest.TestCase):
             self.assertEqual((first.schedule, first.threads, first.blocks), ("warp", 64, 33))
             self.assertEqual(first.ptx, "--gpu-schedule=warp")
             self.assertEqual(first.median_us["warp-64"], 4)
-            self.assertTrue(tune().cached)
+            export = Path(d)/"selected.json"
+            reused = tune(profile_out=export)
+            self.assertTrue(reused.cached)
+            self.assertEqual(reused.profile_path, export)
+            self.assertEqual(export.read_bytes(), first.profile_path.read_bytes())
             measure.assert_called_once()
             profile, = (Path(d)/"profiles").iterdir()
             profile.write_text("{truncated")
             self.assertFalse(tune().cached)
+            self.assertEqual(export.read_bytes(), profile.read_bytes())
             self.assertTrue(tune().cached)
             for args in (dict(rows=64), dict(cols=14), dict(features="FP16"), dict(weights="BF16")):
                 self.assertFalse(tune(**args).cached)
