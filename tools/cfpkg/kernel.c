@@ -5137,7 +5137,8 @@ static int run_ld_in_dir(const char *dir, char **argv, int argc, int first) {
         return 1;
     }
     int rc = kernel_tool_ld(argc, argv, first);
-    if (cwd) (void)chdir(saved);
+    if (cwd && chdir(saved) != 0)
+        fprintf(stderr, "cfpkg kernel: cannot restore directory '%s'\n", saved);
     return rc;
 }
 
