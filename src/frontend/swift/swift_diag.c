@@ -28,6 +28,12 @@ typedef struct {
 static SwModule *modules;
 static int module_count;
 
+int sw_import_kind(const char *name) {
+    return !strcmp(name, "protocol") || !strcmp(name, "struct") || !strcmp(name, "class") ||
+           !strcmp(name, "enum") || !strcmp(name, "typealias") || !strcmp(name, "func") ||
+           !strcmp(name, "let") || !strcmp(name, "var");
+}
+
 int sw_source_module(const char *name) {
     for (int i = 0; i < module_count; i++)
         if (!strcmp(modules[i].name, name)) return modules[i].loaded;
@@ -135,6 +141,7 @@ static void sw_find_imports(SwInputs *inputs, int owner, const char *part, const
     while (lex.t.kind != SW_EOF) {
         if (lex.t.kind == SW_ID && !strcmp(lex.t.text, "import")) {
             sw_next(&lex);
+            if (lex.t.kind == SW_ID && sw_import_kind(lex.t.text)) sw_next(&lex);
             if (lex.t.kind != SW_ID) continue;
             sw_resolve_module(inputs, lex.t.text);
             if (owner < 0) continue;

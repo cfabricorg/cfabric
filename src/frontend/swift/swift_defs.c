@@ -6300,6 +6300,8 @@ int sw_native_decl(SwiftParser *p, int declare) {
     }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "import")) {
         sw_next(&p->lex);
+        int scoped = p->lex.t.kind == SW_ID && sw_import_kind(p->lex.t.text);
+        if (scoped) sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a module name after 'import'");
         const char *module = p->lex.t.text;
@@ -6333,6 +6335,11 @@ int sw_native_decl(SwiftParser *p, int declare) {
         else if (!sw_source_module(module) && !sw_import_c_module(p, module, p->lex.t.line))
             sw_die(p->lex.t.line, "unsupported Swift module '%s' for this target", module);
         sw_next(&p->lex);
+        if (scoped) {
+            sw_expect_sym(p, ".");
+            if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected imported declaration name");
+            sw_next(&p->lex);
+        }
         (void)sw_accept_sym(p, ";");
         return 1;
     }
