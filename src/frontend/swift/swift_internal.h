@@ -479,6 +479,7 @@ typedef struct {
     int nassocs;
     char assoc_names[SW_MAX_ASSOCS][48];
     int assoc_proto[SW_MAX_ASSOCS];
+    int assoc_element[SW_MAX_ASSOCS]; /* one-based Element same-type requirement */
     int nbindings;
     char binding_names[SW_MAX_TYPEALIASES][48];
     int binding_types[SW_MAX_TYPEALIASES];

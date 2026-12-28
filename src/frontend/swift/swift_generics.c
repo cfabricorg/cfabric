@@ -42,9 +42,9 @@ int sw_collection_element(SwiftParser *p, int type) {
     SwType *ty = &p->types[type];
     switch (ty->kind) {
     case SW_T_ARRAY: return SW_TYPE_INT;
-    case SW_T_DATA: return sw_type_intern(p, SW_T_UINT8, 0, 0);
+    case SW_T_RAW_BUFFER: case SW_T_DATA: return sw_type_intern(p, SW_T_UINT8, 0, 0);
     case SW_T_KEYS: return ty->ref;
-    case SW_T_VALUES: case SW_T_VALUE_ARRAY: case SW_T_SET: return ty->inner;
+    case SW_T_VALUE_SLICE: case SW_T_VALUES: case SW_T_VALUE_ARRAY: case SW_T_SET: return ty->inner;
     case SW_T_STRING: return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     default: return -1;
     }
@@ -135,6 +135,11 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
         SwType data = p->types[type_id];
         if (data.kind == SW_T_DATA || (data.kind == SW_T_VALUE_ARRAY && p->types[data.inner].kind == SW_T_UINT8))
             return 1;
+    }
+    if (!strcmp(name, "RandomAccessCollection")) {
+        SwTKind kind = p->types[type_id].kind;
+        if (kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY || kind == SW_T_VALUE_SLICE ||
+            kind == SW_T_DATA || kind == SW_T_RAW_BUFFER) return 1;
     }
     if ((!strcmp(name, "Sequence") || !strcmp(name, "Collection")) &&
         sw_collection_element(p, type_id) >= 0) return 1;
@@ -1891,6 +1896,9 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
             if (!strcmp(pr->name, "Identifiable") && !strcmp(pr->assoc_names[ai], "ID") &&
                 !sw_hashable_field(p, alias_types[found]))
                 sw_die(line, "Identifiable requires a supported Hashable ID");
+            if (pr->assoc_element[ai] &&
+                sw_find_alias_type(p, alias_types[found], "Element") != pr->assoc_element[ai] - 1)
+                sw_die(line, "associated type '%s' has the wrong Element type", pr->assoc_names[ai]);
             if (pr->assoc_proto[ai] >= 0 &&
                 !sw_type_conforms(p, alias_types[found], pr->assoc_proto[ai]))
                 sw_die(line,

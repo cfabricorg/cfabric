@@ -30,10 +30,13 @@ const char *sw_delegate_protocol(const char *name) {
 
 SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) {
     SwProtocol *pr = sw_protocol_find(p, name);
-    if (!pr && (!strcmp(name, "Sequence") || !strcmp(name, "Collection") ||
+    if (!pr && (!strcmp(name, "Sequence") || !strcmp(name, "Collection") || !strcmp(name, "RandomAccessCollection") ||
                 (p->imports_foundation && (!strcmp(name, "DataProtocol") || !strcmp(name, "ContiguousBytes"))))) {
         pr = sw_new_protocol(p, name, line);
-        if (strcmp(name, "ContiguousBytes")) strcpy(pr->assoc_names[pr->nassocs++], "Element");
+        if (strcmp(name, "ContiguousBytes")) {
+            pr->assoc_proto[pr->nassocs] = -1;
+            strcpy(pr->assoc_names[pr->nassocs++], "Element");
+        }
         return pr;
     }
     if (!pr && p->imports_foundation && cf_target_darwin() && sw_delegate_protocol(name)) {
@@ -3376,6 +3379,11 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
                     sw_die(pr->decl_line, "multiple constraints on inherited associated type '%s' are unsupported", name);
                 pr->assoc_proto[slot] = base->assoc_proto[a];
             }
+            if (base->assoc_element[a]) {
+                if (pr->assoc_element[slot] && pr->assoc_element[slot] != base->assoc_element[a])
+                    sw_die(pr->decl_line, "conflicting Element requirements for '%s'", name);
+                pr->assoc_element[slot] = base->assoc_element[a];
+            }
             mapped[a] = sw_type_intern(p, SW_T_ASSOC, (int)(pr - p->protocols), slot);
         }
         for (int j = 0; j < base->nprops; j++) {
@@ -4456,6 +4464,14 @@ void sw_protocol_def(SwiftParser *p) {
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&"))
                     sw_die(p->lex.t.line,
                            "multiple constraints on associatedtype are not in the S8d subset");
+            }
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
+                sw_next(&p->lex);
+                sw_expect_word(p, aname);
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "Element");
+                sw_expect_sym(p, "==");
+                pr->assoc_element[ai] = sw_parse_type(p) + 1;
             }
             (void)sw_accept_sym(p, ";");
             continue;
