@@ -3184,20 +3184,7 @@ assigned:
             }
             if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_DATE_FORMATTER &&
                 p->types[v->type].ref && !strcmp(path[0], "formatOptions")) {
-                int flags = 0;
-                int list = sw_accept_sym(p, "[");
-                while (!list || strcmp(p->lex.t.text, "]")) {
-                    sw_expect_sym(p, ".");
-                    if (!strcmp(p->lex.t.text, "withInternetDateTime")) flags |= 0x773;
-                    else if (!strcmp(p->lex.t.text, "withFractionalSeconds")) flags |= 0x800;
-                    else if (!strcmp(p->lex.t.text, "withFullDate")) flags |= 0x113;
-                    else if (!strcmp(p->lex.t.text, "withFullTime")) flags |= 0x660;
-                    else sw_die(path_line, "unsupported ISO8601 format option");
-                    sw_next(&p->lex);
-                    if (!list || !sw_accept_sym(p, ",")) break;
-                }
-                if (list) sw_expect_sym(p, "]");
-                SwVal value = {.type = SW_TYPE_INT, .n = 1, .w = {sw_const(flags)}};
+                SwVal value = sw_iso_options(p, path_line);
                 sw_formatter_set(p, sw_read_var(p, v), path[0], value, path_line);
                 (void)sw_accept_sym(p, ";");
                 return;

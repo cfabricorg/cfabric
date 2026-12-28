@@ -722,7 +722,41 @@ static SwVal sw_formatter_apply(SwiftParser *p, uint16_t fmt, SwVal input, int p
     return result;
 }
 
+SwVal sw_iso_options(SwiftParser *p, int line) {
+    int flags = 0;
+    int list = sw_accept_sym(p, "[");
+    while (!list || strcmp(p->lex.t.text, "]")) {
+        sw_expect_sym(p, ".");
+        if (!strcmp(p->lex.t.text, "withInternetDateTime")) flags |= 0x773;
+        else if (!strcmp(p->lex.t.text, "withFractionalSeconds")) flags |= 0x800;
+        else if (!strcmp(p->lex.t.text, "withFullDate")) flags |= 0x113;
+        else if (!strcmp(p->lex.t.text, "withFullTime")) flags |= 0x660;
+        else sw_die(line, "unsupported ISO8601 format option");
+        sw_next(&p->lex);
+        if (!list || !sw_accept_sym(p, ",")) break;
+    }
+    if (list) sw_expect_sym(p, "]");
+    return (SwVal){.type = sw_type_intern(p, SW_T_ISO_OPTIONS, 0, 0), .n = 1, .w = {sw_const(flags)}};
+}
+
 static SwVal sw_format_date(SwiftParser *p, SwVal formatter, const char *field, int line) {
+    if (p->types[formatter.type].ref && !strcmp(field, "formatOptions")) {
+        uint16_t flags = sw_objc_send(p, NULL, field, formatter.w[0], NULL, 0);
+        if (!sw_accept_sym(p, "."))
+            return (SwVal){.type = sw_type_intern(p, SW_T_ISO_OPTIONS, 0, 0), .n = 1, .w = {flags}};
+        sw_expect_word(p, "insert");
+        sw_expect_sym(p, "(");
+        SwVal member = sw_iso_options(p, line);
+        sw_expect_sym(p, ")");
+        SwVal updated = member;
+        updated.w[0] = sw_node(OP_OR, FLAG_PURE, 0, flags, member.w[0], WIRE_NONE, 0);
+        sw_formatter_set(p, formatter, field, updated, line);
+        int types[] = {SW_TYPE_BOOL, member.type};
+        char labels[][48] = {"inserted", "memberAfterInsert"};
+        uint16_t changed = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, flags, updated.w[0], WIRE_NONE, 0);
+        return (SwVal){.type = sw_tuple_type(p, types, labels, 2, line), .n = 2,
+                       .w = {changed, member.w[0]}};
+    }
     int parse = !strcmp(field, "date");
     if (!parse && strcmp(field, "string")) sw_die(line, "unsupported DateFormatter member '%s'", field);
     sw_expect_sym(p, "(");
