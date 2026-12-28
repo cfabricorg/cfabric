@@ -2960,6 +2960,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (p->generic_decl >= 0 && sw_is_param(p, ptypes[nparams]))
                 sw_die(line, "inout generic type parameters are not in the S8a subset");
             if (!sw_inout_type(p, ptypes[nparams]) &&
+                !(p->protocol_decl >= 0 && p->types[ptypes[nparams]].kind == SW_T_ASSOC) &&
                 !(p->generic_type_decl >= 0 && sw_is_param(p, ptypes[nparams])))
                 sw_die(line, "inout requires Int, Int?, String, String.Index, an array, a set, a dictionary or a concrete struct");
             inout_mask |= 1u << nparams;
@@ -4385,8 +4386,9 @@ static int sw_protocol_method_attribute(SwiftParser *p) {
     return 1;
 }
 
-static void sw_skip_generic_requirement(SwiftParser *p, int line) {
-    if (!sw_accept_sym(p, "<")) sw_die(line, "expected generic protocol requirement");
+static void sw_skip_method_requirement(SwiftParser *p, int line) {
+    if (p->lex.t.kind != SW_SYM || (strcmp(p->lex.t.text, "<") && strcmp(p->lex.t.text, "(")))
+        sw_die(line, "expected protocol method signature");
     while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM &&
            (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "}")))) sw_next(&p->lex);
     sw_skip_parameters(p);
@@ -4558,7 +4560,7 @@ void sw_protocol_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            sw_skip_generic_requirement(p, line);
+            sw_skip_method_requirement(p, line);
             pr->static_end[slot] = p->lex.pos;
             (void)sw_accept_sym(p, ";");
             continue;
@@ -4595,7 +4597,7 @@ void sw_protocol_def(SwiftParser *p) {
                 m->body_pos = p->lex.pos;
                 m->body_line = p->lex.line;
                 m->body_tok = p->lex.t;
-                sw_skip_generic_requirement(p, mline);
+                sw_skip_method_requirement(p, mline);
                 pr->signature_end[mi] = p->lex.pos;
                 (void)sw_accept_sym(p, ";");
                 continue;

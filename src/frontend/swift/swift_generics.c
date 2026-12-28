@@ -1943,6 +1943,22 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
             }
             SwGeneric *req = &p->generics[pr->static_generic[ri]];
             int found = 0;
+            if (!req->ntypes) {
+                int result = sw_subst_protocol_type(p, req->ret_type, naliases, alias_names, alias_types, line);
+                for (unsigned fi = 0; fi < p->func_count; fi++) {
+                    SwFunc *impl = &p->funcs[fi];
+                    if (impl->is_getter || strcmp(impl->name, qualified) || req->nparams != impl->nparams ||
+                        req->has_result != impl->has_result || impl->ret_type != result ||
+                        req->inout_mask != impl->inout_mask ||
+                        (req->error_type && req->error_type != impl->error_type)) continue;
+                    int j = 0;
+                    for (; j < req->nparams; j++) {
+                        int type = sw_subst_protocol_type(p, req->ptypes[j], naliases, alias_names, alias_types, line);
+                        if (impl->ptypes[j] != type || strcmp(req->param_labels[j], p->function_labels[fi][j])) break;
+                    }
+                    if (j == req->nparams) { found = 1; break; }
+                }
+            }
             for (int gi = 0; gi < p->generic_count; gi++) {
                 SwGeneric *got = &p->generics[gi];
                 if (!got->static_owner || strcmp(got->name, qualified) ||
@@ -2158,14 +2174,17 @@ void sw_declare_generic_protocol_requirement(
     g->owner_index = (int)(pr - p->protocols);
     g->method_index = method_index;
     g->is_mutating = is_mutating;
-    sw_parse_type_param_list(p, g, mname, line);
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
+        sw_parse_type_param_list(p, g, mname, line);
     p->generic_decl = gi;
-    p->inout_allowed = 0;
+    int allowed = p->inout_allowed;
+    p->inout_allowed = !is_mutating && method_index < 0;
     char params[16][48];
     int ptypes[16];
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    p->inout_allowed = allowed;
     sw_parse_where_clause(p, g->ntypes, 0, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
                           line);
