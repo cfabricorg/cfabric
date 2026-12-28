@@ -472,9 +472,9 @@ typedef struct {
     SwSave static_requirements[SW_MAX_PROTO_METHODS];
     int static_end[SW_MAX_PROTO_METHODS], static_generic[SW_MAX_PROTO_METHODS];
     int static_property[SW_MAX_PROTO_METHODS]; /* one-based resolved type */
-    SwSave generic_init_site;
-    int generic_init_end;
-    int generic_init; /* one-based initializer requirement, separate from instance methods */
+    int ngeneric_inits;
+    SwSave generic_init_site[SW_MAX_PROTO_METHODS];
+    int generic_init_end[SW_MAX_PROTO_METHODS], generic_init[SW_MAX_PROTO_METHODS];
     int unresolved_line, decl_line, resolution, existential_line;
     int parents[SW_MAX_PROTOCOLS], nparents;
     unsigned char inherits[SW_MAX_PROTOCOLS];

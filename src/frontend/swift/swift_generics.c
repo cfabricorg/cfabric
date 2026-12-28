@@ -2067,10 +2067,10 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
             }
             if (!found) sw_die(line, "missing static requirement '%s' for '%s'", qualified, pr->name);
         }
-        if (pr->generic_init) {
+        for (int ri = 0; ri < pr->ngeneric_inits; ri++) {
             SwClass *cd = !strcmp(kind, "class") ? sw_class_find(p, name) : NULL;
             SwGeneric *got = cd && cd->init.is_generic ? &p->generics[cd->init.gen_index] : NULL;
-            SwGeneric req = p->generics[pr->generic_init - 1];
+            SwGeneric req = p->generics[pr->generic_init[ri]];
             /* A nonthrowing initializer can witness a throwing requirement. */
             if (got && p->types[req.ret_type].kind == SW_T_EFFECT_RESULT &&
                 p->types[req.ret_type].ref == SW_THROWS && !got->has_result &&

@@ -4616,11 +4616,14 @@ void sw_protocol_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            if (pr->generic_init_site.line || p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
-                sw_die(iline, "expected one generic initializer requirement");
-            pr->generic_init_site = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
+                sw_die(iline, "expected initializer signature");
+            if (pr->ngeneric_inits == SW_MAX_PROTO_METHODS)
+                sw_die(iline, "too many generic initializer requirements");
+            int slot = pr->ngeneric_inits++;
+            pr->generic_init_site[slot] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
             sw_skip_method_requirement(p, iline);
-            pr->generic_init_end = p->lex.pos;
+            pr->generic_init_end[slot] = p->lex.pos;
             (void)sw_accept_sym(p, ";");
             continue;
         }
@@ -5200,16 +5203,24 @@ void sw_collect_extensions(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++) {
         SwProtocol *pr = &p->protocols[i];
         p->protocol_decl = i;
-        if (pr->generic_init_site.line) {
-            SwSave site = pr->generic_init_site;
+        for (int j = 0; j < pr->ngeneric_inits; j++) {
+            SwSave site = pr->generic_init_site[j];
             p->lex.pos = site.pos;
             p->lex.line = site.line;
             p->lex.t = site.t;
             SwFunc req;
             sw_declare_generic_protocol_requirement(p, pr, &req, "init", -1, 0, site.line);
-            if (p->generics[req.gen_index].has_result || p->lex.pos != pr->generic_init_end)
+            if (p->generics[req.gen_index].has_result || p->lex.pos != pr->generic_init_end[j])
                 sw_die(site.line, "invalid generic initializer requirement");
-            pr->generic_init = req.gen_index + 1;
+            SwGeneric *current = &p->generics[req.gen_index];
+            for (int k = 0; k < j; k++) {
+                SwGeneric *prior = &p->generics[pr->generic_init[k]];
+                if (prior->nparams == current->nparams && prior->ntypes == current->ntypes &&
+                    !memcmp(prior->param_labels, current->param_labels, sizeof(current->param_labels)) &&
+                    !memcmp(prior->ptypes, current->ptypes, current->nparams * sizeof(int)))
+                    sw_die(site.line, "duplicate generic initializer requirement");
+            }
+            pr->generic_init[j] = req.gen_index;
         }
         for (SwInitializer *req = pr->init_requirements; req; req = req->next)
             sw_resolve_initializer(p, pr->type_id, req);
