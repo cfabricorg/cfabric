@@ -3841,8 +3841,7 @@ static SwVal sw_endian(SwiftParser *p, SwVal v, int swap) {
     return (SwVal){.type = v.type, .n = 1, .w = {bits}};
 }
 
-static SwVal sw_numeric_format(SwiftParser *p, int line) {
-    sw_foundation_label(p, "format");
+static uint16_t sw_numeric_format_literal(SwiftParser *p, int *floating, int line) {
     SwToken fmt = p->lex.t;
     if (fmt.kind != SW_STR || fmt.interp || fmt.value > SW_MAX_STRING ||
         (size_t)fmt.value != strlen(fmt.text)) sw_die(line, "expected a literal numeric format");
@@ -3863,16 +3862,34 @@ static SwVal sw_numeric_format(SwiftParser *p, int line) {
     }
     if (!conversion) sw_die(line, "missing numeric conversion");
     sw_next(&p->lex);
+    *floating = strchr("fFeEgG", conversion) != NULL;
+    uint32_t off = cf_store_literal(fmt.text, fmt.value + 1);
+    return sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+}
+
+static SwVal sw_numeric_format(SwiftParser *p, int line) {
+    sw_foundation_label(p, "format");
+    int fp;
+    uint16_t format;
+    if (p->lex.t.kind == SW_STR) format = sw_numeric_format_literal(p, &fp, line);
+    else {
+        /* Validate both literals before selecting the variadic ABI. */
+        uint16_t condition = sw_bool_wire(p, sw_expr(p, 2), "format condition", line);
+        sw_expect_sym(p, "?");
+        uint16_t yes = sw_numeric_format_literal(p, &fp, line);
+        sw_expect_sym(p, ":");
+        int other;
+        uint16_t no = sw_numeric_format_literal(p, &other, line);
+        if (fp != other) sw_die(line, "format branches require the same numeric argument type");
+        format = sw_node(OP_MUX, FLAG_PURE, 0, yes, no, condition, 0);
+    }
     sw_expect_sym(p, ",");
     SwVal value = sw_expr(p, 1);
     sw_expect_sym(p, ")");
-    int fp = strchr("fFeEgG", conversion) != NULL;
     if (fp && value.type != SW_TYPE_DOUBLE && value.type != SW_TYPE_FLOAT)
         sw_die(line, "floating-point format requires a floating-point argument");
     uint16_t arg = fp ? sw_double_bits(p, value.w[0], 1) : sw_int_wire(p, value, "integer format", line);
     uint16_t buffer = sw_stack_buffer(p, p->string_limit + 1);
-    uint32_t off = cf_store_literal(fmt.text, fmt.value + 1);
-    uint16_t format = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
     CType ptr = {.base = TY_I8, .ptr_depth = 1};
     CType types[] = {ptr, {.base = TY_U64}, ptr};
     int id = sw_extern_id(p, "snprintf", (CType){.base = TY_I32}, 3, types);
