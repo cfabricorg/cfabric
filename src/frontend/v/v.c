@@ -2123,6 +2123,12 @@ static VField interface_receiver_offset(const VField *method) {
     return (VField){.type = VT_U32, .offset = method->offset + 12};
 }
 
+/* A promoted callback method takes the function stored at the field
+ * offset. Ordinary embedded record methods take the field address. */
+static VField interface_receiver_indirect(const VField *method) {
+    return (VField){.type = VT_BOOL, .offset = method->offset + 9};
+}
+
 static VValue interface_receiver(VParser *p, VValue value, const VField *method) {
     VField offset = interface_receiver_offset(method);
     VValue data = load_field(p, value, &interface_data_field);
@@ -2133,7 +2139,15 @@ static VValue interface_receiver(VParser *p, VValue value, const VField *method)
     VValue inline_value = compare(p, CC_EQ, displacement, constant(p, VT_U32, UINT32_MAX));
     VValue address = record_at(p, value, VT_POINTER, interface_data_field.offset);
     data.wire = emit(p, OP_MUX, FLAG_PURE, 0, address.wire, data.wire, inline_value.wire, 0);
-    return data;
+    VField indirect = interface_receiver_indirect(method);
+    VValue dereference = load_field(p, value, &indirect);
+    uint16_t slot = typed_slot(p, VT_POINTER);
+    uint32_t done = label(p);
+    write_slot(p, slot, data);
+    branch(p, OP_BRZ, dereference.wire, done);
+    write_slot(p, slot, load_field(p, data, &(VField){.type = VT_POINTER}));
+    mark(p, done);
+    return read_slot(p, VT_POINTER, slot);
 }
 
 static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, VType receiver);
@@ -2217,6 +2231,9 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
         }
         store_field(p, value, method, load_field(p, source, match));
         VField from = interface_receiver_offset(match), to = interface_receiver_offset(method);
+        store_field(p, value, &to, load_field(p, source, &from));
+        from = interface_receiver_indirect(match);
+        to = interface_receiver_indirect(method);
         store_field(p, value, &to, load_field(p, source, &from));
         VField destination = interface_method_safety(method), source_safety = interface_method_safety(match);
         VValue unsafe_call = method->unsafe_call ? constant(p, VT_BOOL, true) : load_field(p, source, &source_safety);
@@ -2314,6 +2331,10 @@ static VValue bind_interface(VParser *p, VType type, VValue payload, int at, boo
         VValue callable = {.type = method->type,
             .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id)};
         store_field(p, value, method, callable);
+        VField indirect = interface_receiver_indirect(method);
+        bool embedded_callback = record_type(tag) && callback_type(functions[id].params[0]) &&
+                                 !parameter_bit(functions[id].mutable_params, 0);
+        store_field(p, value, &indirect, constant(p, VT_BOOL, embedded_callback));
         VField safety = interface_method_safety(method);
         store_field(p, value, &safety, constant(p, VT_BOOL, method->unsafe_call || functions[id].unsafe_call));
     }

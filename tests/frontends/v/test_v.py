@@ -4247,6 +4247,24 @@ fn main() {
     assert bytes[0] == 2 && view.len == 1 && view[0] == 1
 }
 """)
+    run(CFABRIC, "--lang=v", "-e", """
+type Action = fn (int) int
+fn (a Action) apply(n int) int { return a(n) }
+fn twice(n int) int { return n * 2 }
+struct Header { prefix int }
+struct Handler {
+    Header
+    Action
+}
+interface Callable { apply(n int) int }
+interface Extended { Callable }
+fn invoke(c Callable) int { return c.apply(21) }
+fn forward(c Extended) int { return invoke(c) }
+fn main() {
+    handler := Handler{Header: Header{7}, Action: twice}
+    assert forward(handler) == 42
+}
+""")
     failed = run(
         CFABRIC, "--lang=v", "-e", """
 interface IntReader { read() int }
