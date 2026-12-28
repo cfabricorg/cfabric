@@ -309,6 +309,18 @@ static bool releases_receiver(VLexer lex, CfStr receiver) {
     return false;
 }
 
+static bool follows_prototype(VParser *p) {
+    if (!kind(p)) return true;
+    if (!p->lex.newline_before) return false;
+    switch (kind(p)) {
+    case V_FN: case V_PUB: case '@': case V_STRUCT: case V_UNION:
+    case V_ENUM: case V_INTERFACE: case V_CONST:
+        return true;
+    default:
+        return kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("type"));
+    }
+}
+
 static uint16_t register_function(VParser *p, bool public, VAttributes attrs, uint16_t generic) {
     CfStr export_name = attrs.export_name;
     expect(p, V_FN, "a function declaration");
@@ -361,9 +373,16 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
                                             p->program->files[p->file].path))
         cf_die(name.line, "V: duplicate function '%.*s'", CF_STR_FMT(name.text));
     if (generic && take(p, '[')) type_parameter_names(p);
+    bool unnamed = false;
     expect(p, '(', "'(' in function signature");
     if (kind(p) != ')') {
         do {
+            if (kind(p) == V_NAME && peek(p) == ')') {
+                if (count == MAX_CALL_ARGS) cf_die(line(p), "V: too many parameters");
+                function.params[count++] = parse_type(p);
+                unnamed = true;
+                continue;
+            }
             uint8_t first = count;
             bool shared = shared_modifier(p);
             if (shared) v_advance(&p->lex);
@@ -386,7 +405,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         } while (more_parameters(p));
     }
     expect(p, ')', "')' in function signature");
-    VType result = parse_return_type(p);
+    VType result = follows_prototype(p) ? VT_VOID : parse_return_type(p);
     bool sized_receiver = vlib_string_receiver(function.receiver, module);
     bool sized_result = sized_receiver && underlying(result) == VT_STRING;
     uint8_t num_params = native_parameter_count(result, count + sized_receiver + sized_result, name.line);
@@ -409,9 +428,9 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     bool free_function = !function.receiver && !function.owner.len;
     bool is_main = module == 0 && free_function && cf_str_eq(name.text, CF_STR_LIT("main"));
     /* Bodyless prototypes introduce no callable implementation. */
-    if (!generic && !is_main && !export_name.len && replaced < 0 &&
-        (!kind(p) || (p->lex.newline_before && (kind(p) == V_FN || kind(p) == V_PUB || kind(p) == '@'))))
+    if (!generic && !is_main && !export_name.len && replaced < 0 && follows_prototype(p))
         return UINT16_MAX;
+    if (unnamed) cf_die(name.line, "V: a function definition requires parameter names");
     if (is_main && (count || result != VT_VOID)) cf_die(name.line, "V: main must have no parameters or return type");
     if (export_name.len) check_export(p, export_name, name, &function, count, result, replaced);
     uint32_t id = replaced < 0 ? g_cf.core_count++ : (uint32_t)replaced;
@@ -691,7 +710,7 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
 static void skip_function_body(VParser *p) {
     const char *start = token(p).text.ptr;
     while (kind(p) && kind(p) != '{' && kind(p) != '}') {
-        if (token(p).text.ptr != start && p->lex.newline_before && (kind(p) == V_FN || kind(p) == V_PUB || kind(p) == '@'))
+        if (token(p).text.ptr != start && follows_prototype(p))
             return;
         int group = kind(p);
         if (group == '(' || group == '[') {
