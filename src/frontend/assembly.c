@@ -3621,7 +3621,7 @@ static void x86_emit_mem(X86AsmInsn *out, uint8_t reg, const X86AsmArg *m) {
     int32_t disp = m->has_disp ? m->imm : 0;
     /* GAS folds disp8=0 away unless the base forces it (rbp/r13) or a
      * symbolic displacement forces a disp32 field for the reloc. */
-    bool need_disp = m->has_disp && (disp != 0 || (m->reg & 7u) == 5) ||
+    bool need_disp = m->has_disp || (m->reg & 7u) == 5 ||
                      m->force_disp32 || m->sym.len;
     if (need_disp && (m->force_disp32 || disp < -128 || disp > 127)) mod = 2;
     else if (need_disp) mod = 1;
@@ -3660,6 +3660,10 @@ static void x86_prefix(X86AsmInsn *out, bool mode64, uint8_t size, uint8_t seg,
          * effective operand size is 32-bit (explicit 'l' suffix or a
          * 32-bit register operand), not for 16-bit registers. */
         if (rmop && rmop->kind == X86A_MEM && !x86_mem16_native(rmop)) x86_emit(out, 0x67);
+        /* Control/debug register moves are always 32-bit and take no
+         * operand-size prefix (GAS emits 0F 20/22 without 0x66). */
+        if ((regop && (regop->cr || regop->dr)) || (rmop && (rmop->cr || rmop->dr)))
+            return;
         uint8_t eff = size;
         if (regop && regop->kind == X86A_REG && !regop->cr && !regop->dr) eff = regop->size;
         else if (rmop && rmop->kind == X86A_REG && !rmop->cr && !rmop->dr) eff = rmop->size;
@@ -4013,9 +4017,19 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if ((x86_asm_is(m, "ljmp") || x86_asm_is(m, "ljmpl") || x86_asm_is(m, "ljmpw")) &&
         a0 && a0->kind == X86A_MEM) {
         /* Far jump through memory: FF /5 (ljmpl *mem in reboot.c). */
-        x86_prefix(out, mode64, 3, a0->seg, NULL, a0);
+        bool w16 = x86_asm_is(m, "ljmpw") || (x86_asm_is(m, "ljmp") && mode16);
+        x86_prefix(out, mode64, w16 ? 2 : 0, a0->seg, NULL, a0);
         x86_emit(out, 0xFF);
         x86_emit_mem(out, 5, a0);
+        return true;
+    }
+    if ((x86_asm_is(m, "lcall") || x86_asm_is(m, "lcalll") || x86_asm_is(m, "lcallw")) &&
+        a0 && a0->kind == X86A_MEM) {
+        /* Far call through memory: FF /3 (lcallw *mem in pm.c). */
+        bool w16 = x86_asm_is(m, "lcallw") || (x86_asm_is(m, "lcall") && mode16);
+        x86_prefix(out, mode64, w16 ? 2 : 0, a0->seg, NULL, a0);
+        x86_emit(out, 0xFF);
+        x86_emit_mem(out, 3, a0);
         return true;
     }
     if (x86_asm_is(m, "ljmpw") || x86_asm_is(m, "ljmpl") ||
@@ -4144,7 +4158,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             {"fild", 0xDF, 0}, {"filds", 0xDF, 0}, {"fildl", 0xDB, 0}, {"fildq", 0xDF, 5}, {"fildll", 0xDF, 5},
             {"fist", 0xDF, 2}, {"fists", 0xDF, 2}, {"fistl", 0xDB, 2}, {"fistq", 0xDF, 3}, {"fistll", 0xDF, 3},
             {"fistp", 0xDF, 3}, {"fistps", 0xDF, 3}, {"fistpl", 0xDB, 3}, {"fistpq", 0xDF, 7}, {"fistpll", 0xDF, 7},
-            {"fnstsw", 0xDF, 7}, {"fstsw", 0xDF, 7},
+            {"fnstsw", 0xDD, 7}, {"fstsw", 0xDD, 7},
             {"fnstcw", 0xD9, 7}, {"fstcw", 0xD9, 7}, {"fldcw", 0xD9, 5},
             {"fnstenv", 0xD9, 6}, {"fstenv", 0xD9, 6},
         };
@@ -4154,7 +4168,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             /* fstcw/fstenv/fstsw (no 'n') carry a WAIT prefix in GAS. */
             if (!strcmp(xf[i].name, "fstcw") || !strcmp(xf[i].name, "fstenv") ||
                 !strcmp(xf[i].name, "fstsw")) x86_emit(out, 0x9B);
-            x86_prefix(out, mode64, 0, a0->seg, NULL, a0);
+            x86_prefix(out, mode64, s_enc_mode == 2 ? 2 : 0, a0->seg, NULL, a0);
             x86_emit(out, xf[i].op);
             x86_emit_mem(out, xf[i].sub, a0);
             return true;
@@ -4493,7 +4507,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             const X86AsmArg *sp = (a0->cr || a0->dr) ? a0 : a1;
             const X86AsmArg *gp = sp == a0 ? a1 : a0;
             if (gp->kind != X86A_REG) return false;
-            x86_prefix(out, mode64, size, 0, NULL, gp);
+            if (s_enc_mode != 2) x86_prefix(out, mode64, size, 0, NULL, gp);
             x86_emit(out, 0x0F);
             x86_emit(out, (uint8_t)(sp->dr ? (sp == a0 ? 0x21u : 0x23u) : (sp == a0 ? 0x20u : 0x22u)));
             x86_emit_modrm(out, sp->dr ? sp->drno : sp->crno, gp->reg);
@@ -5298,6 +5312,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
         for (unsigned i = 0; i < sizeof(dt) / sizeof(dt[0]); i++) {
             if (!x86_asm_is(m, dt[i].name)) continue;
             if (!a0) return false;
+            x86_prefix(out, mode64, size, a0->seg, NULL, a0);
             x86_emit(out, 0x0F); x86_emit(out, 0x01);
             if (a0->kind == X86A_MEM) x86_emit_mem(out, dt[i].sub, a0);
             else if (a0->kind == X86A_REG) x86_emit_modrm(out, dt[i].sub, a0->reg);
@@ -5325,9 +5340,19 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if ((x86_asm_is(m, "ljmp") || x86_asm_is(m, "ljmpl") || x86_asm_is(m, "ljmpw")) &&
         a0 && a0->kind == X86A_MEM) {
         /* Far jump through memory: FF /5 (ljmpl *mem in reboot.c). */
-        x86_prefix(out, mode64, 3, a0->seg, NULL, a0);
+        bool w16 = (had_suffix && size == 2) || (!had_suffix && mode16);
+        x86_prefix(out, mode64, w16 ? 2 : 0, a0->seg, NULL, a0);
         x86_emit(out, 0xFF);
         x86_emit_mem(out, 5, a0);
+        return true;
+    }
+    if ((x86_asm_is(m, "lcall") || x86_asm_is(m, "lcalll") || x86_asm_is(m, "lcallw")) &&
+        a0 && a0->kind == X86A_MEM) {
+        /* Far call through memory: FF /3 (lcallw *mem in pm.c). */
+        bool w16 = (had_suffix && size == 2) || (!had_suffix && mode16);
+        x86_prefix(out, mode64, w16 ? 2 : 0, a0->seg, NULL, a0);
+        x86_emit(out, 0xFF);
+        x86_emit_mem(out, 3, a0);
         return true;
     }
     if (x86_asm_is(m, "ljmpw") || x86_asm_is(m, "ljmpl") ||
