@@ -618,10 +618,17 @@ class Chapel(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / "kernel.chpl"
             src.write_text((EXAMPLES / "project_residual.chpl").read_text())
-            adapter.compile_kernel(src, "project_residual", module_dirs=[EXAMPLES],
-                                   config={"weightFormat": "FP16", "useBias": False},
-                                   shapes={"bias": ("rows",), "skip": ("batch", "rows")})
-            header = mlx.core.fast.metal_kernel.call_args.kwargs["header"]
+            cache = Path(d) / "metal"
+            def register():
+                adapter.compile_kernel(src, "project_residual", module_dirs=[EXAMPLES], cache_dir=cache,
+                                       config={"weightFormat": "FP16", "useBias": False},
+                                       shapes={"bias": ("rows",), "skip": ("batch", "rows")})
+                return mlx.core.fast.metal_kernel.call_args.kwargs["header"]
+            header = register()
+            entry, = cache.iterdir()
+            stamp = entry.stat().st_ino
+            self.assertEqual(register(), header)
+            self.assertEqual(entry.stat().st_ino, stamp)
             self.assertIn("// cf_arg in w f16", header)
             self.assertIn("// cf_matrix x w batch cols", header)
 

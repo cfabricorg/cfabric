@@ -11,9 +11,11 @@ _TYPES = {"f32": mx.float32, "f16": mx.float16, "bf16": mx.bfloat16,
 
 
 def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True,
-                   simdgroup_matrix=False, config=None, module_dirs=()):
-    """Compile once with Chapel settings and optional module search paths."""
+                   simdgroup_matrix=False, config=None, module_dirs=(), cache_dir=None):
+    """Compile with Chapel settings and an optional shared Metal source cache."""
     flags = []
+    if cache_dir is not None:
+        flags.append("--gpu-cache=" + str(cache_dir))
     for directory in module_dirs:
         flags.extend(["-M", directory])
     for key, value in (config or {}).items():

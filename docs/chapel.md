@@ -455,6 +455,8 @@ project = compile_kernel("examples/chapel/project_batch.chpl", "project_batch",
 
 The MLX adapter passes each `config` entry to `-s` and accepts a sequence
 of search paths in `module_dirs`. Python booleans map to Chapel booleans.
+Set `cache_dir` to a directory path to reuse the generated Metal source
+across Python processes.
 
 Standalone Metal callers can define `CFABRIC_SIMDGROUP_MATRIX` before
 compiling the generated source. The argument slots are unchanged. Use
