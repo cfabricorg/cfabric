@@ -213,7 +213,7 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
     }
     if (t.kind == SW_T_INT || t.kind == SW_T_BOOL || t.kind == SW_T_DATE ||
         t.kind == SW_T_DOUBLE || t.kind == SW_T_FLOAT || t.kind == SW_T_INT32 ||
-        t.kind == SW_T_INT64 || t.kind == SW_T_UINT8 || t.kind == SW_T_UINT32) {
+        t.kind == SW_T_INT64 || t.kind == SW_T_UINT8 || t.kind == SW_T_UINT16 || t.kind == SW_T_UINT32) {
         json_require(json_is_kind(p, obj, "NSNumber"), fail);
         uint16_t encoding = sw_objc_send(p, NULL, "objCType", obj, NULL, 0);
         uint16_t code = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), encoding, WIRE_NONE, WIRE_NONE, 0);
@@ -241,9 +241,9 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
             SwVal number = sw_parse_integer(p, text, 10, 1, line);
             json_require(number.w[0], fail);
             out.w[0] = number.w[1];
-            if (t.kind == SW_T_UINT8 || t.kind == SW_T_UINT32 || t.kind == SW_T_INT32) {
+            if (t.kind == SW_T_UINT8 || t.kind == SW_T_UINT16 || t.kind == SW_T_UINT32 || t.kind == SW_T_INT32) {
                 int64_t lo = t.kind == SW_T_INT32 ? INT32_MIN : 0;
-                int64_t hi = t.kind == SW_T_INT32 ? INT32_MAX : t.kind == SW_T_UINT8 ? UINT8_MAX : UINT32_MAX;
+                int64_t hi = t.kind == SW_T_INT32 ? INT32_MAX : t.kind == SW_T_UINT8 ? UINT8_MAX : t.kind == SW_T_UINT16 ? UINT16_MAX : UINT32_MAX;
                 json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, out.w[0], sw_const(lo), WIRE_NONE, 0), fail);
                 json_require(sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, out.w[0], sw_const(hi), WIRE_NONE, 0), fail);
             }

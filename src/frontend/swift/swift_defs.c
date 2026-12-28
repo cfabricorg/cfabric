@@ -1201,7 +1201,7 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
     case SW_T_INT: case SW_T_UINT64: case SW_T_BOOL: case SW_T_STRING:
     case SW_T_DATE: case SW_T_UUID: case SW_T_ARRAY: return 1;
     case SW_T_DOUBLE: return 1;
-    case SW_T_INT32: case SW_T_INT64: case SW_T_UINT8: case SW_T_UINT32: return 1;
+    case SW_T_INT32: case SW_T_INT64: case SW_T_UINT8: case SW_T_UINT16: case SW_T_UINT32: return 1;
     case SW_T_FLOAT: return 1;
     case SW_T_RANGE: return coding != SW_DERIVE_ENCODE;
     case SW_T_URL: return 1;
@@ -3475,7 +3475,7 @@ int sw_hashable_field(SwiftParser *p, int type) {
     case SW_T_OPTIONAL: case SW_T_VALUE_ARRAY: case SW_T_SET:
         return sw_hashable_field(p, t.inner);
     case SW_T_DICT: return sw_hashable_field(p, t.inner);
-    case SW_T_INT64: case SW_T_INT32: case SW_T_UINT32: return 1;
+    case SW_T_INT64: case SW_T_INT32: case SW_T_UINT16: case SW_T_UINT32: return 1;
     case SW_T_STRUCT: return p->structs[t.ref].hashable;
     case SW_T_ENUM: return p->enums[t.ref].hashable || !p->enums[t.ref].has_payload;
     default: return sw_derivable_field(p, type, 0);
@@ -6292,7 +6292,7 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                 if (p->types[v->type].kind == SW_T_INT32) {
                     raw = sw_node(OP_SHL, FLAG_PURE, 0, raw, sw_const(32), WIRE_NONE, 0);
                     raw = sw_node(OP_ASR_IMM, FLAG_PURE, 32, raw, WIRE_NONE, WIRE_NONE, 0);
-                } else raw = sw_node(OP_AND, FLAG_PURE, 0, raw, sw_const(UINT32_MAX), WIRE_NONE, 0);
+                } else raw = sw_node(OP_AND, FLAG_PURE, 0, raw, sw_const(p->types[v->type].kind == SW_T_UINT16 ? UINT16_MAX : UINT32_MAX), WIRE_NONE, 0);
                 sw_write_slot(i, raw);
             }
             continue;

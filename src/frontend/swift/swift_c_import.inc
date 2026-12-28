@@ -33,7 +33,7 @@ static void sw_c_alias(SwiftParser *p, const char *name, size_t len, int type, i
 static void sw_c_typedef(SwiftParser *p, const char *s, int line) {
     if (!sw_c_take(&s, "typedef")) return;
     static const struct { const char *name; SwTKind kind; } integers[] = {
-        {"uint8_t", SW_T_UINT8}, {"int32_t", SW_T_INT32}, {"uint32_t", SW_T_UINT32},
+        {"uint8_t", SW_T_UINT8}, {"uint16_t", SW_T_UINT16}, {"int32_t", SW_T_INT32}, {"uint32_t", SW_T_UINT32},
         {"int64_t", SW_T_INT64}, {"uint64_t", SW_T_UINT64},
     };
     for (unsigned i = 0; i < sizeof(integers) / sizeof(*integers); i++) {
@@ -62,6 +62,7 @@ static void sw_c_typedef(SwiftParser *p, const char *s, int line) {
         int type;
         if (sw_c_take(&s, "int") || sw_c_take(&s, "int32_t"))
             type = sw_type_intern(p, SW_T_INT32, 0, 0);
+        else if (sw_c_take(&s, "uint16_t")) type = sw_type_intern(p, SW_T_UINT16, 0, 0);
         else if (sw_c_take(&s, "uint32_t")) type = sw_type_intern(p, SW_T_UINT32, 0, 0);
         else {
             int immutable = sw_c_take(&s, "const");
