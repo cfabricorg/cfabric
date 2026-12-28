@@ -489,7 +489,7 @@ typedef struct {
     unsigned handle_slot;
     SwVar state[SW_MAX_ACTOR_FIELDS];
     uint32_t handler_label;
-    uint32_t state_off;
+    uint32_t state_off, call_off;
     unsigned handler_core[SW_MAX_ACTOR_METHODS];
     uint32_t method_labels[SW_MAX_ACTOR_METHODS + 1];
 } SwActorInstance;

@@ -1807,6 +1807,49 @@ SwVal sw_actor_block_call(SwiftParser *p, SwActorBlock *block, int line) {
     return sw_inline_isolated(p, ac, &body, NULL, NULL, NULL, block, line);
 }
 
+/* Large native dispatchers exceed the 16-bit wire space. Only the
+ * dispatcher thread accesses this state. Slot snapshots in outlined
+ * handlers borrow the instance's ownership between load and publish. */
+static void sw_actor_state(SwActor *ac, SwActorInstance *inst, int store) {
+    uint16_t base = sw_glob_addr(inst->state_off);
+    int off = 0;
+    for (int i = 0; i < ac->nfields; i++) {
+        if (ac->nonisolated[i]) continue;
+        SwVar *v = &inst->state[i];
+        for (int j = 0; j < v->n; j++, off += 8) {
+            if (store)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, sw_read_slot(v->slots[j]), off);
+            else
+                sw_write_slot(v->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, off));
+        }
+    }
+}
+
+/* Mailbox tokens start at one. Token zero calls the same handler on
+ * the dispatcher thread. Its scratch area is live only at the two call
+ * boundaries, so nested calls can safely reuse it. */
+static SwVal sw_direct_handler(SwiftParser *p, SwActor *ac, SwActorInstance *inst, int mi,
+                               SwVal *args, uint16_t *flat, unsigned words, int line) {
+    SwFunc *m = &ac->methods[mi];
+    sw_actor_state(ac, inst, 1);
+    uint16_t base = sw_glob_addr(inst->call_off);
+    for (unsigned i = 0; i < words; i++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, flat[i], 8*i);
+    uint16_t token = sw_const(0);
+    sw_call_raw(p, inst->handler_core[mi], &token, 1, line);
+    sw_actor_state(ac, inst, 0);
+    SwVal result = {.type = m->ret_type, .n = sw_type_nvals(p, m->ret_type)};
+    int total = result.n;
+    for (int i = 0; i < m->nparams; i++)
+        if ((m->inout_mask >> i) & 1u) total += sw_type_nvals(p, m->ptypes[i]);
+    if (total > SW_MAX_WIRES) sw_die(line, "actor writeback exceeds the wire limit");
+    for (int i = 0; i < total; i++)
+        result.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, 8*i);
+    sw_actor_writeback(p, m, args, result.w + result.n, line);
+    sw_owned_result(p, result, line);
+    return sw_effect_result(p, result, p->try_mode, line);
+}
+
 /* A synchronous call on the isolated receiver must not enqueue a
  * second message or wait for the dispatcher that is executing it. */
 SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
@@ -1856,7 +1899,10 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
         method = &ac->methods[mi];
     }
     uint16_t flat[SW_MAX_WIRES];
-    sw_actor_prepare_args(p, ac, method, args, n, line, flat);
+    unsigned words = sw_actor_prepare_args(p, ac, method, args, n, line, flat);
+    SwActorInstance *inst = &ac->inst[p->actor_self_id];
+    if (inst->handler_core[mi] && method != &specialized)
+        return sw_direct_handler(p, ac, inst, mi, args, flat, words, line);
     if (ac->active_method[mi]) sw_die(line, "recursive isolated method call");
     ac->active_method[mi] = true;
     int outer = p->gen_active_generic, saved[SW_MAX_GEN_PARAMS];
@@ -1870,24 +1916,6 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     memcpy(p->gen_active_types, saved, sizeof(saved));
     ac->active_method[mi] = false;
     return result;
-}
-
-/* Large native dispatchers exceed the 16-bit wire space. Only the
- * dispatcher thread accesses this state. Slot snapshots in outlined
- * handlers borrow the instance's ownership between load and publish. */
-static void sw_actor_state(SwActor *ac, SwActorInstance *inst, int store) {
-    uint16_t base = sw_glob_addr(inst->state_off);
-    int off = 0;
-    for (int i = 0; i < ac->nfields; i++) {
-        if (ac->nonisolated[i]) continue;
-        SwVar *v = &inst->state[i];
-        for (int j = 0; j < v->n; j++, off += 8) {
-            if (store)
-                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, sw_read_slot(v->slots[j]), off);
-            else
-                sw_write_slot(v->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, off));
-        }
-    }
 }
 
 static void sw_actor_handlers(SwiftParser *p) {
@@ -1926,9 +1954,32 @@ static void sw_actor_handlers(SwiftParser *p) {
                 p->lex.pos = m->body_pos;
                 p->lex.line = line;
                 p->lex.t = m->body_tok;
-                SwVal result = sw_actor_body(p, ac, inst, m, NULL, line);
+                int words = 0;
+                for (int i = 0; i < m->nparams; i++)
+                    if (i + 1 != m->isolated_param) words += sw_type_nvals(p, m->ptypes[i]);
+                if (words > SW_MAX_WIRES) sw_die(line, "actor arguments exceed the wire limit");
+                uint16_t flat[SW_MAX_WIRES];
+                uint16_t base = sw_glob_addr(inst->call_off);
+                if (words) {
+                    uint32_t ready = cf_new_label(line);
+                    sw_node(OP_BRZ, 0, 0, sw_read_slot(0), WIRE_NONE, WIRE_NONE, ready);
+                    for (int i = 0; i < words; i++) {
+                        uint16_t arg = sw_actor_recv_int(p, inst->mbox_off, line);
+                        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, arg, 8*i);
+                    }
+                    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+                    for (int i = 0; i < words; i++)
+                        flat[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, 8*i);
+                }
+                SwVal result = sw_actor_body(p, ac, inst, m, flat, line);
                 p->gen_active_generic = -1;
                 sw_actor_state(ac, inst, 1);
+                uint32_t reply = cf_new_label(line);
+                sw_node(OP_BRNZ, 0, 0, sw_read_slot(0), WIRE_NONE, WIRE_NONE, reply);
+                for (int i = 0; i < result.n; i++)
+                    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, result.w[i], 8*i);
+                sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, reply);
                 sw_actor_send_reply(p, sw_read_slot(0), result.w[0], line);
                 for (int i = 1; i < result.n; i++)
                     sw_actor_send_int(p, sw_actor_reply_off(p), result.w[i], line);
@@ -2033,6 +2084,8 @@ void sw_actor_dispatch_generate(SwiftParser *p) {
                 for (int i = 0; i < ac->nfields; i++)
                     if (!ac->nonisolated[i]) words += inst->state[i].n;
                 inst->state_off = sw_global_alloc(p, name, 8 * words, 8, (CType){.base = TY_I64});
+                snprintf(name, sizeof(name), "__swift_actor_call_%d_%d", ai, k);
+                inst->call_off = sw_global_alloc(p, name, 8 * SW_MAX_WIRES, 8, (CType){.base = TY_I64});
             }
             if (ac->has_init) {
                 SwFunc *init = &ac->init;
