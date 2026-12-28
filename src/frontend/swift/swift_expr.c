@@ -7006,6 +7006,36 @@ static SwVal sw_delegate_method(SwiftParser *p, SwVal receiver, const char *name
                    .w = {found, sw_node(OP_MUX, FLAG_PURE, 0, callback, sw_const(0), found, 0)}};
 }
 
+/* A mutating array method on dict[key]? must write back the new
+ * base/count pair, while a miss skips argument evaluation altogether. */
+static SwVal sw_dict_array_mutate(SwiftParser *p, SwVal dict, SwVal key, const char *name,
+                                  uint32_t missing, int line) {
+    if (!sw_mutable_receiver(p, dict)) sw_die(line, "expected a mutable dictionary");
+    uint16_t index;
+    uint16_t present = sw_dict_position(p, dict, key, &index, line);
+    sw_node(OP_BRZ, 0, 0, present, WIRE_NONE, WIRE_NONE, missing);
+    SwType type = p->types[dict.type];
+    int prefix = sw_type_nvals(p, type.ref);
+    uint16_t stride = sw_const(prefix + 2);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, dict.w[1], stride, WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    sw_array_copy_dynamic(p, base, dict.w[0], words, line);
+    SwVal copy = {.type = dict.type, .n = 2, .w = {base, dict.w[1]}};
+    if (sw_managed_type(p, dict.type)) {
+        sw_retain_value(p, copy, line);
+        sw_owned_result(p, copy, line);
+    }
+    uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, index, stride, WIRE_NONE, 0);
+    uint16_t entry = sw_array_elem_addr(p, base, off, line);
+    SwVal array = {.type = type.inner, .n = 2, .lv_mem = 1, .lv_base = entry, .lv_byte_off = prefix*8};
+    for (int j = 0; j < 2; j++)
+        array.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, (prefix+j)*8);
+    SwVal result = (!strcmp(name, "append") || !strcmp(name, "insert")) ?
+        sw_value_array_insert(p, array, !strcmp(name, "insert"), line) : sw_value_array_remove(p, array, name, line);
+    sw_lv_store_wires(p, dict, copy, line);
+    return result;
+}
+
 SwVal sw_postfix(SwiftParser *p, int stop_kind) {
     int chain_line = 0;
     uint32_t missing = 0;
@@ -7117,6 +7147,22 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                     continue;
                 }
                 sw_expect_sym(p, "]");
+                if (p->types[p->types[v.type].inner].kind == SW_T_VALUE_ARRAY && !strcmp(p->lex.t.text, "?")) {
+                    SwLexer look = p->lex;
+                    sw_next(&look);
+                    if (!strcmp(look.t.text, ".")) {
+                        sw_next(&look);
+                        const char *name = look.t.text;
+                        if (!strcmp(name, "remove") || !strcmp(name, "popLast") || !strcmp(name, "removeFirst") ||
+                            !strcmp(name, "removeLast") || !strcmp(name, "append") || !strcmp(name, "insert")) {
+                            if (!chain_line) missing = cf_new_label(chain_line = line);
+                            p->lex = look;
+                            sw_next(&p->lex);
+                            v = sw_dict_array_mutate(p, v, key, name, missing, line);
+                            continue;
+                        }
+                    }
+                }
                 v = sw_dict_access(p, v, key, NULL, line);
                 continue;
             }

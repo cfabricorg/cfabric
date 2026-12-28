@@ -387,9 +387,11 @@ SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line)
         SwVal view = v;
         if (p->types[v.type].kind == SW_T_DATA)
             view.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
-        if (sw_managed_type(p, p->types[view.type].inner))
-            sw_die(line, "popLast requires unmanaged elements");
         SwVal last = sw_array_first_last(p, view, 1, 0, line);
+        if (sw_managed_type(p, last.type)) {
+            sw_retain_value(p, last, line);
+            sw_owned_result(p, last, line);
+        }
         uint16_t count = sw_node(OP_SUB, FLAG_PURE, 0, v.w[1], last.w[0], WIRE_NONE, 0);
         sw_lv_store_wires(p, v, (SwVal){.type = v.type, .n = 2, .w = {v.w[0], count}}, line);
         return last;
