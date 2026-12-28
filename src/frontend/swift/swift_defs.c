@@ -411,6 +411,11 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
         if (!named) {
             int depth = 1, shorthand = 0;
             while (depth && body.t.kind != SW_EOF) {
+                if (body.t.kind == SW_STR && body.t.interp) {
+                    for (int i = body.t.raw_pos; i + 1 < body.pos; i++)
+                        if (body.src[i] == '$' && body.src[i + 1] >= '0' && body.src[i + 1] <= '9')
+                            shorthand = 1;
+                }
                 if (body.t.kind == SW_SYM) {
                     if (!strcmp(body.t.text, "{")) depth++;
                     if (!strcmp(body.t.text, "}")) depth--;
