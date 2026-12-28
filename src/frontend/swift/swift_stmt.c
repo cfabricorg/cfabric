@@ -2579,14 +2579,16 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 }
             } else {
                 SwToken key = {0};
+                int dynamic_key = SW_TYPE_INVALID;
                 int keyed = !strcmp(p->lex.t.text, "forKey");
                 if (keyed) {
                     sw_next(&p->lex);
                     sw_expect_sym(p, ":");
-                    sw_expect_sym(p, ".");
-                    key = p->lex.t;
-                    if (key.kind != SW_ID) sw_die(tok.line, "expected a coding key");
-                    sw_next(&p->lex);
+                    if (sw_accept_sym(p, ".")) {
+                        key = p->lex.t;
+                        if (key.kind != SW_ID) sw_die(tok.line, "expected a coding key");
+                        sw_next(&p->lex);
+                    } else dynamic_key = sw_expr(p, 1).type;
                     sw_expect_sym(p, ",");
                 }
                 sw_expect_word(p, "in");
@@ -2596,7 +2598,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                     if (container.type < 0 || p->types[container.type].kind != SW_T_KEYED_DECODING)
                         sw_die(tok.line, "expected a keyed decoding container");
                     int keys = p->types[container.type].inner;
-                    sw_enum_case_index(p, &p->enums[p->types[keys].ref], key.text, key.line);
+                    if (key.kind == SW_ID) sw_enum_case_index(p, &p->enums[p->types[keys].ref], key.text, key.line);
+                    else if (dynamic_key != keys) sw_die(tok.line, "incorrect coding key type");
                 } else if (container.type < 0 || (p->types[container.type].kind != SW_T_SINGLE_DECODING &&
                            p->types[container.type].kind != SW_T_UNKEYED_DECODING))
                     sw_die(tok.line, "expected a decoding container");

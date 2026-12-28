@@ -442,14 +442,21 @@ static SwVal json_keyed_member(SwiftParser *p, SwVal receiver, const char *field
         sw_expect_word(p, "forKey");
         sw_expect_sym(p, ":");
     }
-    sw_expect_sym(p, ".");
     int key_type = p->types[receiver.type].inner;
-    SwEnum *keys = &p->enums[p->types[key_type].ref];
-    int k = sw_enum_case_index(p, keys, p->lex.t.text, line);
-    sw_next(&p->lex);
+    SwEnumCase *key = NULL;
+    uint16_t obj;
+    if (sw_accept_sym(p, ".")) {
+        SwEnum *keys = &p->enums[p->types[key_type].ref];
+        key = &keys->cases[sw_enum_case_index(p, keys, p->lex.t.text, line)];
+        sw_next(&p->lex);
+        obj = json_lookup(p, receiver.w[0], key->raw, key->raw_len, line);
+    } else {
+        SwVal value = sw_convert(p, sw_expr(p, 1), key_type, line);
+        uint16_t name = sw_nsstring_object(p, sw_enum_raw_string(p, value, line), line);
+        obj = sw_objc_send(p, NULL, "objectForKey:", receiver.w[0], &name, 1);
+        sw_objc_reference(p, name, 0);
+    }
     sw_expect_sym(p, ")");
-    SwEnumCase *key = &keys->cases[k];
-    uint16_t obj = json_lookup(p, receiver.w[0], key->raw, key->raw_len, line);
     if (contains || nil) {
         uint16_t present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
         if (contains) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {present}};
