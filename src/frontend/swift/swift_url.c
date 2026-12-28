@@ -199,7 +199,7 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     }
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         return file_url_member(p, url, name, component, directory, line);
-    if (!strcmp(name, "host") || !strcmp(name, "scheme"))
+    if (!strcmp(name, "host") || !strcmp(name, "scheme") || !strcmp(name, "port") || !strcmp(name, "absoluteURL"))
         return sw_url_operation(p, url, selector, NULL, WIRE_NONE, line);
 
     uint32_t serialized = cf_new_label(line), done = cf_new_label(line);

@@ -2237,8 +2237,7 @@ static SwVal sw_url_snapshot(SwiftParser *p, uint16_t url, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_URL, 0, 0), .n = 3, .w = {text.w[0], text.w[1], flags}};
 }
 
-SwVal sw_relative_file_url(SwiftParser *p, SwVal path, uint16_t directory, SwVal base, int line) {
-    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+static uint16_t sw_nullable_url(SwiftParser *p, SwVal base, int line) {
     uint16_t parent = sw_const(0);
     if (base.type != SW_TYPE_NIL) {
         int type = sw_type_intern(p, SW_T_URL, 0, 0);
@@ -2252,6 +2251,12 @@ SwVal sw_relative_file_url(SwiftParser *p, SwVal path, uint16_t directory, SwVal
             parent = sw_read_slot(slot);
         } else parent = sw_foundation_url(p, sw_convert(p, base, type, line), line);
     }
+    return parent;
+}
+
+SwVal sw_relative_file_url(SwiftParser *p, SwVal path, uint16_t directory, SwVal base, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t parent = sw_nullable_url(p, base, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
     int explicit_dir = directory != WIRE_NONE;
     uint16_t args[] = {sw_nsstring_object(p, path, line), explicit_dir ? directory : parent, parent};
@@ -2299,7 +2304,11 @@ SwVal sw_url_operation(SwiftParser *p, SwVal value, const char *selector, SwVal 
     uint16_t result = sw_objc_send(p, NULL, selector, url, args, count);
     if (suffix) sw_objc_reference(p, args[0], 0);
     SwVal out;
-    if (!strncmp(selector, "URLBy", 5)) {
+    if (!strcmp(selector, "port")) {
+        uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, result, sw_const(0), WIRE_NONE, 0);
+        out = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
+                      .w = {ok, sw_objc_send(p, NULL, "longValue", result, NULL, 0)}};
+    } else if (!strncmp(selector, "URLBy", 5) || !strcmp(selector, "absoluteURL")) {
         out = sw_url_snapshot(p, sw_node(OP_MUX, FLAG_PURE, 0, result, url, result, 0), line);
     } else {
         out = sw_foundation_text(p, result, line);
@@ -2815,9 +2824,11 @@ static SwVal sw_request_init(SwiftParser *p, SwVal input, int line) {
 void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) {
     int body = !strcmp(field, "httpBody"), timeout = !strcmp(field, "timeoutInterval");
     int stream = !strcmp(field, "httpBodyStream");
-    if (!body && !timeout && !stream && strcmp(field, "httpMethod"))
+    int url = !strcmp(field, "url");
+    if (!body && !timeout && !stream && !url && strcmp(field, "httpMethod"))
         sw_die(line, "unsupported URLRequest property '%s'", field);
     int payload = body ? sw_type_intern(p, SW_T_DATA, 0, 0) : SW_TYPE_STRING;
+    if (url) payload = sw_type_intern(p, SW_T_URL, 0, 0);
     if (stream) payload = sw_type_intern(p, SW_T_INPUT_STREAM, 0, 0);
     int type = timeout ? SW_TYPE_DOUBLE : sw_type_intern(p, SW_T_OPTIONAL, 0, payload);
     SwVal value = sw_convert(p, sw_expr(p, 1), type, line);
@@ -2826,6 +2837,9 @@ void sw_request_set(SwiftParser *p, SwVal request, const char *field, int line) 
     if (timeout) {
         uint16_t arg = sw_double_bits(p, value.w[0], 1);
         sw_objc_send(p, NULL, "setTimeoutInterval:", obj, &arg, 1);
+    } else if (url) {
+        uint16_t arg = sw_nullable_url(p, value, line);
+        sw_objc_send(p, NULL, "setURL:", obj, &arg, 1);
     } else if (stream) {
         uint16_t arg = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(0), value.w[0], 0);
         sw_objc_send(p, NULL, "setHTTPBodyStream:", obj, &arg, 1);

@@ -4809,10 +4809,22 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_next(&p->lex);
                 sw_expect_sym(p, ":");
                 SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+                SwVal base = {.type = SW_TYPE_NIL};
+                if (sw_accept_sym(p, ",")) {
+                    sw_foundation_label(p, "relativeTo");
+                    base = sw_expr(p, 1);
+                }
                 sw_expect_sym(p, ")");
                 uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
                 uint16_t str = sw_nsstring_object(p, text, line);
-                SwVal parsed = sw_parse_url_object(p, str, line);
+                SwVal parsed;
+                if (base.type == SW_TYPE_NIL) parsed = sw_parse_url_object(p, str, line);
+                else {
+                    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
+                    uint16_t args[] = {str, sw_nullable_url(p, base, line)};
+                    uint16_t obj = sw_objc_send(p, "NSURL", "URLWithString:relativeToURL:", cls, args, 2);
+                    parsed = sw_optional_url_snapshot(p, obj, line);
+                }
                 sw_objc_reference(p, str, 0);
                 sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
                 return parsed;
