@@ -22,10 +22,28 @@ Clang, native ARM64 and CFabric on macOS ARM64.
 
 On December 28 we reproduced the following issues on macOS ARM64 with
 [V `2893a7cc8c`](https://github.com/vlang/v/commit/2893a7cc8ca02304b3dd1ddbca4b7b94bd242bc3).
-This checkout predates the December 27 review. These results establish
-behavior on the tested revision only. Check current upstream before filing
-a new report. The examples use `v -gc none -cc clang run main.v` and
+This checkout predates the December 27 review. The examples use
+`v -gc none -cc clang run main.v` and
 `v -gc none -b arm64 run main.v`.
+
+On December 28 we checked the PRs and retested the reflection, empty map
+and result tuple examples on
+[V `fd6662fa22`](https://github.com/vlang/v/commit/fd6662fa22f7fecfbf554cb71310b6a664daf65c).
+All seven findings below have a PR. Five were open and two had merged.
+
+| Finding | Upstream PR | Status at review |
+|---|---|---|
+| Quoted field attributes | [#38178](https://github.com/vlang/v/pull/38178) | Open |
+| Native struct lookup | [#38180](https://github.com/vlang/v/pull/38180) | Open |
+| Empty generic option map | [#38179](https://github.com/vlang/v/pull/38179) | Open |
+| Generic inequality | [#38153](https://github.com/vlang/v/pull/38153) | Open |
+| Specialized map alias equality | [#38159](https://github.com/vlang/v/pull/38159) | Open |
+| Option payload in a result tuple | [#35356](https://github.com/vlang/v/pull/35356) | Merged |
+| Zero payload printed as nil | [#35836](https://github.com/vlang/v/pull/35836) | Merged |
+
+The three new fixes passed focused tests on their branches. The native
+lookup change covers direct struct queries. It leaves method enumeration
+and global registry population outside its scope.
 
 ### Runtime reflection splits quoted attribute names at a colon
 
@@ -143,6 +161,9 @@ fn main() {
 ```
 
 ### ARM64 loses the present option in a result tuple
+
+**Fixed on `fd6662fa22`.** Both backends print `1` twice there.
+The results below describe the older checkout.
 
 Clang and CFabric print `1` twice. Native ARM64 prints `1` then `0`.
 The fallback for an absent option would print `-1`. The native backend
