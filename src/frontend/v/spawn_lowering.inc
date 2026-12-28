@@ -235,6 +235,25 @@ static const VFunction *spawn_signature(uint16_t id, VType callback, VFunction *
     return storage;
 }
 
+static void detach_thread(VParser *p, VValue thread) {
+    thread.type = VT_POINTER;
+    VValue status = native_call(p, "pthread_detach", VT_INT, &thread, 1, 1);
+    VValue ok = compare(p, CC_EQ, status, constant(p, VT_INT, 0));
+    guard_or_panic(p, ok.wire, "cannot detach V worker thread");
+}
+
+static void discard_spawn(VParser *p, VValue value, int at) {
+    if (!value.spawn_site || !thread_type(value.type)) return;
+    /* Select the dropping worker before code generation. Each creation
+     * has a private address node even when its thunk is shared. */
+    for (uint32_t i = value.spawn_site; i;) {
+        VSpawnSite site = spawn_sites.data[i - 1];
+        g_cf.nodes[site.address].imm = spawn_entry(site.callee, site.callback, true, at);
+        i = site.next;
+    }
+    detach_thread(p, value);
+}
+
 static VValue spawn_call(VParser *p, int at, bool detached) {
     if ((g_cf.target_os != CF_OS_DARWIN && g_cf.target_os != CF_OS_LINUX) || !has_runtime())
         cf_die(at, "V: spawn requires the V runtime on macOS or Linux");
@@ -327,10 +346,12 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     VValue ok = compare(p, CC_EQ, status, constant(p, VT_INT, 0));
     guard_or_panic(p, ok.wire, "cannot create V worker thread");
     VValue thread = load_field(p, handle, &(VField){.type = VT_POINTER});
-    if (!detached) return (VValue){.type = thread_type, .wire = thread.wire};
-    status = native_call(p, "pthread_detach", VT_INT, &thread, 1, 1);
-    ok = compare(p, CC_EQ, status, constant(p, VT_INT, 0));
-    guard_or_panic(p, ok.wire, "cannot detach V worker thread");
+    if (!detached) {
+        VSpawnSite *sites = V_RESERVE(spawn_sites, spawn_sites.count + 1, at, "V: cannot collect spawn sites");
+        sites[spawn_sites.count++] = (VSpawnSite){.address = entry.wire, .callee = id, .callback = callback.type};
+        return (VValue){.type = thread_type, .wire = thread.wire, .spawn_site = spawn_sites.count};
+    }
+    detach_thread(p, thread);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 

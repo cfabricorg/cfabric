@@ -6067,6 +6067,9 @@ fn main() {
     direct := spawn rename(mut worker)
     direct.wait()
     assert worker.name == 'changed'
+    saved := spawn worker.task('saved')
+    assert saved == saved
+    assert saved.wait() == 'saved!'
     t := spawn worker.task('hello')
     assert t.wait() == 'hello!'
     assert worker.name == 'hello'

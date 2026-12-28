@@ -125,7 +125,16 @@ typedef struct {
     bool failure, numeric_literal, global_record, borrowed_option, reflected_option, reflected_enum, mutable_reference;
     uint32_t c_literal_size; /* Decoded bytes including the trailing NUL. */
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
+    uint32_t spawn_site; /* Unbound thread creation, one-based. */
 } VValue;
+
+typedef struct {
+    uint16_t address, callee;
+    VType callback;
+    uint32_t next;
+} VSpawnSite;
+
+static CF_VEC(VSpawnSite) spawn_sites;
 
 typedef struct {
     CfStr name;
@@ -230,7 +239,11 @@ typedef struct {
     uint32_t offset, pending_enum, none_label;
     uint16_t shared_address;
     bool writable_array, has_string_size, discard, returns_result, infer_branch_integer, no_variant_pack;
+    uint32_t spawn_site;
+    bool borrowed_thread;
 } VJoin;
+
+static void discard_spawn(VParser *p, VValue value, int at);
 
 typedef struct {
     VToken member;
@@ -5310,6 +5323,7 @@ static VValue join_value(VParser *p, VJoin join) {
         return result;
     }
     VValue value = read_slot(p, join.type, join.slot);
+    value.spawn_site = join.spawn_site;
     value.writable = join.writable_array;
     value.shared_address = join.shared_address;
     if (join.type == VT_I32) value = normalize_register(p, value);
@@ -5319,6 +5333,19 @@ static VValue join_value(VParser *p, VJoin join) {
 }
 
 static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
+    /* A selected existing handle must remain joinable. Only propagate
+     * temporary ownership when every arm creates its own thread. */
+    if (thread_type(value.type)) {
+        if (!value.spawn_site) {
+            join->borrowed_thread = true;
+            join->spawn_site = 0;
+        } else if (!join->borrowed_thread) {
+            uint32_t site = value.spawn_site;
+            while (spawn_sites.data[site - 1].next) site = spawn_sites.data[site - 1].next;
+            spawn_sites.data[site - 1].next = join->spawn_site;
+            join->spawn_site = value.spawn_site;
+        }
+    }
     if (join->no_variant_pack) join->shared_address = value.shared_address;
     if (translated_file(p) && join->type == VT_BOOL && integer_width(underlying(value.type)))
         join->type = value.type;
@@ -13626,7 +13653,11 @@ static VValue expression(VParser *p, int min_prec) {
             if (lhs.type == VT_VOID || array_type(lhs.type) || record_type(lhs.type) ||
                 ((lhs.type == VT_BOOL || c_pointer(lhs.type)) && tok.kind != V_EQ && tok.kind != V_NE))
                 cf_die(tok.line, "V: unsupported comparison of %s", type_name(lhs.type));
-            lhs = compare(p, comparison(tok.kind), lhs, rhs);
+            /* Keep both handles live through comparison to avoid pthread ID reuse. */
+            VValue compared = compare(p, comparison(tok.kind), lhs, rhs);
+            discard_spawn(p, lhs, tok.line);
+            discard_spawn(p, rhs, tok.line);
+            lhs = compared;
         } else {
             if ((lhs.untyped_float || rhs.untyped_float) &&
                 (tok.kind == '+' || tok.kind == '-' || tok.kind == '*' || tok.kind == '/')) {
@@ -15478,6 +15509,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
         VToken name = names[i];
         VValue value = values[i];
         bool has_path = paths[i].token.kind == '#' || paths[i].token.kind == '.' || paths[i].token.kind == '[' || paths[i].token.kind == '?';
+        if (!has_path && cf_str_eq(name.text, CF_STR_LIT("_"))) discard_spawn(p, value, name.line);
         if (oper.kind == V_DECLARE) {
             if (has_path) cf_die(name.line, "V: a declaration cannot target a field or array element");
             VType callback = single_pointer_target(value.type);
@@ -22324,7 +22356,7 @@ void v_compile_pipeline(const char *source, const char *path) {
                  .exit_callbacks_offset = UINT32_MAX, .workers_offset = UINT32_MAX};
     v_load_program(&program, path, source, builtin_c_condition, &p, cli_object);
     v_check_output(&program, output_path);
-    spawn_entries.count = 0;
+    spawn_entries.count = spawn_sites.count = 0;
     record_helpers.count = 0;
     interface_tags.count = error_tags.count = 0;
     bound_header_calls.count = 0;
