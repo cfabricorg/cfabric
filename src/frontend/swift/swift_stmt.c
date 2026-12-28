@@ -1997,10 +1997,18 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
     if (!array.lv_var || (!array.lv_var->is_var &&
         !(p->in_mutating_method && !strcmp(array.lv_var->name, "self"))))
         sw_die(line, "element assignment requires a mutable array");
-    uint16_t i = sw_value_array_index(p, array, index, line);
-    uint16_t width = sw_const(sw_type_nvals(p, elem));
-    uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
     uint32_t missing = UINT32_MAX;
+    uint16_t i;
+    int prefix = 0;
+    if (p->types[array.type].kind == SW_T_DICT) {
+        missing = cf_new_label(line);
+        uint16_t found = sw_dict_position(p, array, index, &i, line);
+        sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, missing);
+        prefix = sw_type_nvals(p, p->types[array.type].ref);
+    } else i = sw_value_array_index(p, array, index, line);
+    uint16_t width = sw_const(prefix + sw_type_nvals(p, elem));
+    uint16_t off = sw_node(OP_MUL, FLAG_PURE, 0, i, width, WIRE_NONE, 0);
+    if (prefix) off = sw_node(OP_ADD, FLAG_PURE, 0, off, sw_const(prefix), WIRE_NONE, 0);
     SwVal item = {.type = elem, .lv_mem = 1};
     int subscript = 0;
     char op[2] = {0};
@@ -2050,6 +2058,10 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, array.w[1], width, WIRE_NONE, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     sw_array_copy_dynamic(p, base, array.w[0], words, line);
+    SwVal updated = {.type = array.type, .n = 2, .w = {base, array.w[1]}};
+    /* The field store can release the displaced payload. Give the
+     * independent copy its own references until it is published. */
+    if (sw_managed_type(p, array.type)) sw_retain_value(p, updated, line);
     item.lv_base = sw_array_elem_addr(p, base, off, line);
     if (item.observer_owner || subscript || op[0]) {
         for (int j = 0; j < item.n; j++)
@@ -2060,8 +2072,8 @@ void sw_assign_element_field(SwiftParser *p, SwVal array, SwVal index, int line)
         if (op[0]) value = sw_binary(p, item, op, value, line);
         sw_lv_store_value(p, item, value, line);
     }
-    SwVal updated = {.type = array.type, .n = 2, .w = {base, array.w[1]}};
     sw_lv_store_wires(p, array, updated, line);
+    if (sw_managed_type(p, array.type)) sw_release_value(p, updated, line);
     if (missing != UINT32_MAX) {
         sw_cleanup_end(p, &scope, line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, missing);
@@ -3031,6 +3043,11 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 goto assigned;
             }
             sw_expect_sym(p, "]");
+            if (lv.type >= 0 && p->types[lv.type].kind == SW_T_DICT && sw_accept_sym(p, "?")) {
+                sw_expect_sym(p, ".");
+                sw_assign_element_field(p, lv, index, line);
+                goto assigned;
+            }
             if (lv.type >= 0 && p->types[lv.type].kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, ".")) {
                 sw_assign_element_field(p, lv, index, line);
                 goto assigned;

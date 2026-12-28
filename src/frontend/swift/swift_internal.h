@@ -1070,6 +1070,7 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line);
 int sw_dict_type(SwiftParser *p, int key, int value, int line);
 SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line);
 SwVal sw_dict_default_modify(SwiftParser *p, SwVal dict, SwVal key, int line);
+uint16_t sw_dict_position(SwiftParser *p, SwVal dict, SwVal key, uint16_t *index, int line);
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line);
 SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line);
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line);

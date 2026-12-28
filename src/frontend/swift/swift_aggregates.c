@@ -2690,6 +2690,10 @@ SwVal sw_dict_default_modify(SwiftParser *p, SwVal dict, SwVal key, int line) {
     return sw_void_value();
 }
 
+uint16_t sw_dict_position(SwiftParser *p, SwVal dict, SwVal key, uint16_t *index, int line) {
+    return sw_table_access(p, dict, key, NULL, index, SW_TABLE_READ, line).w[0];
+}
+
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
     if (p->types[dict.type].kind == SW_T_SET && update) sw_die(line, "cannot subscript a set");
     if (!update) return sw_table_access(p, dict, key, NULL, NULL, SW_TABLE_READ, line);
@@ -2748,7 +2752,7 @@ static SwVal sw_dictionary_build(SwiftParser *p, int type, const SwVal *prefix, 
         k.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
     uint16_t n = sw_read_slot(count), pos;
     SwVal dict = {.type = type, .n = 2, .w = {base, n}};
-    uint16_t found = sw_table_access(p, dict, k, NULL, &pos, SW_TABLE_READ, line).w[0];
+    uint16_t found = sw_dict_position(p, dict, k, &pos, line);
     if (unique) {
         uint32_t ok = cf_new_label(line);
         sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, ok);
