@@ -1574,11 +1574,9 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             continue;
         }
         if (gt->kind == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
-            if (gt->has_init) sw_die(p->lex.line, "overloaded generic struct initializers are unsupported");
+            if (gt->nstruct_inits == SW_MAX_STRUCT_METHODS) sw_die(p->lex.line, "too many struct initializers");
+            gt->struct_inits[gt->nstruct_inits++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
             gt->has_init = 1;
-            gt->init.body_pos = p->lex.pos;
-            gt->init.body_line = p->lex.line;
-            gt->init.body_tok = p->lex.t;
             sw_skip_definition(p);
             continue;
         }

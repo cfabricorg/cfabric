@@ -7498,11 +7498,18 @@ void sw_specialize_initializer(SwiftParser *p, SwStruct *sd, SwGenericType *gt, 
     memcpy(types, p->type_gen_active_types, sizeof(types));
     p->type_gen_active = sd->gen_tpl;
     memcpy(p->type_gen_active_types, sd->gen_types, sizeof(types));
-    p->lex.pos = gt->init.body_pos;
-    p->lex.line = gt->init.body_line;
-    p->lex.t = gt->init.body_tok;
-    sw_declare_initializer(p, &sd->initializers, line);
-    sw_resolve_initializer(p, sd->type_id, sd->initializers);
+    SwInitializer **tail = &sd->initializers;
+    for (int i = 0; i < gt->nstruct_inits; i++) {
+        SwSave site = gt->struct_inits[i];
+        p->lex.pos = site.pos;
+        p->lex.line = site.line;
+        p->lex.t = site.t;
+        sw_declare_initializer(p, tail, line);
+        if ((*tail)->signature.t.kind == SW_SYM && !strcmp((*tail)->signature.t.text, "<"))
+            sw_die(site.line, "initializer-specific generic parameters require argument specialization");
+        sw_resolve_initializer(p, sd->type_id, *tail);
+        tail = &(*tail)->next;
+    }
     p->lex = saved;
     p->type_gen_active = outer;
     memcpy(p->type_gen_active_types, types, sizeof(types));
@@ -7510,7 +7517,8 @@ void sw_specialize_initializer(SwiftParser *p, SwStruct *sd, SwGenericType *gt, 
 
 void sw_emit_specialized_initializer(SwiftParser *p, SwStruct *sd) {
     SwLexer saved = p->lex;
-    (void)sw_emit_initializer(p, sd->initializers, sd->name, sd->type_id);
+    for (SwInitializer *init = sd->initializers; init;)
+        init = sw_emit_initializer(p, init, sd->name, sd->type_id);
     p->lex = saved;
 }
 

@@ -244,6 +244,8 @@ typedef struct {
     SwGenField fields[SW_MAX_FIELDS];
     int has_init;           /* class */
     SwGenMethod init;
+    SwSave struct_inits[SW_MAX_STRUCT_METHODS];
+    int nstruct_inits;
     SwSave deinit_body;
     int nmethods;
     SwGenMethod methods[SW_MAX_STRUCT_METHODS];
