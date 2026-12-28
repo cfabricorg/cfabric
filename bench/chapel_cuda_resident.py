@@ -64,13 +64,36 @@ def compare(plan, repeats):
               repeats, statistics.median(times), *times, sep=',', flush=True)
 
 
-def compare_chain(up, down, repeats):
+def measure_graph(layers, inputs, out, repeats):
+    """Compare warmed chains both with changing inputs and with just one sync per batch."""
+    samples = {'direct_call': [], 'graph_call': [], 'direct_launch': [], 'graph_launch': []}
+    with resident_chain(*layers) as direct, resident_chain(*layers, graph=True) as graph:
+        modes = [('direct', direct), ('graph', graph)]
+        for trial in range(TRIALS):
+            for name, run in modes:
+                us = measure(lambda x: run(x, out=out), inputs, repeats)
+                samples[name+'_call'].append(us)
+
+            args, expected = inputs[trial%2]
+            for name, run in modes:
+                run.upload(*args)
+                run.launch()
+                start = time.perf_counter_ns()
+                run.launch(count=repeats)
+                elapsed = time.perf_counter_ns()-start
+                if bytes(run.read(out)) != expected:
+                    raise RuntimeError(f'wrong {name} result after {repeats} passes')
+                samples[name+'_launch'].append(round(elapsed/repeats/1000, 3))
+            modes.reverse()
+    return samples
+
+
+def compare_chain(up, down, repeats, *, graph=False):
     rows, cols, batch = up.rows, up.cols, up.batch
     vector, w1, _ = reference_inputs(rows, cols, up.weights)
     _, w2, _ = reference_inputs(cols, rows, down.weights)
     b1 = (C.c_float*rows)(*((i%5-2)/8 for i in range(rows)))
     b2 = (C.c_float*cols)(*((i%7-3)/4 for i in range(cols)))
-    hidden = (C.c_float*(batch*rows))()
     out = (C.c_float*(batch*cols))()
     inputs = []
     with up.resident(w1, b1) as first, down.resident(w2, b2) as second:
@@ -81,18 +104,22 @@ def compare_chain(up, down, repeats):
     if inputs[0][1] == inputs[1][1]:
         raise RuntimeError('expected distinct outputs for the two inputs')
 
-    # Both modes reuse device weights and host outputs. Separate calls also
-    # read and re-upload the hidden state and upload x again for the residual.
-    samples = {'separate': [], 'chain': []}
-    for trial in range(TRIALS):
-        for mode in reversed(samples) if trial % 2 else samples:
-            if mode == 'separate':
-                with up.resident(w1, b1) as first, down.resident(w2, b2) as second:
-                    us = measure(lambda x: second(first(x, out=hidden), x, out=out), inputs, repeats)
-            else:
-                with resident_chain(Layer(up, w1, b1), Layer(down, w2, b2, skip_from='input')) as run:
-                    us = measure(lambda x: run(x, out=out), inputs, repeats)
-            samples[mode].append(us)
+    layers = (Layer(up, w1, b1), Layer(down, w2, b2, skip_from='input'))
+    if graph:
+        samples = measure_graph(layers, inputs, out, repeats)
+    else:
+        # Separate calls also read and re-upload the hidden state and upload x again.
+        hidden = (C.c_float*(batch*rows))()
+        samples = {'separate': [], 'chain': []}
+        for trial in range(TRIALS):
+            for mode in reversed(samples) if trial % 2 else samples:
+                if mode == 'separate':
+                    with up.resident(w1, b1) as first, down.resident(w2, b2) as second:
+                        us = measure(lambda x: second(first(x, out=hidden), x, out=out), inputs, repeats)
+                else:
+                    with resident_chain(*layers) as run:
+                        us = measure(lambda x: run(x, out=out), inputs, repeats)
+                samples[mode].append(us)
     for mode, times in samples.items():
         print(rows, cols, batch, up.weights, up.layout, up.activation, up.schedule, down.schedule,
               mode, repeats, statistics.median(times), *times, sep=',', flush=True)
@@ -106,22 +133,26 @@ def main():
     parser.add_argument('--weights', choices=('BF16', 'FP16'), default='BF16')
     parser.add_argument('--activation', choices=('RELU', 'SILU'), default='SILU')
     parser.add_argument('--packed', action='store_true')
-    parser.add_argument('--chain', action='store_true',
-                        help='compare two resident calls with a cols → rows → cols chain and input residual')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--chain', action='store_true',
+                       help='compare two resident calls with a cols → rows → cols chain and input residual')
+    modes.add_argument('--graph', action='store_true',
+                       help='compare direct and CUDA Graph launches of the same two-layer chain')
     parser.add_argument('--repeats', type=int, default=16)
     args = parser.parse_args()
     if args.repeats < 2:
         parser.error('expected at least two calls to exercise changing inputs')
-    schedules = 'up_schedule,down_schedule' if args.chain else 'schedule'
+    chain = args.chain or args.graph
+    schedules = 'up_schedule,down_schedule' if chain else 'schedule'
     print(f'rows,cols,batch,weights,layout,activation,{schedules},mode,repeats,median_us,' +
           ','.join(f'us{i}' for i in range(TRIALS)))
     with tempfile.TemporaryDirectory() as d:
         opts = dict(weights=args.weights, packed=args.packed, activation=args.activation, cache_dir=d)
         for rows in args.rows:
-            plan = compile_residual(rows, args.cols, args.batch, use_residual=not args.chain, **opts)
-            if args.chain:
+            plan = compile_residual(rows, args.cols, args.batch, use_residual=not chain, **opts)
+            if chain:
                 down = compile_residual(args.cols, rows, args.batch, **opts)
-                compare_chain(plan, down, args.repeats)
+                compare_chain(plan, down, args.repeats, graph=args.graph)
             else:
                 compare(plan, args.repeats)
 

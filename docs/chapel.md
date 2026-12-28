@@ -677,6 +677,39 @@ substantially across runs, so compare modes within each run.
 | 8,192 | Row-major | 2.09× | 1.45–4.34× |
 | 8,192 | Packed | 3.02× | 2.70–4.10× |
 
+#### Graph replay timings on Thor
+
+The [replay benchmark](../bench/chapel_cuda_resident.py) uses the same
+two-layer structure with 128 input features, row-major BF16 weights and
+eight inputs per batch. For each shape, the two modes share the tuned
+plans. Timing excludes setup, graph capture and warmup.
+
+```sh
+taskset -c 6 python3 bench/chapel_cuda_resident.py --graph --cols 128 --rows 128 512 2048 --repeats 64
+```
+
+The `call` samples time 64 calls with alternating inputs, synchronizing and
+reading each result. The `launch` samples time `run.launch(count=64)` on
+one uploaded input with one final synchronization. Both report microseconds
+per pass. The benchmark checks each downloaded result against separate
+calls outside the timed interval.
+
+Each of the [five runs](../bench/chapel_cuda_graph_thor.csv) alternated
+the order of direct and graph execution across seven samples. The table
+shows the median and range of the ratios of direct to graph median time.
+Values above 1× favor graph replay.
+
+| Hidden width | Complete call | Range | Resident launch | Range |
+|---:|---:|---:|---:|---:|
+| 128 | 1.06× | 0.96–1.38× | 1.06× | 1.05–1.17× |
+| 512 | 1.05× | 0.87–1.12× | 1.17× | 1.09–1.20× |
+| 2,048 | 1.00× | 0.71–1.07× | 1.08× | 1.02–1.13× |
+
+Replay reduced time for repeated resident launches in all 15 comparisons.
+Complete calls were slower with replay in four comparisons. GPU load varied
+across runs. Measure your own transfer pattern and include capture cost
+for short-lived chains.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same
