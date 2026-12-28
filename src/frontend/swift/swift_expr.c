@@ -2265,10 +2265,16 @@ uint16_t sw_cond(SwiftParser *p, SwVal v, int line) {
 
 
 
-int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line) {
-    (void)p;
+static int sw_find_enum_case(SwEnum *en, const char *name) {
     for (int i = 0; i < en->ncases; i++)
         if (!strcmp(en->cases[i].name, name)) return i;
+    return -1;
+}
+
+int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line) {
+    (void)p;
+    int index = sw_find_enum_case(en, name);
+    if (index >= 0) return index;
     sw_die(line, "enum '%s' has no case '%s'", en->name, name);
     return -1;
 }
@@ -3517,9 +3523,21 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (target >= 0 && p->types[target].kind == SW_T_CALLBACK &&
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))
         return sw_closure_value(p, target, p->lex.t.line);
-    if (target >= 0 && !sw_is_enum(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+    if (target >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
+        SwEnum *en = sw_is_enum(p, target) ? &p->enums[p->types[target].ref] : NULL;
+        if (en) {
+            if (target != type && (!strcmp(look.t.text, "none") || !strcmp(look.t.text, "some")))
+                return sw_expr_expected(p, 1, type);
+            if (look.t.kind != SW_ID) sw_die(look.t.line, "expected enum case");
+            int ci = sw_find_enum_case(en, look.t.text);
+            if (ci >= 0) {
+                p->lex = look;
+                sw_next(&p->lex);
+                return sw_enum_value(p, en, ci, look.t.line);
+            }
+        }
         SwTKind kind = p->types[target].kind;
         if (look.t.kind == SW_ID &&
             ((kind == SW_T_FILE_MANAGER && !strcmp(look.t.text, "default")) ||
@@ -3554,19 +3572,7 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
                 return sw_named_call(p, method, look.t.line);
             }
         }
-    }
-    if (sw_is_enum(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
-        SwLexer look = p->lex;
-        sw_next(&look);
-        if (target != type && (!strcmp(look.t.text, "none") || !strcmp(look.t.text, "some")))
-            return sw_expr_expected(p, 1, type);
-        p->lex = look;
-        SwEnum *en = &p->enums[p->types[target].ref];
-        SwToken member = p->lex.t;
-        if (member.kind != SW_ID) sw_die(member.line, "expected enum case");
-        sw_next(&p->lex);
-        int ci = sw_enum_case_index(p, en, member.text, member.line);
-        return sw_enum_value(p, en, ci, member.line);
+        if (en) sw_die(look.t.line, "enum '%s' has no case '%s'", en->name, look.t.text);
     }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") && sw_collection_constructor(p->lex))
         return sw_expr_expected(p, 1, type);
