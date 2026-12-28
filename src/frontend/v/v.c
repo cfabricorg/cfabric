@@ -9033,6 +9033,8 @@ static VValue assignment_with_value(VParser *p, VAssignment context, VValue supp
 
 static VValue operand(VParser *p) {
     if (sql_start(p)) return sql_expression(p);
+    VStaticValue path_literal;
+    if (literal_join_path(p, &path_literal)) return lower_static_value(p, path_literal);
     if (kind(p) == V_NAME) {
         VLexer path = p->lex;
         v_advance(&path);

@@ -1590,7 +1590,11 @@ static void register_constant(VParser *p, bool public, bool markused) {
     }
     bool folded = false;
     VLexer expression = p->lex;
-    if ((kind(p) == V_STRING || kind(p) == V_RAWSTRING) && peek(p) == '.') {
+    VStaticValue path_literal;
+    if (literal_join_path(p, &path_literal)) {
+        set_static_constant(&entry, path_literal);
+        folded = true;
+    } else if ((kind(p) == V_STRING || kind(p) == V_RAWSTRING) && peek(p) == '.') {
         VLexer suffix = p->lex;
         v_advance(&suffix);
         v_advance(&suffix);

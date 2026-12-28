@@ -192,6 +192,55 @@ static void expect_embed_to_string(VParser *p) {
     expect(p, ')', "')' after to_string");
 }
 
+/* Fold os.join_path only for normalized relative components. Leave
+ * roots, dot components and target-specific normalization to os. */
+static bool literal_join_path(VParser *p, VStaticValue *result) {
+    if (kind(p) != V_NAME || peek(p) != '.') return false;
+    VLexer cursor = p->lex;
+    v_advance(&cursor);
+    v_advance(&cursor);
+    if (!cf_str_eq(cursor.token.text, CF_STR_LIT("join_path"))) return false;
+    if (p->core && find_local(p, token(p).text) >= 0) return false;
+    int module = v_find_import(&p->program->files[p->file], token(p).text, false);
+    if (module < 0 || !cf_str_eq(p->program->modules[module].name, CF_STR_LIT("os"))) return false;
+    v_advance(&cursor);
+    if (cursor.token.kind != '(') return false;
+    char path[PATH_MAX];
+    size_t used = 0;
+    do {
+        v_advance(&cursor);
+        VToken part = cursor.token;
+        uint32_t offset;
+        if (part.kind == V_STRING || part.kind == V_RAWSTRING) offset = store_v_literal(part);
+        else if (part.kind == V_NAME) {
+            int id = p->core ? find_local(p, part.text) : -1;
+            if (id >= 0) {
+                if (!p->locals[id].literal_path) return false;
+                offset = p->locals[id].literal_path - 1;
+            } else {
+                const VConstant *c = find_constant(current_module(p), part.text);
+                if (!c || c->type != VT_STRING || runtime_constant(c)) return false;
+                offset = c->value.string;
+            }
+        } else return false;
+        const char *text = g_cf.str_pool + offset;
+        size_t length = strlen(text);
+        if (!length || binary_literal_size(offset) || strpbrk(text, "/\\:") ||
+            !strcmp(text, ".") || !strcmp(text, "..") || used + length + 2 > sizeof(path)) return false;
+        if (used) path[used++] = !strcmp(v_target_platform(), "windows") ? '\\' : '/';
+        memcpy(path + used, text, length);
+        used += length;
+        v_advance(&cursor);
+    } while (cursor.token.kind == ',');
+    if (cursor.token.kind != ')') return false;
+    v_advance(&cursor);
+    if (!ends_expression(cursor.token.kind)) return false;
+    path[used] = 0;
+    *result = (VStaticValue){.type = VT_STRING, .value.string = cf_store_literal(path, used + 1)};
+    p->lex = cursor;
+    return true;
+}
+
 static VValue file_directive(VParser *p, VToken tok) {
     expect(p, '(', "'(' before file path");
     int id = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
