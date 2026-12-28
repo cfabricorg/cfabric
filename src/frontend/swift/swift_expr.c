@@ -2548,7 +2548,12 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
         if (n == SW_MAX_ARRAY)
             sw_die(line, "array literal exceeds the %d-element limit",
                    SW_MAX_ARRAY);
-        SwVal item = context >= 0 && p->types[context].kind == SW_T_ANY ? sw_typed_expr(p, context) :
+        /* A leading qualified enum case supplies context for subsequent
+         * shorthand cases even when the array has no declared type. */
+        int inferred = n && context < 0 && sw_is_enum(p, items[0].type) &&
+                       p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
+        SwVal item = inferred ? sw_typed_expr(p, items[0].type) :
+                     context >= 0 && p->types[context].kind == SW_T_ANY ? sw_typed_expr(p, context) :
                      context >= 0 && (p->types[context].kind == SW_T_VALUE_ARRAY || p->types[context].kind == SW_T_SET) &&
                      (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY ||
                       sw_is_struct(p, p->types[context].inner) || sw_is_enum(p, p->types[context].inner))
