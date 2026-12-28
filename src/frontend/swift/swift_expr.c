@@ -14,7 +14,7 @@ int sw_precedence(const char *op) {
     if (!strcmp(op, "||")) return 1;
     if (!strcmp(op, "&&")) return 2;
     if (!strcmp(op, "==") || !strcmp(op, "!=") ||
-        !strcmp(op, "===") || !strcmp(op, "!==")) return 3;
+        !strcmp(op, "===") || !strcmp(op, "!==") || !strcmp(op, "~=")) return 3;
     if (!strcmp(op, "<") || !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">=")) return 4;
     if (!strcmp(op, "..<") || !strcmp(op, "...")) return 5;
     if (!strcmp(op, "??")) return 5;
@@ -7416,22 +7416,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         if (sw_is_range(p, v.type) && !strcmp(field, "contains")) {
             sw_expect_sym(p, "(");
             SwVal key = sw_expr(p, 1);
-            if (key.integer_literal) key = sw_convert(p, key, p->types[v.type].ref, line);
-            if (v.literal_range && key.type >= 0 && (p->types[key.type].kind == SW_T_UINT8 ||
-                p->types[key.type].kind == SW_T_UINT32)) {
-                int byte = p->types[key.type].kind == SW_T_UINT8;
-                for (int j = 0; j < 2; j++) {
-                    long long n;
-                    if (!sw_const_eval(v.w[j], &n, 0) || n < 0 || n > (byte ? UINT8_MAX : UINT32_MAX))
-                        sw_die(line, "range bound overflows %s", byte ? "UInt8" : "UInt32");
-                }
-            } else if (key.type != p->types[v.type].ref) sw_die(line, "range element type mismatch");
-            uint16_t x = key.w[0];
             sw_expect_sym(p, ")");
-            uint16_t lo = sw_compare(CC_GE, x, v.w[0]);
-            uint16_t hi = sw_compare(p->types[v.type].inner ? CC_LE : CC_LT, x, v.w[1]);
-            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1};
-            v.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
+            v = sw_binary(p, v, "~=", key, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SCALAR && !strcmp(field, "value")) {
@@ -8318,6 +8304,35 @@ static uint16_t sw_identity_reference(SwiftParser *p, SwVal value, int line) {
 
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
+    if (!strcmp(op, "~=")) {
+        if (!sw_is_range(p, left.type)) return sw_binary(p, left, "==", right, line);
+        SwVal v = left, key = right;
+        if (v.literal_range && key.type == SW_TYPE_DOUBLE) {
+            SwVal lo = {.type = SW_TYPE_INT, .n = 1, .integer_literal = 1, .w = {v.w[0]}};
+            SwVal hi = lo;
+            hi.w[0] = v.w[1];
+            SwVal lower = sw_binary(p, key, ">=", lo, line);
+            SwVal upper = sw_binary(p, key, p->types[v.type].inner ? "<=" : "<", hi, line);
+            return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {
+                sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lower.w[0], upper.w[0], WIRE_NONE, 0)}};
+        }
+        if (key.integer_literal) key = sw_convert(p, key, p->types[v.type].ref, line);
+        if (v.literal_range && key.type >= 0 && (p->types[key.type].kind == SW_T_UINT8 ||
+            p->types[key.type].kind == SW_T_UINT32)) {
+            int byte = p->types[key.type].kind == SW_T_UINT8;
+            for (int j = 0; j < 2; j++) {
+                long long n;
+                if (!sw_const_eval(v.w[j], &n, 0) || n < 0 || n > (byte ? UINT8_MAX : UINT32_MAX))
+                    sw_die(line, "range bound overflows %s", byte ? "UInt8" : "UInt32");
+            }
+        } else if (key.type != p->types[v.type].ref) sw_die(line, "range element type mismatch");
+        uint16_t x = key.w[0];
+        uint16_t lo = sw_compare(CC_GE, x, v.w[0]);
+        uint16_t hi = sw_compare(p->types[v.type].inner ? CC_LE : CC_LT, x, v.w[1]);
+        v = (SwVal){.type = SW_TYPE_BOOL, .n = 1};
+        v.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
+        return v;
+    }
     if (!strcmp(op, "+") && left.type >= 0 && p->types[left.type].kind == SW_T_VALUE_ARRAY) {
         right = sw_convert(p, right, left.type, line);
         uint16_t stride = sw_const(sw_type_nvals(p, p->types[left.type].inner));
