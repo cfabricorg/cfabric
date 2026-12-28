@@ -545,9 +545,16 @@ static bool displayable_aggregate(VType type) {
     const VRecord *record = record_of(target);
     if (target != type && (record->is_tuple || record->is_map)) return false;
     if (record->is_union && record->field_count > 1) {
-        /* Do not interpret inactive pointer or string members as values. */
+        /* A short scalar member can overlap the interface tag, but must
+         * leave the payload word untouched. Larger alternatives could turn
+         * arbitrary bytes into a pointer during formatting. */
+        bool has_interface = false;
+        for (uint32_t i = 0; i < record->field_count; i++)
+            has_interface |= interface_type(record->fields[i].type);
         for (uint32_t i = 0; i < record->field_count; i++) {
             VType field = underlying(record->fields[i].type);
+            if (interface_type(field)) continue;
+            if (has_interface && array_type(field)) return false;
             if (array_type(field) && array_of(field).length) field = underlying(array_of(field).element);
             if (!integer_width(field) && !floating(field) && field != VT_BOOL && field != VT_POINTER) return false;
         }
@@ -1086,14 +1093,17 @@ static VValue struct_string(VParser *p, VValue value, VDisplayStyle style, int a
     return format_string(p, "%s(%s)", wrapper, 5, at);
 }
 
-static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, bool union_member, int at) {
     VValue tag = load_field(p, value, &sum_tag_field);
     uint16_t result = typed_slot(p, VT_STRING);
     uint32_t done = label(p);
     VValue name = display_type_name(p, value.type, at);
-    write_slot(p, result, string_constant(p, "nil"));
+    write_slot(p, result, string_constant(p, union_member ? "unknown interface value" : "nil"));
     for (size_t i = 0; i < interface_tags.count; i++) {
         VType type = interface_tags.data[i];
+        /* The dynamic tag registry also includes unrelated interfaces.
+         * Never render an unsafe union through a generated printer. */
+        if (record_type(type) && record_of(type)->is_union && !displayable_aggregate(type)) continue;
         uint32_t next = label(p);
         branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, type)).wire, next);
         VValue payload = interface_payload(p, value, type, at);
@@ -1210,7 +1220,7 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     mark(p, render);
     VValue frame = display_frame(p, parent, address, value.type);
     VDisplayStyle nested = {.parent = frame, .indent = indent, .boxed = boxed};
-    if (record->is_interface) return interface_string(p, value, nested, at);
+    if (record->is_interface) return interface_string(p, value, nested, false, at);
     if (record->is_sum) return sum_string(p, value, nested, at);
     nested.indent = int_op(p, OP_ADD, indent, constant(p, VT_INT, 4));
     VValue name = record->anonymous_source ? string_constant(p, record->is_union ? "union " : "struct ")
@@ -1233,8 +1243,8 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
             VValue member = {0};
             /* An interface's generated str calls custom field methods
              * directly, without the reference prefix used in interpolation. */
-            if (boxed && interface_type(field->type))
-                member = interface_string(p, item, field_style, at);
+            if ((boxed || record->is_union) && interface_type(field->type))
+                member = interface_string(p, item, field_style, record->is_union, at);
             if (boxed && pointer_type(field->type)) {
                 member = scalar_reference_str(p, item, false, at);
                 field_style.bare_nil = true;
