@@ -1572,13 +1572,7 @@ static SwVal sw_range_from_nsrange(SwiftParser *p, int line) {
     return result;
 }
 
-/* Snapshot each match as an array of UTF-16 ranges, including group 0.
- * NSInvocation writes the two-word range return into the destination
- * directly, avoiding assumptions about the objc_msgSend return registers. */
-static SwVal sw_regex_matches(SwiftParser *p, SwVal regex, int line) {
-    sw_expect_sym(p, "(");
-    sw_foundation_label(p, "in");
-    SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+static SwVal sw_regex_search_range(SwiftParser *p, int line) {
     sw_expect_sym(p, ",");
     if (!strcmp(p->lex.t.text, "options")) {
         sw_foundation_label(p, "options");
@@ -1587,7 +1581,41 @@ static SwVal sw_regex_matches(SwiftParser *p, SwVal regex, int line) {
         sw_expect_sym(p, ",");
     }
     sw_foundation_label(p, "range");
-    SwVal range = sw_nsrange_argument(p, line);
+    SwLexer look = p->lex;
+    if (strcmp(look.t.text, "NSRange")) return sw_nsrange_argument(p, line);
+    sw_next(&look);
+    if (strcmp(look.t.text, "(")) return sw_nsrange_argument(p, line);
+    sw_next(&look);
+    if (!strcmp(look.t.text, "location")) return sw_nsrange_argument(p, line);
+    sw_expect_word(p, "NSRange");
+    sw_expect_sym(p, "(");
+    SwVal start = sw_expr(p, 6);
+    if (start.type < 0 || p->types[start.type].kind != SW_T_STRING_INDEX) sw_die(line, "expected String.Index");
+    sw_expect_sym(p, "...");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "in");
+    SwVal source = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    uint32_t ok = cf_new_label(line);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, start.w[0], source.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    uint16_t limit = sw_nsstring_length(p, source, line).w[0];
+    source.w[1] = start.w[0];
+    uint16_t location = sw_nsstring_length(p, source, line).w[0];
+    uint16_t length = sw_node(OP_SUB, FLAG_PURE, 0, limit, location, WIRE_NONE, 0);
+    return (SwVal){.type = sw_struct_find(p, "NSRange")->type_id, .n = 2, .w = {location, length}};
+}
+
+/* Snapshot each match as an array of UTF-16 ranges, including group 0.
+ * NSInvocation writes the two-word range return into the destination
+ * directly, avoiding assumptions about the objc_msgSend return registers. */
+static SwVal sw_regex_matches(SwiftParser *p, SwVal regex, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "in");
+    SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    SwVal range = sw_regex_search_range(p, line);
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t text = sw_nsstring_object(p, input, line);
@@ -1627,32 +1655,13 @@ static SwVal sw_regex_first_match(SwiftParser *p, SwVal regex, int line) {
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "in");
     SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-    sw_expect_sym(p, ",");
-    sw_foundation_label(p, "range");
-    sw_expect_word(p, "NSRange");
-    sw_expect_sym(p, "(");
-    SwVal start = sw_expr(p, 6);
-    if (start.type < 0 || p->types[start.type].kind != SW_T_STRING_INDEX) sw_die(line, "expected String.Index");
-    sw_expect_sym(p, "...");
-    sw_expect_sym(p, ",");
-    sw_foundation_label(p, "in");
-    SwVal source = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-    sw_expect_sym(p, ")");
+    SwVal range = sw_regex_search_range(p, line);
     sw_expect_sym(p, ")");
     int nil_test = p->lex.t.kind == SW_SYM &&
                    (!strcmp(p->lex.t.text, "==") || !strcmp(p->lex.t.text, "!="));
-    uint32_t ok = cf_new_label(line);
-    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, start.w[0], source.w[1], WIRE_NONE, 0);
-    sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
-    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
-    uint16_t limit = sw_nsstring_length(p, source, line).w[0];
-    source.w[1] = start.w[0];
-    uint16_t location = sw_nsstring_length(p, source, line).w[0];
-    uint16_t length = sw_node(OP_SUB, FLAG_PURE, 0, limit, location, WIRE_NONE, 0);
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t text = sw_nsstring_object(p, input, line);
-    uint16_t args[] = {text, sw_const(0), location, length};
+    uint16_t args[] = {text, sw_const(0), range.w[0], range.w[1]};
     uint16_t match = sw_objc_send(p, NULL, "firstMatchInString:options:range:", regex.w[0], args, 4);
     uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, match, sw_const(0), WIRE_NONE, 0);
     SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, p->checking_result), .n = 3,
