@@ -237,6 +237,7 @@ typedef struct {
 
 typedef struct {
     char name[48];
+    int outer_scope;
     int kind;               /* 1 struct, 2 enum, 3 class */
     int ntypes;
     char tnames[SW_MAX_GEN_PARAMS][48];

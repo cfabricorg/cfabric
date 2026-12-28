@@ -2460,7 +2460,7 @@ static void sw_parse_struct_def(SwiftParser *p, int local) {
         sw_die(line, "duplicate type '%s'", sname);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-        if (outer || local) sw_die(line, "nested generic structs are unsupported");
+        if (local) sw_die(line, "local generic structs are unsupported");
         sw_declare_generic_type(p, 1, sname, line);
         return;
     }
@@ -7629,6 +7629,10 @@ void sw_struct_functions(SwiftParser *p) {
     int outer = p->type_scope;
     if (outer) sw_static_name(sname, sizeof(sname), sw_scope_name(p), &p->lex.t);
     else cf_str_copy(sname, sizeof(sname), p->lex.t.text);
+    if (outer && sw_gen_type_find(p, sname)) {
+        sw_parse_generic_skip(p);
+        return;
+    }
     SwStruct *sd = sw_struct_find(p, sname);
     if (!sd) sw_die(line, "undeclared struct '%s'", sname);
     sw_next(&p->lex);

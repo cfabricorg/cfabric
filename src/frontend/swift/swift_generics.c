@@ -403,6 +403,8 @@ void sw_instantiate_generic_type_init(SwiftParser *p, int tpl,
 
 
 void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
+    int scope = p->type_scope;
+    p->type_scope = gt->outer_scope;
     for (int i = 0; i < gt->naliases; i++) {
         if (gt->alias_types[i] >= 0) continue;
         SwSave rhs = gt->alias_rhs[i];
@@ -471,6 +473,7 @@ void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
             sw_die(mline, "duplicate method '%s'", mname);
         }
     }
+    p->type_scope = scope;
 }
 
 /* S8c: monomorphize a generic struct/enum/class declaration for one type
@@ -1774,6 +1777,7 @@ void sw_declare_generic_type(SwiftParser *p, int kind, const char *name,
     SwGenericType *gt = &p->gen_types[gi];
     memset(gt, 0, sizeof(*gt));
     snprintf(gt->name, sizeof(gt->name), "%s", name);
+    gt->outer_scope = p->type_scope;
     gt->kind = kind;
     gt->line = line;
     SwGeneric tmp;
