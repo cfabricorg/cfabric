@@ -875,8 +875,15 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         v.string_literal = v.scalar_literal = 0;
         return v;
     }
-    if (wt->kind == SW_T_STRUCT && sw_is_struct(p, v.type)) {
-        SwStruct *from = &p->structs[p->types[v.type].ref], *to = &p->structs[wt->ref];
+    /* Tuple labels do not change element storage. Apply the same label
+     * checks to arrays without rebuilding their backing buffer. */
+    int from_type = v.type, to_type = want;
+    if (wt->kind == SW_T_VALUE_ARRAY && v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY) {
+        from_type = p->types[v.type].inner;
+        to_type = wt->inner;
+    }
+    if (sw_is_struct(p, to_type) && sw_is_struct(p, from_type)) {
+        SwStruct *from = &p->structs[p->types[from_type].ref], *to = &p->structs[p->types[to_type].ref];
         if (from->is_tuple && to->is_tuple && from->nfields == to->nfields) {
             for (int i = 0; i < to->nfields; i++) {
                 const char *a = from->fields[i].name, *b = to->fields[i].name;
@@ -1769,6 +1776,11 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_NSSTRING) snprintf(out, cap, "NSString");
     else if (ty->kind == SW_T_LOCK) snprintf(out, cap, "%s", ty->ref ? "NSRecursiveLock" : "NSLock");
     else if (ty->kind == SW_T_ARRAY) snprintf(out, cap, "[Int]");
+    else if (ty->kind == SW_T_VALUE_ARRAY) {
+        char element[48];
+        sw_type_display(p, ty->inner, element, sizeof(element));
+        snprintf(out, cap, "[%s]", element);
+    }
     else if (ty->kind == SW_T_OPTIONAL) {
         char inner[48];
         sw_type_display(p, ty->inner, inner, sizeof(inner));
