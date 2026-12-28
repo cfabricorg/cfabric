@@ -2604,6 +2604,12 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     }
     if (!update) return old;
     dict_mutable(p, dict, line);
+    /* removeValue transfers the previous payload across the store that
+     * releases the dictionary's ownership of the old entries. */
+    if (type.kind == SW_T_DICT && saved && sw_managed_type(p, result)) {
+        sw_retain_value(p, old, line);
+        sw_owned_result(p, old, line);
+    }
     SwVal next = {.type = dict.type, .n = 2};
     uint16_t words = sw_element_offset(dict.w[1], stride);
     /* Assigning Optional<Value> removes on nil and replaces on some.
@@ -2639,7 +2645,7 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
         uint16_t add = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, old.w[0], WIRE_NONE, WIRE_NONE, 0);
         uint32_t done = insert ? cf_new_label(line) : 0;
         if (insert) sw_node(OP_BRZ, 0, 0, add, WIRE_NONE, WIRE_NONE, done);
-        if (sw_managed_type(p, type.ref) || sw_managed_type(p, type.inner))
+        if (type.kind == SW_T_SET && sw_managed_type(p, type.ref))
             sw_die(line, "collection elements with managed references are unsupported");
         key = sw_copy_aggregate_field(p, key, type.ref, line);
         SwVal value = {0};

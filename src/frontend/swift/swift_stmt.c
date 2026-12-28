@@ -64,10 +64,10 @@ int sw_managed_type(SwiftParser *p, int type) {
     SwType t = p->types[type];
     if (t.kind == SW_T_ENUMERATED || t.kind == SW_T_LAZY_COMPACT || t.kind == SW_T_REVERSED_ARRAY) return sw_managed_type(p, t.ref);
     if (sw_objc_kind(t.kind) || t.kind == SW_T_SESSION_BYTES) return 1;
-    if (t.kind == SW_T_VALUE_ARRAY) {
+    if (t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_DICT) {
         if (p->checking_refs[type]) return 0;
         p->checking_refs[type] = 1;
-        int managed = sw_managed_type(p, t.inner);
+        int managed = sw_managed_type(p, t.inner) || (t.kind == SW_T_DICT && sw_managed_type(p, t.ref));
         p->checking_refs[type] = 0;
         return managed;
     }
@@ -175,7 +175,7 @@ static int sw_refs(SwiftParser *p, int type, const uint16_t *words, enum SwOwner
             managed |= sw_refs(p, sd->fields[i].type, words + sd->field_off[i], op, line);
         return managed;
     }
-    int array = t.kind == SW_T_VALUE_ARRAY;
+    int array = t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_DICT;
     if (array) {
         if (!sw_managed_type(p, type)) return 0;
         if (op != SW_TEMPORARY) {
@@ -220,7 +220,9 @@ void sw_emit_array_refs(SwiftParser *p) {
             if (type == p->type_count) break;
             emitted[type] = 1;
             int elem = p->types[type].inner;
-            int stride = sw_type_nvals(p, elem);
+            int key = p->types[type].kind == SW_T_DICT ? p->types[type].ref : -1;
+            int prefix = key < 0 ? 0 : sw_type_nvals(p, key);
+            int stride = prefix + sw_type_nvals(p, elem);
             IPCore *core = &g_cf.cores[p->array_refs[retain][type]];
             cf_reset_core(core);
             snprintf(core->name, sizeof(core->name), "__swift_array_%s_%d", retain ? "retain" : "release", type);
@@ -244,10 +246,12 @@ void sw_emit_array_refs(SwiftParser *p) {
             sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
             uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
             uint16_t addr = sw_array_elem_addr(p, sw_read_slot(0), offset, 0);
-            uint16_t words[SW_MAX_WIRES];
+            uint16_t words[2 * SW_MAX_WIRES];
+            if (stride > 2 * SW_MAX_WIRES) sw_die(0, "collection entry exceeds wire limit");
             for (int j = 0; j < stride; j++)
                 words[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, j*8);
-            sw_refs(p, elem, words, retain ? SW_RETAIN : SW_RELEASE, 0);
+            if (prefix) sw_refs(p, key, words, retain ? SW_RETAIN : SW_RELEASE, 0);
+            sw_refs(p, elem, words + prefix, retain ? SW_RETAIN : SW_RELEASE, 0);
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
             sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
