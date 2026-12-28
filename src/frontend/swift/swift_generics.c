@@ -403,11 +403,14 @@ void sw_instantiate_generic_type_init(SwiftParser *p, int tpl,
 
 
 void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
-    for (int i = 0; i < gt->nfields; i++) {
-        SwGenField *field = &gt->fields[i];
+    for (int i = 0; i < gt->nfields + gt->nmethods; i++) {
+        SwGenMethod *getter = i < gt->nfields ? NULL : &gt->methods[i - gt->nfields];
+        if (getter && (!getter->is_getter || getter->ret_type >= 0)) continue;
+        SwGenField *field = getter ? &getter->result_field : &gt->fields[i];
         if (field->ftype >= 0) continue;
         if (!field->application.line) {
             field->ftype = sw_resolve_stored_type(p, &field->deferred);
+            if (getter) getter->ret_type = field->ftype;
             continue;
         }
         if (field->application.line < 0) sw_die(field->application.t.line, "recursive generic field type");
@@ -419,6 +422,7 @@ void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
         p->lex.t = field->application.t;
         field->application.line = -1;
         field->ftype = sw_parse_type(p);
+        if (getter) getter->ret_type = field->ftype;
         p->generic_type_decl = outer;
         p->lex = saved;
     }
@@ -1696,6 +1700,26 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
                 }
                 while (sw_accept_sym(p, "?") || sw_accept_sym(p, "!")) {}
             } else ftype = sw_stored_type(p, &field->deferred, fname);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                if (is_let) sw_die(fline, "computed property requires var");
+                if (gt->nmethods == (gt->kind == 1 ? SW_MAX_STRUCT_METHODS : SW_MAX_METHODS))
+                    sw_die(fline, "too many generic type methods");
+                for (int j = 0; j < gt->nmethods; j++)
+                    if (!strcmp(gt->methods[j].name, fname)) sw_die(fline, "duplicate member '%s'", fname);
+                SwGenMethod *gm = &gt->methods[gt->nmethods++];
+                strcpy(gm->name, fname);
+                gm->is_getter = gm->has_result = 1;
+                gm->line = fline;
+                gm->ret_type = ftype;
+                if (ftype < 0) gm->result_field = *field;
+                memset(field, 0, sizeof(*field));
+                gm->body_pos = p->lex.pos;
+                gm->body_line = p->lex.line;
+                gm->body_tok = p->lex.t;
+                sw_skip_block(p);
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
             if (gt->kind == 3 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "="))
                 sw_die(fline,
