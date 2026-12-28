@@ -165,6 +165,23 @@ class Chapel(unittest.TestCase):
             if platform.machine() in ("aarch64", "arm64"):
                 self.assertIn("VLOAD", result.stdout + result.stderr)
 
+    @unittest.skipUnless(platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"),
+                         "native SIMD")
+    def test_square_loads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "square.chpl"
+            for left, right, loads in [("i", "i", 2), ("base+i", "i+base", 2),
+                                       ("i", "base+i", 4), ("base+i", "other+i", 4)]:
+                with self.subTest(left=left, right=right):
+                    path.write_text(f"""use CTypes;
+                        export proc energy(x: c_ptrConst(real(32)), base: int,
+                                           other: int, n: int(32)): real(32) {{
+                            return + reduce [i in 0..<n] x[{left}] * x[{right}];
+                        }}""")
+                    result = run("--netlist", "-c", "-o", path.with_suffix(".o"), path)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr.count("VLOAD"), loads, result.stderr)
+
     def test_gpu_forall(self):
         src = ROOT / "examples/chapel/project.chpl"
         opts = ["--gpu-auto-loop", "--gpu-kernel=project"]
