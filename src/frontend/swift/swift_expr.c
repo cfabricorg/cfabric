@@ -3631,6 +3631,26 @@ static SwVal sw_generic_static_member(SwiftParser *p, int owner, int line) {
     return sw_generic_static_call(p, sd, i, line);
 }
 
+static SwVal sw_absolute_value(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    SwVal input = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    SwVal result = {.type = input.type, .n = 1};
+    uint16_t x = input.w[0];
+    if (input.type == SW_TYPE_DOUBLE || input.type == SW_TYPE_FLOAT) {
+        /* Both are carried as binary64 bits, including signed zero and NaN. */
+        result.w[0] = sw_node(OP_AND, FLAG_PURE, 0, x, sw_const(INT64_MAX), WIRE_NONE, 0);
+    } else {
+        int narrow = input.type >= 0 && p->types[input.type].kind == SW_T_INT32;
+        if (!narrow && input.type != SW_TYPE_INT && (input.type < 0 || p->types[input.type].kind != SW_T_INT64))
+            sw_die(line, "abs requires a signed number");
+        sw_index_check(sw_compare(CC_NE, x, sw_const(narrow ? INT32_MIN : INT64_MIN)), line);
+        uint16_t neg = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), x, WIRE_NONE, 0);
+        result.w[0] = sw_node(OP_MUX, FLAG_PURE, 0, neg, x, sw_compare(CC_LT, x, sw_const(0)), 0);
+    }
+    return result;
+}
+
 static SwVal sw_extremum(SwiftParser *p, const char *name, int line) {
     SwVal args[64];
     unsigned count = 0;
@@ -5297,6 +5317,7 @@ SwVal sw_primary(SwiftParser *p) {
             if (!f && !g) g = sw_generic(p, tok.text);
             if (g) return sw_generic_call(p, g, tok.line);
             if (!f) f = sw_func(p, tok.text);
+            if (!f && !local && !strcmp(tok.text, "abs")) return sw_absolute_value(p, tok.line);
             if (!f && !local && (!strcmp(tok.text, "min") || !strcmp(tok.text, "max")))
                 return sw_extremum(p, tok.text, tok.line);
             if (!f) sw_die(tok.line, "unknown function '%s'", tok.text);
