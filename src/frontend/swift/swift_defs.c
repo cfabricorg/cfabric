@@ -6018,6 +6018,14 @@ void sw_access_modifier(SwiftParser *p) {
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected declaration after access modifier");
     }
+    /* Arrays already break recursive layout. Direct recursion still
+     * requires boxing and is rejected by the layout pass. */
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "indirect")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && (!strcmp(look.t.text, "enum") || !strcmp(look.t.text, "case")))
+            p->lex = look;
+    }
     if (discardable) {
         SwLexer look = p->lex;
         if (look.t.kind == SW_ID && (!strcmp(look.t.text, "mutating") || !strcmp(look.t.text, "static")))
