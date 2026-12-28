@@ -696,6 +696,43 @@ def test_struct_return_by_value():
         assert out.stdout.strip() == "bad=0", out.stdout
 
 
+def test_asm_metadata_not_in_rodata():
+    """Inline asm template/constraint text stays out of the emitted .rodata
+    (it lives in the non-emitted metadata pool), while runtime string literals
+    and register-asm labels keep working."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "meta.c"
+        src.write_text(
+            "const char *msg = \"RUNTIME_STR_MARKER\";\n"
+            "int f(int x)\n"
+            "{\n"
+            "    asm volatile(\"addl $5, %0 ; /* ASM_TEMPLATE_MARKER */\" : \"+r\"(x));\n"
+            "    return x;\n"
+            "}\n"
+            "int reg_label(void)\n"
+            "{\n"
+            "    register int v asm(\"eax\");\n"
+            "    v = 7;\n"
+            "    asm volatile(\"addl $1, %0\" : \"+r\"(v));\n"
+            "    return v;\n"
+            "}\n"
+            "int main(void) { return (f(37) == 42 && reg_label() == 8 && msg[0] == 'R') ? 0 : 1; }\n")
+        obj = td / "meta.o"
+        res = subprocess.run([str(CFABRIC), "--arch=x64", "-c", str(src), "-o", str(obj)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        data = obj.read_bytes()
+        assert b"RUNTIME_STR_MARKER" in data
+        assert b"ASM_TEMPLATE_MARKER" not in data
+        assert b"addl $5, %0" not in data
+        exe = td / "meta"
+        res = subprocess.run([str(CFABRIC), "--exe", str(src), "-o", str(exe)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert subprocess.run([str(exe)]).returncode == 0
+
+
 def test_internal_ld():
     """cfpkg kernel tool ld: linker-script ELF linking (replaces GNU ld)."""
     import struct as _s
@@ -6231,6 +6268,7 @@ def main():
         test_struct_return_by_value,
         test_code16gcc_c,
         test_elf32_named_sections,
+        test_asm_metadata_not_in_rodata,
         test_internal_ld,
         test_asm_suffix_prefix_audit,
         test_watch_providers,

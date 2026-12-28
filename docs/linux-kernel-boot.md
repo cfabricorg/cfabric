@@ -273,14 +273,25 @@ Bugs fixed on the way from a working exec to a printing `/init`:
   under `-m16`. All 21 setup C files compile with `cfabric --arch=i386
   -m16`; mixed builds replacing 8 setup C files (including `pm`,
   `cpuflags`, `memory`, `tty`, `video`, `video-vga`, `video-vesa`)
-  with CF-compiled objects boot to `/init` (6/6). **Remaining blocker**:
-  CF's i386 code is ~6× gcc's (`setup.elf` `_end` 0x17720 = 96 KB vs
-  the 32 KiB `setup.ld` ASSERT, ~72 KB of code), because the IA-32
-  backend allocates only the three callee-saved registers to values
-  (eax/ecx/edx are emitter scratch) and emits no peephole/RMW forms.
+  with CF-compiled objects boot to `/init` (6/6). Inline asm template,
+  constraint and clobber text is moved to a non-emitted metadata pool
+  (`TOK_META_STR`, `g_cf.meta_pool`), so setup `.rodata` shrinks from
+  12.5 KB to 2.0 KB (e.g. `main.o` 726 → 206 bytes), and the IA-32
+  prologue/epilogue only save the callee-saved registers actually used
+  (all three when the function has inline asm), with 4-byte stack
+  alignment under `-m16`. **Remaining blocker**: CF's i386 code is ~6×
+  gcc's: `setup.elf` `_end` is 0x14e30 (85.5 KB) vs the 32 KiB
+  `setup.ld` ASSERT, of which 71.4 KB is code (`.text`+`.inittext`).
+  The IA-32 backend allocates only the three callee-saved registers to
+  values (eax/ecx/edx are emitter scratch) and emits no peephole/RMW
+  forms; even CF's mature x86-64 backend is 3.4× gcc on the same setup C
+  files, and an experiment limiting x86-64's pool to 3 registers made its
+  setup code grow from 33.1 KB to 46.5 KB (+40%), so 6 i386 registers
+  would leave ~50-55 KB of code — still far above 24 KB.
   `tools/cfpkg/kernel.c` therefore still compiles the setup C objects
-  with `gcc -m16`; finishing this needs substantial i386 code-density
-  work (register allocation over eax/ecx/edx plus peepholes).
+  with `gcc -m16`; finishing this needs an IR/emitter size campaign
+  (register allocation over eax/ecx/edx, memory-operand folding,
+  immediate forms, compare+branch fusion) that also improves x86-64.
 
 Regression coverage lives in `tests/core/test_correctness_fixes.py`
 (257 checks), including object-level checks for the `%c[func]` direct
@@ -759,7 +770,7 @@ for `record_param_consts` and the empty-body func-body lookup
   kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), only the gcc invocation for the
   16-bit setup C objects (`-m16`, code16gcc) remains external -- cfabric
   can emit them (`-m16` works and mixed builds boot) but the resulting
-  setup image is ~96 KB, over the 32 KiB real-mode limit asserted by
+  setup image is ~85.5 KB, over the 32 KiB real-mode limit asserted by
   `setup.ld` -- only x86_64 configs are supported, and a
   non-empty `CONFIG_INITRAMFS_SOURCE` is rejected. See "Building
   without Kbuild" above.
