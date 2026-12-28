@@ -206,7 +206,7 @@ static bool can_fuse_br_fcmp(uint8_t br_op, uint8_t fcmp_cc, uint8_t *out_cc) {
         *out_cc = invert_cc(fcmp_cc);
         return true;
     }
-    if (g_cf.target_arch == ARCH_ARM64) {
+    if (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) {
         switch (fcmp_cc) {
         case CC_LT: *out_cc = CC_NLT; return true;
         case CC_LE: *out_cc = CC_NLE; return true;
@@ -2121,7 +2121,9 @@ static bool pass_fuse_branches_x86(IPCore *core) {
                 invert = !invert;
                 continue;
             }
-            if ((m->op == OP_COPY || m->op == OP_SXTW || m->op == OP_UXTW) &&
+            if ((m->op == OP_COPY ||
+                 (g_cf.target_arch == ARCH_X86 &&
+                  (m->op == OP_SXTW || m->op == OP_UXTW))) &&
                 m->in0 != WIRE_NONE) {
                 if (nchain >= 16) break;
                 chain[nchain++] = w;
@@ -4417,8 +4419,9 @@ void cf_opt_netlist(void) {
             if (g_cf.target_arch == ARCH_ARM64 && !core->label_addresses &&
                 !core->has_checked_memory && !core->has_volatile_memory)
                 OPT_PASS(P_PAIR, pass_pair_const_stores(core));
-            if (g_cf.target_arch == ARCH_X86 && !core->label_addresses &&
-                !core->has_checked_memory && pass_fuse_branches_x86(core))
+            if ((g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_X64) &&
+                !core->label_addresses && !core->has_checked_memory &&
+                pass_fuse_branches_x86(core))
                 g_cf.stat_const_fold++;
             if (g_cf.target_arch == ARCH_X86 && !core->label_addresses &&
                 !core->has_checked_memory && pass_forward_passthrough_x86(core))

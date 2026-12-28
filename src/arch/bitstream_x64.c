@@ -453,7 +453,15 @@ static uint8_t x64_fp_cc(uint8_t cc) {
     case CC_HI: return 0x7; /* A  - same flags as GT after ucomisd */
     case CC_GE: return 0x3; /* AE */
     case CC_HS: return 0x3; /* AE - same flags as GE after ucomisd */
-    default:    return 0x5;
+    /* Negated ordered compares. After ucomisd unordered sets CF=ZF=PF=1:
+     * BE (CF|ZF) and B (CF) already include unordered, matching !(>) and
+     * !(>=). AE and A exclude unordered, so NLT/NLE need the extra PF check
+     * where they are emitted. */
+    case CC_NGT: return 0x6; /* BE: ordered <= or unordered */
+    case CC_NGE: return 0x2; /* B:  ordered <  or unordered */
+    case CC_NLT: return 0x3; /* AE: ordered >= (plus unordered via PF) */
+    case CC_NLE: return 0x7; /* A:  ordered >  (plus unordered via PF) */
+    default:     return 0x5;
     }
 }
 
@@ -645,6 +653,13 @@ static void x_movsd_rr(int dst, int src, bool is_f32) {
         eb(is_f32 ? 0xF3 : 0xF2);
         rex(false, dst, 0, src);
         eb(0x0F); eb(0x10); modrm_rr(dst, src); /* movss / movsd */
+        return;
+    }
+    if (X64_CAN(X64F_AVX)) {
+        /* VEX-128 copy avoids mixing legacy SSE scalar moves with the VEX
+         * forms emitted elsewhere in the same function. */
+        vex128(1, is_f32 ? 0 : 1, dst, -1, src, false);
+        eb(0x28); modrm_rr(dst, src); /* vmovaps / vmovapd */
         return;
     }
     /* Use full-register movapd (66 0F 28) instead of partial-lane movsd/movss:
@@ -970,18 +985,26 @@ static void x87_copy80(int dst_base, int32_t dst_disp, int src_base, int32_t src
     rex(true, tmp, 0, dst_base); eb(0x89); modrm_mem(tmp, dst_base, -1, 0, dst_disp + 8);
 }
 
-/* UCOMIS and FUCOMIP leave ZF/PF/CF. C comparisons are ordered except !=, which is
- * true for NaN; combine the setcc result with the parity flag accordingly. */
-static bool x_fp_needs_ordered(uint8_t cc) {
-    return cc == 0x4 || cc == 0x2 || cc == 0x6; /* E, B, BE */
+/* UCOMIS and FUCOMIP leave ZF/PF/CF. C comparisons are ordered except != and
+ * the negated ordered CC_N*, which are true for NaN. Combine the setcc result
+ * with the parity flag accordingly. */
+static bool x_fp_cc_excludes_unordered(uint8_t orig) {
+    return orig == CC_EQ || orig == CC_LT || orig == CC_LE ||
+           orig == CC_LO || orig == CC_LS;
+}
+static bool x_fp_cc_includes_unordered(uint8_t orig) {
+    return orig == CC_NE || orig == CC_NLT || orig == CC_NLE;
 }
 
-static void x_fp_compare_flags(uint8_t cc) {
+static void x_fp_compare_flags(uint8_t orig) {
+    uint8_t cc = x64_fp_cc(orig);
     eb(0x0F); eb((uint8_t)(0x90 + cc)); eb(0xC0);    /* setcc al */
-    if (x_fp_needs_ordered(cc) || cc == 0x5) {
-        bool ne = cc == 0x5;
-        eb(0x0F); eb(ne ? 0x9A : 0x9B); eb(0xC1);    /* setp/setnp cl */
-        eb(ne ? 0x08 : 0x20); eb(0xC8);             /* or/and al, cl */
+    if (x_fp_cc_excludes_unordered(orig)) {
+        eb(0x0F); eb(0x9B); eb(0xC1);                /* setnp cl */
+        eb(0x20); eb(0xC8);                          /* and al, cl */
+    } else if (x_fp_cc_includes_unordered(orig)) {
+        eb(0x0F); eb(0x9A); eb(0xC1);                /* setp cl */
+        eb(0x08); eb(0xC8);                          /* or al, cl */
     }
 }
 
@@ -1023,7 +1046,7 @@ static void emit_x64_x87(const Node *n) {
         x87_fldt(ra, 0);                /* st0 = a, st1 = b */
         eb(0xDF); eb(0xE9);             /* fucomip st, st(1) */
         eb(0xDD); eb(0xD8);             /* fstp st(0) */
-        x_fp_compare_flags(x64_fp_cc(n->aux - X87_CMP_EQ));
+        x_fp_compare_flags((uint8_t)(n->aux - X87_CMP_EQ));
         int rd = dst_xint(n, X_RAX);
         rex(false, rd, 0, X_RAX); eb(0x0F); eb(0xB6); modrm_rr(rd, X_RAX); /* movzx rd, al */
         store_xint(n, rd);
@@ -2604,8 +2627,6 @@ static void emit_one_core_x64(IPCore *core) {
             int xm;
             bool fold = spill_disp(n->in1, &sdisp);
             if (fold) xm = -1; else xm = load_xfp(n->in1, 1);
-            if (!fold && xd == xm && xd != xn) { x_movsd_rr(2, xm, is_f32); xm = 2; }
-            x_movsd_rr(xd, xn, is_f32);
             uint8_t opc = (op == OP_FADD) ? 0x58 : (op == OP_FSUB ? 0x5C :
                           (op == OP_FMUL ? 0x59 : (op == OP_FDIV ? 0x5E :
                           (op == OP_FMIN ? 0x5D : 0x5F))));
@@ -2617,6 +2638,8 @@ static void emit_one_core_x64(IPCore *core) {
                 store_xfp(n, xd);
                 break;
             }
+            if (!fold && xd == xm && xd != xn) { x_movsd_rr(2, xm, is_f32); xm = 2; }
+            x_movsd_rr(xd, xn, is_f32);
             eb(is_f32 ? 0xF3 : 0xF2);
             if (fold) { rex(false, xd, 0, 0); eb(0x0F); eb(opc); modrm_mem(xd, X_RBP, -1, 0, sdisp); }
             else      { rex(false, xd, 0, xm); eb(0x0F); eb(opc); modrm_rr(xd, xm); }
@@ -2741,8 +2764,12 @@ static void emit_one_core_x64(IPCore *core) {
                 x_mov_ri64(X_RAX, mask);
                 eb(0x66); rex(true, 1, 0, X_RAX); eb(0x0F); eb(0x6E); modrm_rr(1, X_RAX);
             }
-            x_movsd_rr(xd, xn, is_f32);
-            eb(0x66); rex(false, xd, 0, 1); eb(0x0F); eb(0x57); modrm_rr(xd, 1); /* xorpd */
+            if (X64_CAN(X64F_AVX)) {
+                vex128(1, 1, xd, xn, 1, false); eb(0x57); modrm_rr(xd, 1); /* vxorpd */
+            } else {
+                x_movsd_rr(xd, xn, is_f32);
+                eb(0x66); rex(false, xd, 0, 1); eb(0x0F); eb(0x57); modrm_rr(xd, 1); /* xorpd */
+            }
             store_xfp(n, xd);
             break;
         }
@@ -2764,8 +2791,12 @@ static void emit_one_core_x64(IPCore *core) {
                 x_mov_ri64(X_RAX, mask);
                 eb(0x66); rex(true, 1, 0, X_RAX); eb(0x0F); eb(0x6E); modrm_rr(1, X_RAX);
             }
-            x_movsd_rr(xd, xn, is_f32);
-            eb(0x66); rex(false, xd, 0, 1); eb(0x0F); eb(0x54); modrm_rr(xd, 1); /* andpd */
+            if (X64_CAN(X64F_AVX)) {
+                vex128(1, 1, xd, xn, 1, false); eb(0x54); modrm_rr(xd, 1); /* vandpd */
+            } else {
+                x_movsd_rr(xd, xn, is_f32);
+                eb(0x66); rex(false, xd, 0, 1); eb(0x0F); eb(0x54); modrm_rr(xd, 1); /* andpd */
+            }
             store_xfp(n, xd);
             break;
         }
@@ -2802,7 +2833,7 @@ static void emit_one_core_x64(IPCore *core) {
                 if (!is_f32) eb(0x66);
                 rex(false, xn, 0, xm); eb(0x0F); eb(0x2E); modrm_rr(xn, xm); /* ucomisd / ucomiss */
             }
-            x_fp_compare_flags(x64_fp_cc(n->aux));
+            x_fp_compare_flags(n->aux);
             rex(false, rd, 0, X_RAX); eb(0x0F); eb(0xB6); modrm_rr(rd, X_RAX);
             store_xint(n, rd);
             break;
@@ -3369,11 +3400,13 @@ static void emit_one_core_x64(IPCore *core) {
                 if (!is_f32) eb(0x66);
                 rex(false, xn, 0, xm); eb(0x0F); eb(0x2E); modrm_rr(xn, xm);
             }
-            uint8_t cc = x64_fp_cc(n->aux);
+            uint8_t orig = n->aux;
+            uint8_t cc = x64_fp_cc(orig);
             uint32_t unordered_skip = 0;
-            if (x_fp_needs_ordered(cc)) {
+            if (x_fp_cc_excludes_unordered(orig)) {
                 eb(0x7A); unordered_skip = s_off; eb(0);             /* jp skip */
-            } else if (cc == 0x5 && !try_rel8(0x7A, (uint32_t)n->imm)) {
+            } else if (x_fp_cc_includes_unordered(orig) &&
+                       !try_rel8(0x7A, (uint32_t)n->imm)) {
                 eb(0x0F); eb(0x8A);                                /* jp target */
                 add_xfix(XFIX_LBL_REL32, (uint32_t)n->imm);
             }
@@ -3454,8 +3487,12 @@ static void emit_one_core_x64(IPCore *core) {
                 rex(false, xd, 0, xd); eb(0x0F); eb(0xC6); modrm_rr(xd, xd); eb(0x00); /* shufps xd, xd, 0 */
             } else if (n->aux == VEC_F64x2) {
                 int xn = load_xfp(n->in0, 0);
-                x_movsd_rr(xd, xn, false);
-                eb(0x66); rex(false, xd, 0, xd); eb(0x0F); eb(0x14); modrm_rr(xd, xd); /* unpcklpd xd, xd */
+                if (X64_CAN(X64F_AVX)) {
+                    vex128(1, 3, xd, -1, xn, false); eb(0x12); modrm_rr(xd, xn); /* vmovddup xd, xn */
+                } else {
+                    x_movsd_rr(xd, xn, false);
+                    eb(0x66); rex(false, xd, 0, xd); eb(0x0F); eb(0x14); modrm_rr(xd, xd); /* unpcklpd xd, xd */
+                }
             } else if (n->aux == VEC_I8x16) {
                 int rn = load_xint(n->in0, X_RAX);
                 rex_force(false, X_RAX, 0, rn); eb(0x0F); eb(0xB6); modrm_rr(X_RAX, rn); /* movzx eax, r8b */
@@ -3598,6 +3635,18 @@ static void emit_one_core_x64(IPCore *core) {
             int va = load_xvec(n->in0, 0);
             int vs = load_xvec(n->in1, 1);
             int xd = dst_xfp(n, 0);
+            if (X64_CAN(X64F_AVX)) {
+                /* Three-operand VEX forms avoid the staging copies through
+                 * xmm1 (the hot byte-sum/scan loop).  xd may alias vs; it may
+                 * not alias va, which is read after the psadbw. */
+                vex128(1, 1, 2, 2, 2, false); eb(0xEF); modrm_rr(2, 2);      /* vpxor xmm2, xmm2, xmm2 */
+                int psd = (xd == va) ? 1 : xd;
+                vex128(1, 1, psd, vs, 2, false); eb(0xF6); modrm_rr(psd, 2); /* vpsadbw psd, vs, xmm2 */
+                uint8_t add = n->aux == VEC_I64x2 ? 0xD4 : 0xFE;             /* vpaddq / vpaddd */
+                vex128(1, 1, xd, psd, va, false); eb(add); modrm_rr(xd, va);
+                store_xvec(n, xd);
+                break;
+            }
             int t = va == 1 ? 0 : 1; /* xmm0..xmm2 are never allocated */
             if (vs != t) x_movsd_rr(t, vs, false);
             eb(0x66); eb(0x0F); eb(0xEF); modrm_rr(2, 2);                        /* pxor xmm2, xmm2 */
@@ -3612,6 +3661,13 @@ static void emit_one_core_x64(IPCore *core) {
             /* Interleave zero low words with the BF16 high words (SSE2). */
             int xs = load_xvec(n->in0, 0);
             int xd = dst_xfp(n, 0);
+            if (X64_CAN(X64F_AVX)) {
+                vex128(1, 1, 2, 2, 2, false); eb(0xEF); modrm_rr(2, 2); /* vpxor xmm2, xmm2, xmm2 */
+                vex128(1, 1, xd, 2, xs, false);
+                eb(n->imm ? 0x69 : 0x61); modrm_rr(xd, xs); /* vpunpckhwd / vpunpcklwd */
+                store_xvec(n, xd);
+                break;
+            }
             int t = xs == 1 ? 2 : 1;
             eb(0x66); eb(0x0F); eb(0xEF); modrm_rr(t, t); /* pxor */
             eb(0x66); rex(false, t, 0, xs); eb(0x0F);
@@ -3624,6 +3680,11 @@ static void emit_one_core_x64(IPCore *core) {
             int xn = load_xfp(n->in0, 0);
             int xm = load_xfp(n->in1, 1);
             int xd = dst_xfp(n, 0);
+            if (X64_CAN(X64F_AVX)) {
+                vex128(1, 1, xd, xn, xm, false); eb(0x14); modrm_rr(xd, xm); /* vunpcklpd */
+                store_xvec(n, xd);
+                break;
+            }
             if (xd == xm && xd != xn) { x_movsd_rr(2, xm, false); xm = 2; }
             if (xd != xn) x_movsd_rr(xd, xn, false);
             eb(0x66); rex(false, xd, 0, xm); eb(0x0F); eb(0x14); modrm_rr(xd, xm); /* unpcklpd */
@@ -3666,33 +3727,59 @@ static void emit_one_core_x64(IPCore *core) {
             int xn = load_xvec(n->in0, 0);
             if (n->aux == VEC_F64x2) {
                 int xd = dst_xfp(n, 0);
-                rex(false, 1, 0, xn); eb(0x0F); eb(0x12); modrm_rr(1, xn); /* movhlps xmm1, xn */
-                x_movsd_rr(xd, xn, false);
-                eb(0xF2); rex(false, xd, 0, 1); eb(0x0F); eb(0x58); modrm_rr(xd, 1); /* addsd xd, xmm1 */
+                if (X64_CAN(X64F_AVX)) {
+                    vex128(1, 1, 1, xn, xn, false); eb(0x15); modrm_rr(1, xn); /* vunpckhpd xmm1, xn, xn */
+                    vex128(1, 3, xd, xn, 1, false); eb(0x58); modrm_rr(xd, 1);  /* vaddsd xd, xn, xmm1 */
+                } else {
+                    rex(false, 1, 0, xn); eb(0x0F); eb(0x12); modrm_rr(1, xn); /* movhlps xmm1, xn */
+                    x_movsd_rr(xd, xn, false);
+                    eb(0xF2); rex(false, xd, 0, 1); eb(0x0F); eb(0x58); modrm_rr(xd, 1); /* addsd xd, xmm1 */
+                }
                 store_xfp(n, xd);
             } else if (n->aux == VEC_F32x4) {
                 int xd = dst_xfp(n, 0);
-                rex(false, 1, 0, xn); eb(0x0F); eb(0x12); modrm_rr(1, xn); /* movhlps xmm1, xn */
-                x_movsd_rr(xd, xn, false);
-                rex(false, xd, 0, 1); eb(0x0F); eb(0x58); modrm_rr(xd, 1); /* addps xd, xmm1 */
-                eb(0x66); rex(false, 1, 0, xd); eb(0x0F); eb(0x70); modrm_rr(1, xd); eb(0x01); /* pshufd xmm1, xd, 1 */
-                eb(0xF3); rex(false, xd, 0, 1); eb(0x0F); eb(0x58); modrm_rr(xd, 1); /* addss xd, xmm1 */
+                if (X64_CAN(X64F_AVX)) {
+                    /* vshufps xmm1, xn, xn, 0x4E moves lanes 2,3 into 0,1
+                     * (same low half as movhlps); vunpckhps would interleave. */
+                    vex128(1, 0, 1, xn, xn, false); eb(0xC6); modrm_rr(1, xn); eb(0x4E);
+                    vex128(1, 0, xd, xn, 1, false); eb(0x58); modrm_rr(xd, 1);  /* vaddps xd, xn, xmm1 */
+                    vex128(1, 1, 1, -1, xd, false); eb(0x70); modrm_rr(1, xd); eb(0x01); /* vpshufd xmm1, xd, 1 */
+                    vex128(1, 2, xd, xd, 1, false); eb(0x58); modrm_rr(xd, 1);  /* vaddss xd, xd, xmm1 */
+                } else {
+                    rex(false, 1, 0, xn); eb(0x0F); eb(0x12); modrm_rr(1, xn); /* movhlps xmm1, xn */
+                    x_movsd_rr(xd, xn, false);
+                    rex(false, xd, 0, 1); eb(0x0F); eb(0x58); modrm_rr(xd, 1); /* addps xd, xmm1 */
+                    eb(0x66); rex(false, 1, 0, xd); eb(0x0F); eb(0x70); modrm_rr(1, xd); eb(0x01); /* pshufd xmm1, xd, 1 */
+                    eb(0xF3); rex(false, xd, 0, 1); eb(0x0F); eb(0x58); modrm_rr(xd, 1); /* addss xd, xmm1 */
+                }
                 store_xfp(n, xd);
             } else if (n->aux == VEC_I32x4) {
                 int rd = dst_xint(n, X_RAX);
-                eb(0x66); rex(false, 1, 0, xn); eb(0x0F); eb(0x70); modrm_rr(1, xn); eb(0xEE); /* pshufd xmm1, xn, 0xEE */
-                x_movsd_rr(0, xn, false);
-                x_i32x4_reduce_step(n->imm);
-                eb(0x66); eb(0x0F); eb(0x70); modrm_rr(1, 0); eb(0x55); /* pshufd xmm1, xmm0, 0x55 */
-                x_i32x4_reduce_step(n->imm);
+                if (X64_CAN(X64F_AVX) && n->imm != OP_VMIN && n->imm != OP_VMAX) {
+                    vex128(1, 1, 1, -1, xn, false); eb(0x70); modrm_rr(1, xn); eb(0xEE); /* vpshufd xmm1, xn, 0xEE */
+                    vex128(1, 1, 0, xn, 1, false); eb(0xFE); modrm_rr(0, 1);          /* vpaddd xmm0, xn, xmm1 */
+                    vex128(1, 1, 1, -1, 0, false); eb(0x70); modrm_rr(1, 0); eb(0x55); /* vpshufd xmm1, xmm0, 0x55 */
+                    vex128(1, 1, 0, 0, 1, false); eb(0xFE); modrm_rr(0, 1);          /* vpaddd xmm0, xmm0, xmm1 */
+                } else {
+                    eb(0x66); rex(false, 1, 0, xn); eb(0x0F); eb(0x70); modrm_rr(1, xn); eb(0xEE); /* pshufd xmm1, xn, 0xEE */
+                    x_movsd_rr(0, xn, false);
+                    x_i32x4_reduce_step(n->imm);
+                    eb(0x66); eb(0x0F); eb(0x70); modrm_rr(1, 0); eb(0x55); /* pshufd xmm1, xmm0, 0x55 */
+                    x_i32x4_reduce_step(n->imm);
+                }
                 eb(0x66); eb(0x0F); eb(0x7E); modrm_rr(0, X_RAX); /* movd eax, xmm0 */
                 rex(true, rd, 0, X_RAX); eb(0x63); modrm_rr(rd, X_RAX); /* movsxd rd, eax */
                 store_xint(n, rd);
             } else { /* VEC_I64x2 */
                 int rd = dst_xint(n, X_RAX);
-                eb(0x66); rex(false, 1, 0, xn); eb(0x0F); eb(0x70); modrm_rr(1, xn); eb(0xEE); /* pshufd xmm1, xn, 0xEE */
-                x_movsd_rr(0, xn, false);
-                eb(0x66); eb(0x0F); eb(0xD4); modrm_rr(0, 1); /* paddq xmm0, xmm1 */
+                if (X64_CAN(X64F_AVX)) {
+                    vex128(1, 1, 1, -1, xn, false); eb(0x70); modrm_rr(1, xn); eb(0xEE); /* vpshufd xmm1, xn, 0xEE */
+                    vex128(1, 1, 0, xn, 1, false); eb(0xD4); modrm_rr(0, 1);          /* vpaddq xmm0, xn, xmm1 */
+                } else {
+                    eb(0x66); rex(false, 1, 0, xn); eb(0x0F); eb(0x70); modrm_rr(1, xn); eb(0xEE); /* pshufd xmm1, xn, 0xEE */
+                    x_movsd_rr(0, xn, false);
+                    eb(0x66); eb(0x0F); eb(0xD4); modrm_rr(0, 1); /* paddq xmm0, xmm1 */
+                }
                 eb(0x66); rex(true, 0, 0, rd); eb(0x0F); eb(0x7E); modrm_rr(0, rd); /* movq rd, xmm0 */
                 store_xint(n, rd);
             }
