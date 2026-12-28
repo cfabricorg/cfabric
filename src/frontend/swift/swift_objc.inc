@@ -1260,36 +1260,89 @@ static SwVal sw_foundation_trim_set(SwiftParser *p, SwVal text, int line) {
     return result;
 }
 
-static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
-    sw_expect_sym(p, "(");
-    sw_foundation_label(p, "of");
-    SwVal needle = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-    int flags = 16; /* kCFCompareNonliteral */
+static uint16_t sw_range_invocation(SwiftParser *p, uint16_t target, const char *selector) {
+    uint16_t sel = sw_objc_lookup(p, "sel_registerName", selector);
+    uint16_t sig = sw_objc_send(p, NULL, "methodSignatureForSelector:", target, &sel, 1);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSInvocation");
+    uint16_t call = sw_objc_send(p, "NSInvocation", "invocationWithMethodSignature:", cls, &sig, 1);
+    sw_objc_send(p, NULL, "setSelector:", call, &sel, 1);
+    return call;
+}
+
+static int sw_compare_options(SwiftParser *p, int line) {
+    int flags = 0; /* NSStringCompareOptions */
     if (sw_accept_sym(p, ",")) {
         sw_foundation_label(p, "options");
         int list = sw_accept_sym(p, "[");
         while (!list || strcmp(p->lex.t.text, "]")) {
             sw_expect_sym(p, ".");
             if (!strcmp(p->lex.t.text, "caseInsensitive")) flags |= 1;
-            else if (!strcmp(p->lex.t.text, "literal")) flags &= ~16;
+            else if (!strcmp(p->lex.t.text, "literal")) flags |= 2;
             else if (!strcmp(p->lex.t.text, "diacriticInsensitive")) flags |= 128;
             else if (!strcmp(p->lex.t.text, "backwards")) flags |= 4;
             else if (!strcmp(p->lex.t.text, "anchored")) flags |= 8;
+            else if (!strcmp(p->lex.t.text, "regularExpression")) flags |= 1024;
             else sw_die(line, "unsupported String search option");
             sw_next(&p->lex);
             if (!list || !sw_accept_sym(p, ",")) break;
         }
         if (list) sw_expect_sym(p, "]");
     }
+    return flags;
+}
+
+static SwVal sw_foundation_replace(SwiftParser *p, SwVal text, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "of");
+    SwVal needle = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    if (!strcmp(p->lex.t.text, ")")) sw_die(line, "'replacingOccurrences' expects 2 arguments, got 1");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "with");
+    SwVal replacement = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    int flags = sw_compare_options(p, line);
+    sw_expect_sym(p, ")");
+    if (!flags) return sw_string_replace(p, text, needle, replacement, line);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t src = sw_nsstring_object(p, text, line);
+    uint16_t args[] = {sw_nsstring_object(p, needle, line), sw_nsstring_object(p, replacement, line),
+                       sw_const(flags), sw_const(0), sw_objc_send(p, NULL, "length", src, NULL, 0)};
+    uint16_t obj = sw_objc_send(p, NULL, "stringByReplacingOccurrencesOfString:withString:options:range:", src, args, 5);
+    SwVal out = sw_nsstring_copy(p, obj, SW_TYPE_STRING, line);
+    sw_objc_reference(p, args[0], 0);
+    sw_objc_reference(p, args[1], 0);
+    sw_objc_reference(p, src, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return out;
+}
+
+static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "of");
+    SwVal needle = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    int flags = sw_compare_options(p, line);
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t src = sw_nsstring_object(p, text, line), query = sw_nsstring_object(p, needle, line);
-    uint16_t len = sw_objc_send(p, NULL, "length", src, NULL, 0);
-    uint16_t match = sw_stack_buffer(p, 16);
-    /* Darwin passes CFRange as two consecutive integer arguments. */
-    uint16_t args[] = {src, query, sw_const(0), len, sw_const(flags), match};
-    uint16_t found = sw_call_import(p, cf_objc_extern("CFStringFindWithOptions", 'B', "@@qqQ*"), args, 6);
-    found = sw_actor_norm(found, 1, true);
+    uint16_t match = sw_stack_buffer(p, 16), found;
+    if (flags & 1024) {
+        /* NSString handles ICU patterns. CFStringFindWithOptions has no regex flag. */
+        uint16_t call = sw_range_invocation(p, src, "rangeOfString:options:");
+        uint16_t slot = sw_stack_buffer(p, 8);
+        for (int i = 0; i < 2; i++) {
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, i ? sw_const(flags) : query, 0);
+            uint16_t arg[] = {slot, sw_const(2 + i)};
+            sw_objc_send(p, NULL, "setArgument:atIndex:", call, arg, 2);
+        }
+        sw_objc_send(p, NULL, "invokeWithTarget:", call, &src, 1);
+        sw_objc_send(p, NULL, "getReturnValue:", call, &match, 1);
+        uint16_t location = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), match, WIRE_NONE, WIRE_NONE, 0);
+        found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, location, sw_const(INT64_MAX), WIRE_NONE, 0);
+    } else {
+        int cf_flags = (flags & ~2) | ((flags & 2) ? 0 : 16);
+        uint16_t len = sw_objc_send(p, NULL, "length", src, NULL, 0);
+        uint16_t args[] = {src, query, sw_const(0), len, sw_const(cf_flags), match};
+        found = sw_actor_norm(sw_call_import(p, cf_objc_extern("CFStringFindWithOptions", 'B', "@@qqQ*"), args, 6), 1, true);
+    }
     unsigned bounds[2] = {sw_new_slot(p->core), sw_new_slot(p->core)};
     for (int i = 0; i < 2; i++) sw_write_slot(bounds[i], sw_const(0));
     uint32_t done = cf_new_label(line);
@@ -1346,11 +1399,7 @@ static SwVal sw_regex_matches(SwiftParser *p, SwVal regex, int line) {
     sw_node(OP_BRZ, 0, 0, count, WIRE_NONE, WIRE_NONE, done);
     uint16_t zero = sw_const(0);
     uint16_t first = sw_objc_send(p, NULL, "objectAtIndex:", matches, &zero, 1);
-    uint16_t sel = sw_objc_lookup(p, "sel_registerName", "rangeAtIndex:");
-    uint16_t sig = sw_objc_send(p, NULL, "methodSignatureForSelector:", first, &sel, 1);
-    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSInvocation");
-    uint16_t call = sw_objc_send(p, "NSInvocation", "invocationWithMethodSignature:", cls, &sig, 1);
-    sw_objc_send(p, NULL, "setSelector:", call, &sel, 1);
+    uint16_t call = sw_range_invocation(p, first, "rangeAtIndex:");
     uint16_t index = sw_stack_buffer(p, 8);
     unsigned outer = sw_new_slot(p->core), inner = sw_new_slot(p->core);
     sw_write_slot(outer, zero);

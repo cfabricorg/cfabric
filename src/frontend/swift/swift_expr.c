@@ -7626,6 +7626,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 if (!is_call)
                     sw_die(line,
                            "String method 'replacingOccurrences' must be called");
+                if (p->imports_foundation && cf_target_darwin()) {
+                    v = sw_foundation_replace(p, v, line);
+                    continue;
+                }
                 SwVal args[64];
                 unsigned nargs = 0;
                 sw_parse_call_args(p, args, &nargs, line);
