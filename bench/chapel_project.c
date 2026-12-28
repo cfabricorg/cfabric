@@ -3,7 +3,11 @@
 #include <stdio.h>
 #include <time.h>
 
+#ifdef PROJECT_FIXED_COLS
+enum { max_rows = 1024, max_cols = PROJECT_FIXED_COLS };
+#else
 enum { max_rows = 1024, max_cols = 1024 };
+#endif
 static float x[max_cols + 1], w[max_rows * max_cols + 1], y[max_rows + 2];
 
 #if defined(PROJECT_CUDA) || defined(PROJECT_HIP)
@@ -143,10 +147,16 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     void *lib = init_device(argv[1]);
 #endif
+#ifdef PROJECT_FIXED_COLS
+    /* Keep the runtime row stride equal to the compiled reduction bound. */
+    int failed = measure(7, max_cols, 1, 13, 0) || measure(65, max_cols, 1, 64, 0) ||
+                 measure(1024, max_cols, 512, 64, 24);
+#else
     int failed = measure(0, 7, 1, 32, 0) || measure(7, 0, 1, 32, 0) ||
                  measure(67, 33, 2, 13, 0) || measure(257, 65, 1, 64, 0) ||
                  measure(64, 64, 32, 64, 256) || measure(257, 513, 129, 64, 64) ||
                  measure(1024, 1024, 512, 64, 24);
+#endif
 #if defined(PROJECT_CUDA) || defined(PROJECT_HIP)
     CHECK(release(dx));
     CHECK(release(dw));

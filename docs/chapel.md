@@ -158,3 +158,32 @@ CUDA timings include launch and one synchronization per sample. Allocation,
 compilation, transfers, validation and cold starts are outside the timer.
 The HIP probe synchronizes per launch. Use these as warm projection
 measurements only.
+
+### CUDA reduction bounds on Thor
+
+The same projection with an `int(64)` column count or a literal reduction
+bound used one thread per row before 12f6b4ef. These are medians across
+[nine alternating process pairs](../bench/chapel_cuda_bounds_thor.csv)
+using the CUDA timing method above. The ordinary `int(32)` projection
+already used warps and is outside this comparison.
+
+| Bound | Rows × columns | Before, µs | Warp, µs | Speedup |
+|---|---|---:|---:|---:|
+| int(64) | 64 × 64 | 8.370 | 4.168 | 2.01× |
+| int(64) | 257 × 513 | 33.727 | 8.359 | 4.03× |
+| int(64) | 1024 × 1024 | 74.014 | 19.145 | 3.87× |
+| literal | 1024 × 2048 | 121.602 | 26.669 | 4.56× |
+
+Use the CUDA probe built above for variable bounds. For a literal, build
+the probe with the matching width so validation covers the exact row stride.
+
+```sh
+sed 's/cols: int(32)/cols: int(64)/' examples/chapel/project.chpl >/tmp/wide.chpl
+sed 's/0..<cols/0..<2048/' examples/chapel/project.chpl >/tmp/fixed.chpl
+for k in wide fixed; do
+    ./cfabric --gpu=cuda --gpu-auto-loop --gpu-kernel=project /tmp/$k.chpl -o /tmp/$k.ptx
+done
+cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-fixed
+/tmp/project-cuda /tmp/wide.ptx
+/tmp/project-fixed /tmp/fixed.ptx
+```
