@@ -677,6 +677,36 @@ measurements without launching any probes. Use `--retune` or
 `retune=True` to replace a profile after a successful run. Changes in
 clock settings or competing workloads can affect the measurements.
 
+#### Comparing profiles with automatic scheduling
+
+The [Thor measurements](../bench/chapel_cuda_autotune_thor.csv) compare
+the chosen kernels against `--gpu-schedule=auto` with 128 threads per
+block. The second pass reused all 66 profiles and collected fresh timing
+samples for both kernels. Each value is the median of seven batches of
+128 launches, with FP32 features. This comparison excludes tuning time.
+
+| Rows × columns | Weights | Chosen schedule | Auto, µs | Tuned, µs |
+|---|---|---|---:|---:|
+| 16,384 × 17 | FP32 | Thread, 128 per block | 22.369 | 6.305 |
+| 16,384 × 33 | BF16 | Thread, 128 per block | 24.980 | 8.378 |
+| 1,024 × 128 | FP32 | Warp, 256 threads per block | 5.675 | 6.070 |
+
+Tuning switched between thread and warp scheduling in 17 cases. Across
+all 66 pairs, 42 were faster in the repeated measurement. The median
+ratio of automatic to tuned time was 1.006×. The biggest gain was 3.55×
+and the largest slowdown was 7%. Tuning pays off most for shapes that
+run repeatedly and sit near a schedule crossover.
+
+Run this loop twice, keeping the same cache directory.
+
+```sh
+for rows in 1024 16384; do
+  python3 bench/chapel_cuda_specialization.py --autotune --rows "$rows" \
+    --cols 4 8 16 17 24 31 32 33 48 64 128 --repeats 128 \
+    --cache-dir "$HOME/.cfabric-chapel"
+done
+```
+
 ### Short vector projections on Thor
 
 For automatic CUDA selection, compile the ordinary vector projection once.

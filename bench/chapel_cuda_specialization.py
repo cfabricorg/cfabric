@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'tests/backends/gpu'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device
-from project_cuda import TRIALS, measure_projections
+from project_cuda import LANES, TRIALS, compile_projection, measure_projections
 from test_cuda_tiles import compile_ptx
 
 SOURCE = ROOT/'examples/chapel/project.chpl'
@@ -30,9 +30,12 @@ def main():
     parser.add_argument('--weights', choices=['FP32', 'FP16', 'BF16'], nargs='+',
                         default=['FP32', 'FP16', 'BF16'])
     parser.add_argument('--repeats', type=int, default=256)
-    parser.add_argument('--schedules', action='store_true',
-                        help='compare auto, thread and warp on the same runtime widths')
-    parser.add_argument('--cache-dir', type=Path, help='reuse compiled PTX across runs')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--schedules', action='store_true',
+                       help='compare auto, thread and warp on the same runtime widths')
+    modes.add_argument('--autotune', action='store_true',
+                       help='compare a measured schedule to auto using fresh timing samples')
+    parser.add_argument('--cache-dir', type=Path, help='reuse compiled PTX and tuning profiles across runs')
     args = parser.parse_args()
     if not 0 < args.rows < 2**31 or any(c < 1 or c > 4096 for c in args.cols) or args.repeats < 1:
         parser.error('expected positive int32 rows, widths in 1..4096 and positive repeats')
@@ -44,15 +47,21 @@ def main():
             flags = ['--gpu-auto-loop', '-sweightFormat=' + fmt]
             if args.cache_dir:
                 flags.append('--gpu-cache=' + str(args.cache_dir))
-            if args.schedules:
-                # All three kernels take runtime widths. Only grid sizing
-                # follows the expected policy here, the PTX chooses the path.
+            if args.schedules or args.autotune:
+                # The auto kernel takes runtime widths. Only its launch
+                # grid follows the expected policy here.
+                schedules = ('auto',) if args.autotune else ('warp', 'thread', 'auto')
                 kernels = {s: compile_ptx(Path(d)/f'{s}.ptx', SOURCE, *flags, '--gpu-schedule=' + s)
-                           for s in ('warp', 'thread', 'auto')}
+                           for s in schedules}
                 for cols in args.cols:
                     lanes = 1 if cols <= (16 if fmt == 'FP32' else 32) else 32
-                    cases = [('warp', kernels['warp'], 128, 32), ('thread', kernels['thread'], 128, 1),
-                             ('auto', kernels['auto'], 128, lanes)]
+                    if args.autotune:
+                        plan = compile_projection(args.rows, cols, weights=fmt, repeats=args.repeats,
+                                                  cache_dir=args.cache_dir or Path(d)/'tuning')
+                        cases = [('tuned_' + plan.schedule, plan.ptx, plan.threads, LANES[plan.schedule])]
+                    else:
+                        cases = [('warp', kernels['warp'], 128, 32), ('thread', kernels['thread'], 128, 1)]
+                    cases.append(('auto', kernels['auto'], 128, lanes))
                     compare(gpu, args.rows, cols, fmt, args.repeats, cases)
                 continue
             dynamic = compile_ptx(Path(d)/'dynamic.ptx', SOURCE, *flags)
