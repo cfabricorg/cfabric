@@ -2040,12 +2040,12 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                 if (expected < 0 || sw_find_alias_type(p, alias_types[found], member) != expected)
                     sw_die(line, "associated type '%s' has the wrong %s type", pr->assoc_names[ai], member);
             }
-            if (pr->assoc_proto[ai] >= 0 &&
-                !sw_type_conforms(p, alias_types[found], pr->assoc_proto[ai]))
-                sw_die(line,
-                       "%s '%s' associated type '%s' does not conform to protocol '%s'",
-                       kind, name, pr->assoc_names[ai],
-                       p->protocols[pr->assoc_proto[ai]].name);
+            for (int c = 0; c < pr->assoc_count[ai]; c++) {
+                int constraint = pr->assoc_proto[ai][c];
+                if (!sw_type_conforms(p, alias_types[found], constraint))
+                    sw_die(line, "%s '%s' associated type '%s' does not conform to protocol '%s'",
+                           kind, name, pr->assoc_names[ai], p->protocols[constraint].name);
+            }
         }
         for (int ri = 0; ri < pr->nself_projections; ri++) {
             const char *base = pr->self_projections[ri].base, *member = pr->self_projections[ri].member;

@@ -489,7 +489,8 @@ typedef struct {
     SwProtoProp props[SW_MAX_PROTO_PROPS];
     int nassocs;
     char assoc_names[SW_MAX_ASSOCS][48];
-    int assoc_proto[SW_MAX_ASSOCS];
+    int assoc_count[SW_MAX_ASSOCS];
+    int assoc_proto[SW_MAX_ASSOCS][SW_MAX_CONSTRAINTS];
     struct {
         char member[48], target[48];
         int type; /* one-based concrete type, or zero for a sibling associated type */

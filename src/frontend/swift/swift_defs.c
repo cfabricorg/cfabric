@@ -34,7 +34,6 @@ SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) 
                 (p->imports_foundation && (!strcmp(name, "DataProtocol") || !strcmp(name, "ContiguousBytes"))))) {
         pr = sw_new_protocol(p, name, line);
         if (strcmp(name, "ContiguousBytes")) {
-            pr->assoc_proto[pr->nassocs] = -1;
             strcpy(pr->assoc_names[pr->nassocs++], "Element");
         }
         return pr;
@@ -69,7 +68,6 @@ SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) 
         }
         return pr;
     }
-    pr->assoc_proto[0] = -1;
     strcpy(pr->assoc_names[pr->nassocs++], "ID");
     SwProtoProp *id = &pr->props[pr->nprops++];
     strcpy(id->name, "id");
@@ -3405,6 +3403,14 @@ void sw_store_callable(SwFunc *f, const char *name, unsigned core,
 
 /* Flatten requirements after all declarations and protocol extensions are
  * known. Preserve the parent identities for dispatch via a base protocol. */
+static void sw_assoc_constraint(SwProtocol *pr, int slot, int proto, int line) {
+    for (int i = 0; i < pr->assoc_count[slot]; i++)
+        if (pr->assoc_proto[slot][i] == proto) return;
+    if (pr->assoc_count[slot] == SW_MAX_CONSTRAINTS)
+        sw_die(line, "too many constraints on associated type '%s'", pr->assoc_names[slot]);
+    pr->assoc_proto[slot][pr->assoc_count[slot]++] = proto;
+}
+
 static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
     if (pr->resolution == 2) return;
     if (pr->resolution == 1) sw_die(pr->decl_line, "protocol inheritance cycle at '%s'", pr->name);
@@ -3437,16 +3443,10 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
             if (slot == pr->nassocs) {
                 if (slot == SW_MAX_ASSOCS) sw_die(pr->decl_line, "too many inherited associated types");
                 strcpy(pr->assoc_names[slot], name);
-                pr->assoc_proto[slot] = base->assoc_proto[a];
                 pr->nassocs++;
-            } else if (base->assoc_proto[a] >= 0) {
-                if (pr->assoc_proto[slot] >= 0 && pr->assoc_proto[slot] != base->assoc_proto[a]) {
-                    SwProtocol *constraint = &p->protocols[pr->assoc_proto[slot]];
-                    sw_resolve_parent(p, constraint);
-                    if (!constraint->inherits[base->assoc_proto[a]])
-                        sw_die(pr->decl_line, "incompatible inherited constraints on '%s'", name);
-                } else pr->assoc_proto[slot] = base->assoc_proto[a];
             }
+            for (int c = 0; c < base->assoc_count[a]; c++)
+                sw_assoc_constraint(pr, slot, base->assoc_proto[a][c], pr->decl_line);
             if (base->projections[a].member[0]) {
                 if (pr->projections[slot].member[0] &&
                     (strcmp(pr->projections[slot].member, base->projections[a].member) ||
@@ -4561,7 +4561,7 @@ void sw_protocol_def(SwiftParser *p) {
                 if (pr->nassocs == SW_MAX_ASSOCS) sw_die(line, "too many associated types");
                 int slot = pr->nassocs++;
                 strcpy(pr->assoc_names[slot], pr->binding_names[k]);
-                pr->assoc_proto[slot] = (int)(constraint - p->protocols);
+                sw_assoc_constraint(pr, slot, (int)(constraint - p->protocols), pline);
                 pr->binding_types[k] = sw_type_intern(p, SW_T_ASSOC, idx, slot);
             } else {
                 sw_expect_sym(p, "==");
@@ -4593,8 +4593,7 @@ void sw_protocol_def(SwiftParser *p) {
                        pr->name);
             int ai = pr->nassocs++;
             snprintf(pr->assoc_names[ai], sizeof(pr->assoc_names[ai]), "%s", aname);
-            pr->assoc_proto[ai] = -1;
-            if (sw_accept_sym(p, ":")) {
+            if (sw_accept_sym(p, ":")) do {
                 if (p->lex.t.kind != SW_ID)
                     sw_die(p->lex.t.line,
                            "expected a protocol name in associatedtype constraint");
@@ -4616,11 +4615,8 @@ void sw_protocol_def(SwiftParser *p) {
                     apr = sw_new_protocol(p, pn, pline);
                     apr->unresolved_line = pline;
                 }
-                pr->assoc_proto[ai] = (int)(apr - p->protocols);
-                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&"))
-                    sw_die(p->lex.t.line,
-                           "multiple constraints on associatedtype are not in the S8d subset");
-            }
+                sw_assoc_constraint(pr, ai, (int)(apr - p->protocols), pline);
+            } while (sw_accept_sym(p, "&"));
             if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
                 sw_next(&p->lex);
                 sw_expect_word(p, aname);
