@@ -5499,6 +5499,11 @@ static ExprVal synth_assign(void) {
     ExprVal first = synth_unary(&lv);
     if (lv.kind == LV_NONE) return synth_cond_tail(first);
 
+    /* Array-to-pointer conversion applies to reads. Storing the address
+     * of the RHS into the first bytes of an array corrupts its contents. */
+    if (lv.type.is_array && !lv.type.ptr_to_arr)
+        cf_die((int)cur_line(), "cannot assign to an array");
+
     uint16_t aop = peek_kind();
     cf_token_pos++;
     ExprVal rhs = synth_assign();
