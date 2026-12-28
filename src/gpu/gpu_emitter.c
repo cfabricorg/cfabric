@@ -1905,7 +1905,7 @@ void cf_gpu_emit_source(void) {
         }
     } else if (s_msl) {
         gpu_printf("// CFabric MSL — generated, do not edit\n");
-        if (g_cf.metal_body) {
+        if (g_cf.structured_grid_body) {
             gpu_printf("#include <metal_stdlib>\nusing namespace metal;\n"
                        "#ifdef CFABRIC_MLX\n"
                        "static inline void cf_mlx_%u(thread const uint64_t *cf_args, uint cf_tid, "
@@ -1913,12 +1913,19 @@ void cf_gpu_emit_source(void) {
                        "kernel void cf_k_%u(device uint64_t *cf_args, device uchar *cf_globals,\n"
                        "    uint cf_tid [[thread_position_in_grid]], uint cf_grid_threads [[threads_per_grid]],\n"
                        "    uint cf_group [[dispatch_threads_per_threadgroup]], uint cf_simd [[threads_per_simdgroup]]) {\n"
-                       "#endif\n%s}\n", s_entry_core, s_entry_core, g_cf.metal_body);
+                       "#endif\n%s}\n", s_entry_core, s_entry_core, g_cf.structured_grid_body);
             return;
         }
         emit_metal_types();
         if (g_cf.cli_flags & CLI_GPU_RUN) emit_metal_global_init();
     } else {
+        if (g_cf.structured_grid_body) {
+            gpu_printf("// CFabric HIP Chapel grid\n"
+                       "static __device__ inline void cf_chapel_grid(const unsigned long long *args) {\n%s}\n"
+                       "extern \"C\" __global__ void cf_k_%u(unsigned long long *args, unsigned char *) {\n"
+                       "  cf_chapel_grid(args);\n}\n", g_cf.structured_grid_body, s_entry_core);
+            return;
+        }
         /* HIP is compiled by hiprtc as C++. <stdint.h> conflicts with HIP's own
          * fixed-width typedefs in ROCm 5.x, so declare the ABI-matching types
          * locally. CF_DEVICE maps the shared helpers' MSL address-space keyword

@@ -1233,3 +1233,19 @@ one element and checks each row against an integer reference.
 cc -O2 -DPROJECT_CUDA -DPROJECT_BF16 -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"$PWD" -ldl -o /tmp/project-bf16
 /tmp/project-bf16 /tmp/project-bf16.ptx
 ```
+
+### HIP dense projections
+
+Run `./cfabric --gpu=hip --gpu-auto-loop examples/chapel/project_batch.chpl -o batch.hip`.
+For a direct row-major dot assignment with FP32 inputs, FP32 or BF16
+weights and FP32 output, each group of 32 lanes owns one output row.
+The group reuses each weight across up to four tokens. A block size
+indivisible by 32 selects one thread per row. Use a one-dimensional
+grid with 128 threads and ceil(rows/4) blocks as a starting point.
+The shuffle tree can round differently from a serial sum.
+
+The generated `cf_k_0` entry retains the HIP argument buffer ABI.
+When embedding this source in a HIP translation unit, a wrapper can
+instead call `cf_chapel_grid` with a private array of unsigned long long
+slots in Chapel parameter order, avoiding a separate device argument upload.
+Unsupported shapes and epilogues retain the generic lowering.

@@ -954,6 +954,7 @@ void ch_lower(Parser *p) {
 }
 
 #include "metal.inc"
+#include "hip.inc"
 
 static void check_profile_ptx(Parser *p) {
     if (!p->options->profile_ptx) return;
@@ -975,15 +976,16 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
         return;
     }
     ch_lower(&p);
-    Parser metal = {.metal = true, .next_id = p.next_id};
-    if (g_cf.target_arch == ARCH_METAL && !(g_cf.cli_flags & CLI_OVERFLOW)) {
+    Parser structured = {.metal = g_cf.target_arch == ARCH_METAL, .options = options, .next_id = p.next_id};
+    if ((structured.metal || g_cf.target_arch == ARCH_HIP) && !(g_cf.cli_flags & CLI_OVERFLOW)) {
         Stmt *grid = grid_function(&p);
-        if (grid) metal_grid(&metal, grid);
+        if (grid && structured.metal) metal_grid(&structured, grid);
+        else if (grid) hip_matrix(&structured, grid);
     }
-    g_cf.metal_body = metal.code;
+    g_cf.structured_grid_body = structured.code;
     cf_compile_pipeline(p.code);
-    g_cf.metal_body = NULL;
-    free(metal.code);
+    g_cf.structured_grid_body = NULL;
+    free(structured.code);
     check_profile_ptx(&p);
     if (cache) ch_cache_store(cache);
     ch_destroy(&p);

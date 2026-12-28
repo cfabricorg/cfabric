@@ -250,6 +250,19 @@ class Chapel(unittest.TestCase):
         self.reject("if false { writeln(1);", "inactive branch")
         self.reject("if true { const k = 3; } writeln(k);", "unknown")
 
+    def test_hip_matrix(self):
+        opts = ["--gpu=hip", "--gpu-auto-loop"]
+        for fmt in ("BF16", "FP32"):
+            result = run(*opts, "-sweightFormat=" + fmt, EXAMPLES / "project_batch.chpl")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            src = result.stdout
+            self.assertIn('extern "C" __global__ void cf_k_0', src)
+            self.assertIn("__shfl_down(acc[j], d, 32)", src)
+            self.assertIn("(blockDim.x & 31) ? 1 : 32", src)
+            self.assertIn("t+j < batch", src)
+            self.assertEqual("__uint_as_float" in src, fmt == "BF16")
+            self.assertNotIn("switch (pc)", src)
+
     def test_param_gpu(self):
         src = """use CTypes;
             config param add = false;

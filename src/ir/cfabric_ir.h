@@ -1309,7 +1309,7 @@ typedef struct {
     bool      no_simd;          /* --no-simd: scalar code, retaining the target FP ABI */
     bool      inline_syscalls;  /* --syscalls: inline selected Linux or macOS libc calls */
     bool      no_free;          /* --no-free: elide direct libc free calls */
-    const char *metal_body; /* Optional structured grid body, borrowed during codegen. */
+    const char *structured_grid_body; /* Optional structured grid body, borrowed during codegen. */
     int       target_arch;
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
     int       target_os;       /* enum CfTargetOs; defaults to the host OS */
