@@ -27,6 +27,34 @@ static uint16_t inl_emit(uint32_t *out_cnt, uint8_t op, uint8_t flags, uint8_t a
     return id;
 }
 
+/* Reuse a pure comparison already materialized earlier in the same straight-line
+ * block instead of cloning an identical OP_FCMP/OP_CMP/OP_CMP_IMM when the
+ * branch is if-converted.  The source compare often remains live for the value
+ * it produced (e.g. a short-circuit boolean), which otherwise leaves two
+ * identical compares and evaluates it twice. */
+static int ifc_find_recent_cmp(uint32_t out_cnt, uint8_t op, uint8_t flags,
+                               uint8_t aux, uint16_t in0, uint16_t in1, int32_t imm) {
+    uint8_t want_f = flags & (FLAG_FLOAT | FLAG_F32);
+    for (uint32_t k = out_cnt; k-- > 0;) {
+        const Node *m = &s_inl_buf[k];
+        if (m->flags & FLAG_DEAD) continue;
+        if (m->op == op && (m->flags & (FLAG_FLOAT | FLAG_F32)) == want_f &&
+            m->aux == aux && m->in0 == in0 && m->in1 == in1 && m->imm == imm)
+            return (int)k;
+        if (m->op == OP_LABEL || m->op == OP_JMP || m->op == OP_JMP_IND ||
+            m->op == OP_SWITCH_TBL || m->op == OP_RET || m->op == OP_CORE_TAIL ||
+            is_opt_branch(m->op))
+            break;
+    }
+    return -1;
+}
+static uint16_t ifc_emit_cmp(uint32_t *out_cnt, uint8_t op, uint8_t flags,
+                             uint8_t aux, uint16_t in0, uint16_t in1, int32_t imm) {
+    int hit = ifc_find_recent_cmp(*out_cnt, op, flags, aux, in0, in1, imm);
+    if (hit >= 0) return (uint16_t)hit;
+    return inl_emit(out_cnt, op, flags, aux, in0, in1, WIRE_NONE, imm);
+}
+
 static bool pass_if_convert(IPCore *core) {
     if (g_cf.cli_flags & CLI_VERILOG) return false;
     if (g_cf_pgo_gen_path[0]) return false;
@@ -39,6 +67,12 @@ static bool pass_if_convert(IPCore *core) {
     /* Xtensa has MOVNEZ/MOVEQZ, but the first backend keeps branches so the
      * emitter does not have to cover OP_MUX yet. */
     if (g_cf.target_arch == ARCH_XTENSA) return false;
+    /* On x86-64 the predictor handles branchy FP code better than the
+     * compare + MUX sequence (each FP compare materializes a bool through
+     * GPRs and MUX crosses GPR/XMM); keep branches and let the emitter fuse
+     * them into BR_FCMP.  Measured win on the raytracer examples and the
+     * FP-heavy benchmark kernels, with no size regression. */
+    if (g_cf.target_arch == ARCH_X64) return false;
     uint32_t start = core->start_node;
     uint32_t end   = core->end_node;
     if (end <= start) return false;
@@ -74,6 +108,7 @@ static bool pass_if_convert(IPCore *core) {
         /* Try early-return or diamond if-conversion at conditional branch `i` */
         uint8_t fcmp_ifc_cc = 0;
         bool can_ifc_br = (n.op != OP_BR_FCMP || can_fuse_br_fcmp(OP_BRZ, n.aux, &fcmp_ifc_cc));
+        if (g_cf.target_arch == ARCH_X64 && n.op == OP_BR_FCMP) can_ifc_br = false;
         bool is_cond_br = (n.op == OP_BR_CMP || n.op == OP_BR_CMP_IMM || n.op == OP_BR_FCMP ||
                            n.op == OP_BRZ || n.op == OP_BRNZ);
         uint32_t cur_br_ord = is_cond_br ? br_ord++ : 0;
@@ -154,17 +189,15 @@ static bool pass_if_convert(IPCore *core) {
                             did_any = true;
                             uint16_t cond_w = WIRE_NONE;
                             if (n.op == OP_BR_CMP) {
-                                cond_w = inl_emit(&out_cnt, OP_CMP, FLAG_PURE | FLAG_BOOL,
-                                                  invert_cc(n.aux), s_caller_map[n.in0], s_caller_map[n.in1],
-                                                  WIRE_NONE, 0);
+                                cond_w = ifc_emit_cmp(&out_cnt, OP_CMP, FLAG_PURE | FLAG_BOOL,
+                                                      invert_cc(n.aux), s_caller_map[n.in0], s_caller_map[n.in1], 0);
                             } else if (n.op == OP_BR_CMP_IMM) {
-                                cond_w = inl_emit(&out_cnt, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL,
-                                                  invert_cc(n.aux), s_caller_map[n.in0], WIRE_NONE,
-                                                  WIRE_NONE, (int32_t)(uint16_t)n.next);
+                                cond_w = ifc_emit_cmp(&out_cnt, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL,
+                                                      invert_cc(n.aux), s_caller_map[n.in0], WIRE_NONE,
+                                                      (int32_t)(uint16_t)n.next);
                             } else if (n.op == OP_BR_FCMP) {
-                                cond_w = inl_emit(&out_cnt, OP_FCMP, FLAG_PURE | FLAG_BOOL | (n.flags & FLAG_F32),
-                                                  fcmp_ifc_cc, s_caller_map[n.in0], s_caller_map[n.in1],
-                                                  WIRE_NONE, 0);
+                                cond_w = ifc_emit_cmp(&out_cnt, OP_FCMP, FLAG_PURE | FLAG_BOOL | (n.flags & FLAG_F32),
+                                                      fcmp_ifc_cc, s_caller_map[n.in0], s_caller_map[n.in1], 0);
                             } else if (n.op == OP_BRZ) {
                                 uint16_t ci = s_caller_map[n.in0];
                                 if (s_inl_buf[ci].flags & FLAG_BOOL) cond_w = ci;
@@ -350,17 +383,15 @@ static bool pass_if_convert(IPCore *core) {
                             /* 1. Compute boolean `cond` (1 when THEN executes, 0 when ELSE executes) */
                             uint16_t cond_w = WIRE_NONE;
                             if (n.op == OP_BR_CMP) {
-                                cond_w = inl_emit(&out_cnt, OP_CMP, FLAG_PURE | FLAG_BOOL,
-                                                  invert_cc(n.aux), s_caller_map[n.in0], s_caller_map[n.in1],
-                                                  WIRE_NONE, 0);
+                                cond_w = ifc_emit_cmp(&out_cnt, OP_CMP, FLAG_PURE | FLAG_BOOL,
+                                                      invert_cc(n.aux), s_caller_map[n.in0], s_caller_map[n.in1], 0);
                             } else if (n.op == OP_BR_CMP_IMM) {
-                                cond_w = inl_emit(&out_cnt, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL,
-                                                  invert_cc(n.aux), s_caller_map[n.in0], WIRE_NONE,
-                                                  WIRE_NONE, (int32_t)(uint16_t)n.next);
+                                cond_w = ifc_emit_cmp(&out_cnt, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL,
+                                                      invert_cc(n.aux), s_caller_map[n.in0], WIRE_NONE,
+                                                      (int32_t)(uint16_t)n.next);
                             } else if (n.op == OP_BR_FCMP) {
-                                cond_w = inl_emit(&out_cnt, OP_FCMP, FLAG_PURE | FLAG_BOOL | (n.flags & FLAG_F32),
-                                                  fcmp_ifc_cc, s_caller_map[n.in0], s_caller_map[n.in1],
-                                                  WIRE_NONE, 0);
+                                cond_w = ifc_emit_cmp(&out_cnt, OP_FCMP, FLAG_PURE | FLAG_BOOL | (n.flags & FLAG_F32),
+                                                      fcmp_ifc_cc, s_caller_map[n.in0], s_caller_map[n.in1], 0);
                             } else if (n.op == OP_BRZ) {
                                 uint16_t ci = s_caller_map[n.in0];
                                 if (s_inl_buf[ci].flags & FLAG_BOOL) cond_w = ci;

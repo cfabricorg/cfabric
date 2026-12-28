@@ -84,14 +84,24 @@ static Wire vec_cfrt_call(Lower *l, const char *name, Type ret,
     return call(l, true, id, ret, args, n);
 }
 
-static Wire vec_len_of(Lower *l, Wire h) {
-    Wire args[1] = { h };
-    return vec_cfrt_call(l, "cfrt_buf_len", scalar(RS_TY_USIZE), args, 1);
+/* Read a CfRtBuf field through a handle, preserving the runtime helper's
+ * null-handle behaviour without an external call.  The descriptor layout is
+ * fixed by the embedded buf runtime: [0]=data, [8]=len, [16]=cap. */
+static Wire vec_buf_field(Lower *l, Wire h, unsigned off, Type ty) {
+    if (h == WIRE_NONE) return num(0);
+    Binding res = temporary(l, ty);
+    set(l, res, value(ty, num(0)));
+    unsigned done = label();
+    branch(OP_BRZ, h, done);
+    set(l, res, value(ty, load(ty, h, (int)off)));
+    mark(done);
+    return get(l, res).w;
 }
-
+static Wire vec_len_of(Lower *l, Wire h) {
+    return vec_buf_field(l, h, 8, scalar(RS_TY_USIZE));
+}
 static Wire vec_data_of(Lower *l, Wire h) {
-    Wire args[1] = { h };
-    return vec_cfrt_call(l, "cfrt_buf_data", scalar(RS_TY_PTR), args, 1);
+    return vec_buf_field(l, h, 0, scalar(RS_TY_PTR));
 }
 
 static void vec_init_field(Lower *l, Wire field, Type et, Wire cap) {
@@ -126,18 +136,18 @@ static void vec_push_field(Lower *l, Wire field, Type et, Value val) {
 }
 
 static Wire vec_len_field(Lower *l, Wire field) {
-    Wire args[1] = { field };
-    return vec_cfrt_call(l, "cf_vec_len", scalar(RS_TY_USIZE), args, 1);
+    return vec_buf_field(l, load(scalar(RS_TY_PTR), field, 0), 8,
+                         scalar(RS_TY_USIZE));
 }
 
 static Wire vec_cap_field(Lower *l, Wire field) {
-    Wire args[1] = { field };
-    return vec_cfrt_call(l, "cf_vec_cap", scalar(RS_TY_USIZE), args, 1);
+    return vec_buf_field(l, load(scalar(RS_TY_PTR), field, 0), 16,
+                         scalar(RS_TY_USIZE));
 }
 
 static Wire vec_data_field(Lower *l, Wire field) {
-    Wire args[1] = { field };
-    return vec_cfrt_call(l, "cf_vec_data", scalar(RS_TY_PTR), args, 1);
+    return vec_buf_field(l, load(scalar(RS_TY_PTR), field, 0), 0,
+                         scalar(RS_TY_PTR));
 }
 
 static Wire vec_pop_field(Lower *l, Wire field, Wire out) {

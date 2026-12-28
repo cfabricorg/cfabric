@@ -66,15 +66,23 @@ def compile_size(arch, item, density, td):
     name, src = item
     prefix, field = TARGETS[arch]
     out = os.path.join(td, name + "." + arch)
-    cmd = [CF] + prefix + ["--stats"]
-    if density:
-        cmd.append("--density")
-    if arch in ("xtensa", "wasm"):
-        cmd += ["-o", out]
-    if os.path.exists(src):
+    is_rust = os.path.exists(src) and str(src).endswith(".rs") and \
+              arch in ("x64", "arm64", "rv64")
+    if is_rust:
+        cmd = [CF, "--arch=" + arch, "--stats", "-c", "-o", out]
+        if density:
+            cmd.append("--density")
         cmd.append(src)
     else:
-        cmd += ["-e", src]
+        cmd = [CF] + prefix + ["--stats"]
+        if density:
+            cmd.append("--density")
+        if arch in ("xtensa", "wasm"):
+            cmd += ["-o", out]
+        if os.path.exists(src):
+            cmd.append(src)
+        else:
+            cmd += ["-e", src]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:

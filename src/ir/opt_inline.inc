@@ -748,6 +748,14 @@ static bool inline_into_core(uint32_t caller_id, bool expand_self) {
                                     (g_cf.target_arch == ARCH_RV64)  ? 12u : 10u;
                 if (caller_int_cnt + new_int_slots > limit) reg_ok = false;
                 if (new_fp_slots > 0 && caller_fp_cnt + new_fp_slots > fp_limit) reg_ok = false;
+            } else if (g_cf.target_arch == ARCH_X64 && cal_span > 96) {
+                /* x64 has only 8 pinned FP slots; a large scalar-FP callee
+                 * duplicated into an already-spilling caller (e.g. the
+                 * raytracer shade/trace_hit pair) increases spill traffic
+                 * more than the removed call saves. */
+                if ((new_fp_slots > 0 && caller_fp_cnt + new_fp_slots > 10u) ||
+                    (new_int_slots > 0 && caller_int_cnt + new_int_slots > 7u))
+                    reg_ok = false;
             } else if ((g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_RV64) &&
                        cal_span > 96 && !cf_core_has_cold(cal)) {
                 /* Slots of cold blocks would count as pressure on the loop. */

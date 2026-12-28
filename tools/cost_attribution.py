@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
@@ -75,6 +76,14 @@ def main():
     for src in sys.argv[1:]:
         r = subprocess.run([CF, "--netlist", "--heatmap", "--emit-only", src],
                            capture_output=True, text=True, cwd=ROOT)
+        if r.returncode != 0:
+            # Rust sources reference runtime helpers that --emit-only leaves
+            # unresolved; emit a throwaway object instead so the netlist is
+            # still produced (object output does not need to resolve them).
+            with tempfile.TemporaryDirectory() as td:
+                r = subprocess.run([CF, "--netlist", "--heatmap", "-c",
+                                    "-o", os.path.join(td, "a.o"), src],
+                                   capture_output=True, text=True, cwd=ROOT)
         if r.returncode != 0:
             print(f"{src}: netlist failed", file=sys.stderr)
             continue

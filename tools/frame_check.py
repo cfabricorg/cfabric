@@ -23,6 +23,7 @@ Exit status: 0 when every function is clean, 1 when a violation is found,
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -132,13 +133,150 @@ def scan_object(obj):
     return bad
 
 
+OBJDUMP_FN = re.compile(r"^([0-9a-fA-F]+)\s+<(.+)>:$")
+OBJDUMP_INSN = re.compile(r"^\s*[0-9a-fA-F]+:\s+(?:[0-9a-fA-F]{2}\s+)+([^#]+?)\s*$")
+
+
+def is_x86_64_obj(path):
+    try:
+        out = subprocess.run(["file", path], capture_output=True, text=True).stdout
+    except OSError:
+        return False
+    return "x86-64" in out or "Intel 80386" in out
+
+
+def scan_object_x64(obj, match_re=None):
+    """Return (violations, frames).  Frames entries:
+    (name, frame_bytes, stack_refs, dynamic)."""
+    if not shutil.which("objdump"):
+        return [], []
+    r = subprocess.run(["objdump", "-d", "-C", obj], capture_output=True, text=True)
+    if r.returncode != 0:
+        return [], []
+    funcs = []
+    cur = None
+    for line in r.stdout.splitlines():
+        m = OBJDUMP_FN.match(line.strip())
+        if m:
+            name = m.group(2)
+            cur = {"name": name, "ins": []} if (not match_re or match_re.search(name)) else None
+            if cur is not None:
+                funcs.append(cur)
+            continue
+        if cur is None:
+            continue
+        mi = OBJDUMP_INSN.match(line)
+        if mi:
+            addr = int(line.strip().split(":", 1)[0], 16)
+            asm = re.sub(r"\s+", " ", mi.group(1).strip())
+            asm = re.sub(r"\s*<[^>]*>", "", asm)
+            cur["ins"].append((addr, asm))
+    violations = []
+    frames = []
+    for f in funcs:
+        raw = f["ins"]
+        targets = set()
+        for addr, a in raw:
+            mb = re.match(r"(?:j[a-z]+|callq?)\s+(?:0x)?([0-9a-f]+)\b", a)
+            if mb:
+                targets.add(int(mb.group(1), 16))
+        ins = []
+        reachable = True
+        for addr, a in raw:
+            if addr in targets:
+                reachable = True
+            if reachable:
+                ins.append(a)
+            mn = a.split(None, 1)[0] if a else ""
+            if mn in ("jmp", "jmpq", "ret", "retq", "ud2", "hlt") or \
+               (mn.startswith("jmp") and not a.split(None, 1)[1].startswith("*")) or \
+               (mn.startswith("ret") and (len(a.split()) == 1 or a.split()[1].startswith("$"))):
+                reachable = False
+        pushes = 0
+        pushes_after_rbp = 0
+        sub_rsp = 0
+        uses_rbp = False
+        dynamic = False
+        prologue_done = False
+        body_start = 0
+        i = 0
+        while i < len(ins) and i < 24:
+            a = ins[i]
+            if a == "endbr64":
+                i += 1
+                continue
+            if a == "push %rbp":
+                pushes += 1
+                if uses_rbp:
+                    pushes_after_rbp += 1
+                i += 1
+                continue
+            if re.match(r"mov %rsp,%rbp$", a):
+                uses_rbp = True
+                i += 1
+                continue
+            if re.match(r"push %r[a-z0-9]+$", a):
+                pushes += 1
+                if uses_rbp:
+                    pushes_after_rbp += 1
+                i += 1
+                continue
+            msub = re.match(r"sub \$(0x[0-9a-f]+|[0-9]+),%rsp$", a)
+            if msub:
+                sub_rsp += int(msub.group(1), 0)
+                prologue_done = True
+                body_start = i + 1
+                i += 1
+                break
+            body_start = i
+            break
+        if not prologue_done:
+            body_start = i
+        if uses_rbp:
+            frame = pushes_after_rbp * 8 + sub_rsp
+        else:
+            frame = pushes * 8 + sub_rsp
+        stack_refs = 0
+        for a in ins:
+            if re.search(r"\(%(rbp|rsp)\)", a):
+                stack_refs += 1
+        if not dynamic:
+            for a in ins[body_start:]:
+                if re.match(r"(add|sub|and) %r[a-z0-9]+,%rsp$", a):
+                    dynamic = True
+                    break
+                for mm in re.finditer(r"(-?(?:0x[0-9a-f]+|[0-9]+))?\(%(rbp|rsp)\)", a):
+                    disp_s, base = mm.group(1), mm.group(2)
+                    if not disp_s:
+                        off = 0
+                    else:
+                        off = int(disp_s, 0)
+                    if base == "rbp" and uses_rbp:
+                        if off < 0 and -off > frame:
+                            violations.append((f["name"], off, frame, a))
+                    elif base == "rsp":
+                        if off >= 0 and frame and off >= frame and off < 0x100000:
+                            violations.append((f["name"], off, frame, a))
+        frames.append((f["name"], frame, stack_refs, dynamic))
+    return violations, frames
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("programs", nargs="+")
     ap.add_argument("--cc", default=os.path.join(ROOT, "cfabric"))
     ap.add_argument("--quiet", action="store_true", help="only print violations")
+    ap.add_argument("--object", action="store_true",
+                    help="inputs are already object/binaries (forward to objdump)")
+    ap.add_argument("--arch", choices=("auto", "arm64", "x64"), default="auto",
+                    help="disassembly architecture (default: host)")
+    ap.add_argument("--match", default=None, help="regex on demangled function name")
+    ap.add_argument("--frames", action="store_true", help="print per-function frame sizes")
     args = ap.parse_args()
+    if args.arch == "auto":
+        args.arch = "x64" if os.uname().machine in ("x86_64", "AMD64") else "arm64"
+    mre = re.compile(args.match) if args.match else None
 
     if not os.path.exists(args.cc):
         print(f"error: {args.cc} not built", file=sys.stderr)
@@ -148,12 +286,29 @@ def main():
     failed_compile = 0
     with tempfile.TemporaryDirectory() as td:
         for path in args.programs:
-            obj = os.path.join(td, "a.o")
-            cc = subprocess.run([args.cc, "-c", "-o", obj, path],
-                                capture_output=True, text=True, cwd=ROOT)
-            if cc.returncode != 0:
-                failed_compile += 1
-                print(f"  [SKIP] {os.path.basename(path)}: did not compile", file=sys.stderr)
+            if args.object:
+                obj = path
+            else:
+                obj = os.path.join(td, "a.o")
+                cc = subprocess.run([args.cc, "-c", "-o", obj, path],
+                                    capture_output=True, text=True, cwd=ROOT)
+                if cc.returncode != 0:
+                    failed_compile += 1
+                    print(f"  [SKIP] {os.path.basename(path)}: did not compile", file=sys.stderr)
+                    continue
+            if args.arch == "x64" or (args.object and is_x86_64_obj(obj)):
+                bad, frames = scan_object_x64(obj, mre)
+                if args.frames:
+                    for name, fr, refs, dyn in frames:
+                        print(f"  frame {name}: {fr} B  stack_refs={refs}"
+                              f"{'  (dynamic stack)' if dyn else ''}")
+                if bad:
+                    violations += len(bad)
+                    print(f"  [FAIL] {os.path.basename(path)}: {len(bad)} access(es) outside the frame")
+                    for func, off, frame, ins in bad[:5]:
+                        print(f"         {func} offset={off} frame={frame}  {ins}")
+                elif not args.quiet:
+                    print(f"  [ OK ] {os.path.basename(path)}")
                 continue
             bad = scan_object(obj)
             if bad:

@@ -4202,6 +4202,12 @@ void cf_opt_netlist(void) {
         }
         OPT_PASS(P_NULL, pass_null_checks(core, has_result_contracts));
         RUN_CAS_IF_DIRTY(core);
+        bool full_unrolled = false;
+        OPT_PASS(P_UNROLL, full_unrolled = pass_full_unroll_small_loops(core));
+        if (full_unrolled) {
+            cf_core_mark_dirty(core);
+            RUN_CAS_IF_DIRTY(core);
+        }
         if (!core->label_addresses) {
             for (int si = 0; si < 4; si++) {
                 bool sroa_ch = false;

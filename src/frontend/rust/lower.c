@@ -2558,7 +2558,7 @@ static void statement(Lower *l, const RsStmt *s) {
     case RS_STMT_BLOCK: block(l, &s->u.block_s, void_type); break;
     case RS_STMT_IF: {
         unsigned otherwise = label();
-        branch(OP_BRZ, expression(l, s->u.if_s.cond).w, otherwise);
+        emit_cond_branch(l, s->u.if_s.cond, otherwise, false);
         block(l, &s->u.if_s.then_blk, void_type);
         if (s->u.if_s.has_else) {
             unsigned end = label();
@@ -2581,7 +2581,7 @@ static void statement(Lower *l, const RsStmt *s) {
             loop.next = label();
             mark(loop.next);
             if (s->kind == RS_STMT_WHILE) {
-                branch(OP_BRZ, expression(l, s->u.while_s.cond).w, loop.end);
+                emit_cond_branch(l, s->u.while_s.cond, loop.end, false);
                 block(l, &s->u.while_s.body, void_type);
             } else block(l, &s->u.loop_s.body, void_type);
             jump(loop.next);

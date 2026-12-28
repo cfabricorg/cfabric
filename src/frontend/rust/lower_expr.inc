@@ -11543,6 +11543,40 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
     return get(l, result);
 }
 
+/* Lower a boolean condition directly into one or more conditional branches.
+ * Short-circuit && / || chains do not need a materialized 0/1 result when the
+ * condition only feeds control flow; branching on each operand avoids the
+ * extra live-flag/temp slot and duplicate comparison materialization. */
+static void emit_cond_branch(Lower *l, const RsExpr *cond, unsigned target,
+                             bool when_true) {
+    if (cond && cond->kind == RS_EXPR_BINARY &&
+        (cond->u.binary.op == RS_BIN_AND || cond->u.binary.op == RS_BIN_OR)) {
+        bool is_and = cond->u.binary.op == RS_BIN_AND;
+        if (is_and && !when_true) {
+            /* false && ... -> false: both sides must pass. */
+            emit_cond_branch(l, cond->u.binary.lhs, target, false);
+            emit_cond_branch(l, cond->u.binary.rhs, target, false);
+        } else if (is_and && when_true) {
+            unsigned done = label();
+            emit_cond_branch(l, cond->u.binary.lhs, done, false);
+            emit_cond_branch(l, cond->u.binary.rhs, target, true);
+            mark(done);
+        } else if (!is_and && when_true) {
+            /* true || ... -> true: either side suffices. */
+            emit_cond_branch(l, cond->u.binary.lhs, target, true);
+            emit_cond_branch(l, cond->u.binary.rhs, target, true);
+        } else {
+            unsigned done = label();
+            emit_cond_branch(l, cond->u.binary.lhs, done, true);
+            emit_cond_branch(l, cond->u.binary.rhs, target, false);
+            mark(done);
+        }
+        return;
+    }
+    Wire w = expression(l, cond).w;
+    branch(when_true ? OP_BRNZ : OP_BRZ, w, target);
+}
+
 static Value conditional(Lower *l, const RsExpr *e, Type t) {
     if (e->label && e->label_len) {
         Binding result = temporary(l, t);
@@ -11573,10 +11607,9 @@ static Value conditional(Lower *l, const RsExpr *e, Type t) {
             return t.kind == RS_TY_VOID ? unit() : default_value(l, t);
         return block(l, &e->u.if_expr.then_blk, t);
     }
-    Wire cond = expression(l, e->u.if_expr.cond).w;
     Binding result = temporary(l, t);
     unsigned otherwise = label(), end = label();
-    branch(OP_BRZ, cond, otherwise);
+    emit_cond_branch(l, e->u.if_expr.cond, otherwise, false);
     Value a = block(l, &e->u.if_expr.then_blk, t);
     if (a.type.kind != RS_TY_VOID) set(l, result, a);
     jump(end);
