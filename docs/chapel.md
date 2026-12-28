@@ -167,15 +167,54 @@ half-open loops, int(32) dimensions, read-only dense inputs and a disjoint
 FP32 output span. The compiler checks the row, column and output strides
 by symbol identity. Raw-pointer callers provide the extents and storage.
 
-On Metal a full SIMD group handles four rows and one to four inputs
-when rows and columns are multiples of four and vector loads are aligned.
-Each input vector feeds four rows. Each weight vector feeds all live
-inputs. The compiler specializes the accumulator count to the batch
-width, so short batches need no padding. Other shapes and unaligned
-pointers follow the grid loop. The MLX adapter infers the
-two input shapes and returns `[batch, rows]`. The matrix grid header
-requires a matching adapter so older adapters cannot allocate a single
-row of results. CUDA uses the general outer grid loop.
+On Metal the default vector path processes four rows at a time when
+rows and columns are multiples of four and vector loads are aligned.
+It splits any batch into blocks of four inputs and specializes the last
+block for the live input count. Each weight vector feeds all live inputs.
+Other shapes and unaligned pointers use the grid loop. The MLX adapter
+infers both input shapes and returns `[batch, rows]`. The matrix grid
+header requires a matching adapter so older adapters cannot allocate a
+single row of results. CUDA uses the general outer grid loop.
+
+On Apple GPUs with SIMD-group matrix support, opt in at kernel creation.
+
+```python
+from cfabric_mlx import compile_kernel
+
+project = compile_kernel("examples/chapel/project_batch.chpl", "project_batch",
+                         simdgroup_matrix=True)
+```
+
+Standalone Metal callers can define `CFABRIC_SIMDGROUP_MATRIX` before
+compiling the generated source. The argument slots are unchanged. Use
+32-lane SIMD groups, 16-byte aligned buffers and positive row and column
+counts divisible by eight. The generated code requires Metal language
+version 2.3 or later for FP32 and FP16, and 3.1 or later for BF16.
+Check device support before enabling this option. The compiler accumulates
+in FP32 for all nine input and weight type pairs. Rounding can differ
+because matrix instructions change the reduction order.
+
+Each group computes a 16×16 tile when both batch and rows are multiples
+of 16. Otherwise it computes 8×16 for rows divisible by 16, or 8×8.
+Leftover inputs use the vector path. Shapes that fail the matrix checks
+retain the default implementation. Measure both paths at production
+sizes, especially for small batches or tails.
+
+For example, one M1 Max run with FP32 inputs and BF16 weights of shape
+`[4096, 2880]` measured the following median microseconds per projection
+across six rounds of 12 MLX calls, rotating the order each round.
+
+| Batch | Before tiling beyond four | Default vector | Matrix enabled |
+| ---: | ---: | ---: | ---: |
+| 4 | 229 | 229 | 249 |
+| 8 | 2277 | 308 | 312 |
+| 15 | 3893 | 527 | 541 |
+| 16 | 4630 | 583 | 426 |
+| 32 | 8257 | 1013 | 724 |
+| 64 | 18726 | 2346 | 1477 |
+
+These timings cover a single projection. End-to-end inference also
+depends on the batch widths the model runner actually submits.
 
 ### MLX bindings and strided inputs
 

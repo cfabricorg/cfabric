@@ -15,6 +15,34 @@ def make_project(mx, dtype=None, *, cooperative=True):
                           cooperative=cooperative)
 
 
+def check_matrix_types(mx, path):
+    """Check all native fragment combinations and a partial batch."""
+    types = {mx.float32: ("real(32)", ""), mx.float16: ("uint(16)", "__builtin_cfabric_fp16"),
+             mx.bfloat16: ("uint(16)", "__builtin_cfabric_bf16")}
+    for xt, (xs, xload) in types.items():
+        for wt, (ws, wload) in types.items():
+            path.write_text(f"""
+                use CTypes;
+                extern proc __builtin_cfabric_fp16(bits: uint(16)): real(32);
+                extern proc __builtin_cfabric_bf16(bits: uint(16)): real(32);
+                export proc project_batch(x: c_ptrConst({xs}), w: c_ptrConst({ws}),
+                            y: c_ptr(real(32)), rows: int(32), cols: int(32), batch: int(32)) {{
+                    forall row in 0..<rows {{
+                        foreach t in 0..<batch {{
+                            y[t*rows + row] = + reduce [i in 0..<cols]
+                                ({xload}(x[t*cols + i]) * {wload}(w[row*cols + i]));
+                        }}
+                    }}
+                }}
+            """)
+            project = compile_kernel(path, "project_batch", simdgroup_matrix=True)
+            for b, m in ((8, 24), (9, 32), (16, 32)):
+                x = ((mx.arange(b*128) % 17 - 8) / 9).reshape(b, 128).astype(xt)
+                w = ((mx.arange(m*128) % 23 - 11) / 13).reshape(m, 128).astype(wt)
+                expected = x.astype(mx.float32) @ w.astype(mx.float32).T
+                assert mx.allclose(project(x, w), expected, atol=1e-4).item(), (xt, wt, b, m)
+
+
 if __name__ == "__main__":
     import mlx.core as mx
 
@@ -66,6 +94,7 @@ if __name__ == "__main__":
     # Exercise automatic binding and fused sums independently of projection.
     import tempfile
     with tempfile.TemporaryDirectory() as d:
+        check_matrix_types(mx, Path(d) / "matrix.chpl")
         path = Path(d) / "moments.chpl"
         path.write_text("""
             use CTypes;

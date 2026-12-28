@@ -68,34 +68,35 @@ static const char *metal_matrix_type(Expr *operand) {
 
 /* Emit named fragments so the Metal compiler sees a fixed register block.
  * Each extra fragment along one axis reuses the other operand. */
-static void metal_mma_block(Parser *p, Stmt *rows, Stmt *store, int n) {
+static void metal_mma_block(Parser *p, Stmt *rows, Stmt *store, int height, int width) {
     Expr *mul = store->value->left;
-    int side = n * 8;
     emit(p, "long ch_tiles = ch_end / %d;\n"
             "for (long tile = v%d; tile < ch_tiles * (v%d / %d); tile += ch_step) {\n"
             "long t = (tile / ch_tiles) * %d, r = (tile %% ch_tiles) * %d;\n",
-            side, rows->symbol->id, rows->body->high->symbol->id, side, side, side);
-    for (int i = 0; i < n; i++)
-        for (int j = 0; j < n; j++)
+            8*width, rows->symbol->id, rows->body->high->symbol->id, 8*height, 8*height, 8*width);
+    for (int i = 0; i < height; i++)
+        for (int j = 0; j < width; j++)
             emit(p, "simdgroup_float8x8 c%d%d = make_filled_simdgroup_matrix<float, 8, 8>(0.f);\n", i, j);
     emit(p, "for (long k = 0; k < ch_cols; k += 8) {\n");
-    for (int i = 0; i < n; i++) {
-        emit(p, "simdgroup_%s8x8 a%d;\nsimdgroup_%s8x8 b%d;\n"
-                "simdgroup_load(a%d, ch_x + (t + %d) * ch_cols + k, ch_cols);\n"
+    for (int i = 0; i < height; i++)
+        emit(p, "simdgroup_%s8x8 a%d;\n"
+                "simdgroup_load(a%d, ch_x + (t + %d) * ch_cols + k, ch_cols);\n",
+                metal_matrix_type(mul->left), i, i, 8*i);
+    for (int j = 0; j < width; j++)
+        emit(p, "simdgroup_%s8x8 b%d;\n"
                 "simdgroup_load(b%d, ch_w + (r + %d) * ch_cols + k, ch_cols, ulong2(0), true);\n",
-                metal_matrix_type(mul->left), i, metal_matrix_type(mul->right), i, i, 8*i, i, 8*i);
-    }
-    for (int i = 0; i < n; i++)
-        for (int j = 0; j < n; j++)
+                metal_matrix_type(mul->right), j, j, 8*j);
+    for (int i = 0; i < height; i++)
+        for (int j = 0; j < width; j++)
             emit(p, "simdgroup_multiply_accumulate(c%d%d, a%d, b%d, c%d%d);\n", i, j, i, j, i, j);
     emit(p, "}\ndevice float *out = v%d + t * ch_end + r;\n", store->symbol->id);
-    for (int i = 0; i < n; i++)
-        for (int j = 0; j < n; j++)
+    for (int i = 0; i < height; i++)
+        for (int j = 0; j < width; j++)
             emit(p, "simdgroup_store(c%d%d, out + %d * ch_end + %d, ch_end);\n", i, j, 8*i, 8*j);
     emit(p, "}\n");
 }
 
-/* One uniform SIMD group computes X[8,K] * transpose(W[8,K]).
+/* Each SIMD group computes a block of 8x8 output fragments.
  * Keep the original argument slots and grid stride, even for wrappers
  * that launch fewer groups than there are output tiles. The host opts
  * in after checking device support and accepting a different sum tree. */
@@ -116,9 +117,11 @@ static void metal_matrix_mma(Parser *p, Stmt *rows, Stmt *store, Symbol *xs, Sym
             "device const %s *ch_w = (device const %s *)v%d;\n",
             cols, xt, xt, xs->id, wt, wt, ws->id);
     emit(p, "if ((ch_end & 15) == 0 && (v%d & 15) == 0) {\n", batch);
-    metal_mma_block(p, rows, store, 2);
+    metal_mma_block(p, rows, store, 2, 2);
+    emit(p, "} else if ((ch_end & 15) == 0) {\n");
+    metal_mma_block(p, rows, store, 1, 2);
     emit(p, "} else {\n");
-    metal_mma_block(p, rows, store, 1);
+    metal_mma_block(p, rows, store, 1, 1);
     emit(p, "}\nch_start = (v%d / 8) * 8;\n}\n#endif\n", batch);
 }
 
