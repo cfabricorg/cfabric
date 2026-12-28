@@ -2198,12 +2198,19 @@ static SwVal sw_timer_new(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "DispatchSource requires native macOS");
     sw_expect_sym(p, ".");
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "makeTimerSource"))
-        sw_die(line, "expected DispatchSource.makeTimerSource");
+    int reader = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "makeReadSource");
+    if (!reader && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "makeTimerSource")))
+        sw_die(line, "expected DispatchSource.makeTimerSource or makeReadSource");
     sw_next(&p->lex);
     sw_expect_sym(p, "(");
-    uint16_t queue = sw_const(0);
+    uint16_t queue = sw_const(0), handle = sw_const(0);
+    if (reader) {
+        sw_foundation_label(p, "fileDescriptor");
+        int fd = sw_type_intern(p, SW_T_INT32, 0, 0);
+        handle = sw_convert(p, sw_typed_expr(p, fd), fd, line).w[0];
+    }
     if (!sw_accept_sym(p, ")")) {
+        if (reader) sw_expect_sym(p, ",");
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "queue")) sw_die(line, "expected queue:");
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
@@ -2214,14 +2221,14 @@ static SwVal sw_timer_new(SwiftParser *p, int line) {
     }
     /* DISPATCH_SOURCE_TYPE_TIMER is the address of an exported data
      * symbol. Resolve it in the target process (Darwin RTLD_DEFAULT). */
-    static const char name[] = "_dispatch_source_type_timer";
-    uint32_t off = cf_store_literal(name, sizeof(name));
+    const char *name = reader ? "_dispatch_source_type_read" : "_dispatch_source_type_timer";
+    uint32_t off = cf_store_literal(name, strlen(name) + 1);
     uint16_t symbol = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
     uint16_t lookup[] = {sw_const(-2), symbol};
     uint16_t type = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
-    uint16_t args[] = {type, sw_const(0), sw_const(0), queue};
+    uint16_t args[] = {type, handle, sw_const(0), queue};
     uint16_t source = sw_call_import(p, cf_objc_extern("dispatch_source_create", '@', "@QQ@"), args, 4);
-    SwVal result = {.type = sw_type_intern(p, SW_T_TIMER, 0, 0), .n = 1, .w = {source}};
+    SwVal result = {.type = sw_type_intern(p, SW_T_TIMER, reader, 0), .n = 1, .w = {source}};
     sw_owned_result(p, result, line);
     return result;
 }
@@ -2229,7 +2236,7 @@ static SwVal sw_timer_new(SwiftParser *p, int line) {
 static SwVal sw_int_initializer(SwiftParser *p, SwVal text, int exact, int radix, int line);
 
 static SwVal sw_timer_member(SwiftParser *p, SwVal value, const char *field, int line) {
-    if (!strcmp(field, "schedule")) {
+    if (!p->types[value.type].ref && !strcmp(field, "schedule")) {
         sw_expect_sym(p, "(");
         sw_foundation_label(p, "deadline");
         sw_expect_sym(p, ".");
@@ -2252,18 +2259,16 @@ static SwVal sw_timer_member(SwiftParser *p, SwVal value, const char *field, int
         sw_call_import(p, cf_objc_extern("dispatch_source_set_timer", 'v', "@QQQ"), args, 4);
         return sw_void_value();
     }
-    if (!strcmp(field, "setEventHandler")) {
+    if (!strcmp(field, "setEventHandler") || !strcmp(field, "setCancelHandler")) {
         int type = sw_type_intern(p, SW_T_CALLBACK, 0, sw_type_intern(p, SW_T_UNIT, 0, 0));
         SwVal handler = sw_closure_value(p, type, line);
-        unsigned *id = &p->main_thunks[0];
-        if (!*id) {
-            if (g_cf.core_count == MAX_CORES) sw_die(line, "too many dispatch callbacks");
-            *id = g_cf.core_count++;
-        }
-        uint16_t args[] = {value.w[0], handler.w[0]};
-        sw_call_import(p, cf_objc_extern("dispatch_set_context", 'v', "@*"), args, 2);
-        args[1] = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *id);
-        sw_call_import(p, cf_objc_extern("dispatch_source_set_event_handler_f", 'v', "@*"), args, 2);
+        /* Dispatch copies each block independently. Sharing the source
+         * context would overwrite the first callback with the second. */
+        uint16_t block = sw_native_block(p, &p->dispatch_handler, handler.w[0], line);
+        uint16_t args[] = {value.w[0], block};
+        const char *setter = !strcmp(field, "setEventHandler") ?
+            "dispatch_source_set_event_handler" : "dispatch_source_set_cancel_handler";
+        sw_call_import(p, cf_objc_extern(setter, 'v', "@*"), args, 2);
         return sw_void_value();
     }
     if (!strcmp(field, "isCancelled")) {

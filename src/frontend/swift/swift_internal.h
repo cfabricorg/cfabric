@@ -603,7 +603,7 @@ typedef struct {
     } protocol_statics[SW_MAX_FUNCS];
     unsigned char pending_protocol_static[SW_MAX_FUNCS];
     unsigned empty_callback_core[MAX_CALL_ARGS + 1];
-    unsigned method_thunks[MAX_CALL_ARGS], main_thunks[MAX_CALL_ARGS];
+    unsigned method_thunks[MAX_CALL_ARGS], main_thunks[MAX_CALL_ARGS], dispatch_handler;
     struct { SwFunc *target; int callback, line, projection; } callback_defaults[SW_MAX_FUNCS];
     int callback_default_count;
     struct {

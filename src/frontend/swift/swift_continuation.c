@@ -354,11 +354,13 @@ SwVal sw_dispatch_async(SwiftParser *p, SwVal queue, int line) {
 
 static void emit_main_callbacks(SwiftParser *p) {
     IPCore *saved = p->core;
-    for (int n = 0; n < MAX_CALL_ARGS; n++) {
-        if (!p->main_thunks[n]) continue;
-        IPCore *core = &g_cf.cores[p->main_thunks[n]];
+    for (int n = -1; n < MAX_CALL_ARGS; n++) {
+        unsigned id = n < 0 ? p->dispatch_handler : p->main_thunks[n];
+        if (!id) continue;
+        IPCore *core = &g_cf.cores[id];
         cf_reset_core(core);
-        snprintf(core->name, sizeof(core->name), "__swift_main_callback_%d", n);
+        if (n < 0) strcpy(core->name, "__swift_dispatch_handler");
+        else snprintf(core->name, sizeof(core->name), "__swift_main_callback_%d", n);
         core->is_static = core->is_defined = true;
         core->ret_type = unit;
         core->num_params = 1;
@@ -368,9 +370,9 @@ static void emit_main_callbacks(SwiftParser *p) {
         p->core = core;
         core->start_node = g_cf.node_count;
         uint16_t packet = sw_read_slot(0);
-        SwVal args = {.n = n};
+        SwVal args = {.n = n < 0 ? 0 : n};
         for (int j = 0; j < n; j++) args.w[j] = load_word(packet, 8 * (1 + j));
-        sw_call_callback_raw(p, n ? load_word(packet, 0) : packet, args, sw_type_intern(p, SW_T_UNIT, 0, 0), 0, 1);
+        sw_call_callback_raw(p, n < 0 ? load_word(packet, 32) : n ? load_word(packet, 0) : packet, args, sw_type_intern(p, SW_T_UNIT, 0, 0), 0, 1);
         sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
         core->end_node = g_cf.node_count;
         sw_batch_boundary();

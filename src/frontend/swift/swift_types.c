@@ -179,8 +179,9 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_RAW_POINTER, !strcmp(name, "UnsafeMutableRawPointer"), 0);
     if (!strcmp(name, "OpaquePointer") && !(g_cf.cli_flags & CLI_VERILOG))
         return sw_type_intern(p, SW_T_OPAQUE_POINTER, 0, 0);
-    if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "DispatchSourceTimer"))
-        return sw_type_intern(p, SW_T_TIMER, 0, 0);
+    if ((p->imports_foundation || p->imports_dispatch) && cf_target_darwin() &&
+        (!strcmp(name, "DispatchSourceTimer") || !strcmp(name, "DispatchSourceRead")))
+        return sw_type_intern(p, SW_T_TIMER, !strcmp(name, "DispatchSourceRead"), 0);
     if (p->imports_foundation && cf_target_darwin() && !strcmp(name, "DispatchQueue"))
         return sw_type_intern(p, SW_T_QUEUE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Pipe"))
@@ -1770,7 +1771,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_UNMANAGED)
         snprintf(out, cap, "Unmanaged<%s>", p->classes[p->types[ty->inner].ref].name);
     else if (ty->kind == SW_T_OPAQUE_POINTER) snprintf(out, cap, "OpaquePointer");
-    else if (ty->kind == SW_T_TIMER) snprintf(out, cap, "DispatchSourceTimer");
+    else if (ty->kind == SW_T_TIMER) snprintf(out, cap, "%s", ty->ref ? "DispatchSourceRead" : "DispatchSourceTimer");
     else if (ty->kind == SW_T_QUEUE) snprintf(out, cap, "DispatchQueue");
     else if (ty->kind == SW_T_PIPE) snprintf(out, cap, "Pipe");
     else if (ty->kind == SW_T_NS_REGEX) snprintf(out, cap, "NSRegularExpression");
