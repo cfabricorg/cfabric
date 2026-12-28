@@ -3358,11 +3358,14 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
     if (target >= 0 && !sw_is_enum(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
-        if (p->types[target].kind == SW_T_FILE_MANAGER && look.t.kind == SW_ID &&
-            !strcmp(look.t.text, "default")) {
+        SwTKind kind = p->types[target].kind;
+        if (look.t.kind == SW_ID &&
+            ((kind == SW_T_FILE_MANAGER && !strcmp(look.t.text, "default")) ||
+             (kind == SW_T_URL_SESSION && !strcmp(look.t.text, "shared")) ||
+             (kind == SW_T_USER_DEFAULTS && !strcmp(look.t.text, "standard")))) {
             p->lex = look;
             sw_next(&p->lex);
-            return sw_default_value(p, target, &look.t, look.t.line);
+            return (SwVal){.type = target, .n = 1, .w = {sw_system_singleton(p, kind, look.t.line)}};
         }
         if (sw_is_struct(p, target) && look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
             p->lex = look;
