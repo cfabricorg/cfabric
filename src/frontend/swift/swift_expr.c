@@ -5646,21 +5646,31 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
             }
         }
     }
-    if (local && local->type >= 0 && !strcmp(look.t.text, ")")) {
-        SwType callback = p->types[local->type];
+    SwVar *receiver = sw_find_var(p, "self");
+    if (!strcmp(look.t.text, ")")) {
+        int type = local ? local->type : SW_TYPE_INVALID;
+        if (!local && receiver && sw_is_struct(p, receiver->type)) {
+            SwStruct *sd = &p->structs[p->types[receiver->type].ref];
+            int fi = sw_struct_field_index(sd, owner.text);
+            if (fi >= 0) type = sd->fields[fi].type;
+        } else if (!local && receiver && sw_is_class(p, receiver->type)) {
+            SwClass *cd = &p->classes[p->types[receiver->type].ref];
+            int fi = sw_class_field_index(cd, owner.text);
+            if (fi >= 0) type = cd->fields[fi].type;
+        }
+        SwType callback = type >= 0 ? p->types[type] : (SwType){0};
         if (callback.kind == SW_T_CALLBACK || callback.kind == SW_T_C_CALLBACK ||
             callback.kind == SW_T_MAIN_CALLBACK) {
             if (callback.kind == SW_T_MAIN_CALLBACK && !p->in_top_level && !p->in_main_actor)
                 sw_die(line, "calling a @MainActor callback requires main actor isolation");
             if (callback.ref != item.type + 1) sw_die(line, "expected a function of one transform argument");
-            sw_next(&p->lex);
+            SwVal function = sw_primary(p);
             int native = callback.kind != SW_T_C_CALLBACK;
             SwVal arg = {0};
             sw_callback_argument(p, &arg, item, item.type, native, line);
-            return sw_call_callback(p, sw_read_var(p, local).w[0], arg, callback.inner, line, native);
+            return sw_call_callback(p, function.w[0], arg, callback.inner, line, native);
         }
     }
-    SwVar *receiver = sw_find_var(p, "self");
     if (receiver && sw_is_struct(p, receiver->type) && !strcmp(look.t.text, ")")) {
         SwStruct *sd = &p->structs[p->types[receiver->type].ref];
         SwFunc *match = NULL;
