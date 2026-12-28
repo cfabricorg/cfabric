@@ -135,6 +135,8 @@ static void hal_mmu_init(uintptr_t ttbr0) {
     karch_cp15_write(0x754u, 0u);
 }
 
+static void hal_set_user_stack(uintptr_t top) { (void)top; }
+
 static void hal_exit(int status) {
     (void)status;
     cpu_poweroff();

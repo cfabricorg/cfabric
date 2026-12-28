@@ -279,6 +279,7 @@ static bool op_produces_value(uint8_t op) {
     case OP_WFI:   case OP_POWEROFF:
     case OP_CSR_WRITE: case OP_CSR_SET: case OP_CSR_CLEAR:
     case OP_IRQ_ENABLE: case OP_IRQ_DISABLE: case OP_CTX_SWITCH: case OP_LIDT:
+    case OP_LGDT: case OP_LTR: case OP_SET_CR3:
     case OP_CP15_WRITE: case OP_ENTER_USER:
     case OP_ATOMIC_FENCE: case OP_COMPILER_BARRIER: case OP_BREAKPOINT: case OP_ASM_FIXED:
         return false;

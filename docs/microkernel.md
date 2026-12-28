@@ -74,9 +74,8 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-`rv64`, `rv32` and `arm32` run 33 checks (`MICROKERNEL PASS 33/33`): the 25
-M0 compiler checks, the 5 M1 kernel checks and 3 M2 user-mode/isolation
-checks. `x64` runs 30 checks (M0 + M1).
+All four targets run 33 checks (`MICROKERNEL PASS 33/33`): the 25 M0 compiler
+checks, the 5 M1 kernel checks and 3 M2 user-mode/isolation checks.
 
 | Arch | Timer / IRQ source | Trap entry / return |
 | :--- | :--- | :--- |
@@ -112,9 +111,9 @@ M1 adds two features to the C frontend and all four backends:
     faulting instruction).
 
 Additional intrinsics: `karch_cp15_read/write` (ARM32 MRC/MCR p15),
-`karch_cpsr_read` (ARM32 MRS CPSR), `karch_idt_load` (x86-64 `lidt`),
-`karch_syscall(nr, arg)` (rv64 `ecall`) and `karch_enter_user(entry, sp)`
-(rv64 U-mode entry).
+`karch_cpsr_read` (ARM32 MRS CPSR), `karch_idt_load`/`karch_lgdt`/`karch_ltr`/
+`karch_set_cr3` (x86-64 privileged ops), `karch_syscall(nr, arg)` and
+`karch_enter_user(entry, sp)` (all four targets).
 
 The scheduler switches contexts both cooperatively and from the timer trap
 handler; endpoints implement synchronous blocking IPC (two tasks ping-pong
@@ -122,7 +121,7 @@ values 1..20). On ARM32 the vector table is built at runtime in an aligned
 buffer and loaded through `VBAR`; trap handlers read GIC IAR/EOIR and rearm
 CNTP.
 
-## M2 (rv64/rv32/arm32): user mode, page tables and syscalls
+## M2 (all four targets): user mode, page tables and syscalls
 
 `src/core/m2_user.c` builds a fresh page table per user task (Sv39 on rv64, Sv32 on rv32, ARM short descriptors on arm32) from an
 aligned pool (identity-mapped code and stack pages, everything else
@@ -143,9 +142,19 @@ sections for GIC/UART and the boot stack range `0x47f00000`/`0x48000000`.
 SP/LR in System mode, programs `SPSR` for USR and exception-returns into user
 mode. User faults arrive via the data-abort vector and kill the task.
 
-Checks (on rv64, rv32 and arm32): `user_syscall`, `user_fault_killed`,
-`user_after_fault`. x86-64 (4-level paging, ring 3, TSS, int 0x80) remains to
-be implemented.
+On x86-64, each task gets fresh PML4/PDPT/PD plus page tables for the first
+2 MiB (identity kernel code/data with user code pages marked U=1) and the
+4-6 MiB region (data arena with the user stack page U=1), plus huge-page
+supervisor mappings for 2-4 MiB and the 6-8 MiB boot stack. A GDT with user
+code/data segments (0x23/0x1B) and a 64-bit TSS is loaded via `lgdt`/`ltr`;
+the TSS RSP0 is updated on every task switch so ring-3 traps and `int 0x80`
+land on the task's kernel stack. `karch_enter_user` builds an `iretq` frame
+to ring 3; syscalls use `rax`=nr, `rdx`=arg, result in `rax`. The isolation
+test runs UD2 from ring 3 (an unmapped store would require an error-code
+trap-frame variant), which the fault gate classifies by CS.RPL and kills.
+
+Checks (on all targets): `user_syscall`, `user_fault_killed`,
+`user_after_fault`.
 
 ## Compiler-checks in the M0 suite
 

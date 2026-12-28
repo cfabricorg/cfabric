@@ -10,6 +10,8 @@
 
 #if defined(CF_MK_ARCH_ARM32)
 #define M2_POOL_SIZE 40960u
+#elif defined(CF_MK_ARCH_X64)
+#define M2_POOL_SIZE 28672u
 #else
 #define M2_POOL_SIZE 24576u
 #endif
@@ -121,6 +123,70 @@ static uintptr_t m2_satp(uintptr_t root) {
 }
 static void m2_mmu_init(void) { }
 
+#elif defined(CF_MK_ARCH_X64)
+/* x86-64 4-level page tables: identity map 0..8 MiB with 4 KiB pages in
+ * the first 2 MiB and 4-6 MiB regions so user code/stack pages can be
+ * marked U=1 while the rest stays supervisor-only. */
+uintptr_t g_kernel_ttbr;
+static uint8_t g_m2_ktable[28672];
+
+static void m2_x64_fill(uint64_t *pml4, uint64_t *pdpt, uint64_t *pd,
+                        uint64_t *pt0, uint64_t *pt2,
+                        uintptr_t fn, uintptr_t usp) {
+    m2_zero((uint8_t *)pml4, 4096u);
+    m2_zero((uint8_t *)pdpt, 4096u);
+    m2_zero((uint8_t *)pd, 4096u);
+    m2_zero((uint8_t *)pt0, 4096u);
+    m2_zero((uint8_t *)pt2, 4096u);
+    pml4[0] = ((uint64_t)(uintptr_t)pdpt) | 0x7ULL; /* P RW US */
+    pdpt[0] = ((uint64_t)(uintptr_t)pd) | 0x7ULL;
+    pd[0] = ((uint64_t)(uintptr_t)pt0) | 0x7ULL;
+    pd[1] = 0x200000ULL | 0x83ULL; /* 2-4 MiB huge, supervisor */
+    pd[2] = ((uint64_t)(uintptr_t)pt2) | 0x7ULL;
+    pd[3] = 0x600000ULL | 0x83ULL; /* 6-8 MiB huge (boot stack) */
+    for (uint32_t i = 0; i < 512u; i++) {
+        pt0[i] = (uint64_t)(i * 4096u) | 0x3ULL;             /* P RW */
+        pt2[i] = (uint64_t)(0x400000u + i * 4096u) | 0x3ULL; /* P RW */
+    }
+    if (fn) {
+        uintptr_t code = fn & ~(uintptr_t)4095u;
+        uint32_t ci = (uint32_t)((code >> 12) & 511u);
+        pt0[ci] = ((uint64_t)code & ~0xFFFULL) | 0x7ULL; /* user RX */
+        if (ci + 1u < 512u)
+            pt0[ci + 1u] = ((uint64_t)(code + 4096u) & ~0xFFFULL) | 0x7ULL;
+        uintptr_t spage = usp - 4096u;
+        uint32_t si = (uint32_t)((spage - 0x400000u) >> 12);
+        pt2[si] = ((uint64_t)spage & ~0xFFFULL) | 0x7ULL; /* user RW */
+    }
+}
+
+static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    m2_pool_reset();
+    uintptr_t pml4 = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t pdpt = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t pd   = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t pt0  = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t pt2  = m2_alloc_aligned(4096u, 4096u);
+    uintptr_t stack = m2_alloc_aligned(4096u, 4096u);
+    *out_sp = stack + 4096u;
+    m2_x64_fill((uint64_t *)pml4, (uint64_t *)pdpt, (uint64_t *)pd, (uint64_t *)pt0,
+                (uint64_t *)pt2, fn, stack + 4096u);
+    return pml4;
+}
+static uintptr_t m2_satp(uintptr_t root) { return root; } /* CR3 */
+
+static void m2_mmu_init(void) {
+    uintptr_t raw = (uintptr_t)&g_m2_ktable[0];
+    uintptr_t pml4 = (raw + 4095u) & ~(uintptr_t)4095u;
+    uintptr_t pdpt = pml4 + 4096u;
+    uintptr_t pd   = pml4 + 8192u;
+    uintptr_t pt0  = pml4 + 12288u;
+    uintptr_t pt2  = pml4 + 16384u;
+    m2_x64_fill((uint64_t *)pml4, (uint64_t *)pdpt, (uint64_t *)pd, (uint64_t *)pt0,
+                (uint64_t *)pt2, 0, 0);
+    g_kernel_ttbr = pml4;
+    hal_mmu_init(pml4);
+}
 #else
 /* ARM32 short-descriptor tables: 16 KiB L1, 1 KiB L2, 4 KiB pages.
  * Kernel memory is identity-mapped supervisor-only; user tasks add their
@@ -186,8 +252,12 @@ static void __attribute__((noinline)) m2_user_hello(void) {
 
 static void __attribute__((noinline)) m2_user_fault(void) {
     karch_syscall(1, (uintptr_t)'F');
+#if defined(CF_MK_ARCH_X64)
+    __builtin_trap(); /* UD2 from ring 3 (no error code) */
+#else
     volatile uint32_t *bad = (volatile uint32_t *)(uintptr_t)0x40000000u; /* unmapped/denied */
     *bad = 0x1234u;
+#endif
     karch_syscall(2, 0);
     for (;;) { }
 }
@@ -214,6 +284,9 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
 #if defined(CF_MK_ARCH_ARM32)
     uintptr_t nr = tf->r[3];
     uintptr_t arg = tf->r[0];
+#elif defined(CF_MK_ARCH_X64)
+    uintptr_t nr = tf->r[0];    /* rax */
+    uintptr_t arg = tf->r[3];   /* rdx */
 #else
     uintptr_t nr = tf->x[13];   /* a3 */
     uintptr_t arg = tf->x[10];  /* a0 */
@@ -221,7 +294,7 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
     if (nr == 1u) {
         g_m2_chars = (g_m2_chars << 8) | (arg & 0xFFu);
         g_m2_writes++;
-#if defined(CF_MK_ARCH_ARM32)
+#if defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64)
         tf->r[0] = 0;
 #else
         tf->x[10] = 0;
@@ -234,7 +307,7 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
         sched_exit_current_from_trap(); /* never returns */
         return;
     }
-#if defined(CF_MK_ARCH_ARM32)
+#if defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64)
     tf->r[0] = (uintptr_t)-1;
 #else
     tf->x[10] = (uintptr_t)-1;

@@ -698,6 +698,9 @@ enum NetOp {
     OP_IRQ_DISABLE,
     OP_CTX_SWITCH,
     OP_LIDT,          /* x86-64: load a 10-byte IDT descriptor (in0) */
+    OP_LGDT,          /* x86-64: load a 10-byte GDT descriptor (in0) */
+    OP_LTR,           /* x86-64: load task register (in0 = selector) */
+    OP_SET_CR3,       /* x86-64: load CR3 (in0 = page table root) */
     OP_CP15_READ,     /* ARM32: imm = cp15 encoding, result = MRC value */
     OP_CP15_WRITE,    /* ARM32: imm = cp15 encoding, in0 = MCR value */
     OP_MRS_CPSR,      /* ARM32: read CPSR */

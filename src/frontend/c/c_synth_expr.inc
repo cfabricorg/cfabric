@@ -3963,8 +3963,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     }
     if (cf_str_eq(name, CF_STR_LIT("karch_syscall"))) {
         if (g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32 &&
-            g_cf.target_arch != ARCH_ARM32)
-            cf_die((int)cur_line(), "karch_syscall is currently rv32/rv64/arm32 only");
+            g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_X64)
+            cf_die((int)cur_line(), "karch_syscall is currently rv32/rv64/arm32/x64 only");
         ExprVal nr = synth_assign();
         expect_tok(TOK_COMMA, "','");
         ExprVal arg = synth_assign();
@@ -3974,13 +3974,25 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     }
     if (cf_str_eq(name, CF_STR_LIT("karch_enter_user"))) {
         if (g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32 &&
-            g_cf.target_arch != ARCH_ARM32)
-            cf_die((int)cur_line(), "karch_enter_user is currently rv32/rv64/arm32 only");
+            g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_X64)
+            cf_die((int)cur_line(), "karch_enter_user is currently rv32/rv64/arm32/x64 only");
         ExprVal entry = synth_assign();
         expect_tok(TOK_COMMA, "','");
         ExprVal usp = synth_assign();
         expect_tok(TOK_RPAREN, "')'");
         emit_node(OP_ENTER_USER, 0, 0, entry.wire, usp.wire, WIRE_NONE, 0);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_lgdt")) ||
+        cf_str_eq(name, CF_STR_LIT("karch_ltr")) ||
+        cf_str_eq(name, CF_STR_LIT("karch_set_cr3"))) {
+        if (g_cf.target_arch != ARCH_X64)
+            cf_die((int)cur_line(), "karch_lgdt/ltr/set_cr3 are x86-64 only");
+        ExprVal a = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        uint8_t op = cf_str_eq(name, CF_STR_LIT("karch_lgdt")) ? OP_LGDT
+                   : cf_str_eq(name, CF_STR_LIT("karch_ltr")) ? OP_LTR : OP_SET_CR3;
+        emit_node(op, 0, 0, a.wire, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
     }
     if (cf_str_eq(name, CF_STR_LIT("karch_idt_load"))) {

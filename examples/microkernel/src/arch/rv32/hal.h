@@ -83,6 +83,8 @@ static void hal_timer_init(void) {
     karch_csr_set(MK_CSR_MIE, 0x80u); /* MTIE */
 }
 
+static void hal_set_user_stack(uintptr_t top) { (void)top; }
+
 static void hal_exit(int status) {
     (void)status;
     cpu_poweroff();

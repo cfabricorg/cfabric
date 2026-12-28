@@ -4041,6 +4041,48 @@ static void emit_one_core_x64(IPCore *core) {
             modrm_mem(3, r, -1, 0, 0); /* lidt [r] */
             break;
         }
+        case OP_LGDT: {
+            int r = load_xint(n->in0, X_RAX);
+            rex(false, 0, 0, r);
+            eb(0x0F); eb(0x01);
+            modrm_mem(2, r, -1, 0, 0); /* lgdt [r] */
+            break;
+        }
+        case OP_LTR: {
+            int r = load_xint(n->in0, X_RAX);
+            eb(0x0F); eb(0x00);
+            modrm_rr(3, r); /* ltr r/m16 */
+            break;
+        }
+        case OP_SET_CR3: {
+            int r = load_xint(n->in0, X_RAX);
+            rex(false, 0, 0, r);
+            eb(0x0F); eb(0x22);
+            modrm_rr(3, r); /* mov cr3, r64 */
+            break;
+        }
+        case OP_SYSCALL: {
+            int nr = load_xint(n->in0, X_RAX);
+            x_mov_rr(X_RAX, nr);
+            int arg = load_xint(n->in1, X_RDX);
+            x_mov_rr(X_RDX, arg);
+            eb(0xCD); eb(0x80); /* int 0x80 */
+            store_xint(n, X_RAX);
+            break;
+        }
+        case OP_ENTER_USER: {
+            int entry = load_xint(n->in0, X_RAX);
+            x_mov_rr(X_RDX, entry);
+            int usp = load_xint(n->in1, X_RCX);
+            x_mov_rr(X_RCX, usp);
+            x_mov_ri64(X_RAX, 0x1BULL); x64_push_reg(X_RAX); /* SS */
+            x64_push_reg(X_RCX);                              /* RSP */
+            x_mov_ri64(X_RAX, 0x202ULL); x64_push_reg(X_RAX); /* RFLAGS (IF=1) */
+            x_mov_ri64(X_RAX, 0x23ULL); x64_push_reg(X_RAX);  /* CS */
+            x64_push_reg(X_RDX);                              /* RIP */
+            eb(0x48); eb(0xCF);                               /* iretq -> ring3 */
+            break;
+        }
         case OP_CTX_SWITCH:
             x64_emit_ctx_switch(n);
             break;

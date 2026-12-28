@@ -49,7 +49,7 @@ static volatile uint32_t g_preempt_count;
 static volatile uint32_t g_user_faults;
 static uintptr_t g_next_satp;
 #endif
-#if defined(CF_MK_HAS_USER) && defined(CF_MK_ARCH_ARM32)
+#if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64))
 extern uintptr_t g_kernel_ttbr;
 #endif
 
@@ -128,8 +128,11 @@ static void sched_switch_locked(void) {
     g_current = next;
 #if defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_RV64) || defined(CF_MK_ARCH_RV32))
     karch_csr_write(0x180u, next->satp); /* satp; M-mode itself is untranslated */
-#elif defined(CF_MK_HAS_USER) && defined(CF_MK_ARCH_ARM32)
+#elif defined(CF_MK_HAS_USER) && (defined(CF_MK_ARCH_ARM32) || defined(CF_MK_ARCH_X64))
     hal_set_asid(next->satp ? next->satp : g_kernel_ttbr);
+#endif
+#if defined(CF_MK_HAS_USER) && defined(CF_MK_ARCH_X64)
+    hal_set_user_stack(((uintptr_t)next->stack + (uintptr_t)MK_STACK_SIZE) & ~(uintptr_t)15u);
 #endif
     karch_ctx_switch(&old->sp, next->sp);
 }
@@ -241,7 +244,16 @@ void mk_trap_timer(cf_trap_frame *tf) {
     sched_on_tick();
 }
 
+void mk_trap_sys(cf_trap_frame *tf) {
+    mk_syscall_dispatch(tf);
+}
+
 void mk_trap_fault(cf_trap_frame *tf) {
+    if ((tf->cs & 3u) == 3u) { /* exception taken from ring 3 */
+        g_user_faults++;
+        sched_exit_current_from_trap();
+        return;
+    }
     g_fault_count++;
     tf->rip += 2; /* UD2 (0F 0B) emitted by __builtin_trap() */
 }
