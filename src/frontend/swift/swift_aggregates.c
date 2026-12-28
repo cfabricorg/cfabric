@@ -2135,7 +2135,11 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int elem = range || sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
     if (source.kind == SW_T_KEYS) elem = source.ref;
     if (text) elem = sw_type_intern(p, scalars ? SW_T_SCALAR : SW_T_CHARACTER, 0, 0);
-    if (dict) {
+    if (map_values) {
+        if (sw_managed_type(p, source.ref) || sw_managed_type(p, elem))
+            sw_die(line, "managed dictionary transforms are unsupported");
+        dict = 0;
+    } else if (dict) {
         elem = sw_entry_type(p, source, line);
         if (sw_managed_type(p, elem)) sw_die(line, "managed dictionary transforms are unsupported");
     }
@@ -2163,6 +2167,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
     SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
+    SwVal key = {0};
     uint16_t after = WIRE_NONE;
     if (text) {
         item.w[0] = sw_array_elem_addr(p, input.w[0], i, line);
@@ -2171,16 +2176,17 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         item.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, after, i, WIRE_NONE, 0);
     } else if (range) item.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, input.w[0], i, WIRE_NONE, 0);
     else {
-        uint16_t src = sw_sequence_address(p, input, i, item.n, line);
+        /* mapValues borrows the payload directly, including array values
+         * that cannot appear in a user-defined tuple. */
+        if (map_values) {
+            key.type = source.ref;
+            key.n = sw_type_nvals(p, key.type);
+        }
+        uint16_t src = sw_sequence_address(p, input, i, key.n + item.n, line);
+        for (int j = 0; j < key.n; j++)
+            key.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
         for (int j = 0; j < item.n; j++)
-            item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
-    }
-    SwVal key = {0};
-    if (map_values) {
-        key = sw_struct_field(p, item, 0);
-        item = sw_struct_field(p, item, 1);
-        elem = item.type;
-        dict = 0;
+            item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, (key.n + j)*8);
     }
     if (zip) {
         int types[] = {elem, sw_collection_element(p, zip->type)};
