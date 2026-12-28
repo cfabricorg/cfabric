@@ -8222,6 +8222,14 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_scalar_property(p, v, line);
             continue;
         }
+        if (v.type >= 0 && !strcmp(field, "utf8") &&
+            (sw_is_string(p, v.type) || p->types[v.type].kind == SW_T_SUBSTRING ||
+             p->types[v.type].kind == SW_T_SCALAR || p->types[v.type].kind == SW_T_CHARACTER)) {
+            int type = sw_type_intern(p, SW_T_UTF8, 0, 0);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) v.type = type;
+            else v = sw_materialize_field_payload(p, v, type, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SCALAR && !strcmp(field, "value")) {
             v = (SwVal){.type = sw_type_intern(p, SW_T_UINT32, 0, 0), .n = 1,
                         .w = {sw_scalar_code(p, v, line)}};
@@ -8366,7 +8374,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
             (!strcmp(field, "replacingOccurrences") || !strcmp(field, "trimmingCharacters") ||
              !strcmp(field, "range") || !strcmp(field, "contains") || !strcmp(field, "isEmpty") ||
-             !strcmp(field, "count") || !strcmp(field, "utf8") || !strcmp(field, "uppercased") ||
+             !strcmp(field, "count") || !strcmp(field, "uppercased") ||
              !strcmp(field, "lowercased") || !strcmp(field, "hasPrefix") || !strcmp(field, "hasSuffix") ||
              !strcmp(field, "first") || !strcmp(field, "last") || !strcmp(field, "index") ||
              !strcmp(field, "startIndex") || !strcmp(field, "endIndex") || !strcmp(field, "distance") ||
@@ -8487,15 +8495,6 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 v.type = sw_type_intern(p, SW_T_UTF8, 0, 0);
                 SwVal bytes = sw_materialize_field_payload(p, v, data, line);
                 v = sw_convert(p, bytes, sw_type_intern(p, SW_T_OPTIONAL, 0, data), line);
-                continue;
-            }
-            if (!strcmp(field, "utf8")) {
-                int type = sw_type_intern(p, SW_T_UTF8, 0, 0);
-                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
-                    v.type = type;
-                    continue;
-                }
-                v = sw_materialize_field_payload(p, v, type, line);
                 continue;
             }
             if (!strcmp(field, "isEmpty")) {
