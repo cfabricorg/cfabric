@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device, check
-from project_cuda import compile_projection
+from project_cuda import compile_projection, compile_residual
 
 
 def compile_ptx(path, source, *flags):
@@ -198,6 +198,39 @@ def chapel_tuning(tmp, gpu):
         w = ((C.c_float if weights == 'FP32' else C.c_uint16)*(rows*cols))(*([one[weights]]*(rows*cols)))
         assert list(hit(x, w)) == [cols]*rows
     print('Chapel device-specific tuning, cached launches and format checks passed')
+
+
+def chapel_fusion_tuning(tmp, gpu):
+    if not gpu or gpu.sm < 80:
+        return
+    rows, batch = 67, 11
+    for cols, packed, fmt, kind, add_bias, add_skip in [
+            (32, False, 'BF16', 'RELU', True, True),
+            (32, True, 'BF16', 'RELU', True, True),
+            (16, False, 'FP16', 'SILU', True, False),
+            (17, True, 'FP16', 'SILU', False, True)]:
+        args = dict(rows=rows, cols=cols, batch=batch, weights=fmt, packed=packed, activation=kind,
+                    use_bias=add_bias, use_residual=add_skip, cache_dir=tmp/'tuning', repeats=2)
+        first = compile_residual(**args)
+        assert not first.cached and set(first.median_us) == {'fused', 'separate'}
+        assert first.median_us[first.schedule] == min(first.median_us.values())
+        plan = compile_residual(**args)
+        assert plan.cached and plan.gpu.ctx is None and plan.steps == first.steps
+        assert plan.median_us == first.median_us and plan.packed == packed
+        # A different one-hot weight in each row checks the selected layout and tails.
+        w = (C.c_uint16*(rows*cols))()
+        for r in range(rows):
+            w[r*cols+r%cols] = 0x3f80 if fmt == 'BF16' else 0x3c00
+        x = (C.c_float*(batch*cols))(*((i%5-2)/4 for i in range(batch*cols)))
+        bias = (C.c_float*rows)(*((i%5-2)/8 for i in range(rows)))
+        skip = (C.c_float*(rows*batch))(*((i%7-3)/16 for i in range(rows*batch)))
+        y = plan(x, plan.prepare_weights(w), bias if add_bias else None, skip if add_skip else None)
+        for i, value in enumerate(y):
+            t, r = divmod(i, rows)
+            z = x[t*cols+r%cols] + (bias[r] if add_bias else 0) + (skip[i] if add_skip else 0)
+            ref = max(0., z) if kind == 'RELU' else z/(1+math.exp(-z))
+            assert math.isclose(value, ref, rel_tol=2e-6, abs_tol=1e-7), (args, i, value, ref)
+    print('Chapel fused and separate activation tuning, cached launches and weight layouts passed')
 
 
 def chapel_matrix(tmp, gpu):
@@ -436,6 +469,7 @@ def test_cuda_tiles():
         chapel_formats(Path(d), gpu)
         chapel_schedule(Path(d), gpu)
         chapel_tuning(Path(d), gpu)
+        chapel_fusion_tuning(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
     if gpu:
         check(cu.cuCtxGetCurrent(C.byref(after)))

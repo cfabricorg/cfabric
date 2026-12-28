@@ -743,6 +743,92 @@ class Chapel(unittest.TestCase):
                 tuner.compile_projection(**args, weights="FP16")
             self.assertEqual(len(list((Path(d)/"profiles").iterdir())), 1)
 
+    def test_cuda_fusion_profiles(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner.subprocess, "check_output") as compile_ptx, \
+                mock.patch.object(tuner, "measure_fusion") as measure:
+            gpu = device.return_value
+            gpu.sm = 90
+            gpu.identity.return_value = dict(name="test", uuid="first", sm=90, driver=12000)
+            # Keep PTX constant across options to test the other parts of the key.
+            ptx = {"activate.chpl": "apply", "pack_mma.c": "pack"}
+            def kernel(cmd, **kwargs):
+                return ptx.get(cmd[-1].name, "plain" if "-sactivation=NONE" in cmd else "fused")
+            compile_ptx.side_effect = kernel
+            def tune(rows=65, cols=32, batch=9, activation="RELU", repeats=2, **kwargs):
+                return tuner.compile_residual(rows, cols, batch, activation=activation, cache_dir=d,
+                                              repeats=repeats, **kwargs)
+
+            measure.return_value = {"fused": [9000]*7, "separate": [8000]*6 + [1000000]}
+            first = tune(device=2)
+            device.assert_called_once_with(ordinal=2)
+            self.assertFalse(first.cached)
+            self.assertEqual((first.schedule, first.median_us["separate"]), ("separate", 4))
+            self.assertEqual([(k, b, t) for k, _, b, t in first.steps],
+                             [("plain", 2, 128), ("apply", 5, 128)])
+            self.assertEqual(first.steps[1][1], [(4, 0), 585])
+            exported = Path(d)/"fusion.json"
+            hit = tune(profile_out=exported)
+            self.assertTrue(hit.cached)
+            self.assertEqual(first.steps, hit.steps)
+            self.assertEqual(first.profile_path.read_bytes(), exported.read_bytes())
+            measure.assert_called_once()
+            for args in (dict(rows=64), dict(cols=16), dict(batch=8), dict(activation="SILU"),
+                         dict(packed=True), dict(weights="FP16"), dict(use_bias=False),
+                         dict(use_residual=False), dict(repeats=3)):
+                self.assertFalse(tune(**args).cached, args)
+            ptx["pack_mma.c"] = "new packer"
+            self.assertFalse(tune(packed=True).cached)
+            self.assertTrue(tune().cached)
+            ptx["activate.chpl"] = "new activation"
+            self.assertFalse(tune().cached)
+            gpu.identity.return_value["driver"] += 1
+            self.assertFalse(tune().cached)
+            measure.return_value = {"fused": [2000]*7, "separate": [2000]*7}
+            fused = tune(retune=True)
+            self.assertEqual(fused.schedule, "fused")
+            self.assertEqual([s[0] for s in tune().steps], ["fused"])
+            with self.assertRaises(TypeError):
+                fused([], [])
+            with self.assertRaises(TypeError):
+                fused.prepare_weights([])
+            # Even a checksummed snapshot must contain both candidates.
+            key = json.loads(fused.profile_path.read_text())["key"]
+            tuner._save(fused.profile_path, key, {"fused": [2000]*7})
+            self.assertFalse(tune().cached)
+            before = fused.profile_path.read_bytes()
+            measure.return_value = {"fused": [1000]*7}
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                tune(retune=True)
+            self.assertEqual(fused.profile_path.read_bytes(), before)
+            for args in (dict(batch=0), dict(cols=2**30), dict(weights="FP32"), dict(packed=1),
+                         dict(activation="NONE"), dict(use_bias="false")):
+                with self.assertRaises(ValueError):
+                    tune(**args)
+            gpu.sm = 75
+            with self.assertRaisesRegex(ValueError, "sm_80"):
+                tune()
+
+    def test_cuda_fusion_rejects_bad_results(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device:
+            gpu = device.return_value
+            gpu.sm = 90
+            gpu.identity.return_value = {"uuid": "test"}
+            args = dict(rows=1, cols=1, batch=1, activation="RELU", repeats=1, cache_dir=d)
+            # The reference dot is negative. The first path is correct and the
+            # second skips the activation. No profile may be published.
+            def launch(steps, buffers, repeat, readback):
+                buffers[-1][0] = 0 if len(steps) == 1 else -1
+                repeat(lambda count: None)
+            gpu.run_sequence.side_effect = launch
+            with self.assertRaisesRegex(RuntimeError, "incorrect separate"):
+                tuner.compile_residual(**args)
+            self.assertFalse(list((Path(d)/"fusion").iterdir()))
+
     def test_mlx_config_arguments(self):
         # Use the real compiler on non-Apple hosts, stopping at MLX registration.
         spec = importlib.util.spec_from_file_location("cfabric_mlx", ROOT / "runtime/python/cfabric_mlx.py")

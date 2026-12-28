@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tune the Chapel vector projection for a CUDA device and an exact shape."""
+"""Tune a Chapel vector or residual projection for a CUDA device and an exact shape."""
 import argparse
 import ctypes as C
 from dataclasses import dataclass, field
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -181,20 +182,20 @@ def _digest(obj):
     return sha256(json.dumps(obj, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def _load(path, key):
+def _valid_samples(samples, names):
+    return (isinstance(samples, dict) and set(samples) == names and
+            all(isinstance(times, list) and len(times) == TRIALS and
+                all(type(v) is int and 0 < v < 2**63 for v in times)
+                for times in samples.values()))
+
+
+def _load(path, key, names):
     try:
         record = json.loads(path.read_text())
         samples = record['samples_ns']
         if record['key'] != key or record['checksum'] != _digest([key, samples]):
             return None
-        if not isinstance(samples, dict) or set(samples) != {f'{s}-{t}' for s in LANES for t in THREADS}:
-            return None
-        for times in samples.values():
-            if not isinstance(times, list) or len(times) != TRIALS:
-                return None
-            if not all(type(v) is int and 0 < v < 2**63 for v in times):
-                return None
-        return samples
+        return samples if _valid_samples(samples, names) else None
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
@@ -212,6 +213,37 @@ def _save(path, key, samples):
         temp.unlink(missing_ok=True)
 
 
+def _cache_root(cache_dir):
+    if cache_dir is None:
+        cache_dir = Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')/'cfabric/chapel'
+    root = Path(cache_dir)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return root
+
+
+def _tune(profiles, key, kernels, names, measure, retune, profile_out):
+    profiles.mkdir(mode=0o700, exist_ok=True)
+    key['ptx'] = {name: sha256(ptx.encode()).hexdigest() for name, ptx in kernels.items()}
+    path = profiles/(_digest(key) + '.json')
+    samples = None if retune else _load(path, key, names)
+    cached = samples is not None
+    if not cached:
+        samples = measure()
+        if not _valid_samples(samples, names):
+            raise RuntimeError('incomplete CUDA projection timings')
+        _save(path, key, samples)
+    if profile_out is not None:
+        # Export the exact measurements used below, even if another
+        # process has just refreshed the shared profile.
+        path = Path(profile_out)
+        _save(path, key, samples)
+    medians = {k: statistics.median(v) for k, v in samples.items()}
+    # Compare integer times and break ties identically after a cache hit.
+    best = min(medians, key=lambda k: (medians[k], k))
+    times = {k: v/key['repeats']/1000 for k, v in medians.items()}
+    return best, times, cached, path
+
+
 def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
                        cache_dir=None, retune=False, repeats=64, compiler=ROOT/'cfabric',
                        profile_out=None):
@@ -221,36 +253,120 @@ def compile_projection(rows, cols, *, features='FP32', weights='FP32', device=0,
     if features not in TYPES or weights not in TYPES:
         raise ValueError('expected FP32, FP16 or BF16 storage')
     gpu = Device(ordinal=device)
-    if cache_dir is None:
-        cache_dir = Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')/'cfabric/chapel'
-    root = Path(cache_dir)
-    profiles = root/'profiles'
-    profiles.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root = _cache_root(cache_dir)
     flags = [compiler, '--gpu=cuda', '--gpu-auto-loop', '--gpu-cache=' + str(root/'ptx'),
              '-sinputFormat=' + features, '-sweightFormat=' + weights]
     kernels = {s: subprocess.check_output([*flags, '--gpu-schedule=' + s, HERE/'project.chpl'],
                                           text=True) for s in LANES}
     key = dict(version=1, gpu=gpu.identity(), rows=rows, cols=cols, features=features,
-               weights=weights, threads=list(THREADS), trials=TRIALS, repeats=repeats,
-               ptx={s: sha256(ptx.encode()).hexdigest() for s, ptx in kernels.items()})
-    path = profiles/(_digest(key) + '.json')
-    samples = None if retune else _load(path, key)
-    cached = samples is not None
-    if not cached:
-        cases = [(s, kernels[s], t, LANES[s]) for t in THREADS for s in LANES]
-        samples = measure_projections(gpu, cases, rows, cols, features, weights, repeats)
-        _save(path, key, samples)
-    if profile_out is not None:
-        # Export the exact measurements used below, even if another
-        # process has just refreshed the shared profile.
-        path = Path(profile_out)
-        _save(path, key, samples)
-    times = {k: statistics.median(v)/repeats/1000 for k, v in samples.items()}
-    # Resolve ties identically after reading a sorted profile.
-    best = min(times, key=lambda k: (times[k], k))
+               weights=weights, threads=list(THREADS), trials=TRIALS, repeats=repeats)
+    cases = [(s, kernels[s], t, LANES[s]) for t in THREADS for s in LANES]
+
+    def measure():
+        return measure_projections(gpu, cases, rows, cols, features, weights, repeats)
+
+    names = {f'{s}-{t}' for s, _, t, _ in cases}
+    best, times, cached, path = _tune(root/'profiles', key, kernels, names, measure, retune, profile_out)
     schedule, threads = best.split('-')
     return Projection(gpu, rows, cols, features, weights, schedule, int(threads),
                       kernels[schedule], times, cached, path)
+
+
+@dataclass(frozen=True)
+class ResidualProjection:
+    gpu: Device
+    rows: int
+    cols: int
+    batch: int
+    weights: str
+    activation: str
+    use_bias: bool
+    use_residual: bool
+    ptx: str = field(repr=False)
+    activation_ptx: Optional[str] = field(repr=False)
+    pack_ptx: Optional[str] = field(repr=False)
+    median_us: dict
+    cached: bool
+    profile_path: Path
+
+    @property
+    def schedule(self):
+        return 'separate' if self.activation_ptx else 'fused'
+
+    @property
+    def packed(self):
+        return self.pack_ptx is not None
+
+    @property
+    def steps(self):
+        return _residual_steps(self.rows, self.cols, self.batch, self.ptx, self.activation_ptx)
+
+    def prepare_weights(self, w):
+        """Convert flat row-major uint16 weights once for reuse with this layout."""
+        return _prepare_weights(self.gpu, self.pack_ptx, w, self.rows, self.cols)
+
+    def __call__(self, x, w, bias=None, skip=None):
+        """Run the selected launch sequence with prepared weights and flat FP32 arrays."""
+        n = self.rows*self.batch
+        if not self.use_bias:
+            bias = (C.c_float*1)()
+        if not self.use_residual:
+            skip = (C.c_float*1)()
+        for name, value, dtype, count in (
+                ('x', x, C.c_float, self.batch*self.cols),
+                ('w', w, C.c_uint16, _weight_count(self.rows, self.cols, self.packed)),
+                ('bias', bias, C.c_float, self.rows if self.use_bias else 1),
+                ('skip', skip, C.c_float, n if self.use_residual else 1)):
+            if not isinstance(value, dtype*count):
+                raise TypeError(f'expected {name} to be a ctypes array of {count} {dtype.__name__} elements')
+        y = (C.c_float*n)()
+        self.gpu.run_sequence(self.steps, [x, w, bias, skip, y], readback=[4])
+        return y
+
+
+def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=False,
+                     use_bias=True, use_residual=True, device=0, cache_dir=None,
+                     retune=False, repeats=64, compiler=ROOT/'cfabric', profile_out=None):
+    """Choose one or two CUDA launches for a batched FP32 projection and activation."""
+    if any(type(n) is not int or not 0 < n < 2**31 for n in (rows, cols, batch, repeats)):
+        raise ValueError('rows, cols, batch and repeats must be positive int32 values')
+    if max(rows*cols, rows*batch, batch*cols) >= 2**31:
+        raise ValueError('matrix indices must fit in int32')
+    if weights not in ('BF16', 'FP16') or activation not in ('RELU', 'SILU'):
+        raise ValueError('expected BF16 or FP16 weights and a RELU or SILU activation')
+    if any(type(flag) is not bool for flag in (packed, use_bias, use_residual)):
+        raise ValueError('packed, use_bias and use_residual must be booleans')
+    gpu = Device(ordinal=device)
+    if gpu.sm < 80:
+        raise ValueError('CUDA Tensor Core projections require sm_80 or later')
+    root = _cache_root(cache_dir)
+    flags = [compiler, '--gpu=cuda', '--gpu-auto-loop', '--gpu-cache=' + str(root/'ptx')]
+    matrix = [*flags, '--gpu-tensor-cores=packed' if packed else '--gpu-tensor-cores',
+              '-sweightFormat=' + weights, '-suseBias=' + str(use_bias).lower(),
+              '-suseResidual=' + str(use_residual).lower()]
+    src = HERE/'project_residual.chpl'
+    kind = '-sactivation=' + activation
+    kernels = dict(fused=subprocess.check_output([*matrix, kind, src], text=True),
+                   projection=subprocess.check_output([*matrix, '-sactivation=NONE', src], text=True),
+                   apply=subprocess.check_output([*flags, kind, HERE/'activate.chpl'], text=True))
+    if packed:
+        kernels['pack'] = subprocess.check_output(
+            [compiler, '--gpu=cuda', '-I'+str(ROOT/'include'), ROOT/'examples/gpu/pack_mma.c'], text=True)
+    key = dict(version=2, gpu=gpu.identity(), rows=rows, cols=cols, batch=batch, weights=weights,
+               packed=packed, activation=activation, use_bias=use_bias, use_residual=use_residual,
+               threads=MATRIX_THREADS, trials=TRIALS, repeats=repeats)
+
+    def measure():
+        return measure_fusion(gpu, kernels, rows, cols, batch, weights, activation, repeats,
+                              use_bias, use_residual)
+
+    best, times, cached, path = _tune(root/'fusion', key, kernels, {'fused', 'separate'},
+                                      measure, retune, profile_out)
+    separate = best == 'separate'
+    return ResidualProjection(gpu, rows, cols, batch, weights, activation, use_bias, use_residual,
+                              kernels['projection' if separate else 'fused'],
+                              kernels['apply'] if separate else None, kernels.get('pack'),
+                              times, cached, path)
 
 
 def main():
