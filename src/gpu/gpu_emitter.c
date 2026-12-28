@@ -1543,6 +1543,14 @@ static void emit_core(const IPCore *core) {
             gpu_printf("  ld.global.u64 %%slot%u, [%%cf_args + %u];\n", i, i * 8u);
         gpu_printf("$restart:\n");
     } else {
+        /* MLX generates the Metal entry point and binds its own tensors.
+         * Let a header include the same leaf body with thread-local args. */
+        bool mlx = s_msl && has_grid_threads && !has_stdout && !has_calls &&
+                   !core->local_mem_bytes && core->ret_type.base == TY_VOID;
+        if (mlx)
+            gpu_printf("#ifdef CFABRIC_MLX\n"
+                       "static inline void cf_mlx_%u(thread const uint64_t *cf_args, "
+                       "uint cf_tid, uint cf_grid_threads) {\n#else\n", cid);
         if (s_msl)
             gpu_printf("kernel void cf_k_%u(CF_DEVICE uint64_t *cf_args, CF_DEVICE uchar *cf_globals,\n"
                        "                    %s%suint cf_tid [[thread_position_in_grid]]) {\n", cid,
@@ -1551,6 +1559,7 @@ static void emit_core(const IPCore *core) {
         else
             gpu_printf("extern \"C\" __global__ void cf_k_%u(uint64_t *cf_args, unsigned char *cf_globals) {\n"
                        "  uint64_t cf_tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;\n", cid);
+        if (mlx) gpu_printf("#endif\n");
         if (s_msl && (g_cf.cli_flags & CLI_GPU_SERIAL_LOOP))
             gpu_printf("  if (cf_tid != 0) return;\n");
         for (uint32_t i = 0; i < g_cf.node_count; i++)

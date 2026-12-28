@@ -1,6 +1,8 @@
 """Run standard Chapel source through CFabric's dedicated frontend."""
 from pathlib import Path
+import importlib.util
 import platform
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -169,7 +171,7 @@ class Chapel(unittest.TestCase):
         for target, instructions in {
             "cuda": ("%nctaid.x", "%global_id;", "fma.rn.f32", "%laneid", "shfl.sync.bfly"),
             "hip": ("(uint64_t)gridDim.x * blockDim.x", "(uint64_t)cf_tid"),
-            "metal": ("[[threads_per_grid]]", "(uint64_t)cf_tid"),
+            "metal": ("[[threads_per_grid]]", "(uint64_t)cf_tid", "void cf_mlx_0("),
         }.items():
             result = run("--gpu=" + target, *opts, src)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -193,6 +195,12 @@ class Chapel(unittest.TestCase):
         ambiguous = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", multiple)
         self.assertNotEqual(ambiguous.returncode, 0)
         self.assertIn("--gpu-kernel", ambiguous.stderr)
+
+    @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64"
+                         and importlib.util.find_spec("mlx"), "needs Apple Silicon and MLX")
+    def test_project_mlx(self):
+        subprocess.run([sys.executable, ROOT / "examples/chapel/project_mlx.py"],
+                       check=True, timeout=90)
 
     def test_device_math(self):
         src = """use CTypes;
