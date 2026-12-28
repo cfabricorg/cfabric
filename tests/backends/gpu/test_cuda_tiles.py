@@ -4,6 +4,7 @@ import ctypes as C
 from dataclasses import replace
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -18,7 +19,7 @@ CF = ROOT / 'cfabric'
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device, GraphCaptureError, check
 from project_cuda import (AutoGraph, Layer, Projection, ResidualProjection, compile_projection,
-                          compile_residual, resident_chain)
+                          compile_residual, resident_chain, save_package)
 
 
 def compile_ptx(path, source, *flags):
@@ -767,6 +768,49 @@ def chapel_chain(tmp, gpu):
                     run.upload(x)
                     run.launch(3)
                     assert bytes(run.read()) == expected
+        deploy = tmp/'deployment'
+        deploy.mkdir()
+        package = deploy/'chain.json'
+        save_package(package, up, down, final, graph=run.comparison)
+        original = package.read_bytes()
+        with TestCase().assertRaisesRegex(ValueError, 'graph|ptx'):
+            save_package(package, up, final, down, graph=run.comparison)
+        assert package.read_bytes() == original
+        for src in (ROOT/'examples/chapel/project_cuda.py', ROOT/'runtime/python/cfabric_cuda.py'):
+            shutil.copyfile(src, deploy/src.name)
+        # Only the two Python files and the deployment JSON are on the import path.
+        script = """
+import ctypes as C
+import sys
+import project_cuda as cuda
+
+def unexpected(*args, **kwargs):
+    raise AssertionError('unexpected compiler, cache access or probe')
+
+cuda.subprocess.Popen = cuda._cache_root = cuda._measure_graph = unexpected
+bundle = cuda.load_package('chain.json')
+up, down, final = bundle.plans
+assert bundle.graph_count == 3
+def read(dtype):
+    return dtype.from_buffer_copy(sys.stdin.buffer.read(C.sizeof(dtype)))
+
+w1, w2 = read(C.c_uint16*512), read(C.c_uint16*512)
+bias = read(C.c_float*32)
+layers = (cuda.Layer(up, w1, bias), cuda.Layer(down, w2, skip_from='input'),
+          cuda.Layer(final, w1, bias, skip_from=0))
+with cuda.resident_chain(*layers, graph=bundle.graph(100)) as run:
+    for _ in range(2):
+        run.upload(read(C.c_float*(up.batch*up.cols)))
+        run.launch(bundle.graph_count)
+        sys.stdout.buffer.write(bytes(run.read()))
+"""
+        inputs = bytes(w1) + bytes(w2) + bytes(bias) + b''.join(bytes(x) for x, _ in cases)
+        result = subprocess.run([sys.executable, '-B', '-S', '-c', script], cwd=deploy,
+                                env=dict(os.environ, PATH='', PYTHONPATH=''), input=inputs,
+                                capture_output=True, timeout=90)
+        assert result.returncode == 0, result.stderr[-700:]
+        assert result.stdout == b''.join(expected for _, expected in cases)
+        print('Packaged Chapel CUDA chain ran without compiler, sources or tuning cache')
         print('Chapel imported CUDA Graph profile matched the original chain')
         print('Chapel automatic CUDA Graph selection and cached launch costs passed')
         print('Chapel CUDA Graph replay matched separate calls with changing inputs and residuals')

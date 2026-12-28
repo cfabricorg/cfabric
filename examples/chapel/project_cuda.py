@@ -19,7 +19,7 @@ import time
 from typing import Optional, Union
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT/'runtime/python'))
 from cfabric_cuda import Device, GraphCaptureError
 
@@ -874,6 +874,135 @@ def _residual_plan(gpu, profile, kernels, cached, root, weight_uses):
                               kernels['apply'] if separate else None,
                               kernels['pack'] if layout == 'packed' else None,
                               times, cached, profile.path, comparison, root, profile)
+
+
+@dataclass(frozen=True)
+class CudaPackage:
+    """Selected projection plans and optional graph measurements for this device."""
+    plans: tuple
+    _graph: Optional[_TimingProfile] = field(repr=False)
+
+    @property
+    def graph_count(self):
+        return self._graph.key['count'] if self._graph is not None else None
+
+    def graph(self, uses):
+        """Apply the packaged graph timings to a new expected call count."""
+        if self._graph is None:
+            raise ValueError('CUDA package has no graph timings')
+        return AutoGraph(uses, profile_in=self._graph)
+
+
+def _package_plan(path, gpu, identity, record, binaries):
+    key, samples, uses = record['key'], record['samples_ns'], record['weight_uses']
+    if not isinstance(key, dict):
+        raise ValueError('invalid packaged CUDA profile')
+    if key['version'] == 1:
+        expected = _vector_spec(key['rows'], key['cols'], key['features'], key['weights'], key['repeats'])
+        if uses is not None:
+            raise ValueError('unexpected layout selection for vector projection')
+        names, sources = VECTOR_SAMPLES, set(LANES)
+    else:
+        if gpu.sm < 80:
+            raise ValueError('CUDA Tensor Core projections require sm_80 or later')
+        layout, expected, names = _residual_spec(
+            key['rows'], key['cols'], key['batch'], key['weights'], key['activation'],
+            key['use_bias'], key['use_residual'], key.get('packed', False), uses, key['repeats'])
+        sources = {name for name, _, _ in fusion_sources(key['activation'], key['weights'], layout,
+                                                         key['use_bias'], key['use_residual'])}
+    hashes = key['ptx']
+    if not _valid_samples(samples, names) or not isinstance(hashes, dict) or set(hashes) != sources:
+        raise ValueError('invalid packaged CUDA timings or kernel list')
+    _check_profile_key(path, key, dict(expected, gpu=identity, ptx=hashes))
+    # Candidate timings cover every schedule. Only the winning PTX and its
+    # companions need to be present in the package.
+    kernels = {name: binaries[h] for name, h in hashes.items() if h in binaries}
+    profile = _TimingProfile(path, key, samples)
+    try:
+        if key['version'] == 1:
+            return _vector_plan(gpu, profile, kernels, True, None)
+        return _residual_plan(gpu, profile, kernels, True, None, uses)
+    except KeyError as error:
+        raise ValueError(f'missing selected PTX kernel {error}') from error
+
+
+def _selected_ptx(plans):
+    kernels = {ptx for plan in plans for ptx, *_ in plan.steps}
+    kernels.update(plan.pack_ptx for plan in plans if isinstance(plan, ResidualProjection) and plan.packed)
+    return {sha256(ptx.encode()).hexdigest(): ptx for ptx in kernels}
+
+
+def _decode_package(path, data, gpu):
+    if data['format'] != 'cfabric-chapel-cuda-v1':
+        raise ValueError('unsupported CUDA package format')
+    records, binaries = data['plans'], data['ptx']
+    if not isinstance(records, list) or not records or not isinstance(binaries, dict):
+        raise ValueError('expected CUDA plans and PTX')
+    for digest, ptx in binaries.items():
+        if (not isinstance(ptx, str) or not ptx or '\0' in ptx
+                or sha256(ptx.encode()).hexdigest() != digest):
+            raise ValueError('invalid packaged PTX or digest')
+    identity = gpu.identity()
+    plans = tuple(_package_plan(path, gpu, identity, entry, binaries) for entry in records)
+    if _selected_ptx(plans) != binaries:
+        raise ValueError('CUDA package does not match the selected kernels')
+    graph = None
+    if data['graph'] is not None:
+        key, samples = data['graph']['key'], data['graph']['samples_ns']
+        if type(key['count']) is not int or key['count'] < 1 or not _valid_samples(samples, GRAPH_SAMPLES):
+            raise ValueError('invalid packaged graph timings')
+        steps = [step for plan in plans for step in plan.steps]
+        kernels = {str(i): step[0] for i, step in enumerate(steps)}
+        if not isinstance(key['steps'], list) or len(key['steps']) != len(steps):
+            raise ValueError('graph does not match the packaged launch sequence')
+        # Buffer connections are checked against the actual layers at resident setup.
+        for (_, slots, blocks, threads), (grid, block, args) in zip(steps, key['steps']):
+            if ((blocks, threads) != (grid, block) or len(slots) != len(args)
+                    or any(slot != arg for slot, arg in zip(slots, args) if not isinstance(slot, tuple))):
+                raise ValueError('graph does not match the packaged launch dimensions')
+        _check_profile_key(path, key, dict(version=1, gpu=identity, trials=TRIALS, count=key['count'],
+                                          steps=key['steps'], ptx=_ptx_hashes(kernels)))
+        graph = _TimingProfile(path, key, samples)
+    return CudaPackage(plans, graph)
+
+
+def save_package(path, *plans, graph=None):
+    """Write a self-contained snapshot of selected PTX and timings, excluding model data."""
+    path = Path(path)
+    if not plans or any(not isinstance(p, (Projection, ResidualProjection)) for p in plans):
+        raise TypeError('expected one or more tuned CUDA projections')
+    if graph is not None and not isinstance(graph, GraphComparison):
+        raise TypeError('expected a graph comparison from a resident block')
+
+    def snapshot(item):
+        if item._profile is None:
+            raise ValueError('missing CUDA timing snapshot')
+        return dict(key=item._profile.key, samples_ns=item._profile.samples)
+
+    records = []
+    for plan in plans:
+        layout = plan.comparison if isinstance(plan, ResidualProjection) else None
+        records.append(dict(snapshot(plan), weight_uses=layout.weight_uses if layout else None))
+    data = dict(format='cfabric-chapel-cuda-v1', plans=records, ptx=_selected_ptx(plans),
+                graph=snapshot(graph) if graph is not None else None)
+    # Check compatibility before replacing an existing deployment.
+    restored = _decode_package(path, data, plans[0].gpu)
+    if any(p.steps != q.steps for p, q in zip(plans, restored.plans)):
+        raise ValueError('CUDA plans differ from their timing snapshots')
+    _write_json(path, dict(package=data, checksum=_digest(data)))
+
+
+def load_package(path, *, device=0):
+    """Load trusted CUDA code without a compiler, source tree, timing cache or probes."""
+    path = Path(path)
+    try:
+        record = json.loads(path.read_text())
+        data = record['package']
+        if record['checksum'] != _digest(data):
+            raise ValueError('CUDA package checksum mismatch')
+        return _decode_package(path, data, Device(ordinal=device))
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f'cannot load CUDA package {path}: {error}') from error
 
 
 def _fusion_summary(plan, paths):

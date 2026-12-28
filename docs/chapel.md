@@ -753,6 +753,58 @@ python3 bench/chapel_cuda_resident.py --cols 128 --rows 128 512 --repeats 8 \
     --graph-uses 1 32 --profiles-in thor-profiles
 ```
 
+#### Deploying compiled PTX with its timings
+
+Use `save_package` to ship tuned vector or batched projections in one
+JSON file. Pass plans in execution order. The package stores the winning
+PTX, any separate activation and packing kernels, and the measurements
+used to select the plans. It stores each distinct kernel once. Pass
+`graph=run.comparison` to include timings for the whole chain.
+
+On the build machine, use the vector plans, weights and input above.
+
+```python
+from examples.chapel.project_cuda import save_package
+
+with resident_chain(Layer(up, a), Layer(down, b), graph=AutoGraph(uses=32)) as run:
+    assert list(run(x)) == [7, 8]
+    save_package("pair.json", up, down, graph=run.comparison)
+```
+
+For deployment, put `pair.json`, `examples/chapel/project_cuda.py` and
+`runtime/python/cfabric_cuda.py` together in the application directory.
+The loader uses the Python standard library and the CUDA driver. It needs
+no CFabric executable, Chapel sources or writable timing cache. Supply
+weights, biases and inputs at runtime.
+
+```python
+import ctypes as C
+from project_cuda import Layer, load_package, resident_chain
+
+package = load_package("pair.json", device=0)
+up, down = package.plans
+a = (C.c_float * 6)(1, 0, 0, 1, 1, 1)
+b = (C.c_float * 6)(1, 0, 1, 0, 1, 1)
+x = (C.c_float * 2)(2, 3)
+policy = package.graph(uses=100) if package.graph_count is not None else False
+with resident_chain(Layer(up, a), Layer(down, b), graph=policy) as run:
+    assert list(run(x)) == [7, 8]
+```
+
+For a single plan use `save_package("plan.json", plan)` and
+`plan, = load_package("plan.json").plans`. Loaded plans support the
+same `resident` and weight preparation methods. For graph timings from
+a multi-pass launch, call `run.launch(count=package.graph_count)` after
+uploading the input. Recreate the same residual connections when binding
+the layers. The package contains measurements for graph selection, and
+the resident block captures the graph with its own device buffers.
+
+Treat packages as executable code and load them only from a trusted
+source. The loader checks the package checksum, the PTX digests and the
+recorded GPU and driver identity. The checksum detects corruption but
+does not authenticate the publisher. The CUDA driver still loads the PTX
+and may compile it for the device during setup.
+
 #### Two-layer timings on Thor
 
 The [chain benchmark](../bench/chapel_cuda_resident.py) compares two

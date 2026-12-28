@@ -918,6 +918,72 @@ class Chapel(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tune(1, packed=True)
 
+    def test_cuda_package(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner, "measure_projections") as vector, \
+                mock.patch.object(tuner, "measure_fusion") as fusion, \
+                mock.patch.object(tuner.subprocess, "check_output") as compile_ptx:
+            gpu = device.return_value
+            gpu.sm = 90
+            gpu.identity.return_value = dict(uuid="test", driver=12000)
+            compile_ptx.side_effect = lambda cmd, **kw: " ".join(map(str, cmd[-4:]))
+            vector.return_value = {name: [5000]*7 for name in tuner.VECTOR_SAMPLES}
+            vector.return_value["warp-128"] = [1000]*7
+            fusion.return_value = {name: [5000]*7 for name in tuner.LAYOUT_SAMPLES}
+            fusion.return_value["packed-separate"] = [2000]*7
+            path = Path(d)/"deployment.json"
+            with tempfile.TemporaryDirectory() as cache:
+                up = tuner.compile_projection(16, 8, weights="BF16", cache_dir=cache)
+                down = tuner.compile_residual(8, 16, 1, use_bias=False, activation="RELU",
+                                              weight_uses=10, cache_dir=cache)
+            # The cache is gone and the original source files need never be read again.
+            compile_ptx.side_effect = vector.side_effect = fusion.side_effect = AssertionError("unexpected probe")
+            tuner.save_package(path, up, down, up)
+            original = path.read_bytes()
+            bundle = tuner.load_package(path, device=2)
+            device.assert_called_with(ordinal=2)
+            self.assertIsNone(bundle.graph_count)
+            with self.assertRaisesRegex(ValueError, "no graph"):
+                bundle.graph(3)
+            for saved, loaded in zip((up, down, up), bundle.plans):
+                self.assertEqual(loaded.steps, saved.steps)
+                self.assertEqual(loaded.median_us, saved.median_us)
+                self.assertEqual(loaded.profile_path, path)
+                self.assertTrue(loaded.cached)
+            self.assertEqual(bundle.plans[1].comparison, down.comparison)
+            self.assertEqual(bundle.plans[1].pack_ptx, down.pack_ptx)
+            self.assertEqual((down.layout, down.schedule), ("packed", "separate"))
+            binaries = json.loads(original)["package"]["ptx"]
+            self.assertEqual(set(binaries.values()), {up.ptx, down.ptx, down.pack_ptx, down.activation_ptx})
+            self.assertEqual(len(binaries), 4)
+            tuner.save_package(path, *bundle.plans)
+            self.assertEqual(original, path.read_bytes())
+            gpu.identity.return_value = dict(uuid="other", driver=12000)
+            with self.assertRaisesRegex(ValueError, "gpu"):
+                tuner.load_package(path)
+            gpu.identity.return_value = dict(uuid="test", driver=12000)
+
+            def reject(change, reason, checksum=True):
+                record = json.loads(original)
+                change(record["package"])
+                if checksum:
+                    record["checksum"] = tuner._digest(record["package"])
+                path.write_text(json.dumps(record))
+                with self.assertRaisesRegex(ValueError, reason):
+                    tuner.load_package(path)
+
+            reject(lambda data: data["plans"].pop(), "checksum", False)
+            reject(lambda data: data.update(format="unknown"), "format")
+            reject(lambda data: data["ptx"].popitem(), "missing selected")
+            digest = next(iter(binaries))
+            reject(lambda data: data["ptx"].update({digest: "corrupted"}), "digest")
+            reject(lambda data: data["plans"][1]["samples_ns"]["pack"].pop(), "timings")
+            reject(lambda data: data["plans"][1]["key"].update(rows=-1), "positive")
+            reject(lambda data: data["plans"][0]["key"].update(threads=[8]), "threads")
+            gpu.session.assert_not_called()
+
     def test_cuda_fusion_cli(self):
         with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
             import project_cuda as tuner
