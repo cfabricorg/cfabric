@@ -443,24 +443,31 @@ packing. The Tensor Core alignment and size rules above still apply,
 including the scalar fallback.
 
 `--weight-uses N` counts all projections that share a matrix, including
-the first. A batch of eight inputs counts as one projection. The tuner
-times fused and separate activation launches for each layout. It compares
-the fastest row-major time with the fastest packed time plus the cost of
-one packing launch divided by N. A tie keeps row-major weights. The model
-assumes device-resident buffers and excludes host transfers, allocation
-and compilation. Use `--repeats` to change the number of calls per timing
-sample independently of N.
+the first. A batch of eight inputs counts as one projection. Use
+`--repeats` to set the number of calls in each timing sample independently
+of N. The tuner assumes device-resident buffers and excludes host
+transfers, allocation and compilation.
 
-The JSON `comparison` object gives the measured `pack_us`, the estimated
-per-projection times in `estimated_us` and the first call count where
-packing is predicted to win in `min_packed_uses`. That count is `null`
-if the packed projection itself was no faster. Changing only N reuses
-the same cached measurements and recomputes the choice. Close timings
-can shift the crossover between runs. To inspect all five timings, run
+The tuner requires **a lower median cost and at least six wins in seven
+paired trials** for each decision.
 
-```sh
-python3 bench/chapel_cuda_fusion.py --compare-layouts --rows 2048 --cols 2048
-```
+1. Within each layout, keep the activation fused unless a projection
+   followed by a separate activation passes both checks. This also applies
+   when you fix the layout. The JSON field `separate_wins` counts wins for
+   the extra launch in the selected layout.
+2. With `--weight-uses`, compare the selected schedules for the two layouts.
+   Packing wins a trial when `N * (row_major - packed) > pack` using that
+   trial's projection and packing times. The same inequality must hold
+   using the three medians. Ties keep row-major weights.
+
+The JSON `comparison` object reports the two `schedules`, the median cost
+of packing once in `pack_us`, and the estimated times per projection in
+`estimated_us`. The packed estimate includes `pack_us / N`. Check
+`packed_wins` to see how often packing paid off at N uses.
+`median_min_packed_uses` gives the first winning count using medians
+alone. `min_packed_uses` gives the first count that passes both checks,
+or `null` if no reuse count qualifies. Changing only N reuses the same
+cached timings.
 
 The JSON result gives the selected `layout`, both activation medians for
 that layout in microseconds, the selected `schedule` and an ordered
@@ -498,14 +505,16 @@ raw row-major 16-bit words. It returns the original array for a row-major
 plan. Reuse its result only with the same layout. Each Python projection
 call transfers the inputs and returns a flat FP32 array in batch-major order.
 
-The tuner rotates the launch order over seven trials and verifies all
-outputs before saving measurements under `fusion/` in the CUDA adapter
-cache. A tie within a layout selects fusion. The key covers the GPU and
-driver, shape, batch, layout, format, activation, enabled additions, timing
-settings and each kernel's PTX digest. A hit skips timing probes. Use `--retune`
-to refresh the timings under representative load. `--profile-out` copies
-the measurements for later use. The compiler's offline `--gpu-profile`
-accepts vector profiles only. Use `-o` to export the batched kernels.
+The tuner rotates the projection order over seven trials. With automatic
+layout selection each trial times packing first, then uses that matrix
+for both packed paths. The tuner verifies all outputs before saving
+measurements under `fusion/` in the CUDA adapter cache. The key covers
+the GPU and driver, shape, batch, layout, format, activation, enabled
+additions, timing settings and each kernel's PTX digest. A hit skips
+timing probes. Use `--retune` to refresh the timings under representative
+load. `--profile-out` copies the measurements for later use. The compiler's
+offline `--gpu-profile` accepts vector profiles only. Use `-o` to export
+the batched kernels.
 
 For either projection type, the Python adapter accepts `--profile-in FILE`
 or `profile_in=path` to load a specific timing file. This skips schedule
@@ -514,6 +523,46 @@ generates or loads the PTX and checks the GPU, driver, compilation options,
 kernel digests and timing settings. Missing, invalid or mismatched profiles
 raise an error. Use the same `--repeats` as the original run. An automatic
 layout profile can be reused with a different `--weight-uses` value.
+Automatic layout profiles now use version 4, so the first lookup in
+an older cache measures fresh trials. Explicitly imported version 3
+profiles measured packing separately. The adapter charges their median
+packing time in every trial.
+
+#### Checking the layout decision
+
+To inspect all five timings or compare choices for several reuse counts, run
+
+```sh
+python3 bench/chapel_cuda_fusion.py --compare-layouts --rows 2048 --cols 2048
+python3 bench/chapel_cuda_fusion.py --weight-uses 1 4 32 --rows 2048 --cols 2048
+```
+
+The [Thor layout measurements](../bench/chapel_cuda_layout_thor.csv) cover
+two sets of three runs on a shared device. Each run tested 2,048 rows
+with 128, 512 and 2,048 columns, eight inputs, BF16 weights, both
+additions and either ReLU or SiLU. At 32 uses, all 12 cases that
+selected packing used SiLU.
+
+| Decision | Comparisons | Medians alone | Medians and six wins |
+|---|---:|---:|---:|
+| Launch the activation separately, per layout | 72 | 16 | 2 |
+| Pack the weights, per matrix | 36 | 22 | 12 |
+
+For example, in the first 128-column SiLU run the medians favored
+packing from ten uses onward, but only four trials favored it at 32
+uses. In the third run the two thresholds were four and eleven uses.
+Packing passed both checks in eight of the first 18 cases and four of
+the next 18. Retune under the load you expect in production.
+
+To repeat one set, run the following command. Each `_ns0` through
+`_ns6` column records a whole batch of 64 calls in nanoseconds.
+Matching suffixes identify the same trial. Empty thresholds indicate
+no crossover.
+
+```sh
+taskset -c 6 python3 bench/chapel_cuda_fusion.py --rows 2048 --cols 128 512 2048 \
+    --repeats 64 --runs 3 --weight-uses 32
+```
 
 ### Reusing CUDA weights and buffers across calls
 
@@ -784,6 +833,12 @@ JSON file. Pass plans in execution order. The package stores the winning
 PTX, any separate activation and packing kernels, and the measurements
 used to select the plans. It stores each distinct kernel once. Pass
 `graph=run.comparison` to include timings for the whole chain.
+
+New batched plans record `"selection": "paired-v1"`. Use the updated
+Python loader or rebuild and relink the C library to read them.
+Both loaders keep the original median choice for unmarked plans because
+older packages contain only the winning kernels. To apply the new rule
+to older timings, import the timing profile and export a new package.
 
 On the build machine, use the vector plans, weights and input above.
 
