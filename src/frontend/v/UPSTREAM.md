@@ -131,6 +131,25 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,532 of 2,598 executed files (97.46%)** on macOS ARM64.
+All 2,526 previous passes held. There were 66 failures, no timeouts and
+114 unchanged skips. Including skips, 2,532 of 2,712 files passed (93.36%).
+
+Three new passes cover logical source locations, literal interpolation
+and compile-time strings. One covers shared and atomic closure captures.
+The WebSocket and Redis tests also passed with the callback ABI changes
+in `75bee795e`. Five files still fail in `comptime/`, four in
+`concurrency/` and three each in `interfaces/`, `options/` and `sumtypes/`.
+
+The eight-worker full run with a 180-second timeout recorded 2,530 passes
+and two regressions. After fixing platform flag precedence, Unicode case
+conversion and multibyte trimming, we repeated 114 files including every
+changed outcome. Both regressions passed. The combined report
+`build/v-repair10-complete.jsonl` uses the latest result per path from
+`build/v-repair10.jsonl` and `build/v-repair10c.jsonl`.
+
+#### Earlier run after SQLite relation and compile-time fixes
+
 CFabric passed **2,526 of 2,598 executed files (97.23%)** on macOS ARM64.
 The full run used eight workers and a 180-second timeout. It recorded
 72 failures, no timeouts and 114 unchanged skips. Including skips,
