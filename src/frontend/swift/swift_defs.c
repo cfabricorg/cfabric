@@ -6191,10 +6191,12 @@ int sw_native_decl(SwiftParser *p, int declare) {
         if (look.t.kind != SW_ID) break;
         /* All inputs in this compilation share import visibility. Reuse
          * ordinary module resolution and still reject missing imports. */
-        if (!strcmp(look.t.text, "_exported") && !isolated && !dynamic && !observable) {
+        if ((!strcmp(look.t.text, "_exported") || !strcmp(look.t.text, "_implementationOnly")) &&
+            !isolated && !dynamic && !observable) {
+            const char *attribute = !strcmp(look.t.text, "_exported") ? "_exported" : "_implementationOnly";
             sw_next(&look);
             if (look.t.kind != SW_ID || strcmp(look.t.text, "import"))
-                sw_die(look.t.line, "@_exported requires an import");
+                sw_die(look.t.line, "@%s requires an import", attribute);
             p->lex = look;
             break;
         }
