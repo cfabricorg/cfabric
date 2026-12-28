@@ -1831,8 +1831,14 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                 }
                 /* A pointer passed to mut T already supplies the reference
                  * layer, including when it comes from a named variable. */
-                if (mut_param && !reference && !option && pointer_type(actual.type))
-                    actual.type = pointer_types.data[underlying(actual.type) - VT_POINTER_BASE].pointee;
+                if (mut_param && !reference && !option && pointer_type(actual.type)) {
+                    /* Forwarding a mutable parameter already borrows a slot
+                     * containing T. Preserve its specialized pointer depth. */
+                    int local = argument.token.kind == V_NAME && (next.token.kind == ',' || next.token.kind == ')')
+                        ? find_local(p, argument.token.text) : -1;
+                    if (local < 0 || !p->locals[local].mutable_parameter)
+                        actual.type = pointer_types.data[underlying(actual.type) - VT_POINTER_BASE].pointee;
+                }
                 if (chan) actual.type = channel_type(actual.type) ? channel_of(actual.type)->element : VT_VOID;
                 if (thread) actual.type = thread_type(actual.type) ? thread_result(actual.type) : VT_VOID;
                 if (nested >= 0 && record_type(single_pointer_target(actual.type)))

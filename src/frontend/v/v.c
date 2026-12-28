@@ -13480,19 +13480,7 @@ static VValue expression(VParser *p, int min_prec) {
                    (c_pointer(lhs.type) || callback_type(lhs.type) ||
                     (option_type(lhs.type) && c_pointer(record_of(lhs.type)->fields[0].type)))) {
             v_advance(&p->lex);
-            if (option_type(lhs.type)) {
-                VValue present = load_field(p, lhs, &sum_tag_field);
-                uint16_t slot = typed_slot(p, VT_POINTER);
-                uint32_t done = label(p);
-                write_slot(p, slot, constant(p, VT_POINTER, 0));
-                branch(p, OP_BRZ, present.wire, done);
-                VValue pointer = load_field(p, lhs, &record_of(lhs.type)->fields[0]);
-                pointer.type = VT_POINTER;
-                write_slot(p, slot, pointer);
-                mark(p, done);
-                lhs = read_slot(p, VT_POINTER, slot);
-                rhs = constant(p, VT_POINTER, 0);
-            } else rhs = constant(p, VT_NIL, 0);
+            rhs = constant(p, VT_NIL, 0);
         } else {
             int right_prec = rhs_precedence(tok.kind);
             rhs = typed_rhs ? typed_expression(p, right_prec, expected_rhs) : expression(p, right_prec);
