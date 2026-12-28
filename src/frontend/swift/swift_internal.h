@@ -362,6 +362,12 @@ typedef struct {
 
 
 typedef struct SwVar SwVar;
+typedef struct {
+    SwSave body;
+    SwVar *locals;
+    unsigned count;
+    int result;
+} SwActorBlock;
 typedef struct { SwVar *root; int offset, type, width; } SwBorrow;
 
 
@@ -397,6 +403,7 @@ struct SwVar {
     enum { SW_LOCAL_READY, SW_LOCAL_EMPTY, SW_LOCAL_SET, SW_LOCAL_MAYBE } deferred;
     int is_pending;
     int pending_id;
+    SwActorBlock *actor_block;
     SwSave local_function;
     int expanding, is_defer, local_type;
     unsigned capture_offset, capture_base;
@@ -1054,6 +1061,8 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f, SwVal *ar
 uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off, int method_id, const uint16_t *flat, unsigned nargs, int line);
 void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id, uint16_t handle, const uint16_t *flat, unsigned nargs, uint16_t token, int line);
 SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line);
+SwVal sw_actor_block_call(SwiftParser *p, SwActorBlock *block, int line);
+void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line, char labels[16][48]);
 SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line);
 SwVal sw_isolated_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned n, int line);
 SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, int mi, SwVal receiver, int line);

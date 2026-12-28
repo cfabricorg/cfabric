@@ -1554,8 +1554,9 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
 
 
 
-static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
-                              SwFunc *f, const uint16_t *direct, int line) {
+static SwVal sw_actor_body_scoped(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
+                                  SwFunc *f, const uint16_t *direct, int line,
+                                  SwActorBlock *argument, SwActorBlock *invoking) {
     if (getenv("CFABRIC_SWIFT_TRACE_PHASES"))
         fprintf(stderr, "swift-actor: %s.%s (%u nodes)\n", ac->name, f ? f->name : "deinit", g_cf.node_count);
     IPCore *core = p->core;
@@ -1610,6 +1611,17 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
             sw_write_slot(v->slots[j], arg);
         }
     }
+    if (argument) p->vars[nparams].actor_block = argument;
+    if (invoking) {
+        /* Captured slots are borrowed. Their ownership and defers remain
+         * with the frame that supplied the nonescaping closure. */
+        p->var_count = invoking->count;
+        memcpy(p->vars, invoking->locals, invoking->count * sizeof(SwVar));
+        for (unsigned i = 0; i < p->var_count; i++) {
+            p->vars[i].is_defer = p->vars[i].owns_refs = 0;
+            p->vars[i].capture_offset = 0;
+        }
+    }
     if (f == &ac->init)
         for (int i = 0; i < ac->nfields; i++)
             if (ac->nonisolated[i] && !ac->has_default[i])
@@ -1640,6 +1652,11 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     p->actor_ret_slots = saved_ret_slots;
     p->actor_ret_label = saved_ret_label;
     return result;
+}
+
+static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
+                           SwFunc *f, const uint16_t *direct, int line) {
+    return sw_actor_body_scoped(p, ac, inst, f, direct, line, NULL, NULL);
 }
 
 /* A class created in a function can own independent
@@ -1742,26 +1759,18 @@ void sw_actor_writeback(SwiftParser *p, SwFunc *f, SwVal *args, const uint16_t *
     }
 }
 
-/* A synchronous call on the isolated receiver must not enqueue a
- * second message or wait for the dispatcher that is executing it. */
-SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
-    if (ac->methods[mi].is_generic) sw_die(line, "generic isolated calls are unsupported");
-    SwVal args[16];
-    unsigned n = 0;
-    mi = sw_actor_method_args(p, ac, mi, args, &n, line);
-    SwFunc *method = &ac->methods[mi];
-    if (ac->template_id[mi])
-        sw_die(line, "expected a synchronous actor method");
-    uint16_t flat[SW_MAX_WIRES];
-    sw_actor_prepare_args(p, ac, method, args, n, line, flat);
+static SwVal sw_inline_isolated(SwiftParser *p, SwActor *ac, SwFunc *method, SwVal *args,
+                                uint16_t *flat, SwActorBlock *argument, SwActorBlock *invoking, int line) {
     SwLexer lex = p->lex;
     SwCleanup *cleanup = p->cleanup;
     size_t bytes = p->var_count * sizeof(SwVar);
     SwVar *locals = malloc(bytes);
     if (!locals) sw_die(line, "out of memory saving isolated function locals");
     memcpy(locals, p->vars, bytes);
-    if (ac->active_method[mi]) sw_die(line, "recursive isolated method call");
-    ac->active_method[mi] = true;
+    if (argument) {
+        argument->locals = locals;
+        argument->count = p->var_count;
+    }
     int mode = p->try_mode, awaiting = p->awaiting, hint = p->expression_type;
     p->try_mode = p->awaiting = 0;
     p->expression_type = SW_TYPE_INVALID;
@@ -1773,8 +1782,7 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     p->lex.pos = method->body_pos;
     p->lex.line = method->body_line;
     p->lex.t = method->body_tok;
-    SwVal result = sw_actor_body(p, ac, &ac->inst[p->actor_self_id], method, flat, line);
-    ac->active_method[mi] = false;
+    SwVal result = sw_actor_body_scoped(p, ac, &ac->inst[p->actor_self_id], method, flat, line, argument, invoking);
     p->try_mode = mode;
     p->awaiting = awaiting;
     p->expression_type = hint;
@@ -1788,6 +1796,80 @@ SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
     sw_actor_writeback(p, method, args, result.w + result.n, line);
     sw_owned_result(p, result, line);
     return sw_effect_result(p, result, mode, line);
+}
+
+SwVal sw_actor_block_call(SwiftParser *p, SwActorBlock *block, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    SwActor *ac = &p->actors[p->types[p->vars[0].type].ref];
+    SwFunc body = {.body_pos = block->body.pos, .body_line = block->body.line,
+                   .body_tok = block->body.t, .ret_type = block->result, .has_result = 1};
+    return sw_inline_isolated(p, ac, &body, NULL, NULL, NULL, block, line);
+}
+
+/* A synchronous call on the isolated receiver must not enqueue a
+ * second message or wait for the dispatcher that is executing it. */
+SwVal sw_isolated_method(SwiftParser *p, SwActor *ac, int mi, int line) {
+    SwVal args[16];
+    unsigned n = 0;
+    SwFunc *method = &ac->methods[mi], specialized;
+    SwActorBlock block = {0};
+    int bindings[SW_MAX_GEN_PARAMS] = {0};
+    if (method->is_generic) {
+        SwGeneric *g = &p->generics[method->gen_index];
+        char labels[16][48];
+        if (!strcmp(p->lex.t.text, "(")) sw_labeled_args(p, args, &n, line, labels);
+        if (n + 1 == (unsigned)g->nparams && !strcmp(p->lex.t.text, "{")) {
+            int cb = g->ptypes[n], hint = p->expression_type;
+            if (hint < 0 && p->cur_ret_type >= 0) {
+                int outer = p->cur_ret_type;
+                if (p->types[outer].kind == SW_T_EFFECT_RESULT) outer = p->types[outer].inner;
+                if (p->types[outer].kind == SW_T_UNIT) hint = outer;
+            }
+            if (hint < 0 || g->ntypes != 1 || cb < 0 || p->types[cb].kind != SW_T_CALLBACK ||
+                p->types[cb].ref || !sw_is_param(p, sw_inference_pattern(p, cb)))
+                sw_die(line, "expected contextual result for isolated trailing closure");
+            bindings[0] = hint;
+            int type = sw_subst_type(p, cb, bindings, 1);
+            block.result = p->types[type].inner;
+            block.body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            sw_skip_block(p);
+            strcpy(labels[n], ac->method_labels[mi][n]);
+            args[n++] = (SwVal){.type = type, .n = 1, .w = {sw_const(0)}};
+        }
+        for (unsigned i = 0; i < n; i++)
+            if (strcmp(labels[i], ac->method_labels[mi][i])) sw_die(line, "incorrect isolated argument label");
+        sw_generic_infer_types(p, g, args, n, line, bindings);
+        specialized = *method;
+        specialized.is_generic = 0;
+        specialized.has_result = g->has_result;
+        specialized.inout_mask = g->inout_mask;
+        specialized.body_pos = g->body_pos;
+        specialized.body_line = g->body_line;
+        specialized.body_tok = g->body_tok;
+        specialized.ret_type = sw_subst_type(p, g->ret_type, bindings, g->ntypes);
+        for (int i = 0; i < g->nparams; i++)
+            specialized.ptypes[i] = sw_subst_type(p, g->ptypes[i], bindings, g->ntypes);
+        method = &specialized;
+    } else {
+        mi = sw_actor_method_args(p, ac, mi, args, &n, line);
+        method = &ac->methods[mi];
+    }
+    uint16_t flat[SW_MAX_WIRES];
+    sw_actor_prepare_args(p, ac, method, args, n, line, flat);
+    if (ac->active_method[mi]) sw_die(line, "recursive isolated method call");
+    ac->active_method[mi] = true;
+    int outer = p->gen_active_generic, saved[SW_MAX_GEN_PARAMS];
+    memcpy(saved, p->gen_active_types, sizeof(saved));
+    if (method == &specialized) {
+        p->gen_active_generic = method->gen_index;
+        memcpy(p->gen_active_types, bindings, sizeof(bindings));
+    }
+    SwVal result = sw_inline_isolated(p, ac, method, args, flat, block.body.line ? &block : NULL, NULL, line);
+    p->gen_active_generic = outer;
+    memcpy(p->gen_active_types, saved, sizeof(saved));
+    ac->active_method[mi] = false;
+    return result;
 }
 
 /* Large native dispatchers exceed the 16-bit wire space. Only the

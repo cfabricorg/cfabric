@@ -269,7 +269,7 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
 
 
 
-static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
+void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                             int line, char labels[16][48]) {
     sw_contextual_args(p, args, out_n, line, labels, NULL, NULL, NULL, 0, NULL, NULL);
 }
@@ -5463,6 +5463,7 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwVar *local = sw_find_var(p, tok.text);
+            if (local && local->actor_block) return sw_actor_block_call(p, local->actor_block, line);
             if (local && local->local_function.line) return sw_local_call(p, local, NULL, line);
             if (local && local->type >= 0 && (p->types[local->type].kind == SW_T_CALLBACK ||
                                              p->types[local->type].kind == SW_T_C_CALLBACK ||
@@ -5728,6 +5729,7 @@ SwVal sw_primary(SwiftParser *p) {
             int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, self.type);
             return (SwVal){.type = optional, .n = 2, .w = {sw_const(1), self.w[0]}, .lv_var = plain};
         }
+        if (plain->actor_block) sw_die(line, "isolated closure must be called directly");
         return sw_read_var(p, plain);
     }
     sw_die(tok.line, "expected an expression, found '%s'",
