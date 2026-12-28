@@ -424,6 +424,65 @@ are outside the timer. The GPU was shared and the benchmark left clock
 settings unchanged. Each output is checked against a CPU reference and
 must match across both paths.
 
+### Tuning activation fusion for a CUDA device
+
+Use the [CUDA adapter](../examples/chapel/project_cuda.py) to select the
+faster path for one shape and weight layout on an SM 80 or newer device.
+
+```sh
+python3 examples/chapel/project_cuda.py --rows 2048 --cols 2048 --batch 8 \
+  --weights BF16 --packed --activation SILU -o /tmp/projection.ptx
+```
+
+`--activation RELU` or `--activation SILU` enables batched tuning. The
+defaults are eight FP32 inputs, row-major BF16 weights and both additions
+enabled. Use `--weights FP16`, `--packed`, `--no-bias` and `--no-residual`
+independently. The tuner compares fusion and a separate in-place activation
+for the requested layout. Packing is outside the timer. The Tensor Core
+alignment and size rules above still apply, including the scalar fallback.
+
+The JSON result gives both median times in microseconds, the selected
+`schedule` and an ordered `launches` list with grid dimensions. With
+`-o /tmp/projection.ptx`, use the files listed in the current result.
+
+| Step | File | Argument slots |
+|---|---|---|
+| `prepare` once per packed weight matrix | `projection.pack.ptx` | `w, packed, rows, cols` |
+| First launch | `projection.ptx` | `x, w, bias, skip, y, rows, cols, batch` |
+| Second launch for `separate` | `projection.activate.ptx` | `y, batch * rows` |
+
+When packing, pass the prepared buffer as `w` to the projection. Launch
+the steps on the same stream with the same output buffer. A fused result
+needs only the first launch after weight preparation.
+
+Python callers can reuse the returned plan and prepared weights.
+
+```python
+import ctypes as C
+from examples.chapel.project_cuda import compile_residual
+
+project = compile_residual(2, 16, 1, activation="RELU", packed=True)
+x = (C.c_float * 16)(*([1.0] * 16))
+w = project.prepare_weights((C.c_uint16 * 32)(*([0x3f80] * 32)))  # BF16 ones
+bias = (C.c_float * 2)(1, -20)
+skip = (C.c_float * 2)(2, 1)
+assert list(project(x, w, bias, skip)) == [19, 0]
+```
+
+Supply flat FP32 arrays for `x`, `bias` and `skip`. Pass `None` for disabled
+additions. `prepare_weights` accepts raw row-major 16-bit words and returns
+the original array for a row-major plan. Each call transfers the inputs
+and returns a flat FP32 array in batch-major order.
+
+The tuner alternates the two paths over seven trials and verifies their
+outputs before saving measurements under `fusion/` in the CUDA adapter
+cache. A tie selects fusion. The key covers the GPU and driver, shape,
+batch, layout, format, activation, enabled additions, timing settings
+and each kernel's PTX digest. A hit skips device probes. Use `--retune`
+to refresh the timings under representative load. `--profile-out` copies
+the measurements for inspection. The compiler's offline `--gpu-profile`
+accepts vector profiles only. Use `-o` to export the batched kernels.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same

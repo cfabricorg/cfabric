@@ -811,6 +811,45 @@ class Chapel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "sm_80"):
                 tune()
 
+    def test_cuda_fusion_cli(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        # Use the real compiler to check each exported PTX, even on a CPU-only host.
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner, "measure_fusion") as measure:
+            device.return_value.sm = 90
+            device.return_value.identity.return_value = {"name": "test", "uuid": "test"}
+            args = ["project_cuda", "--rows", "65", "--cols", "32", "--activation", "SILU",
+                    "--cache-dir", d, "-o", str(Path(d)/"out.ptx")]
+            def invoke(*extra):
+                with mock.patch.object(sys, "argv", [*args, *extra]), mock.patch("builtins.print") as out:
+                    tuner.main()
+                return json.loads(out.call_args.args[0])
+
+            measure.return_value = {"fused": [9000]*7, "separate": [1000]*7}
+            split = invoke("--packed", "--batch", "11", "--no-bias")
+            self.assertEqual(split["schedule"], "separate")
+            self.assertEqual(split["layout"], "packed")
+            self.assertEqual(split["weights"], "BF16")
+            self.assertFalse(split["use_bias"])
+            self.assertEqual([s["blocks"] for s in split["launches"]], [2, 6])
+            self.assertEqual(split["prepare"]["blocks"], 3)
+            self.assertIn(".entry cf_k_0", Path(split["prepare"]["ptx"]).read_text())
+            projection, apply = (Path(s["ptx"]).read_text() for s in split["launches"])
+            self.assertIn("mma.sync", projection)
+            self.assertNotIn("ex2.approx", projection)
+            self.assertIn("ex2.approx", apply)
+            measure.return_value = {"fused": [1000]*7, "separate": [2000]*7}
+            fused = invoke("--weights", "FP16")
+            self.assertEqual(fused["batch"], 8)
+            self.assertEqual(fused["schedule"], "fused")
+            self.assertEqual(len(fused["launches"]), 1)
+            self.assertNotIn("prepare", fused)
+            self.assertIn("ex2.approx", Path(fused["launches"][0]["ptx"]).read_text())
+            with mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                invoke("--packed", "--profile-out", split["prepare"]["ptx"])
+            self.assertIn(".entry cf_k_0", Path(split["prepare"]["ptx"]).read_text())
+
     def test_cuda_fusion_rejects_bad_results(self):
         with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
             import project_cuda as tuner

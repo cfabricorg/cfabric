@@ -122,13 +122,18 @@ def _weight_count(rows, cols, packed):
     return ((rows+15)//16)*((cols+15)//16)*256 if packed else rows*cols
 
 
+def _pack_grid(words):
+    # Each pack_mma thread copies eight words of the padded matrix.
+    return _blocks(words//8, 1, MATRIX_THREADS), MATRIX_THREADS
+
+
 def _prepare_weights(gpu, pack, w, rows, cols):
     if not isinstance(w, C.c_uint16*(rows*cols)):
         raise TypeError(f'expected {rows*cols} row-major uint16 weights')
     if not pack:
         return w
     packed = (C.c_uint16*_weight_count(rows, cols, True))()
-    gpu.run(pack, [w, packed], [(0, 0), (1, 0), rows, cols], (len(packed)+1023)//1024, 128,
+    gpu.run(pack, [w, packed], [(0, 0), (1, 0), rows, cols], *_pack_grid(len(packed)),
             readback=[1])
     return packed
 
@@ -369,32 +374,78 @@ def compile_residual(rows, cols, batch, *, activation, weights='BF16', packed=Fa
                               times, cached, path)
 
 
+def _fusion_summary(plan, paths):
+    def kernel(name, ptx, blocks, threads):
+        info = dict(kernel=name, blocks=blocks, threads=threads)
+        if paths:
+            paths[name].write_text(ptx)
+            info['ptx'] = str(paths[name])
+        return info
+
+    launches = [kernel(name, ptx, blocks, threads)
+                for name, (ptx, _, blocks, threads) in zip(('project_residual', 'apply'), plan.steps)]
+    result = dict(batch=plan.batch, activation=plan.activation, use_bias=plan.use_bias,
+                  use_residual=plan.use_residual, layout='packed' if plan.packed else 'row_major',
+                  launches=launches)
+    if plan.packed:
+        words = _weight_count(plan.rows, plan.cols, True)
+        result['prepare'] = kernel('pack_mma', plan.pack_ptx, *_pack_grid(words))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rows', type=int, required=True)
     parser.add_argument('--cols', type=int, required=True)
-    parser.add_argument('--weights', choices=TYPES, default='FP32')
+    parser.add_argument('--weights', choices=TYPES, help='default FP32 for vectors, BF16 for activations')
     parser.add_argument('--features', choices=TYPES, default='FP32')
     parser.add_argument('--device', type=int, default=0, help='visible CUDA device ordinal')
     parser.add_argument('--cache-dir', type=Path)
-    parser.add_argument('--profile-out', type=Path, help='export measurements for cfabric --gpu-profile')
+    parser.add_argument('--profile-out', type=Path, help='export timings (only vector profiles support --gpu-profile)')
     parser.add_argument('--retune', action='store_true', help='replace the timings after verification')
-    parser.add_argument('--repeats', type=int, default=64, help='launches per timed batch')
-    parser.add_argument('-o', type=Path, help='write the selected PTX')
+    parser.add_argument('--repeats', type=int, default=64, help='projections per timed sample')
+    parser.add_argument('-o', type=Path, metavar='FILE', help='write projection PTX and any .activate.ptx or .pack.ptx companions')
+    fusion = parser.add_argument_group('batched residual projection')
+    fusion.add_argument('--activation', choices=('RELU', 'SILU'), help='tune fused and separate launches')
+    fusion.add_argument('--batch', type=int, help='inputs per projection (default 8)')
+    fusion.add_argument('--packed', action='store_true', help='use packed Tensor Core weights')
+    fusion.add_argument('--no-bias', action='store_true')
+    fusion.add_argument('--no-residual', action='store_true')
     args = parser.parse_args()
-    output = vars(args).pop('o')
-    if output and args.profile_out and output.resolve() == args.profile_out.resolve():
+    if not args.activation and (args.batch is not None or args.packed or args.no_bias or args.no_residual):
+        parser.error('batched projection options require --activation')
+    if args.activation and args.features != 'FP32':
+        parser.error('batched projections require FP32 features')
+    paths = {}
+    if args.o:
+        paths['project_residual' if args.activation else 'project'] = args.o
+        if args.activation:
+            paths['apply'] = args.o.with_suffix('.activate.ptx')
+            if args.packed:
+                paths['pack_mma'] = args.o.with_suffix('.pack.ptx')
+    outputs = [p.resolve() for p in paths.values()]
+    if len(set(outputs)) != len(outputs) or (args.profile_out and args.profile_out.resolve() in outputs):
         parser.error('PTX and profile outputs must be different files')
+    options = dict(rows=args.rows, cols=args.cols, device=args.device, cache_dir=args.cache_dir,
+                   repeats=args.repeats, retune=args.retune, profile_out=args.profile_out)
     try:
-        plan = compile_projection(**vars(args))
-        if output:
-            output.write_text(plan.ptx)
+        if args.activation:
+            plan = compile_residual(**options, batch=8 if args.batch is None else args.batch,
+                                    activation=args.activation, weights=args.weights or 'BF16',
+                                    packed=args.packed, use_bias=not args.no_bias,
+                                    use_residual=not args.no_residual)
+            extra = _fusion_summary(plan, paths)
+        else:
+            plan = compile_projection(**options, features=args.features, weights=args.weights or 'FP32')
+            if args.o:
+                args.o.write_text(plan.ptx)
+            extra = dict(threads=plan.threads, blocks=plan.blocks)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     print(json.dumps(dict(gpu=plan.gpu.identity()['name'], rows=plan.rows, cols=plan.cols,
-                          features=plan.features, weights=plan.weights, cached=plan.cached,
-                          schedule=plan.schedule, threads=plan.threads, blocks=plan.blocks,
-                          profile=str(plan.profile_path), median_us=plan.median_us), sort_keys=True))
+                          features=args.features, weights=plan.weights, cached=plan.cached,
+                          schedule=plan.schedule, profile=str(plan.profile_path),
+                          median_us=plan.median_us, **extra), sort_keys=True))
 
 
 if __name__ == '__main__':
