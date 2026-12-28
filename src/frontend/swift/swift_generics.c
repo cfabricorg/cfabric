@@ -42,6 +42,7 @@ int sw_collection_element(SwiftParser *p, int type) {
     SwType *ty = &p->types[type];
     switch (ty->kind) {
     case SW_T_ARRAY: return SW_TYPE_INT;
+    case SW_T_DATA: return sw_type_intern(p, SW_T_UINT8, 0, 0);
     case SW_T_KEYS: return ty->ref;
     case SW_T_VALUES: case SW_T_VALUE_ARRAY: case SW_T_SET: return ty->inner;
     case SW_T_STRING: return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
@@ -129,6 +130,11 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
             return 1;
         default: break;
         }
+    }
+    if (!strcmp(name, "DataProtocol") || !strcmp(name, "ContiguousBytes")) {
+        SwType data = p->types[type_id];
+        if (data.kind == SW_T_DATA || (data.kind == SW_T_VALUE_ARRAY && p->types[data.inner].kind == SW_T_UINT8))
+            return 1;
     }
     if (!strcmp(p->protocols[proto_idx].name, "Collection") &&
         sw_collection_element(p, type_id) >= 0) return 1;
@@ -1094,11 +1100,12 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         cf_str_copy(pn, sizeof(pn), p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
-        if (!pr && (!strcmp(pn, "CodingKey") || !strcmp(pn, "Decodable") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
+        int bytes = p->imports_foundation && (!strcmp(pn, "DataProtocol") || !strcmp(pn, "ContiguousBytes"));
+        if (!pr && (bytes || !strcmp(pn, "CodingKey") || !strcmp(pn, "Decodable") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
                     !strcmp(pn, "StringProtocol") || !strcmp(pn, "FixedWidthInteger") || !strcmp(pn, "Sendable") || !strcmp(pn, "Hashable"))) {
             /* The first use may be a constraint before any conformances. */
             pr = sw_new_protocol(p, pn, pline);
-            if (!strcmp(pn, "Collection"))
+            if (!strcmp(pn, "Collection") || !strcmp(pn, "DataProtocol"))
                 strcpy(pr->assoc_names[pr->nassocs++], "Element");
         }
         if (!pr)
