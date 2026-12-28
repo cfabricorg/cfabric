@@ -9,25 +9,26 @@ CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CF_RT_HTTP ?= 1
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -DCF_RT_HTTP=$(CF_RT_HTTP) -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada
+FRONTENDS ?= c chapel fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada
 override FRONTENDS := $(patsubst miniperl,cfperl,$(FRONTENDS))
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl, cpp, ada)
+    $(error FRONTENDS must select at least one of c, chapel, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl, cpp, ada)
 endif
-ifneq ($(filter-out c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada,$(FRONTENDS)),)
+ifneq ($(filter-out c chapel fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
-    ifneq ($(filter fab tforth lisp swift ada,$(FRONTENDS))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
-        $(error Ada, Fab, Typed Forth, Lisp, Swift, the legacy micro-languages, and checked C require the C frontend)
+    ifneq ($(filter chapel fab tforth lisp swift ada,$(FRONTENDS))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
+        $(error Ada, Chapel, Fab, Typed Forth, Lisp, Swift, the legacy micro-languages, and checked C require the C frontend)
     endif
 endif
 
 FRONTEND_FLAGS := -DCF_FRONTEND_ADA=$(if $(filter ada,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_CHAPEL=$(if $(filter chapel,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_FAB=$(if $(filter fab,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_VALA=$(if $(filter vala,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_V=$(if $(filter v,$(FRONTENDS)),1,0) \
@@ -410,6 +411,7 @@ test: all x64
 	$(MAKE) test-lsp
 	$(MAKE) test-cfdoc
 	python3 tests/frontends/vala/test_vala.py
+	$(if $(filter chapel,$(FRONTENDS)),python3 tests/frontends/chapel/test_chapel.py)
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	$(if $(filter rust,$(FRONTENDS)),python3 tests/frontends/micro/test_microrust.py)
 	python3 tests/frontends/ts/test_ts.py
@@ -1234,6 +1236,7 @@ test-portable: all
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter cpp,$(FRONTENDS)),python3 tests/frontends/cpp/test_cpp.py)
+	$(if $(filter chapel,$(FRONTENDS)),python3 tests/frontends/chapel/test_chapel.py)
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	$(if $(filter rust,$(FRONTENDS)),python3 tests/frontends/micro/test_microrust.py)
 	python3 tests/frontends/ts/test_ts.py

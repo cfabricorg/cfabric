@@ -388,6 +388,7 @@ static void print_usage(void) {
         "  --objc-compiler=clang|cfabric  Select the macOS compiler (default clang)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
 #if CF_FRONTEND_ADA
+        "  --lang=chapel          Compile the Chapel subset (.chpl)\n"
         "  --lang=ada             Compile the Ada subset (.adb, .ads, .ada)\n"
 #endif
 #if CF_FRONTEND_RUBY
@@ -3464,7 +3465,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         if (language == CF_LANG_V) can_overlap = false;
 #endif
         if (!c_source && language != CF_LANG_OBJC && language != CF_LANG_VALA && language != CF_LANG_V && language != CF_LANG_TS &&
-            language != CF_LANG_LUA && language != CF_LANG_RUBY && language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
+            language != CF_LANG_LUA && language != CF_LANG_RUBY && language != CF_LANG_FAB && language != CF_LANG_CHAPEL && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
             language != CF_LANG_SWIFT && language != CF_LANG_ASM)
             continue;
         if (language == CF_LANG_SWIFT) {

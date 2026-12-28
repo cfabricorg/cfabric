@@ -24,7 +24,7 @@ CFPKG_LANG("microcsharp", ".cs", "cs", "csharp", NULL, NULL, "using System;\n\nc
 CFPKG_LANG("microzig", ".zig", "zig", NULL, NULL, NULL, "const std = @import(\"std\");\n\npub fn main() i64 {\n    var total: i64 = 0;\n    var n: i64 = 1;\n    while (n <= 5) : (n += 1) {\n        total += n * n;\n    }\n    std.debug.print(\"{d}\\n\", .{total});\n    return 0;\n}\n", NULL)
 CFPKG_LANG("micronim", ".nim", "nim", NULL, NULL, NULL, "echo 42\n", NULL)
 CFPKG_LANG("micromatlab", ".m", "m", "matlab", NULL, NULL, "disp(42);\n", NULL)
-CFPKG_LANG("microchapel", ".chpl", "chpl", "chapel", NULL, NULL, "proc main() {\n    var total = 0;\n    for i in 1..5 {\n        total += i * i * i;\n    }\n    writeln(total);\n}\n", NULL)
+CFPKG_LANG("chapel", ".chpl", "chpl", "microchapel", NULL, NULL, "proc main() {\n    var total = 0;\n    for i in 1..5 {\n        total += i * i * i;\n    }\n    writeln(total);\n}\n", NULL)
 CFPKG_LANG("microodin", ".odin", "odin", NULL, NULL, NULL, "package main\n\nimport \"core:fmt\"\n\nvolume :: proc(side: int) -> int {\n    return side * side * side\n}\n\nmain :: proc() {\n    fmt.println(volume(7))\n}\n", NULL)
 CFPKG_LANG("microd", ".d", "d", "dlang", NULL, NULL, "import std.stdio;\n\nvoid main() {\n    long value = 1;\n    foreach (i; 0 .. 5) {\n        value *= 3;\n    }\n    writeln(value);\n}\n", NULL)
 CFPKG_LANG("microada", ".adb", "ada", NULL, NULL, NULL, "with Ada.Text_IO; use Ada.Text_IO;\nprocedure Main is\nbegin\n    Put_Line(Integer'Image(42));\nend Main;\n", NULL)

@@ -31,7 +31,6 @@ CASES = [
     ("nim/sum_sq.nim",      "385"),
     ("matlab/sum_sq.m",     "385"),
     ("wren/sum_sq.wren",    "385"),
-    ("chapel/sum_sq.chpl",  "385"),
 ]
 
 def run(cmd):

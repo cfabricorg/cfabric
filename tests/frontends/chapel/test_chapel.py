@@ -1,0 +1,71 @@
+"""Run standard Chapel source through CFabric's dedicated frontend."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+CF = ROOT / "cfabric"
+
+
+def run(*args):
+    return subprocess.run([CF, *args], text=True, capture_output=True, timeout=20)
+
+
+class Chapel(unittest.TestCase):
+    def check(self, source, expected, *flags):
+        result = run(*flags, "--lang=chapel", "-e", source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), expected)
+        return result
+
+    def reject(self, source, message):
+        result = run("--lang=chpl", "-e", source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("chapel: column", result.stderr)
+        self.assertIn(message, result.stderr)
+
+    def test_examples(self):
+        src = ROOT / "examples/chapel/sum_sq.chpl"
+        for flags in ([], ["--lang=chpl"], ["--lang=microchapel"]):
+            result = run(*flags, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "385")
+
+    def test_scalars(self):
+        self.check("""
+            proc square(x: int): int { return x * x; }
+            var sum: int;
+            /* nested /* comment */ */ for i in 0..<11 do sum += square(i);
+            for i in 5..<5 do sum += 1;
+            { const sum = 2; writeln(sum); }
+            writeln(sum); // trailing comment
+        """, "2\n385")
+        self.check("forall i in 1..4 do writeln(i*i);", "1\n4\n9\n16")
+        self.check("var n = 3; while n > 0 do n -= 1; writeln(n == 0);", "true")
+        self.check("""proc magnitude(x: real(32)): real(32) {
+                         if x > 0 then return x; else return -x;
+                      }
+                      writeln(magnitude(-2.5:real(32)));""", "2.5")
+
+    def test_diagnostics(self):
+        self.reject("const x = 1;\nx = 2;", "cannot modify")
+        self.reject("var a = 0; var a = 1;", "duplicate")
+        self.reject("var x = 1; printf(x);", "unknown or unsupported")
+        self.reject("for i in 1..3 { } writeln(i);", "unknown")
+        self.reject("/* comment", "unterminated")
+        self.reject("var x: int = 1.5;", "narrowing")
+        self.reject("var x = " + "(" * 200 + "1" + ")" * 200 + ";", "nesting limit")
+
+    def test_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            src = Path(directory) / "kernel.chpl"
+            src.write_text("export proc square(x: int(64)): int(64) { return x*x; }")
+            obj = src.with_suffix(".o")
+            result = run("-c", "-o", obj, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertGreater(obj.stat().st_size, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

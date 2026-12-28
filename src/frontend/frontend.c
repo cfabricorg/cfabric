@@ -1,4 +1,7 @@
 #include "frontend.h"
+#if CF_FRONTEND_CHAPEL
+#include "chapel/chapel.h"
+#endif
 #include "cfabric_ir.h"
 
 #if CF_FRONTEND_FAB
@@ -45,7 +48,7 @@ static const Language languages[] = {
     [CF_LANG_ZIG]     = {"microzig",    {".zig"}, {"zig"}},
     [CF_LANG_NIM]     = {"micronim",    {".nim"}, {"nim"}},
     [CF_LANG_MATLAB]  = {"micromatlab", {".m"}, {"m", "matlab"}},
-    [CF_LANG_CHAPEL]  = {"microchapel", {".chpl"}, {"chpl", "chapel"}},
+    [CF_LANG_CHAPEL]  = {"chapel",     {".chpl"}, {"chpl", "microchapel"}},
     [CF_LANG_ODIN]    = {"microodin",   {".odin"}, {"odin"}},
     [CF_LANG_D]       = {"microd",      {".d"}, {"d", "dlang"}},
     [CF_LANG_ADA]     = {"ada",         {".adb", ".ads", ".ada"}, {0}},
@@ -163,6 +166,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_AUTO: case CF_LANG_ASM: return true;
     case CF_LANG_OBJC: return true;
     case CF_LANG_C: return CF_FRONTEND_C;
+    case CF_LANG_CHAPEL: return CF_FRONTEND_CHAPEL;
     case CF_LANG_FAB: return CF_FRONTEND_FAB;
     case CF_LANG_VALA: return CF_FRONTEND_VALA;
     case CF_LANG_V: return CF_FRONTEND_V;
@@ -257,6 +261,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_ASM: cf_assemble(source, path); return;
 #if CF_FRONTEND_C
     case CF_LANG_C: cf_compile_pipeline(source); return;
+#endif
+#if CF_FRONTEND_CHAPEL
+    case CF_LANG_CHAPEL: chapel_compile_pipeline(source); return;
 #endif
 #if CF_FRONTEND_FAB
     case CF_LANG_FAB: fab_compile_pipeline(source); return;

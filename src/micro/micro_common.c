@@ -218,7 +218,6 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         case CF_LANG_ZIG:     micro_zig_to_c(src, &out); break;
         case CF_LANG_NIM:     micro_nim_to_c(src, &out); break;
         case CF_LANG_MATLAB:  micro_matlab_to_c(src, &out); break;
-        case CF_LANG_CHAPEL:  micro_chapel_to_c(src, &out); break;
         case CF_LANG_ODIN:    micro_odin_to_c(src, &out); break;
         case CF_LANG_D:       micro_d_to_c(src, &out); break;
         case CF_LANG_MICROADA:

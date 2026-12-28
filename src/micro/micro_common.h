@@ -84,7 +84,6 @@ void micro_csharp_to_c(const char *src, MicroBuf *out);
 void micro_zig_to_c(const char *src, MicroBuf *out);
 void micro_nim_to_c(const char *src, MicroBuf *out);
 void micro_matlab_to_c(const char *src, MicroBuf *out);
-void micro_chapel_to_c(const char *src, MicroBuf *out);
 void micro_odin_to_c(const char *src, MicroBuf *out);
 void micro_d_to_c(const char *src, MicroBuf *out);
 void micro_ada_to_c(const char *src, MicroBuf *out);
