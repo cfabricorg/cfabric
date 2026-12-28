@@ -2085,7 +2085,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         result = sw_new_slot(p->core);
         sw_write_slot(result, initial.w[0]);
     }
-    int parens = inline_closure || sw_accept_sym(p, "(");
+    int collect = op == SW_COLLECT;
+    int parens = !collect && (inline_closure || sw_accept_sym(p, "("));
     if (parens && (op == SW_FIRST_INDEX || op == SW_LAST_INDEX) && !strcmp(p->lex.t.text, "of")) {
         int elem = sw_collection_element(p, input.type);
         if (elem < 0 || input.n != 2) sw_die(line, "expected an indexed collection");
@@ -2106,14 +2107,14 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int path = parens && (counting || search || op == SW_REMOVE_WHERE || op == SW_FILTER || op == SW_MAP ||
                           op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     int function = parens && !path && p->lex.t.kind == SW_ID;
-    if (!binary[0] && !path && !function) sw_expect_sym(p, "{");
+    if (!collect && !binary[0] && !path && !function) sw_expect_sym(p, "{");
     char name[48] = "$0";
     SwType source = p->types[input.type];
     char second[48] = "";
     int declared = SW_TYPE_INVALID;
     SwLexer look = p->lex;
     sw_next(&look);
-    if (!function && !path && p->lex.t.kind == SW_ID && !strcmp(look.t.text, ",")) {
+    if (!collect && !function && !path && p->lex.t.kind == SW_ID && !strcmp(look.t.text, ",")) {
         if (source.kind == SW_T_ENUMERATED && op != SW_MAP && op != SW_COMPACT_MAP && op != SW_REDUCE)
             sw_die(line, "expected map or compactMap on enumerated elements");
         cf_str_copy(name, sizeof(name), p->lex.t.text);
@@ -2124,7 +2125,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_next(&p->lex);
         if (sw_accept_sym(p, "->")) declared = sw_parse_type(p);
         sw_expect_word(p, "in");
-    } else if (!function && !binary[0]) declared = sw_transform_parameter(p, name);
+    } else if (!collect && !function && !binary[0]) declared = sw_transform_parameter(p, name);
     if (map_values && declared < 0 && p->expression_type >= 0) {
         SwType expected = p->types[p->expression_type];
         if (expected.kind == SW_T_DICT && expected.ref == source.ref &&
@@ -2228,7 +2229,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     sw_cleanup_begin(p, &scope);
     uint32_t rejected = UINT32_MAX;
     SwVal value;
-    if (binary[0]) {
+    if (collect) value = item;
+    else if (binary[0]) {
         SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
         value = sw_binary(p, acc, binary, item, line);
     } else if (function) {

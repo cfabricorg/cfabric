@@ -4598,6 +4598,8 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {
             SwVal values = sw_expr(p, 1);
             sw_expect_sym(p, ")");
+            if (sw_is_string(p, values.type) || (values.type >= 0 && p->types[values.type].kind == SW_T_SUBSTRING))
+                return sw_array_transform(p, sw_materialize_field_payload(p, values, values.type, line), SW_COLLECT, line);
             if (values.type >= 0 && p->types[values.type].kind == SW_T_SCALAR_VIEW)
                 return (SwVal){.type = sw_type_intern(p, SW_T_SCALAR_ARRAY, 0, 0),
                                .n = 2, .w = {values.w[0], values.w[1]}};
