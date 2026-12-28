@@ -82,6 +82,7 @@ static uint32_t after_record_store(uint32_t id, uint16_t address, VType replacem
      * still use the guard after rechecking the new tag at runtime. */
     if (!fact.mutable_test || !sum_type(replacement)) return 0;
     fact.mutable_local = 0;
+    fact.member_only = true;
     return save_narrowing(fact, at);
 }
 

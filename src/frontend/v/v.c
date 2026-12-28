@@ -12081,6 +12081,10 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         VToken name = {.text = CF_STR_LIT("str"), .kind = V_NAME, .line = line(p)};
         if (value.shared || find_method(p, value, name, false) >= 0) return value;
     }
+    if (sum_type(value.type) && p->narrowing) {
+        const VNarrowing *fact = find_narrowing(p->narrowing, value.wire, true);
+        if (fact && fact->member_only) return value;
+    }
     return narrow_variant_value(p, value, line(p));
 }
 
@@ -15068,6 +15072,26 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                                         : assignment_target_type(p, names[i], &path);
         }
     }
+    /* Read a compound array operand before the RHS, which can mutate or
+     * reallocate the array. Keep the index, never the old element address. */
+    VValue saved_index = {0}, saved_element = {0};
+    VLexer end = paths[0];
+    if (arithmetic && !supplied.type && !roots[0].type && end.token.kind == '[' &&
+        !slice_path(end) && v_skip_group(&end, '[') && end.token.text.ptr == oper.text.ptr) {
+        int id = find_local(p, names[0].text);
+        if (id >= 0 && array_type(p->locals[id].type)) {
+            VLexer rhs = p->lex;
+            p->lex = paths[0];
+            v_advance(&p->lex);
+            saved_index = subscript_expression(p, at);
+            expect(p, ']', "']' after array index");
+            VValue array = local_value(p, id);
+            check_index_bounds(p, array, saved_index, at);
+            saved_element = load_element(p, array, saved_index);
+            if (record_type(saved_element.type)) saved_element = snapshot_record(p, saved_element);
+            p->lex = rhs;
+        }
+    }
     VValue values[V_MAX_TUPLE_ITEMS];
     VValue first = {0};
     if (oper.kind == V_DECLARE && context == V_ASSIGN_STATEMENT && count == 1 && !mutable[0] && !p->unsafe)
@@ -15266,8 +15290,12 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                         field = NULL;
                         continue;
                     }
-                    VValue subscript = subscript_expression(p, name.line);
-                    expect(p, ']', "']' after array index");
+                    VValue subscript = saved_index;
+                    if (saved_index.type) p->lex = end;
+                    else {
+                        subscript = subscript_expression(p, name.line);
+                        expect(p, ']', "']' after array index");
+                    }
                     if (gated) subscript = relative_index(p, collection_bound(p, subscript, name.line), array_length(p, base));
                     check_index_bounds(p, base, subscript, name.line);
                     VType element = array_of(base.type).element;
@@ -15422,7 +15450,8 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                 field = &storage;
                 has_path = true;
             }
-            VValue before = field && (!local || has_path) ? load_field(p, base, field) : local_value(p, index);
+            VValue before = saved_element.type ? saved_element :
+                            field && (!local || has_path) ? load_field(p, base, field) : local_value(p, index);
             *previous = before;
             value = updated_value(p, before, value, arithmetic, oper.line);
         } else {
