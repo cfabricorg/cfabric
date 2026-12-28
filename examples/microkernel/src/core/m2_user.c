@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define M2_POOL_SIZE 32768u
+#define M2_POOL_SIZE 24576u
 static uint8_t g_m2_pool[M2_POOL_SIZE];
 static uintptr_t g_m2_pool_base;
 static uintptr_t g_m2_pool_end;
@@ -38,8 +38,10 @@ static uintptr_t m2_alloc_page(void) {
     return p;
 }
 
-static void m2_map(uint64_t *root, uintptr_t va, uintptr_t pa, uint64_t flags) {
-    uint64_t *tbl = root;
+#if defined(CF_MK_ARCH_RV64)
+/* Sv39: 3-level, 4 KiB pages. */
+static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint64_t flags) {
+    uint64_t *tbl = (uint64_t *)root;
     for (int level = 2; level >= 0; level--) {
         uint32_t shift = (uint32_t)(12 + level * 9);
         uint32_t idx = (uint32_t)((va >> shift) & 0x1FFu);
@@ -54,12 +56,9 @@ static void m2_map(uint64_t *root, uintptr_t va, uintptr_t pa, uint64_t flags) {
         }
     }
 }
-
-/* One fresh Sv39 tree per user task: identity-mapped code page(s) and stack
- * page, everything else (kernel memory) unmapped. */
-static uint64_t *m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
     m2_pool_reset();
-    uint64_t *root = (uint64_t *)m2_alloc_page();
+    uintptr_t root = m2_alloc_page();
     uintptr_t stack = m2_alloc_page();
     uintptr_t code = fn & ~(uintptr_t)4095u;
     const uint64_t ucode = 1ULL | 2ULL | 8ULL | 16ULL | 64ULL | 128ULL;  /* V R X U A D */
@@ -70,10 +69,41 @@ static uint64_t *m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
     *out_sp = stack + 4096u;
     return root;
 }
-
-static uintptr_t m2_satp(uint64_t *root) {
-    return (8ULL << 60) | ((uintptr_t)root >> 12); /* Sv39, ASID 0 */
+static uintptr_t m2_satp(uintptr_t root) {
+    return (8ULL << 60) | (root >> 12); /* Sv39, ASID 0 */
 }
+#else
+/* Sv32: 2-level, 4 KiB pages. */
+static void m2_map(uintptr_t root, uintptr_t va, uintptr_t pa, uint32_t flags) {
+    uint32_t *l1 = (uint32_t *)root;
+    uint32_t vpn1 = (uint32_t)((va >> 22) & 0x3FFu);
+    uint32_t vpn0 = (uint32_t)((va >> 12) & 0x3FFu);
+    uint32_t *l0;
+    if (l1[vpn1] & 1u) {
+        l0 = (uint32_t *)((l1[vpn1] >> 10) << 12);
+    } else {
+        l0 = (uint32_t *)m2_alloc_page();
+        l1[vpn1] = ((((uint32_t)(uintptr_t)l0) >> 12) << 10) | 1u;
+    }
+    l0[vpn0] = ((((uint32_t)pa >> 12) & 0xFFFFFu) << 10) | flags | 1u;
+}
+static uintptr_t m2_build_user_table(uintptr_t fn, uintptr_t *out_sp) {
+    m2_pool_reset();
+    uintptr_t root = m2_alloc_page();
+    uintptr_t stack = m2_alloc_page();
+    uintptr_t code = fn & ~(uintptr_t)4095u;
+    const uint32_t ucode = 1u | 2u | 8u | 16u | 64u | 128u;  /* V R X U A D */
+    const uint32_t udata = 1u | 2u | 4u | 16u | 64u | 128u;  /* V R W U A D */
+    m2_map(root, code, code, ucode);
+    m2_map(root, code + 4096u, code + 4096u, ucode);
+    m2_map(root, stack, stack, udata);
+    *out_sp = stack + 4096u;
+    return root;
+}
+static uintptr_t m2_satp(uintptr_t root) {
+    return 0x80000000u | (root >> 12); /* Sv32, ASID 0 */
+}
+#endif
 
 /* ---- user-mode code (runs in U-mode, identity mapped) ---- */
 
@@ -88,7 +118,7 @@ static void __attribute__((noinline)) m2_user_hello(void) {
 
 static void __attribute__((noinline)) m2_user_fault(void) {
     karch_syscall(1, (uintptr_t)'F');
-    volatile uint32_t *bad = (volatile uint32_t *)0x40000000ULL; /* unmapped */
+    volatile uint32_t *bad = (volatile uint32_t *)(uintptr_t)0x40000000u; /* unmapped */
     *bad = 0x1234u;
     karch_syscall(2, 0);
     for (;;) { }
@@ -133,7 +163,7 @@ void mk_syscall_dispatch(cf_trap_frame *tf) {
 
 static void m2_user_tests(void) {
     uintptr_t sp = 0;
-    uint64_t *root;
+    uintptr_t root;
     int id;
 
     /* 1. user task enters U-mode, makes ecall syscalls and exits cleanly */

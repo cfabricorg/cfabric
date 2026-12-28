@@ -13,7 +13,7 @@ void con_puts(const char *s) {
 }
 
 void con_put_hex64(uint64_t v) {
-    static const char digits[16] = "0123456789abcdef";
+    const char *digits = "0123456789abcdef";
     con_putc('0');
     con_putc('x');
     int shift = 60;

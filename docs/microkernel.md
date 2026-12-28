@@ -74,9 +74,9 @@ per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 
 ## Milestone status
 
-`rv64` runs 33 checks (`MICROKERNEL PASS 33/33`): the 25 M0 compiler checks,
-the 5 M1 kernel checks and 3 M2 user-mode/isolation checks. `rv32`, `arm32`
-and `x64` run 30 checks (M0 + M1).
+`rv64` and `rv32` run 33 checks (`MICROKERNEL PASS 33/33`): the 25 M0
+compiler checks, the 5 M1 kernel checks and 3 M2 user-mode/isolation checks.
+`arm32` and `x64` run 30 checks (M0 + M1).
 
 | Arch | Timer / IRQ source | Trap entry / return |
 | :--- | :--- | :--- |
@@ -122,9 +122,9 @@ values 1..20). On ARM32 the vector table is built at runtime in an aligned
 buffer and loaded through `VBAR`; trap handlers read GIC IAR/EOIR and rearm
 CNTP.
 
-## M2 (rv64): user mode, Sv39 and syscalls
+## M2 (rv64/rv32): user mode, Sv39/Sv32 and syscalls
 
-`src/core/m2_user.c` builds a fresh Sv39 page table per user task from an
+`src/core/m2_user.c` builds a fresh Sv39 (rv64) or Sv32 (rv32) page table per user task from an
 aligned pool (identity-mapped code and stack pages, everything else
 unmapped), writes `satp` when the scheduler switches to that task, and enters
 U-mode via `karch_enter_user` (clears `mstatus.MPP`, sets `MPIE`/`UXL`,
@@ -135,9 +135,9 @@ syscalls; `sys_exit` and exceptions taken with `MPP == U` mark the task dead
 and switch to the next ready context on the abandoned stack. Timer IRQs
 during U-mode preempt normally, including switching `satp` back and forth.
 
-Checks: `user_syscall`, `user_fault_killed`, `user_after_fault`. The same
-mechanics for `rv32` (Sv32), `arm32` (short descriptors) and `x64` (4-level)
-remain to be implemented.
+Checks (on both rv64 and rv32): `user_syscall`, `user_fault_killed`,
+`user_after_fault`. The same mechanics for `arm32` (short descriptors) and
+`x64` (4-level paging) remain to be implemented.
 
 ## Compiler-checks in the M0 suite
 

@@ -3962,18 +3962,18 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return (ExprVal){ w, make_type(TY_U32) };
     }
     if (cf_str_eq(name, CF_STR_LIT("karch_syscall"))) {
-        if (g_cf.target_arch != ARCH_RV64)
-            cf_die((int)cur_line(), "karch_syscall is currently rv64 only");
+        if (g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32)
+            cf_die((int)cur_line(), "karch_syscall is currently rv32/rv64 only");
         ExprVal nr = synth_assign();
         expect_tok(TOK_COMMA, "','");
         ExprVal arg = synth_assign();
         expect_tok(TOK_RPAREN, "')'");
         uint16_t w = emit_node(OP_SYSCALL, 0, 0, nr.wire, arg.wire, WIRE_NONE, 0);
-        return (ExprVal){ w, make_type(TY_U64) };
+        return (ExprVal){ w, make_type(cf_long_size() == 8 ? TY_U64 : TY_U32) };
     }
     if (cf_str_eq(name, CF_STR_LIT("karch_enter_user"))) {
-        if (g_cf.target_arch != ARCH_RV64)
-            cf_die((int)cur_line(), "karch_enter_user is currently rv64 only");
+        if (g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32)
+            cf_die((int)cur_line(), "karch_enter_user is currently rv32/rv64 only");
         ExprVal entry = synth_assign();
         expect_tok(TOK_COMMA, "','");
         ExprVal usp = synth_assign();

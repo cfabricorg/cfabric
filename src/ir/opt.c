@@ -1594,7 +1594,7 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             n->in1 = WIRE_NONE;
             op = n->op;
         }
-        if (op == OP_BR_CMP && k1 && c1 >= 0 && (c1 <= 4095 || ((c1 & 4095) == 0 && c1 <= 61440))) {
+        if (op == OP_BR_CMP && k1 && c1 >= 0 && c1 <= 32767) {
             n->op   = OP_BR_CMP_IMM;
             n->in1  = WIRE_NONE;
             n->next = (uint16_t)c1;
@@ -1654,7 +1654,7 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                     n->in0 = cn->in0;
                     n->in1 = cn->in1;
                     op = n->op;
-                } else if (cn->op == OP_CMP_IMM && cn->imm >= 0 && cn->imm <= 61440) {
+                } else if (cn->op == OP_CMP_IMM && cn->imm >= 0 && cn->imm <= 32767) {
                     n->op   = OP_BR_CMP_IMM;
                     n->aux  = (op == OP_BRZ) ? invert_cc(cn->aux) : cn->aux;
                     n->in0  = cn->in0;
@@ -2134,7 +2134,7 @@ static bool pass_fuse_branches_x86(IPCore *core) {
             if ((m->op == OP_CMP || m->op == OP_CMP_IMM) &&
                 !(m->flags & FLAG_FLOAT) && m->in0 != WIRE_NONE) {
                 if (m->op == OP_CMP && m->in1 == WIRE_NONE) break;
-                if (m->op == OP_CMP_IMM && (m->imm < 0 || m->imm > 65535)) break;
+                if (m->op == OP_CMP_IMM && (m->imm < 0 || m->imm > 32767)) break;
                 have_cmp = true;
                 cmp_idx = w;
             }

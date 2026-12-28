@@ -911,7 +911,7 @@ static void brs_branch(BrSinkCtx *ctx, uint8_t brop, uint16_t w, uint32_t target
                  cn->in0, cn->in1, WIRE_NONE, (int32_t)target);
         return;
     }
-    if (cn->op == OP_CMP_IMM && cn->imm >= 0 && cn->imm <= 61440) {
+    if (cn->op == OP_CMP_IMM && cn->imm >= 0 && cn->imm <= 32767) {
         ctx->changed = true;
         uint16_t branch = inl_emit(&ctx->out_cnt, OP_BR_CMP_IMM, 0,
                                    (eff == OP_BRZ) ? invert_cc(cn->aux) : cn->aux,

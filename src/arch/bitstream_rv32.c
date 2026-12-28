@@ -1853,6 +1853,29 @@ static void emit_core(IPCore *core) {
         case OP_IRQ_DISABLE:
             emit32(rv32_csr_word(0x300u, 8u, 7u, 0));
             break;
+        case OP_SYSCALL: {
+            load_wire(core, 13u, n->in0);    /* a3 = syscall number */
+            load_wire(core, RV_A0, n->in1);  /* a0 = argument */
+            emit32(0x00000073u);             /* ecall */
+            store_wire(core, i, RV_A0);
+            break;
+        }
+        case OP_ENTER_USER: {
+            load_wire(core, RV_A0, n->in0);  /* entry */
+            load_wire(core, RV_A1, n->in1);  /* user sp */
+            emit32(rv32_csr_word(0x341u, RV_A0, 1, 0)); /* csrw mepc, a0 */
+            li32(RV_A2, 0x1800u);
+            emit32(rv32_csr_word(0x300u, RV_A2, 3, 0)); /* csrc mstatus, a2 */
+            li32(RV_A2, 0x80u);
+            emit32(rv32_csr_word(0x300u, RV_A2, 2, 0)); /* csrs mstatus, a2 */
+            li32(RV_A2, 0xFFFFFFFFu);
+            emit32(rv32_csr_word(0x3B0u, RV_A2, 1, 0)); /* pmpaddr0 */
+            li32(RV_A2, 0x1Fu);                         /* NAPOT, RWX */
+            emit32(rv32_csr_word(0x3A0u, RV_A2, 1, 0)); /* pmpcfg0 */
+            rv_mv(RV_SP, RV_A1);
+            emit32(0x30200073u);                        /* mret -> U-mode */
+            break;
+        }
         case OP_CTX_SWITCH: {
             /* Frame (56 bytes): [0]=resume pc, [4]=ra, [8..52]=s0..s11. */
             load_wire(core, RV_T1, n->in0);
