@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifndef CF_EMBED
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -3501,18 +3502,45 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 emit_tok(TOK_INT, 0, line, (int64_t)line);
                 continue;
             }
-            /* Build stamps: fixed 11-byte ("Mmm dd yyyy") and 8-byte
-             * ("hh:mm:ss") strings so the values are deterministic.  They are
+            /* Build stamps: deterministic strings derived from
+             * SOURCE_DATE_EPOCH (UTC) when set, else the epoch.  They are
              * ordinary string tokens; concat_string_tokens() later joins them
              * with adjacent literals. */
-            if (len == 8 && memcmp(st, "__DATE__", 8) == 0) {
-                uint32_t off = cf_c_store_text("Jan 01 1970", 12);
-                emit_tok(TOK_STR, 11, line, (int64_t)off);
-                continue;
-            }
-            if (len == 8 && memcmp(st, "__TIME__", 8) == 0) {
-                uint32_t off = cf_c_store_text("00:00:00", 9);
-                emit_tok(TOK_STR, 8, line, (int64_t)off);
+            if (len == 8 && (memcmp(st, "__DATE__", 8) == 0 || memcmp(st, "__TIME__", 8) == 0)) {
+                static const char *const kmon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+                unsigned long long epoch = 0;
+                const char *sde = getenv("SOURCE_DATE_EPOCH");
+                if (sde && *sde) {
+                    unsigned long long v = 0;
+                    int ok = 1;
+                    for (const char *q = sde; *q; q++) {
+                        if (*q < '0' || *q > '9') { ok = 0; break; }
+                        v = v * 10 + (unsigned long long)(*q - '0');
+                        if (v > 4102444800ULL) { ok = 0; break; }
+                    }
+                    if (ok) epoch = v;
+                }
+                time_t tt = (time_t)epoch;
+                struct tm tmv;
+                memset(&tmv, 0, sizeof(tmv));
+#ifdef _WIN32
+                gmtime_s(&tmv, &tt);
+#else
+                gmtime_r(&tt, &tmv);
+#endif
+                char buf[16];
+                if (st[2] == 'D') {
+                    snprintf(buf, sizeof(buf), "%s %02d %d",
+                             kmon[tmv.tm_mon % 12], tmv.tm_mday, tmv.tm_year + 1900);
+                    uint32_t off = cf_c_store_text(buf, strlen(buf) + 1);
+                    emit_tok(TOK_STR, 11, line, (int64_t)off);
+                } else {
+                    snprintf(buf, sizeof(buf), "%02d:%02d:%02d",
+                             tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+                    uint32_t off = cf_c_store_text(buf, strlen(buf) + 1);
+                    emit_tok(TOK_STR, 8, line, (int64_t)off);
+                }
                 continue;
             }
             if (len == 11 && memcmp(st, "__VERSION__", 11) == 0) {

@@ -6571,6 +6571,59 @@ static int run_gen_tasks(GenTask *tasks, const char **names, int n,
 #endif /* !_WIN32 */
 }
 
+/* Reproducible-build stamps (standard kbuild env vars):
+ *   KBUILD_BUILD_TIMESTAMP  verbatim UTS_VERSION date string
+ *   SOURCE_DATE_EPOCH       seconds since the epoch, formatted in UTC
+ *   KBUILD_BUILD_VERSION    numeric build counter (default 1, never incremented)
+ *   KBUILD_BUILD_USER/HOST  compile.h identity (defaults "cfabric"/"reproducible")
+ * With none of them set the kernel is pinned to the epoch, so repeated
+ * builds from the same tree are byte-identical. */
+static int repro_parse_epoch(unsigned long long *out) {
+    const char *s = getenv("SOURCE_DATE_EPOCH");
+    if (!s || !*s) return 0;
+    unsigned long long v = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        v = v * 10 + (unsigned long long)(*p - '0');
+        if (v > 4102444800ULL) return 0; /* year 2100 bound */
+    }
+    *out = v;
+    return 1;
+}
+
+static void repro_format_date(char *buf, size_t size) {
+    static const char *const wday[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const char *ts = getenv("KBUILD_BUILD_TIMESTAMP");
+    if (ts && *ts) {
+        snprintf(buf, size, "%s", ts);
+        return;
+    }
+    unsigned long long epoch = 0;
+    (void)repro_parse_epoch(&epoch);
+    time_t t = (time_t)epoch;
+    struct tm tmv;
+    memset(&tmv, 0, sizeof(tmv));
+#ifdef _WIN32
+    gmtime_s(&tmv, &t);
+#else
+    gmtime_r(&t, &tmv);
+#endif
+    snprintf(buf, size, "%s %s %2d %02d:%02d:%02d UTC %d",
+             wday[tmv.tm_wday % 7], mon[tmv.tm_mon % 12], tmv.tm_mday,
+             tmv.tm_hour, tmv.tm_min, tmv.tm_sec, tmv.tm_year + 1900);
+}
+
+static long repro_build_version(void) {
+    const char *bv = getenv("KBUILD_BUILD_VERSION");
+    if (bv && *bv) {
+        long v = strtol(bv, NULL, 10);
+        if (v > 0) return v;
+    }
+    return 1;
+}
+
 static int gen_kernel_headers(const char *srcdir, int jobs) {
     char error[512];
     (void)error;
@@ -6685,34 +6738,15 @@ static int gen_kernel_headers(const char *srcdir, int jobs) {
             free(krel.data);
         }
     }
-    /* utsversion.h + placeholder utsversion-tmp.h */
+    /* utsversion.h + placeholder utsversion-tmp.h (reproducible stamp) */
     {
-        long build_number = 0;
-        char vpath[CFPKG_PATH_MAX];
-        char *vdata = NULL;
-        size_t vlen = 0;
-        snprintf(vpath, sizeof(vpath), "%s/.version", srcdir);
-        if (cfpkg_read_file(vpath, &vdata, &vlen, error, sizeof(error)) == 0) {
-            build_number = strtol(vdata, NULL, 10);
-            free(vdata);
-        }
-        build_number++;
+        long build_number = repro_build_version();
         char numbuf[32];
         snprintf(numbuf, sizeof(numbuf), "%ld", build_number);
         if (write_generated(srcdir, ".version", (const unsigned char *)numbuf, strlen(numbuf)) != 0)
             return -1;
-        time_t now = time(NULL);
-        struct tm local_time;
-        char datebuf[64];
-#ifdef _WIN32
-        {
-            struct tm *lt_ = localtime(&now);
-            if (lt_) local_time = *lt_;
-        }
-#else
-        localtime_r(&now, &local_time);
-#endif
-        strftime(datebuf, sizeof(datebuf), "%a %b %e %H:%M:%S %Z %Y", &local_time);
+        char datebuf[128];
+        repro_format_date(datebuf, sizeof(datebuf));
         Buf out = {0};
         char line[512];
         snprintf(line, sizeof(line), "#define UTS_VERSION \"#%ld %s\"\n", build_number, datebuf);
@@ -6724,24 +6758,16 @@ static int gen_kernel_headers(const char *srcdir, int jobs) {
         free(out.data);
         if (rc != 0) return -1;
     }
-    /* compile.h */
+    /* compile.h (identity pinned for reproducibility; see repro_build_version) */
     {
-        const char *by = getenv("USER");
+        const char *by = getenv("KBUILD_BUILD_USER");
+        const char *host_env = getenv("KBUILD_BUILD_HOST");
         char host[256] = "";
         char line[CFPKG_PATH_MAX + 512];
         Buf out = {0};
-        if (!by || !*by) by = "unknown";
-#ifdef _WIN32
-        {
-            const char *cn_ = getenv("COMPUTERNAME");
-            if (cn_ && *cn_)
-                snprintf(host, sizeof(host), "%s", cn_);
-            else
-                snprintf(host, sizeof(host), "unknown");
-        }
-#else
-        if (gethostname(host, sizeof(host)) != 0) snprintf(host, sizeof(host), "unknown");
-#endif
+        if (!by || !*by) by = "cfabric";
+        if (!host_env || !*host_env) host_env = "reproducible";
+        snprintf(host, sizeof(host), "%s", host_env);
         snprintf(line, sizeof(line), "#define UTS_MACHINE\t\t\"x86_64\"\n");
         buf_puts(&out, line);
         snprintf(line, sizeof(line), "#define LINUX_COMPILE_BY\t\"%s\"\n", by);
