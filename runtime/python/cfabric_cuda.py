@@ -5,6 +5,11 @@ from threading import get_ident
 import weakref
 
 
+_GRAPH_API = ('cuStreamCreate', 'cuStreamDestroy_v2', 'cuStreamBeginCapture_v2',
+              'cuStreamEndCapture', 'cuGraphInstantiateWithFlags', 'cuGraphDestroy',
+              'cuGraphLaunch', 'cuGraphExecDestroy')
+
+
 def check(status):
     if status:
         raise RuntimeError(f'CUDA driver error {status}')
@@ -26,6 +31,11 @@ class Device:
         check(cu.cuDriverGetVersion(C.byref(version)))
         self.sm = 10*major.value + minor.value
         self.version = version.value
+
+    @property
+    def supports_graphs(self):
+        """Whether the driver exports all the entry points needed for replay."""
+        return all(hasattr(self.cu, name) for name in _GRAPH_API)
 
     def identity(self):
         """Use a stable identity even if the visible device order changes."""
@@ -135,13 +145,39 @@ class _Session:
         data.write(buf)
         return data
 
-    def prepare(self, kernels, buffers):
-        """Bind device buffers once and return a reusable synchronous launch function."""
-        return self.prepare_chain([(kernels, buffers)])
+    def _capture(self, record):
+        """Capture on a temporary stream and retain only the executable graph."""
+        cu = self.device.cu
+        stream, graph, executable = C.c_void_p(), C.c_void_p(), C.c_void_p()
+        with ExitStack() as setup:
+            check(cu.cuStreamCreate(C.byref(stream), 1))  # CU_STREAM_NON_BLOCKING
+            setup.callback(_release, cu.cuStreamDestroy_v2, stream)
+            check(cu.cuStreamBeginCapture_v2(stream, 1))  # CU_STREAM_CAPTURE_MODE_THREAD_LOCAL
+            try:
+                record(stream)
+            finally:
+                # End even a failed capture, preserving the original launch error.
+                status = cu.cuStreamEndCapture(stream, C.byref(graph))
+                if graph.value:
+                    setup.callback(_release, cu.cuGraphDestroy, graph)
+            check(status)
+            if not graph.value:
+                raise RuntimeError('CUDA capture returned no graph')
+            check(cu.cuGraphInstantiateWithFlags(C.byref(executable), graph, C.c_uint64(0)))
+            self.cleanup.callback(_release, cu.cuGraphExecDestroy, executable)
+        return executable
 
-    def prepare_chain(self, stages):
-        """Bind (kernels, buffers) stages sharing device storage, with one final sync."""
+    def prepare(self, kernels, buffers, *, graph=False):
+        """Bind device buffers once and return a reusable synchronous launch function."""
+        return self.prepare_chain([(kernels, buffers)], graph=graph)
+
+    def prepare_chain(self, stages, *, graph=False):
+        """Bind (kernels, buffers) stages, optionally capturing one full pass for replay."""
         self.check_active()
+        if type(graph) is not bool:
+            raise TypeError('graph must be a boolean')
+        if graph and not self.device.supports_graphs:
+            raise RuntimeError('CUDA driver lacks graph capture or replay support')
         cu = self.device.cu
         owners = {self}
         launches = []
@@ -172,14 +208,23 @@ class _Session:
         if not launches:
             raise ValueError('expected at least one CUDA kernel')
 
+        def enqueue(stream):
+            for fn, blocks, threads, params in launches:
+                check(cu.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, stream, params, None))
+
+        executable = self._capture(enqueue) if graph else None
+
         def launch(count=1):
             for owner in owners:
                 owner.check_active()
             if type(count) is not int or count < 1:
                 raise ValueError('expected a positive CUDA launch count')
+            # Use the same default stream as the input copies for both paths.
             for _ in range(count):
-                for fn, blocks, threads, params in launches:
-                    check(cu.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, None, params, None))
+                if executable is None:
+                    enqueue(None)
+                else:
+                    check(cu.cuGraphLaunch(executable, None))
             check(cu.cuCtxSynchronize())
 
         return launch

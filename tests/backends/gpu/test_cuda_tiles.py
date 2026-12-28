@@ -39,8 +39,18 @@ def mock_device():
     for fn in ('cuInit cuDeviceGet cuDeviceComputeCapability cuDriverGetVersion '
                'cuDevicePrimaryCtxRetain cuCtxPushCurrent_v2 cuCtxPopCurrent_v2 '
                'cuMemAlloc_v2 cuMemFree_v2 cuMemcpyHtoD_v2 cuMemcpyDtoH_v2 cuModuleLoadData '
-               'cuModuleUnload cuModuleGetFunction cuLaunchKernel cuCtxSynchronize').split():
+               'cuModuleUnload cuModuleGetFunction cuLaunchKernel cuCtxSynchronize '
+               'cuStreamDestroy_v2 cuStreamBeginCapture_v2 cuGraphDestroy cuGraphLaunch '
+               'cuGraphExecDestroy').split():
         getattr(cu, fn).return_value = 0
+
+    def handle(out, value):
+        C.cast(out, C.POINTER(C.c_void_p))[0] = value
+        return 0
+
+    cu.cuStreamCreate.side_effect = lambda out, flags: handle(out, 1)
+    cu.cuStreamEndCapture.side_effect = lambda stream, out: handle(out, 2)
+    cu.cuGraphInstantiateWithFlags.side_effect = lambda out, graph, flags: handle(out, 3)
     return Device(cu)
 
 
@@ -81,6 +91,62 @@ def session_lifetime():
     assert cu.cuMemFree_v2.call_count == cu.cuMemAlloc_v2.call_count == 6
     assert cu.cuModuleUnload.call_count == cu.cuModuleLoadData.call_count == 3
     assert cu.cuCtxPopCurrent_v2.call_count == cu.cuCtxPushCurrent_v2.call_count == 2
+
+
+def graph_lifetime():
+    test = TestCase()
+    steps = [('first', [(0, 0)], 1, 32), ('second', [(0, 0)], 2, 64)]
+    gpu = mock_device()
+    cu = gpu.cu
+    with gpu.session() as session:
+        x = session.empty(C.c_int*64)
+        launch = session.prepare(steps, [x], graph=True)
+        assert cu.cuLaunchKernel.call_count == 2
+        assert all(call.args[8].value == 1 for call in cu.cuLaunchKernel.call_args_list)
+        assert cu.cuGraphDestroy.call_args.args[0].value == 2
+        assert cu.cuStreamDestroy_v2.call_count == 1
+        cu.cuGraphLaunch.assert_not_called()
+        cu.cuGraphExecDestroy.assert_not_called()
+        with test.assertRaises(ValueError):
+            launch(0)
+        launch(3)
+        launch()
+        assert cu.cuLaunchKernel.call_count == 2
+        assert cu.cuGraphLaunch.call_count == 4 and cu.cuCtxSynchronize.call_count == 2
+        assert all(call.args[0].value == 3 and call.args[1] is None
+                   for call in cu.cuGraphLaunch.call_args_list)
+    calls = [call[0] for call in cu.mock_calls]
+    assert calls.index('cuGraphExecDestroy') < calls.index('cuModuleUnload')
+    with test.assertRaisesRegex(RuntimeError, 'closed'):
+        launch()
+
+    # End invalidated captures, preserving the original launch failure.
+    for failure in ('cuLaunchKernel', 'cuStreamEndCapture', 'cuGraphInstantiateWithFlags'):
+        gpu = mock_device()
+        cu = gpu.cu
+        if failure != 'cuGraphInstantiateWithFlags':
+            cu.cuStreamEndCapture.side_effect = None
+            cu.cuStreamEndCapture.return_value = 901
+        getattr(cu, failure).side_effect = [0, 42] if failure == 'cuLaunchKernel' else [42]
+        with test.assertRaisesRegex(RuntimeError, 'driver error 42'):
+            with gpu.session() as session:
+                session.prepare(steps, [session.empty(C.c_int*64)], graph=True)
+        assert cu.cuStreamEndCapture.call_count == cu.cuStreamDestroy_v2.call_count == 1
+        assert cu.cuGraphDestroy.call_count == int(failure == 'cuGraphInstantiateWithFlags')
+        assert cu.cuModuleUnload.call_count == 2 and cu.cuMemFree_v2.call_count == 3
+        cu.cuGraphExecDestroy.assert_not_called()
+        cu.cuGraphLaunch.assert_not_called()
+
+    gpu = mock_device()
+    del gpu.cu.cuGraphLaunch
+    assert not gpu.supports_graphs
+    with gpu.session() as session:
+        with test.assertRaisesRegex(RuntimeError, 'lacks graph'):
+            session.prepare(steps, [], graph=True)
+        with test.assertRaisesRegex(TypeError, 'boolean'):
+            session.prepare(steps, [], graph='yes')
+        gpu.cu.cuModuleLoadData.assert_not_called()
+        session.prepare(steps, [session.empty(C.c_int*64)])()
 
 
 def resident_transfers():
@@ -201,12 +267,17 @@ def launch_sequence(tmp, gpu):
         x = session.empty(type(data))
         temp = session.empty(type(scratch))
         # Stage two sees the same allocation in a different argument position.
-        launch = session.prepare_chain([([steps[0]], [x, temp]),
-                                        ([(double, [(0, 4), (1, 0)], 2, 32)], [temp, x])])
-        for offset in (10, -20):
-            x.write((C.c_int*64)(*(i+offset for i in range(64))))
-            launch(2)
-            assert list(x.read(data)) == [4*(i+offset)+6 for i in range(64)]
+        stages = [([steps[0]], [x, temp]),
+                  ([(double, [(0, 4), (1, 0)], 2, 32)], [temp, x])]
+        for graph in (False, True) if gpu.supports_graphs else (False,):
+            x.write(data)
+            before = bytes(data)
+            launch = session.prepare_chain(stages, graph=graph)
+            assert bytes(x.read(data)) == before  # Capture alone must not execute a pass.
+            for offset in (10, -20):
+                x.write((C.c_int*64)(*(i+offset for i in range(64))))
+                launch(2)
+                assert list(x.read(data)) == [4*(i+offset)+6 for i in range(64)]
 
 
 def blackwell(tmp, gpu):
@@ -681,6 +752,7 @@ def verification(tmp, gpu):
 
 def test_cuda_tiles():
     session_lifetime()
+    graph_lifetime()
     resident_transfers()
     chain_transfers()
     try:
