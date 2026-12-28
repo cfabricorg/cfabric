@@ -176,6 +176,34 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,551 of 2,598 executed files (98.19%)** on macOS ARM64.
+The full run used eight workers and a 180-second timeout. There were
+47 failures, no timeouts and 114 unchanged skips. Including skips,
+2,551 of 2,712 discovered files passed (94.06%).
+
+Comparing `build/v-repair14.jsonl` with `build/v-repair13.jsonl` by path
+confirmed all 2,546 previous passes. Five more files now pass.
+
+- `c_enums/symbolic_c_enums_test.c.v` covers C headers from the entry
+  module, enum backing widths and imported compile-time functions.
+- `defer/defer_in_comptime_if_expr_and_fn_var_test.v` passes result values
+  through a generic block with deferred work.
+- `module_test.v` reads private constants from a test file, as permitted
+  by V's type checker. Ordinary source files still enforce visibility.
+- `multi_return_boxed_container_slot_test.v` forwards a map of interface
+  values through a tuple with a different interface type.
+- `translated_c_string_fixed_char_array_struct_init_test.v` checks exact
+  fits, zero padding and embedded NULs in fixed character arrays.
+
+Two remaining failures now reach later stages. Global fixed-array pointer
+inference handles multi-statement unsafe blocks. Indexing a chained alias
+still fails at line 255 of `pointers/global_fixed_array_pointer_init_test.v`.
+The Sokol headers now compile as Objective-C with ARC, but
+`fixed_array_update_c_struct_alias_test.v` still encounters an unsupported
+by-value C return type, `C.sg_trace_hooks`.
+
+#### Earlier run after shared map and recursive generic fixes
+
 CFabric passed **2,546 of 2,598 executed files (98.00%)** on macOS ARM64.
 The full run used eight workers and a 180-second timeout. There were
 52 failures, no timeouts and 114 unchanged skips. Including skips,
