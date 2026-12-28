@@ -627,6 +627,56 @@ cc -O2 -DPROJECT_CUDA -DPROJECT_FIXED_COLS=2048 -Iinclude bench/chapel_project.c
 /tmp/project-fixed /tmp/fixed.ptx
 ```
 
+### Tuning a vector projection on a CUDA device
+
+The [CUDA adapter](../examples/chapel/project_cuda.py) tunes the dense
+`project.chpl` export for the selected GPU. Run it on a machine with
+the CUDA driver and a built `cfabric` executable. The default compiler
+schedule remains unchanged. Tuning is an explicit host operation.
+
+```sh
+python3 examples/chapel/project_cuda.py --device 0 --rows 16384 --cols 8 \
+  --weights BF16 --cache-dir "$HOME/.cfabric-chapel" -o /tmp/project.ptx
+```
+
+The command writes the winning PTX and prints JSON with the schedule,
+block count, threads per block, all six median times in microseconds and
+whether the tuning profile was reused. Launch the PTX with those grid
+dimensions and the usual `x, w, y, rows, cols` argument slots. Both
+`--features` and `--weights` accept `FP32` (default), `BF16` and `FP16`.
+Rows and columns must be positive and fit in `int(32)`.
+
+The Python API also accepts flat ctypes arrays. Pack BF16 and FP16
+inputs as raw `c_uint16` bits. The callable copies the arrays to the
+device and returns a host FP32 array.
+
+```python
+import ctypes as C
+from examples.chapel.project_cuda import compile_projection
+
+project = compile_projection(2, 3)
+x = (C.c_float * 3)(1, 2, 3)
+w = (C.c_float * 6)(1, 0, 0, 0, 1, 1)
+assert list(project(x, w)) == [1, 5]
+```
+
+On first use the adapter tries one thread and one warp per row with
+64, 128 and 256 threads per block. It rotates the order over seven
+trials and checks every output against exact integral dot products.
+The fastest median wins. Each sample times a batch of 64 launches by
+default, including one synchronization. Warmup, transfers, allocation
+and driver compilation are outside the timed interval. The two
+reductions may round general floating-point inputs differently.
+
+The default cache is `$XDG_CACHE_HOME/cfabric/chapel` or
+`~/.cache/cfabric/chapel`. Compiled kernels live in `ptx/`. The
+`profiles/` directory holds measurements keyed by GPU UUID, compute
+capability, driver API version, shape, formats, timing settings and
+both PTX digests. A hit checks the generated code and reuses the
+measurements without launching any probes. Use `--retune` or
+`retune=True` to replace a profile after a successful run. Changes in
+clock settings or competing workloads can affect the measurements.
+
 ### Short vector projections on Thor
 
 For automatic CUDA selection, compile the ordinary vector projection once.

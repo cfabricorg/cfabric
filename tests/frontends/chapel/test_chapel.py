@@ -608,6 +608,70 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 subprocess.run([binary], check=True, timeout=10)
 
+    def test_cuda_tuning_profiles(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        # Exercise selection and persistent invalidation without a CUDA device.
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner.subprocess, "check_output") as compile_ptx, \
+                mock.patch.object(tuner, "measure_projections") as measure:
+            identity = dict(name="test", uuid="first", sm=90, driver=12000)
+            device.return_value.identity.return_value = identity
+            compile_ptx.side_effect = lambda cmd, **kw: cmd[-2]
+            times = {f"{s}-{t}": [9000]*7 for s in tuner.LANES for t in tuner.THREADS}
+            times["warp-64"] = [8000]*6 + [1000000]
+            measure.return_value = times
+            def tune(rows=65, cols=13, **kwargs):
+                return tuner.compile_projection(rows, cols, cache_dir=d, repeats=2, **kwargs)
+            first = tune(device=2)
+            device.assert_called_once_with(ordinal=2)
+            self.assertFalse(first.cached)
+            self.assertEqual((first.schedule, first.threads, first.blocks), ("warp", 64, 33))
+            self.assertEqual(first.ptx, "--gpu-schedule=warp")
+            self.assertEqual(first.median_us["warp-64"], 4)
+            self.assertTrue(tune().cached)
+            measure.assert_called_once()
+            profile, = (Path(d)/"profiles").iterdir()
+            profile.write_text("{truncated")
+            self.assertFalse(tune().cached)
+            self.assertTrue(tune().cached)
+            for args in (dict(rows=64), dict(cols=14), dict(features="FP16"), dict(weights="BF16")):
+                self.assertFalse(tune(**args).cached)
+            identity["uuid"] = "second"
+            self.assertFalse(tune().cached)
+            identity["driver"] += 1
+            self.assertFalse(tune().cached)
+            compile_ptx.side_effect = lambda cmd, **kw: cmd[-2] + " changed"
+            self.assertFalse(tune().cached)
+            times["thread-256"] = [1000]*7
+            self.assertEqual(tune().schedule, "warp")
+            refreshed = tune(retune=True)
+            self.assertEqual((refreshed.schedule, refreshed.blocks), ("thread", 1))
+            self.assertEqual(tune().schedule, "thread")
+            with self.assertRaises(TypeError):
+                refreshed([], [])
+            with self.assertRaises(ValueError):
+                tune(cols=0)
+
+    def test_cuda_tuning_rejects_bad_results(self):
+        with mock.patch.object(sys, "path", [str(EXAMPLES), *sys.path]):
+            import project_cuda as tuner
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tuner, "Device") as device, \
+                mock.patch.object(tuner.subprocess, "check_output", return_value="ptx"):
+            device.return_value.identity.return_value = {"uuid": "test"}
+            args = dict(rows=3, cols=4, repeats=1, cache_dir=d)
+            times = {f"{s}-{t}": [1000]*7 for s in tuner.LANES for t in tuner.THREADS}
+            with mock.patch.object(tuner, "measure_projections", return_value=times):
+                tuner.compile_projection(**args)
+            # This fake launcher leaves the output untouched. A failed
+            # refresh must not replace the previously verified timings.
+            with self.assertRaisesRegex(RuntimeError, "incorrect"):
+                tuner.compile_projection(**args, retune=True)
+            self.assertTrue(tuner.compile_projection(**args).cached)
+            with self.assertRaisesRegex(RuntimeError, "incorrect"):
+                tuner.compile_projection(**args, weights="FP16")
+            self.assertEqual(len(list((Path(d)/"profiles").iterdir())), 1)
+
     def test_mlx_config_arguments(self):
         # Use the real compiler on non-Apple hosts, stopping at MLX registration.
         spec = importlib.util.spec_from_file_location("cfabric_mlx", ROOT / "runtime/python/cfabric_mlx.py")

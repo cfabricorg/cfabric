@@ -10,8 +10,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
-sys.path.insert(0, str(ROOT/'runtime/python'))
+sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device, check
+from project_cuda import compile_projection
 
 
 def compile_ptx(path, source, *flags):
@@ -150,6 +151,27 @@ def chapel_schedule(tmp, gpu):
                 assert list(y) == [expected]*rows, (fmt, cols, threads, list(y)[:4])
     if gpu:
         print('Chapel automatic CUDA schedules, cutoffs and partial warps passed')
+
+
+def chapel_tuning(tmp, gpu):
+    if not gpu:
+        return
+    for cols, features, weights in [(7, 'FP32', 'BF16'), (37, 'FP16', 'FP32'), (65, 'BF16', 'FP16')]:
+        rows = 131
+        args = dict(rows=rows, cols=cols, features=features, weights=weights,
+                    cache_dir=tmp/'tuning', repeats=2)
+        first = compile_projection(**args)
+        assert not first.cached and len(first.median_us) == 6
+        assert first.median_us[f'{first.schedule}-{first.threads}'] == min(first.median_us.values())
+        hit = compile_projection(**args)
+        assert hit.cached and hit.gpu.ctx is None and hit.ptx == first.ptx
+        assert (hit.threads, hit.blocks) == (first.threads, first.blocks)
+        # Exercise the selected PTX with different data from the timing set.
+        one = {'FP32': 1., 'FP16': 0x3c00, 'BF16': 0x3f80}
+        x = ((C.c_float if features == 'FP32' else C.c_uint16)*cols)(*([one[features]]*cols))
+        w = ((C.c_float if weights == 'FP32' else C.c_uint16)*(rows*cols))(*([one[weights]]*(rows*cols)))
+        assert list(hit(x, w)) == [cols]*rows
+    print('Chapel device-specific tuning, cached launches and format checks passed')
 
 
 def chapel_matrix(tmp, gpu):
@@ -369,6 +391,7 @@ def test_cuda_tiles():
         nvfp4_matrix(Path(d), gpu)
         chapel_formats(Path(d), gpu)
         chapel_schedule(Path(d), gpu)
+        chapel_tuning(Path(d), gpu)
         chapel_matrix(Path(d), gpu)
     if gpu:
         check(cu.cuCtxGetCurrent(C.byref(after)))

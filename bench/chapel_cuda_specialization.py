@@ -1,60 +1,24 @@
 #!/usr/bin/env python3
 """Time and verify dynamic, fixed and fully unrolled Chapel vector projections."""
 import argparse
-import ctypes as C
 from pathlib import Path
 import statistics
-import struct
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'tests/backends/gpu')]
+sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'tests/backends/gpu'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device
+from project_cuda import TRIALS, measure_projections
 from test_cuda_tiles import compile_ptx
 
 SOURCE = ROOT/'examples/chapel/project.chpl'
-TRIALS = 7
-
-
-def inputs(rows, cols, fmt):
-    # All products and partial sums fit exactly in FP32, in any addition order.
-    x = (C.c_float * cols)(*(i % 7 - 3 for i in range(cols)))
-    tile = [(i*13 + i//cols*3) % 17 - 8 for i in range(16*cols)]
-    if fmt == 'BF16':
-        bits = b''.join(struct.pack('<f', v)[2:] for v in tile)
-    else:
-        bits = struct.pack('<' + str(len(tile)) + ('f' if fmt == 'FP32' else 'e'), *tile)
-    copies = (rows+15)//16
-    w = C.create_string_buffer((bits*copies)[:rows*len(bits)//16])
-    ref = [sum(x[i]*tile[r*cols+i] for i in range(cols)) for r in range(16)]
-    return x, w, (struct.pack('<16f', *ref)*copies)[:rows*4]
 
 
 def compare(gpu, rows, cols, fmt, repeats, cases):
-    x, w, expected = inputs(rows, cols, fmt)
-    y = (C.c_float * rows)()
-    slots = [(0, 0), (1, 0), (2, 0), rows, cols]
-    samples = {(name, threads): [] for name, _, threads, _ in cases}
-
-    def measure(launch):
-        launch(repeats)
-        start = time.perf_counter_ns()
-        launch(repeats)
-        elapsed = time.perf_counter_ns() - start
-        samples[name, threads].append(round(elapsed / repeats / 1000, 3))
-
-    for trial in range(TRIALS):
-        shift = trial % len(cases)
-        for name, ptx, threads, lanes in cases[shift:] + cases[:shift]:
-            C.memset(y, 255, C.sizeof(y))
-            blocks = (rows*lanes + threads-1)//threads
-            gpu.run(ptx, [x, w, y], slots, blocks, threads, measure, [2])
-            if bytes(y) != expected:
-                raise RuntimeError(f'{name} mismatch at {rows}x{cols}, {fmt}, {threads} threads')
+    samples = measure_projections(gpu, cases, rows, cols, 'FP32', fmt, repeats)
     for name, ptx, threads, lanes in cases:
-        times = samples[name, threads]
+        times = [round(t / repeats / 1000, 3) for t in samples[f'{name}-{threads}']]
         print(rows, cols, fmt, name, threads, lanes, len(ptx), repeats,
               statistics.median(times), *times, sep=',', flush=True)
 
