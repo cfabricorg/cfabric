@@ -67,8 +67,19 @@ static VValue sql_execute(VParser *p, VValue db, VSqlQuery *query, VValue params
     return invoke(p, OP_CORE_CALL, id, fn->result, args, fn->param_count);
 }
 
+static bool sql_time(VParser *p, VType type) {
+    if (!comptime_struct_type(type)) return false;
+    const VRecord *r = record_of(type);
+    return r->module < p->program->module_count && !strcmp(r->name, "Time") &&
+           cf_str_eq(p->program->modules[r->module].name, CF_STR_LIT("time"));
+}
+
 static VValue sql_text(VParser *p, VValue value, int at) {
     value.type = underlying(value.type);
+    if (sql_time(p, value.type)) {
+        int unix_method = find_method(p, value, (VToken){CF_STR_LIT("unix"), V_NAME, at}, true);
+        value = invoke_function(p, unix_method, &value, at);
+    }
     if (value.type == VT_STRING) return value;
     if (!integer_width(value.type) && !floating(value.type)) cf_die(at, "V: unsupported SQL parameter type '%s'", type_name(value.type));
     return interpolated_value(p, value, at);
@@ -78,7 +89,91 @@ static VType sql_column_type(VType type) {
     return option_type(type) ? record_of(type)->fields[0].type : type;
 }
 
-static VValue sql_rows(VParser *p, VValue rows, VType type, uint32_t columns, int at) {
+typedef struct {
+    VValue db, result;
+    uint32_t done;
+    int at;
+} VSqlContext;
+
+static VValue sql_run(VParser *p, VSqlContext *ctx, VSqlQuery *query, VValue params) {
+    VValue response = sql_execute(p, ctx->db, query, params);
+    VValue error = load_field(p, response, &result_error_field);
+    store_field(p, ctx->result, &result_error_field, error);
+    branch(p, OP_BRNZ, error.wire, ctx->done);
+    return load_result_payload(p, response);
+}
+
+static const VField *sql_primary(const VRecord *record, int at) {
+    for (uint32_t i = 0; i < record->field_count; i++)
+        if (sql_attribute(record->fields[i].attributes, CF_STR_LIT("primary"))) return &record->fields[i];
+    cf_die(at, "V: SQL relation requires a primary key on %s", record->name);
+}
+
+typedef struct {
+    VType type;
+    const VField *key;
+    bool inverse;
+} VSqlRelation;
+
+/* A reference to a child primary key is stored on the parent. A child
+ * foreign key instead points back to the parent, including []Child. */
+static VSqlRelation sql_relation(VParser *p, const VField *field, int at) {
+    bool many = array_type(field->type);
+    VType type = many ? array_of(field->type).element : field->type;
+    if (!comptime_struct_type(type)) return (VSqlRelation){0};
+    const VRecord *record = record_of(type);
+    const VFieldAttribute *fk = sql_attribute(field->attributes, CF_STR_LIT("fkey"));
+    if (!fk && !many && sql_time(p, type)) return (VSqlRelation){0};
+    const VField *key;
+    if (fk) {
+        if (fk->argument.kind != V_STRING && fk->argument.kind != V_RAWSTRING)
+            cf_die(at, "V: SQL foreign key requires a field name string");
+        uint32_t name = store_v_literal(fk->argument);
+        int index = field_index(record, cf_str_cstr(g_cf.str_pool + name));
+        if (index < 0) cf_die(at, "V: unknown SQL foreign key on %s", record->name);
+        key = &record->fields[index];
+    } else {
+        if (many) cf_die(at, "V: SQL array relation requires fkey");
+        key = sql_primary(record, at);
+    }
+    return (VSqlRelation){type, key, many || !sql_attribute(key->attributes, CF_STR_LIT("primary"))};
+}
+
+static uint32_t sql_columns(VParser *p, VSqlQuery *q, const VRecord *record, bool create, bool select) {
+    int at = q->at;
+    uint32_t columns = 0;
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        const VField *f = &record->fields[i];
+        VSqlRelation rel = sql_relation(p, f, at);
+        if (rel.inverse) continue;
+        VType scalar = underlying(rel.key ? rel.key->type : sql_column_type(f->type));
+        if (sql_time(p, scalar)) scalar = VT_I64;
+        bool text = scalar == VT_STRING;
+        bool real = floating(scalar);
+        if (!text && !real && !integer_width(scalar))
+            cf_die(at, "V: unsupported SQL field '%.*s'", CF_STR_FMT(f->name));
+        if (columns++) sql_append(q, ", ");
+        sql_identifier(q, f->name, f->attributes, CF_STR_LIT("sql"));
+        if (option_type(f->type)) {
+            if (select) {
+                sql_append(q, ", ");
+                sql_identifier(q, f->name, f->attributes, CF_STR_LIT("sql"));
+                sql_append(q, " IS NOT NULL");
+            }
+            if (!create) columns++;
+        }
+        if (create) {
+            sql_append(q, text ? " TEXT" : real ? " REAL" : " INTEGER");
+            /* INTEGER PRIMARY KEY already assigns SQLite row ids. */
+            if (sql_attribute(f->attributes, CF_STR_LIT("primary"))) sql_append(q, " PRIMARY KEY");
+        }
+    }
+    return columns;
+}
+
+static VValue sql_rows(VParser *p, VSqlContext *ctx, VValue rows, VType type, uint32_t columns) {
+    int at = ctx->at;
+    enter(p);
     const VRecord *record = record_of(type);
     VType row = array_of(rows.type).element;
     int vals = record_type(row) ? field_index(record_of(row), CF_STR_LIT("vals")) : -1;
@@ -100,9 +195,18 @@ static VValue sql_rows(VParser *p, VValue rows, VType type, uint32_t columns, in
     uint32_t column = 0;
     for (uint32_t k = 0; k < record->field_count; k++) {
         const VField *field = &record->fields[k];
+        VSqlRelation rel = sql_relation(p, field, at);
+        if (rel.inverse) continue;
+        if (rel.key) { column++; continue; }
         VType scalar = sql_column_type(field->type);
         VValue item = load_element(p, values, constant(p, VT_INT, column++));
-        if (floating(underlying(scalar))) {
+        if (sql_time(p, scalar)) {
+            int id = find_function(p, record_of(scalar)->module, CF_STR_LIT("unix"), VT_VOID);
+            if (id < 0) cf_die(at, "V: missing time.unix");
+            item.type = VT_POINTER;
+            item = native_call(p, "atoll", VT_I64, &item, 1, 1);
+            item = invoke_function(p, id, &item, at);
+        } else if (floating(underlying(scalar))) {
             item.type = VT_POINTER;
             item = native_call(p, "atof", VT_F64, &item, 1, 1);
             item = coerce(p, underlying(scalar), item, at, true);
@@ -123,10 +227,154 @@ static VValue sql_rows(VParser *p, VValue rows, VType type, uint32_t columns, in
         }
         store_field(p, dest, field, item);
     }
+    /* Resolve relations only after all parent keys have been read. */
+    column = 0;
+    for (uint32_t k = 0; k < record->field_count; k++) {
+        const VField *field = &record->fields[k];
+        VSqlRelation rel = sql_relation(p, field, at);
+        if (!rel.key) {
+            column += option_type(field->type) ? 2 : 1;
+            continue;
+        }
+        VValue key = rel.inverse ? sql_text(p, load_field(p, dest, sql_primary(record, at)), at)
+                                 : load_element(p, values, constant(p, VT_INT, column++));
+        const VRecord *child = record_of(rel.type);
+        VSqlQuery q = {.at = at};
+        sql_append(&q, "SELECT ");
+        uint32_t count = sql_columns(p, &q, child, false, true);
+        sql_append(&q, " FROM ");
+        sql_identifier(&q, cf_str_cstr(child->name), child->attributes, CF_STR_LIT("table"));
+        sql_append(&q, " WHERE ");
+        sql_identifier(&q, rel.key->name, rel.key->attributes, CF_STR_LIT("sql"));
+        sql_append(&q, " = ?");
+        bool many = array_type(field->type);
+        if (!many) sql_append(&q, " LIMIT 1");
+        VValue params = reserve_array_literal(p, array_tag(VT_STRING, 0, at), 1);
+        store_array_literal_element(p, params, 0, key);
+        VValue matches = sql_run(p, ctx, &q, params);
+        VValue related = sql_rows(p, ctx, matches, rel.type, count);
+        if (many) store_field(p, dest, field, related);
+        else {
+            uint32_t empty = label(p);
+            store_field(p, dest, field, default_value(p, rel.type));
+            branch(p, OP_BRZ, array_length(p, related).wire, empty);
+            store_field(p, dest, field, load_element(p, related, constant(p, VT_INT, 0)));
+            mark(p, empty);
+        }
+    }
     write_slot(p, index, int_op(p, OP_ADD, i, constant(p, VT_INT, 1)));
     jump(p, loop);
     mark(p, done);
+    p->depth--;
     return output;
+}
+
+static void sql_affected(VParser *p, VSqlContext *ctx) {
+    int at = ctx->at;
+    VValue db = ctx->db;
+    VToken changes = {CF_STR_LIT("get_affected_rows_count"), V_NAME, at};
+    int id = find_method(p, db, changes, true);
+    if (functions[id].param_count != 1 || functions[id].result != VT_INT)
+        cf_die(at, "V: expected SQLite row count method");
+    store_result_payload(p, ctx->result, invoke(p, OP_CORE_CALL, id, VT_INT, &db, 1));
+}
+
+static VValue sql_insert(VParser *p, VSqlContext *ctx, VValue object, const VField *foreign, VValue parent_key, bool root) {
+    enter(p);
+    int at = ctx->at;
+    bool bulk = array_type(object.type);
+    VType type = bulk ? array_of(object.type).element : object.type;
+    const VRecord *record = record_of(type);
+    VSqlQuery query = {.at = at};
+    sql_append(&query, "INSERT INTO ");
+    sql_identifier(&query, cf_str_cstr(record->name), record->attributes, CF_STR_LIT("table"));
+    sql_append(&query, " (");
+    uint32_t columns = sql_columns(p, &query, record, false, false);
+    VValue params;
+    if (!columns) cf_die(at, "V: insert requires a stored column");
+    sql_append(&query, ") VALUES (");
+    VType strings = array_tag(VT_STRING, 0, at);
+    uint16_t index = 0;
+    uint32_t loop = 0, end = 0;
+    VValue batch = {0}, irow = {0};
+    if (bulk) {
+        p->array_scope_used = true;
+        VValue n = array_length(p, object);
+        batch = allocate_array(p, array_tag(strings, 0, at), n, n, p->array_scope);
+        index = slot(p);
+        write_slot(p, index, constant(p, VT_INT, 0));
+        loop = label(p);
+        end = label(p);
+        mark(p, loop);
+        irow = read_slot(p, VT_INT, index);
+        branch(p, OP_BRZ, compare(p, CC_LT, irow, n).wire, end);
+        object = load_element(p, object, irow);
+        VValue size = constant(p, VT_INT, columns);
+        params = allocate_array(p, strings, size, size, p->array_scope);
+    } else params = reserve_array_literal(p, strings, columns);
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        const VField *f = &record->fields[i];
+        VSqlRelation rel = sql_relation(p, f, at);
+        if (rel.inverse) continue;
+        const VFieldAttribute *sql = sql_attribute(f->attributes, CF_STR_LIT("sql"));
+        bool serial = sql && cf_str_eq(sql->argument.text, CF_STR_LIT("serial"));
+        if (k) sql_append(&query, ", ");
+        VValue item = f == foreign ? parent_key : load_field(p, object, f);
+        if (rel.key) item = sql_insert(p, ctx, item, NULL, (VValue){0}, false);
+        if (option_type(f->type)) {
+            sql_append(&query, "CASE WHEN ? = '1' THEN ? ELSE NULL END");
+            VValue present = load_field(p, item, &sum_tag_field);
+            store_array_literal_element(p, params, k++, sql_text(p, present, at));
+            uint32_t absent = label(p), finish = label(p);
+            branch(p, OP_BRZ, present.wire, absent);
+            store_array_literal_element(p, params, k, sql_text(p, load_option_payload(p, item), at));
+            jump(p, finish);
+            mark(p, absent);
+            store_array_literal_element(p, params, k++, string_constant(p, ""));
+            mark(p, finish);
+        } else {
+            sql_append(&query, serial ? "NULLIF(?, '0')" : "?");
+            store_array_literal_element(p, params, k++, sql_text(p, item, at));
+        }
+    }
+    if (bulk) {
+        store_field(p, element_address(p, batch, irow), &(VField){.type = strings}, params);
+        write_slot(p, index, int_op(p, OP_ADD, irow, constant(p, VT_INT, 1)));
+        jump(p, loop);
+        mark(p, end);
+        params = batch;
+    }
+    sql_append(&query, ")");
+    sql_run(p, ctx, &query, params);
+    if (root) sql_affected(p, ctx);
+    VValue key = {0};
+    bool need_key = !root && !foreign;
+    for (uint32_t j = 0; j < record->field_count && !need_key; j++)
+        need_key = sql_relation(p, &record->fields[j], at).inverse;
+    if (!need_key) {
+        p->depth--;
+        return key;
+    }
+    for (uint32_t j = 0; j < record->field_count; j++) {
+        const VField *field = &record->fields[j];
+        if (!sql_attribute(field->attributes, CF_STR_LIT("primary"))) continue;
+        const VFieldAttribute *sql = sql_attribute(field->attributes, CF_STR_LIT("sql"));
+        if (sql && cf_str_eq(sql->argument.text, CF_STR_LIT("serial"))) {
+            int id = find_method(p, ctx->db, (VToken){CF_STR_LIT("last_insert_rowid"), V_NAME, at}, true);
+            key = invoke_function(p, id, &ctx->db, at);
+        } else if (!bulk) key = load_field(p, object, field);
+        break;
+    }
+    for (uint32_t j = 0; j < record->field_count; j++) {
+        const VField *field = &record->fields[j];
+        VSqlRelation rel = sql_relation(p, field, at);
+        if (!rel.inverse) continue;
+        if (bulk || !key.type) cf_die(at, "V: child inserts need a parent row with a primary key");
+        sql_insert(p, ctx, load_field(p, object, field), rel.key, key, false);
+    }
+    p->depth--;
+    return key;
 }
 
 static bool sql_start(VParser *p) {
@@ -165,7 +413,10 @@ static VSqlOperand sql_operand(VParser *p, VType type, int *source, int at) {
             }
         }
     }
-    return (VSqlOperand){.value = sql_text(p, typed_expression(p, 1, type), at)};
+    VValue value = typed_expression(p, 1, type);
+    if (comptime_struct_type(value.type) && !sql_time(p, value.type))
+        value = load_field(p, value, sql_primary(record_of(value.type), at));
+    return (VSqlOperand){.value = sql_text(p, value, at)};
 }
 
 static VValue sql_update(VParser *p, VSqlQuery *q, const VRecord *record) {
@@ -265,35 +516,11 @@ static VValue sql_expression(VParser *p) {
         else if (select) cf_die(at, "V: select must be the only query in its block");
         sql_append(&query, select ? "SELECT " : create ? "CREATE TABLE " : drop ? "DROP TABLE " :
                    update ? "UPDATE " : "INSERT INTO ");
-        if (!select) {
+        if (!select && !insert) {
             sql_identifier(&query, cf_str_cstr(record->name), record->attributes, CF_STR_LIT("table"));
-            if (insert || create) sql_append(&query, " (");
+            if (create) sql_append(&query, " (");
         }
-        uint32_t columns = 0;
-        for (uint32_t i = 0; !drop && !update && i < record->field_count; i++) {
-            const VField *f = &record->fields[i];
-            if (create && array_type(f->type) && sql_attribute(f->attributes, CF_STR_LIT("fkey"))) continue;
-            VType scalar = underlying(sql_column_type(f->type));
-            bool text = scalar == VT_STRING;
-            bool real = floating(scalar);
-            if (!text && !real && !integer_width(scalar))
-                cf_die(at, "V: unsupported SQL field '%.*s'", CF_STR_FMT(f->name));
-            if (columns++) sql_append(&query, ", ");
-            sql_identifier(&query, f->name, f->attributes, CF_STR_LIT("sql"));
-            if (option_type(f->type)) {
-                if (select) {
-                    sql_append(&query, ", ");
-                    sql_identifier(&query, f->name, f->attributes, CF_STR_LIT("sql"));
-                    sql_append(&query, " IS NOT NULL");
-                }
-                if (!create) columns++;
-            }
-            if (create) {
-                sql_append(&query, text ? " TEXT" : real ? " REAL" : " INTEGER");
-                /* INTEGER PRIMARY KEY already assigns SQLite row ids. */
-                if (sql_attribute(f->attributes, CF_STR_LIT("primary"))) sql_append(&query, " PRIMARY KEY");
-            }
-        }
+        uint32_t columns = drop || update || insert ? 0 : sql_columns(p, &query, record, create, select);
         if (update) params = sql_update(p, &query, record);
         else if (select) {
             sql_append(&query, " FROM ");
@@ -331,72 +558,18 @@ static VValue sql_expression(VParser *p) {
                 store_array_literal_element(p, args, params.type ? 1 : 0, sql_text(p, limit, at));
                 params = args;
             }
-        } else if (insert) {
-            if (!columns) cf_die(at, "V: insert requires a stored column");
-            sql_append(&query, ") VALUES (");
-            VType strings = array_tag(VT_STRING, 0, at);
-            uint16_t index = 0;
-            uint32_t loop = 0, end = 0;
-            VValue batch = {0}, irow = {0};
-            if (bulk) {
-                p->array_scope_used = true;
-                VValue n = array_length(p, object);
-                batch = allocate_array(p, array_tag(strings, 0, at), n, n, p->array_scope);
-                index = slot(p);
-                write_slot(p, index, constant(p, VT_INT, 0));
-                loop = label(p);
-                end = label(p);
-                mark(p, loop);
-                irow = read_slot(p, VT_INT, index);
-                branch(p, OP_BRZ, compare(p, CC_LT, irow, n).wire, end);
-                object = load_element(p, object, irow);
-                VValue size = constant(p, VT_INT, columns);
-                params = allocate_array(p, strings, size, size, p->array_scope);
-            } else params = reserve_array_literal(p, strings, columns);
-            uint32_t k = 0;
-            for (uint32_t i = 0; i < record->field_count; i++) {
-                const VField *f = &record->fields[i];
-                const VFieldAttribute *sql = sql_attribute(f->attributes, CF_STR_LIT("sql"));
-                bool serial = sql && cf_str_eq(sql->argument.text, CF_STR_LIT("serial"));
-                if (k) sql_append(&query, ", ");
-                VValue item = load_field(p, object, f);
-                if (option_type(f->type)) {
-                    sql_append(&query, "CASE WHEN ? = '1' THEN ? ELSE NULL END");
-                    VValue present = load_field(p, item, &sum_tag_field);
-                    store_array_literal_element(p, params, k++, sql_text(p, present, at));
-                    uint32_t absent = label(p), finish = label(p);
-                    branch(p, OP_BRZ, present.wire, absent);
-                    store_array_literal_element(p, params, k, sql_text(p, load_option_payload(p, item), at));
-                    jump(p, finish);
-                    mark(p, absent);
-                    store_array_literal_element(p, params, k++, string_constant(p, ""));
-                    mark(p, finish);
-                } else {
-                    sql_append(&query, serial ? "NULLIF(?, '0')" : "?");
-                    store_array_literal_element(p, params, k++, sql_text(p, item, at));
-                }
-            }
-            if (bulk) {
-                store_field(p, element_address(p, batch, irow), &(VField){.type = strings}, params);
-                write_slot(p, index, int_op(p, OP_ADD, irow, constant(p, VT_INT, 1)));
-                jump(p, loop);
-                mark(p, end);
-                params = batch;
-            }
         }
-        if (create || insert) sql_append(&query, ")");
-        VValue response = sql_execute(p, db, &query, params);
-        VValue error = load_field(p, response, &result_error_field);
-        store_field(p, result, &result_error_field, error);
-        branch(p, OP_BRNZ, error.wire, done);
-        if (select) store_result_payload(p, result, sql_rows(p, load_result_payload(p, response), type, columns, at));
-        else if (insert || update) {
-            VToken changes = {CF_STR_LIT("get_affected_rows_count"), V_NAME, at};
-            int id = find_method(p, db, changes, true);
-            if (functions[id].param_count != 1 || functions[id].result != VT_INT)
-                cf_die(at, "V: expected SQLite row count method");
-            store_result_payload(p, result, invoke(p, OP_CORE_CALL, id, VT_INT, &db, 1));
-        } else store_result_payload(p, result, constant(p, VT_INT, 0));
+        if (create) sql_append(&query, ")");
+        VSqlContext ctx = {db, result, done, at};
+        if (insert) {
+            sql_insert(p, &ctx, object, NULL, (VValue){0}, true);
+        } else {
+            VValue rows = sql_run(p, &ctx, &query, params);
+            if (select) store_result_payload(p, result, sql_rows(p, &ctx, rows, type, columns));
+        }
+        if (insert || update) {
+            if (update) sql_affected(p, &ctx);
+        } else if (!select) store_result_payload(p, result, constant(p, VT_INT, 0));
         take(p, ';');
         if (select) break;
     } while (kind(p) != '}');
