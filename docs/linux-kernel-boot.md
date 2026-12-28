@@ -762,9 +762,16 @@ for `record_param_consts` and the empty-body func-body lookup
   experiment above). The state that survives `cf_reset_ir` /
   `reset_synthesis` and changes synth-inline/prune decisions needs
   identification before any in-process multi-TU mode is safe.
-* **`cfpkg kernel linux build` gaps**: objtool is not yet run (no
-  `.orc_unwind` sections in cfpkg-built objects; frame-pointer
-  unwinding works, ORC unwinding is degraded), the sorttable pass
+* **objtool / IBT**: the test config has `CONFIG_OBJTOOL=y` and
+  `CONFIG_X86_KERNEL_IBT=y`, but `cfpkg` never invokes `objtool`, so
+  endbr validation/sealing, `static_call`/retpoline/noinstr checks and
+  `.orc_unwind` generation are skipped, and the pipeline does not pass
+  `-fcf-protection=branch`. `CONFIG_UNWINDER_FRAME_POINTER=y` is
+  selected, so frame-pointer unwinding works and the kernel boots under
+  QEMU; booting on a CPU with CET IBT enforcement would need the endbr
+  seal pass. The sorttable pass is also skipped.
+* **`cfpkg kernel linux build` gaps**: objtool is not yet run (see the
+  objtool/IBT item above), the sorttable pass
   is skipped, kallsyms uses identity tokens instead of compressed
   tokens (larger image, same semantics; deferred -- the
   kallsyms-passes phase is 0.4 s), gzip emits fixed-Huffman DEFLATE (~4.8 MB bzImage), only the gcc invocation for the
