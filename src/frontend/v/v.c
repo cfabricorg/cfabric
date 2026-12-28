@@ -123,7 +123,8 @@ typedef struct {
     bool record_reference; /* A mut parameter or reference receiver passed by address. */
     bool iteration_ref; /* A mutable for-in binding backed by the collection. */
     bool failure, numeric_literal, global_record, borrowed_option, reflected_option, reflected_enum, mutable_reference;
-    bool single_c_byte, boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
+    uint32_t c_literal_size; /* Decoded bytes including the trailing NUL. */
+    bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
 typedef struct {
@@ -1325,7 +1326,14 @@ static bool shared_pointer(VType type) {
     return pointer_type(type) && pointer_types.data[underlying(type) - VT_POINTER_BASE].shared;
 }
 
+static VValue translated_char_array(VParser *p, VType type, VType array, VValue literal, int at);
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
+    if (value.type == VT_C_STRING && value.c_literal_size && translated_file(p)) {
+        VType array = array_type(type) ? type : array_pointer_target(type);
+        if (array && array_of(array).length && integer_width(underlying(array_of(array).element)) == 8)
+            return translated_char_array(p, type, array, value, at);
+    }
     if (translated_file(p) && underlying(type) == VT_INT && underlying(value.type) == VT_U32) {
         value.wire = op(p, OP_SXTW, value.wire, WIRE_NONE);
         value.type = type;
@@ -1436,7 +1444,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     VType target = single_pointer_target(type);
-    if (p->unsafe && type == VT_BYTE && value.type == VT_C_STRING && value.single_c_byte &&
+    if (p->unsafe && type == VT_BYTE && value.type == VT_C_STRING && value.c_literal_size == 2 &&
         g_cf.nodes[value.wire].op == OP_STR_ADDR)
         return constant(p, type, (unsigned char)g_cf.str_pool[g_cf.nodes[value.wire].imm]);
     if (underlying(value.type) == VT_C_STRING && integer_width(underlying(target)) == 8) {
@@ -9439,7 +9447,7 @@ static VValue operand(VParser *p) {
         tok.text = cf_str(tok.text.ptr + 1, tok.text.len - 1);
         uint32_t offset = v_store_string(tok);
         VValue value = literal(p, offset);
-        value.single_c_byte = g_cf.str_used == offset + 2;
+        value.c_literal_size = g_cf.str_used - offset;
         if (!p->lex.newline_before && kind(p) == '(' && peek(p) == ')') {
             v_advance(&p->lex);
             v_advance(&p->lex);
@@ -12359,6 +12367,20 @@ static bool reference_type_followed_by(const VParser *p, int end) {
         v_advance(&after);
     }
     return after.token.kind == end || type_application_followed_by(after, end);
+}
+
+/* A C initializer copies the decoded bytes, even after embedded NULs.
+ * An exact fit omits the terminator. Shorter literals leave zero padding. */
+static VValue translated_char_array(VParser *p, VType type, VType array, VValue literal, int at) {
+    uint32_t count = literal.c_literal_size - 1;
+    if (count > array_of(array).length) cf_die(at, "V: C string exceeds fixed array length");
+    VValue value = default_value(p, array);
+    if (count) copy_bytes(p, (VValue){.wire = array_data(p, value)}, literal, count);
+    if (type != array) {
+        value = transfer_array(p, value, application_allocations(p, at), V_RECORD_CLONE, true);
+        value.type = type;
+    }
+    return value;
 }
 
 static VValue new_array_reference(VParser *p, VType type, int at) {
