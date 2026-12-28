@@ -9,7 +9,7 @@ enum { max_rows = 1024, max_cols = PROJECT_FIXED_COLS };
 enum { max_rows = 1024, max_cols = 1024 };
 #endif
 static float x[max_cols + 1], y[max_rows + 2];
-#ifdef PROJECT_BF16
+#if defined(PROJECT_BF16) || defined(PROJECT_FP16)
 typedef unsigned short Weight;
 #else
 typedef float Weight;
@@ -154,6 +154,10 @@ int main(int argc, char **argv) {
         union { float f; unsigned u; } bits;
         bits.f = (float)weight(i);
         w[i] = bits.u >> 16;
+#elif defined(PROJECT_FP16)
+        union { _Float16 f; unsigned short u; } bits;
+        bits.f = (_Float16)weight(i);
+        w[i] = bits.u;
 #else
         w[i] = weight(i);
 #endif

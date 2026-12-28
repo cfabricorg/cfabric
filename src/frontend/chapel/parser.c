@@ -45,7 +45,7 @@ static Symbol *bind(Parser *p, Lexeme name, Type type, bool immutable) {
     return s;
 }
 
-/* Only raw, read-only BF16 storage currently uses uint(16). Do not
+/* Only raw, read-only packed storage currently uses uint(16). Do not
  * implicitly give general unsigned arithmetic signed C promotions. */
 static Type storage_type(Parser *p) {
     expect(p, "uint");
@@ -103,6 +103,7 @@ static Expr *call(Parser *p, Symbol *s) {
     Domain *actual = NULL;
     for (Symbol *arg = s->params; arg; arg = arg->next_param) {
         if (arg != s->params) expect(p, ",");
+        if (arg->view) ch_error(p, arg->name, "view exports require a host descriptor");
         if (arg->pointer) {
             Lexeme t = identifier(p);
             Symbol *a = lookup(p, t);
@@ -152,6 +153,11 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t) {
         e->kind = INDEX;
         e->left = expression(p, 1);
         check_value(p, I64, e->left);
+        if (s->view && s->view->rank == 2) {
+            expect(p, ",");
+            e->right = expression(p, 1);
+            check_value(p, I64, e->right);
+        }
         expect(p, "]");
         return e;
     }
@@ -258,18 +264,21 @@ static Expr *primary(Parser *p) {
         return node(p, maximum ? MAXIMUM : MINIMUM, t, a->type, a, b);
     }
     Symbol *s = lookup(p, identifier(p));
-    if (s == p->bf16) {
+    if (s == p->bf16 || s == p->fp16) {
         expect(p, "(");
         Lexeme name = identifier(p);
         Symbol *w = lookup(p, name);
         if (!w->pointer || w->type != U16 || !w->immutable)
             ch_error(p, name, "expected c_ptrConst(uint(16)) input");
+        if (w->conversion && w->conversion != s)
+            ch_error(p, name, "conflicting packed formats for one input");
+        w->conversion = s;
         Expr *load = reference(p, w, name);
         expect(p, ")");
-        return node(p, BF16_LOAD, t, F32, load, NULL);
+        return node(p, PACKED_LOAD, t, F32, load, NULL);
     }
     if (s->type == U16)
-        ch_error(p, t, "uint(16) storage requires a BF16 conversion");
+        ch_error(p, t, "uint(16) storage requires a packed conversion");
     if (s->procedure) {
         if (p->promotion || p->reducing)
             ch_error(p, t, "unsupported procedure call in promoted expression");
@@ -495,7 +504,7 @@ static Stmt *statement(Parser *p) {
             }
         } else {
             Symbol *sym = lookup(p, identifier(p));
-            if (sym == p->bf16) ch_error(p, s->token, "expected BF16 conversion in expression");
+            if (sym == p->bf16 || sym == p->fp16) ch_error(p, s->token, "expected packed conversion in expression");
             if (sym->procedure) {
                 s->kind = CALL_STMT;
                 s->value = call(p, sym);
@@ -568,7 +577,27 @@ static Stmt *procedure(Parser *p, bool exported) {
                 continue;
             }
             if (take(p, "[")) {
-                if (exported) ch_error(p, arg, "array exports require an ABI descriptor");
+                if (exported) {
+                    if (!readonly || !ref) ch_error(p, arg, "input view requires const ref");
+                    Domain *view = ch_alloc(p, sizeof(*view));
+                    do {
+                        if (view->rank >= MAX_RANK) ch_error(p, arg, "unsupported view rank");
+                        expect(p, "0");
+                        expect(p, "..<");
+                        Lexeme extent = identifier(p);
+                        Symbol *dim = lookup(p, extent);
+                        if (dim->pointer || dim->procedure || dim->domain || dim->type != I32)
+                            ch_error(p, extent, "view extent requires an int(32) argument");
+                        view->hi[view->rank++] = reference(p, dim, extent);
+                    } while (take(p, ","));
+                    expect(p, "]");
+                    Type elem = at(p, "uint") ? storage_type(p) : parse_type(p);
+                    *next = bind(p, arg, elem, true);
+                    (*next)->pointer = true;
+                    (*next)->view = view;
+                    next = &(*next)->next_param;
+                    continue;
+                }
                 if (!ref) ch_error(p, arg, "array formal requires ref or const ref");
                 defines = take(p, "?");
                 if (defines) {
@@ -619,17 +648,20 @@ void ch_parse(Parser *p) {
         if (take(p, "extern")) {
             expect(p, "proc");
             Lexeme name = p->token;
-            expect(p, "__builtin_cfabric_bf16");
+            bool half = take(p, "__builtin_cfabric_fp16");
+            if (!half) expect(p, "__builtin_cfabric_bf16");
             expect(p, "(");
             identifier(p);
             expect(p, ":");
             storage_type(p);
             expect(p, ")");
             expect(p, ":");
-            if (parse_type(p) != F32) ch_error(p, name, "BF16 conversion returns real(32)");
+            if (parse_type(p) != F32) ch_error(p, name, "packed conversion returns real(32)");
             expect(p, ";");
-            p->bf16 = bind(p, name, F32, true);
-            p->bf16->procedure = true;
+            Symbol *conversion = bind(p, name, F32, true);
+            conversion->procedure = true;
+            if (half) p->fp16 = conversion;
+            else p->bf16 = conversion;
             continue;
         }
         bool exported = take(p, "export");

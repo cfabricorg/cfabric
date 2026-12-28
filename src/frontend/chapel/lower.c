@@ -27,7 +27,8 @@ static void emit(Parser *p, const char *fmt, ...) {
     p->used += n;
 }
 
-static const char *ctype(Type type) {
+static const char *ctype(Parser *p, Type type) {
+    if (p->metal && type == I64) return "long";
     static const char *const names[] = {"", "void", "unsigned short", "_Bool", "int", "long long", "float", "double"};
     return names[type];
 }
@@ -67,30 +68,31 @@ static void domain(Parser *p, Domain *d) {
 }
 
 static void array_decl(Parser *p, Symbol *sym) {
-    const char *type = ctype(sym->type);
+    const char *type = ctype(p, sym->type);
     emit(p, "%s *v%d = (%s*)ch_alloc(size%d, sizeof(%s));\n",
          type, sym->id, type, sym->domain->id, type);
 }
 
 /* Reduce over flat storage without materializing the promoted expression. */
 static void reduction(Parser *p, Expr *e, int id, bool warp) {
-    emit(p, "%s v%d = 0;\n", ctype(e->type), id);
+    emit(p, "%s v%d = 0;\n", ctype(p, e->type), id);
     if (e->right) {
         int iv = e->symbol->id;
-        emit(p, "%s count%d = ", ctype(e->right->type), id);
+        const char *index = ctype(p, I64);
+        emit(p, "%s count%d = ", ctype(p, e->right->type), id);
         expr(p, e->right);
         /* A final warp stride can cross INT64_MAX. Keep the counter
          * unsigned, but expose a signed Chapel index inside the body. */
         if (warp && e->right->type == I64 && (e->right->kind != LITERAL ||
             strtoll(e->right->token.text, NULL, 10) > INT64_MAX - 31))
-            emit(p, ";\nunsigned long long ch_limit%d = count%d > 0 ? count%d : 0;\n"
-                    "long long v%d;\n"
-                    "for (unsigned long long ch_i = ch_lane; ch_i < ch_limit%d; ch_i += ch_width) {\n"
-                    "v%d = ch_i;\n", id, id, id, iv, id, iv);
+            emit(p, ";\nunsigned %s ch_limit%d = count%d > 0 ? count%d : 0;\n"
+                    "%s v%d;\n"
+                    "for (unsigned %s ch_i = ch_lane; ch_i < ch_limit%d; ch_i += ch_width) {\n"
+                    "v%d = ch_i;\n", index, id, id, id, index, iv, index, id, iv);
         else if (warp)
-            emit(p, ";\nfor (long long v%d = ch_lane; v%d < count%d; v%d += ch_width) {\n",
-                 iv, iv, id, iv);
-        else emit(p, ";\nfor (long long v%d = 0; v%d < count%d; v%d++) {\n", iv, iv, id, iv);
+            emit(p, ";\nfor (%s v%d = ch_lane; v%d < count%d; v%d += ch_width) {\n",
+                 index, iv, iv, id, iv);
+        else emit(p, ";\nfor (%s v%d = 0; v%d < count%d; v%d++) {\n", index, iv, iv, id, iv);
     } else {
         emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
              id, id, e->symbol->domain->id, id);
@@ -107,7 +109,8 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
     } else expr(p, body);
     p->reduce_id = 0;
     emit(p, ";\n}\n");
-    if (warp) emit(p, "if (ch_width == 32) v%d = cf_cuda_warp_sum(v%d);\n", id, id);
+    if (warp) emit(p, "if (ch_width == 32) v%d = %s(v%d);\n", id,
+                   p->metal ? "simd_sum" : "cf_cuda_warp_sum", id);
 }
 
 static void expr(Parser *p, Expr *e) {
@@ -115,8 +118,8 @@ static void expr(Parser *p, Expr *e) {
     switch (e->kind) {
     case LITERAL:
         if (e->type == BOOL) emit(p, "%d", !strcmp(text, "true"));
-        else if (e->type == I64) emit(p, "%lldLL", strtoll(text, NULL, 10));
-        else emit(p, "%s", text);
+        else if (e->type == I64) emit(p, "%lld%s", strtoll(text, NULL, 10), p->metal ? "L" : "LL");
+        else emit(p, "%s%s", text, p->metal && e->type == F64 ? "f" : "");
         break;
     case VARIABLE: {
         Symbol *v = e->symbol;
@@ -140,7 +143,16 @@ static void expr(Parser *p, Expr *e) {
         Domain *d = e->symbol->domain;
         emit(p, "v%d[", e->symbol->id);
         if (e->symbol->pointer) {
-            expr(p, e->left);
+            if (e->symbol->view) {
+                int id = e->symbol->id;
+                emit(p, "off%d + stride%d_0 * (", id, id);
+                expr(p, e->left);
+                if (e->right) {
+                    emit(p, ") + stride%d_1 * (", id);
+                    expr(p, e->right);
+                }
+                emit(p, ")");
+            } else expr(p, e->left);
             emit(p, "]");
             break;
         }
@@ -152,13 +164,21 @@ static void expr(Parser *p, Expr *e) {
         emit(p, "]");
         break;
     }
-    case BF16_LOAD:
-        emit(p, "__builtin_cfabric_bf16(");
-        expr(p, e->left);
-        emit(p, ")");
+    case PACKED_LOAD:
+        if (p->metal) {
+            bool half = !strcmp(text, "__builtin_cfabric_fp16");
+            emit(p, "%s", half ? "float(as_type<half>(" : "as_type<float>(uint(");
+            expr(p, e->left);
+            emit(p, "%s", half ? "))" : ") << 16)");
+        } else {
+            emit(p, "%s(", text);
+            expr(p, e->left);
+            emit(p, ")");
+        }
         break;
     case MATH_CALL:
-        emit(p, "%s%s(", text, e->type == F32 ? "f" : "");
+        if (p->metal) emit(p, "metal::%s(", text);
+        else emit(p, "%s%s(", text, e->type == F32 ? "f" : "");
         expr(p, e->left);
         emit(p, ")");
         break;
@@ -166,7 +186,8 @@ static void expr(Parser *p, Expr *e) {
         ch_error(p, e->token, "unsupported nested reduction expression");
     case MAXIMUM:
     case MINIMUM:
-        emit(p, "ch_%s%d(", text, e->type);
+        if (p->metal) emit(p, "metal::%s(", text);
+        else emit(p, "ch_%s%d(", text, e->type);
         expr(p, e->left);
         emit(p, ", ");
         expr(p, e->right);
@@ -174,7 +195,7 @@ static void expr(Parser *p, Expr *e) {
         break;
     case UNARY:
     case CAST:
-        if (e->kind == CAST) emit(p, "((%s)(", ctype(e->type));
+        if (e->kind == CAST) emit(p, "((%s)(", ctype(p, e->type));
         else emit(p, "(%s(", text);
         expr(p, e->left);
         emit(p, "))");
@@ -256,7 +277,7 @@ static bool uses_symbol(const Expr *e, const Symbol *sym) {
 /* Independent sums with a common bound can share both the warp walk and
  * repeated read-only inputs. Limit live accumulators and keep each lane's
  * accumulation order. grid_expr has excluded writes, calls and arrays. */
-static Stmt *cuda_sum_group(Parser *p, Stmt *first) {
+static Stmt *simd_sum_group(Parser *p, Stmt *first) {
     if (first->kind != DECL || first->symbol->type != F32 || first->value->kind != REDUCE) return first;
     Expr *bound = first->value->right;
     bool literal = bound->kind == LITERAL;
@@ -279,17 +300,17 @@ static Stmt *cuda_sum_group(Parser *p, Stmt *first) {
     if (last == first) return first;
     for (Stmt *s = first; s != last->next; s = s->next)
         emit(p, "float v%d = 0;\n", s->symbol->id);
-    emit(p, "for (long long ch_i = ch_lane; ch_i < ");
+    emit(p, "for (%s ch_i = ch_lane; ch_i < ", ctype(p, I64));
     expr(p, bound);
     emit(p, "; ch_i += ch_width) {\n");
     for (Stmt *s = first; s != last->next; s = s->next) {
-        emit(p, "long long v%d = ch_i; v%d += ", s->value->symbol->id, s->symbol->id);
+        emit(p, "%s v%d = ch_i; v%d += ", ctype(p, I64), s->value->symbol->id, s->symbol->id);
         expr(p, s->value->left);
         emit(p, ";\n");
     }
     emit(p, "}\nif (ch_width == 32) {\n");
     for (Stmt *s = first; s != last->next; s = s->next)
-        emit(p, "v%d = cf_cuda_warp_sum(v%d);\n", s->symbol->id, s->symbol->id);
+        emit(p, "v%d = %s(v%d);\n", s->symbol->id, p->metal ? "simd_sum" : "cf_cuda_warp_sum", s->symbol->id);
     emit(p, "}\n");
     return last;
 }
@@ -298,7 +319,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
     Stmt *first = s;
     for (; s; s = s->next) {
         if (warp_store) {
-            Stmt *last = cuda_sum_group(p, s);
+            Stmt *last = simd_sum_group(p, s);
             if (last != s) { s = last; continue; }
         }
         Symbol *sym = s->symbol;
@@ -325,7 +346,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
                     for (Symbol *a = sym; a; a = a->next_array) array_decl(p, a);
                 break;
             }
-            emit(p, "%s v%d = ", ctype(sym->type), sym->id);
+            emit(p, "%s v%d = ", ctype(p, sym->type), sym->id);
             if (value) expr(p, value);
             else emit(p, "0");
             emit(p, ";\n");
@@ -376,7 +397,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
         case RETURN_STMT:
             emit(p, "{\n");
             if (value) {
-                emit(p, "%s result = ", ctype(value->type));
+                emit(p, "%s result = ", ctype(p, value->type));
                 expr(p, value);
                 emit(p, ";\n");
             }
@@ -405,10 +426,10 @@ static bool grid_expr(Expr *e) {
     case LITERAL: return true;
     case VARIABLE: return !e->symbol->domain && !e->symbol->pointer;
     case INDEX:
-        return e->symbol->pointer && e->symbol->immutable && grid_expr(e->left);
+        return e->symbol->pointer && e->symbol->immutable && grid_expr(e->left) && grid_expr(e->right);
     case REDUCE:
         return e->right && grid_expr(e->left) && grid_expr(e->right);
-    case UNARY: case CAST: case BF16_LOAD: case MATH_CALL: case BINARY: case MINIMUM: case MAXIMUM:
+    case UNARY: case CAST: case PACKED_LOAD: case MATH_CALL: case BINARY: case MINIMUM: case MAXIMUM:
         return grid_expr(e->left) && grid_expr(e->right);
     default: return false;
     }
@@ -449,8 +470,7 @@ static Stmt *grid_function(Parser *p) {
 
 /* A named reduction and a direct store use the same schedule. Every
  * intermediate reduction must produce a scalar valid in all lanes. */
-static Stmt *cuda_warp_store(Stmt *loop) {
-    if (g_cf.target_arch != ARCH_CUDA) return NULL;
+static Stmt *simd_store(Stmt *loop) {
     bool found = false;
     for (Stmt *s = loop->body; s; s = s->next) {
         Expr *e = s->value;
@@ -473,7 +493,7 @@ static void grid_loop(Parser *p, Stmt *loop) {
     /* Each full warp owns one output and walks adjacent reduction indices.
      * With a partial warp, use the regular one-thread-per-output schedule.
      * Every lane, including lanes with no elements, must reach the shuffle. */
-    Stmt *warp_store = cuda_warp_store(loop);
+    Stmt *warp_store = g_cf.target_arch == ARCH_CUDA ? simd_store(loop) : NULL;
     if (warp_store) {
         emit(p, "long long ch_lane = 0, ch_width = 1;\n"
                 "if ((cf_cuda_block_size() & 31) == 0) {\n"
@@ -522,7 +542,7 @@ void ch_lower(Parser *p) {
                           "extern float expf(float); extern double exp(double);\n");
     if (p->arrays) emit(p, "%s", array_runtime);
     for (Type t = I32; t <= F64; t++) {
-        const char *ty = ctype(t);
+        const char *ty = ctype(p, t);
         if (p->max_used[t]) emit(p, "static inline %s ch_max%d(%s a, %s b) { return a > b ? a : b; }\n", ty, t, ty, ty);
         if (p->min_used[t]) emit(p, "static inline %s ch_min%d(%s a, %s b) { return a < b ? a : b; }\n", ty, t, ty, ty);
     }
@@ -536,14 +556,19 @@ void ch_lower(Parser *p) {
             entry = sym;
         }
         if (sym->exported) library = true;
-        emit(p, "%s ", ctype(sym->type));
+        emit(p, "%s ", ctype(p, sym->type));
         proc_name(p, sym);
         emit(p, "(");
         if (!sym->params) emit(p, "void");
         for (Symbol *a = sym->params; a; a = a->next_param) {
             if (a != sym->params) emit(p, ", ");
             if (a->pointer && a->immutable) emit(p, "const ");
-            emit(p, "%s %sv%d", ctype(a->type), a->domain || a->pointer ? "*" : "", a->id);
+            emit(p, "%s %sv%d", ctype(p, a->type), a->domain || a->pointer ? "*" : "", a->id);
+            if (a->view) {
+                emit(p, ", long long off%d", a->id);
+                for (int i = 0; i < a->view->rank; i++)
+                    emit(p, ", long long stride%d_%d", a->id, i);
+            }
             if (a->query)
                 emit(p, ", long long lo%d_0, int n%d_0", a->domain->id, a->domain->id);
         }
@@ -564,10 +589,20 @@ void ch_lower(Parser *p) {
     emit(p, "return 0;\n}\n");
 }
 
+#include "metal.inc"
+
 void chapel_compile_pipeline(const char *source) {
     Parser p = {.cursor = source, .line_start = source, .line = 1};
     ch_parse(&p);
     ch_lower(&p);
+    Parser metal = {.metal = true, .next_id = p.next_id};
+    if (g_cf.target_arch == ARCH_METAL && !(g_cf.cli_flags & CLI_OVERFLOW)) {
+        Stmt *grid = grid_function(&p);
+        if (grid) metal_grid(&metal, grid);
+    }
+    g_cf.metal_body = metal.code;
     cf_compile_pipeline(p.code);
+    g_cf.metal_body = NULL;
+    free(metal.code);
     ch_destroy(&p);
 }

@@ -241,6 +241,65 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0, bad)
 
+    def test_packed_rows(self):
+        for fmt, convert in (("fp16", "cvt.f32.f16"), ("bf16", "shl.b32")):
+            src = ROOT / f"examples/chapel/project_{fmt}.chpl"
+            ptx = run("--gpu=cuda", "--gpu-auto-loop", src)
+            self.assertEqual(ptx.returncode, 0, ptx.stderr)
+            for op in (convert, "ld.global.u16", "shfl.sync.bfly"):
+                self.assertIn(op, ptx.stdout)
+            msl = run("--gpu=metal", "--gpu-auto-loop", src)
+            self.assertEqual(msl.returncode, 0, msl.stderr)
+            self.assertIn("simd_sum(", msl.stdout)
+            self.assertIn("as_type<half>" if fmt == "fp16" else "<< 16", msl.stdout)
+            if platform.machine() not in ("arm64", "aarch64"):
+                continue
+            with tempfile.TemporaryDirectory() as d:
+                obj = Path(d) / "project.o"
+                exe = Path(d) / "bench"
+                result = run("--netlist", "-c", "-o", obj, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("VF16_F32" if fmt == "fp16" else "VBF16_F32", result.stderr)
+                subprocess.run(["cc", "-O2", "-DPROJECT_" + fmt.upper(),
+                                ROOT / "bench/chapel_project.c", obj, "-o", exe], check=True)
+                subprocess.run([exe], capture_output=True, check=True, timeout=20)
+
+    def test_strided_views(self):
+        src = ROOT / "examples/chapel/project_views.chpl"
+        for target, op in (("cuda", "shfl.sync.bfly"), ("metal", "simd_sum(")):
+            result = run("--gpu=" + target, "--gpu-auto-loop", src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(op, result.stdout)
+        self.assertIn("// cf_arg in w f32 rows cols", result.stdout)
+        self.reject(src.read_text().replace("const ref w", "ref w"), "const ref")
+        self.reject(src.read_text().replace("w[row, i]", "w[i]"), "expected")
+        with tempfile.TemporaryDirectory() as d:
+            obj = Path(d) / "views.o"
+            result = run("-c", "-o", obj, src)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            harness = obj.with_suffix(".c")
+            harness.write_text("""
+                typedef long long I;
+                extern void project(int,int,const float*,I,I,const float*,I,I,I,float*);
+                int main(void) {
+                    float x[20], w[200], y[9];
+                    for(int i=0;i<20;i++) x[i]=i;
+                    for(int i=0;i<200;i++) w[i]=i%11;
+                    for(int n=0;n<=9;n++) {
+                        project(9,n,x,18,-2,w,3,2,20,y);
+                        for(int r=0;r<9;r++) {
+                            float ref=0;
+                            for(int i=0;i<n;i++) ref+=x[18-2*i]*w[3+2*r+20*i];
+                            if(y[r]!=ref) return 1;
+                        }
+                    }
+                    return 0;
+                }
+            """)
+            binary = obj.with_suffix("")
+            subprocess.run(["cc", harness, obj, "-o", binary], check=True)
+            subprocess.run([binary], check=True, timeout=10)
+
     def test_cuda_warp_reduction_bounds(self):
         src = (ROOT / "examples/chapel/project.chpl").read_text()
         wide = src.replace("cols: int(32)", "cols: int(64)")
@@ -308,12 +367,12 @@ class Chapel(unittest.TestCase):
                     out[i] = z / (1.0:real(32) + exp(-z));
                 }
             }"""
-        for target, op in (("cuda", "ex2.approx.f32"), ("hip", "= expf("), ("metal", "= metal::exp(")):
+        for target, op in (("cuda", "ex2.approx.f32"), ("hip", "= expf("), ("metal", "metal::exp(")):
             result = run("--gpu=" + target, "--gpu-auto-loop", "--lang=chapel", "-e", src)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(op, result.stdout)
             if target != "cuda":
-                self.assertIn("cf_locals[2] = cf_args[2]", result.stdout)
+                self.assertIn("cf_args[2]", result.stdout)
                 self.assertNotIn("cf_args[3]", result.stdout)
                 self.assertNotIn("cf_i < 256u", result.stdout)
                 self.assertNotIn("cf_vec_locals[", result.stdout)

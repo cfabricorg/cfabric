@@ -28,14 +28,16 @@ struct Symbol {
     int id;
     Type type;
     bool immutable, procedure, exported, borrowed, query, pointer;
+    Symbol *conversion;  /* Packed storage interpretation for host bindings. */
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
+    Domain *view;        /* Exported zero-based input with element strides. */
     Domain *iteration;   /* Coordinate of a rectangular domain loop. */
     int axis;
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, BF16_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, PACKED_LOAD, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
@@ -63,10 +65,10 @@ typedef struct {
     const char *cursor, *line_start;
     int line, depth, scope, next_id;
     Lexeme token;
-    Symbol *symbols, *function, *bf16;
+    Symbol *symbols, *function, *bf16, *fp16;
     int forall_scope;
     Symbol *reduction, *promotion;
-    bool arrays, reducing, ctypes, math;
+    bool metal, arrays, reducing, ctypes, math;
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;
     struct Page *pages;

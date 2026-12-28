@@ -1877,6 +1877,17 @@ void cf_gpu_emit_source(void) {
         }
     } else if (s_msl) {
         gpu_printf("// CFabric MSL — generated, do not edit\n");
+        if (g_cf.metal_body) {
+            gpu_printf("#include <metal_stdlib>\nusing namespace metal;\n"
+                       "#ifdef CFABRIC_MLX\n"
+                       "static inline void cf_mlx_%u(thread const uint64_t *cf_args, uint cf_tid, "
+                       "uint cf_grid_threads, uint cf_group = 1, uint cf_simd = 1) {\n#else\n"
+                       "kernel void cf_k_%u(device uint64_t *cf_args, device uchar *cf_globals,\n"
+                       "    uint cf_tid [[thread_position_in_grid]], uint cf_grid_threads [[threads_per_grid]],\n"
+                       "    uint cf_group [[dispatch_threads_per_threadgroup]], uint cf_simd [[threads_per_simdgroup]]) {\n"
+                       "#endif\n%s}\n", s_entry_core, s_entry_core, g_cf.metal_body);
+            return;
+        }
         emit_metal_types();
         if (g_cf.cli_flags & CLI_GPU_RUN) emit_metal_global_init();
     } else {
