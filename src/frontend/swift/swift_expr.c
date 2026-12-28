@@ -5845,6 +5845,12 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
     if (!strcmp(look.t.text, ".")) {
         sw_next(&look);
         SwVar *bound = sw_find_var(p, owner.text);
+        if (bound && bound->type == SW_TYPE_STRING && item.type == SW_TYPE_STRING &&
+            look.t.kind == SW_ID && !strcmp(look.t.text, "contains")) {
+            p->lex = look;
+            sw_next(&p->lex);
+            return sw_string_contains(p, sw_read_var(p, bound), item, line);
+        }
         if (bound && bound->type >= 0 && p->types[bound->type].kind == SW_T_SET &&
             look.t.kind == SW_ID && !strcmp(look.t.text, "contains")) {
             p->lex = look;
@@ -7427,6 +7433,15 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
                 v.type = sw_array_type(p, sw_type_intern(p, SW_T_UINT8, 0, 0), line);
                 v = !strcmp(field, "contains") ? sw_array_contains(p, v, line)
                                                : sw_array_transform(p, v, SW_ALL_SATISFY, line);
+                continue;
+            }
+        }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+            !strcmp(field, "count") && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (!strcmp(look.t.text, "where")) {
+                v = sw_array_transform(p, v, SW_COUNT_WHERE, line);
                 continue;
             }
         }

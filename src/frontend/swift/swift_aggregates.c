@@ -2046,11 +2046,15 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int map_values = op == SW_MAP_VALUES;
     if (map_values) op = SW_MAP;
     int reverse = op == SW_LAST_INDEX || backwards;
+    int counting = op == SW_COUNT_WHERE;
     int all = op == SW_ALL_SATISFY;
     int search = op == SW_LAST_INDEX || op == SW_FIRST_INDEX || all;
     int accumulator = SW_TYPE_INVALID;
     unsigned result = 0;
-    if (op == SW_REDUCE) {
+    if (counting) {
+        result = sw_new_slot(p->core);
+        sw_write_slot(result, sw_const(0));
+    } else if (op == SW_REDUCE) {
         sw_expect_sym(p, "(");
         SwVal initial = sw_expr(p, 1);
         sw_expect_sym(p, ")");
@@ -2072,12 +2076,12 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_expect_sym(p, ")");
         return sw_index_of(p, input, needle, reverse, line);
     }
-    if (parens && ((search && !all) || op == SW_REMOVE_WHERE)) {
+    if (parens && (counting || (search && !all) || op == SW_REMOVE_WHERE)) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "where")) sw_die(line, "expected where:");
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
     }
-    int path = parens && (search || op == SW_REMOVE_WHERE || op == SW_FILTER || op == SW_MAP ||
+    int path = parens && (counting || search || op == SW_REMOVE_WHERE || op == SW_FILTER || op == SW_MAP ||
                           op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     int function = parens && !path && p->lex.t.kind == SW_ID;
     if (!path && !function) sw_expect_sym(p, "{");
@@ -2123,7 +2127,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     unsigned index = sw_new_slot(p->core), count = 0, base = 0;
     uint16_t last = reverse ? sw_node(OP_SUB, FLAG_PURE, 0, input.w[1], sw_const(1), WIRE_NONE, 0) : sw_const(0);
     sw_write_slot(index, last);
-    if (!search && op != SW_REDUCE && op != SW_FOR_EACH) {
+    if (!counting && !search && op != SW_REDUCE && op != SW_FOR_EACH) {
         count = sw_new_slot(p->core);
         base = sw_new_slot(p->core);
         sw_write_slot(count, sw_const(0));
@@ -2223,7 +2227,11 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     }
     for (unsigned k = visible; k < saved; k++) p->vars[k].name[0] = hidden[k];
     if (parens) sw_expect_sym(p, ")");
-    if (search || op == SW_REDUCE || op == SW_FOR_EACH) {
+    if (counting || search || op == SW_REDUCE || op == SW_FOR_EACH) {
+        if (counting) {
+            uint16_t match = sw_bool_wire(p, value, "count predicate", line);
+            sw_write_slot(result, sw_node(OP_ADD, FLAG_PURE, 0, sw_read_slot(result), match, WIRE_NONE, 0));
+        }
         if (op == SW_REDUCE) {
             value = sw_convert(p, value, accumulator, line);
             sw_write_slot(result, value.w[0]);
@@ -2252,8 +2260,8 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         if (op == SW_FOR_EACH) return sw_void_value();
-        if (op == SW_REDUCE)
-            return (SwVal){.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
+        if (counting || op == SW_REDUCE)
+            return (SwVal){.type = counting ? SW_TYPE_INT : accumulator, .n = 1, .w = {sw_read_slot(result)}};
         uint16_t pos = sw_read_slot(index);
         if (all) {
             uint16_t passed = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, pos, input.w[1], WIRE_NONE, 0);
