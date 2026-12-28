@@ -213,7 +213,7 @@ typedef struct {
     uint32_t arguments_offset, allocations_offset, strings_offset, exit_callbacks_offset;
     uint32_t workers_offset, sentinel_offset, none_error_offset;
     VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch, initializing_enum;
-    bool in_defer, in_constant, in_if_condition, unsafe, tests, declaring_records, direct_array_access, noreturn;
+    bool in_defer, in_constant, in_if_condition, unsafe, tests, has_named_sums, declaring_records, direct_array_access, noreturn;
     bool scanning_static, saving_static, array_scope_used, load_builtin_declarations, short_record_argument;
     unsigned constant_map_value_depth;
     bool resolving_constant_map;
@@ -337,6 +337,7 @@ typedef struct {
     VType type;
     bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record, reference_parameter;
     bool volatile_cell, atomic_cell, has_default, reference, unsafe_call, interface_field, sized_string, reflected_write, captured_cell;
+    bool unit_variant;
     bool declared_uint; /* uint shares storage with usize. */
     bool packed_int; /* C fields and internal 32-bit metadata exposed as V int. */
     VScalar initial;
@@ -364,7 +365,7 @@ typedef struct {
     uint16_t module, file, generic, bindings;
     uint8_t pack;
     bool public, has_array, params, noinit, heap, laid_out, laying_out, explicit_layout;
-    bool is_union, is_sum, is_option, is_interface, is_map, is_tuple, opaque_c, local;
+    bool is_union, is_sum, named_sum, is_option, is_interface, is_map, is_tuple, opaque_c, local;
 } VRecord;
 
 typedef struct {
@@ -375,7 +376,7 @@ typedef struct {
     uint32_t alignment;
     uint16_t module, file;
     uint8_t pack;
-    bool public, params, noinit, heap, is_sum, is_interface, is_alias, direct_variant, is_union;
+    bool public, params, noinit, heap, is_sum, named_sum, is_interface, is_alias, direct_variant, is_union;
 } VGenericRecord;
 
 typedef struct {
@@ -2362,6 +2363,7 @@ static VValue bind_interface(VParser *p, VType type, VValue payload, int at, boo
 }
 
 static int sum_variant_index(const VRecord *sum, VType type, CfStr spelling) {
+    if (sum->named_sum) return -1; /* Named variants are selected by tag, never by payload type. */
     int match = -1;
     CfStr canonical = cf_str_cstr(type_name(type));
     for (uint8_t i = 0; i < sum->field_count; i++) {
@@ -2932,6 +2934,12 @@ static VValue string_constant(VParser *p, const char *s) {
         return literal(p, empty_string_offset);
     }
     return literal(p, cf_store_literal(s, strlen(s) + 1));
+}
+
+static VValue variant_name(VParser *p, const VRecord *sum, const VField *field) {
+    char text[2 * CF_IDENT_SIZE + 2];
+    snprintf(text, sizeof(text), "%s.%.*s", sum->name, CF_STR_FMT(field->name));
+    return string_constant(p, text);
 }
 
 static uint32_t vexeroot_literal(VParser *p, int at) {
@@ -6334,7 +6342,7 @@ static VType instantiate_type(VParser *p, int id, VToken name, bool layout, VTyp
     VRecord *record = add_record(name.line);
     *record = (VRecord){.type = record->type, .module = generic->module, .file = generic->file,
                         .public = generic->public, .params = generic->params, .noinit = generic->noinit,
-                        .attributes = generic->attributes, .heap = generic->heap, .is_sum = generic->is_sum, .is_interface = generic->is_interface,
+                        .attributes = generic->attributes, .heap = generic->heap, .is_sum = generic->is_sum, .named_sum = generic->named_sum, .is_interface = generic->is_interface,
                         .is_union = generic->is_union,
                         .pack = generic->pack,
                         .alignment = generic->alignment, .body = generic->body, .generic = (uint16_t)(id + 1),
@@ -9122,7 +9130,66 @@ static VValue assignment_with_value(VParser *p, VAssignment context, VValue supp
 
 #include "sql_lowering.inc"
 
+/* Resolve Owner.Case and module.Owner[T].Case without consuming unrelated
+ * selectors. A match may omit type arguments supplied by its subject. */
+static int named_variant(VParser *p, const VRecord *expected, const VRecord **owner) {
+    if (kind(p) != V_NAME || (peek(p) != '.' && peek(p) != '[')) return -1;
+    VLexer start = p->lex, path = start;
+    VToken name = path.token;
+    if (!expected && find_local(p, name.text) >= 0) return -1;
+    v_advance(&path);
+    int module = path.token.kind == '.' ? v_find_import(&p->program->files[p->file], name.text, false) : -1;
+    if (module >= 0) {
+        v_advance(&path);
+        if (path.token.kind != V_NAME) return -1;
+        name = path.token;
+        v_advance(&path);
+    } else {
+        module = v_find_import(&p->program->files[p->file], name.text, true);
+        if (module < 0) module = current_module(p);
+    }
+    const VRecord *record = find_record(module, name.text);
+    if (!record) {
+        int id = find_generic_record(module, name.text);
+        if (id < 0 || !generic_records.data[id].named_sum) return -1;
+        if (path.token.kind == '[') {
+            VLexer suffix = path;
+            if (!v_skip_group(&suffix, '[') || suffix.token.kind != '.') return -1;
+            p->lex = path;
+            record = record_of(specialize_type(p, id, name, true));
+            path = p->lex;
+            p->lex = start;
+        } else if (expected && expected->generic == id + 1) record = expected;
+    }
+    if (!record || !record->named_sum || path.token.kind != '.') return -1;
+    if (expected && expected != record) cf_die(name.line, "V: variant belongs to another sum type");
+    if (!record->public && module != current_module(p)) cf_die(name.line, "V: private sum type");
+    v_advance(&path);
+    if (path.token.kind != V_NAME) return -1;
+    uint32_t index = 0;
+    while (index < record->field_count && !cf_str_eq(record->fields[index].name, path.token.text)) index++;
+    if (index == record->field_count) return -1;
+    v_advance(&path);
+    p->lex = path;
+    if (owner) *owner = record;
+    return index;
+}
+
 static VValue operand(VParser *p) {
+    const VRecord *owner;
+    int tag = p->has_named_sums ? named_variant(p, NULL, &owner) : -1;
+    if (tag >= 0) {
+        const VField *field = &owner->fields[tag];
+        VValue payload;
+        if (field->unit_variant) payload = constant(p, VT_BYTE, 0);
+        else {
+            int at = line(p);
+            expect(p, '(', "'(' before variant payload");
+            payload = coerce(p, field->type, typed_expression(p, 1, field->type), at, false);
+            expect(p, ')', "')' after variant payload");
+        }
+        return sum_value(p, owner->type, payload, tag);
+    }
     if (sql_start(p)) return sql_expression(p);
     VStaticValue path_literal;
     if (literal_join_path(p, &path_literal)) return lower_static_value(p, path_literal);
@@ -12815,7 +12882,8 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
              * start of a composite type. Preserve explicit builtin spellings
              * when multiple numeric names share one representation. */
             CfStr spelling = record->is_interface ? (CfStr){0} : record->fields[i].name;
-            VValue name = spelling.len && builtin_type((VToken){.text = spelling}) == type
+            VValue name = record->named_sum ? variant_name(p, record, &record->fields[i]) :
+                spelling.len && builtin_type((VToken){.text = spelling}) == type
                 ? literal(p, v_store_string_text(spelling, line(p))) : string_constant(p, type_name(type));
             emit(p, OP_RET, 0, 0, name.wire, WIRE_NONE, WIRE_NONE, 0);
             mark(p, next);
@@ -13175,6 +13243,13 @@ static VValue expression(VParser *p, int min_prec) {
             }
         }
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
+            if (sum_type(lhs.type) && record_of(lhs.type)->named_sum) {
+                int tag = named_variant(p, record_of(lhs.type), NULL);
+                if (tag < 0) cf_die(tok.line, "V: expected a named variant");
+                lhs = compare(p, tok.kind == V_IS ? CC_EQ : CC_NE,
+                              load_field(p, lhs, &sum_tag_field), constant(p, VT_INT, tag));
+                continue;
+            }
             CfStr spelling = variant_spelling(p, token(p));
             VType target = parse_type(p);
             if (lhs.enclosing_sum) {
@@ -16527,7 +16602,9 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
         uint32_t next = label(p), bodies[V_MAX_SUM_VARIANTS];
         int variants[V_MAX_SUM_VARIANTS], inner[V_MAX_SUM_VARIANTS];
         VType patterns[V_MAX_SUM_VARIANTS], views[V_MAX_SUM_VARIANTS] = {0};
-        bool specialize = sum && local.kind;
+        bool named = sum && sum->named_sum;
+        VToken binding = {0};
+        bool specialize = sum && !named && local.kind;
         int source = specialize ? find_local(p, local.text) : -1;
         bodies[0] = label(p);
         unsigned count = 0;
@@ -16536,7 +16613,18 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
         do {
             int at = line(p);
             CfStr spelling = variant_spelling(p, token(p));
-            type = error ? error_pattern_type(p) : parse_type(p);
+            if (named) {
+                variant = named_variant(p, sum, NULL);
+                if (variant < 0) cf_die(at, "V: expected a named variant of '%s'", sum->name);
+                type = sum->fields[variant].type;
+                if (binding.kind) cf_die(at, "V: payload binding requires a single pattern");
+                if (take(p, '(')) {
+                    if (count || sum->fields[variant].unit_variant)
+                        cf_die(at, "V: expected a single variant with a payload");
+                    binding = expect(p, V_NAME, "a payload binding");
+                    expect(p, ')', "')' after payload binding");
+                }
+            } else type = error ? error_pattern_type(p) : parse_type(p);
             if (count == V_MAX_SUM_VARIANTS) cf_die(at, "V: too many patterns in match arm");
             patterns[count] = type;
             inner[count] = -1;
@@ -16549,7 +16637,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 return exits;
             }
             if (sum) {
-                variant = sum_variant_index(sum, type, spelling);
+                if (!named) variant = sum_variant_index(sum, type, spelling);
                 if (variant < 0) {
                     variant = nested_sum_variant(sum, type, spelling, at);
                     if (variant < 0) {
@@ -16624,7 +16712,10 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 base = load_field(p, subject, field);
                 field = &record_of(base.type)->fields[inner[i]];
             }
-            if (specialize && mutable && !views[i]) {
+            if (named) {
+                if (binding.kind && !cf_str_eq(binding.text, CF_STR_LIT("_")))
+                    store_local(p, binding, false, load_field(p, subject, &sum->fields[variant]));
+            } else if (specialize && mutable && !views[i]) {
                 bind_mutable_variant(p, local, base, field, local.line);
             } else if (specialize) {
                 VValue value = load_field(p, base, field);
@@ -17043,6 +17134,17 @@ static VValue parse_typeof_name(VParser *p, int at) {
         v_advance(&property);
         if (property.token.kind == '.') v_advance(&property);
         type = comptime_match_subject(p);
+        if (binding && binding->variant_owner && cf_str_eq(property.token.text, CF_STR_LIT("typ")) &&
+            kind(p) == ')' && peek(p) == '.') {
+            VLexer suffix = p->lex;
+            v_advance(&suffix);
+            v_advance(&suffix);
+            if (cf_str_eq(suffix.token.text, CF_STR_LIT("name"))) {
+                v_advance(&suffix);
+                p->lex = suffix;
+                return variant_name(p, binding->variant_owner, binding->field);
+            }
+        }
         if (cf_str_eq(property.token.text, CF_STR_LIT("idx"))) type = VT_INT;
     } else {
         VLexer operand = p->lex;
@@ -19593,6 +19695,8 @@ static void register_alias(VParser *p, bool public, VMemberAttributes attributes
     expect(p, '=', "'=' in type declaration");
     VLexer target = p->lex;
     skip_alias_target(p);
+    bool named = !foreign && target.token.kind == V_NAME && kind(p) == '(' && !p->lex.newline_before;
+    if (named && !v_skip_group(&p->lex, '(')) cf_die(name.line, "V: invalid variant payload");
     if (foreign) {
         if (kind(p) == '|') cf_die(name.line, "V: C type aliases require a scalar or pointer");
         if (p->declaring_records) {
@@ -19608,14 +19712,19 @@ static void register_alias(VParser *p, bool public, VMemberAttributes attributes
         }
         return;
     }
-    bool sum = kind(p) == '|';
+    bool sum = named || kind(p) == '|';
     bool direct_variant = params.count == 1 && cf_str_eq(params.names[0], target.token.text);
     while (take(p, '|')) {
         if (params.count == 1 && cf_str_eq(params.names[0], token(p).text)) direct_variant = true;
         skip_alias_target(p);
+        if (kind(p) == '(' && !p->lex.newline_before) {
+            named = true;
+            if (!v_skip_group(&p->lex, '(')) cf_die(name.line, "V: invalid variant payload");
+        }
     }
     if (!p->declaring_records) return;
     uint16_t module = current_module(p);
+    if (named) p->has_named_sums = true;
     if (!sum && !params.count) {
         VNamedType *alias = register_named_type(p, name, public, module);
         alias->target = target;
@@ -19629,11 +19738,13 @@ static void register_alias(VParser *p, bool public, VMemberAttributes attributes
         VGenericRecord *generic = register_generic_record(p, name, params, target, public);
         generic->attributes = attributes;
         generic->is_sum = sum;
+        generic->named_sum = named;
         generic->direct_variant = sum && direct_variant;
         generic->is_alias = !sum;
     } else {
         VRecord *record = register_concrete_record(p, name, target, public);
         record->is_sum = true;
+        record->named_sum = named;
         record->attributes = attributes;
     }
 }
@@ -20034,11 +20145,23 @@ static void layout_sum(VParser *p, VRecord *sum) {
     sum->alignment = 8;
     do {
         VToken variant = token(p);
-        VType type = parse_type(p);
+        VType type;
+        bool unit = false;
+        if (sum->named_sum) {
+            expect(p, V_NAME, "a variant name");
+            unit = !take(p, '(');
+            type = unit ? VT_BYTE : parse_type(p);
+            if (!unit) expect(p, ')', "')' after variant payload type");
+        } else type = parse_type(p);
         if (sum->field_count == V_MAX_SUM_VARIANTS) cf_die(variant.line, "V: too many variants in '%s'", sum->name);
         bool repeated = false;
         for (uint8_t i = 0; i < sum->field_count; i++) {
             VField *other = &sum->fields[i];
+            if (sum->named_sum) {
+                if (cf_str_eq(variant.text, other->name))
+                    cf_die(variant.line, "V: duplicate named variant '%.*s'", CF_STR_FMT(variant.text));
+                continue;
+            }
             if (other->type != type) continue;
             /* Distinct V numeric names can share one native representation. */
             if (builtin_type(variant) && builtin_type((VToken){.text = other->name}) &&
@@ -20064,7 +20187,7 @@ static void layout_sum(VParser *p, VRecord *sum) {
         uint32_t alignment = storage_alignment(type);
         if (alignment > sum->alignment) sum->alignment = alignment;
         sum->has_array |= borrows_array(type);
-        add_field(sum, (VField){.name = variant.text, .type = type}, variant.line);
+        add_field(sum, (VField){.name = variant.text, .type = type, .unit_variant = unit}, variant.line);
         if (size > sum->size) sum->size = size;
     } while (take(p, '|'));
     if (sum->size > INT32_MAX - 2 * sum->alignment + 1)

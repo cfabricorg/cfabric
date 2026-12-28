@@ -4,6 +4,7 @@ struct VComptimeField {
     const VField *field;
     const VFunction *method;
     bool variant, parameter;
+    const VRecord *variant_owner;
     VType enum_type;
     VEnumMember enum_member;
     VFieldAttribute attribute;
@@ -93,13 +94,22 @@ static uint32_t field_attribute_literal(VFieldAttribute *attribute, int at) {
     return offset;
 }
 
+static uint32_t raw_attribute_spelling(CfStr text) {
+    uint32_t offset = cf_reserve_literal(text.len + 1);
+    cf_str_terminate(g_cf.str_pool + offset, text);
+    return offset;
+}
+
 static VValue comptime_member_attributes(VParser *p, VMemberAttributes attributes, int at) {
     VType type = array_tag(VT_STRING, 0, at);
     if (!attributes.count) return empty_array(p, type);
     VValue value = reserve_array_literal(p, type, attributes.count);
     for (uint32_t i = 0; i < attributes.count; i++) {
         VFieldAttribute *attribute = &field_attributes.data[attributes.start + i];
-        VValue item = literal(p, field_attribute_literal(attribute, at));
+        /* Legacy .attrs retains the raw prefix and delimiters. */
+        VValue item = literal(p, attribute->quoted.kind == V_RAWSTRING ?
+            raw_attribute_spelling(attribute->quoted.text) :
+            field_attribute_literal(attribute, at));
         store_array_literal_element(p, value, i, item);
     }
     return value;
@@ -912,6 +922,12 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
                 return comptime_scalar_condition(p, value);
             }
         }
+        if (binding->attribute.name.len && cf_str_eq(member.token.text, CF_STR_LIT("has_arg"))) {
+            p->lex = member;
+            v_advance(&p->lex);
+            return comptime_scalar_condition(p, (VStaticValue){.type = VT_BOOL,
+                .value.integer = binding->attribute.argument.kind != 0});
+        }
         if (binding->enum_type && cf_str_eq(member.token.text, CF_STR_LIT("value"))) {
             p->lex = member;
             v_advance(&p->lex);
@@ -1355,7 +1371,8 @@ static bool comptime_field_loop(VParser *p) {
         first = attributes ? enumeration->attributes.start : enumeration->enum_first;
         count = attributes ? enumeration->attributes.count : enumeration->enum_count;
     }
-    VComptimeField binding = {.outer = p->comptime_field, .name = name.text, .variant = variants};
+    VComptimeField binding = {.outer = p->comptime_field, .name = name.text, .variant = variants,
+                              .variant_owner = variants && record && record->named_sum ? record : NULL};
     if (values && enumeration) binding.enum_type = type;
     p->comptime_field = &binding;
     /* Each expansion is a separate lexical block. Once its defers have

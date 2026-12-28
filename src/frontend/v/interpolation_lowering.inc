@@ -1280,9 +1280,14 @@ static VValue sum_string(VParser *p, VValue value, VDisplayStyle style, int at) 
         uint32_t next = label(p);
         VValue selected = compare(p, CC_EQ, tag, constant(p, VT_INT, i));
         branch(p, OP_BRZ, selected.wire, next);
-        VValue payload = load_field(p, value, &record->fields[i]);
-        VValue args[5] = {[3] = name, [4] = named_element_string(p, payload, style, at)};
-        write_slot(p, result, format_string(p, "%s(%s)", args, 5, at));
+        const VField *field = &record->fields[i];
+        VValue label_text = record->named_sum ? variant_name(p, record, field) : name;
+        if (field->unit_variant) write_slot(p, result, label_text);
+        else {
+            VValue payload = load_field(p, value, field);
+            VValue args[5] = {[3] = label_text, [4] = named_element_string(p, payload, style, at)};
+            write_slot(p, result, format_string(p, "%s(%s)", args, 5, at));
+        }
         jump(p, done);
         mark(p, next);
     }
