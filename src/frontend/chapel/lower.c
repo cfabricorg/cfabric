@@ -79,7 +79,14 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
         int iv = e->symbol->id;
         emit(p, "%s count%d = ", ctype(e->right->type), id);
         expr(p, e->right);
-        if (warp)
+        /* A final warp stride can cross INT64_MAX. Keep the counter
+         * unsigned, but expose a signed Chapel index inside the body. */
+        if (warp && e->right->type == I64 && (e->right->kind != LITERAL ||
+            strtoll(e->right->token.text, NULL, 10) > INT64_MAX - 31))
+            emit(p, ";\nunsigned long long ch_limit%d = count%d > 0 ? count%d : 0;\n"
+                    "for (unsigned long long ch_i = ch_lane; ch_i < ch_limit%d; ch_i += ch_width) {\n"
+                    "long long v%d = (long long)ch_i;\n", id, id, id, id, iv);
+        else if (warp)
             emit(p, ";\nfor (long long v%d = ch_lane; v%d < count%d; v%d += ch_width) {\n",
                  iv, iv, id, iv);
         else emit(p, ";\nfor (long long v%d = 0; v%d < count%d; v%d++) {\n", iv, iv, id, iv);
@@ -249,7 +256,7 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
             if (s->kind == WHILE_STMT || s->kind == FOR_STMT)
                 ch_error(p, value->token, "unsupported reduction in loop header");
             temporary.id = ++p->next_id;
-            reduction(p, value, temporary.id, s == warp_store);
+            reduction(p, value, temporary.id, warp_store != NULL);
             result.kind = VARIABLE;
             result.type = value->type;
             result.symbol = &temporary;
@@ -385,6 +392,23 @@ static Stmt *grid_function(Parser *p) {
     return entry;
 }
 
+/* A named reduction and a direct store use the same schedule. Every
+ * intermediate reduction must produce a scalar valid in all lanes. */
+static Stmt *cuda_warp_store(Stmt *loop) {
+    if (g_cf.target_arch != ARCH_CUDA) return NULL;
+    bool found = false;
+    for (Stmt *s = loop->body; s; s = s->next) {
+        Expr *e = s->value;
+        if (e && e->kind == REDUCE) {
+            if (e->type != F32 || !e->right ||
+                (e->right->type != I32 && e->right->type != I64)) return NULL;
+            found = true;
+        }
+        if (!s->next && found) return s;
+    }
+    return NULL;
+}
+
 static void grid_loop(Parser *p, Stmt *loop) {
     int iv = loop->symbol->id;
     emit(p, "long long ch_end = ");
@@ -394,19 +418,15 @@ static void grid_loop(Parser *p, Stmt *loop) {
     /* Each full warp owns one output and walks adjacent reduction indices.
      * With a partial warp, use the regular one-thread-per-output schedule.
      * Every lane, including lanes with no elements, must reach the shuffle. */
-    Stmt *store = loop->body;
-    while (store->next) store = store->next;
-    Expr *e = store->value;
-    bool warp = g_cf.target_arch == ARCH_CUDA && e->kind == REDUCE && e->type == F32 &&
-                e->right && e->right->type == I32;
-    if (warp) {
+    Stmt *warp_store = cuda_warp_store(loop);
+    if (warp_store) {
         emit(p, "long long ch_lane = 0, ch_width = 1;\n"
                 "if ((cf_cuda_block_size() & 31) == 0) {\n"
                 "ch_width = 32; ch_lane = cf_cuda_lane();\n"
                 "ch_step >>= 5; v%d >>= 5;\n}\n", iv);
     }
     emit(p, "while (v%d < ch_end) {\n", iv);
-    lower_statements(p, loop->body, warp ? store : NULL);
+    lower_statements(p, loop->body, warp_store);
     /* Do not advance past INT64_MAX, even for an overprovisioned grid. */
     emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n", iv, iv);
 }

@@ -105,8 +105,11 @@ Select a void export with a single `forall i in 0..<n`, optional immutable
 locals and one `output[i] = expression` using read-only inputs. Use a
 one-dimensional launch, disjoint device buffers and validated extents.
 The grid-stride loop covers more rows than threads. A CUDA block with a
-multiple of 32 threads can distribute an indexed FP32 sum with an `int(32)`
-upper bound over a warp. Every lane participates, including lanes with zero
+multiple of 32 threads distributes indexed FP32 sums over a warp for
+`int(32)`, `int(64)` and literal upper bounds. The sum can initialize a
+local `const` before the output expression. If any reduction requires a
+different element type, the whole row stays on one thread.
+Every lane participates in the shuffle, including lanes with zero
 contributions. Other block sizes, HIP and Metal use one thread per output.
 Warp reductions change the addition order. The CLI rejects `--gpu-run` and
 persistent launches for this pointer-based mapping.

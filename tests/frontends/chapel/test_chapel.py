@@ -226,6 +226,24 @@ class Chapel(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 subprocess.run([binary], check=True, timeout=10)
 
+    def test_cuda_warp_reduction_bounds(self):
+        src = (ROOT / "examples/chapel/project.chpl").read_text()
+        wide = src.replace("cols: int(32)", "cols: int(64)")
+        local = wide.replace("y[row] =", "const dot =").replace(
+            "]);", "]); y[row] = dot * 0.5:real(32);")
+        for code in (wide, local, src.replace("0..<cols", "0..<2048"),
+                     wide.replace("0..<cols", "0..<9223372036854775807")):
+            result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("shfl.sync.bfly"), 5)
+            self.assertIn("%laneid", result.stdout)
+            self.assertIn("%ntid.x", result.stdout)
+        # A non-FP32 reduction must retain the serial mapping.
+        result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e",
+                     wide.replace("real(32)", "real(64)"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("shfl.sync", result.stdout)
+
     def test_gpu_forall(self):
         src = ROOT / "examples/chapel/project.chpl"
         opts = ["--gpu-auto-loop", "--gpu-kernel=project"]
