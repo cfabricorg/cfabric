@@ -606,8 +606,11 @@ with resident_chain(Layer(up, a), Layer(down, b)) as run:
 All plans must use the same CUDA device and batch size. Vector plans have
 batch size one. Each subsequent plan must accept FP32 features and have
 as many columns as the preceding plan has rows. The block uploads fixed
-parameters once. Each `launch(count=N)` repeats the entire chain on the
-same inputs and synchronizes once at the end.
+parameters once. It reuses same-size intermediate buffers after their
+last use, including any later residual reads. For example, six equal-width
+layers without residuals need just two output buffers. Each
+`launch(count=N)` repeats the entire chain on the same inputs and
+synchronizes once at the end.
 
 For each plan compiled with a residual, choose its source in `Layer`.
 

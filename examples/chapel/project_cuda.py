@@ -518,6 +518,27 @@ class Layer:
         return weights
 
 
+def _chain_outputs(session, layers):
+    """Reuse an FP32 buffer only after its last input or residual read."""
+    last_read = list(range(1, len(layers)+1))
+    for i, layer in enumerate(layers):
+        if type(layer.skip_from) is int:
+            last_read[layer.skip_from] = i
+
+    outputs, free = [], {}
+    release = [[] for _ in range(len(layers)+1)]
+    for i, layer in enumerate(layers):
+        plan = layer.plan
+        pool = free.setdefault(plan.rows, [])
+        y = pool.pop() if pool else session.empty(C.c_float*(plan.batch*plan.rows))
+        outputs.append(y)
+        release[last_read[i]].append((plan.rows, y))
+        # A kernel cannot overwrite its own input. Later kernels run in order.
+        for rows, buf in release[i]:
+            free[rows].append(buf)
+    return outputs
+
+
 @contextmanager
 def resident_chain(*layers):
     """Keep intermediate outputs on the GPU and synchronize after the last stage."""
@@ -531,12 +552,13 @@ def resident_chain(*layers):
     first = layers[0].plan
     with first.gpu.session() as session:
         x = session.empty(TYPES[first.features]*(first.batch*first.cols))
-        stages, outputs, skips = [], [], []
-        for layer in layers:
+        outputs = _chain_outputs(session, layers)
+        stages, skips = [], []
+        for i, layer in enumerate(layers):
             plan = layer.plan
-            source = outputs[-1] if outputs else x
+            source = outputs[i-1] if i else x
             weights = layer._upload_weights(session)
-            y = session.empty(C.c_float*(plan.batch*plan.rows))
+            y = outputs[i]
             if isinstance(plan, ResidualProjection):
                 bias = session.upload(layer.bias) if plan.use_bias else None
                 skip = None
@@ -552,7 +574,6 @@ def resident_chain(*layers):
             else:
                 buffers = [source, weights, y]
             stages.append((plan.steps, buffers))
-            outputs.append(y)
         yield ResidentProjection(session.prepare_chain(stages), x, outputs[-1], skips)
 
 

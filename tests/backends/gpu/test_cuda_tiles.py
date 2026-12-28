@@ -165,6 +165,16 @@ def chain_transfers():
         with test.assertRaisesRegex(RuntimeError, 'upload'):
             run.launch()
 
+    # Count 4-float activations independently of weights and argument slots.
+    square = Layer(replace(up, rows=4, cols=4), (C.c_float*16)())
+    residual = Layer(replace(down, rows=4, cols=4), (C.c_uint16*16)(), skip_from=0)
+    for layers, outputs in [([square]*6, 2), ([square]*3 + [residual]*3, 3)]:
+        cu.reset_mock()
+        with resident_chain(*layers):
+            sizes = [call.args[1].value for call in cu.cuMemAlloc_v2.call_args_list]
+            assert sizes.count(C.sizeof(C.c_float*4)) == 1 + outputs  # Keep x for replays.
+        assert cu.cuMemFree_v2.call_count == len(sizes)
+
 
 def launch_sequence(tmp, gpu):
     add = compile_ptx(tmp/'add.ptx', """#include "cf_cuda.h"
@@ -439,6 +449,13 @@ def chapel_chain(tmp, gpu):
             run.upload(x)
             run.launch(3)
             assert run.read(out) is out and bytes(out) == expected
+    # The fourth layer can overwrite the second output, but never the original input.
+    with resident_chain(*layers, layers[1]) as run:
+        for x, expected in cases:
+            hidden = (C.c_float*(batch*32)).from_buffer_copy(expected)
+            run.upload(x)
+            run.launch(3)
+            assert bytes(run.read()) == bytes(down(hidden, w2, skip=x))
     # External residuals are passed in layer order.
     with resident_chain(layers[0], Layer(down, w2), Layer(final, w1, bias)) as run:
         for x, expected in cases:
