@@ -434,8 +434,13 @@ def _read_profile(path, names, *, legacy_vector=False):
         names = VECTOR_SAMPLES
     if not isinstance(key, dict) or not _valid_samples(samples, names):
         raise ValueError(f'invalid CUDA profile timings in {path}')
-    if checksum != _digest([key, samples]):
+    contents = [key, samples]
+    if key.get('version') == 5:
+        contents.append(record.get('selected'))
+    if checksum != _digest(contents):
         raise ValueError(f'CUDA profile checksum mismatch in {path}')
+    if key.get('version') == 5 and record.get('selected') != _selected_vector(key, samples):
+        raise ValueError(f'CUDA profile selection does not match the timings in {path}')
     return key, samples
 
 
@@ -460,7 +465,12 @@ def _write_json(path, record):
 
 
 def _save(path, key, samples):
-    _write_json(path, dict(key=key, samples_ns=samples, checksum=_digest([key, samples])))
+    record = dict(key=key, samples_ns=samples)
+    contents = [key, samples]
+    if key['version'] == 5:
+        record['selected'] = _selected_vector(key, samples)
+        contents.append(record['selected'])
+    _write_json(path, dict(record, checksum=_digest(contents)))
 
 
 def _cache_root(cache_dir):
@@ -547,6 +557,19 @@ def _wins(candidate, baseline):
 
 def _vector_samples(sources):
     return {f'{name}-{size}' for name in sources for size in THREADS}
+
+
+def _selected_vector(key, samples):
+    """Derive the cached launch from the validated trial series."""
+    cols = key.get('cols')
+    if type(cols) is not int or not 0 < cols < 2**31:
+        raise ValueError('invalid specialized vector width')
+    sources = vector_sources(cols)
+    if set(samples) != _vector_samples(sources):
+        raise ValueError('invalid specialized vector profile')
+    medians = {k: statistics.median(v) for k, v in samples.items()}
+    best, _ = _choose_vector(samples, medians, auto_schedule(cols, key.get('weights')), sources)
+    return best
 
 
 def _choose_vector(samples, medians, auto, sources):

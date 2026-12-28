@@ -39,8 +39,8 @@ static void profile_hex(const Json *j, size_t i, char *out, size_t length) {
     free(value);
 }
 
-static void profile_checksum(const Json *j, size_t key, size_t samples) {
-    profile_object(j, 1, 3);
+static void profile_checksum(const Json *j, size_t key, size_t samples, size_t selected) {
+    profile_object(j, 1, selected ? 4 : 3);
     profile_object(j, key, 10);
     char expected[65];
     profile_hex(j, json_get(j, 1, "checksum"), expected, 64);
@@ -52,6 +52,10 @@ static void profile_checksum(const Json *j, size_t key, size_t samples) {
     bool ok = json_sorted(out, j, key);
     fputc(',', out);
     ok = ok && json_sorted(out, j, samples);
+    if (selected) {
+        fputc(',', out);
+        ok = ok && json_sorted(out, j, selected);
+    }
     fputc(']', out);
     if (fclose(out)) cf_die(0, "cannot verify --gpu-profile");
     if (!ok) { free(data); profile_invalid("invalid or duplicate field"); }
@@ -107,9 +111,10 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     Json j;
     if (!json_parse(&j, text)) profile_invalid("expected JSON");
     size_t key = json_get(&j, 1, "key"), samples = json_get(&j, 1, "samples_ns");
-    profile_checksum(&j, key, samples);
+    size_t selected = json_get(&j, 1, "selected");
+    profile_checksum(&j, key, samples, selected);
     unsigned version = profile_integer(&j, json_get(&j, key, "version"), INT32_MAX);
-    if ((version != 1 && version != 5) ||
+    if ((version != 1 && version != 5) || (version == 5) != (selected != 0) ||
         profile_integer(&j, json_get(&j, key, "trials"), INT32_MAX) != CH_CUDA_TRIALS)
         profile_invalid("unsupported version or trial count");
     profile_integer(&j, json_get(&j, key, "repeats"), INT32_MAX);
@@ -153,6 +158,14 @@ static void chapel_read_profile(ChapelOptions *options, ChapelProfile *profile) 
     }
     ChCudaVectorChoice choice = ch_cuda_choose_vector(&timings, count, profile->cols,
                                                       strcmp(profile->weights, "FP32") != 0, true);
+    if (selected) {
+        char name[32];
+        snprintf(name, sizeof(name), "%s-%u", ch_cuda_vector_names[choice.kernel], choice.threads);
+        char *stored = json_string(&j, selected);
+        bool matches = stored && !strcmp(stored, name);
+        free(stored);
+        if (!matches) profile_invalid("selection does not match the timings");
+    }
     options->schedule = choice.warp ? CH_SCHEDULE_WARP : CH_SCHEDULE_THREAD;
     profile->threads = choice.threads;
     memcpy(profile->ptx, hashes[choice.kernel], sizeof(profile->ptx));

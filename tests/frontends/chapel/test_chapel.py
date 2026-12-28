@@ -720,6 +720,17 @@ class Chapel(unittest.TestCase):
             measure.assert_called_once()
             self.assertEqual(len(measure.call_args.args[1]), 15)
             self.assertEqual(len(list((Path(d)/"profiles").iterdir())), 1)
+            record = json.loads(path.read_bytes())
+            self.assertEqual(record["selected"], "fixed-warp-256")
+            bad = Path(d)/"changed.json"
+            record["selected"] = "fixed-warp-128"
+            record["checksum"] = tuner._digest([record["key"], record["samples_ns"], record["selected"]])
+            tuner._write_json(bad, record)
+            with self.assertRaisesRegex(ValueError, "selection does not match"):
+                tune(profile_in=bad)
+            result = run("--gpu=cuda", "--gpu-auto-loop", "--gpu-profile="+str(bad), EXAMPLES/"project.chpl")
+            self.assertIn("selection does not match", result.stderr)
+            measure.assert_called_once()
 
             # Compare unrolling with the selected dynamic kernel. A tied
             # median keeps dynamic and a tie between specialists keeps fixed.
