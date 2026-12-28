@@ -7078,7 +7078,8 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_task_member(p, v, field, line);
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_VALUE_SLICE) &&
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY || p->types[v.type].kind == SW_T_VALUE_SLICE ||
+                            p->types[v.type].kind == SW_T_REVERSED_ARRAY) &&
             (p->types[v.type].inner == SW_TYPE_STRING || p->types[p->types[v.type].inner].kind == SW_T_SUBSTRING) &&
             !strcmp(field, "joined")) {
             if (v.n == 3) v = sw_rebase_slice(p, v, line);

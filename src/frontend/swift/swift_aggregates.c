@@ -779,8 +779,12 @@ SwVal sw_string_join(SwiftParser *p, SwVal array, SwVal sep, int line) {
         uint16_t i = sw_read_slot(index), n = sw_read_slot(length);
         uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, array.w[1], WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-        uint16_t offset = sw_node(OP_ADD, FLAG_PURE, 0, i, i, WIRE_NONE, 0);
-        uint16_t entry = sw_array_elem_addr(p, array.w[0], offset, line);
+        uint16_t index_in_source = i;
+        if (copy && p->types[array.type].kind == SW_T_REVERSED_ARRAY) {
+            uint16_t last = sw_node(OP_SUB, FLAG_PURE, 0, array.w[1], sw_const(1), WIRE_NONE, 0);
+            index_in_source = sw_node(OP_SUB, FLAG_PURE, 0, last, i, WIRE_NONE, 0);
+        }
+        uint16_t entry = sw_sequence_address(p, array, index_in_source, 2, line);
         uint16_t size = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, 8);
         uint16_t between = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, i, sw_const(0), WIRE_NONE, 0);
         uint16_t gap = sw_node(OP_MUX, FLAG_PURE, 0, sep.w[1], sw_const(0), between, 0);
