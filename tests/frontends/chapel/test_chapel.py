@@ -506,6 +506,30 @@ class Chapel(unittest.TestCase):
         subprocess.run([sys.executable, ROOT / "examples/chapel/project_mlx.py"],
                        check=True, timeout=90)
 
+    def test_cuda_inplace_activation(self):
+        src = """use CTypes;
+            use Math;
+            export proc activation(g: c_ptr(real(32)), u: c_ptrConst(real(32)), n: int(32)) {
+                forall i in 0..<n {
+                    const z = g[i];
+                    g[i] = (z / (1.0:real(32) + exp(-z))) * u[i];
+                }
+            }"""
+        opts = ["--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e"]
+        for code in (src, src.replace("z /", "g[i] /").replace("forall", "foreach")):
+            result = run(*opts, code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ex2.approx.f32", result.stdout)
+            self.assertIn("st.global", result.stdout)
+        for code in (src.replace("const z = g[i]", "const z = g[i+1]"),
+                     src.replace("u[i]", "g[0]"),
+                     src.replace("u: c_ptrConst", "u: c_ptr"),
+                     src.replace("const z = g[i];", "const z = + reduce [j in 0..<n] u[j];")
+                        .replace("* u[i]", "* g[i]")):
+            result = run(*opts, code)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("forall", result.stderr)
+
     def test_device_math(self):
         src = """use CTypes;
             use Math;

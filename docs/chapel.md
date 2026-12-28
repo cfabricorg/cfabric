@@ -106,6 +106,9 @@ CUDA and Metal. Chapel exposes both through typed extern declarations.
 Select a void export with a single `forall i in 0..<n`, optional immutable
 locals and one `output[i] = expression` using read-only inputs. Use a
 one-dimensional launch, disjoint device buffers and validated extents.
+A CUDA elementwise loop may read its own `output[i]` before the final
+store, including through an immutable local. Other mutable inputs, shifted
+indices and in-place warp reductions are rejected.
 The grid-stride loop covers more rows than threads. A CUDA block with a
 multiple of 32 threads distributes indexed FP32 sums over a warp for
 `int(32)`, `int(64)` and literal upper bounds. The sum can initialize a

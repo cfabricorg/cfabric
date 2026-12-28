@@ -566,17 +566,20 @@ static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
 
 /* GPU-auto-loop is opt-in. Work from resolved Chapel symbols so an
  * ordinary for or a reduction loop can never become a second grid. */
-static bool grid_expr(Expr *e) {
+static bool grid_expr(Expr *e, Symbol *output, Symbol *iv) {
     if (!e) return true;
     switch (e->kind) {
     case LITERAL: return true;
     case VARIABLE: return !e->symbol->domain && !e->symbol->pointer;
     case INDEX:
-        return e->symbol->pointer && e->symbol->immutable && grid_expr(e->left) && grid_expr(e->right);
+        if (e->symbol == output)
+            return e->left->kind == VARIABLE && e->left->symbol == iv && !e->right;
+        return e->symbol->pointer && e->symbol->immutable &&
+               grid_expr(e->left, output, iv) && grid_expr(e->right, output, iv);
     case REDUCE:
-        return e->right && grid_expr(e->left) && grid_expr(e->right);
+        return e->right && grid_expr(e->left, output, iv) && grid_expr(e->right, output, iv);
     case UNARY: case CAST: case PACKED_LOAD: case MATH_CALL: case BINARY: case MINIMUM: case MAXIMUM:
-        return grid_expr(e->left) && grid_expr(e->right);
+        return grid_expr(e->left, output, iv) && grid_expr(e->right, output, iv);
     default: return false;
     }
 }
@@ -624,16 +627,22 @@ static Stmt *grid_function(Parser *p) {
 
     if (grid_matrix(loop)) return entry;
 
-    /* All stores must belong to distinct iterations. Raw C pointers require
-     * the caller to supply disjoint input and output buffers. */
+    /* Only a single thread may own a read-modify-write element. Keep
+     * reductions read-only, since a whole warp can read the same row. */
     Stmt *store = loop->body;
-    while (store && store->kind == DECL && store->symbol->immutable &&
-           !store->symbol->domain && grid_expr(store->value)) store = store->next;
+    bool inplace = g_cf.target_arch == ARCH_CUDA;
+    while (store && store->kind == DECL && store->symbol->immutable && !store->symbol->domain) {
+        if (store->value && store->value->kind == REDUCE) inplace = false;
+        store = store->next;
+    }
     if (!store || store->next || store->kind != ASSIGN || strcmp(store->token.text, "=") ||
         !store->symbol->pointer || !store->target || store->target->kind != INDEX ||
-        store->target->left->kind != VARIABLE || store->target->left->symbol != loop->symbol ||
-        !grid_expr(store->value))
-        ch_error(p, loop->token, "GPU forall needs local constants and one output[i] = expression using read-only inputs");
+        store->target->left->kind != VARIABLE || store->target->left->symbol != loop->symbol)
+        ch_error(p, loop->token, "GPU forall needs local constants and one output[i] = expression");
+    if (store->value->kind == REDUCE) inplace = false;
+    for (Stmt *s = loop->body; s; s = s->next)
+        if (!grid_expr(s->value, inplace ? store->symbol : NULL, loop->symbol))
+            ch_error(p, loop->token, "GPU forall requires independent iterations and read-only inputs");
     return entry;
 }
 
