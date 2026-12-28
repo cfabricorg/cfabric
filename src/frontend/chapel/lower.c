@@ -99,6 +99,9 @@ static void expr(Parser *p, Expr *e) {
         else emit(p, "v%d", v->id);
         break;
     }
+    case ARRAY_ARG:
+        emit(p, "v%d", e->symbol->id);
+        break;
     case ARRAY_SIZE:
         emit(p, "size%d", e->symbol->domain->id);
         break;
@@ -137,15 +140,22 @@ static void expr(Parser *p, Expr *e) {
         expr(p, e->right);
         emit(p, ")");
         break;
-    case CALL:
+    case CALL: {
+        Symbol *formal = e->symbol->params;
         proc_name(p, e->symbol);
         emit(p, "(");
         for (Expr *a = e->left; a; a = a->next) {
             if (a != e->left) emit(p, ", ");
             expr(p, a);
+            if (formal->query) {
+                int id = a->symbol->domain->id;
+                emit(p, ", lo%d_0, n%d_0", id, id);
+            }
+            formal = formal->next_param;
         }
         emit(p, ")");
         break;
+    }
     }
 }
 
@@ -263,7 +273,7 @@ static void statements(Parser *p, Stmt *s) {
                 emit(p, ";\n");
             }
             for (Symbol *a = sym; a && !a->procedure; a = a->previous)
-                if (a->domain && a->type) emit(p, "free(v%d);\n", a->id);
+                if (a->domain && a->type && !a->borrowed) emit(p, "free(v%d);\n", a->id);
             emit(p, "return%s; }\n", value ? " result" : "");
             break;
         case CALL_STMT:
@@ -327,10 +337,15 @@ void ch_lower(Parser *p) {
         if (!sym->params) emit(p, "void");
         for (Symbol *a = sym->params; a; a = a->next_param) {
             if (a != sym->params) emit(p, ", ");
-            emit(p, "%s v%d", ctype(a->type), a->id);
+            emit(p, "%s %sv%d", ctype(a->type), a->domain ? "*" : "", a->id);
+            if (a->query)
+                emit(p, ", long long lo%d_0, int n%d_0", a->domain->id, a->domain->id);
         }
-        emit(p, ") ");
-        block(p, fn->body);
+        emit(p, ") {\n");
+        for (Symbol *a = sym->params; a; a = a->next_param)
+            if (a->query) emit(p, "long long size%d = n%d_0;\n", a->domain->id, a->domain->id);
+        statements(p, fn->body);
+        emit(p, "}\n");
     }
     if (!entry && !p->main && library) return;
     emit(p, "int main(void) {\n");

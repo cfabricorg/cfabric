@@ -27,7 +27,7 @@ struct Symbol {
     Lexeme name;
     int id;
     Type type;
-    bool immutable, procedure, exported;
+    bool immutable, procedure, exported, borrowed, query;
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
     Domain *iteration;   /* Coordinate of a rectangular domain loop. */
@@ -35,7 +35,7 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;

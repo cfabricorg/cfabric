@@ -90,10 +90,25 @@ static Expr *call(Parser *p, Symbol *s) {
     e->symbol = s;
     expect(p, "(");
     Expr **tail = &e->left;
+    Domain *actual = NULL;
     for (Symbol *arg = s->params; arg; arg = arg->next_param) {
         if (arg != s->params) expect(p, ",");
-        *tail = expression(p, 1);
-        check_value(p, arg->type, *tail);
+        if (arg->domain) {
+            Lexeme t = identifier(p);
+            Symbol *a = lookup(p, t);
+            if (!a->domain || a->domain->rank != 1 || a->type != arg->type)
+                ch_error(p, t, "expected matching rank-one array argument");
+            if (a->immutable && !arg->immutable)
+                ch_error(p, t, "cannot pass constant array to ref formal");
+            if (!actual) actual = a->domain;
+            if (a->domain != actual)
+                ch_error(p, t, "unsupported array arguments with different domains");
+            *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
+            (*tail)->symbol = a;
+        } else {
+            *tail = expression(p, 1);
+            check_value(p, arg->type, *tail);
+        }
         tail = &(*tail)->next;
     }
     expect(p, ")");
@@ -459,11 +474,38 @@ static Stmt *procedure(Parser *p, bool exported) {
     s->token = name;
     expect(p, "(");
     Symbol **next = &fn->params;
+    Domain *query = NULL;
     if (!take(p, ")")) {
         do {
+            bool readonly = take(p, "const");
+            bool ref = take(p, "ref");
             Lexeme arg = identifier(p);
             expect(p, ":");
-            *next = bind(p, arg, parse_type(p), true);
+            Domain *shape = NULL;
+            bool defines = false;
+            if (take(p, "[")) {
+                if (exported) ch_error(p, arg, "array exports require an ABI descriptor");
+                if (!ref) ch_error(p, arg, "array formal requires ref or const ref");
+                defines = take(p, "?");
+                if (defines) {
+                    if (query) ch_error(p, arg, "only one queried domain per procedure is supported");
+                    Symbol *d = bind(p, identifier(p), UNKNOWN, true);
+                    query = ch_alloc(p, sizeof(*query));
+                    query->id = d->id;
+                    query->rank = 1;
+                    d->domain = query;
+                    shape = query;
+                } else {
+                    shape = named_domain(p);
+                    if (!shape || shape != query) ch_error(p, arg, "expected queried domain");
+                }
+                expect(p, "]");
+                p->arrays = true;
+            } else if (ref) ch_error(p, arg, "unsupported scalar ref formal");
+            *next = bind(p, arg, parse_type(p), readonly || !ref);
+            (*next)->domain = shape;
+            (*next)->borrowed = ref;
+            (*next)->query = defines;
             next = &(*next)->next_param;
         } while (take(p, ","));
         expect(p, ")");

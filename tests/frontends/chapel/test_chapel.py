@@ -87,6 +87,24 @@ class Chapel(unittest.TestCase):
             writeln(dot(0)); writeln(dot(1)); writeln(dot(17));
         """, "0\n2\n3570")
 
+    def test_array_formals(self):
+        self.check("""
+            proc dot(const ref x: [?D] int, const ref y: [D] int): int {
+                return + reduce (x * y);
+            }
+            const D = {-2..2};
+            var x,y: [D] int;
+            forall i in D do x[i] = i;
+            y = x;
+            writeln(dot(x,y));
+            writeln(dot(y,x));
+        """, "10\n10")
+        self.reject("proc f(const ref x: [?D] int) { x[0] = 2; }", "cannot modify")
+        self.reject("""proc f(ref x: [?D] int) { x = 1; }
+                       var a: [0..<3] real; f(a);""", "rank-one array")
+        self.reject("""proc f(ref x: [?D] int, ref y: [D] int) { y = x; }
+                       var a: [0..<3] int; var b: [0..<4] int; f(a,b);""", "different domains")
+
     def test_promotion(self):
         self.check("""
             proc energy(n: int): int {
