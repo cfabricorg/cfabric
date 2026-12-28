@@ -392,6 +392,107 @@ static void sql_column(VSqlQuery *query, const VField *field) {
     sql_identifier(query, field->name, field->attributes, CF_STR_LIT("sql"));
 }
 
+static bool inference_find_block(VLexer *lex);
+static VRecord anonymous_shape(VParser *p, VToken start);
+static VRecord *intern_anonymous(VRecord *record, int at);
+static void layout_struct_field(VParser *p, VRecord *record, VToken field, VField member);
+
+static bool sql_guard_literal(VLexer look) {
+    v_advance(&look);
+    v_advance(&look);
+    if (look.token.kind != V_NAME) return false;
+    v_advance(&look);
+    if (look.token.kind != V_DECLARE) return false;
+    if (!inference_find_block(&look) || !v_skip_group(&look, '{')) return false;
+    return look.token.kind == ',' || look.token.kind == '}';
+}
+
+/* Capture each option once at declaration time. Field names stay in the
+ * compiler's record descriptor and are checked against the target table. */
+static VValue sql_guards(VParser *p) {
+    VToken start = expect(p, '{', "'{' before dynamic SQL expressions");
+    VRecord shape = anonymous_shape(p, start);
+    size_t base = array_items.count;
+    do {
+        expect(p, V_IF, "a dynamic SQL guard");
+        VToken name = expect(p, V_NAME, "a guard binding");
+        expect(p, V_DECLARE, "':=' after guard binding");
+        unsigned outer = p->guard_depth;
+        p->guard_depth = p->depth + 1;
+        VValue option = expression(p, 1);
+        p->guard_depth = outer;
+        if (!option_type(option.type)) cf_die(name.line, "V: SQL guard requires an option");
+        expect(p, '{', "'{' before guarded column");
+        VToken column = expect(p, V_NAME, "a guarded column");
+        expect(p, V_EQ, "'==' after guarded column");
+        VToken bound = expect(p, V_NAME, "the guard binding");
+        if (!cf_str_eq(bound.text, name.text)) cf_die(bound.line, "V: expected guarded value");
+        expect(p, '}', "'}' after guarded column");
+        VField member = {.name = column.text, .type = option.type};
+        layout_struct_field(p, &shape, column, member);
+        V_RESERVE(array_items, array_items.count + 1, name.line, "V: cannot collect SQL guards");
+        array_items.data[array_items.count++] = snapshot_record(p, option);
+    } while (take(p, ',') && kind(p) != '}');
+    expect(p, '}', "'}' after dynamic SQL expressions");
+    VRecord *record = intern_anonymous(&shape, start.line);
+    VValue result = new_record(p, record->type);
+    for (uint32_t i = 0; i < record->field_count; i++)
+        store_field(p, result, &record->fields[i], array_items.data[base + i]);
+    array_items.count = base;
+    return result;
+}
+
+static VValue sql_dynamic(VParser *p, VSqlQuery *q, const VRecord *table, bool update, uint32_t *count) {
+    VToken name = expect(p, V_NAME, "a dynamic SQL expression");
+    int id = find_local(p, name.text);
+    if (id < 0 || !comptime_struct_type(p->locals[id].type))
+        cf_die(name.line, "V: expected dynamic SQL guards");
+    VValue guards = local_value(p, id);
+    const VRecord *record = record_of(guards.type);
+    bool where = update && cf_str_eq(token(p).text, CF_STR_LIT("where"));
+    *count = 2 * record->field_count + where;
+    if (!record->field_count) cf_die(name.line, "V: empty dynamic SQL expression");
+    VValue params = reserve_array_literal(p, array_tag(VT_STRING, 0, q->at), *count);
+    sql_append(q, update ? " SET " : " WHERE ");
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        const VField *entry = &record->fields[i];
+        int k = field_index(table, entry->name);
+        if (k < 0 || !option_type(entry->type)) cf_die(name.line, "V: invalid guarded SQL column");
+        const VField *field = &table->fields[k];
+        if (i) sql_append(q, update ? ", " : " AND ");
+        if (update) {
+            sql_column(q, field);
+            sql_append(q, " = CASE WHEN ? = '1' THEN ? ELSE ");
+            sql_column(q, field);
+            sql_append(q, " END");
+        } else {
+            sql_append(q, "(? = '0' OR ");
+            sql_column(q, field);
+            sql_append(q, " = ?)");
+        }
+        VValue option = load_field(p, guards, entry);
+        VValue tag = load_field(p, option, &sum_tag_field);
+        store_array_literal_element(p, params, 2 * i, sql_text(p, tag, q->at));
+        uint32_t done = label(p);
+        store_array_literal_element(p, params, 2 * i + 1, string_constant(p, ""));
+        branch(p, OP_BRZ, tag.wire, done);
+        VValue item = coerce(p, sql_column_type(field->type), load_option_payload(p, option), q->at, false);
+        store_array_literal_element(p, params, 2 * i + 1, sql_text(p, item, q->at));
+        mark(p, done);
+    }
+    if (where) {
+        v_advance(&p->lex);
+        const VField *key = sql_field(p, table);
+        expect(p, V_EQ, "'==' in SQL filter");
+        sql_append(q, " WHERE ");
+        sql_column(q, key);
+        sql_append(q, " = ?");
+        VValue item = typed_expression(p, 1, sql_column_type(key->type));
+        store_array_literal_element(p, params, 2 * record->field_count, sql_text(p, item, q->at));
+    }
+    return params;
+}
+
 /* A bulk update binds one row of parameters per source element, in
  * placeholder order. Scalar operands are evaluated once for the batch. */
 typedef struct {
@@ -491,6 +592,7 @@ static VValue sql_expression(VParser *p) {
     VValue result = {0};
     do {
         VSqlQuery query = {.at = at};
+        bool dynamic = sql_take(p, CF_STR_LIT("dynamic"));
         bool create = sql_take(p, CF_STR_LIT("create"));
         bool drop = !create && sql_take(p, CF_STR_LIT("drop"));
         bool insert = !create && !drop && sql_take(p, CF_STR_LIT("insert"));
@@ -523,11 +625,18 @@ static VValue sql_expression(VParser *p) {
         }
         if (count) sql_append(&query, "COUNT(*)");
         uint32_t columns = drop || update || insert || count ? 0 : sql_columns(p, &query, record, create, select);
-        if (update) params = sql_update(p, &query, record);
+        uint32_t parameter_count = 0;
+        if (dynamic && update) {
+            if (!sql_take(p, CF_STR_LIT("set"))) cf_die(at, "V: expected set after SQL table");
+            params = sql_dynamic(p, &query, record, true, &parameter_count);
+        } else if (update) params = sql_update(p, &query, record);
         else if (select) {
             sql_append(&query, " FROM ");
             sql_identifier(&query, cf_str_cstr(record->name), record->attributes, CF_STR_LIT("table"));
-            if (sql_take(p, CF_STR_LIT("where"))) {
+            if (dynamic) {
+                if (!sql_take(p, CF_STR_LIT("where"))) cf_die(at, "V: expected dynamic SQL filter");
+                params = sql_dynamic(p, &query, record, false, &parameter_count);
+            } else if (sql_take(p, CF_STR_LIT("where"))) {
                 VToken key = expect(p, V_NAME, "a column");
                 int k = field_index(record, key.text);
                 if (k < 0) cf_die(key.line, "V: unknown SQL column");
@@ -535,7 +644,8 @@ static VValue sql_expression(VParser *p) {
                 sql_append(&query, " WHERE ");
                 sql_identifier(&query, key.text, record->fields[k].attributes, CF_STR_LIT("sql"));
                 sql_append(&query, " = ?");
-                params = reserve_array_literal(p, array_tag(VT_STRING, 0, at), 1);
+                parameter_count = 1;
+                params = reserve_array_literal(p, array_tag(VT_STRING, 0, at), parameter_count);
                 VValue rhs = typed_expression(p, 1, sql_column_type(record->fields[k].type));
                 store_array_literal_element(p, params, 0, sql_text(p, rhs, at));
             }
@@ -554,10 +664,10 @@ static VValue sql_expression(VParser *p) {
                 VValue limit = typed_expression(p, 1, VT_INT);
                 if (!integer_width(underlying(limit.type))) cf_die(at, "V: expected integer SQL limit");
                 sql_append(&query, " LIMIT ?");
-                VValue args = reserve_array_literal(p, array_tag(VT_STRING, 0, at), params.type ? 2 : 1);
-                if (params.type)
-                    store_array_literal_element(p, args, 0, load_element(p, params, constant(p, VT_INT, 0)));
-                store_array_literal_element(p, args, params.type ? 1 : 0, sql_text(p, limit, at));
+                VValue args = reserve_array_literal(p, array_tag(VT_STRING, 0, at), parameter_count + 1);
+                for (uint32_t i = 0; i < parameter_count; i++)
+                    store_array_literal_element(p, args, i, load_element(p, params, constant(p, VT_INT, i)));
+                store_array_literal_element(p, args, parameter_count, sql_text(p, limit, at));
                 params = args;
             }
         }

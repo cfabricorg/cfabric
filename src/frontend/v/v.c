@@ -9172,6 +9172,7 @@ static VValue operand(VParser *p) {
         return value;
     }
     if (kind(p) == '[') return array_literal(p, VT_VOID);
+    if (kind(p) == '{' && peek(p) == V_IF && sql_guard_literal(p->lex)) return sql_guards(p);
     if (kind(p) == '{') return map_literal(p, VT_VOID);
     if (take(p, V_INTEGER)) return runtime_integer_literal(p, tok, false);
     if (take(p, V_RUNE)) return constant(p, VT_RUNE, v_rune_value(tok));
