@@ -12710,7 +12710,7 @@ def run_fast_tier(s2_cases):
          "async let initializer must be a single actor method call"),
         ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A(); "
          "func g() { async let r = a.f(); print(await r) }; g()",
-         "async let is only supported at top level in the S5d subset"),
+         "async let requires an async function"),
         ("actor A { init() {}; func f() -> Int { return 1 } }; let a = A();\n" +
          "".join(f"async let r{i} = a.f()\n" for i in range(9)) + "print(1)",
          "at most 8 async let calls are supported in the S5d subset"),

@@ -1532,8 +1532,21 @@ SwVal sw_switch_expression(SwiftParser *p, int expected) {
 
 
 void sw_async_let_stmt(SwiftParser *p, int line) {
-    if (!p->in_top_level)
-        sw_die(line, "async let is only supported at top level in the S5d subset");
+    if (!p->in_top_level) {
+        int ret = p->cur_ret_type;
+        if (ret < 0 || p->types[ret].kind != SW_T_EFFECT_RESULT ||
+            !(p->types[ret].ref & SW_ASYNC))
+            sw_die(line, "async let requires an async function");
+        /* Ordinary async calls currently complete inline. Keep the await
+           requirement on each binding even when its result is ready. */
+        unsigned first = p->var_count;
+        p->awaiting++;
+        sw_stmt(p);
+        p->awaiting--;
+        for (unsigned i = first; i < p->var_count; i++)
+            p->vars[i].is_pending = -1;
+        return;
+    }
     sw_next(&p->lex);                       /* let */
     if (p->lex.t.kind != SW_ID)
         sw_die(p->lex.t.line, "expected a name after 'async let'");

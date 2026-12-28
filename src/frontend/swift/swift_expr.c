@@ -5181,9 +5181,10 @@ SwVal sw_primary(SwiftParser *p) {
             }
             sw_die(line, "unknown variable '%s'", tok.text);
         }
-        if (plain->is_pending)
+        if (plain->is_pending && !p->awaiting)
             sw_die(tok.line, "async let value '%s' must be awaited with 'await'",
                    plain->name);
+        if (plain->is_pending > 0) return sw_actor_await_pending(p, plain, tok.line);
         return sw_read_var(p, plain);
     }
     sw_die(tok.line, "expected an expression, found '%s'",
@@ -8194,7 +8195,7 @@ SwVal sw_unary(SwiftParser *p) {
                 return r;
             }
             SwVar *pv = sw_find_var(p, p->lex.t.text);
-            if (pv && pv->is_pending) {
+            if (pv && pv->is_pending > 0) {
                 sw_next(&p->lex);
                 r = sw_actor_await_pending(p, pv, await_line);
                 sw_nest_leave(p);
