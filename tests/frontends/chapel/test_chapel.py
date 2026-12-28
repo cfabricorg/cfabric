@@ -271,8 +271,9 @@ class Chapel(unittest.TestCase):
             self.assertEqual(desc+struct.unpack_from("<q", data, desc+16)[0], text)
             self.assertEqual(data[text+size-4:text+size], bytes.fromhex("000081bf"))
             code = data[text:text+size]
+            self.assertEqual(data[448:456], b"CFQLUT01")
             # One cross-row exchange per accumulator for tiles 1..4.
-            self.assertEqual(code.count(bytes.fromhex("0000ccda")), 10)
+            self.assertEqual(code.count(bytes.fromhex("0000ccda")), 10 + 2*4)  # plus codebook reads
             for mask in (8, 4, 2, 1):
                 self.assertEqual(code.count(struct.pack("<I", 0xff016004 | mask << 8)), 4)
             for opt in ("-sweightFormat=FP32", "--gpu-run"):

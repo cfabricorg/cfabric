@@ -3,7 +3,10 @@
  * x, y (u64 device pointers), cols, batch, count, input_rows (u32), then
  * up to ten {w: u64, rows: u32, output offset in floats: u32} records.
  * input_rows packs one 3-bit starting x row per matrix, low first.
- * Zero shares x across all matrices.
+ * Zero shares x across all matrices. Batch 1..8 consumes plain BF16.
+ * Batch 0 requests one indexed vector, cols a positive multiple of
+ * 128, output offset bit 31 selects 64-element rather than 16-element
+ * scale groups. The byte address calculation discards that flag.
  * Blocks concatenate ceil(rows/4) for each matrix. Shapes are positive
  * and each span fits 32-bit byte offsets. No implicit arguments or LDS. */
 typedef struct { uint32_t words[1024]; unsigned n; } GfxCode;
@@ -65,7 +68,7 @@ static void gfx_dots(GfxCode *c, unsigned tokens, unsigned steps) {
     }
 }
 
-static void gfx_tile(GfxCode *c, unsigned tokens, unsigned next) {
+static unsigned gfx_tile(GfxCode *c, unsigned tokens, unsigned next) {
     unsigned steps = tokens == 1 ? 4 : 2;
     /* s4:5 weight row, s8:9 x, s10:11 y, s6 and s14 byte strides. */
     gfx_word(c, 0xbe940404); /* s_mov_b64 s[20:21], s[4:5] */
@@ -97,6 +100,7 @@ static void gfx_tile(GfxCode *c, unsigned tokens, unsigned next) {
     gfx_word(c, 0x8091a011);
     gfx_back(c, rest);
 
+    unsigned fold = c->n;
     gfx_target(c, reduce, c->n);
     gfx_target(c, done, c->n);
     /* Only lane xor 16 crosses a DPP row. Share its LGKM wait across
@@ -127,6 +131,63 @@ static void gfx_tile(GfxCode *c, unsigned tokens, unsigned next) {
     for (unsigned t = 0; t < tokens; t++) gfx_add_ptr(c, 8, 8, 14);
     gfx_word(c, 0x808d800d | tokens<<8);
     gfx_back(c, next);
+    return fold;
+}
+
+/* A single-vector, indexed storage variant of the Chapel projection.
+ * A 32-float codebook precedes the rows. For each 128 weights, lane i
+ * reads nibbles i+32*j from one u16. BF16 scales follow the 64 bytes of
+ * indices, one per 16 or 64 elements. Keep the table in wave registers.
+ * The two layouts use the same dot product and reduction order. */
+static void gfx_indexed(GfxCode *c, unsigned group, unsigned reduce) {
+    unsigned stride = 64 + 256/group;
+    gfx_word(c, 0x90038703); /* row offset in blocks */
+    gfx_word(c, 0x9303ff03); gfx_word(c, stride);
+    gfx_word(c, 0x8003ff03); gfx_word(c, 128);
+    gfx_add_ptr(c, 20, 4, 3);
+    if (group == 16) {
+        gfx_word(c, 0x2c0e0284); /* v7 = (lane >> 4) * 2 */
+        gfx_word(c, 0x340e0e81);
+    } else gfx_word(c, 0x7e0e0280);
+    gfx_word(c, 0xbe91030c);
+    gfx_word(c, 0x7e080280);
+    unsigned loop = c->n;
+    gfx_word(c, 0xdc288000); gfx_word(c, 0x08140002);
+    for (unsigned j = 0; j < 128/group; j += group == 16 ? 2 : 1) {
+        gfx_word(c, 0xdc288040 + 2*j);
+        gfx_word(c, ((9+j*group/32)<<24) | 0x140007);
+    }
+    for (unsigned j = 0; j < 4; j++) {
+        gfx_word(c, 0xdc308000 + 128*j);
+        gfx_word(c, ((13+j)<<24) | 0x080003);
+    }
+    gfx_advance(c, 20, stride);
+    gfx_advance(c, 8, 512);
+    gfx_word(c, 0xbf8c3f70 | (group == 16 ? 8 : 6)); /* codes and table ready */
+    for (unsigned j = 0; j < 4; j++) {
+        unsigned v = 16+j; /* v16 still holds x[3], use v6 instead */
+        if (!j) v = 6;
+        gfx_word(c, 0x3600108f | v<<17);
+        if (j != 3) gfx_word(c, 0x2c101084);
+        gfx_word(c, 0x34000082 | v<<17 | v<<9);
+        gfx_word(c, 0xdacc0000); gfx_word(c, v<<24 | 5<<8 | v);
+    }
+    gfx_word(c, 0xbf8c3f70);
+    for (unsigned j = 0; j < 4; j++) {
+        unsigned scale = 9+(32*j/group)*group/32;
+        if (group == 16 || !(j&1))
+            gfx_word(c, 0x34000090 | scale<<17 | scale<<9);
+        gfx_word(c, 0x10000100 | (13+j)<<17 | scale<<9 | (13+j));
+    }
+    gfx_word(c, 0xbf8cc07f);
+    for (unsigned j = 0; j < 4; j++)
+        gfx_word(c, 0x56080100 | (j ? 16+j : 6)<<9 | (13+j));
+    gfx_word(c, 0x8091ff11); gfx_word(c, 128);
+    gfx_word(c, 0xbf068011);
+    unsigned again = gfx_branch(c, 0xbf84);
+    gfx_target(c, again, loop);
+    gfx_word(c, 0xbe8d0381); /* one output vector */
+    gfx_back(c, reduce);
 }
 
 static void gfx_projection(GfxCode *c) {
@@ -162,8 +223,7 @@ static void gfx_projection(GfxCode *c) {
     gfx_add_ptr(c, 8, 8, 16);
     gfx_target(c, shared, c->n);
     gfx_word(c, 0x93030c02);
-    gfx_word(c, 0x8f038103);
-    gfx_add_ptr(c, 4, 4, 3);
+    gfx_word(c, 0xbe930307); /* preserve output offset and storage flag */
     gfx_word(c, 0x80070207);
     gfx_word(c, 0x8f078207);
     gfx_add_ptr(c, 10, 10, 7);
@@ -172,6 +232,10 @@ static void gfx_projection(GfxCode *c) {
     gfx_word(c, 0x3602009f); /* lane = thread x & 31 */
     gfx_word(c, 0x34040281);
     gfx_word(c, 0x34060282);
+    gfx_word(c, 0xbf06800d); /* batch zero selects indexed storage */
+    unsigned indexed = gfx_branch(c, 0xbf85);
+    gfx_word(c, 0x8f038103);
+    gfx_add_ptr(c, 4, 4, 3);
     unsigned next = c->n;
     gfx_word(c, 0xbf06800d);
     unsigned finish = gfx_branch(c, 0xbf85);
@@ -182,11 +246,18 @@ static void gfx_projection(GfxCode *c) {
         gfx_word(c, 0xbf09800d | n<<8); /* s_cmp_ge_u32 s13, n */
         tile[n] = gfx_branch(c, 0xbf85);
     }
-    gfx_tile(c, 1, next);
+    unsigned reduce = gfx_tile(c, 1, next);
     for (unsigned n = 2; n <= 4; n++) {
         gfx_target(c, tile[n], c->n);
         gfx_tile(c, n, next);
     }
+    gfx_target(c, indexed, c->n);
+    gfx_word(c, 0xdc308000); gfx_word(c, 0x05040003); /* codebook */
+    gfx_word(c, 0xbf09ff13); gfx_word(c, 0x80000000); /* offset bit 31 */
+    unsigned compact = gfx_branch(c, 0xbf85);
+    gfx_indexed(c, 16, reduce);
+    gfx_target(c, compact, c->n);
+    gfx_indexed(c, 64, reduce);
     gfx_target(c, outside, c->n);
     gfx_target(c, padding, c->n);
     gfx_target(c, finish, c->n);
@@ -279,6 +350,9 @@ static void gfx1030_emit(void) {
     gfx_put(32,64,8); gfx_put(40,8192,8); gfx_put(48,0x36,4);
     gfx_put(52,64,2); gfx_put(54,56,2); gfx_put(56,4,2);
     gfx_put(58,64,2); gfx_put(60,10,2); gfx_put(62,8,2);
+    /* Tag the otherwise unused gap after the program headers so static
+     * embedders can reject an older group layout at compile time. */
+    memcpy(s_gpu_src+448,"CFQLUT01",8);
     unsigned note = gfx_note();
     gfx_segment(0,1,4,0,4096,4096);
     gfx_segment(1,1,5,4096,4096,4096);
