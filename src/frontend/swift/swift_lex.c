@@ -262,6 +262,9 @@ static int sw_condition(SwLexer *l, int depth, int precedence) {
         int feature = !strcmp(l->t.text, "hasFeature") || !strcmp(l->t.text, "hasAttribute");
         int version = !strcmp(l->t.text, "swift") || !strcmp(l->t.text, "compiler");
         value = !strcmp(l->t.text, "true");
+        /* Swift compilation conditions test flag presence, not a C macro value. */
+        for (uint32_t i = 0; i < g_cf.cli_def_count && !value; i++)
+            value = !strcmp(l->t.text, g_cf.cli_defs_name[i]);
         sw_next(l);
         if (version) {
             value = sw_version_condition(l);
