@@ -1472,7 +1472,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                      * Keep short fixed trips and single-buffer dots compact. */
                     int pairs = 1;
                     if (g_cf.target_arch == ARCH_ARM64 && is_dot && a_arr.base_ty == TY_F32 &&
-                        y.offset && x.arr.id != y.arr.id) {
+                        (y.offset || (x.offset && y.arr.base_ty == TY_U16)) && x.arr.id != y.arr.id) {
                         if (!bound_is_const || bound_c >= 16) pairs = 2;
                         if (y.arr.base_ty == TY_U16 && (!bound_is_const || bound_c >= 32)) pairs = 4;
                     }
@@ -2385,6 +2385,11 @@ static bool match_simd_reduction(uint32_t start, uint32_t end, CfStr iv, LocalVa
     TokRange rhs = tok_strip_parens((TokRange){start, end});
     uint32_t mul = tok_find_top(rhs, TOK_STAR);
     *dot = mul != rhs.e;
+    /* Normalize a packed left operand to the secondary (16-bit)
+     * stream. Its byte stride differs from the FP32 accumulator stream. */
+    if (*dot && match_packed_input((TokRange){rhs.s, mul}, iv, iv_loc, y))
+        return match_simd_row((TokRange){mul + 1, rhs.e}, iv, iv_loc, bound, x) &&
+               x->arr.base_ty == TY_F32 && sum_register(iv_loc) && (!bound || sum_register(bound));
     if (!match_simd_row((TokRange){rhs.s, mul}, iv, iv_loc, bound, x)) return false;
     if (*dot && x->arr.base_ty == TY_F32 &&
         match_packed_input((TokRange){mul + 1, rhs.e}, iv, iv_loc, y))

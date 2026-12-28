@@ -139,10 +139,19 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 
 ### Metal projection scheduling
 
+An order-independent `foreach` over a range or domain uses the same
+numerical subset and capture restrictions as `forall`. For GPU exports,
+both forms require independent output elements and read-only inputs.
+Host lowering uses the ordinary loop and reduction optimizers.
+
 For dense FP32 inputs and FP32, BF16 or FP16 weights, a SIMD group can
 compute four adjacent rows with a single load of each four-element input
 vector. The compiler recognizes `base = row * cols` and a reduction over
-`x[i] * w[base + i]`, including packed weight conversions. The generated
+`x[i] * w[base + i]`, including packed conversions on either operand.
+This also lets four activations share a single BF16 weight vector. Aligned
+buffers use native four-element loads (8-byte alignment for packed weights,
+16 bytes for FP32). Unaligned slices retain the packed grid loop. ARM64
+can reinterpret BF16 tails directly in registers. The generated
 `// cf_row_tile` annotation lets the MLX adapter reduce the launch size
 when both dimensions are multiples of four. Other shapes use the grid
 loop with one row per SIMD group or one row per thread. Strided views

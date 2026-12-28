@@ -110,10 +110,11 @@ static bool metal_dot_shape(Expr *sum) {
     Expr *product = sum->left;
     if (product->kind != BINARY || strcmp(product->token.text, "*")) return false;
     Expr *x = product->left, *w = product->right;
-    bool packed = w->kind == PACKED_LOAD;
-    if (packed) w = w->left;
-    if (x->kind != INDEX || x->symbol->view || x->symbol->domain || x->type != F32 ||
-        w->kind != INDEX || w->symbol->view || w->symbol->domain || (!packed && w->type != F32) ||
+    if (x->type != F32 || w->type != F32) return false;
+    if (x->kind == PACKED_LOAD) x = x->left;
+    if (w->kind == PACKED_LOAD) w = w->left;
+    if (x->kind != INDEX || x->symbol->view || x->symbol->domain ||
+        w->kind != INDEX || w->symbol->view || w->symbol->domain ||
         x->left->kind != VARIABLE || x->left->symbol != sum->symbol) return false;
     Expr *index = w->left;
     if (index->kind != BINARY || strcmp(index->token.text, "+") ||
@@ -122,30 +123,38 @@ static bool metal_dot_shape(Expr *sum) {
     return true;
 }
 
-static void metal_vectors(Parser *p, Expr *sum) {
+static void metal_vectors(Parser *p, Expr *sum, bool aligned) {
     Expr *x = sum->left->left, *w = sum->left->right;
-    bool packed = w->kind == PACKED_LOAD;
-    if (packed) w = w->left;
-    emit(p, "device const packed_float4 *ch_x = (device const packed_float4 *)v%d;\n", x->symbol->id);
-    const char *type = packed ? "packed_ushort4" : "packed_float4";
+    const char *input = x->kind == PACKED_LOAD ? "packed_ushort4" : "packed_float4";
+    const char *weight = w->kind == PACKED_LOAD ? "packed_ushort4" : "packed_float4";
+    if (aligned) {
+        input = x->kind == PACKED_LOAD ? "ushort4" : "float4";
+        weight = w->kind == PACKED_LOAD ? "ushort4" : "float4";
+    }
+    if (x->kind == PACKED_LOAD) x = x->left;
+    if (w->kind == PACKED_LOAD) w = w->left;
+    emit(p, "device const %s *ch_x = (device const %s *)v%d;\n", input, input, x->symbol->id);
     emit(p, "device const %s *ch_w = (device const %s *)(v%d + v%d);\n",
-         type, type, w->symbol->id, w->left->left->symbol->id);
+         weight, weight, w->symbol->id, w->left->left->symbol->id);
 }
 
-static const char *metal_weight(Expr *sum) {
-    Expr *w = sum->left->right;
-    if (w->kind != PACKED_LOAD) return "float4(ch_w[j])";
-    return !strcmp(w->token.text, "__builtin_cfabric_fp16") ?
-        "float4(as_type<half4>(ushort4(ch_w[j])))" : "as_type<float4>(uint4(ch_w[j]) << 16)";
+static void metal_vector_load(Parser *p, Expr *operand, const char *vector) {
+    if (operand->kind != PACKED_LOAD) emit(p, "float4(%s)", vector);
+    else if (!strcmp(operand->token.text, "__builtin_cfabric_fp16"))
+        emit(p, "float4(as_type<half4>(ushort4(%s)))", vector);
+    else emit(p, "as_type<float4>(uint4(%s) << 16)", vector);
 }
 
 static bool metal_dot(Parser *p, Expr *sum, int id) {
     if (!p->metal || !metal_dot_shape(sum)) return false;
     emit(p, "if (ch_width == 32 && count%d > 0 && (count%d & 3) == 0) {\n", id, id);
-    metal_vectors(p, sum);
+    metal_vectors(p, sum, false);
     emit(p, "for (uint j = uint(ch_lane); j < uint(count%d) / 4; j += 32) {\n", id);
-    const char *weight = metal_weight(sum);
-    emit(p, "v%d += dot(float4(ch_x[j]), %s);\n}\n} else {\n", id, weight);
+    emit(p, "v%d += dot(", id);
+    metal_vector_load(p, sum->left->left, "ch_x[j]");
+    emit(p, ", ");
+    metal_vector_load(p, sum->left->right, "ch_w[j]");
+    emit(p, ");\n}\n} else {\n");
     return true;
 }
 
@@ -530,7 +539,8 @@ static Stmt *grid_function(Parser *p) {
     if (!*name) cf_gpu_set_kernel_filter(entry->symbol->name.text);
     Stmt *loop = entry->body;
     if (entry->symbol->type != VOID_TYPE || !loop || loop->next || loop->kind != FOR_STMT ||
-        strcmp(loop->token.text, "forall") || loop->domain || loop->inclusive ||
+        (strcmp(loop->token.text, "forall") && strcmp(loop->token.text, "foreach")) ||
+        loop->domain || loop->inclusive ||
         loop->value->kind != LITERAL || strcmp(loop->value->token.text, "0") ||
         (loop->high->kind != VARIABLE && loop->high->kind != LITERAL))
         ch_error(p, entry->token, "expected a single forall i in 0..<n in a void GPU export");

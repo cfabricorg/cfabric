@@ -241,6 +241,19 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=cuda", "--gpu-auto-loop", "--lang=chapel", "-e", bad)
             self.assertNotEqual(result.returncode, 0, bad)
 
+    def test_foreach(self):
+        self.check("const D = {0..<9}; var x: [D] int; foreach i in D do x[i] = i*i; writeln(+ reduce x);", "204")
+        src = ROOT / "examples/chapel/project_bf16.chpl"
+        code = src.read_text().replace("forall ", "foreach ")
+        self.assertIn("foreach ", code)
+        for target, marker in (("metal", "cf_row_tile 4"), ("cuda", "shfl.sync")):
+            result = run("--gpu=" + target, "--gpu-auto-loop", "--lang=chapel", "-e", code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(marker, result.stdout)
+        serial = code.replace("foreach ", "for ")
+        self.assertNotEqual(run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel",
+                                "-e", serial).returncode, 0)
+
     def test_metal_vector_dot(self):
         for fmt in ("", "_bf16", "_fp16"):
             src = ROOT / f"examples/chapel/project{fmt}.chpl"
@@ -252,6 +265,56 @@ class Chapel(unittest.TestCase):
             result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", stride)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("dot(float4(", result.stdout)
+
+    def test_shared_packed_vector(self):
+        for fmt in ("bf16", "fp16"):
+            src = ROOT / f"examples/chapel/project_{fmt}.chpl"
+            code = src.read_text().replace("x[i]", "x[base + i]").replace("w[base + i]", "w[i]")
+            code = code.replace(f"x[base + i] * __builtin_cfabric_{fmt}(w[i])",
+                                f"__builtin_cfabric_{fmt}(w[i]) * x[base + i]")
+            result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for op in ("packed_ushort4 *ch_x", "packed_float4 *ch_w", "ch_acc[4]", "ch_x[k]",
+                       "device const ushort4 *ch_x", "device const float4 *ch_w", "& 7) == 0", "& 15) == 0"):
+                self.assertIn(op, result.stdout)
+
+    @unittest.skipUnless(platform.machine() in ("arm64", "aarch64"), "requires ARM64")
+    def test_packed_left_native(self):
+        src = ROOT / "examples/chapel/project_bf16.chpl"
+        code = src.read_text().replace("x[i] * __builtin_cfabric_bf16(w[base + i])",
+                                       "__builtin_cfabric_bf16(w[i]) * x[base + i]")
+        with tempfile.TemporaryDirectory() as d:
+            obj = Path(d) / "dot.o"
+            test = obj.with_suffix(".c")
+            test.write_text("""
+                extern void project(const float *, const unsigned short *, float *, int, int);
+                int main(void) {
+                    unsigned short w[130];
+                    float x[517], y[4];
+                    for (int i=0;i<130;i++) w[i]=0x3f00+(i%17)*8;
+                    for (int i=0;i<517;i++) x[i]=(i%13-6)*.125f;
+                    for (int n=0;n<=129;n++) {
+                        project(x+1,w+1,y,4,n);
+                        for (int r=0;r<4;r++) {
+                            float sum=0;
+                            for (int i=0;i<n;i++) {
+                                union { unsigned u; float f; } v={(unsigned)w[i+1]<<16};
+                                sum+=x[1+r*n+i]*v.f;
+                            }
+                            if (sum!=y[r]) return 1;
+                        }
+                    }
+                    return 0;
+                }
+            """)
+            for flags in ([], ["--no-simd"]):
+                result = run(*flags, "--lang=chapel", "--netlist", "-c", "-o", obj, "-e", code)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("VBF16_F32" in result.stderr, not flags)
+                self.assertIn("BITS_F32", result.stderr)
+                exe = obj.with_suffix("")
+                subprocess.run(["cc", "-O2", test, obj, "-o", exe], check=True)
+                subprocess.run([exe], check=True, timeout=10)
 
     def test_packed_rows(self):
         for fmt, convert in (("fp16", "cvt.f32.f16"), ("bf16", "shl.b32")):

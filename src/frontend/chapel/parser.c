@@ -452,7 +452,7 @@ static void loop(Parser *p, Stmt *s) {
     int scope = p->scope, capture = p->forall_scope;
     Symbol *saved = p->symbols;
     p->scope = p->next_id;
-    if (!strcmp(s->token.text, "forall")) p->forall_scope = p->next_id + 1;
+    if (strcmp(s->token.text, "for")) p->forall_scope = p->next_id + 1;
     for (int i = 0; i <= tuple; i++) {
         Symbol *iv = bind(p, names[i], I64, true);
         iv->iteration = s->domain;
@@ -473,7 +473,7 @@ static Stmt *statement(Parser *p) {
     if (at(p, "{")) {
         s->kind = BLOCK;
         s->body = body(p, false);
-    } else if (take(p, "for") || take(p, "forall")) {
+    } else if (take(p, "for") || take(p, "forall") || take(p, "foreach")) {
         loop(p, s);
     } else if (take(p, "if") || take(p, "while")) {
         s->kind = !strcmp(s->token.text, "if") ? IF_STMT : WHILE_STMT;

@@ -713,6 +713,7 @@ enum NetOp {
     OP_ASM_SECTION_DATA, /* imm = CfAsmSecChunk index (inline-asm .pushsection data) */
     OP_VBF16_F32,     /* widen low (imm=0) or high (imm=1) four BF16 lanes of in0 */
     OP_F16_F32, OP_VF16_F32, /* ARM64 IEEE half widening, scalar or low/high four lanes */
+    OP_BITS_F32,      /* move low 32 integer bits into an FP32 register unchanged */
     OP_COUNT
 };
 

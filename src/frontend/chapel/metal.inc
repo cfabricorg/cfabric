@@ -25,19 +25,29 @@ static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
         return;
 
     emit(p, "// cf_row_tile 4 %s\n", cols->name.text);
+    /* A four-element row stride preserves vector alignment. A sliced
+     * buffer may be unaligned: leave it on the packed grid loop. */
+    Expr *x = sum->left->left;
+    if (x->kind == PACKED_LOAD) x = x->left;
     int row = loop->symbol->id;
     emit(p, "if (ch_width == 32 && ch_end > 0 && (ch_end & 3) == 0 && "
-            "v%d > 0 && (v%d & 3) == 0) {\n", cols->id, cols->id);
+            "v%d > 0 && (v%d & 3) == 0 && "
+            "(uint64_t(v%d) & %d) == 0 && (uint64_t(v%d) & %d) == 0) {\n",
+            cols->id, cols->id, x->symbol->id, x->type == U16 ? 7 : 15,
+            w->symbol->id, w->type == U16 ? 7 : 15);
     emit(p, "uint ch_cols = uint(v%d) / 4;\n", cols->id);
     emit(p, "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n", row);
     emit(p, "v%d = tile * 4;\nlong v%d = v%d * v%d;\n", row, base->symbol->id, row, cols->id);
-    metal_vectors(p, sum);
+    metal_vectors(p, sum, true);
     emit(p, "float ch_acc[4] = {0};\n"
             "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
-            "float4 ch_input = float4(ch_x[k]);\n"
-            "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
+            "float4 ch_input = ");
+    metal_vector_load(p, sum->left->left, "ch_x[k]");
+    emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
             "uint j = k + r * ch_cols;\n"
-            "ch_acc[r] += dot(ch_input, %s);\n}\n}\n", metal_weight(sum));
+            "ch_acc[r] += dot(ch_input, ");
+    metal_vector_load(p, sum->left->right, "ch_w[j]");
+    emit(p, ");\n}\n}\n");
     emit(p, "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
             "v%d = tile * 4 + r;\nfloat ch_sum = simd_sum(ch_acc[r]);\n", row);
     if (dot == store) {

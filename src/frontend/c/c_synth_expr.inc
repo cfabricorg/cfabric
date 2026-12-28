@@ -3700,6 +3700,9 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         /* Scalar remainder or non-SIMD target. Preserve all exponent and
          * payload bits by reinterpreting the shifted word as FP32. */
         uint16_t bits = emit_node(OP_SHL_IMM, FLAG_PURE, 16, a.wire, WIRE_NONE, WIRE_NONE, 0);
+        if (g_cf.target_arch == ARCH_ARM64)
+            return (ExprVal){emit_node(OP_BITS_F32, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0,
+                                       bits, WIRE_NONE, WIRE_NONE, 0), make_type(TY_F32)};
         uint16_t slot = wide_slot();
         emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U32, 0), wide_addr(slot), WIRE_NONE, bits, 0);
         uint16_t fp = emit_node(OP_MEM_LD, FLAG_FLOAT | FLAG_F32, MEM_AUX(MEM_F32, 0) | MEM_AUX_VOLATILE,
