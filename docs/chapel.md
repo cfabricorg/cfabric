@@ -174,6 +174,10 @@ On Metal the default vector path processes four rows at a time when
 rows and columns are multiples of four and vector loads are aligned.
 It splits any batch into blocks of four inputs and specializes the last
 block for the live input count. Each weight vector feeds all live inputs.
+For narrow projections the MLX adapter fills up to 1,024 SIMD groups
+with independent input blocks. A grid with a whole multiple of the
+four-row groups divides the batch across those groups. Smaller or
+irregular grids still cover all outputs by stepping through the rows.
 Other shapes and unaligned pointers use the grid loop. The MLX adapter
 infers both input shapes and returns `[batch, rows]`. The matrix grid
 header requires a matching adapter so older adapters cannot allocate a

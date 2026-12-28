@@ -251,7 +251,8 @@ class Chapel(unittest.TestCase):
             self.assertIn(f"float4 x[{width}]", result.stdout)
             self.assertIn(f"t < {width}; t++) ch_acc[r][t]", result.stdout)
         for marker in ("// cf_matrix x w batch cols", "simd_sum(",
-                       "+= ch_width", "ch_end + base + r", "ch_t += 4",
+                       "+= ch_width", "ch_end + base + r", "ch_t += ch_stride",
+                       "ch_first %= ch_rows", "ch_step % ch_rows == 0",
                        "ch_t * ch_cols", "(ch_t + t) * ch_end", "cf_simdgroup_matrix 8 8 8",
                        "defined(CFABRIC_SIMDGROUP_MATRIX)", "__METAL_VERSION__ >= 310",
                        "simdgroup_float8x8 a0", "simdgroup_bfloat8x8 b0",

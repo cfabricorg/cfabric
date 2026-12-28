@@ -141,19 +141,28 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
             cols->id, cols->id, xs->id, xs->type == U16 ? 7 : 15,
             ws->id, ws->type == U16 ? 7 : 15);
     int iv = rows->symbol->id;
-    emit(p, "for (long ch_t = ch_start; ch_t < v%d; ch_t += 4) {\n"
-            "long ch_live = min(4L, long(v%d) - ch_t);\n", batch->id, batch->id);
+    /* Preserve arbitrary grid strides for native callers. A full grid can
+     * schedule all token blocks independently, even for narrow projections. */
+    emit(p, "long ch_rows = ch_end / 4;\n"
+            "long ch_first = v%d, ch_stride = 4;\n"
+            "if (ch_step > ch_rows && ch_step %% ch_rows == 0) {\n"
+            "ch_start += (ch_first / ch_rows) * 4;\n"
+            "ch_first %%= ch_rows;\n"
+            "ch_stride = (ch_step / ch_rows) * 4;\n"
+            "}\n"
+            "for (long ch_t = ch_start; ch_t < v%d; ch_t += ch_stride) {\n"
+            "long ch_live = min(4L, long(v%d) - ch_t);\n", iv, batch->id, batch->id);
     for (int width = 1; width <= 4; width++) {
         emit(p, "if (ch_live == %d) {\n"
                 "uint ch_cols = uint(v%d) / 4;\n"
-                "for (long tile = v%d; tile < ch_end / 4; tile += ch_step) {\n"
+                "for (long tile = ch_first; tile < ch_rows; tile += ch_step) {\n"
                 "long base = tile * 4;\n"
                 "device const auto *ch_x = (device const %s *)v%d + ch_t * ch_cols;\n"
                 "device const auto *ch_w = (device const %s *)v%d + base * ch_cols;\n"
                 "float ch_acc[4][%d] = {{0}};\n"
                 "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
                 "float4 x[%d];\n#pragma unroll\nfor (uint t = 0; t < %d; t++) x[t] = ",
-                width, cols->id, iv, xs->type == U16 ? "ushort4" : "float4", xs->id,
+                width, cols->id, xs->type == U16 ? "ushort4" : "float4", xs->id,
                 ws->type == U16 ? "ushort4" : "float4", ws->id, width, width, width);
         metal_vector_load(p, x, "ch_x[t * ch_cols + k]");
         emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\nfloat4 w = ");

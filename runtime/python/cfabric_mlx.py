@@ -118,6 +118,9 @@ def compile_kernel(source, name, *, shapes=None, compiler=None, cooperative=True
             groups = (rows // width) * (sizes[batch] // height)
         elif tile and rows % int(tile[1]) == 0 and sizes[tile[2]] % 4 == 0:
             groups //= int(tile[1])
+            if matrix:
+                # Supply more independent blocks for narrow projections.
+                groups *= min((sizes[batch] + 3) // 4, max(1, 1024 // groups))
         threads = min(groups, (2**32 - 1) // lanes) * lanes
         return kernel(inputs=list(tensors), grid=(threads, 1, 1),
                       threadgroup=(min(threads, 128), 1, 1),

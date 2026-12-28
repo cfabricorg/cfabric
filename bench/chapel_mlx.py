@@ -40,12 +40,12 @@ if __name__ == "__main__":
     vector = compile_kernel(src, "project_batch")
     matrix = compile_kernel(src, "project_batch", simdgroup_matrix=True)
     print("batch rows cols vector_us matrix_us")
-    for b in (4, 8, 15, 16, 32):
-        m, k = 4096, 2880
-        x = mx.random.uniform(-1, 1, (b, k))
-        w = mx.random.uniform(-1, 1, (m, k)).astype(mx.bfloat16)
-        ref = x @ w.astype(mx.float32).T
-        for fn in (vector, matrix):
-            if not mx.allclose(fn(x, w), ref, atol=1e-3, rtol=1e-4).item():
-                raise AssertionError((b, m, k))
-        print(b, m, k, f"{measure(vector, x, w):.2f}", f"{measure(matrix, x, w):.2f}")
+    for m, k in ((512, 2880), (4096, 2880), (2880, 4096)):
+        for b in (4, 8, 15, 16, 32):
+            x = mx.random.uniform(-1, 1, (b, k))
+            w = mx.random.uniform(-1, 1, (m, k)).astype(mx.bfloat16)
+            ref = x @ w.astype(mx.float32).T
+            for fn in (vector, matrix):
+                if not mx.allclose(fn(x, w), ref, atol=1e-3, rtol=1e-4).item():
+                    raise AssertionError((b, m, k))
+            print(b, m, k, f"{measure(vector, x, w):.2f}", f"{measure(matrix, x, w):.2f}")
