@@ -2199,6 +2199,15 @@ void sw_catch_jump(SwiftParser *p, uint16_t status, int line) {
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, handler->label);
 }
 
+void sw_error_match(SwiftParser *p, uint16_t status, int type, uint32_t next) {
+    (void)p;
+    uint16_t record = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, status, sw_const(SW_CANCELLED), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, record, WIRE_NONE, WIRE_NONE, next);
+    uint16_t tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 16);
+    uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(type), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+}
+
 static void sw_do_catch(SwiftParser *p, int line) {
     /* A plain do introduces lexical scope only. Preserve the enclosing
      * handler and cleanup chain for every throw out of that scope. */
@@ -2252,11 +2261,7 @@ static void sw_do_catch(SwiftParser *p, int line) {
                 sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
             } else {
                 int type = enum_case ? pattern : cocoa ? sw_type_intern(p, SW_T_COCOA_ERROR, 0, 0) : sw_parse_type(p);
-                uint16_t record = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, status, sw_const(SW_CANCELLED), WIRE_NONE, 0);
-                sw_node(OP_BRZ, 0, 0, record, WIRE_NONE, WIRE_NONE, next);
-                uint16_t tag = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 16);
-                uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(type), WIRE_NONE, 0);
-                sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+                sw_error_match(p, status, type, next);
                 if (cocoa || enum_case) {
                     uint16_t expected;
                     if (enum_case) {

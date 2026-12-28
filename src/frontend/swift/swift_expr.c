@@ -8995,6 +8995,29 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
                              sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), match, 0)}};
     }
     int type = sw_parse_base_type(p);
+    if ((test || conditional || forced) && value.type >= 0 &&
+        (sw_is_error(p, value.type) || p->types[value.type].kind == SW_T_CAUGHT_ERROR)) {
+        if (!test && sw_managed_type(p, type)) sw_die(line, "managed error bindings are unsupported");
+        uint16_t status = sw_error_status(p, value, line);
+        uint32_t done = cf_new_label(line);
+        int width = test ? 0 : sw_type_nvals(p, type);
+        if (width >= SW_MAX_WIRES) sw_die(line, "error payload exceeds wire limit");
+        unsigned slots[SW_MAX_WIRES];
+        for (int j = 0; j <= width; j++) {
+            slots[j] = sw_new_slot(p->core);
+            sw_write_slot(slots[j], sw_const(0));
+        }
+        sw_error_match(p, status, type, done);
+        sw_write_slot(slots[0], sw_const(1));
+        for (int j = 0; j < width; j++)
+            sw_write_slot(slots[j+1], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), status, WIRE_NONE, WIRE_NONE, 24 + j*8));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        if (forced) sw_index_check(sw_read_slot(slots[0]), line);
+        int target = test ? SW_TYPE_BOOL : forced ? type : sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+        SwVal result = {.type = target, .n = width + !forced};
+        for (int j = 0; j < result.n; j++) result.w[j] = sw_read_slot(slots[j + forced]);
+        return result;
+    }
     if (value.type >= 0 && p->types[value.type].kind == SW_T_URL_RESPONSE &&
         p->types[type].kind == SW_T_HTTP_RESPONSE && (test || conditional) && sw_objc_kind(SW_T_URL_RESPONSE)) {
         uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSHTTPURLResponse");

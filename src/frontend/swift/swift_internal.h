@@ -1191,6 +1191,7 @@ void sw_propagate(SwiftParser *p, uint16_t status, int line);
 void sw_catch_jump(SwiftParser *p, uint16_t status, int line);
 int sw_fixed_integer(SwiftParser *p, int type);
 int sw_is_error(SwiftParser *p, int type);
+void sw_error_match(SwiftParser *p, uint16_t status, int type, uint32_t next);
 uint16_t sw_error_status(SwiftParser *p, SwVal error, int line);
 #define SW_CANCELLED 2
 static inline uint16_t sw_effect_success(uint16_t status) {
