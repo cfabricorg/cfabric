@@ -2412,7 +2412,7 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
                 unsigned clean9 = label();
                 jb9 = stack_bytes(l, 512, 8);
                 Type parms9[1] = { scalar(RS_TY_PTR) };
-                int sjid9 = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32),
+                int sjid9 = runtime_cfrt_fn(l, "_setjmp", scalar(RS_TY_I32),
                                             parms9, 1);
                 Wire sargs9[1] = { jb9 };
                 Wire sr9 = call(l, true, sjid9, scalar(RS_TY_I32), sargs9, 1);

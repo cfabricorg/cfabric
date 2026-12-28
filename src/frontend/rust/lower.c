@@ -3153,6 +3153,213 @@ static unsigned count_bindings_block(const RsBlock *b) {
     return n;
 }
 
+/* Conservative pre-scan: could this type own values with drop glue? */
+static bool cleanup_type_may_drop(Lower *l, Type t, int depth) {
+    if (depth > 16) return true;
+    if (rs_type_is_unresolved(t.kind)) return true;
+    switch (t.kind) {
+    case RS_TY_ARRAY:
+        return cleanup_type_may_drop(l, element(l, t), depth + 1);
+    case RS_TY_TUPLE: {
+        if (t.id < 0 || (size_t)t.id >= l->mod->tuple_count) return true;
+        const RsTupleDef *td = &l->mod->tuples[t.id];
+        for (size_t i = 0; i < td->count; i++)
+            if (cleanup_type_may_drop(l, tuple_elem_type(td, i), depth + 1))
+                return true;
+        return false;
+    }
+    case RS_TY_ENUM: {
+        if (t.id < 0 || (size_t)t.id >= l->mod->enum_count) return true;
+        if (l->enum_drops && l->enum_drops[t.id] >= 0) return true;
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        for (size_t i = 0; i < ed->variant_count; i++)
+            if (ed->variants[i].has_payload &&
+                cleanup_type_may_drop(l, variant_type(&ed->variants[i]),
+                                      depth + 1))
+                return true;
+        return false;
+    }
+    case RS_TY_STRUCT: {
+        if (t.id < 0 || (size_t)t.id >= l->mod->struct_count) return true;
+        const RsStructDef *sd = &l->mod->structs[t.id];
+        if (l->drops[t.id] >= 0) return true;
+        if (lower_container_name_starts(sd->name, sd->name_len, "Vec") ||
+            lower_container_name_starts(sd->name, sd->name_len, "VecDeque") ||
+            lower_container_name_starts(sd->name, sd->name_len, "String"))
+            return true;
+        Type pt;
+        if (lower_box_pointee(l, t, &pt)) return true;
+        for (size_t i = 0; i < sd->field_count; i++)
+            if (cleanup_type_may_drop(l, field_type(&sd->fields[i]),
+                                      depth + 1))
+                return true;
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+static bool cleanup_expr_list_may_drop(Lower *l, const RsExprList *list,
+                                       int depth);
+static bool cleanup_block_may_drop(Lower *l, const RsBlock *b, int depth);
+static bool cleanup_expr_may_drop(Lower *l, const RsExpr *e, int depth) {
+    if (!e) return false;
+    if (depth > 256) return true;
+    if (cleanup_type_may_drop(l, expr_type(e), depth)) return true;
+    switch (e->kind) {
+    case RS_EXPR_INT: case RS_EXPR_FLOAT: case RS_EXPR_BOOL:
+    case RS_EXPR_STR: case RS_EXPR_VAR: case RS_EXPR_BSTR:
+    case RS_EXPR_SIZEOF: case RS_EXPR_ALIGNOF: case RS_EXPR_OFFSETOF:
+    case RS_EXPR_DEFAULT:
+        return false;
+    case RS_EXPR_UNARY:
+        return cleanup_expr_may_drop(l, e->u.unary.operand, depth + 1);
+    case RS_EXPR_BINARY:
+        return cleanup_expr_may_drop(l, e->u.binary.lhs, depth + 1) ||
+               cleanup_expr_may_drop(l, e->u.binary.rhs, depth + 1);
+    case RS_EXPR_CAST:
+        return cleanup_expr_may_drop(l, e->u.cast.expr, depth + 1);
+    case RS_EXPR_CALL:
+        return cleanup_expr_may_drop(l, e->u.call.callee_expr, depth + 1) ||
+               cleanup_expr_list_may_drop(l, &e->u.call.args, depth + 1);
+    case RS_EXPR_PRINTLN:
+        return cleanup_expr_list_may_drop(l, &e->u.println.args, depth + 1);
+    case RS_EXPR_IF:
+        return cleanup_expr_may_drop(l, e->u.if_expr.cond, depth + 1) ||
+               cleanup_block_may_drop(l, &e->u.if_expr.then_blk, depth + 1) ||
+               (e->u.if_expr.has_else &&
+                cleanup_block_may_drop(l, &e->u.if_expr.else_blk, depth + 1));
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            if (cleanup_expr_may_drop(l, e->u.struct_lit.fields[i].value,
+                                      depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_FIELD:
+        return cleanup_expr_may_drop(l, e->u.field.base, depth + 1);
+    case RS_EXPR_ARRAY_LIT:
+        return cleanup_expr_list_may_drop(l, &e->u.array_lit.elems, depth + 1);
+    case RS_EXPR_ARRAY_REPEAT:
+        return cleanup_expr_may_drop(l, e->u.array_repeat.val, depth + 1);
+    case RS_EXPR_VEC_LIT:
+        return cleanup_expr_list_may_drop(l, &e->u.vec_lit.elems, depth + 1) ||
+               cleanup_expr_may_drop(l, e->u.vec_lit.repeat_val, depth + 1) ||
+               cleanup_expr_may_drop(l, e->u.vec_lit.repeat_count, depth + 1);
+    case RS_EXPR_INDEX:
+        return cleanup_expr_may_drop(l, e->u.index.base, depth + 1) ||
+               cleanup_expr_may_drop(l, e->u.index.index, depth + 1) ||
+               cleanup_expr_may_drop(l, e->u.index.hi, depth + 1);
+    case RS_EXPR_PATH:
+        if (cleanup_expr_list_may_drop(l, &e->u.path.args, depth + 1))
+            return true;
+        for (size_t i = 0; i < e->u.path.field_count; i++)
+            if (cleanup_expr_may_drop(l, e->u.path.fields[i].value,
+                                      depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_MATCH:
+        if (cleanup_expr_may_drop(l, e->u.match_expr.subject, depth + 1))
+            return true;
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            const RsMatchArm *arm = &e->u.match_expr.arms[i];
+            if (cleanup_expr_may_drop(l, arm->guard, depth + 1) ||
+                cleanup_expr_may_drop(l, arm->body, depth + 1))
+                return true;
+        }
+        return false;
+    case RS_EXPR_METHOD_CALL:
+        return cleanup_expr_may_drop(l, e->u.method_call.receiver, depth + 1) ||
+               cleanup_expr_list_may_drop(l, &e->u.method_call.args, depth + 1);
+    case RS_EXPR_TUPLE_LIT:
+        return cleanup_expr_list_may_drop(l, &e->u.tuple_lit.elems, depth + 1);
+    case RS_EXPR_TUPLE_INDEX:
+        return cleanup_expr_may_drop(l, e->u.tuple_index.base, depth + 1);
+    case RS_EXPR_BORROW:
+        return cleanup_expr_may_drop(l, e->u.borrow.expr, depth + 1);
+    case RS_EXPR_AT_PATTERN:
+        return cleanup_expr_may_drop(l, e->u.at_pattern.subpat, depth + 1);
+    case RS_EXPR_TRY:
+        return cleanup_expr_may_drop(l, e->u.try_expr.expr, depth + 1);
+    case RS_EXPR_AWAIT:
+        return cleanup_expr_may_drop(l, e->u.await_expr.expr, depth + 1);
+    case RS_EXPR_ASSERT:
+        return cleanup_expr_may_drop(l, e->u.assert_expr.cond, depth + 1);
+    case RS_EXPR_SIZEOF_VAL:
+        return cleanup_expr_may_drop(l, e->u.sizeof_val.expr, depth + 1);
+    case RS_EXPR_RANGE:
+        return cleanup_expr_may_drop(l, e->u.range_expr.lo, depth + 1) ||
+               cleanup_expr_may_drop(l, e->u.range_expr.hi, depth + 1);
+    default:
+        return true;
+    }
+}
+static bool cleanup_expr_list_may_drop(Lower *l, const RsExprList *list,
+                                       int depth) {
+    if (!list) return false;
+    for (size_t i = 0; i < list->count; i++)
+        if (cleanup_expr_may_drop(l, list->items[i], depth + 1))
+            return true;
+    return false;
+}
+static bool cleanup_stmt_may_drop(Lower *l, const RsStmt *s, int depth) {
+    if (!s) return false;
+    if (depth > 256) return true;
+    switch (s->kind) {
+    case RS_STMT_LET: {
+        Type lt = {s->u.let_s.type, s->u.let_s.struct_id,
+                   s->u.let_s.elem_type, s->u.let_s.elem_struct_id,
+                   s->u.let_s.array_len};
+        if (cleanup_type_may_drop(l, lt, depth + 1)) return true;
+        return cleanup_expr_may_drop(l, s->u.let_s.init, depth + 1);
+    }
+    case RS_STMT_ASSIGN:
+        return cleanup_expr_may_drop(l, s->u.assign_s.target, depth + 1) ||
+               cleanup_expr_may_drop(l, s->u.assign_s.index, depth + 1) ||
+               cleanup_expr_may_drop(l, s->u.assign_s.deref_target, depth + 1) ||
+               cleanup_expr_may_drop(l, s->u.assign_s.value, depth + 1);
+    case RS_STMT_EXPR:
+        return cleanup_expr_may_drop(l, s->u.expr, depth + 1);
+    case RS_STMT_RETURN:
+        return cleanup_expr_may_drop(l, s->u.ret_expr, depth + 1);
+    case RS_STMT_IF:
+        return cleanup_expr_may_drop(l, s->u.if_s.cond, depth + 1) ||
+               cleanup_block_may_drop(l, &s->u.if_s.then_blk, depth + 1) ||
+               (s->u.if_s.has_else &&
+                cleanup_block_may_drop(l, &s->u.if_s.else_blk, depth + 1));
+    case RS_STMT_WHILE:
+        return cleanup_expr_may_drop(l, s->u.while_s.cond, depth + 1) ||
+               cleanup_block_may_drop(l, &s->u.while_s.body, depth + 1);
+    case RS_STMT_FOR:
+        return cleanup_expr_may_drop(l, s->u.for_s.start, depth + 1) ||
+               cleanup_expr_may_drop(l, s->u.for_s.end, depth + 1) ||
+               cleanup_block_may_drop(l, &s->u.for_s.body, depth + 1);
+    case RS_STMT_LOOP:
+        return cleanup_block_may_drop(l, &s->u.loop_s.body, depth + 1);
+    case RS_STMT_BLOCK:
+        return cleanup_block_may_drop(l, &s->u.block_s, depth + 1);
+    case RS_STMT_BREAK:
+        return cleanup_expr_may_drop(l, s->u.ret_expr, depth + 1);
+    case RS_STMT_CONTINUE:
+        return false;
+    default:
+        return true;
+    }
+}
+static bool cleanup_block_may_drop(Lower *l, const RsBlock *b, int depth) {
+    if (!b) return false;
+    if (depth > 256) return true;
+    for (size_t i = 0; i < b->count; i++)
+        if (cleanup_stmt_may_drop(l, b->items[i], depth + 1)) return true;
+    return cleanup_expr_may_drop(l, b->tail, depth + 1);
+}
+static bool fn_needs_unwind_frame(Lower *l, const RsFn *fn) {
+    for (size_t i = 0; i < fn->param_count; i++)
+        if (!fn->params[i].is_ref &&
+            cleanup_type_may_drop(l, param_type(&fn->params[i]), 0))
+            return true;
+    return cleanup_block_may_drop(l, &fn->body, 0);
+}
+
 static void lower_function(Lower *l, unsigned fn_idx) {
     const RsFn *fn = &l->mod->fns[fn_idx];
     s_cur_fn = fn->name;
@@ -3163,6 +3370,11 @@ static void lower_function(Lower *l, unsigned fn_idx) {
     l->unroll = 1;
     const_cache_reset();
     l->live_base = WIRE_NONE;
+    l->temp_live_base = WIRE_NONE;
+    l->temp_spill_base = WIRE_NONE;
+    l->bind_spill_base = WIRE_NONE;
+    l->bind_spill_count = 0;
+    bool needs_unwind_frame = fn_needs_unwind_frame(l, fn);
     Wire panic_jb_pre = WIRE_NONE;
     for (const RsAttr *a = fn->attrs; a; a = a->next)
         if (a->kind == RS_ATTR_UNROLL && (g_cf.cli_flags & CLI_VERILOG))
@@ -3172,7 +3384,9 @@ static void lower_function(Lower *l, unsigned fn_idx) {
     /* Pre-zeroed live-flag cells live past the panic jmp_buf in one
      * allocation (whose base escapes via setjmp). Allocated before
      * parameter binding so parameter flags are set after zeroing. */
-    if (!(g_cf.cli_flags & CLI_VERILOG)) {
+    l->temp_count = 0;
+    l->all_temp_count = 0;
+    if (!(g_cf.cli_flags & CLI_VERILOG) && needs_unwind_frame) {
         /* Size the live-flag block to this function's bindings
          * (x2 margin, min 64 cells): a fixed 256-cell block cost
          * 2 KiB of stack in every frame (deep recursion overflow). */
@@ -3189,23 +3403,23 @@ static void lower_function(Lower *l, unsigned fn_idx) {
                   num(0));
         /* Live-flag cells for expression temporaries, allocated
          * before setjmp like live_base so the address wire is
-         * already valid at setjmp time and survives longjmp. */
+         * already valid at setjmp time and survives longjmp. They are
+         * written (set/cleared) on registration and unregistration;
+         * panic cleanup only reads them after the pre-zeroed spill
+         * address proves the slot was registered. */
         l->temp_live_base = stack_bytes(l, 64 * 8, 8);
-        /* Temp address spill cells live in the jmp_buf slack. */
+        /* Temp address spill cells live in the jmp_buf slack. They
+         * gate panic cleanup, so they must be pre-zeroed. Bind spill
+         * cells are only read after their binding's live flag is set,
+         * which happens after the address is spilled. */
         l->temp_spill_base = offset(panic_jb_pre, 256);
         l->bind_spill_base = offset(panic_jb_pre, 256 + 15 * 8);
         l->bind_spill_count = 0;
-        for (unsigned li9 = 0; li9 < 16; li9++)
-            store(scalar(RS_TY_PTR),
-                  offset(l->bind_spill_base, li9 * 8), 0, num(0));
         for (unsigned li9 = 0; li9 < 15; li9++)
             store(scalar(RS_TY_PTR),
                   offset(l->temp_spill_base, li9 * 8), 0, num(0));
-        for (unsigned li9 = 0; li9 < 64; li9++)
-            store(scalar(RS_TY_USIZE),
-                  offset(l->temp_live_base, li9 * 8), 0, num(0));
-        l->temp_count = 0;
-        l->all_temp_count = 0;
+    } else {
+        l->live_cap = 0;
     }
     l->pending_spawn_count = 0;
     for (unsigned cei9 = 0; cei9 < l->closure_env_created_count; cei9++)
@@ -3352,14 +3566,15 @@ static void lower_function(Lower *l, unsigned fn_idx) {
      * reverse order, then re-panic to the next enclosing handler. */
     l->panic_jb = WIRE_NONE;
     unsigned panic_cleanup = label();
-    bool do_panic_handler = !(g_cf.cli_flags & CLI_VERILOG) &&
+    bool do_panic_handler = needs_unwind_frame &&
+                            !(g_cf.cli_flags & CLI_VERILOG) &&
                             g_cf.target_arch != ARCH_WASM;
     if (do_panic_handler) {
         Wire jb = panic_jb_pre != WIRE_NONE ? panic_jb_pre
                                             : stack_bytes(l, 512, 8);
         l->panic_jb = jb;
         Type parms[1] = { scalar(RS_TY_PTR) };
-        int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);
+        int sjid = runtime_cfrt_fn(l, "_setjmp", scalar(RS_TY_I32), parms, 1);
         Wire sargs[1] = { jb };
         Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);
         /* Branch before registering: longjmp resumes here with sr != 0

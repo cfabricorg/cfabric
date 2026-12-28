@@ -465,7 +465,7 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                     store(scalar(RS_TY_USIZE), arr_count, 0, num(0));
                     store(scalar(RS_TY_PTR), arr_count, 8, dest);
                     Type parms[1] = { scalar(RS_TY_PTR) };
-                    int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);
+                    int sjid = runtime_cfrt_fn(l, "_setjmp", scalar(RS_TY_I32), parms, 1);
                     Wire sargs[1] = { arr_jb };
                     Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);
                     branch(OP_BRNZ, sr, arr_cleanup);
@@ -5603,7 +5603,7 @@ static void emit_thread_replay(Lower *l, Value a, Type pt) {
             if (guard) {
                 jb = stack_bytes(l, 512, 8);
                 Type parms[1] = { scalar(RS_TY_PTR) };
-                int sjid = runtime_cfrt_fn(l, "setjmp",
+                int sjid = runtime_cfrt_fn(l, "_setjmp",
                                            scalar(RS_TY_I32), parms, 1);
                 Wire sargs[1] = { jb };
                 Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);

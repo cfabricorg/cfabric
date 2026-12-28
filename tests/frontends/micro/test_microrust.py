@@ -11439,6 +11439,32 @@ def test_general_unwind_drop_send():
     run_rs(src, expect_out="ok")
 
 
+def test_general_unwind_through_drop_free_frame():
+    # Panic unwinding must cross frames with no drop glue (which omit
+    # the per-frame unwind handler) and still run the enclosing frame's
+    # cleanup.
+    src = (
+        "static mut DROPPED: bool = false;\n"
+        "struct Marker;\n"
+        "impl Drop for Marker {\n"
+        "    fn drop(&mut self) { unsafe { DROPPED = true; } }\n"
+        "}\n"
+        "fn leaf() { panic!(); }\n"
+        "fn middle() { leaf(); }\n"
+        "fn guarded() {\n"
+        "    let _m = Marker;\n"
+        "    middle();\n"
+        "}\n"
+        "fn main() {\n"
+        "    let t = std::thread::spawn(|| guarded());\n"
+        "    assert!(t.join().is_err());\n"
+        "    assert!(unsafe { DROPPED });\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_closure_env_sizes():
     # Closure types size by their captured environment: by-ref
     # captures are pointer-sized, by-value captures inline, and
@@ -12002,6 +12028,7 @@ def main():
     test_general_option_niche_layout()
     test_general_as_ref_slice_payload()
     test_general_unwind_drop_send()
+    test_general_unwind_through_drop_free_frame()
     test_general_closure_env_sizes()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
