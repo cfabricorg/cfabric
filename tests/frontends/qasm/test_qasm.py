@@ -441,6 +441,19 @@ measure q;
             return f"raw={raw:.4f} logical={logical:.4f} (p=0.05)"
         case("noise", case_noise)
 
+        def case_density_example():
+            r = subprocess.run([str(CFABRIC), str(ROOT / "examples" / "q" / "bitflip_code_dm.c")],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            m1 = re.search(r"raw error probability\s*=\s*([0-9.]+)\s*\(ideal ([0-9.]+)\)", r.stdout)
+            m2 = re.search(r"logical error probability\s*=\s*([0-9.]+)\s*\(ideal ([0-9.]+)\)",
+                           r.stdout)
+            assert m1 and m2, r.stdout
+            for got, ideal in (m1.groups(), m2.groups()):
+                assert abs(float(got) - float(ideal)) < 1e-5, (got, ideal)
+            return f"exact raw={m1.group(1)} logical={m2.group(1)}"
+        case("dm_example", case_density_example)
+
         def case_teleport1():
             qasm_run("teleport1.qasm", """
 qreg q[3]; creg c[2];

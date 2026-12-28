@@ -379,6 +379,29 @@ static const char s_q_core_unit[] =
 #include "q_core_unit.inc"
 ;
 
+static const char s_qdm_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void free(void *);\n"
+    "void *memcpy(void *, const void *, size_t);\n"
+    "void *memset(void *, int, size_t);\n"
+    "double sin(double);\n"
+    "double cos(double);\n";
+
+static const char s_qdm_core_unit[] =
+#include "qdm_core_unit.inc"
+;
+
 static const char s_hash_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -2974,6 +2997,109 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_Q,
     },
+    [CF_RT_CAP_DM_ALLOC] = {
+        .name       = "cfrt_dm_alloc",
+        .ret_base   = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_I64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary    = "Density matrix: allocate an n-qubit mixed state, NULL past 10 (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+        .source     = s_qdm_core_unit,
+    },
+    [CF_RT_CAP_DM_FREE] = {
+        .name       = "cfrt_dm_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary    = "Density matrix: release a handle (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_GATE1] = {
+        .name       = "cfrt_dm_gate1",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_I64, TY_F64 },
+        .param_ptr  = { 1, 0, 0, 0 }, .nparams = 4,
+        .summary    = "Density matrix: 1-qubit gate by code (H X Y Z S T Rx Ry Rz P) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_U3] = {
+        .name       = "cfrt_dm_u3",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_F64, TY_F64, TY_F64 },
+        .param_ptr  = { 1, 0, 0, 0, 0 }, .nparams = 5,
+        .summary    = "Density matrix: U3(theta, phi, lambda) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_GATE2] = {
+        .name       = "cfrt_dm_gate2",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_I64, TY_I64, TY_F64 },
+        .param_ptr  = { 1, 0, 0, 0, 0 }, .nparams = 5,
+        .summary    = "Density matrix: 2-qubit gate (CX CZ CY SWAP CRz CP CH CRy CRx) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_BITFLIP] = {
+        .name       = "cfrt_dm_bitflip",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_F64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary    = "Density matrix: exact bit-flip channel with probability p (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_PHASEFLIP] = {
+        .name       = "cfrt_dm_phaseflip",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_F64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary    = "Density matrix: exact phase-flip channel with probability p (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_DEPOLARIZE] = {
+        .name       = "cfrt_dm_depolarize",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_I64, TY_F64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary    = "Density matrix: exact 1-qubit depolarizing channel (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_PROB] = {
+        .name       = "cfrt_dm_prob",
+        .ret_base   = TY_F64,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Density matrix: P(qubit == 1) from the diagonal (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_PROB_INDEX] = {
+        .name       = "cfrt_dm_prob_index",
+        .ret_base   = TY_F64,
+        .param_base = { TY_VOID, TY_I64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary    = "Density matrix: diagonal population of basis state i (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
+    [CF_RT_CAP_DM_PURITY] = {
+        .name       = "cfrt_dm_purity",
+        .ret_base   = TY_F64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary    = "Density matrix: purity Tr(rho^2) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_QDM,
+    },
     [CF_RT_CAP_UTF8_COUNT] = {
         .name       = "cfrt_utf8_count",
         .ret_base   = TY_U64,
@@ -4213,6 +4339,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_BIGINT] = s_strops_core_prelude,
     [CF_RT_GROUP_RNG] = s_rng_core_prelude,
     [CF_RT_GROUP_Q] = s_q_core_prelude,
+    [CF_RT_GROUP_QDM] = s_qdm_core_prelude,
     [CF_RT_GROUP_HASH] = s_hash_core_prelude,
     [CF_RT_GROUP_RE] = s_re_core_prelude,
     [CF_RT_GROUP_JSON] = s_json_core_prelude,

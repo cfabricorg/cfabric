@@ -107,10 +107,30 @@ with a classical loop:
 
 The noise channels are statevector trajectories: each call samples the channel
 once with the runtime PRNG, so run many shots (or `--qasm-shots`/a C loop) to
-estimate noisy expectation values. There is no density-matrix mode; the
-channels are not reachable from `.qasm` source, only from a C host. See
-`examples/q/bitflip_code.c` for the 3-qubit repetition code under bit-flip
-noise (logical error rate `3p^2 - 2p^3` vs raw `1-(1-p)^3`).
+estimate noisy expectation values. The channels are not reachable from `.qasm`
+source, only from a C host. See `examples/q/bitflip_code.c` for the 3-qubit
+repetition code under bit-flip noise (logical error rate `3p^2 - 2p^3` vs raw
+`1-(1-p)^3`).
+
+For exact noisy expectations there is a second runtime group
+`CF_RT_GROUP_QDM` (`src/runtime/q/qdm_core.c`, native-only, ≤10 qubits) that
+propagates a density matrix `rho` as `U rho U^dagger` and applies channels as
+exact Pauli blends:
+
+| Function | Meaning |
+| :--- | :--- |
+| `void *cfrt_dm_alloc(i64 n)` / `cfrt_dm_free(h)` | 2^n × 2^n density matrix, `NULL` past 10 qubits |
+| `cfrt_dm_gate1(h, q, code, theta)` | same 1-qubit codes as `cfrt_q_gate1` |
+| `cfrt_dm_u3(h, q, theta, phi, lambda)` | U3 on the density matrix |
+| `cfrt_dm_gate2(h, q0, q1, code, theta)` | CX CZ CY SWAP CRz CP CH CRy CRx |
+| `cfrt_dm_bitflip(h, q, p)` / `phaseflip` / `depolarize` | exact Pauli channels |
+| `cfrt_dm_prob(h, q)` | `P(qubit == 1)` from the diagonal |
+| `cfrt_dm_prob_index(h, i)` | diagonal population of basis state `i` |
+| `cfrt_dm_purity(h)` | `Tr(rho^2)` |
+
+`examples/q/bitflip_code_dm.c` runs the same repetition code exactly and prints
+raw `0.142625` / logical `0.007250` for `p = 0.05` (matching `1-(1-p)^3` and
+`3p^2-2p^3` to the printed digits), plus the purity after the channels.
 
 2-qubit and 3-qubit gates iterate only the `2^(n-2)` / `2^(n-3)` amplitudes
 they touch. The catalog is available to any frontend that mentions the names;
@@ -142,8 +162,10 @@ with the 3-qubit bit-flip code; it always prints `out=1`.
 
 ## Limits
 
-- 24 qubits (256 MB statevector), no density matrix; noise is stochastic
-  statevector trajectories (`cfrt_q_bitflip`/`phaseflip`/`depolarize`).
+- 24 qubits (256 MB statevector) for `cfrt_q_*`, 10 qubits for `cfrt_dm_*`;
+  statevector noise is stochastic trajectories
+  (`cfrt_q_bitflip`/`phaseflip`/`depolarize`), density-matrix noise is exact
+  (`cfrt_dm_*`).
 - Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
   loops around circuits call the `cfrt_q_*` functions directly from C.
 - Classical variables and `for` loop bounds are compile-time only: there is

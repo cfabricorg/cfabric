@@ -1417,6 +1417,60 @@ int main(void) {
     return "statevector + gates + measure", "native"
 
 
+def case_dm(tmp):
+    """Density-matrix runtime: mixed-state gates, channels, probabilities, purity."""
+    src = r"""
+#include <stdio.h>
+int main(void) {
+    void *d = cfrt_dm_alloc(2);
+    cfrt_dm_gate1(d, 0, 0, 0.0);          /* H */
+    cfrt_dm_gate2(d, 0, 1, 0, 0.0);       /* CX -> Bell */
+    printf("bell %.4f %.4f %.4f\n", cfrt_dm_prob(d, 0), cfrt_dm_prob(d, 1),
+           cfrt_dm_purity(d));
+    printf("idx %.4f %.4f\n", cfrt_dm_prob_index(d, 0), cfrt_dm_prob_index(d, 3));
+    cfrt_dm_depolarize(d, 0, 1.0);
+    printf("depol %.4f\n", cfrt_dm_prob(d, 0));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(1);
+    cfrt_dm_bitflip(d, 0, 0.5);
+    printf("bitflip %.4f %.4f\n", cfrt_dm_prob(d, 0), cfrt_dm_purity(d));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(1);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    cfrt_dm_phaseflip(d, 0, 1.0);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    printf("phaseflip %.4f\n", cfrt_dm_prob(d, 0));
+    cfrt_dm_free(d);
+
+    d = cfrt_dm_alloc(4);
+    cfrt_dm_u3(d, 1, 1.0, 2.0, 3.0);
+    cfrt_dm_gate1(d, 0, 0, 0.0);
+    printf("big %.4f %d\n", cfrt_dm_purity(d), cfrt_dm_alloc(11) == 0);
+    cfrt_dm_free(d);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "dm")
+    want = ("bell 0.5000 0.5000 1.0000\nidx 0.5000 0.5000\n"
+            "depol 0.5000\nbitflip 0.5000 0.5000\nphaseflip 1.0000\n"
+            "big 1.0000 1")
+    assert rc == 0 and out == want, f"dm core: rc={rc} out={out!r} want={want!r}"
+    return "density matrix gates/channels/purity", "native"
+
+
+def case_dm_fresh(tmp):
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    out = os.path.join(tmp, "qdm_core_unit.inc")
+    source = os.path.join(ROOT, "src", "runtime", "q", "qdm_core.c")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert open(out).read() == open(os.path.join(ROOT, "src", "ir", "qdm_core_unit.inc")).read(), \
+        "regenerate qdm_core_unit.inc with gen_core_unit.py"
+    return "matches qdm_core.c", "native"
+
+
 def case_q_fresh(tmp):
     """The generated simulator unit must match src/runtime/q/q_core.c."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
@@ -1521,6 +1575,11 @@ def case_list(tmp):
                  "cfrt_q_bitflip", "cfrt_q_phaseflip", "cfrt_q_depolarize",
                  "cfrt_q_seed"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
+    for name in ("cfrt_dm_alloc", "cfrt_dm_free", "cfrt_dm_gate1", "cfrt_dm_u3",
+                 "cfrt_dm_gate2", "cfrt_dm_bitflip", "cfrt_dm_phaseflip",
+                 "cfrt_dm_depolarize", "cfrt_dm_prob", "cfrt_dm_prob_index",
+                 "cfrt_dm_purity"):
+        assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     assert re.search(r"^cf_map_insert\s+u64\(void \*, void \*, u64, void \*, void \*\)",
                      r.stdout, re.M), "cf_map_insert must include its old-value output pointer"
@@ -1577,6 +1636,8 @@ CASES = [
     ("buf_core", case_buf_core),
     ("q_core", case_q_core),
     ("q_fresh", case_q_fresh),
+    ("dm_core", case_dm),
+    ("dm_fresh", case_dm_fresh),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

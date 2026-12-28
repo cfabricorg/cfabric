@@ -49,7 +49,12 @@ All notable changes to CFabric are recorded here. The format follows
   code. Runtime gains `cfrt_q_sample` (joint masked sampling) and stochastic
   trajectory channels `cfrt_q_bitflip`, `cfrt_q_phaseflip` and
   `cfrt_q_depolarize`; `examples/q/bitflip_code.c` demonstrates the repetition
-  code under bit-flip noise.
+  code under bit-flip noise. New `CF_RT_GROUP_QDM` density-matrix runtime
+  (`src/runtime/q/qdm_core.c`, ≤10 qubits) with `cfrt_dm_alloc/free`,
+  `cfrt_dm_gate1/u3/gate2`, exact `cfrt_dm_bitflip/phaseflip/depolarize`,
+  `cfrt_dm_prob`, `cfrt_dm_prob_index` and `cfrt_dm_purity`;
+  `examples/q/bitflip_code_dm.c` matches the exact repetition-code error
+  probabilities and purity.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

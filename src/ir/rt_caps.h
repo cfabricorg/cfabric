@@ -315,6 +315,17 @@ typedef enum {
     CF_RT_CAP_Q_PHASEFLIP,     /* stochastic phase-flip channel */
     CF_RT_CAP_Q_DEPOLARIZE,    /* stochastic 1-qubit depolarizing channel */
     CF_RT_CAP_Q_SEED,          /* seed the simulator's measurement RNG */
+    CF_RT_CAP_DM_ALLOC,        /* density-matrix simulator: allocate n qubits */
+    CF_RT_CAP_DM_FREE,         /* release a density-matrix handle */
+    CF_RT_CAP_DM_GATE1,        /* 1-qubit gate by code */
+    CF_RT_CAP_DM_U3,           /* arbitrary 1-qubit U3(theta, phi, lambda) */
+    CF_RT_CAP_DM_GATE2,        /* 2-qubit gate by code */
+    CF_RT_CAP_DM_BITFLIP,      /* exact bit-flip channel */
+    CF_RT_CAP_DM_PHASEFLIP,    /* exact phase-flip channel */
+    CF_RT_CAP_DM_DEPOLARIZE,   /* exact 1-qubit depolarizing channel */
+    CF_RT_CAP_DM_PROB,         /* P(qubit == 1) from the diagonal */
+    CF_RT_CAP_DM_PROB_INDEX,   /* diagonal population of a basis state */
+    CF_RT_CAP_DM_PURITY,       /* Tr(rho^2) */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -363,11 +374,13 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_HTTP = 20,
        CF_RT_GROUP_BUF = 21,
        CF_RT_GROUP_Q = 22,
-       CF_RT_GROUP_COUNT = 23 };
+       CF_RT_GROUP_QDM = 23,
+       CF_RT_GROUP_COUNT = 24 };
 #else
        CF_RT_GROUP_BUF = 20,
        CF_RT_GROUP_Q = 21,
-       CF_RT_GROUP_COUNT = 22 };
+       CF_RT_GROUP_QDM = 22,
+       CF_RT_GROUP_COUNT = 23 };
 #endif
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
