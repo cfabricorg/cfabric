@@ -1987,6 +1987,8 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
             int req_ret = sw_subst_protocol_type(p, req->ret_type, naliases,
                                                  alias_names, alias_types, line);
             bool ok = got->nparams == req->nparams &&
+                      got->inout_mask == req->inout_mask &&
+                      (!req->error_type || req->error_type == got->error_type) &&
                       got->ret_type == req_ret &&
                       got->flat_arity == req_flat;
             for (int k = 0; ok && k < req->nparams; k++)

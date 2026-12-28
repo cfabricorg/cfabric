@@ -157,7 +157,7 @@ typedef struct {
     int ptypes[16];
     int ret_type;
     int flat_arity;
-    int is_mutating, is_consuming;
+    int is_mutating, is_consuming, error_type;
     int has_default, extension_only;
     /* S13b: generic protocol requirement/default without its own core until
      * instantiated, plus the generic default template index when present. */
@@ -749,7 +749,7 @@ typedef struct {
     unsigned pending_ready_slot[SW_MAX_PENDING];
     unsigned pending_result_slot[SW_MAX_PENDING];
     unsigned sig_inout_mask, sig_escaping_mask;
-    int sig_has_result;
+    int sig_has_result, sig_error_type;
     int inout_allowed; /* 1 for functions, 2 for nonmutating value methods */
     /* Write-back slots follow nominal return words, in parameter order. */
     unsigned inout_slots[SW_RETBUF_WORDS];

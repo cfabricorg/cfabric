@@ -3207,6 +3207,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     sw_expect_sym(p, ")");
     /* Type-qualified static functions use the ordinary function ABI. */
     int mailbox = sw_is_actor(p, p->type_scope) && !(defaults && strchr(defaults->name, '.'));
+    int error_type = 0;
     int effects = 0;
     if (allow_effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
         effects |= SW_ASYNC;
@@ -3215,7 +3216,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     if (allow_effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
         effects |= SW_THROWS;
         sw_next(&p->lex);
-        if (generic) generic->error_type = sw_thrown_type(p, line);
+        error_type = sw_thrown_type(p, line);
+        if (generic) generic->error_type = error_type;
     }
     if (!effects && allow_effects && p->generic_decl >= 0 && p->lex.t.kind == SW_ID &&
         !strcmp(p->lex.t.text, "rethrows")) {
@@ -3263,7 +3265,11 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     *out_nparams = nparams;
     *out_ret = ret_type;
     p->sig_inout_mask = inout_mask;
-    if (defaults) defaults->default_mask = default_mask;
+    p->sig_error_type = error_type;
+    if (defaults) {
+        defaults->default_mask = default_mask;
+        defaults->error_type = error_type;
+    }
     return flat;
 }
 
@@ -4547,9 +4553,11 @@ void sw_protocol_def(SwiftParser *p) {
             m->body_line = p->lex.line;
             m->body_tok = p->lex.t;
             sw_skip_parameters(p);
-            while (p->lex.t.kind == SW_ID &&
-                   (!strcmp(p->lex.t.text, "async") || !strcmp(p->lex.t.text, "throws")))
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
                 sw_next(&p->lex);
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) sw_skip_parameters(p);
+            }
             if (sw_accept_sym(p, "->")) {
                 while (p->lex.t.kind != SW_EOF &&
                        !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
@@ -5063,8 +5071,13 @@ void sw_collect_extensions(SwiftParser *p) {
             p->lex.line = m->body_line;
             p->lex.t = m->body_tok;
             unsigned nparams;
+            int allowed = p->inout_allowed;
+            p->inout_allowed = m->is_mutating ? 0 : 2;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
                                          m->body_line, NULL, NULL, !m->is_mutating);
+            p->inout_allowed = allowed;
+            m->inout_mask = p->sig_inout_mask;
+            m->error_type = p->sig_error_type;
             m->escaping_mask = p->sig_escaping_mask;
             if (sw_methods_find(pr->methods, j, m->name, (int)nparams) >= 0)
                 sw_die(m->body_line, "duplicate protocol method '%s'", m->name);
