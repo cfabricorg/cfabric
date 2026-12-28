@@ -1,58 +1,63 @@
-"""Use the generated Chapel projection as an MLX custom Metal kernel."""
+"""Exercise generated Chapel bindings on MLX and Apple Metal."""
 from pathlib import Path
-import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "runtime/python"))
+from cfabric_mlx import compile_kernel
 
 
-def make_project(mx):
-    root = Path(__file__).resolve().parents[2]
-    metal = subprocess.check_output([
-        root / "cfabric", "--gpu=metal", "--gpu-auto-loop", "--gpu-kernel=project",
-        root / "examples/chapel/project.chpl",
-    ], text=True)
-    if "void cf_mlx_0(" not in metal:
-        raise RuntimeError("The installed compiler did not emit an MLX helper")
-    kernel = mx.fast.metal_kernel(
-        name="chapel_project",
-        input_names=["features", "weights"],
-        output_names=["result"],
-        header="#define CFABRIC_MLX 1\n" + metal + "\n#undef CFABRIC_MLX\n",
-        source="""
-            uint rows = weights_shape[0];
-            uint64_t args[5] = {
-                (uint64_t)features, (uint64_t)weights, (uint64_t)result,
-                (uint64_t)rows, (uint64_t)weights_shape[1]
-            };
-            cf_mlx_0(args, thread_position_in_grid.x, rows);
-        """,
-        ensure_row_contiguous=True,
-    )
-
-    def project(x, w):
-        if x.ndim != 1 or w.ndim != 2 or x.shape[0] != w.shape[1]:
-            raise ValueError("expected features[K] and weights[M,K]")
-        if x.dtype != mx.float32 or w.dtype != mx.float32:
-            raise TypeError("project requires float32 inputs")
-        m, k = w.shape
-        if max(m, k) > 2**31 - 1:
-            raise ValueError("dimensions must fit the Chapel int(32) ABI")
-        if not m or not k:
-            return mx.zeros((m,), dtype=mx.float32)
-        return kernel(
-            inputs=[x, w], grid=(m, 1, 1), threadgroup=(min(m, 128), 1, 1),
-            output_shapes=[(m,)], output_dtypes=[mx.float32],
-        )[0]
-
-    return project
+def make_project(mx, dtype=None, *, cooperative=True):
+    """Use a dense projection with FP32 features and optionally packed weights."""
+    suffix = {mx.float32: "", mx.float16: "_fp16", mx.bfloat16: "_bf16"}[dtype or mx.float32]
+    return compile_kernel(HERE / f"project{suffix}.chpl", "project",
+                          shapes={"x": ("cols",), "w": ("rows", "cols")},
+                          cooperative=cooperative)
 
 
 if __name__ == "__main__":
     import mlx.core as mx
 
-    project = make_project(mx)
-    for m, k in [(0, 7), (7, 0), (64, 64), (257, 513), (1024, 1024)]:
-        x = (mx.arange(k) % 7 - 3).astype(mx.float32)
-        w = (mx.arange(m * k) % 13 - 6).astype(mx.float32).reshape(m, k)
-        expected = w @ x if m and k else mx.zeros((m,), dtype=mx.float32)
-        if not mx.array_equal(project(x, w), expected).item():
-            raise AssertionError((m, k))
-    print("Chapel projection passed on MLX")
+    for dtype in (mx.float32, mx.float16, mx.bfloat16):
+        project = make_project(mx, dtype)
+        for m, k in [(0, 7), (7, 0), (1, 1), (3, 31), (64, 64), (257, 513), (1024, 1024)]:
+            x = (mx.arange(k) % 7 - 3).astype(mx.float32)
+            w = (mx.arange(m * k) % 13 - 6).astype(dtype).reshape(m, k)
+            expected = w.astype(mx.float32) @ x if m and k else mx.zeros((m,), dtype=mx.float32)
+            if not mx.array_equal(project(x, w), expected).item():
+                raise AssertionError((dtype, m, k))
+        print("Chapel projection passed on MLX", dtype)
+
+    project = compile_kernel(HERE / "project_views.chpl", "project")
+    x = mx.arange(204, dtype=mx.float32)[3::3]
+    w = mx.arange(67 * 16, dtype=mx.float32).reshape(67, 16).T[1::2]
+    assert mx.array_equal(project(x, w), w @ x).item()
+    print("Chapel strided projection passed on MLX")
+    for bad_x, error in ((x[:-1], ValueError), (x[:, None], ValueError),
+                         (x.astype(mx.float16), TypeError)):
+        try:
+            project(bad_x, w)
+        except error:
+            continue
+        raise AssertionError("invalid input accepted")
+
+    # Exercise automatic binding and fused sums independently of projection.
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "moments.chpl"
+        path.write_text("""
+            use CTypes;
+            export proc moments(m: int(32), n: int(32),
+                                const ref a: [0..<m, 0..<n] real(32),
+                                out: c_ptr(real(32))) {
+                forall r in 0..<m {
+                    const sum = + reduce [i in 0..<n] a[r,i];
+                    const squares = + reduce [j in 0..<n] a[r,j] * a[r,j];
+                    out[r] = sum + squares;
+                }
+            }
+        """)
+        moments = compile_kernel(path, "moments")
+        a = (w % 11).astype(mx.float32)
+        assert mx.array_equal(moments(a), (a + a * a).sum(axis=1)).item()
+        print("Chapel fused sums passed on MLX")
