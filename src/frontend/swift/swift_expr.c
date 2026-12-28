@@ -8770,17 +8770,35 @@ SwVal sw_any_project(SwiftParser *p, SwVal value, int type, int test, int forced
     if (present != WIRE_NONE)
         match = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, present, match, WIRE_NONE, 0);
     if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
-    if (forced) {
-        uint32_t valid = cf_new_label(line);
-        sw_node(OP_BRNZ, 0, 0, match, WIRE_NONE, WIRE_NONE, valid);
-        sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
-        return (SwVal){.type = type, .n = sw_type_nvals(p, type), .w = {value.w[1], value.w[2]}};
+    if (forced) sw_index_check(match, line);
+    int width = sw_type_nvals(p, type);
+    int target = forced ? type : sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    SwVal result = {.type = target, .n = sw_type_nvals(p, target), .w = {match}};
+    if (width <= 2) {
+        for (int j = 0; j < width; j++)
+            result.w[j + !forced] = forced ? value.w[j+1] :
+                sw_node(OP_MUX, FLAG_PURE, 0, value.w[j+1], sw_const(0), match, 0);
+    } else {
+        /* Only the matching type guarantees an indirect payload. */
+        unsigned slots[SW_MAX_WIRES];
+        uint32_t done = cf_new_label(line);
+        if (!forced) {
+            for (int j = 0; j < width; j++) {
+                slots[j] = sw_new_slot(p->core);
+                sw_write_slot(slots[j], sw_const(0));
+            }
+            sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
+        }
+        for (int j = 0; j < width; j++) {
+            uint16_t word = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), value.w[1], WIRE_NONE, WIRE_NONE, j*8);
+            if (forced) result.w[j] = word;
+            else sw_write_slot(slots[j], word);
+        }
+        if (!forced) {
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            for (int j = 0; j < width; j++) result.w[j+1] = sw_read_slot(slots[j]);
+        }
     }
-    SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type),
-                    .n = 1 + sw_type_nvals(p, type), .w = {match}};
-    for (int j = 1; j < result.n; j++)
-        result.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[j], sw_const(0), match, 0);
     return result;
 }
 

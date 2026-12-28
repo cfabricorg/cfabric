@@ -10006,11 +10006,14 @@ let map: [String: Any] = ["a": NSNull(), "b": 42, "c": row]
 inspect(row)
 inspect(map)
 print(Value(json: 23) == .integer(23), Value(json: false) == .nothing)
+struct Point { let label: String; let x: Int }
+let point: Any = Point(label: "box", x: 7)
+print((point as! Point).x, (23 as Any) as? Point == nil)
 let x = "text" as Any
 print(x is String, x is Double)
 print(x as? Int ?? 7, x is String ? 1 : 0)
 """
-    expected = "3 true true\nok\ntrue\ntrue false\ntrue true\ntrue false\n7 1\n"
+    expected = "3 true true\nok\ntrue\ntrue false\ntrue true\n7 true\ntrue false\n7 1\n"
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
@@ -10018,9 +10021,8 @@ print(x as? Int ?? 7, x is String ? 1 : 0)
         r = compiler("-o", exe, "--lang=swift", "-e", source)
         assert r.returncode == 0, r.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
-    for invalid in ["let x: Any = nil", "struct X {}\nlet x: Any = X()"]:
-        r = compiler("--lang=swift", "-e", invalid)
-        assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "let x: Any = nil")
+    assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
 
 
 def check_enum_initializers():

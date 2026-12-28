@@ -318,7 +318,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         if (n >= SW_MAX_WIRES) sw_die(p->lex.t.line, "tagged payload exceeds the flattened wire limit");
         return 1 + n;
     }
-    if (t->kind == SW_T_ANY) return 3; /* concrete type and up to two payload words */
+    if (t->kind == SW_T_ANY) return 3; /* concrete tag, inline payload or arena pointer */
     if (t->kind == SW_T_PROTOCOL) return 2;
     if (t->kind == SW_T_ENUM) {
         SwEnum *en = &p->enums[t->ref];
@@ -679,6 +679,10 @@ int sw_any_payload(SwiftParser *p, int type) {
     switch (t.kind) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_DOUBLE: case SW_T_STRING:
     case SW_T_OBJC_BOOL: case SW_T_NSNULL: return 1;
+    case SW_T_DATA: case SW_T_DATE: case SW_T_UUID: case SW_T_URL:
+    case SW_T_INT32: case SW_T_UINT32: case SW_T_INT64: case SW_T_UINT64: case SW_T_UINT8: case SW_T_FLOAT:
+        return 1;
+    case SW_T_STRUCT: case SW_T_ENUM: return !sw_managed_type(p, type);
     case SW_T_VALUE_ARRAY: return p->types[t.inner].kind == SW_T_ANY;
     case SW_T_DICT: return t.ref == SW_TYPE_STRING && p->types[t.inner].kind == SW_T_ANY;
     default: return 0;
@@ -857,8 +861,14 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         if (!sw_any_payload(p, v.type) || v.n != sw_type_nvals(p, v.type))
             sw_die(line, "unsupported conversion to Any");
         v = sw_copy_aggregate_field(p, v, v.type, line);
+        if (v.n > 2) {
+            uint16_t box = sw_field_arena_alloc_words(p, sw_const(v.n), line);
+            for (int j = 0; j < v.n; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), box, WIRE_NONE, v.w[j], j * 8);
+            return (SwVal){.type = want, .n = 3, .w = {sw_const(v.type), box, sw_const(0)}};
+        }
         return (SwVal){.type = want, .n = 3,
-                       .w = {sw_const(v.type), v.w[0], v.n == 2 ? v.w[1] : sw_const(0)}};
+                       .w = {sw_const(v.type), v.n ? v.w[0] : sw_const(0), v.n == 2 ? v.w[1] : sw_const(0)}};
     }
     if (wt->kind == SW_T_STRUCT && v.type == SW_TYPE_INT && v.integer_literal) {
         SwInitializer *init = p->structs[wt->ref].integer_literal_init;
