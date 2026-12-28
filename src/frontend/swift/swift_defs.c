@@ -3438,12 +3438,14 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
                         sw_die(pr->decl_line, "incompatible inherited constraints on '%s'", name);
                 } else pr->assoc_proto[slot] = base->assoc_proto[a];
             }
-            if (base->assoc_element[a]) {
-                if (pr->assoc_element[slot] && pr->assoc_element[slot] != base->assoc_element[a])
-                    sw_die(pr->decl_line, "conflicting Element requirements for '%s'", name);
-                pr->assoc_element[slot] = base->assoc_element[a];
+            if (base->projections[a].member[0]) {
+                if (pr->projections[slot].member[0] &&
+                    (strcmp(pr->projections[slot].member, base->projections[a].member) ||
+                     strcmp(pr->projections[slot].target, base->projections[a].target) ||
+                     pr->projections[slot].type != base->projections[a].type))
+                    sw_die(pr->decl_line, "conflicting associated type projections for '%s'", name);
+                pr->projections[slot] = base->projections[a];
             }
-            mapped[a] = sw_type_intern(p, SW_T_ASSOC, (int)(pr - p->protocols), slot);
         }
         for (int j = 0; j < base->nself_projections; j++) {
             int k = 0;
@@ -4594,9 +4596,16 @@ void sw_protocol_def(SwiftParser *p) {
                 sw_next(&p->lex);
                 sw_expect_word(p, aname);
                 sw_expect_sym(p, ".");
-                sw_expect_word(p, "Element");
+                if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= 48)
+                    sw_die(p->lex.t.line, "expected projected associated type");
+                strcpy(pr->projections[ai].member, p->lex.t.text);
+                sw_next(&p->lex);
                 sw_expect_sym(p, "==");
-                pr->assoc_element[ai] = sw_parse_type(p) + 1;
+                if (p->lex.t.kind == SW_ID && sw_named_type(p, p->lex.t.text) < 0) {
+                    if (strlen(p->lex.t.text) >= 48) sw_die(p->lex.t.line, "associated type name too long");
+                    strcpy(pr->projections[ai].target, p->lex.t.text);
+                    sw_next(&p->lex);
+                } else pr->projections[ai].type = sw_parse_type(p) + 1;
             }
             (void)sw_accept_sym(p, ";");
             continue;

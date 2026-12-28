@@ -1986,9 +1986,16 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
             if (!strcmp(pr->name, "Identifiable") && !strcmp(pr->assoc_names[ai], "ID") &&
                 !sw_hashable_field(p, alias_types[found]))
                 sw_die(line, "Identifiable requires a supported Hashable ID");
-            if (pr->assoc_element[ai] &&
-                sw_find_alias_type(p, alias_types[found], "Element") != pr->assoc_element[ai] - 1)
-                sw_die(line, "associated type '%s' has the wrong Element type", pr->assoc_names[ai]);
+            if (pr->projections[ai].member[0]) {
+                const char *member = pr->projections[ai].member;
+                int expected = pr->projections[ai].type - 1;
+                if (expected < 0) {
+                    for (int j = 0; j < naliases; j++)
+                        if (!strcmp(alias_names[j], pr->projections[ai].target)) expected = alias_types[j];
+                }
+                if (expected < 0 || sw_find_alias_type(p, alias_types[found], member) != expected)
+                    sw_die(line, "associated type '%s' has the wrong %s type", pr->assoc_names[ai], member);
+            }
             if (pr->assoc_proto[ai] >= 0 &&
                 !sw_type_conforms(p, alias_types[found], pr->assoc_proto[ai]))
                 sw_die(line,

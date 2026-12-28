@@ -483,7 +483,10 @@ typedef struct {
     int nassocs;
     char assoc_names[SW_MAX_ASSOCS][48];
     int assoc_proto[SW_MAX_ASSOCS];
-    int assoc_element[SW_MAX_ASSOCS]; /* one-based Element same-type requirement */
+    struct {
+        char member[48], target[48];
+        int type; /* one-based concrete type, or zero for a sibling associated type */
+    } projections[SW_MAX_ASSOCS];
     int nself_projections;
     struct { char base[48], member[48]; } self_projections[SW_MAX_ASSOCS];
     int nbindings;
