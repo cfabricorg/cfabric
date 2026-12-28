@@ -128,6 +128,9 @@ use hardware E2M1 pair conversion. On these targets
 `cf_cuda_scaled_e2m1x4(codes, scale)` applies one nonnegative finite E4M3
 scale byte to four consecutive E2M1 values, low nibble first, returning
 four packed FP16 values for a weight-only NVFP4 matrix.
+`cf_cuda_from_e4m3(code)` converts one signed E4M3 byte to FP32 on the
+same explicit targets. It preserves negative zero and maps both NaN
+codes to NaN. Use it when the dot product applies a scale in FP32.
 
 For MMA, every lane passes a 16-byte-aligned pointer to four contiguous FP32
 accumulators, two 64-bit words containing A and one containing B. Each word

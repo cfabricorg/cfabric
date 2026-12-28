@@ -118,6 +118,28 @@ static void emit_ptx_float(uint32_t idx, const Node *n) {
     if (single) gpu_printf("  cvt.u64.u32 %%r%u, %%t3;\n", idx);
 }
 
+/* A byte scale clamp can otherwise become two 32-bit compares and a
+ * select. Only narrow when the source wire is known to be zero extended. */
+static bool emit_ptx_minmax(uint32_t idx, const Node *n) {
+    if (n->aux < CC_LO || n->aux > CC_HS || n->imm < 0) return false;
+    unsigned x = n->in2;
+    if (n->in0 != x && n->in1 != x) return false;
+    const Node *bound = &g_cf.nodes[n->in0 == x ? n->in1 : n->in0];
+    if (bound->op != OP_CONST || g_cf.consts[bound->imm] != n->imm) return false;
+    const Node *v = &g_cf.nodes[x];
+    if (v->op == OP_MEM_LD) {
+        unsigned kind = MEM_AUX_KIND(v->aux);
+        if (kind != MEM_U8 && kind != MEM_U16 && kind != MEM_U32) return false;
+    } else if (v->op != OP_UXTB && v->op != OP_UXTH && v->op != OP_UXTW) {
+        return false;
+    }
+    bool lower = n->aux == CC_LO || n->aux == CC_LS;
+    bool minimum = lower == (n->in0 == x);
+    gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  %s.u32 %%t0, %%t0, %d;\n"
+               "  cvt.u64.u32 %%r%u, %%t0;\n", x, minimum ? "min" : "max", n->imm, idx);
+    return true;
+}
+
 static bool emit_ptx_node(uint32_t idx, const Node *n) {
     unsigned a = n->in0, b = n->in1, c = n->in2;
     switch (n->op) {
@@ -182,6 +204,7 @@ static bool emit_ptx_node(uint32_t idx, const Node *n) {
                    n->op == OP_DSP_ADD_SHL ? "shl.b64" : "shr.s64", b, n->aux, idx, a);
         break;
     case OP_MUX_CMP_IMM:
+        if (emit_ptx_minmax(idx, n)) break;
         gpu_printf("  setp.%s.%s %%p0, %%r%u, %d;\n  selp.u64 %%r%u, %%r%u, %%r%u, %%p0;\n",
                    cc_ptx(n->aux), n->aux >= CC_LO ? "u64" : "s64", c, n->imm, idx, a, b);
         break;
@@ -317,15 +340,15 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
     } else if (count == 1 && !strcmp(name, "from_f16")) {
         /* Select a half lane directly from a packed word. The optional
          * unsigned-short cast preserves the low 16 bits of the shift. */
-        const Node *word = &g_cf.nodes[args[0]];
-        if (word->op == OP_UXTH) word = &g_cf.nodes[word->in0];
+        unsigned src = args[0], lane = 0;
+        if (g_cf.nodes[src].op == OP_UXTH) src = g_cf.nodes[src].in0;
+        const Node *word = &g_cf.nodes[src];
         if (word->op == OP_LSR_IMM && word->aux <= 48 && !(word->aux % 16)) {
-            gpu_printf("  {\n    .reg .b16 h<4>;\n    mov.b64 {h0,h1,h2,h3}, %%r%u;\n"
-                       "    cvt.f32.f16 %%t0, h%u;\n  }\n", word->in0, word->aux / 16u);
-        } else {
-            gpu_printf("  {\n    .reg .b16 h;\n    cvt.u16.u64 h, %%r%u;\n"
-                       "    cvt.f32.f16 %%t0, h;\n  }\n", args[0]);
+            src = word->in0;
+            lane = word->aux / 16u;
         }
+        gpu_printf("  {\n    .reg .b16 h<4>;\n    mov.b64 {h0,h1,h2,h3}, %%r%u;\n"
+                   "    cvt.f32.f16 %%t0, h%u;\n  }\n", src, lane);
     } else if (count == 2 && (!strcmp(name, "pack_f16") || !strcmp(name, "pack_bf16"))) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  cvt.u32.u64 %%t1, %%r%u;\n"
                    "  cvt.rn.%sx2.f32 %%t0, %%t1, %%t0;\n", args[0], args[1], name + 5);

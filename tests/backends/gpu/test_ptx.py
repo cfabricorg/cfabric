@@ -86,10 +86,25 @@ int f(void) {
             lanes[4*i+2] = cf_cuda_from_f16(w >> 32);
             lanes[4*i+3] = cf_cuda_from_f16(w >> 48);
         }""", ["prmt.b32", "st.global.u64", "mov.b64 {h0,h1,h2,h3}",
-               "cvt.f32.f16 %t0, h1;", "cvt.f32.f16 %t0, h2;", "cvt.f32.f16 %t0, h3;"]),
+               "cvt.f32.f16 %t0, h0;", "cvt.f32.f16 %t0, h1;",
+               "cvt.f32.f16 %t0, h2;", "cvt.f32.f16 %t0, h3;"]),
     "half_unaligned_bits": ("""#include "cf_cuda.h"
         float f(unsigned long long w) { return cf_cuda_from_f16(w >> 15); }
-        """, ["cvt.f32.f16 %t0, h;"]),
+        """, ["shr.u64", "cvt.f32.f16 %t0, h0;"]),
+    "byte_clamp": ("""#include "cf_cuda.h"
+        int f(void) {
+            unsigned lane = cf_cuda_thread();
+            unsigned char *p = cf_cuda_shared_bytes(32);
+            p[lane] = 249-lane;
+            cf_cuda_barrier();
+            unsigned x = p[31-lane];
+            unsigned long long wide = x+4294967296ULL;
+            unsigned a = x<127 ? x : 127;
+            unsigned b = x<=32 ? 32 : x;
+            unsigned c = x<127 ? x : 42;
+            unsigned d = wide<255 ? wide : 255;
+            return a+b+c+d;
+        }""", ["min.u32", "max.u32", "setp.lo.u64", "selp.u64"]),
     "float_pair": ("""#include "cf_cuda.h"
         void f(float *x, float *out) {
             unsigned long long pair = cf_cuda_load_f32x2(x + 2 * __cf_tid());
@@ -193,6 +208,13 @@ def test_ptx():
                                    "-e", cases["wide_stride"][0]], capture_output=True,
                                   text=True, timeout=60)
             assert wide.returncode == 0 and wide.stdout.strip() == "result=683", (wide.stdout, wide.stderr)
+            # Thread zero reads 218. The last two selects must keep the
+            # distinct fallback and the nonzero high word respectively.
+            clamp = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                                    "--gpu-run", "--gpu-blocks=1", "--gpu-threads=32",
+                                    "-e", cases["byte_clamp"][0]], capture_output=True,
+                                   text=True, timeout=60)
+            assert clamp.returncode == 0 and clamp.stdout.strip() == "result=642", (clamp.stdout, clamp.stderr)
             subprocess.run([probe, Path(temp) / "scale.ptx", Path(temp) / "mma_f16.ptx",
                             Path(temp) / "mma_bf16.ptx", Path(temp) / "float_pair.ptx",
                             Path(temp) / "e2m1.ptx"], check=True, timeout=60)
