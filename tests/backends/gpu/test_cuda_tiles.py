@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / 'cfabric'
 sys.path[:0] = [str(ROOT/'runtime/python'), str(ROOT/'examples/chapel')]
 from cfabric_cuda import Device, GraphCaptureError, check
+import project_cuda
 from project_cuda import (AutoGraph, Layer, Projection, ResidualProjection, compile_projection,
                           compile_residual, resident_chain, save_package)
 
@@ -616,6 +617,63 @@ def chapel_schedule(tmp, gpu):
         print('Chapel automatic CUDA schedules, cutoffs and partial warps passed')
 
 
+def native_package(tmp, path, *args, data=b'', failure=None):
+    result = subprocess.run([tmp/'cuda-package', path, *map(str, args)], cwd=path.parent,
+                            env=dict(os.environ, PATH='', PYTHONPATH=''), input=data,
+                            capture_output=True, timeout=90)
+    if failure:
+        assert result.returncode == 1 and failure in result.stderr, result.stderr[-500:]
+    else:
+        assert result.returncode == 0, result.stderr[-500:]
+    return result
+
+
+def chapel_native_reader(tmp):
+    subprocess.run(['make', '-s', 'cuda-package'], cwd=ROOT, check=True)
+    subprocess.run(['cc', '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-Iinclude',
+                    'tests/backends/gpu/cuda_package_probe.c', 'build/libcf_cuda_package.a',
+                    '-ldl', '-o', tmp/'cuda-package'], cwd=ROOT, check=True)
+    # Real PTX, deterministic timings, no CUDA driver needed. Test a vector
+    # tie and the exact boundary where packing starts to pay for itself.
+    gpu = mock_device()
+    gpu.sm = 90
+    gpu.identity = lambda: dict(uuid='ab'*16, driver=12000, sm=90, name='test')
+    vector = {name: [100]*7 for name in project_cuda.VECTOR_SAMPLES}
+    fusion = {name: [100]*7 for name in project_cuda.LAYOUT_SAMPLES}
+    fusion['packed-separate'] = [75]*4 + [200]*3
+    path = tmp/'native.json'
+    with patch('project_cuda.Device', return_value=gpu), \
+            patch('project_cuda.measure_projections', return_value=vector), \
+            patch('project_cuda.measure_fusion', return_value=fusion):
+        up = compile_projection(16, 8, cache_dir=tmp/'native')
+        for uses, expected in [(4, 'fused 128 row_major'), (5, 'separate 128 packed')]:
+            down = compile_residual(8, 16, 1, use_bias=False, activation='RELU',
+                                    weight_uses=uses, cache_dir=tmp/'native')
+            save_package(path, up, down, up)
+            output = native_package(tmp, path).stdout.decode().splitlines()
+            assert output == ['3 0 0', '16 8 1 thread 128 row_major',
+                              '8 16 1 ' + expected, '16 8 1 thread 128 row_major'], output
+    original = path.read_bytes()
+
+    def reject(change, reason, checksum=True):
+        record = json.loads(original)
+        change(record['package'])
+        if checksum:
+            record['checksum'] = project_cuda._digest(record['package'])
+        path.write_text(json.dumps(record))
+        native_package(tmp, path, failure=reason)
+
+    reject(lambda p: p['plans'].pop(), b'checksum', False)
+    reject(lambda p: p['ptx'].popitem(), b'missing selected PTX')
+    reject(lambda p: p['ptx'].update({next(iter(p['ptx'])): 'bad'}), b'digest')
+    reject(lambda p: p['plans'][1]['samples_ns']['pack'].pop(), b'timings')
+    reject(lambda p: p['plans'][0]['key'].update(cols=True), b'invalid plan')
+    reject(lambda p: p['plans'][0]['key']['gpu'].update(sm=80), b'invalid plan')
+    path.write_bytes(original[:100])
+    native_package(tmp, path, failure=b'JSON')
+    print('Native Chapel package validation, schedule ties and packing threshold passed')
+
+
 def chapel_tuning(tmp, gpu):
     if not gpu:
         return
@@ -637,14 +695,20 @@ def chapel_tuning(tmp, gpu):
         x = ((C.c_float if features == 'FP32' else C.c_uint16)*cols)(*([one[features]]*cols))
         w = ((C.c_float if weights == 'FP32' else C.c_uint16)*(rows*cols))(*([one[weights]]*(rows*cols)))
         assert list(hit(x, w)) == [cols]*rows
+        path = tmp/'vector.json'
+        save_package(path, hit)
+        data = bytes(w) + bytes(x)
         with hit.resident(w) as run:
             w[0] = 0  # Host edits must not change the already uploaded matrix.
             out = run(x)
             assert list(out) == [cols]*rows
+            initial = bytes(out)
             x[0] = 0
             run.upload(x)
             run.launch(3)
             assert run.read(out) is out and list(out) == [cols-1]*rows
+        result = native_package(tmp, path, 0, 3, -2, data=data + bytes(x))
+        assert result.stdout == initial + bytes(out)
     print('Chapel device-specific tuning, cached launches and format checks passed')
 
 
@@ -699,7 +763,54 @@ def chapel_fusion_tuning(tmp, gpu):
             run.upload(other, residual)
             run.launch(2)
             assert run.read(out) is out and bytes(out) == bytes(expected)
+        path = tmp/'matrix.json'
+        save_package(path, plan)
+        data = bytes(w) + (bytes(bias) if add_bias else b'')
+        data += bytes(x) + (bytes(skip) if add_skip else b'')
+        data += bytes(other) + (bytes(residual) if add_skip else b'')
+        result = native_package(tmp, path, 0, 2, -2, data=data)
+        assert result.stdout == bytes(y) + bytes(expected)
     print('Chapel fused and separate activation tuning, cached launches and weight layouts passed')
+
+
+def native_chain(tmp, package, comparison, layers, cases):
+    a, b, _ = layers
+    params = bytes(a.weights) + bytes(a.bias) + bytes(b.weights) + bytes(a.weights) + bytes(a.bias)
+    inputs = b''.join(bytes(x) for x, _ in cases)
+    data = params + inputs
+    metadata = native_package(tmp, package).stdout.decode().splitlines()
+    assert metadata[0] == f'3 3 {comparison.min_graph_uses or 0}'
+    result = native_package(tmp, package, 0, 3, -2, -1, 0, data=data)
+    assert result.stdout == b''.join(y for _, y in cases)
+    native_package(tmp, package, 0, 3, -2, -2, 0, data=data, failure=b'graph connections')
+    native_package(tmp, package, 0, 2, -2, -1, 0, data=data, failure=b'pass count')
+
+    # Reject another driver version and mismatched graph steps even with a valid checksum.
+    payload = json.loads(package.read_bytes())['package']
+    invalid = tmp/'invalid.json'
+    for entry in [*payload['plans'], payload['graph']]:
+        entry['key']['gpu']['driver'] += 1
+    invalid.write_text(json.dumps(dict(package=payload, checksum=project_cuda._digest(payload))))
+    native_package(tmp, invalid, 0, 3, -2, -1, 0, data=data, failure=b'GPU or CUDA driver')
+    payload['graph']['key']['steps'][0][0] += 1
+    invalid.write_text(json.dumps(dict(package=payload, checksum=project_cuda._digest(payload))))
+    native_package(tmp, invalid, failure=b'graph profile')
+
+    # Force both launch modes and a separate activation regardless of local
+    # timing noise. The fourth layer must reuse the second output buffer.
+    times = dict(direct=[10]*7, graph=[7]*7, first=[9]*7, capture=[7]*7)
+    with patch('project_cuda.measure_fusion', return_value=dict(fused=[2]*7, separate=[1]*7)), \
+            patch('project_cuda._measure_graph', return_value=times):
+        split = compile_residual(16, 32, a.plan.batch, activation='SILU', weights='FP16',
+                                 use_bias=False, cache_dir=tmp/'split', repeats=2)
+        path = tmp/'four.json'
+        with resident_chain(*layers, replace(b, plan=split), graph=AutoGraph(4, retune=True)) as run:
+            expected = b''.join(bytes(run(x)) for x, _ in cases)
+            save_package(path, *(layer.plan for layer in layers), split, graph=run.comparison)
+    for uses, mode in [(3, b'direct'), (4, b'graph')]:
+        result = native_package(tmp, path, uses, 1, -2, -1, 0, -1, data=params + bytes(b.weights) + inputs)
+        assert result.stdout == expected and mode in result.stderr, result.stderr
+    print('Native Chapel chains matched Python with direct launches and CUDA Graph replay')
 
 
 def chapel_chain(tmp, gpu):
@@ -773,6 +884,7 @@ def chapel_chain(tmp, gpu):
         package = deploy/'chain.json'
         save_package(package, up, down, final, graph=run.comparison)
         original = package.read_bytes()
+        native_chain(tmp, package, run.comparison, layers, cases)
         with TestCase().assertRaisesRegex(ValueError, 'graph|ptx'):
             save_package(package, up, final, down, graph=run.comparison)
         assert package.read_bytes() == original
@@ -1078,6 +1190,7 @@ def test_cuda_tiles():
         check(cu.cuCtxGetCurrent(C.byref(before)))
         assert len(gpu.identity()['uuid']) == 32
     with tempfile.TemporaryDirectory() as d:
+        chapel_native_reader(Path(d))
         graph_selection(Path(d))
         graph_profiles(Path(d))
         launch_sequence(Path(d), gpu)
