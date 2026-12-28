@@ -698,6 +698,35 @@ def chapel_native_reader(tmp):
     reject(lambda p: p['plans'][0]['key']['gpu'].update(sm=80), b'invalid plan')
     path.write_bytes(original[:100])
     native_package(tmp, path, failure=b'JSON')
+    # Keep both hosts' timings under the same graph key. The C loader
+    # must honor a native direct choice even when Python selects a graph.
+    times = dict(direct=[10]*7, graph=[7]*7, first=[9]*7, capture=[7]*7)
+    w, x = (C.c_float*128)(), (C.c_float*8)()
+    with patch('project_cuda._measure_graph', return_value=times):
+        with up.resident(w, graph=AutoGraph(5)) as run:
+            run(x)
+            cost = run.comparison
+            assert run.graph and cost.min_graph_uses == 4
+    with TestCase().assertRaisesRegex(ValueError, 'native'):
+        cost.with_native_samples(dict(times, first=[1]))
+    for direct, threshold in ((7, None), (8, 10)):
+        native = dict(times, direct=[direct]*7)
+        calibrated = cost.with_native_samples(native)
+        native['direct'][0] = 0
+        assert calibrated.native_cost(5).min_graph_uses == threshold
+        save_package(path, up, graph=calibrated)
+        original = path.read_bytes()
+        assert native_package(tmp, path).stdout.splitlines()[0] == f'1 1 {threshold or 0}'.encode()
+        with patch('project_cuda.Device', return_value=gpu):
+            bundle = project_cuda.load_package(path)
+        with bundle.plans[0].resident(w, graph=bundle.graph(5)) as restored:
+            assert restored.graph and restored.comparison.native_cost(5).min_graph_uses == threshold
+            save_package(path, *bundle.plans, graph=restored.comparison)
+        assert path.read_bytes() == original
+    for name in ('samples_ns', 'native_samples_ns'):
+        reject(lambda p: p['graph'][name]['first'].pop(), b'graph profile')
+        with patch('project_cuda.Device', return_value=gpu), TestCase().assertRaisesRegex(ValueError, 'timings'):
+            project_cuda.load_package(path)
     print('Native Chapel package validation, schedule ties and packing threshold passed')
 
 

@@ -3,7 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import ctypes as C
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from hashlib import sha256
 import json
@@ -41,6 +41,7 @@ class _TimingProfile:
     path: Path
     key: dict
     samples: dict
+    native_samples: Optional[dict] = None
 
     @property
     def medians(self):
@@ -106,6 +107,22 @@ class GraphComparison:
     cached: bool
     profile_path: Path
     _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
+    warm_graph_us: Optional[float] = None
+
+    def with_native_samples(self, samples):
+        """Attach C measurements of this exact chain without changing Python selection."""
+        if self._profile is None or not _valid_samples(samples, GRAPH_SAMPLES):
+            raise ValueError('invalid native CUDA graph timings')
+        snapshot = {name: list(times) for name, times in samples.items()}
+        return replace(self, _profile=replace(self._profile, native_samples=snapshot))
+
+    def native_cost(self, uses):
+        """Estimate C costs from the attached timings for the given call count."""
+        if type(uses) is not int or uses < 1:
+            raise ValueError('uses must be a positive integer')
+        if self._profile is None or self._profile.native_samples is None:
+            raise ValueError('no native CUDA graph timings')
+        return _choose_graph(self._profile, uses, True, native=True)
 
 
 class ResidentProjection:
@@ -692,8 +709,9 @@ def _measure_graph(launch, y, count):
     return samples
 
 
-def _choose_graph(profile, uses, cached):
-    medians = profile.medians
+def _choose_graph(profile, uses, cached, *, native=False):
+    medians = ({k: statistics.median(v) for k, v in profile.native_samples.items()}
+               if native else profile.medians)
     # The first replay can include driver setup. Charge only its excess over a warm launch.
     extra = max(0, medians['first'] - medians['graph'])
     setup = medians['capture'] + extra
@@ -701,7 +719,7 @@ def _choose_graph(profile, uses, cached):
     threshold = setup//saving + 1 if saving > 0 else None
     estimates = {'direct': medians['direct']/1000, 'graph': (medians['graph'] + setup/uses)/1000}
     return GraphComparison(uses, profile.key['count'], medians['capture']/1000, extra/1000, threshold,
-                           estimates, cached, profile.path, profile)
+                           estimates, cached, profile.path, profile, medians['graph']/1000)
 
 
 def _graph_key(plan, stages, count):
@@ -962,7 +980,10 @@ def _decode_package(path, data, gpu):
                 raise ValueError('graph does not match the packaged launch dimensions')
         _check_profile_key(path, key, dict(version=1, gpu=identity, trials=TRIALS, count=key['count'],
                                           steps=key['steps'], ptx=_ptx_hashes(kernels)))
-        graph = _TimingProfile(path, key, samples)
+        native = data['graph'].get('native_samples_ns')
+        if 'native_samples_ns' in data['graph'] and not _valid_samples(native, GRAPH_SAMPLES):
+            raise ValueError('invalid native CUDA graph timings')
+        graph = _TimingProfile(path, key, samples, native)
     return CudaPackage(plans, graph)
 
 
@@ -977,7 +998,10 @@ def save_package(path, *plans, graph=None):
     def snapshot(item):
         if item._profile is None:
             raise ValueError('missing CUDA timing snapshot')
-        return dict(key=item._profile.key, samples_ns=item._profile.samples)
+        record = dict(key=item._profile.key, samples_ns=item._profile.samples)
+        if item._profile.native_samples is not None:
+            record['native_samples_ns'] = item._profile.native_samples
+        return record
 
     records = []
     for plan in plans:

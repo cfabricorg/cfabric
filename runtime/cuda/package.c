@@ -284,17 +284,27 @@ static bool graph_step(const Json *j, size_t step, size_t hashes, size_t index,
            (!m->batched || dimension(j, args[7]) == m->batch);
 }
 
+static bool graph_times(const Json *j, size_t times, uint64_t *threshold) {
+    uint64_t direct = median(j, times, "direct"), replay = median(j, times, "graph");
+    uint64_t first = median(j, times, "first"), capture = median(j, times, "capture");
+    if (fields(j, times) != 4 || !direct || !replay || !first || !capture) return false;
+    *threshold = cf_package_graph_threshold(direct, replay, first, capture);
+    return true;
+}
+
 static bool read_graph(const Json *j, size_t graph, CfCudaPackage *p) {
     if (json_is(j, graph, 'n')) return true;
     size_t key = json_get(j, graph, "key"), times = json_get(j, graph, "samples_ns");
+    size_t native = json_get(j, graph, "native_samples_ns");
     size_t steps = json_get(j, key, "steps"), hashes = json_get(j, key, "ptx");
-    uint64_t direct = median(j, times, "direct"), replay = median(j, times, "graph");
-    uint64_t first = median(j, times, "first"), capture = median(j, times, "capture");
     p->passes = number(j, json_get(j, key, "count"));
-    if (!p->passes || !direct || !replay || !first || !capture || fields(j, graph) != 2 ||
-        fields(j, times) != 4 || fields(j, key) != 6 || !device_key(j, key, p) ||
+    if (!p->passes || fields(j, graph) != (native ? 3u : 2u) ||
+        fields(j, key) != 6 || !device_key(j, key, p) ||
         number(j, json_get(j, key, "version")) != 1) return false;
-    p->min_uses = cf_package_graph_threshold(direct, replay, first, capture);
+    /* A native measurement supersedes the Python estimate, even when it
+     * shows no benefit from replay. Validate both sets before deployment. */
+    if (!graph_times(j, times, &p->min_uses) ||
+        (native && !graph_times(j, native, &p->min_uses))) return false;
     size_t step = json_first(j, steps), index = 0;
     for (size_t i = 0; i < p->count; i++) {
         CfPackagePlan *plan = &p->plans[i];
