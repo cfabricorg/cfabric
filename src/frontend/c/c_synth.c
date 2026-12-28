@@ -102,7 +102,9 @@ static int      s_cur_core_id;
 static IPCore  *s_cur_core;
 /* Stack-resident bindings do not consume Flip-Flop slots. Keep stable
  * addresses for the local table while nested initializer expressions parse. */
-#define MAX_LOCAL_BINDINGS 8192u
+/* Must cover MAX_LOCALS: push_local() admits up to MAX_LOCALS bindings in a
+ * normal build, and the binding tables below are indexed by that count. */
+#define MAX_LOCAL_BINDINGS (MAX_LOCALS > 8192u ? (uint32_t)MAX_LOCALS : 8192u)
 #define LOCAL_BUCKETS (2u * MAX_LOCAL_BINDINGS)
 static uint16_t s_local_heads[LOCAL_BUCKETS]; /* binding index plus one */
 static uint16_t s_local_chain[MAX_LOCAL_BINDINGS];
@@ -5404,7 +5406,10 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
         for (uint32_t i = 0; i < g_cf.param_const_count; i++) {
             CfParamConst *e = &g_cf.param_consts[i];
             if (e->state != 1) continue;
-            if (addr_taken[e->core_id]) { e->state = 2; continue; }
+            /* Library compiles (cf_compile, cf_link_files) expose every
+             * defined core by name through cf_get_fn/cf_link_get_fn, static
+             * ones included, so no core's callers are known. */
+            if (addr_taken[e->core_id] || g_cf.lib_mode) { e->state = 2; continue; }
             for (uint32_t ai = 0; ai < g_cf.fs_alias_count; ai++)
                 if (!strcmp(g_cf.str_pool + g_cf.fs_aliases[ai].target_off,
                             g_cf.cores[e->core_id].name)) {
