@@ -331,6 +331,20 @@ static void a_mov_imm64(uint32_t rd, uint64_t val) {
     if (first) emit32((rest ? 0x92800000u : 0xD2800000u) | rd);
 }
 
+/* A shifted CMP encodes only multiples of 4096. Fused IR branches
+ * and if-converted comparisons can have both low and high bits set. */
+static void a_cmp_imm64(uint32_t rn, uint64_t val) {
+    if (val <= 4095u) {
+        emit32(0xF100001Fu | ((uint32_t)val << 10) | (rn << 5));
+    } else if (val <= 0xFFF000u && !(val & 4095u)) {
+        emit32(0xF140001Fu | ((uint32_t)(val >> 12) << 10) | (rn << 5));
+    } else {
+        uint32_t rm = rn == 16u ? 17u : 16u;
+        a_mov_imm64(rm, val);
+        emit32(0xEB00001Fu | (rm << 16) | (rn << 5));
+    }
+}
+
 /* Always four instructions, unlike a_mov_imm64() which drops zero chunks.
  * Link relocations patch all four immediates in place. */
 static void a_mov64_placeholder(uint32_t rd) {
@@ -2802,9 +2816,7 @@ static void emit_one_core_arm64(IPCore *core) {
                     emit32(0xEB00001Fu | (crm << 16) | (crn << 5));
                 } else {
                     uint32_t crn = load_int_op(cm->in0, 16);
-                    uint32_t imm = (uint32_t)cm->imm;
-                    if (imm <= 4095u) emit32(0xF100001Fu | (imm << 10) | (crn << 5));
-                    else              emit32(0xF140001Fu | (((imm >> 12) & 0xFFFu) << 10) | (crn << 5));
+                    a_cmp_imm64(crn, cm->imm);
                 }
                 uint32_t base = load_int_op(other_w, 8);
                 uint32_t rd   = dst_int_reg(n, 8);
@@ -3153,9 +3165,7 @@ static void emit_one_core_arm64(IPCore *core) {
             }
             uint32_t rn = load_int_op(n->in0, 8);
             uint32_t cc = arm64_int_cc(n->aux);
-            uint32_t imm = (uint32_t)n->imm;
-            if (imm <= 4095u) emit32(0xF100001Fu | (imm << 10) | (rn << 5));
-            else              emit32(0xF140001Fu | (((imm >> 12) & 0xFFFu) << 10) | (rn << 5));
+            a_cmp_imm64(rn, n->imm);
             if (!s_cmp_flags_only[i]) {
                 uint32_t rd = dst_int_reg(n, 8);
                 emit32(0x9A9F07E0u | ((cc ^ 1u) << 12) | rd);
@@ -4121,9 +4131,7 @@ static void emit_one_core_arm64(IPCore *core) {
             bool do_pgo = profile && g_cf_pgo_br_count < MAX_PGO_BRANCHES;
             uint32_t br_ord = pgo_br_ord++;
             uint32_t rn = load_int_op(n->in0, 8);
-            uint32_t imm = (uint32_t)n->next;
-            if (imm <= 4095u) emit32(0xF100001Fu | (imm << 10) | (rn << 5));
-            else              emit32(0xF140001Fu | (((imm >> 12) & 0xFFFu) << 10) | (rn << 5));
+            a_cmp_imm64(rn, (int16_t)n->next);
             uint32_t cc1 = arm64_int_cc(n->aux);
             uint32_t j = arm64_next_live(core, i, s_arm_skip_emit, false);
             if (!profile && j < core->end_node) {

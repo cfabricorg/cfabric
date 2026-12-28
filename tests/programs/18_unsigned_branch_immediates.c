@@ -33,12 +33,26 @@ static int chain(uint32_t a) {
     return c;
 }
 
+/* ARM64 CMP immediates can shift a 12-bit value by 12, but only
+ * when every low bit is zero. Compare both sides of each boundary. */
+static int classify_mixed(uint32_t x) {
+    if (x < 4096) return 1;
+    if (x < 4099) return 2;
+    if (x == 8102) return 3;
+    if (x < 32767) return 4;
+    return 5;
+}
+
 int main(void) {
     static const uint16_t vals[] = {
         0x0000, 0x7FFF, 0x8000, 0x9FFF, 0xA000, 0xBFFF,
         0xC000, 0xFDFF, 0xFE00, 0xFFFF
     };
     unsigned i;
+    static const uint32_t mixed[] = {4095, 4096, 4098, 4099, 8101, 8102, 8103, 32766, 32767};
+    for (i = 0; i < sizeof(mixed) / sizeof(mixed[0]); i++)
+        printf("%d", classify_mixed(mixed[i]));
+    printf("\n");
     for (i = 0; i < sizeof(vals) / sizeof(vals[0]); i++)
         printf("%d", classify16(vals[i]));
     printf("\n");
