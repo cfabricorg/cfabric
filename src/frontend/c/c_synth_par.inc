@@ -14,6 +14,7 @@
  * additionally checks global stores, volatile accesses and callee purity.
  * ============================================================================ */
 #include "dependence.h"
+#include "vector_axpy.h"
 
 static uint32_t for_clause_end(uint32_t p, uint16_t delimiter) {
     unsigned depth = 0;
@@ -1203,6 +1204,10 @@ static uint16_t simd_bound_limit(uint16_t bound_w, uint16_t kst, const LocalVar 
     return lim;
 }
 
+static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
+                           CfStr iv_name, LocalVar *iv_loc, bool bound_is_const,
+                           int64_t bound_c, LocalVar *bound_loc);
+
 static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
@@ -1411,83 +1416,9 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         }
     }
 
-    /* --- V4a: 32B/iter SIMD SAXPY: y[iv] += a * x[iv]; --- */
-    if (in_len == 12 &&
-        tok_is_arr_iv(in_s, iv_name, &n0) &&
-        g_cf.tokens[in_s + 4].kind == TOK_PLUSEQ &&
-        g_cf.tokens[in_s + 5].kind == TOK_IDENT &&
-        g_cf.tokens[in_s + 6].kind == TOK_STAR &&
-        tok_is_arr_iv(in_s + 7, iv_name, &n1)) {
-        n2 = tok_name(&g_cf.tokens[in_s + 5]);
-        SimdArr y_arr, x_arr;
-        int ai = cf_synth_find_local(n2);
-        if (ai >= 0 && !s_locals[ai].on_stack && ty_is_float(s_locals[ai].type) &&
-            resolve_simd_arr(n0, iv_loc, bound_loc, &y_arr) &&
-            resolve_simd_arr(n1, iv_loc, bound_loc, &x_arr) &&
-            y_arr.base_ty == x_arr.base_ty &&
-            (y_arr.base_ty == TY_F32 || y_arr.base_ty == TY_F64)) {
-            int step_e = simd_step_elems(bound_is_const, bound_c, y_arr.lanes, 2);
-            int chunks = step_e / y_arr.lanes;
-            int y_slot = alloc_temp_int_slot();
-            int x_slot = alloc_temp_int_slot();
-            int e_slot = alloc_temp_int_slot();
-            int a_slot = alloc_temp_vec_slot();
-            uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
-
-            uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-            uint16_t kst = emit_const_int(step_e - 1);
-            uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
-            uint16_t iv0 = read_flop(iv_loc->slot);
-            uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
-            flush_dirty_flops();
-            emit_node(OP_BRZ, 0, 0, c0, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
-
-            uint16_t yb = emit_simd_arr_base(&y_arr);
-            uint16_t xb = emit_simd_arr_base(&x_arr);
-            if (!(y_arr.is_glob && x_arr.is_glob && y_arr.id != x_arr.id)) {
-                emit_simd_alias_guard(yb, xb, chunks * 16, lbl_rem_check);
-            }
-            uint16_t aw  = coerce_wire(read_flop(s_locals[ai].slot), s_locals[ai].type, make_type(y_arr.base_ty));
-            uint16_t va  = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, y_arr.vec_kind, aw, WIRE_NONE, WIRE_NONE, 0);
-            uint16_t siv = emit_simd_scaled_iv(iv0, y_arr.elem_sh);
-            uint16_t slm = emit_simd_scaled_iv(lim, y_arr.elem_sh);
-            emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, va, WIRE_NONE, WIRE_NONE, a_slot);
-            emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, yb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, y_slot);
-            emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, siv, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, x_slot);
-            emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, xb, slm, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, e_slot);
-            emit_block_label(lbl_vec);
-            {
-                uint16_t yp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, y_slot);
-                uint16_t xp  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, x_slot);
-                uint16_t vav = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, a_slot);
-                for (int u = 0; u < chunks; u++) {
-                    int32_t off = u * 16;
-                    uint16_t vx = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, y_arr.vec_kind, xp, WIRE_NONE, WIRE_NONE, off);
-                    uint16_t vy = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, y_arr.vec_kind, yp, WIRE_NONE, WIRE_NONE, off);
-                    uint16_t vr = emit_node(OP_VFMA,  FLAG_PURE | FLAG_FLOAT, y_arr.vec_kind, vav, vx, vy, 0);
-                    emit_node(OP_VSTORE, 0, y_arr.vec_kind, yp, WIRE_NONE, vr, off);
-                }
-                uint16_t k32 = emit_const_int(chunks * 16);
-                uint16_t nyp = emit_node(OP_ADD, FLAG_PURE, 0, yp, k32, WIRE_NONE, 0);
-                uint16_t nxp = emit_node(OP_ADD, FLAG_PURE, 0, xp, k32, WIRE_NONE, 0);
-                uint16_t ep  = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
-                emit_node(OP_FFLOP_WR, 0, 0, nyp, WIRE_NONE, WIRE_NONE, y_slot);
-                emit_node(OP_FFLOP_WR, 0, 0, nxp, WIRE_NONE, WIRE_NONE, x_slot);
-                uint16_t cmp = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, nxp, ep, WIRE_NONE, 0);
-                emit_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl_vec);
-            }
-            flush_and_invalidate_flops();
-            {
-                uint16_t xp   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, x_slot);
-                uint16_t xb2  = emit_simd_arr_base(&x_arr);
-                uint16_t diff = emit_node(OP_SUB, FLAG_PURE, 0, xp, xb2, WIRE_NONE, 0);
-                write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, y_arr.elem_sh, diff, WIRE_NONE, WIRE_NONE, 0));
-            }
-            flush_and_invalidate_flops();
-            emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
-            return true;
-        }
-    }
+    /* V4a: unit-stride FP32/FP64 updates, including indexed rows. */
+    if (in_len >= 12 && try_synth_axpy(in_s, in_e - 1, body_pos, iv_name, iv_loc,
+                                       bound_is_const, bound_c, bound_loc)) return true;
 
     /* --- V5: 32B/iter SIMD Reduction: acc += a[iv]; or acc += a[iv] * b[iv]; --- */
     if ((in_len == 7 || in_len == 12) &&
@@ -2295,6 +2226,106 @@ static uint32_t tok_find_top(TokRange r, uint16_t kind) {
         }
     }
     return found;
+}
+
+typedef struct {
+    SimdArr arr;
+    LocalVar *offset;
+} SimdRow;
+
+/* Recognize p[i], p[base+i] and p[i+base]. Keep offsets in registers and
+ * require signed word-wide addition so a narrower index cannot wrap. */
+static bool match_simd_row(TokRange r, CfStr iv, LocalVar *iv_loc,
+                           LocalVar *bound_loc, SimdRow *row) {
+    r = tok_strip_parens(r);
+    const Token *t = g_cf.tokens;
+    if (r.e < r.s + 4 || t[r.s].kind != TOK_IDENT || t[r.s + 1].kind != TOK_LBRACK ||
+        t[r.e - 1].kind != TOK_RBRACK) return false;
+    TokRange index = tok_strip_parens((TokRange){r.s + 2, r.e - 1});
+    row->offset = NULL;
+    if (index.e == index.s + 3 && t[index.s + 1].kind == TOK_PLUS) {
+        uint32_t base = index.s, counter = index.s + 2;
+        if (tok_is_ident_eq(&t[base], iv)) { base = index.s + 2; counter = index.s; }
+        if (!tok_is_ident_eq(&t[counter], iv) || t[base].kind != TOK_IDENT ||
+            ty_is_unsigned(iv_loc->type)) return false;
+        int local = cf_synth_find_local(tok_name(&t[base]));
+        if (local < 0) return false;
+        LocalVar *offset = &s_locals[local];
+        if (offset == iv_loc || !sum_register(offset) || offset->type.base != TY_I64) return false;
+        row->offset = offset;
+    } else if (index.e != index.s + 1 || !tok_is_ident_eq(&t[index.s], iv)) {
+        return false;
+    }
+    return resolve_simd_arr(tok_name(&t[r.s]), iv_loc, bound_loc, &row->arr);
+}
+
+static uint16_t emit_simd_row_base(const SimdRow *row) {
+    uint16_t base = emit_simd_arr_base(&row->arr);
+    if (!row->offset) return base;
+    uint16_t bytes = emit_simd_scaled_iv(read_flop(row->offset->slot), row->arr.elem_sh);
+    return emit_node(OP_ADD, FLAG_PURE, 0, base, bytes, WIRE_NONE, 0);
+}
+
+/* C, Fab and Chapel reach this matcher with different parenthesization. */
+static bool try_synth_axpy(uint32_t start, uint32_t end, uint32_t body_pos,
+                           CfStr iv_name, LocalVar *iv_loc, bool bound_is_const,
+                           int64_t bound_c, LocalVar *bound_loc) {
+    uint32_t assign = tok_find_top((TokRange){start, end}, TOK_PLUSEQ);
+    if (assign == end) return false;
+    TokRange rhs = tok_strip_parens((TokRange){assign + 1, end});
+    uint32_t mul = tok_find_top(rhs, TOK_STAR);
+    if (mul == rhs.e) return false;
+    TokRange factor = tok_strip_parens((TokRange){rhs.s, mul});
+    if (factor.e != factor.s + 1 || g_cf.tokens[factor.s].kind != TOK_IDENT) return false;
+
+    SimdRow y, x;
+    LocalVar *scale;
+    if (!match_simd_row((TokRange){start, assign}, iv_name, iv_loc, bound_loc, &y) ||
+        !match_simd_row((TokRange){mul + 1, rhs.e}, iv_name, iv_loc, bound_loc, &x) ||
+        y.arr.base_ty != x.arr.base_ty || (y.arr.base_ty != TY_F32 && y.arr.base_ty != TY_F64) ||
+        !simd_scalar_local(tok_name(&g_cf.tokens[factor.s]), iv_loc, bound_loc, y.arr.base_ty, &scale) ||
+        scale->global_idx >= 0 || scale->type.volatile_quals || scale->type.atomic_level ||
+        !sum_register(iv_loc) || (!bound_is_const && !sum_register(bound_loc))) return false;
+
+    int step = simd_step_elems(bound_is_const, bound_c, y.arr.lanes, 2);
+    CfIrAxpy op = {0};
+    op.kind = y.arr.vec_kind;
+    op.chunks = step / y.arr.lanes;
+    op.dst_slot = alloc_temp_int_slot();
+    op.src_slot = alloc_temp_int_slot();
+    op.end_slot = alloc_temp_int_slot();
+    op.scale_slot = alloc_temp_vec_slot();
+    op.loop = alloc_label();
+    uint32_t tail = alloc_label(), done = alloc_label();
+
+    uint16_t bound = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
+    op.first = read_flop(iv_loc->slot);
+    op.limit = simd_bound_limit(bound, emit_const_int(step - 1), iv_loc);
+    uint16_t fits = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc),
+                              op.first, op.limit, WIRE_NONE, 0);
+    /* A signed 64-bit bound near INT64_MIN can underflow in bound-(step-1). */
+    if (!bound_is_const && bound_loc->type.base == TY_I64) {
+        uint16_t valid = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, op.limit, bound, WIRE_NONE, 0);
+        fits = emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, fits, valid, WIRE_NONE, 0);
+    }
+    flush_dirty_flops();
+    emit_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, (int32_t)tail);
+    op.dst = emit_simd_row_base(&y);
+    op.src = emit_simd_row_base(&x);
+    if (!(y.arr.is_glob && x.arr.is_glob && y.arr.id != x.arr.id))
+        emit_simd_alias_guard(op.dst, op.src, op.chunks * 16, tail);
+    op.scale = read_flop(scale->slot);
+    flush_and_invalidate_flops();
+    cf_ir_emit_axpy(&op, emit_node);
+
+    /* Resume the original scalar loop relative to the same effective row. */
+    uint16_t next = read_flop(op.src_slot);
+    uint16_t bytes = emit_node(OP_SUB, FLAG_PURE, 0, next, emit_simd_row_base(&x), WIRE_NONE, 0);
+    uint8_t shift = ty_is_unsigned(iv_loc->type) ? OP_LSR_IMM : OP_ASR_IMM;
+    write_flop(iv_loc->slot, emit_node(shift, FLAG_PURE, y.arr.elem_sh, bytes, WIRE_NONE, WIRE_NONE, 0));
+    flush_and_invalidate_flops();
+    emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, tail, done);
+    return true;
 }
 
 /* 1 when the range is arr[iv], 0 when it is `acc`, -1 for anything else. */

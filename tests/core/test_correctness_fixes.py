@@ -406,6 +406,32 @@ def differential_cases():
            .replace("CALLS", " ".join(f"t{i}(s);" for i in range(len(lits))))
            .replace("MEMS", " ".join(f"m{n}(hi - {n}, other);" for n in range(1, 34))))
 
+    # Row offsets participate in both the overlap guard and the scalar tail.
+    # A forward overlap at distance 1 must see the preceding iteration's store.
+    out["indexed_axpy"] = r"""
+        #include <stdio.h>
+        static void update(float *y, long dst, float a, const float *x, long src, long n) {
+            for (long i = 0; i < n; ++i) y[(dst + i)] += (a * x[(src + i)]);
+        }
+        static void update64(double *y, long dst, double a, const double *x, long src, long n) {
+            for (long i = 2; i < n; ++i) y[i + dst] += a * x[i + src];
+        }
+        int main(void) {
+            float f[80];
+            double d[80];
+            for (int delta = -9; delta <= 9; ++delta) {
+                for (int n = 0; n <= 33; ++n) {
+                    for (int i = 0; i < 80; ++i) f[i] = d[i] = i + 1;
+                    update(f, 18 + delta, 1, f, 18, n);
+                    update64(d + 4, 14 + delta, 1, d, 18, n);
+                    for (int i = 0; i < 80; ++i)
+                        printf("%d %d\n", (int)f[i], (int)d[i]);
+                }
+            }
+            return 0;
+        }
+    """
+
     # unsigned and size_t counters reach the SIMD templates; mixed-sign and
     # mixed-width comparisons must keep their C meaning.
     out["unsigned_simd_counters"] = r"""
@@ -3078,7 +3104,14 @@ def main():
             else:
                 want = None
             variants = [("arm64", [CF, path]), ("x64", [CF_X64, path])]
-            if name in ("count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
+            if name == "indexed_axpy":
+                for arch in ("arm64", "x64"):
+                    got = run([CF, "--arch=" + arch, "--emit-only", "--netlist", path], cwd=td)
+                    checked += 1
+                    if got.returncode or "VFMA" not in got.stderr:
+                        print("  [FAIL] %s [%s]: expected vector multiply-add" % (name, arch))
+                        fails += 1
+            if name in ("indexed_axpy", "count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
                 variants += [(label + " scalar", [argv[0], "--no-simd", path]) for label, argv in variants]
                 for arch in ("arm64", "x64"):
                     got = run([CF, "--arch=" + arch, "--no-simd", "--emit-only", "--netlist", path], cwd=td)
