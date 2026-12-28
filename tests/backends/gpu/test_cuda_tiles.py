@@ -656,7 +656,7 @@ def native_package(tmp, path, *args, data=b'', failure=None):
 
 
 def chapel_native_reader(tmp):
-    subprocess.run(['make', '-s', 'cuda-package'], cwd=ROOT, check=True)
+    subprocess.run(['make', '-s', 'build/chapel_cuda_native'], cwd=ROOT, check=True)
     subprocess.run(['cc', '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-Iinclude',
                     'tests/backends/gpu/cuda_package_probe.c', 'build/libcf_cuda_package.a',
                     '-ldl', '-o', tmp/'cuda-package'], cwd=ROOT, check=True)
@@ -1015,6 +1015,27 @@ def chapel_profile_cli(tmp, gpu):
     assert all(path.read_bytes() == content for path, content in files.items())
     assert sorted(p.name for p in packages.iterdir()) == ['48.json', '64.json']
     assert invoke('--packages-in', packages) == loaded
+    calibrated = tmp/'calibrated'
+    before = {p.name: p.read_bytes() for p in packages.iterdir()}
+    costs = invoke('--native', '--packages-in', packages, '--packages-out', calibrated)
+    assert before == {p.name: p.read_bytes() for p in packages.iterdir()}
+    assert invoke('--packages-in', calibrated) == loaded
+    assert [r['runtime'] for r in costs] == ['python', 'python', 'c', 'c']*2
+    for r in costs:
+        if r['runtime'] == 'python':
+            continue
+        path = calibrated/(r['rows'] + '.json')
+        saved = json.loads(path.read_bytes())['package']
+        samples = saved['graph'].pop('native_samples_ns')
+        assert saved == json.loads(before[path.name])['package']
+        assert project_cuda._valid_samples(samples, project_cuda.GRAPH_SAMPLES)
+        threshold = int(r['min_graph_uses'] or 0)
+        assert native_package(tmp, path).stdout.splitlines()[0] == f'2 2 {threshold}'.encode()
+        assert (r['mode'] == 'graph') == (0 < threshold <= int(r['uses']))
+    bad = subprocess.run([*cmd, '--native', '--packages-in', packages, '--packages-out', packages],
+                         capture_output=True, text=True, timeout=90)
+    assert bad.returncode and 'distinct directories' in bad.stderr
+    print('Native CUDA calibration preserved Python profiles and exported C thresholds')
     bad = subprocess.run([*cmd, '--profiles-in', directory, '--repeats', '3'],
                          capture_output=True, text=True, timeout=90)
     assert bad.returncode and 'requires count=2' in bad.stderr

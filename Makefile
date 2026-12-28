@@ -343,6 +343,9 @@ cuda-package: build/libcf_cuda_package.a
 build/libcf_cuda_package.a: $(CUDA_PACKAGE_OBJS)
 	$(AR) rcs $@ $^
 
+build/chapel_cuda_native: bench/chapel_cuda_native.c build/libcf_cuda_package.a include/cf_cuda_package.h
+	$(CC) $(CPPFLAGS) -std=c99 -O2 -Wall -Wextra -Iinclude -o $@ $< build/libcf_cuda_package.a -ldl
+
 build/cuda-package/%.o: %.c | build
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) -std=c99 -O2 -Wall -Wextra -fPIC -MMD -MP -Iinclude -Isrc -Itools/cfpkg -c -o $@ $<
