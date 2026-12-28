@@ -44,9 +44,18 @@ static void metal_row_tile(Parser *p, Stmt *loop, Stmt *store) {
             "float4 ch_input = ");
     metal_vector_load(p, sum->left->left, "ch_x[k]");
     emit(p, ";\n#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
-            "uint j = k + r * ch_cols;\n"
-            "ch_acc[r] += dot(ch_input, ");
-    metal_vector_load(p, sum->left->right, "ch_w[j]");
+            "uint j = k + r * ch_cols;\n");
+    Expr *weight = sum->left->right;
+    if (weight->kind == PACKED_LOAD && !strcmp(weight->token.text, "__builtin_cfabric_bf16")) {
+        /* Each 32-bit word already has the odd weight in its upper half.
+         * Restore column order before the FP32 dot product. */
+        emit(p, "uint2 ch_bits = as_type<uint2>(ch_w[j]);\n"
+                "ch_acc[r] += dot(ch_input, "
+                "as_type<float4>(uint4(ch_bits << 16, ch_bits & 0xffff0000u)).xzyw");
+    } else {
+        emit(p, "ch_acc[r] += dot(ch_input, ");
+        metal_vector_load(p, weight, "ch_w[j]");
+    }
     emit(p, ");\n}\n}\n");
     emit(p, "#pragma unroll\nfor (uint r = 0; r < 4; r++) {\n"
             "v%d = tile * 4 + r;\nfloat ch_sum = simd_sum(ch_acc[r]);\n", row);

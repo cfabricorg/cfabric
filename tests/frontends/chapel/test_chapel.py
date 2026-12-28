@@ -332,6 +332,12 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             for op in ("// cf_row_tile 4 cols", "ch_acc[4]", "packed_float4", "dot(float4(", "& 3) == 0", "+= ch_width", "simd_sum("):
                 self.assertIn(op, result.stdout)
+            if fmt == "_bf16":
+                self.assertIn("uint2 ch_bits = as_type<uint2>(ch_w[j])", result.stdout)
+                self.assertIn("uint4(ch_bits << 16, ch_bits & 0xffff0000u)).xzyw", result.stdout)
+                self.assertIn("as_type<float4>(uint4(ch_w[j]) << 16)", result.stdout)
+            else:
+                self.assertNotIn("ch_bits", result.stdout)
             stride = src.read_text().replace("base + i", "base + i * 2")
             result = run("--gpu=metal", "--gpu-auto-loop", "--lang=chapel", "-e", stride)
             self.assertEqual(result.returncode, 0, result.stderr)

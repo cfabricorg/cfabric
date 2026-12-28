@@ -153,8 +153,13 @@ vector. The compiler recognizes `base = row * cols` and a reduction over
 `x[i] * w[base + i]`, including packed conversions on either operand.
 This also lets four activations share a single BF16 weight vector. Aligned
 buffers use native four-element loads (8-byte alignment for packed weights,
-16 bytes for FP32). Unaligned slices retain the packed grid loop. ARM64
-can reinterpret BF16 tails directly in registers. The generated
+16 bytes for FP32). For a single input and aligned BF16 weights, Metal
+reads four weights as two 32-bit words. Shifting the low halves and
+masking the high halves produces four FP32 values in column order
+0, 2, 1, 3. The generated `.xzyw` swizzle restores 0, 1, 2, 3 before
+the dot product. This preserves the FP32 reduction order and requires
+no native BF16 arithmetic. Unaligned slices retain the packed grid loop.
+ARM64 can reinterpret BF16 tails directly in registers. The generated
 `// cf_row_tile` annotation lets the MLX adapter reduce the launch size
 when both dimensions are multiples of four. Other shapes use the grid
 loop with one row per SIMD group or one row per thread. Strided views
