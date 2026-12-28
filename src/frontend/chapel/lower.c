@@ -73,6 +73,62 @@ static void array_decl(Parser *p, Symbol *sym) {
          type, sym->id, type, sym->domain->id, type);
 }
 
+/* Recognize the affine, disjoint stores of a batch of dense projections.
+ * All dimensions are i32 and each induction variable is i64, so both the
+ * element offsets and the final loop advances fit in signed 64 bits. */
+static bool grid_index(Expr *e, Symbol *major, Symbol *stride, Symbol *minor) {
+    if (e->kind != BINARY || strcmp(e->token.text, "+") ||
+        e->right->kind != VARIABLE || e->right->symbol != minor) return false;
+    Expr *base = e->left;
+    return base->kind == BINARY && !strcmp(base->token.text, "*") &&
+           base->left->kind == VARIABLE && base->left->symbol == major &&
+           base->right->kind == VARIABLE && base->right->symbol == stride;
+}
+
+static bool grid_matrix_input(Expr *e, Symbol *major, Expr *sum) {
+    if (e->type != F32) return false;
+    if (e->kind == PACKED_LOAD) e = e->left;
+    return e->kind == INDEX && e->symbol->pointer && e->symbol->immutable &&
+           !e->symbol->view && !e->symbol->domain &&
+           grid_index(e->left, major, sum->right->symbol, sum->symbol);
+}
+
+/* Hoist dense row products out of the reduction. The native SIMD matcher
+ * already handles base+i, including packed widening and scalar tails. */
+static bool dense_matrix_dot(Parser *p, Expr *sum, int id) {
+    Expr *product = sum->left;
+    if (p->metal || g_cf.no_simd || (g_cf.cli_flags & CLI_OVERFLOW) ||
+        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
+        sum->right->kind != VARIABLE || sum->right->type != I32 ||
+        product->kind != BINARY || strcmp(product->token.text, "*")) return false;
+    Expr *args[] = {product->left, product->right}, *loads[2];
+    for (int j = 0; j < 2; j++) {
+        Expr *a = args[j];
+        loads[j] = a->kind == PACKED_LOAD ? a->left : a;
+        if (loads[j]->kind != INDEX || loads[j]->left->kind != BINARY ||
+            loads[j]->left->left->kind != BINARY) return false;
+        Expr *major = loads[j]->left->left->left;
+        if (major->kind != VARIABLE || major->type != I64 || major->symbol == sum->symbol ||
+            !grid_matrix_input(a, major->symbol, sum)) return false;
+    }
+    int iv = sum->symbol->id;
+    emit(p, "if (count%d > 0) {\n", id);
+    for (int j = 0; j < 2; j++) {
+        emit(p, "long long base%d_%d = ", id, j);
+        expr(p, loads[j]->left->left);
+        emit(p, ";\n");
+    }
+    emit(p, "for (long long v%d = 0; v%d < count%d; v%d++) {\nv%d += ", iv, iv, id, iv, id);
+    for (int j = 0; j < 2; j++) {
+        if (j) emit(p, " * ");
+        if (args[j] != loads[j]) emit(p, "%s(", args[j]->token.text);
+        emit(p, "v%d[base%d_%d + v%d]", loads[j]->symbol->id, id, j, iv);
+        if (args[j] != loads[j]) emit(p, ")");
+    }
+    emit(p, ";\n}\n}\n");
+    return true;
+}
+
 /* Specialize a feature vector times one matrix row when both inner
  * strides are one. Keep offsets and padded outer strides in elements.
  * The fallback handles transposes, broadcasting and negative strides. */
@@ -168,6 +224,7 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
         emit(p, "%s count%d = ", ctype(p, e->right->type), id);
         expr(p, e->right);
         emit(p, ";\n");
+        if (dense_matrix_dot(p, e, id)) return;
         specialized = (warp && metal_dot(p, e, id)) || contiguous_dot(p, e, id);
         /* A final warp stride can cross INT64_MAX. Keep the counter
          * unsigned, but expose a signed Chapel index inside the body. */
@@ -522,26 +579,6 @@ static bool grid_expr(Expr *e) {
         return grid_expr(e->left) && grid_expr(e->right);
     default: return false;
     }
-}
-
-/* Recognize the affine, disjoint stores of a batch of dense projections.
- * All dimensions are i32 and each induction variable is i64, so both the
- * element offsets and the final loop advances fit in signed 64 bits. */
-static bool grid_index(Expr *e, Symbol *major, Symbol *stride, Symbol *minor) {
-    if (e->kind != BINARY || strcmp(e->token.text, "+") ||
-        e->right->kind != VARIABLE || e->right->symbol != minor) return false;
-    Expr *base = e->left;
-    return base->kind == BINARY && !strcmp(base->token.text, "*") &&
-           base->left->kind == VARIABLE && base->left->symbol == major &&
-           base->right->kind == VARIABLE && base->right->symbol == stride;
-}
-
-static bool grid_matrix_input(Expr *e, Symbol *major, Expr *sum) {
-    if (e->type != F32) return false;
-    if (e->kind == PACKED_LOAD) e = e->left;
-    return e->kind == INDEX && e->symbol->pointer && e->symbol->immutable &&
-           !e->symbol->view && !e->symbol->domain &&
-           grid_index(e->left, major, sum->right->symbol, sum->symbol);
 }
 
 static bool grid_matrix(Stmt *rows) {

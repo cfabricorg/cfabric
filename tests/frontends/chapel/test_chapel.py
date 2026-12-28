@@ -259,6 +259,43 @@ class Chapel(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("forall", result.stderr)
 
+    @unittest.skipUnless(platform.machine() in ("arm64", "aarch64"), "requires ARM64")
+    def test_native_batch_offsets(self):
+        src = ROOT / "examples/chapel/project_batch.chpl"
+        with tempfile.TemporaryDirectory() as d:
+            obj = Path(d) / "batch.o"
+            test = obj.with_suffix(".c")
+            test.write_text("""
+                extern void project_batch(const float *, const unsigned short *, float *, int, int, int);
+                int main(void) {
+                    unsigned short w[7*129+1];
+                    float x[4*129+1], y[4*7+1];
+                    for (int i=0;i<7*129+1;i++) w[i]=0x3f00+(i%17)*8;
+                    for (int i=0;i<4*129+1;i++) x[i]=(i%13-6)*.125f;
+                    y[28]=-123;
+                    for (int k=0;k<=129;k++) {
+                        project_batch(x+1,w+1,y,7,k,4);
+                        for (int t=0;t<4;t++) for (int r=0;r<7;r++) {
+                            float sum=0;
+                            for (int i=0;i<k;i++) {
+                                union { unsigned u; float f; } a={.u=(unsigned)w[1+r*k+i]<<16};
+                                sum+=a.f*x[1+t*k+i];
+                            }
+                            if (y[t*7+r]!=sum) return 1;
+                        }
+                        if (y[28]!=-123) return 1;
+                    }
+                    return 0;
+                }
+            """)
+            for flags in ([], ["--no-simd"]):
+                result = run(*flags, "--netlist", "-c", "-o", obj, src)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("VBF16_F32" in result.stderr, not flags)
+                exe = obj.with_suffix("")
+                subprocess.run(["cc", "-O2", test, obj, "-o", exe], check=True)
+                subprocess.run([exe], check=True, timeout=10)
+
     def test_foreach(self):
         self.check("const D = {0..<9}; var x: [D] int; foreach i in D do x[i] = i*i; writeln(+ reduce x);", "204")
         src = ROOT / "examples/chapel/project_bf16.chpl"

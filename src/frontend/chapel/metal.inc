@@ -81,7 +81,7 @@ static void metal_matrix_tile(Parser *p, Stmt *rows, Stmt *store) {
             "long base = tile * 4;\n"
             "device const auto *ch_x = (device const %s *)v%d;\n"
             "device const auto *ch_w = (device const %s *)v%d + base * ch_cols;\n"
-            "float ch_acc[4][4] = {0};\n"
+            "float ch_acc[4][4] = {{0}};\n"
             "for (uint k = uint(ch_lane); k < ch_cols; k += 32) {\n"
             "float4 x[4];\n#pragma unroll\nfor (uint t = 0; t < 4; t++) x[t] = ",
             cols->id, iv, xs->type == U16 ? "ushort4" : "float4", xs->id,
