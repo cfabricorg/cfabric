@@ -27,6 +27,51 @@ behavior on the tested revision only. Check current upstream before filing
 a new report. The examples use `v -gc none -cc clang run main.v` and
 `v -gc none -b arm64 run main.v`.
 
+### Runtime reflection splits quoted attribute names at a colon
+
+On this revision, V with Clang reports the same field attribute differently
+through two APIs. The distinction matters for consumers that compare a
+reflected name to a string literal or use `has_arg` to validate a schema.
+CFabric reproduces both views for compatibility. The native ARM64 backend
+fails before printing either view, as shown in the smaller example below.
+
+```v
+import v.reflection
+
+struct Example {
+    x int @['key: value']
+}
+
+fn main() {
+    info := reflection.type_of(Example{}).sym.info as reflection.Struct
+    println(info.fields[0].attrs)
+    $for field in Example.fields {
+        println(field.attributes)
+    }
+}
+```
+
+| API | name | has_arg | arg | kind |
+|---|---|---|---|---|
+| Runtime `v.reflection` | `key` | true | `value` | `plain` |
+| Compile-time `field.attributes` | `key: value` | false | empty | `string` |
+
+### Native ARM64 fails to look up a struct with reflection.type_of
+
+V with Clang and CFabric both print `Example`. V with `-gc none -b arm64`
+exits with status 1 and reports `array.get: index out of range (i,a.len):0, 0`.
+The failure persists after removing the attributes and field access.
+
+```v
+import v.reflection
+
+struct Example { x int }
+
+fn main() {
+    println(reflection.type_of(Example{}).name)
+}
+```
+
 ### An empty generic option literal for a map crashes with Clang
 
 The Clang build below exits with status 139 (SIGSEGV). The native ARM64
