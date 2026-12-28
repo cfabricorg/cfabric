@@ -159,11 +159,18 @@ static void gfx_projection(GfxCode *c) {
     unsigned next = c->n;
     gfx_word(c, 0xbf06800d);
     unsigned finish = gfx_branch(c, 0xbf85);
-    gfx_word(c, 0xbf09840d);
-    unsigned four = gfx_branch(c, 0xbf85);
+    /* Select once per tile. The last two or three states reuse the
+     * same matrix walk instead of running separate single-token dots. */
+    unsigned tile[5];
+    for (unsigned n = 4; n >= 2; n--) {
+        gfx_word(c, 0xbf09800d | n<<8); /* s_cmp_ge_u32 s13, n */
+        tile[n] = gfx_branch(c, 0xbf85);
+    }
     gfx_tile(c, 1, next);
-    gfx_target(c, four, c->n);
-    gfx_tile(c, 4, next);
+    for (unsigned n = 2; n <= 4; n++) {
+        gfx_target(c, tile[n], c->n);
+        gfx_tile(c, n, next);
+    }
     gfx_target(c, outside, c->n);
     gfx_target(c, padding, c->n);
     gfx_target(c, finish, c->n);

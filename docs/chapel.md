@@ -1575,5 +1575,5 @@ and output offset in floats. Zero unused slots. Provide 1–10 matrices,
 positive dimensions, nonoverlapping outputs, aligned dense spans smaller
 than 4 GiB each and a grid of exactly the sum of ceil(rows/4) blocks.
 Each matrix consumes the same input. A wave shares BF16 weights across
-four tokens, handling leftover tokens individually. No runtime compiler
+up to four tokens, with separate one-, two- and three-token tails. No runtime compiler
 or device source library is required. Hardware qualification is pending.

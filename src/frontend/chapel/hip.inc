@@ -26,7 +26,7 @@ static void hip_matrix(Parser *p, Stmt *entry) {
         if (!packed || slot != 6) return;
         for (int i = 0; i < 6; i++) if (slots[i] != i) return;
         /* The native backend consumes this resolved grid shape directly. */
-        emit(p, "bf16_batch");
+        g_cf.gpu_bf16_batch = true;
         return;
     }
 

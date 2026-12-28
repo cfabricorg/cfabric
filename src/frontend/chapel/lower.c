@@ -985,6 +985,7 @@ void chapel_compile_pipeline(const char *source, const char *path, const ChapelO
     g_cf.structured_grid_body = structured.code;
     cf_compile_pipeline(p.code);
     g_cf.structured_grid_body = NULL;
+    g_cf.gpu_bf16_batch = false;
     free(structured.code);
     check_profile_ptx(&p);
     if (cache) ch_cache_store(cache);
