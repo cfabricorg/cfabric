@@ -666,6 +666,20 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             return 1;
         }
     }
+    /* The initializer core replays the full expression, including try!.
+     * Infer the declaration from the underlying call. */
+    if (declare && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "!")) {
+            sw_next(&look);
+            SwLexer callee = look;
+            if (look.t.kind == SW_ID) {
+                sw_next(&look);
+                if (look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) p->lex = callee;
+            }
+        }
+    }
     int minus = sw_accept_sym(p, "-");
     sw_contextual_number(&p->lex.t, annotation);
     if (minus) sw_negative_literal(p, annotation);
