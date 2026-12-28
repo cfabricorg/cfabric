@@ -215,6 +215,7 @@ typedef struct {
      * the enclosing type's arguments are known. S13a: generic initializers
      * also keep a template generic entry indexed by gen_index, with nouter
      * enclosing-type parameters seeded before the initializer's own. */
+    int pending_signature;
     int is_generic;
     int gen_index;
     int nouter;

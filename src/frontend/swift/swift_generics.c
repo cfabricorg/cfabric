@@ -426,6 +426,35 @@ void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
         p->generic_type_decl = outer;
         p->lex = saved;
     }
+    /* Resolve method signatures after forward nominal types have been declared. */
+    for (int index = 0; index < gt->nmethods; index++) {
+        SwGenMethod *gm = &gt->methods[index];
+        if (!gm->pending_signature) continue;
+        SwLexer saved = p->lex;
+        int outer = p->generic_type_decl;
+        p->generic_type_decl = (int)(gt - p->gen_types);
+        p->lex.pos = gm->sig_pos;
+        p->lex.line = gm->sig_line;
+        p->lex.t = gm->sig_tok;
+        char mname[48];
+        cf_str_copy(mname, sizeof(mname), gm->name);
+        int mline = gm->line;
+        sw_parse_gen_method(p, gm, mname, gm->is_mutating, mline);
+        p->generic_type_decl = outer;
+        p->lex = saved;
+        for (int i = 0; i < index; i++) {
+            SwGenMethod *other = &gt->methods[i];
+            if (strcmp(other->name, mname)) continue;
+            if (gt->kind == 1 && !gm->is_generic && !other->is_generic) {
+                if (gm->nparams != other->nparams) continue;
+                int j = 0;
+                while (j < gm->nparams && gm->ptypes[j] == other->ptypes[j] &&
+                       !strcmp(gm->labels[j], other->labels[j])) j++;
+                if (j < gm->nparams) continue;
+            }
+            sw_die(mline, "duplicate method '%s'", mname);
+        }
+    }
 }
 
 /* S8c: monomorphize a generic struct/enum/class declaration for one type
@@ -1650,19 +1679,21 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (gt->nmethods == (gt->kind == 1 ? SW_MAX_STRUCT_METHODS : SW_MAX_METHODS))
                 sw_die(mline, "too many methods in generic type '%s'", gt->name);
             SwGenMethod *gm = &gt->methods[gt->nmethods++];
-            sw_parse_gen_method(p, gm, mname, is_mutating, mline);
-            for (int i = 0; i + 1 < gt->nmethods; i++) {
-                SwGenMethod *other = &gt->methods[i];
-                if (strcmp(other->name, mname)) continue;
-                if (gt->kind == 1 && !gm->is_generic && !other->is_generic) {
-                    if (gm->nparams != other->nparams) continue;
-                    int j = 0;
-                    while (j < gm->nparams && gm->ptypes[j] == other->ptypes[j] &&
-                           !strcmp(gm->labels[j], other->labels[j])) j++;
-                    if (j < gm->nparams) continue;
-                }
-                sw_die(mline, "duplicate method '%s'", mname);
+            memset(gm, 0, sizeof(*gm));
+            gm->pending_signature = 1;
+            gm->line = mline;
+            gm->is_mutating = is_mutating;
+            cf_str_copy(gm->name, sizeof(gm->name), mname);
+            gm->sig_pos = p->lex.pos;
+            gm->sig_line = p->lex.line;
+            gm->sig_tok = p->lex.t;
+            while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))) {
+                if (p->lex.t.kind == SW_EOF)
+                    sw_die(mline, "unterminated method '%s'", mname);
+                sw_next(&p->lex);
             }
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
             continue;
         }
         if (p->lex.t.kind == SW_ID &&
