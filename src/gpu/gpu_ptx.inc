@@ -307,8 +307,17 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
         /* BF16 shares its exponent and high significand bits with FP32. */
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  shl.b32 %%t0, %%t0, 16;\n", args[0]);
     } else if (count == 1 && !strcmp(name, "from_f16")) {
-        gpu_printf("  {\n    .reg .b16 h;\n    cvt.u16.u64 h, %%r%u;\n"
-                   "    cvt.f32.f16 %%t0, h;\n  }\n", args[0]);
+        /* Select a half lane directly from a packed word. The optional
+         * unsigned-short cast preserves the low 16 bits of the shift. */
+        const Node *word = &g_cf.nodes[args[0]];
+        if (word->op == OP_UXTH) word = &g_cf.nodes[word->in0];
+        if (word->op == OP_LSR_IMM && word->aux <= 48 && !(word->aux % 16)) {
+            gpu_printf("  {\n    .reg .b16 h<4>;\n    mov.b64 {h0,h1,h2,h3}, %%r%u;\n"
+                       "    cvt.f32.f16 %%t0, h%u;\n  }\n", word->in0, word->aux / 16u);
+        } else {
+            gpu_printf("  {\n    .reg .b16 h;\n    cvt.u16.u64 h, %%r%u;\n"
+                       "    cvt.f32.f16 %%t0, h;\n  }\n", args[0]);
+        }
     } else if (count == 2 && (!strcmp(name, "pack_f16") || !strcmp(name, "pack_bf16"))) {
         gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n  cvt.u32.u64 %%t1, %%r%u;\n"
                    "  cvt.rn.%sx2.f32 %%t0, %%t1, %%t0;\n", args[0], args[1], name + 5);

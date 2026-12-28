@@ -77,10 +77,19 @@ int f(void) {
             y[0] = sum;
         }""", ["ld.global.u16", "shl.b32", "fma.rn.f32", "st.global.u32"]),
     "e2m1": ("""#include "cf_cuda.h"
-        void f(unsigned long long *out) {
+        void f(unsigned long long *out, float *lanes) {
             unsigned i = __cf_tid();
-            out[i] = cf_cuda_unpack_e2m1x4(i);
-        }""", ["prmt.b32", "st.global.u64"]),
+            unsigned long long w = cf_cuda_unpack_e2m1x4(i);
+            out[i] = w;
+            lanes[4*i] = cf_cuda_from_f16(w);
+            lanes[4*i+1] = cf_cuda_from_f16(w >> 16);
+            lanes[4*i+2] = cf_cuda_from_f16(w >> 32);
+            lanes[4*i+3] = cf_cuda_from_f16(w >> 48);
+        }""", ["prmt.b32", "st.global.u64", "mov.b64 {h0,h1,h2,h3}",
+               "cvt.f32.f16 %t0, h1;", "cvt.f32.f16 %t0, h2;", "cvt.f32.f16 %t0, h3;"]),
+    "half_unaligned_bits": ("""#include "cf_cuda.h"
+        float f(unsigned long long w) { return cf_cuda_from_f16(w >> 15); }
+        """, ["cvt.f32.f16 %t0, h;"]),
     "float_pair": ("""#include "cf_cuda.h"
         void f(float *x, float *out) {
             unsigned long long pair = cf_cuda_load_f32x2(x + 2 * __cf_tid());

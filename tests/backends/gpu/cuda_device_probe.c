@@ -133,24 +133,32 @@ int main(int argc, char **argv) {
     CHECK(cf_cuda_unload(&k));
     /* Exercise every packed word, including negative zero in each lane. */
     static uint64_t expanded[65536];
+    static uint32_t lanes[65536][4];
+    static const float magnitudes[] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6};
     static const unsigned half[] = {0, 0x3800, 0x3c00, 0x3e00, 0x4000, 0x4200, 0x4400, 0x4600};
     CHECK(load_kernel(&k, argv[5]));
     CHECK(alloc_device(&args[0], sizeof(expanded)));
+    CHECK(alloc_device(&args[1], sizeof(lanes)));
     CHECK(upload(device_args, args, sizeof(args)));
     CHECK(cf_cuda_launch_device(&k, device_args, 0, 512, 128, stream));
     CHECK(stream_sync(stream));
     CHECK(download(expanded, args[0], sizeof(expanded)));
+    CHECK(download(lanes, args[1], sizeof(lanes)));
     for (unsigned i = 0; i < 65536; i++) {
         for (unsigned j = 0; j < 4; j++) {
             unsigned code = (i >> (4*j)) & 15;
             unsigned want = half[code & 7] | ((code & 8) << 12);
-            if (((expanded[i] >> (16*j)) & 65535) != want) {
+            float value = magnitudes[code & 7];
+            if (code & 8) value = -value;
+            if (((expanded[i] >> (16*j)) & 65535) != want ||
+                memcmp(&lanes[i][j], &value, sizeof(value))) {
                 fprintf(stderr, "E2M1 mismatch at word %04x lane %u\n", i, j);
                 return 1;
             }
         }
     }
     CHECK(free_device(args[0]));
+    CHECK(free_device(args[1]));
     CHECK(cf_cuda_unload(&k));
     args[0] = x;
     int dev, major, minor;
