@@ -390,6 +390,40 @@ JIT, warmup and transfers are outside the timed interval. Compare the
 saving per projection times the number of reuses with the packing cost.
 A candidate list that changes every request may have too few reuses.
 
+### Fused CUDA activations on Thor
+
+The [fusion benchmark](../bench/chapel_cuda_fusion.py) compares a single
+projection with a projection followed by an in-place activation. Both
+projections include bias and residual, and both use the same Chapel
+activation helper. The separate kernels share device buffers and run
+in order without a synchronization between them.
+
+```sh
+taskset -c 6 python3 bench/chapel_cuda_fusion.py
+taskset -c 6 python3 bench/chapel_cuda_fusion.py --packed
+```
+
+The [Thor samples](../bench/chapel_cuda_fusion_thor.csv) cover 2,048 and
+12,288 rows, eight inputs, BF16 weights in both layouts, and ReLU and SiLU.
+Each speedup divides the separate median time by the fused median time.
+
+| Columns | Faster fused cases | Median speedup | Range |
+|---:|---:|---:|---:|
+| 128 | 8 of 8 | 1.40× | 1.10–1.57× |
+| 512 | 8 of 8 | 1.17× | 1.02–1.62× |
+| 2,048 | 4 of 8 | 1.03× | 0.88–1.55× |
+
+For example, at 2,048 rows and 2,048 columns, fusing SiLU increased
+row-major time from 54.32 to 61.39 µs and reduced packed time from
+58.11 to 37.61 µs. Measure the layout and shape used by your application.
+
+Each case alternates launch order over seven samples of 64 projections.
+Wall time includes Python driver launches and one synchronization per sample.
+Compilation, packing, transfers, allocation, warmup and correctness checks
+are outside the timer. The GPU was shared and the benchmark left clock
+settings unchanged. Each output is checked against a CPU reference and
+must match across both paths.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same
