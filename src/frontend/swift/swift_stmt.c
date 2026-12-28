@@ -1053,6 +1053,7 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
             cf_str_copy(name, sizeof(name), p->lex.t.text);
             sw_next(&p->lex);
             if (!sw_accept_sym(p, "?")) {
+                if (!strcmp(name, "_")) return sw_spat_add(sp, SW_SK_WILD, ln);
                 if (!bind_mode)
                     sw_die(ln, "optional binding pattern '%s' must be followed by '?'", name);
                 int id = sw_spat_add(sp, SW_SK_BIND, ln);
