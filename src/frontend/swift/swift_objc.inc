@@ -1979,6 +1979,13 @@ SwVal sw_relative_file_url(SwiftParser *p, SwVal path, uint16_t directory, SwVal
     return value;
 }
 
+static SwVal sw_optional_url_snapshot(SwiftParser *p, uint16_t obj, int line) {
+    SwVal url = sw_url_snapshot(p, obj, line);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, url.type), .n = 4,
+                   .w = {ok, url.w[0], url.w[1], url.w[2]}};
+}
+
 SwVal sw_directory_next(SwiftParser *p, SwVal entries, int line) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t obj = sw_objc_send(p, NULL, "nextObject", entries.w[0], NULL, 0);
@@ -1988,20 +1995,15 @@ SwVal sw_directory_next(SwiftParser *p, SwVal entries, int line) {
             sw_die(line, "directory error handler captures must remain local");
         sw_capture_writeback(&p->directory_handlers[handler-1].updates);
     }
-    SwVal url = sw_url_snapshot(p, obj, line);
+    SwVal result = sw_optional_url_snapshot(p, obj, line);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
-    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
-    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, url.type), .n = 4,
-                   .w = {ok, url.w[0], url.w[1], url.w[2]}};
+    return result;
 }
 
 static SwVal sw_parse_url_object(SwiftParser *p, uint16_t str, int line) {
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
     uint16_t url = sw_objc_send(p, "NSURL", "URLWithString:", cls, &str, 1);
-    SwVal v = sw_url_snapshot(p, url, line);
-    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, url, sw_const(0), WIRE_NONE, 0);
-    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, v.type), .n = 4,
-                   .w = {ok, v.w[0], v.w[1], v.w[2]}};
+    return sw_optional_url_snapshot(p, url, line);
 }
 
 SwVal sw_url_operation(SwiftParser *p, SwVal value, const char *selector, SwVal *suffix,
@@ -2662,6 +2664,13 @@ static SwVal sw_pipe_member(SwiftParser *p, SwVal v, const char *field, int line
 }
 
 static SwVal sw_process_member(SwiftParser *p, SwVal task, const char *field, int line) {
+    if (!strcmp(field, "currentDirectoryURL") || !strcmp(field, "executableURL")) {
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t obj = sw_objc_send(p, NULL, field, task.w[0], NULL, 0);
+        SwVal value = sw_optional_url_snapshot(p, obj, line);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        return value;
+    }
     int run = !strcmp(field, "run");
     int method = run || !strcmp(field, "waitUntilExit") || !strcmp(field, "terminate");
     int running = !strcmp(field, "isRunning");

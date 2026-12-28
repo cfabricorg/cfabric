@@ -236,6 +236,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"readDataUpToLength:error:", NULL, '@', "Q@", false},
         {"seekToEndReturningOffset:error:", NULL, 'B', "@@", false},
         {"writeData:", NULL, 'v', "@", false},
+        {"currentDirectoryURL", NULL, '@', "", false},
+        {"executableURL", NULL, '@', "", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},
