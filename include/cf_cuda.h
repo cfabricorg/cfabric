@@ -28,6 +28,10 @@ extern float cf_cuda_exp2(float value);
 extern float cf_cuda_log2(float value);
 extern float cf_cuda_atomic_add(float *address, float value);
 
+/* Read one aligned 32-bit global word with the PTX streaming cache hint. */
+#define CF_CUDA_HAS_LOAD_STREAM_U32 1
+extern unsigned cf_cuda_load_stream_u32(const unsigned *p);
+
 /* Read exactly two FP32 elements at an 8-byte aligned global address.
  * Low bits contain x[0]. Reinterpret individual lanes without conversion. */
 extern unsigned long long cf_cuda_load_f32x2(const float *x);

@@ -329,6 +329,10 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
                    "    mov.b64 %%r%u, {lo, hi};\n  }\n", args[0], idx);
         return true;
     }
+    if (count == 1 && !strcmp(name, "load_stream_u32")) {
+        gpu_printf("  ld.global.cs.u32 %%r%u, [%%r%u];\n", idx, args[0]);
+        return true;
+    }
     if (count == 1 && !strcmp(name, "load_f32x2")) {
         gpu_printf("  ld.global.b64 %%r%u, [%%r%u];\n", idx, args[0]);
         return true;
