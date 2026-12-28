@@ -2580,7 +2580,13 @@ static int sw_dictionary_selector(SwiftParser *p, int line) {
 static SwVal sw_dictionary_build(SwiftParser *p, int type, const SwVal *prefix, SwVal input, int stride,
                                  int offset, int grouping, int unique, int last, int line) {
     int key = p->types[type].ref;
-    int width = grouping ? sw_type_nvals(p, key) + 1 : stride;
+    int arrays = grouping && p->types[type].inner != SW_TYPE_INT;
+    int width = grouping ? sw_type_nvals(p, key) + 1 + arrays : stride;
+    uint16_t entries = WIRE_NONE;
+    if (arrays) {
+        uint16_t size = sw_node(OP_MUX, FLAG_PURE, 0, input.w[1], sw_const(1), input.w[1], 0);
+        entries = sw_field_arena_alloc_words(p, size, line);
+    }
     uint16_t initial = prefix ? prefix->w[1] : sw_const(0);
     uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, initial, input.w[1], WIRE_NONE, 0);
     uint16_t words = sw_element_offset(capacity, width);
@@ -2610,15 +2616,20 @@ static SwVal sw_dictionary_build(SwiftParser *p, int type, const SwVal *prefix, 
     } else if (!last && !grouping) sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
     uint16_t dest = sw_array_elem_addr(p, base, sw_element_offset(pos, width), line);
     if (grouping) {
+        if (arrays) {
+            uint16_t slot = sw_array_elem_addr(p, entries, i, line);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, dest, 0);
+        }
         uint32_t fresh = cf_new_label(line);
         sw_node(OP_BRZ, 0, 0, found, WIRE_NONE, WIRE_NONE, fresh);
-        uint16_t old = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), dest, WIRE_NONE, WIRE_NONE, k.n * 8);
+        uint16_t old = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), dest, WIRE_NONE, WIRE_NONE, (width - 1) * 8);
         uint16_t inc = sw_node(OP_ADD, FLAG_PURE, 0, old, sw_const(1), WIRE_NONE, 0);
-        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, inc, k.n * 8);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, inc, (width - 1) * 8);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
         sw_array_copy_dynamic(p, dest, src, sw_const(k.n), line);
-        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, sw_const(1), k.n * 8);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, sw_const(1), (width - 1) * 8);
+        if (arrays) sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, sw_const(0), k.n * 8);
     } else sw_array_copy_dynamic(p, dest, src, sw_const(width), line);
     uint16_t added = sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0);
     sw_write_slot(count, sw_node(OP_MUX, FLAG_PURE, 0, n, added, found, 0));
@@ -2626,6 +2637,36 @@ static SwVal sw_dictionary_build(SwiftParser *p, int type, const SwVal *prefix, 
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    if (arrays) {
+        /* Revisit entries in input order. On the first visit allocate exactly
+         * the counted capacity, then reuse the count as the append cursor. */
+        sw_write_slot(index, sw_const(0));
+        loop = cf_new_label(line);
+        done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        i = sw_read_slot(index);
+        sw_node(OP_BRZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, done);
+        uint16_t slot = sw_array_elem_addr(p, entries, i, line);
+        uint16_t entry = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t ptr = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, k.n * 8);
+        int length = (k.n + 1) * 8;
+        uint32_t ready = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, ptr, WIRE_NONE, WIRE_NONE, ready);
+        uint16_t total = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, length);
+        uint16_t block = sw_field_arena_alloc_words(p, sw_element_offset(total, stride), line);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), entry, WIRE_NONE, block, k.n * 8);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), entry, WIRE_NONE, sw_const(0), length);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+        ptr = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, k.n * 8);
+        uint16_t used = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), entry, WIRE_NONE, WIRE_NONE, length);
+        uint16_t target = sw_array_elem_addr(p, ptr, sw_element_offset(used, stride), line);
+        sw_array_copy_dynamic(p, target, sw_sequence_address(p, input, i, stride, line), sw_const(stride), line);
+        uint16_t size = sw_node(OP_ADD, FLAG_PURE, 0, used, sw_const(1), WIRE_NONE, 0);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), entry, WIRE_NONE, size, length);
+        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    }
     dict.w[1] = sw_read_slot(count);
     return dict;
 }
@@ -2659,12 +2700,19 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
         offset = pair->field_off[field];
         sw_next(&p->lex);
         sw_expect_sym(p, ")");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "mapValues");
-        sw_expect_sym(p, "(");
-        sw_expect_sym(p, "\\");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "count");
+        SwLexer look = p->lex;
+        const char *suffix[] = {".", "mapValues", "(", "\\", ".", "count", ")"};
+        unsigned tokens = sizeof(suffix) / sizeof(*suffix);
+        for (unsigned j = 0; j < tokens; j++) {
+            if (strcmp(look.t.text, suffix[j])) {
+                if (sw_managed_type(p, elem)) sw_die(line, "grouping requires unmanaged elements");
+                value = sw_array_type(p, elem, line);
+                int type = sw_dict_type(p, key, value, line);
+                return sw_dictionary_build(p, type, NULL, input, pair->total_nvals, offset, 1, 0, 0, line);
+            }
+            if (j + 1 < tokens) sw_next(&look);
+        }
+        p->lex = look;
     } else {
         if (!pair->is_tuple || pair->nfields != 2 || sw_managed_type(p, elem))
             sw_die(line, "expected unmanaged key/value pairs");
