@@ -701,6 +701,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         if (!raw_map) p->lex = start;
     }
     char map_source[48] = {0};
+    if (!minus && annotation >= 0 && literal.kind == SW_SYM && !strcmp(literal.text, "(")) {
+        SwLexer start = p->lex;
+        sw_skip_parameters(p);
+        if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "map")) {
+            sw_next(&p->lex);
+            sw_skip_block(p);
+            bare = 1;
+        } else p->lex = start;
+    }
     if (!raw_map && !minus && literal.kind == SW_ID) {
         SwLexer look = p->lex;
         sw_next(&look);
@@ -782,7 +791,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         type = concat ? SW_TYPE_STRING : sw_array_type(p, SW_TYPE_STRING, literal.line);
-    } else if (map_source[0]) {
+    } else if (bare || map_source[0]) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         type = annotation;
