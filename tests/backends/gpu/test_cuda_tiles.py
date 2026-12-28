@@ -100,6 +100,34 @@ def blackwell(tmp, gpu):
         print(f'sm_{sm}a native and scaled E2M1 passed')
 
 
+def nvfp4_matrix(tmp, gpu):
+    sm = gpu.sm if gpu and gpu.sm in (100, 110, 120) else 110
+    ptx = compile_ptx(tmp/'nvfp4.ptx', ROOT/'examples/gpu/nvfp4_tile.c', f'--gpu-sm={sm}a')
+    assert 'mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32' in ptx
+    assert '.local' not in ptx and 'ld.v4' not in ptx and 'st.v4' not in ptx
+    if not gpu or gpu.sm != sm or gpu.version < 13000:
+        return
+    rows, k = 64, 512
+    x = (C.c_float*(8*k))(*((i*37 % 13)-6 for i in range(8*k)))
+    w = (C.c_uint8*(rows*k//2))(*((i*23+i//17) % 256 for i in range(rows*k//2)))
+    scales = (C.c_uint8*(rows*k//16))(*(48+(i*19 % 24) for i in range(rows*k//16)))
+    out = (C.c_float*(8*rows+2))()
+    out[0] = out[-1] = -999
+    gpu.run(ptx, [x, w, scales, out], [(0, 0), (1, 0), (2, 0), (3, 4), rows, k], 2, 64)
+    assert out[0] == out[-1] == -999
+    mag = (0., .5, 1., 1.5, 2., 3., 4., 6.)
+    for r in range(rows):
+        for t in range(8):
+            ref = 0.
+            for j in range(k):
+                i = r*k+j
+                v = w[i//2] >> (4*(i % 2))
+                e, m = divmod(scales[i//16], 8)
+                ref += x[t*k+j] * mag[v & 7] * (-1 if v & 8 else 1) * (8+m)*2.**(e-10)
+            assert out[1+t*rows+r] == ref, (r, t, out[1+t*rows+r], ref)
+    print('NVFP4 weight-only, FP16 MMA and register accumulation passed')
+
+
 def test_cuda_tiles():
     try:
         cu = C.CDLL('libcuda.so.1')
@@ -108,6 +136,7 @@ def test_cuda_tiles():
     gpu = Device(cu) if cu and cu.cuInit(0) == 0 else None
     with tempfile.TemporaryDirectory() as d:
         blackwell(Path(d), gpu)
+        nvfp4_matrix(Path(d), gpu)
     if not gpu:
         print('CUDA tile compilation passed, no CUDA device')
 

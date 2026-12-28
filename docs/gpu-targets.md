@@ -136,6 +136,20 @@ The operation updates the four accumulators in place. Use the
 [NVIDIA fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#matrix-fragments-for-mma-m16n8k16)
 to distribute tiles across lanes. Every lane of the warp must execute the same MMA.
 
+For a loop over K, use `cf_cuda_mma_zero()`, issue uniform
+`cf_cuda_mma_accum_bf16(a01,a23,b01)` or `cf_cuda_mma_accum_f16` calls
+and read the four FP32 results with `cf_cuda_mma_read(0)` through
+`cf_cuda_mma_read(3)`. The accumulator consists of four PTX registers
+per lane in the current function. Keep one tile live and finish it before
+zeroing the next. The [NVFP4 example](../examples/gpu/nvfp4_tile.c)
+uses scaled E2M1 weights and FP16 activations. It does not quantize
+activations to FP4. Launch a whole number of 32-thread warps on dimensions
+divisible by 16, one warp per 16 outputs across eight inputs.
+
+```sh
+./cfabric --gpu=cuda --gpu-sm=110a -Iinclude examples/gpu/nvfp4_tile.c -o nvfp4.ptx
+```
+
 ### Embedding
 
 `cf_compile_ptx(source, include_dir)` and `cf_compile_fab_ptx(source, include_dir)`

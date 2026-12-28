@@ -47,4 +47,14 @@ extern void cf_cuda_mma_f16(float *acc, unsigned long long a01,
 extern void cf_cuda_mma_bf16(float *acc, unsigned long long a01,
                              unsigned long long a23, unsigned long long b01);
 
+/* One register-only four-float accumulator per lane per device function.
+ * Zero, issue one or more warp products, then read elements 0..3. Keep the
+ * entire sequence in one function. A new zero discards the previous tile. */
+extern void cf_cuda_mma_zero(void);
+extern void cf_cuda_mma_accum_bf16(unsigned long long a01, unsigned long long a23,
+                                   unsigned long long b01);
+extern void cf_cuda_mma_accum_f16(unsigned long long a01, unsigned long long a23,
+                                  unsigned long long b01);
+extern float cf_cuda_mma_read(unsigned index);
+
 #endif

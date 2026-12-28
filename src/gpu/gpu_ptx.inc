@@ -201,24 +201,40 @@ static bool emit_ptx_builtin(uint32_t idx, const Node *n, const char *name) {
                               !strcmp(name, "lane") ? "laneid" : NULL;
         if (special)
             gpu_printf("  mov.u32 %%t0, %%%s;\n  cvt.u64.u32 %%r%u, %%t0;\n", special, idx);
+        else if (!strcmp(name, "mma_zero")) {
+            for (unsigned j = 0; j < 4; j++) gpu_printf("  mov.b32 %%mma%u, 0;\n", j);
+        }
         else if (!strcmp(name, "barrier")) gpu_printf("  bar.sync 0;\n");
         else if (!strcmp(name, "shared"))
             gpu_printf("  mov.u64 %%addr, cf_scratch;\n  cvta.shared.u64 %%r%u, %%addr;\n", idx);
         else return false;
         return true;
     }
-    if (count == 4 && (!strcmp(name, "mma_f16") || !strcmp(name, "mma_bf16"))) {
-        const char *type = !strcmp(name, "mma_f16") ? "f16" : "bf16";
-        /* Each lane supplies four packed A pairs and two B pairs. Reuse
-         * the four accumulator registers as the instruction destinations. */
-        gpu_printf("  {\n    .reg .b32 a<4>, b<2>;\n    .reg .f32 acc<4>;\n"
+    if (count == 1 && !strcmp(name, "mma_read")) {
+        /* ptxas folds the selectors when the component is a constant. */
+        gpu_printf("  cvt.u32.u64 %%t0, %%r%u;\n"
+                   "  and.b32 %%t1, %%t0, 1;\n  setp.eq.u32 %%p0, %%t1, 0;\n"
+                   "  selp.b32 %%t2, %%mma0, %%mma1, %%p0;\n"
+                   "  selp.b32 %%t3, %%mma2, %%mma3, %%p0;\n"
+                   "  setp.lt.u32 %%p0, %%t0, 2;\n"
+                   "  selp.b32 %%t0, %%t2, %%t3, %%p0;\n  cvt.u64.u32 %%r%u, %%t0;\n",
+                   args[0], idx);
+        return true;
+    }
+    bool accum = count == 3 && (!strcmp(name, "mma_accum_f16") || !strcmp(name, "mma_accum_bf16"));
+    if (accum || (count == 4 && (!strcmp(name, "mma_f16") || !strcmp(name, "mma_bf16")))) {
+        const char *type = name + (accum ? 10 : 4);
+        const char *dest = accum ? "{%mma0,%mma1,%mma2,%mma3}" : "{acc0,acc1,acc2,acc3}";
+        const unsigned *ab = args + !accum;
+        gpu_printf("  {\n    .reg .b32 a<4>, b<2>;\n"
                    "    mov.b64 {a0,a1}, %%r%u;\n    mov.b64 {a2,a3}, %%r%u;\n"
-                   "    mov.b64 {b0,b1}, %%r%u;\n"
-                   "    ld.v4.f32 {acc0,acc1,acc2,acc3}, [%%r%u];\n"
-                   "    mma.sync.aligned.m16n8k16.row.col.f32.%s.%s.f32\n"
-                   "      {acc0,acc1,acc2,acc3}, {a0,a1,a2,a3}, {b0,b1}, {acc0,acc1,acc2,acc3};\n"
-                   "    st.v4.f32 [%%r%u], {acc0,acc1,acc2,acc3};\n  }\n",
-                   args[1], args[2], args[3], args[0], type, type, args[0]);
+                   "    mov.b64 {b0,b1}, %%r%u;\n", ab[0], ab[1], ab[2]);
+        if (!accum)
+            gpu_printf("    .reg .f32 acc<4>;\n    ld.v4.f32 %s, [%%r%u];\n", dest, args[0]);
+        gpu_printf("    mma.sync.aligned.m16n8k16.row.col.f32.%s.%s.f32\n"
+                   "      %s, {a0,a1,a2,a3}, {b0,b1}, %s;\n", type, type, dest, dest);
+        if (!accum) gpu_printf("    st.v4.f32 [%%r%u], %s;\n", args[0], dest);
+        gpu_printf("  }\n");
         return true;
     }
     if (count == 1 && (!strcmp(name, "to_f16") || !strcmp(name, "to_bf16"))) {
@@ -390,14 +406,17 @@ static void ptx_call(uint32_t idx, const Node *n, const char *core) {
 
 static void ptx_registers(const IPCore *core) {
     unsigned slots = core->num_params + 1u;
-    bool frame = false;
+    bool frame = false, mma = false;
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
         if (n->op == OP_STACK_ADDR) frame = true;
+        if (n->op == OP_EXTERN_CALL && !strncmp(g_cf.externs[n->imm].name, "cf_cuda_mma_", 12))
+            mma = true;
         if ((n->op == OP_FFLOP_WR || n->op == OP_FFLOP_RD) && (unsigned)n->imm >= slots)
             slots = (unsigned)n->imm + 1u;
     }
+    if (mma) gpu_printf("  .reg .b32 %%mma<4>;\n");
     if (frame) gpu_printf("  .local .align 16 .b8 cf_frame[%u];\n", core->local_mem_bytes ? core->local_mem_bytes : 16u);
     gpu_printf("  .reg .b64 %%addr, %%slot<%u>;\n  .reg .b32 %%t<8>;\n", slots);
     gpu_printf("  .reg .pred %%p<%u>;\n  .reg .b64 %%r<%u>;\n", core->end_node + 1u, core->end_node + 1u);
