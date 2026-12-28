@@ -673,21 +673,45 @@ with resident_chain(Layer(up, a), Layer(down, b), graph=AutoGraph(uses=32)) as r
         run.launch(count=8)
     assert list(run.read()) == [7, 8]
     if run.comparison is not None:
-        print(run.graph, run.comparison.min_graph_uses, run.comparison.estimated_us)
+        cost = run.comparison
+        print(run.graph, cost.min_graph_uses, cost.graph_wins, cost.estimated_us)
 ```
 
 On a cache miss the first launch runs extra probes on the uploaded inputs.
 Seven trials alternate the two modes on the same buffers and check results
 against direct execution. The tuner times capture, the first replay and
 warmed launches. It spreads capture and any extra first-replay time over
-the expected calls. Replay must have a strictly lower estimated cost.
-`estimated_us` gives microseconds per call, including synchronization.
-Host transfers and the one-time tuning probes are excluded.
+the expected calls. For `N` calls, a trial counts as a replay win when
+
+```text
+N × direct > capture + max(first, graph) + (N − 1) × graph
+```
+
+Here `graph` is the warmed replay time. Each trial uses its own four
+measurements, including the cost of capturing a fresh graph. Automatic
+replay requires a win using the four medians **and at least six wins
+in seven paired trials**. Ties favor direct launches. This rule allows
+one outlier and guards against repeated losses on a busy GPU.
+
+The comparison exposes the evidence behind the choice.
+
+| Field | Meaning |
+|---|---|
+| `graph_wins` | Number of trials where replay saves time at the requested call count |
+| `median_min_graph_uses` | First call count where the median costs favor replay |
+| `min_graph_uses` | First call count satisfying both checks |
+| `estimated_us` | Median cost estimates per call, including synchronization and excluding host transfers and profiling |
+
+For example, if the medians favor replay at four calls but the
+sixth win needs five calls, automatic replay starts at five. Two trials
+where warm replay ties or loses rule out automatic replay for this profile
+at any call count. The threshold is then `None`. The cost estimates still
+show the medians so you can see when the paired trials changed the choice.
 
 `run.graph` reports the selected mode inside the block. The choice holds
-until the block closes, even if a later call changes `count`. When replay
-never pays off, `min_graph_uses` is `None`. If capture is unavailable or
-fails, automatic mode uses direct launches and sets `run.graph_fallback`.
+until the block closes, even if a later call changes `count`. If capture is
+unavailable or fails, automatic mode uses direct launches and sets
+`run.graph_fallback`.
 Replay errors and incorrect results raise an exception.
 
 Measurements are saved under `graphs/` in the first plan's cache. The key
@@ -855,8 +879,8 @@ for a new FP32 array on each call. Supply external arrays in layer order.
 The connections must match any recorded graph profile.
 
 The `uses` argument estimates how many calls will share the binding.
-Zero requests direct launches. When the estimate reaches a profitable
-graph threshold the runtime attempts capture, falling back to direct
+Zero requests direct launches. When the estimate reaches the threshold
+from both checks, the runtime attempts capture, falling back to direct
 launches if capture fails. Check `cf_cuda_run_graph` for the actual mode.
 Pass the recorded `cf_cuda_package_passes` to `cf_cuda_run`, or any positive
 count if the package returns zero. Each pass repeats the entire chain on
@@ -887,8 +911,10 @@ The package stores `native_samples_ns` alongside the Python `samples_ns`
 under the same graph key. Python continues to use its original timings.
 The C loader uses the native samples when present, including when they
 favor direct launches at every use count. For older packages it uses
-the Python estimate. Rebuild the C library before loading packages with
-the additional field. Loading and binding require no calibration probes.
+the Python estimate. Both runtimes apply the same six-win rule to the
+raw samples, including those in existing packages. Rebuild the C library
+to pick up the new selection policy. Loading and binding require no
+calibration probes.
 
 An application can also calibrate a live run with its own inputs and
 weights. Bind with zero expected uses to start in direct mode. In the
@@ -909,7 +935,7 @@ Supply external residuals exactly as for `cf_cuda_run`. Calibration
 checks the first and warmed results against direct execution. It reports
 capture or execution errors to the caller. Success fixes the pass count
 for this run and leaves the selected mode active. `timings.min_uses` is
-the first profitable call count, or zero when replay saves no time.
+the first call count satisfying both checks, or zero if none qualifies.
 The live calibration changes only the binding. Use the benchmark export
 to reuse the measurements in another process.
 
@@ -981,7 +1007,9 @@ Use `--graph-uses` with expected call counts to see which mode
 `AutoGraph` selects. In this mode `--repeats` sets the number of passes
 per call. The benchmark measures each chain once per process, reuses
 the timings across call counts and checks both inputs in every selected
-mode. The CSV estimates are per call.
+mode. The CSV estimates are per call. Compare `graph_wins` and
+`median_min_graph_uses` with `min_graph_uses` to see the effect of noisy
+trials. A blank threshold means no call count qualifies.
 
 ```sh
 for count in 1 8 64; do
@@ -990,8 +1018,8 @@ for count in 1 8 64; do
 done
 ```
 
-The table gives the first expected call count where replay cost less
-in the [Thor estimates](../bench/chapel_cuda_graph_uses_thor.csv).
+The table gives the original median-only thresholds from the
+[Thor estimates](../bench/chapel_cuda_graph_uses_thor.csv).
 Each cell uses one set of seven trials. The thresholds depend on load
 and the selected kernels. They exclude the cost of collecting a profile.
 
@@ -1016,17 +1044,17 @@ for count in 1 8 64; do
 done
 ```
 
-The checked-in CSV adds the run number and seven raw nanosecond samples
-for each measurement from the exported packages. Use a fresh output
-directory for each run to retain the samples.
+The checked-in CSV records the original median-only choices, the run
+number and seven raw nanosecond samples for each measurement from the
+exported packages. Use a fresh output directory for each run to retain
+the samples.
 
 Each runtime alternates the order of direct launches and graph replay
 over seven trials. Each timed group includes one synchronization after
 all passes. The timings exclude host transfers, verification and the
 cost of collecting the profile. `warm_graph_us` gives the median warmed
 replay time per group. `estimated_graph_us` also spreads capture and any
-extra first-replay time across the expected calls. A blank
-`min_graph_uses` means replay showed no savings.
+extra first-replay time across the expected calls.
 
 | Passes per call | Pairs | Different thresholds | Different choices at 32 calls |
 |---:|---:|---:|---:|
@@ -1040,6 +1068,17 @@ the 54 profiles was 44.6 µs for C and 65.5 µs for Python. The two
 runtimes ran sequentially on a busy shared GPU, and direct execution
 times varied substantially. These results do not establish a consistent
 end-to-end speedup. Calibrate under representative load.
+
+Applying the six-win rule to the same raw timings at 32 calls changed
+47 of the 108 choices to direct launches. Each runtime contributes one
+profile per pair. These counts show how often the policy would select
+replay on the recorded data. They do not measure future execution time.
+
+| Passes per call | Profiles | Replay with medians alone | Replay with both checks |
+|---:|---:|---:|---:|
+| 1 | 36 | 19 | 1 |
+| 8 | 36 | 27 | 12 |
+| 64 | 36 | 27 | 13 |
 
 ### Metal projection scheduling
 
