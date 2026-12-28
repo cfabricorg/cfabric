@@ -6477,6 +6477,60 @@ static SwVal sw_string_subscript(SwiftParser *p, SwVal s, int line) {
     return sw_string_view(p, s, lo, hi, range ? SW_T_SUBSTRING : SW_T_CHARACTER, line);
 }
 
+static uint16_t sw_icu_scalar(SwiftParser *p, uint16_t code, const char *symbol, int floating, int line) {
+    uint16_t open[] = {sw_url_cstring("/usr/lib/libicucore.A.dylib"), sw_const(1)};
+    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
+    sw_require_objc(lib, line);
+    uint16_t lookup[] = {lib, sw_url_cstring(symbol)};
+    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    sw_require_objc(fn, line);
+    uint16_t arg = sw_node(OP_ARG, 0, 0, code, WIRE_NONE, WIRE_NONE, 8);
+    g_cf.nodes[arg].next = UINT16_MAX;
+    uint16_t result = sw_node(OP_CALL_IND, floating ? FLAG_FLOAT : 0, 1, fn, WIRE_NONE, WIRE_NONE, floating ? 2 : 0);
+    g_cf.nodes[result].next = 0;
+    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
+    return result;
+}
+
+static SwVal sw_scalar_property(SwiftParser *p, SwVal scalar, int line) {
+    sw_expect_sym(p, ".");
+    SwToken property = p->lex.t;
+    sw_next(&p->lex);
+    if (!strcmp(property.text, "isEmoji") || !strcmp(property.text, "isEmojiPresentation"))
+        return sw_unicode_match(p, scalar, !strcmp(property.text, "isEmoji") ?
+                                "\\p{Emoji}" : "\\p{Emoji_Presentation}", line);
+    if (strcmp(property.text, "generalCategory")) sw_die(line, "unknown scalar property '%s'", property.text);
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "Unicode generalCategory requires native macOS");
+    /* ICU UCharCategory order, with Swift's Unicode.GeneralCategory names. */
+    static const char *const names[] = {
+        "unassigned", "uppercaseLetter", "lowercaseLetter", "titlecaseLetter", "modifierLetter",
+        "otherLetter", "nonspacingMark", "enclosingMark", "spacingMark", "decimalNumber",
+        "letterNumber", "otherNumber", "spaceSeparator", "lineSeparator", "paragraphSeparator",
+        "control", "format", "privateUse", "surrogate", "dashPunctuation", "openPunctuation",
+        "closePunctuation", "connectorPunctuation", "otherPunctuation", "mathSymbol", "currencySymbol",
+        "modifierSymbol", "otherSymbol", "initialPunctuation", "finalPunctuation"
+    };
+    SwEnum *en = sw_enum_find(p, "Unicode.GeneralCategory");
+    if (!en) {
+        if (p->enum_count == SW_MAX_ENUMS) sw_die(line, "too many enums");
+        int idx = p->enum_count++;
+        en = &p->enums[idx];
+        memset(en, 0, sizeof(*en));
+        strcpy(en->name, "Unicode.GeneralCategory");
+        en->type_id = sw_type_intern(p, SW_T_ENUM, idx, 0);
+        en->equatable = 1;
+        en->ncases = sizeof(names) / sizeof(*names);
+        for (int i = 0; i < en->ncases; i++) {
+            strcpy(en->cases[i].name, names[i]);
+            en->cases[i].value = i;
+        }
+    }
+    uint16_t tag = sw_icu_scalar(p, sw_scalar_code(p, scalar, line), "u_charType", 0, line);
+    return (SwVal){.type = en->type_id, .n = 1,
+                   .w = {sw_node(OP_AND, FLAG_PURE, 0, tag, sw_const(255), WIRE_NONE, 0)}};
+}
+
 static SwVal sw_whole_number(SwiftParser *p, SwVal v, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "wholeNumberValue requires native macOS");
@@ -6492,22 +6546,12 @@ static SwVal sw_whole_number(SwiftParser *p, SwVal v, int line) {
     /* ICU returns a negative sentinel for nonnumeric scalars. Fractions
      * have a numeric value but cannot be represented by this property. */
     uint16_t code = sw_scalar_code(p, v, line);
-    uint16_t open[] = {sw_url_cstring("/usr/lib/libicucore.A.dylib"), sw_const(1)};
-    uint16_t lib = sw_call_import(p, cf_objc_extern("dlopen", '@', "*i"), open, 2);
-    sw_require_objc(lib, line);
-    uint16_t lookup[] = {lib, sw_url_cstring("u_getNumericValue")};
-    uint16_t fn = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
-    sw_require_objc(fn, line);
-    uint16_t arg = sw_node(OP_ARG, 0, 0, code, WIRE_NONE, WIRE_NONE, 8);
-    g_cf.nodes[arg].next = UINT16_MAX;
-    uint16_t fp = sw_node(OP_CALL_IND, FLAG_FLOAT, 1, fn, WIRE_NONE, WIRE_NONE, 2);
-    g_cf.nodes[fp].next = 0;
+    uint16_t fp = sw_icu_scalar(p, code, "u_getNumericValue", 1, line);
     uint16_t n = sw_node(OP_FTOI, FLAG_PURE, 0, fp, WIRE_NONE, WIRE_NONE, 0);
     uint16_t back = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, n, WIRE_NONE, WIRE_NONE, 0);
     uint16_t exact = sw_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, fp, back, WIRE_NONE, 0);
     sw_write_slot(number, n);
     sw_write_slot(present, sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, exact, sw_compare(CC_GE, n, sw_const(0)), WIRE_NONE, 0));
-    sw_call_import(p, cf_objc_extern("dlclose", 'i', "@"), &lib, 1);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
                    .w = {sw_read_slot(present), sw_read_slot(number)}};
@@ -7939,6 +7983,14 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             SwVal key = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             v = sw_binary(p, v, "~=", key, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER && !strcmp(field, "unicodeScalars")) {
+            v.type = sw_type_intern(p, SW_T_SCALAR_VIEW, 0, 0);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SCALAR && !strcmp(field, "properties")) {
+            v = sw_scalar_property(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SCALAR && !strcmp(field, "value")) {
