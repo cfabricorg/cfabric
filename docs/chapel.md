@@ -834,7 +834,7 @@ PTX, any separate activation and packing kernels, and the measurements
 used to select the plans. It stores each distinct kernel once. Pass
 `graph=run.comparison` to include timings for the whole chain.
 
-New batched plans record `"selection": "paired-v1"`. Use the updated
+New vector and batched plans record `"selection": "paired-v1"`. Use the updated
 Python loader or rebuild and relink the C library to read them.
 Both loaders keep the original median choice for unmarked plans because
 older packages contain only the winning kernels. To apply the new rule
@@ -1424,10 +1424,27 @@ with project.resident(w) as run:
 On first use the adapter tries one thread and one warp per row with
 64, 128 and 256 threads per block. It rotates the order over seven
 trials and checks every output against exact integral dot products.
-The fastest median wins. Each sample times a batch of 64 launches by
-default, including one synchronization. Warmup, transfers, allocation
-and driver compilation are outside the timed interval. The two
-reductions may round general floating-point inputs differently.
+By default, each sample times 64 launches and one synchronization.
+The timer excludes warmup, transfers, allocation and driver compilation.
+The two reductions may round general floating-point inputs differently.
+
+The tuner changes a block size or schedule only for **a lower median
+and at least six wins in seven paired trials**. Equal times count as
+ties. Both checks use integer nanoseconds before rounding.
+
+1. For each schedule, compare both 64 and 256 threads with 128. If both
+   qualify, take the lower median. Equal qualifying medians favor 256
+   by the lexical order of the profile keys.
+2. Compare the selected thread and warp launches. Keep the mapping
+   from `--gpu-schedule=auto` unless the other one passes both checks.
+   The starting point is one thread per row through 16 FP32 weights
+   or 32 BF16/FP16 weights, then one warp per row.
+
+The JSON `comparison` object and Python's `project.comparison` explain
+the choice. `block_wins` counts wins against 128 threads, and `threads`
+gives the selected block size for each schedule. `auto_schedule` names
+the starting schedule. `schedule_wins` counts how often each selected
+launch beat the other. The two counts can sum to less than seven on ties.
 
 The default cache is `$XDG_CACHE_HOME/cfabric/chapel` or
 `~/.cache/cfabric/chapel`. Compiled kernels live in `ptx/`. The
@@ -1461,8 +1478,8 @@ also work.
 cmp measured.ptx rebuilt.ptx
 ```
 
-CFabric checks the profile checksum, chooses the lowest median batch
-time, and applies the recorded input and weight formats. Omit
+CFabric checks the profile checksum, applies the same paired comparisons
+as the adapter, and uses the recorded input and weight formats. Omit
 `--gpu-schedule` and any conflicting format settings. Before writing
 output, CFabric checks the generated PTX against the measured kernel's
 digest, including on a `--gpu-cache` hit. If compiler changes, source
@@ -1475,11 +1492,50 @@ is responsible for matching the target device. The generated PTX keeps
 the five argument slots and accepts runtime dimensions. The profile
 selects a schedule for one shape and does not check dimensions at launch.
 
+Older vector profiles already contain the paired samples. The updated
+adapter and compiler can choose a different launch from those timings.
+If the launch changes, refresh any graph timings for that sequence.
+Existing [deployment packages](#deploying-compiled-ptx-with-its-timings)
+keep their original choice.
+
+#### Checking vector choices on fresh trials
+
+The [Thor comparison](../bench/chapel_cuda_vector_thor.csv) covers 66
+profiles with 1,024 or 16,384 rows, 11 widths, FP32 inputs and three
+weight formats. Each profile was reused for three fresh sweeps on a
+shared device. Both selection rules used the same six sets of tuning
+times. The paired rule changed 28 of the 66 launches.
+
+| Choice | Medians alone | Medians and six wins |
+|---|---:|---:|
+| Block size other than 128 | 40 | 17 |
+| Schedule different from `auto` | 16 | 10 |
+
+Across the 84 fresh comparisons where the decisions differed, the
+paired choice had a lower median 40 times and the original choice 44
+times. The median ratio of original to paired time was 0.999×.
+The paired rule made fewer changes. These runs showed no consistent
+speedup. Check the shapes and loads you expect in production.
+
+```sh
+for rows in 1024 16384; do
+  taskset -c 6 python3 bench/chapel_cuda_specialization.py --compare-policies \
+    --rows "$rows" --cols 4 8 16 17 24 31 32 33 48 64 128 --repeats 128 \
+    --runs 3 --cache-dir "$HOME/.cfabric-chapel" > "choices-$rows.csv"
+done
+```
+
+Each row includes all six original timing series. The `fresh_auto`,
+`fresh_median` and `fresh_paired` columns time the automatic kernel,
+the fastest original median and the paired choice. Identical launches
+share a single measurement. The `_ns0` through `_ns6` suffixes identify
+trials. Divide the batch time by `repeats` for nanoseconds per launch.
+
 #### Comparing profiles with automatic scheduling
 
-The [Thor measurements](../bench/chapel_cuda_autotune_thor.csv) compare
-the chosen kernels against `--gpu-schedule=auto` with 128 threads per
-block. The second pass reused all 66 profiles and collected fresh timing
+The [earlier Thor measurements](../bench/chapel_cuda_autotune_thor.csv)
+compare the median-only choices against `--gpu-schedule=auto` with 128
+threads per block. The second pass reused all 66 profiles and collected fresh timing
 samples for both kernels. Each value is the median of seven batches of
 128 launches, with FP32 features. This comparison excludes tuning time.
 
@@ -1495,7 +1551,8 @@ ratio of automatic to tuned time was 1.006×. The biggest gain was 3.55×
 and the largest slowdown was 7%. Tuning pays off most for shapes that
 run repeatedly and sit near a schedule crossover.
 
-Run this loop twice, keeping the same cache directory.
+To compare the current tuner with automatic scheduling, run this loop
+twice, keeping the same cache directory.
 
 ```sh
 for rows in 1024 16384; do
