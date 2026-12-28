@@ -3777,9 +3777,12 @@ static SwVal sw_character_set_contains(SwiftParser *p, int line) {
     int both = !strcmp(p->lex.t.text, "whitespacesAndNewlines");
     int spaces = both || !strcmp(p->lex.t.text, "whitespaces");
     int lines = both || !strcmp(p->lex.t.text, "newlines");
-    int alphanumeric = cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG) &&
-                       !strcmp(p->lex.t.text, "alphanumerics");
-    if (!spaces && !lines && !alphanumeric) sw_die(line, "unsupported CharacterSet");
+    const char *selector = NULL;
+    if (cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+        if (!strcmp(p->lex.t.text, "alphanumerics")) selector = "alphanumericCharacterSet";
+        if (!strcmp(p->lex.t.text, "controlCharacters")) selector = "controlCharacterSet";
+    }
+    if (!spaces && !lines && !selector) sw_die(line, "unsupported CharacterSet");
     sw_next(&p->lex);
     sw_expect_sym(p, ".");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "contains"))
@@ -3790,9 +3793,9 @@ static SwVal sw_character_set_contains(SwiftParser *p, int line) {
     sw_expect_sym(p, ")");
     uint16_t code = sw_scalar_code(p, scalar, line);
     uint16_t hit;
-    if (alphanumeric) {
+    if (selector) {
         uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCharacterSet");
-        uint16_t set = sw_objc_send(p, "NSCharacterSet", "alphanumericCharacterSet", cls, NULL, 0);
+        uint16_t set = sw_objc_send(p, "NSCharacterSet", selector, cls, NULL, 0);
         hit = sw_actor_norm(sw_objc_send(p, NULL, "longCharacterIsMember:", set, &code, 1), 1, true);
     } else hit = sw_whitespace(code, spaces, lines, 1);
     return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {hit}};
