@@ -912,6 +912,7 @@ int sw_struct_field_index(const SwStruct *sd, const char *name);
 int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line);
 int sw_active_type(SwiftParser *p, const char *name);
 int sw_callback_parameters(SwiftParser *p, const int *types, int n);
+SwVal sw_convert_collection(SwiftParser *p, SwVal input, int want, unsigned *valid, int line);
 SwVal sw_any_project(SwiftParser *p, SwVal value, int type, int test, int forced, int line);
 int sw_parse_base_type(SwiftParser *p);
 int sw_parse_type(SwiftParser *p);

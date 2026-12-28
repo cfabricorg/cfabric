@@ -735,11 +735,11 @@ SwVal sw_exact_integer(SwiftParser *p, SwVal v, SwTKind kind, int line) {
 
 /* Collection upcasts change the value stride. Dictionary keys stay
  * in place relative to the beginning of each new entry. */
-static SwVal sw_box_collection(SwiftParser *p, SwVal input, int want, int line) {
+SwVal sw_convert_collection(SwiftParser *p, SwVal input, int want, unsigned *valid, int line) {
     SwType src_type = p->types[input.type];
     int keys = src_type.kind == SW_T_DICT ? sw_type_nvals(p, src_type.ref) : 0;
     int elem = src_type.kind == SW_T_ARRAY ? SW_TYPE_INT : src_type.inner;
-    int width = keys + sw_type_nvals(p, p->types[want].inner);
+    int width = keys + (p->types[want].kind == SW_T_ARRAY ? 1 : sw_type_nvals(p, p->types[want].inner));
     SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
     uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, input.w[1], sw_const(width), WIRE_NONE, 0);
     uint16_t size = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0);
@@ -754,7 +754,15 @@ static SwVal sw_box_collection(SwiftParser *p, SwVal input, int want, int line) 
     uint16_t src = sw_sequence_address(p, input, i, keys + item.n, line);
     for (int j = 0; j < item.n; j++)
         item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, (keys + j) * 8);
-    SwVal box = sw_convert(p, item, p->types[want].inner, line);
+    int target = p->types[want].kind == SW_T_ARRAY ? SW_TYPE_INT : p->types[want].inner;
+    SwVal box;
+    if (valid) {
+        box = sw_any_project(p, item, target, 0, 0, line);
+        sw_write_slot(*valid, box.w[0]);
+        sw_node(OP_BRZ, 0, 0, box.w[0], WIRE_NONE, WIRE_NONE, done);
+        box.type = target;
+        memmove(box.w, box.w + 1, (--box.n) * sizeof(box.w[0]));
+    } else box = sw_convert(p, item, target, line);
     uint16_t dst = sw_sequence_address(p, out, i, width, line);
     if (keys) sw_array_copy_dynamic(p, dst, src, sw_const(keys), line);
     for (int j = 0; j < box.n; j++)
@@ -830,10 +838,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         int array = src.kind == SW_T_VALUE_ARRAY || src.kind == SW_T_ARRAY;
         if (wt->kind == SW_T_ANY && (dict || array) && !sw_any_payload(p, v.type)) {
             int target = dict ? sw_dict_type(p, SW_TYPE_STRING, want, line) : sw_array_type(p, want, line);
-            v = sw_box_collection(p, v, target, line);
+            v = sw_convert_collection(p, v, target, NULL, line);
         } else if ((array && wt->kind == SW_T_VALUE_ARRAY) || (dict && wt->kind == SW_T_DICT && wt->ref == src.ref)) {
             if (p->types[wt->inner].kind == SW_T_ANY || (array && sw_is_protocol(p, wt->inner) && !sw_managed_type(p, want)))
-                return sw_box_collection(p, v, want, line);
+                return sw_convert_collection(p, v, want, NULL, line);
         }
     }
     if ((wt->kind == SW_T_ANY || (wt->kind == SW_T_PROTOCOL && !p->protocols[wt->ref].class_only)) &&

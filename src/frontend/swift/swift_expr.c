@@ -8884,6 +8884,31 @@ SwVal sw_any_project(SwiftParser *p, SwVal value, int type, int test, int forced
         value.type = p->types[value.type].inner;
         memmove(value.w, value.w + 1, (--value.n) * sizeof(value.w[0]));
     }
+    SwType dest = p->types[type];
+    int dict = dest.kind == SW_T_DICT && dest.ref == SW_TYPE_STRING;
+    if (value.type >= 0 && p->types[value.type].kind == SW_T_ANY &&
+        (dict || dest.kind == SW_T_VALUE_ARRAY || dest.kind == SW_T_ARRAY) &&
+        !sw_any_payload(p, type)) {
+        int erased = dict ? sw_dict_type(p, SW_TYPE_STRING, value.type, line)
+                          : sw_array_type(p, value.type, line);
+        SwVal source = sw_any_project(p, value, erased, 0, 0, line);
+        uint16_t ok = source.w[0];
+        if (present != WIRE_NONE)
+            ok = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, present, ok, WIRE_NONE, 0);
+        unsigned valid = sw_new_slot(p->core);
+        sw_write_slot(valid, ok);
+        SwVal input = {.type = erased, .n = 2, .w = {source.w[1],
+            sw_node(OP_MUX, FLAG_PURE, 0, source.w[2], sw_const(0), ok, 0)}};
+        SwVal out = sw_convert_collection(p, input, type, &valid, line);
+        ok = sw_read_slot(valid);
+        if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {ok}};
+        if (forced) {
+            sw_index_check(ok, line);
+            return out;
+        }
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 3,
+                       .w = {ok, out.w[0], out.w[1]}};
+    }
     if (value.type < 0 || p->types[value.type].kind != SW_T_ANY ||
         !sw_any_payload(p, type))
         sw_die(line, "expected an Any type check or conditional cast");
