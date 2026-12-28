@@ -1428,6 +1428,7 @@ int sw_parse_base_type(SwiftParser *p) {
         }
         if (resolved && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, ".")) {
+            SwLexer dot = p->lex;
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID)
                 sw_die(p->lex.t.line, "expected an associated type name after '.'");
@@ -1435,7 +1436,8 @@ int sw_parse_base_type(SwiftParser *p) {
             cf_str_copy(aname, sizeof(aname), p->lex.t.text);
             int aline = p->lex.t.line;
             sw_next(&p->lex);
-            if (!strcmp(aname, "Type")) {
+            if (!strcmp(aname, "self")) p->lex = dot;
+            else if (!strcmp(aname, "Type")) {
                 t = sw_type_intern(p, SW_T_METATYPE, 0, t);
             } else if (decl_param_idx >= 0) {
                 int ncon = 0;
