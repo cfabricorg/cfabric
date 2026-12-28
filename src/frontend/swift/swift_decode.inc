@@ -230,7 +230,7 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
     }
     if (t.kind == SW_T_INT || t.kind == SW_T_BOOL || t.kind == SW_T_DATE ||
         t.kind == SW_T_DOUBLE || t.kind == SW_T_FLOAT || t.kind == SW_T_INT32 ||
-        t.kind == SW_T_INT64 || t.kind == SW_T_UINT8 || t.kind == SW_T_UINT16 || t.kind == SW_T_UINT32) {
+        t.kind == SW_T_INT64 || t.kind == SW_T_UINT64 || t.kind == SW_T_UINT8 || t.kind == SW_T_UINT16 || t.kind == SW_T_UINT32) {
         json_require(json_is_kind(p, obj, "NSNumber"), fail);
         uint16_t encoding = sw_objc_send(p, NULL, "objCType", obj, NULL, 0);
         uint16_t code = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), encoding, WIRE_NONE, WIRE_NONE, 0);
@@ -255,7 +255,7 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
             }
             uint16_t str = sw_objc_send(p, NULL, "stringValue", obj, NULL, 0);
             SwVal text = json_read_object(p, str, SW_TYPE_STRING, fail, line);
-            SwVal number = sw_parse_integer(p, text, 10, 1, line);
+            SwVal number = sw_parse_integer_width(p, text, 10, 1, t.kind == SW_T_UINT64, line);
             json_require(number.w[0], fail);
             out.w[0] = number.w[1];
             if (t.kind == SW_T_UINT8 || t.kind == SW_T_UINT16 || t.kind == SW_T_UINT32 || t.kind == SW_T_INT32) {

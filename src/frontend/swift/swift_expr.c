@@ -2996,7 +2996,7 @@ static uint16_t sw_compare(uint8_t cc, uint16_t a, uint16_t b) {
 
 /* Parse a signed integer directly from Swift's counted character storage.
  * Accumulate negative values so Int.min never needs a positive magnitude. */
-static SwVal sw_parse_integer(SwiftParser *p, SwVal text, int radix, int json, int line) {
+static SwVal sw_parse_integer_width(SwiftParser *p, SwVal text, int radix, int json, int uns, int line) {
     unsigned index = sw_new_slot(p->core), value = sw_new_slot(p->core);
     unsigned valid = sw_new_slot(p->core), negative = sw_new_slot(p->core);
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
@@ -3009,6 +3009,7 @@ static SwVal sw_parse_integer(SwiftParser *p, SwVal text, int radix, int json, i
     uint16_t minus = sw_compare(CC_EQ, first, sw_const('-'));
     uint16_t plus = sw_compare(CC_EQ, first, sw_const('+'));
     uint16_t sign = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, minus, plus, WIRE_NONE, 0);
+    if (uns) sw_node(OP_BRNZ, 0, 0, minus, WIRE_NONE, WIRE_NONE, done);
     if (json) sw_node(OP_BRNZ, 0, 0, plus, WIRE_NONE, WIRE_NONE, done);
     sw_write_slot(negative, minus);
     sw_write_slot(index, sign);
@@ -3040,13 +3041,14 @@ static SwVal sw_parse_integer(SwiftParser *p, SwVal text, int radix, int json, i
     sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, digit, sw_const(radix)), WIRE_NONE, WIRE_NONE, done);
     uint16_t acc = sw_read_slot(value);
     uint16_t neg = sw_read_slot(negative);
-    uint16_t limit = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(INT64_MIN / radix),
+    uint16_t limit = uns ? sw_const(UINT64_MAX / radix) : sw_node(OP_MUX, FLAG_PURE, 0, sw_const(INT64_MIN / radix),
                             sw_const(-INT64_MAX / radix), neg, 0);
-    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LT, acc, limit), WIRE_NONE, WIRE_NONE, done);
-    uint16_t last = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(-(INT64_MIN % radix)),
+    uint16_t magnitude = uns ? sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), acc, WIRE_NONE, 0) : acc;
+    sw_node(OP_BRNZ, 0, 0, sw_compare(uns ? CC_HI : CC_LT, magnitude, limit), WIRE_NONE, WIRE_NONE, done);
+    uint16_t last = uns ? sw_const(UINT64_MAX % radix) : sw_node(OP_MUX, FLAG_PURE, 0, sw_const(-(INT64_MIN % radix)),
                            sw_const(INT64_MAX % radix), neg, 0);
     uint16_t overflow = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
-        sw_compare(CC_EQ, acc, limit), sw_compare(CC_GT, digit, last), WIRE_NONE, 0);
+        sw_compare(CC_EQ, magnitude, limit), sw_compare(CC_GT, digit, last), WIRE_NONE, 0);
     sw_node(OP_BRNZ, 0, 0, overflow, WIRE_NONE, WIRE_NONE, done);
     uint16_t scaled = sw_node(OP_MUL, FLAG_PURE, 0, acc, sw_const(radix), WIRE_NONE, 0);
     sw_write_slot(value, sw_node(OP_SUB, FLAG_PURE, 0, scaled, digit, WIRE_NONE, 0));
@@ -3062,6 +3064,10 @@ static SwVal sw_parse_integer(SwiftParser *p, SwVal text, int radix, int json, i
     result.w[0] = sw_read_slot(valid);
     result.w[1] = sw_read_slot(value);
     return result;
+}
+
+static SwVal sw_parse_integer(SwiftParser *p, SwVal text, int radix, int json, int line) {
+    return sw_parse_integer_width(p, text, radix, json, 0, line);
 }
 
 static int sw_integer_radix(SwiftParser *p, SwVal text, int line) {
