@@ -9862,7 +9862,32 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
                        .w = {match, sw_node(OP_MUX, FLAG_PURE, 0, tag, sw_const(0), match, 0),
                              sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), match, 0)}};
     }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any")) sw_next(&p->lex);
     int type = sw_parse_base_type(p);
+    if ((test || conditional || forced) && sw_is_protocol(p, type) &&
+        (sw_is_struct(p, source) || sw_is_enum(p, source))) {
+        int conforms = sw_type_conforms(p, source, p->types[type].ref);
+        uint16_t match = conforms ? (source == value.type ? sw_const(1) : value.w[0]) : sw_const(0);
+        if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
+        /* A successful conditional binding on a concrete value can keep
+         * its original layout and ownership instead of escaping a box. */
+        if (conforms && conditional && p->in_condition &&
+            (!strcmp(p->lex.t.text, "{") || !strcmp(p->lex.t.text, ",") || !strcmp(p->lex.t.text, "else"))) {
+            int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, source);
+            return sw_convert(p, value, opt, line);
+        }
+        if (forced) sw_index_check(match, line);
+        if (source != value.type) value = sw_optional_payload(p, value, line);
+        if (!conforms) {
+            if (forced) sw_die(line, "invalid forced protocol cast");
+            return sw_convert(p, (SwVal){.type = SW_TYPE_NIL}, sw_type_intern(p, SW_T_OPTIONAL, 0, type), line);
+        }
+        SwVal boxed = sw_convert(p, value, type, line);
+        if (forced) return boxed;
+        SwVal out = sw_convert(p, boxed, sw_type_intern(p, SW_T_OPTIONAL, 0, type), line);
+        out.w[0] = match;
+        return out;
+    }
     int sendable = sw_is_protocol(p, source) && !strcmp(p->protocols[p->types[source].ref].name, "Sendable");
     if ((test || conditional || forced) && value.type >= 0 &&
         (sendable || sw_is_error(p, value.type) || p->types[value.type].kind == SW_T_CAUGHT_ERROR)) {
