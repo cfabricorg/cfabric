@@ -84,8 +84,8 @@ typedef struct {
     uint32_t start, end, prologue_end;  /* text offsets */
     bool     frame;
     uint8_t  saved_count;
-    uint8_t  saved[7];                  /* register numbers, in push order */
-    uint32_t saved_end[7];              /* text offset after each push */
+    uint8_t  saved[8];                  /* register numbers, in push order */
+    uint32_t saved_end[8];              /* text offset after each push */
 } CfEmbedX64Frame;
 
 void     cf_embed_x64_frames_reset(void);

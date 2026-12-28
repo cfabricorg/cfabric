@@ -3288,6 +3288,14 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
             } else if (ty_is_wide_int(s_cur_core->ret_type)) {
                 uint16_t zero = wide_from_const(0);
                 emit_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, (int32_t)cf_wide_bytes());
+            } else if (ty_is_struct(s_cur_core->ret_type) && s_cur_core->sret_r10) {
+                /* Falling off a struct-returning function: return a zeroed
+                 * record through the r10 caller buffer. */
+                CType type = s_cur_core->ret_type;
+                uint16_t zero = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                          (int32_t)reserve_local_storage(type, 0));
+                emit_zero_stack_bytes((uint32_t)g_cf.nodes[zero].imm, cf_type_size(type));
+                emit_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, 0);
             } else {
                 uint16_t z = ty_is_f32(s_cur_core->ret_type) ? emit_const_f32(0.0f)
                            : (ty_is_float(s_cur_core->ret_type) ? emit_const_f64(0) : emit_const_int(0));
@@ -5249,6 +5257,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 cf_reset_core(c);
                 cf_str_terminate(c->name, name);
                 c->ret_type    = ty;
+                c->sret_r10    = (g_cf.target_arch == ARCH_X64 && ty_is_struct(ty));
                 c->param_offset = sig.param_offset;
                 c->body_param_offset = cf_save_body_params(pnames, nparams);
                 c->num_params  = nparams;

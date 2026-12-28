@@ -150,7 +150,7 @@ static bool is_ignored_option(const char *arg) {
          * stack protectors where it chooses. */
         "-ffreestanding", "-fno-builtin", "-fomit-frame-pointer",
         "-fno-stack-protector", "-fno-unwind-tables",
-        "-fno-asynchronous-unwind-tables", "-fasynchronous-unwind-tables", "-fno-ident", "-fno-omit-frame-pointer", "-foptimize-sibling-calls",
+        "-fno-asynchronous-unwind-tables", "-fasynchronous-unwind-tables", "-fno-ident", "-fno-omit-frame-pointer", "-foptimize-sibling-calls", "-fno-optimize-sibling-calls",
         "-fno-pic", "-fno-pie", "-fno-plt", "-fno-exceptions",
         "-fdata-sections", "-ffunction-sections",
         "-fno-data-sections", "-fno-function-sections",

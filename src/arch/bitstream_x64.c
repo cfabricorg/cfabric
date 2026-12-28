@@ -115,7 +115,7 @@ static uint32_t s_stage_base;      /* outgoing stack-arg extent (16-aligned): th
                                     * area sits above it so the two can never overlap */
 static uint32_t s_stage_fp_off;    /* FP part of the staging area */
 static uint32_t s_indirect_off;    /* slot for the indirect-call target, above staging */
-static uint8_t  s_saved_gprs[7];
+static uint8_t  s_saved_gprs[8];
 static int      s_n_int_saved;
 static uint32_t s_epi_lbl;
 static bool     s_win64;
@@ -1109,8 +1109,32 @@ static uint32_t s_cur_x64_core_idx;
 static bool     s_cur_x64_frameless;
 
 /* Emit a conflict-free SysV AMD64 call bundle from collected OP_ARG indices */
+/* Struct return through a caller buffer whose address travels in r10:
+ * the call node carries the buffer address wire in in2 and the callee's
+ * OP_RET copies the record there.  Detected per call kind: core callees
+ * carry the sret_r10 core flag, extern callees their declared return
+ * type, indirect calls the imm bit 28 the C synth sets on x86-64. */
+static bool x64_bundle_sret(const Node *cn) {
+    if (cn->in2 == WIRE_NONE) return false;
+    if (cn->op == OP_CORE_CALL) return g_cf.cores[cn->imm].sret_r10;
+    if (cn->op == OP_EXTERN_CALL) return ty_is_struct(g_cf.externs[cn->imm].ret_type);
+    if (cn->op == OP_CALL_IND) return (cn->imm & (int32_t)(1 << 28)) != 0;
+    return false;
+}
+
+static void x64_load_sret_r10(const Node *cn) {
+    int rd = load_xint(cn->in2, X_R10);
+    x_mov_rr(X_R10, rd);
+}
+
 static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uint32_t call_idx, bool is_bm) {
     Node *cn = &g_cf.nodes[call_idx];
+    bool bundle_sret = x64_bundle_sret(cn);
+    /* Load the sret buffer address into r10 before any argument moves:
+     * load_xint uses rax/rcx/rdx as scratch, so loading late would clobber
+     * argument registers that are already in place.  Nothing in the arg
+     * setup below touches r10, so the value survives to the call. */
+    if (bundle_sret) x64_load_sret_r10(cn);
 
     /* For indirect calls, save target fn ptr into [rsp + 144] before moving arguments */
     if (cn->op == OP_CALL_IND) {
@@ -1443,7 +1467,9 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
 
     bool rfp  = (cn->flags & FLAG_FLOAT) != 0;
     bool rf32 = (cn->flags & FLAG_F32) != 0;
-    if (cn->in2 != WIRE_NONE) {
+    if (bundle_sret) {
+        /* The record already sits in the caller's in2 buffer. */
+    } else if (cn->in2 != WIRE_NONE) {
         /* x87 `long double` result: the frontend passed a 16-byte slot and
          * the callee left the value in st(0). */
         int rd = load_xint(cn->in2, X_RAX);
@@ -1647,6 +1673,11 @@ static void emit_one_core_x64(IPCore *core) {
         s_saved_gprs[s_n_int_saved++] = X_RSI;
         s_saved_gprs[s_n_int_saved++] = X_RDI;
     }
+    /* Struct return via the r10 caller buffer: save r10 last so OP_RET can
+     * reload the buffer address from [rbp - 8*s_n_int_saved] after the body
+     * has had free use of r10 as scratch. */
+    bool sret_core = core->sret_r10;
+    if (sret_core) s_saved_gprs[s_n_int_saved++] = X_R10;
 
     int32_t cur = s_n_int_saved * 8;
     if (s_win64) {
@@ -1761,7 +1792,7 @@ static void emit_one_core_x64(IPCore *core) {
                 core->num_extra_flops, core->num_spills, core->local_mem_bytes, call_stage);
 
     bool frameless = (!core->has_calls && !has_any_tail && !has_large_block &&
-                      !has_x87_scratch &&
+                      !sret_core && !has_x87_scratch &&
                       !core->uses_va_start && !core->dynamic_stack &&
                       core->local_mem_bytes == 0 && core->num_spills == 0 &&
                       core->num_extra_flops == 0 && n_int_params <= 6 && core->num_params <= 8 &&
@@ -3295,7 +3326,21 @@ static void emit_one_core_x64(IPCore *core) {
                     ((g_cf.nodes[n->in0].flags & FLAG_FLOAT) != 0);
                 bool op_is_f32 = is_f32 ||
                     ((g_cf.nodes[n->in0].flags & FLAG_F32) != 0);
-                if (n->aux & ARG_QUAD) {
+                if (sret_core && !(n->aux & ARG_QUAD)) {
+                    /* Copy the record into the caller's r10 buffer (saved
+                     * last by the prologue) instead of returning the
+                     * address of this frame's own object. */
+                    int rn = load_xint(n->in0, X_RAX);
+                    x_mov_rr(X_RAX, rn);
+                    rex(true, X_R10, 0, X_RBP); eb(0x8B);
+                    modrm_mem(X_R10, X_RBP, -1, 0, -(int32_t)(s_n_int_saved * 8));
+                    x_mov_rr(X_RSI, X_RAX);
+                    x_mov_rr(X_RDI, X_R10);
+                    x_mov_ri64(X_RCX, cf_type_size(core->ret_type));
+                    eb(0xFC);             /* cld */
+                    eb(0xF3); eb(0xA4);   /* rep movsb */
+                    x_mov_rr(X_RAX, X_R10);
+                } else if (n->aux & ARG_QUAD) {
                     /* x87 extended result is returned in st(0). */
                     int rn = load_xint(n->in0, X_RAX);
                     x87_fldt(rn, 0);

@@ -1060,6 +1060,11 @@ typedef struct {
     uint8_t  has_tail_call;    /* Contains OP_CORE_TAIL: the frame layout must
                                 * survive a bare branch back to body_offset, so
                                 * the emitters give this core a real frame. */
+    bool     sret_r10;         /* x86-64 C frontend: struct return goes through
+                                * the caller buffer whose address arrives in
+                                * r10 (saved by the x64 backend prologue), so
+                                * OP_RET copies the result there instead of
+                                * returning the address of a dead frame temp. */
     uint8_t  is_static;
     uint8_t  py_export;         /* Frontend marks this as an exported entry point (py-ext). */
     bool     is_asm;           /* A standalone assembly label uses its literal object symbol name. */
