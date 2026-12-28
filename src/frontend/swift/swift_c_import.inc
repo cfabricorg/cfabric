@@ -1,6 +1,6 @@
 /* A SwiftPM C target exports public headers in Sources/Target/include.
- * Search only explicit -I roots. Recognize anonymous integer enums and void callback typedefs in
- * unconditional header text. Other C declarations do not create bindings. */
+ * Search only explicit -I roots. Recognize integer enums, fixed-width integer aliases and
+ * void callback typedefs in unconditional header text. */
 #include "policy.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -19,11 +19,37 @@ static int sw_c_take(const char **cursor, const char *token) {
     return 1;
 }
 
-/* Limit callbacks to register arguments on Darwin arm64 and x86-64.
- * Unsupported declarations must not leave a partial alias behind. */
-static void sw_c_callback(SwiftParser *p, const char *s, int line) {
+static void sw_c_alias(SwiftParser *p, const char *name, size_t len, int type, int line) {
+    int index = p->module_alias_count;
+    if (index == SW_MAX_MODULE_ALIASES) sw_die(line, "too many typealiases");
+    char *alias = p->module_alias_names[index];
+    memcpy(alias, name, len);
+    alias[len] = 0;
+    for (int i = 0; i < index; i++)
+        if (!strcmp(alias, p->module_alias_names[i])) sw_die(line, "duplicate typealias '%s'", alias);
+    p->module_alias_types[p->module_alias_count++] = type;
+}
+
+static void sw_c_typedef(SwiftParser *p, const char *s, int line) {
+    if (!sw_c_take(&s, "typedef")) return;
+    static const struct { const char *name; SwTKind kind; } integers[] = {
+        {"uint8_t", SW_T_UINT8}, {"int32_t", SW_T_INT32}, {"uint32_t", SW_T_UINT32},
+        {"int64_t", SW_T_INT64}, {"uint64_t", SW_T_UINT64},
+    };
+    for (unsigned i = 0; i < sizeof(integers) / sizeof(*integers); i++) {
+        if (!sw_c_take(&s, integers[i].name)) continue;
+        const char *name = s = sw_c_space(s);
+        if (!sw_is_id_start(*s)) return;
+        while (sw_is_id(*s)) s++;
+        size_t len = (size_t)(s - name);
+        if (len >= sizeof(p->module_alias_names[0]) || !sw_c_take(&s, ";")) return;
+        sw_c_alias(p, name, len, sw_type_intern(p, integers[i].kind, 0, 0), line);
+        return;
+    }
+    /* Limit callbacks to register arguments on Darwin arm64 and x86-64.
+     * Unsupported declarations must not leave a partial alias behind. */
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) ||
-        !sw_c_take(&s, "typedef") || !sw_c_take(&s, "void") ||
+        !sw_c_take(&s, "void") ||
         !sw_c_take(&s, "(") || !sw_c_take(&s, "*")) return;
     const char *name = s = sw_c_space(s);
     if (!sw_is_id_start(*s)) return;
@@ -48,16 +74,9 @@ static void sw_c_callback(SwiftParser *p, const char *s, int line) {
         if (sw_is_id_start(*s)) while (sw_is_id(*s)) s++;
     } while (sw_c_take(&s, ","));
     if (!sw_c_take(&s, ")") || !sw_c_take(&s, ";")) return;
-    int index = p->module_alias_count;
-    if (index == SW_MAX_MODULE_ALIASES) sw_die(line, "too many typealiases");
-    char *alias = p->module_alias_names[index];
-    memcpy(alias, name, len);
-    alias[len] = 0;
-    for (int i = 0; i < index; i++)
-        if (!strcmp(alias, p->module_alias_names[i])) sw_die(line, "duplicate typealias '%s'", alias);
     int params = sw_callback_parameters(p, args, count);
     int unit = sw_type_intern(p, SW_T_UNIT, 0, 0);
-    p->module_alias_types[p->module_alias_count++] = sw_type_intern(p, SW_T_C_CALLBACK, params, unit);
+    sw_c_alias(p, name, len, sw_type_intern(p, SW_T_C_CALLBACK, params, unit), line);
 }
 
 static void sw_c_header(SwiftParser *p, const char *path, int line) {
@@ -100,7 +119,7 @@ static void sw_c_header(SwiftParser *p, const char *path, int line) {
             } else if (depth == 1 && (!strncmp(directive, "else", 4) || !strncmp(directive, "elif", 4)))
                 guard = 0;
         } else if (depth == guard && !strncmp(s, "typedef", 7)) {
-            sw_c_callback(p, s, line);
+            sw_c_typedef(p, s, line);
         } else if (depth == guard && !strncmp(s, "enum", 4) && *sw_c_space(s + 4) == '{') {
             s = sw_c_space(sw_c_space(s + 4) + 1);
             int64_t value = 0;

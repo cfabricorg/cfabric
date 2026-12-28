@@ -5903,6 +5903,15 @@ int sw_native_decl(SwiftParser *p, int declare) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind != SW_ID) break;
+        /* All inputs in this compilation share import visibility. Reuse
+         * ordinary module resolution and still reject missing imports. */
+        if (!strcmp(look.t.text, "_exported") && !isolated && !dynamic && !observable) {
+            sw_next(&look);
+            if (look.t.kind != SW_ID || strcmp(look.t.text, "import"))
+                sw_die(look.t.line, "@_exported requires an import");
+            p->lex = look;
+            break;
+        }
         if (!strcmp(look.t.text, "MainActor") && !isolated) isolated = 1;
         else if (!strcmp(look.t.text, "dynamicMemberLookup") && !dynamic) dynamic = 1;
         else if (!strcmp(look.t.text, "Observable") && !observable && p->imports_observation)

@@ -282,7 +282,10 @@ the process environment as a Swift dictionary. Each snapshot consumes
 space in the bounded field arena. Class-bound protocol values retain
 managed class instances through upcasts and optional storage.
 
-A SwiftPM C header under an explicit include root can declare a
+A SwiftPM C header under an explicit include root can declare anonymous
+integer enums and aliases of `uint8_t`, `int32_t`, `uint32_t`, `int64_t` and
+`uint64_t`. An `@_exported import` resolves the same bindings as an ordinary
+import in the shared compilation unit. Darwin also accepts a
 `typedef void (*Callback)(...)` with one to six parameters of type
 `int`, `int32_t`, `uint32_t`, `void *` or `const void *`. Static
 noncapturing closures use one native argument per nullable raw pointer.
