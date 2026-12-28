@@ -16848,8 +16848,9 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
         cf_str_eq(flag, CF_STR_LIT("mingw")) || cf_str_eq(flag, CF_STR_LIT("mips64le")) ||
         cf_str_eq(flag, CF_STR_LIT("ppc64le")) || cf_str_eq(flag, CF_STR_LIT("loongarch64")) ||
-        cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
-        cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc"))) return false;
+        cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc"))) return false;
+    if (cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")))
+        return cf_str_eq(flag, CF_STR_LIT(V_HOST_CC));
     if (cf_str_eq(flag, CF_STR_LIT("i386"))) return cf_target_dos32();
     if (cf_str_eq(flag, CF_STR_LIT("x32"))) return cf_target_ilp32() || g_cf.target_arch == ARCH_WASM;
     if (cf_str_eq(flag, CF_STR_LIT("x64"))) return !cf_target_ilp32() && g_cf.target_arch != ARCH_WASM;
