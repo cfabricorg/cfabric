@@ -885,13 +885,21 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
         sw_expect_sym(p, ".");
         sw_expect_word(p, "utf8");
     }
-    if (data && !text && sw_accept_sym(p, ",")) {
+    if (!text && sw_accept_sym(p, ",")) {
         sw_foundation_label(p, "options");
-        int list = sw_accept_sym(p, "[");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "atomic");
+        int list = sw_accept_sym(p, "["), flags = 0;
+        while (!list || strcmp(p->lex.t.text, "]")) {
+            sw_expect_sym(p, ".");
+            if (data && !strcmp(p->lex.t.text, "atomic")) flags |= 1;
+            else if (!data && !strcmp(p->lex.t.text, "mappedIfSafe")) flags |= 1;
+            else if (!data && !strcmp(p->lex.t.text, "uncached")) flags |= 2;
+            else if (!data && !strcmp(p->lex.t.text, "alwaysMapped")) flags |= 8;
+            else sw_die(line, "unsupported Data file option");
+            sw_next(&p->lex);
+            if (!list || !sw_accept_sym(p, ",")) break;
+        }
         if (list) sw_expect_sym(p, "]");
-        options = sw_const(1);
+        options = sw_const(flags);
     }
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
