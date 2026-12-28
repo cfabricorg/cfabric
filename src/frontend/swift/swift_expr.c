@@ -5234,7 +5234,10 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwEnum *en = !strcmp(tok.text, "CodingKeys") ? sw_coding_keys(p, &tok) : NULL;
-            if (!en) en = sw_enum_find(p, tok.text);
+            if (!en) {
+                int type = sw_named_type(p, tok.text);
+                if (sw_is_enum(p, type)) en = &p->enums[p->types[type].ref];
+            }
             if (en && en->initializers) {
                 SwLexer args = p->lex;
                 sw_next(&args);
