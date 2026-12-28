@@ -149,6 +149,7 @@ typedef struct {
     CfPkgTomlValue *root;
     CfPkgTomlError *error;
     int failed;
+    int decimals;
     int forbid_newlines;
     int depth;
 } Parser;
@@ -943,7 +944,47 @@ static int scan_digits(Parser *p, int base, uint64_t limit, uint64_t *value,
     return 0;
 }
 
+static int decimal_digits(Parser *p) {
+    if (digit_value(parser_peek(p), 10) < 0) return 0;
+    do {
+        parser_advance(p);
+        if (parser_peek(p) == '_') {
+            parser_advance(p);
+            if (digit_value(parser_peek(p), 10) < 0) return 0;
+        }
+    } while (digit_value(parser_peek(p), 10) >= 0);
+    return 1;
+}
+
+static CfPkgTomlValue *parse_decimal(Parser *p, size_t start, int line, int column) {
+    if (parser_peek(p) == '.') {
+        parser_advance(p);
+        if (!decimal_digits(p)) goto invalid;
+    }
+    if (parser_peek(p) == 'e' || parser_peek(p) == 'E') {
+        parser_advance(p);
+        if (parser_peek(p) == '+' || parser_peek(p) == '-') parser_advance(p);
+        if (!decimal_digits(p)) goto invalid;
+    }
+    char text[128], *end;
+    if (p->pos - start >= sizeof(text)) goto invalid;
+    size_t n = 0;
+    for (size_t i = start; i < p->pos; i++)
+        if (p->src[i] != '_') text[n++] = p->src[i];
+    text[n] = 0;
+    double x = strtod(text, &end);
+    if (*end || x > 1.7976931348623157e308 || x < -1.7976931348623157e308) goto invalid;
+    CfPkgTomlValue *v = value_new(CFPKG_TOML_FLOAT, line, column);
+    if (!v) parser_oom(p);
+    else v->as.real = x;
+    return v;
+invalid:
+    parser_error(p, line, column, "invalid or out-of-range decimal");
+    return NULL;
+}
+
 static CfPkgTomlValue *parse_integer(Parser *p) {
+    size_t start = p->pos;
     int line = p->line;
     int column = p->column;
     int negative = 0;
@@ -1004,6 +1045,7 @@ static CfPkgTomlValue *parse_integer(Parser *p) {
     }
     int next = parser_peek(p);
     if (next == '.' || next == 'e' || next == 'E') {
+        if (p->decimals) return parse_decimal(p, start, line, column);
         parser_error(p, line, column, "floating-point values are not supported");
         return NULL;
     }
@@ -1305,12 +1347,13 @@ static int finish_statement_line(Parser *p) {
     return 0;
 }
 
-int cfpkg_toml_parse(const char *source, size_t length, CfPkgTomlValue **out,
-                     CfPkgTomlError *error) {
+static int parse_document(const char *source, size_t length, CfPkgTomlValue **out,
+                          CfPkgTomlError *error, int decimals) {
     if (error) memset(error, 0, sizeof(*error));
     if (!source || !out) return -1;
     Parser p;
     memset(&p, 0, sizeof(p));
+    p.decimals = decimals;
     p.src = source;
     p.length = length;
     p.pos = 0;
@@ -1345,6 +1388,16 @@ int cfpkg_toml_parse(const char *source, size_t length, CfPkgTomlValue **out,
 /* ------------------------------------------------------------------ */
 /* Construction API                                                    */
 /* ------------------------------------------------------------------ */
+
+int cfpkg_toml_parse(const char *source, size_t length, CfPkgTomlValue **out,
+                     CfPkgTomlError *error) {
+    return parse_document(source, length, out, error, 0);
+}
+
+int cfpkg_toml_parse_config(const char *source, size_t length, CfPkgTomlValue **out,
+                            CfPkgTomlError *error) {
+    return parse_document(source, length, out, error, 1);
+}
 
 CfPkgTomlValue *cfpkg_toml_new_table(void) {
     return value_new(CFPKG_TOML_TABLE, 1, 1);
@@ -1572,6 +1625,13 @@ static void write_inline_value(CfPkgTomlWriter *w, const CfPkgTomlValue *value) 
         char buffer[32];
         snprintf(buffer, sizeof(buffer), "%" PRId64, value->as.integer);
         w_puts(w, buffer);
+        return;
+    }
+    case CFPKG_TOML_FLOAT: {
+        char buffer[48];
+        snprintf(buffer, sizeof(buffer), "%.17g", value->as.real);
+        w_puts(w, buffer);
+        if (!strpbrk(buffer, ".eE")) w_puts(w, ".0");
         return;
     }
     case CFPKG_TOML_BOOL:

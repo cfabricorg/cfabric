@@ -14,7 +14,8 @@ typedef enum {
     CFPKG_TOML_ARRAY,
     CFPKG_TOML_STRING,
     CFPKG_TOML_INTEGER,
-    CFPKG_TOML_BOOL
+    CFPKG_TOML_BOOL,
+    CFPKG_TOML_FLOAT
 } CfPkgTomlKind;
 
 typedef struct CfPkgTomlValue CfPkgTomlValue;
@@ -65,6 +66,7 @@ struct CfPkgTomlValue {
         } string;
         int64_t integer;
         int boolean;
+        double real;
     } as;
 };
 
@@ -73,6 +75,9 @@ struct CfPkgTomlValue {
  * *out unchanged. The parser allocates everything with malloc/free. */
 int cfpkg_toml_parse(const char *source, size_t length, CfPkgTomlValue **out,
                      CfPkgTomlError *error);
+/* Application configs can also opt into finite decimal values. */
+int cfpkg_toml_parse_config(const char *source, size_t length, CfPkgTomlValue **out,
+                            CfPkgTomlError *error);
 void cfpkg_toml_free(CfPkgTomlValue *value);
 
 /* Construction helpers for manifests, importers and tests. */
