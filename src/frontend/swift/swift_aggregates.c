@@ -348,8 +348,25 @@ SwVal sw_data_concat(SwiftParser *p, SwVal v, SwVal item, int line) {
 SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
     if (!sw_mutable_receiver(p, v)) sw_die(line, "Data.append requires mutable storage");
     sw_expect_sym(p, "(");
+    int contents = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "contentsOf");
+    if (contents) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+    }
     SwVal item = sw_expr(p, 1);
     sw_expect_sym(p, ")");
+    if (contents && item.type != v.type) {
+        if (item.type < 0 || (p->types[item.type].kind != SW_T_VALUE_ARRAY &&
+            p->types[item.type].kind != SW_T_VALUE_SLICE) ||
+            p->types[p->types[item.type].inner].kind != SW_T_UINT8)
+            sw_die(line, "Data.append(contentsOf:) expects a byte sequence");
+        if (item.n == 3) {
+            item.w[0] = sw_array_elem_addr(p, item.w[0], item.w[2], line);
+            item.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, item.w[1], item.w[2], WIRE_NONE, 0);
+        }
+        item.type = v.type;
+        item.n = 2;
+    }
     int byte = item.type == SW_TYPE_INT && item.integer_literal;
     long long n;
     if (byte && (!sw_const_eval(item.w[0], &n, 0) || n < 0 || n > 255))
