@@ -3475,6 +3475,21 @@ SwVal sw_cocoa_error_code(SwiftParser *p, int line) {
     sw_die(line, "unknown CocoaError code '%s'", p->lex.t.text);
 }
 
+int sw_float_property(const SwVal *v, const char *field, SwVal *out) {
+    if ((v->type == SW_TYPE_DOUBLE || v->type == SW_TYPE_FLOAT) &&
+        (!strcmp(field, "isFinite") || !strcmp(field, "isInfinite") || !strcmp(field, "isNaN"))) {
+        /* Float is transported as an exactly widened Double. Clearing the
+         * sign orders finite magnitudes below infinity and NaNs above it. */
+        uint16_t magnitude = sw_node(OP_AND, FLAG_PURE, 0, v->w[0], sw_const(INT64_MAX), WIRE_NONE, 0);
+        int cc = !strcmp(field, "isFinite") ? CC_LT : !strcmp(field, "isNaN") ? CC_GT : CC_EQ;
+        uint16_t bit = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, magnitude,
+                               sw_const(INT64_C(0x7ff0000000000000)), WIRE_NONE, 0);
+        *out = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {bit}};
+        return 1;
+    }
+    return 0;
+}
+
 static SwVal sw_float_constant(SwiftParser *p, int type, int line) {
     sw_expect_sym(p, ".");
     int64_t bits = INT64_C(0x7ff0000000000000);
@@ -7692,17 +7707,7 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = sw_rounded(p, v, line);
             continue;
         }
-        if ((v.type == SW_TYPE_DOUBLE || v.type == SW_TYPE_FLOAT) &&
-            (!strcmp(field, "isFinite") || !strcmp(field, "isInfinite") || !strcmp(field, "isNaN"))) {
-            /* Float is transported as an exactly widened Double. Clearing the
-             * sign orders finite magnitudes below infinity and NaNs above it. */
-            uint16_t magnitude = sw_node(OP_AND, FLAG_PURE, 0, v.w[0], sw_const(INT64_MAX), WIRE_NONE, 0);
-            int cc = !strcmp(field, "isFinite") ? CC_LT : !strcmp(field, "isNaN") ? CC_GT : CC_EQ;
-            uint16_t bit = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, magnitude,
-                                   sw_const(INT64_C(0x7ff0000000000000)), WIRE_NONE, 0);
-            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {bit}};
-            continue;
-        }
+        if (sw_float_property(&v, field, &v)) continue;
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE_INTERVAL) {
             SwVal start = {.type = SW_TYPE_DOUBLE, .n = 1, .w = {v.w[0]}};
             SwVal duration = {.type = SW_TYPE_DOUBLE, .n = 1, .w = {v.w[1]}};

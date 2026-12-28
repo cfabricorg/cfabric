@@ -906,6 +906,7 @@ int sw_type_has_param(SwiftParser *p, int type);
 SwVal sw_optional_none(SwiftParser *p, int want, int line);
 SwVal sw_dot_none_value(SwiftParser *p, int want, int line);
 SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line);
+int sw_float_property(const SwVal *v, const char *field, SwVal *out);
 SwVal sw_float_convert(SwiftParser *p, SwVal value, int type, int line);
 uint16_t sw_double_bits(SwiftParser *p, uint16_t wire, int to_float);
 SwVal sw_exact_integer(SwiftParser *p, SwVal v, SwTKind kind, int line);

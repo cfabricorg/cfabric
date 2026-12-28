@@ -2008,6 +2008,7 @@ static SwVal sw_project_component(SwiftParser *p, SwVal item, int line) {
     sw_expect_sym(p, ".");
     SwToken member = p->lex.t;
     sw_next(&p->lex);
+    if (sw_float_property(&item, member.text, &value)) return value;
     if ((sw_is_string(p, elem) || p->types[elem].kind == SW_T_SUBSTRING) &&
         !strcmp(member.text, "count")) {
         value = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_utf8_length(p, item, 0, line)}};
