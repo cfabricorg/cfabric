@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include "cfabric_ir.h"
 #include "frontend/frontend.h"
 #include "ir/rt_caps.h"
@@ -98,23 +99,32 @@ void mb_emit_hls_fixedpoint_helpers(MicroBuf *b) {
 }
 
 const char *micro_map_scalar_type(const char *t, size_t n, const char *fallback) {
-    if (n == 2 && strncmp(t, "i8", 2) == 0) return "int8_t";
-    if (n == 2 && strncmp(t, "u8", 2) == 0) return "uint8_t";
-    if (n == 3 && strncmp(t, "i16", 3) == 0) return "int16_t";
-    if (n == 3 && strncmp(t, "u16", 3) == 0) return "uint16_t";
-    if (n == 3 && strncmp(t, "i32", 3) == 0) return "int32_t";
-    if (n == 3 && strncmp(t, "u32", 3) == 0) return "uint32_t";
-    if (n == 3 && strncmp(t, "i64", 3) == 0) return "int64_t";
-    if (n == 3 && strncmp(t, "u64", 3) == 0) return "uint64_t";
-    if (n == 5 && strncmp(t, "usize", 5) == 0) return "size_t";
-    if (n == 5 && strncmp(t, "isize", 5) == 0) return "int64_t";
-    if (n == 3 && strncmp(t, "f32", 3) == 0) return "float";
-    if (n == 3 && strncmp(t, "f64", 3) == 0) return "double";
-    if (n == 5 && strncmp(t, "float", 5) == 0) return "double";
-    if (n == 4 && strncmp(t, "bool", 4) == 0) return "bool";
-    if (n == 3 && strncmp(t, "int", 3) == 0) return "int64_t";
-    if (n == 4 && strncmp(t, "uint", 4) == 0) return "uint64_t";
-    if (n == 4 && strncmp(t, "void", 4) == 0) return "void";
+    static const struct {
+        CfStr name;
+        const char *c_type;
+    } k_scalar_types[] = {
+        { CF_STR_INIT("i8"),    "int8_t" },
+        { CF_STR_INIT("u8"),    "uint8_t" },
+        { CF_STR_INIT("i16"),   "int16_t" },
+        { CF_STR_INIT("u16"),   "uint16_t" },
+        { CF_STR_INIT("i32"),   "int32_t" },
+        { CF_STR_INIT("u32"),   "uint32_t" },
+        { CF_STR_INIT("i64"),   "int64_t" },
+        { CF_STR_INIT("u64"),   "uint64_t" },
+        { CF_STR_INIT("usize"), "size_t" },
+        { CF_STR_INIT("isize"), "int64_t" },
+        { CF_STR_INIT("f32"),   "float" },
+        { CF_STR_INIT("f64"),   "double" },
+        { CF_STR_INIT("float"), "double" },
+        { CF_STR_INIT("bool"),  "bool" },
+        { CF_STR_INIT("int"),   "int64_t" },
+        { CF_STR_INIT("uint"),  "uint64_t" },
+        { CF_STR_INIT("void"),  "void" },
+    };
+    CfStr s = cf_str(t, n);
+    for (size_t i = 0; i < sizeof(k_scalar_types) / sizeof(k_scalar_types[0]); i++) {
+        if (cf_str_eq(s, k_scalar_types[i].name)) return k_scalar_types[i].c_type;
+    }
     return fallback;
 }
 
@@ -136,14 +146,14 @@ void micro_emit_hls_directive(MicroBuf *out, const char *attr, size_t len) {
         }
     }
 
-    if ((kwlen == 2 && strncmp(kw, "hw", 2) == 0) ||
-        (kwlen == 6 && strncmp(kw, "kernel", 6) == 0)) {
+    if (CF_STR_EQ_LIT(kw, kwlen, "hw") ||
+        CF_STR_EQ_LIT(kw, kwlen, "kernel")) {
         mb_puts(out, "#pragma cf hls kernel\n");
-    } else if (kwlen == 6 && strncmp(kw, "stream", 6) == 0) {
+    } else if (CF_STR_EQ_LIT(kw, kwlen, "stream")) {
         mb_puts(out, "#pragma cf hls stream\n");
-    } else if (kwlen == 8 && strncmp(kw, "pipeline", 8) == 0) {
+    } else if (CF_STR_EQ_LIT(kw, kwlen, "pipeline")) {
         mb_printf(out, "#pragma cf hls pipeline %d\n", has_val && val > 0 ? val : 1);
-    } else if (kwlen == 6 && strncmp(kw, "unroll", 6) == 0) {
+    } else if (CF_STR_EQ_LIT(kw, kwlen, "unroll")) {
         mb_printf(out, "#pragma cf hls unroll %d\n", has_val && val > 1 ? val : 2);
     }
 }

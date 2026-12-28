@@ -1,4 +1,5 @@
 #include "frontend.h"
+#include "cf_str.h"
 #if CF_FRONTEND_CHAPEL
 #include "chapel/chapel.h"
 ChapelOptions chapel_options;
@@ -87,17 +88,17 @@ int qasm_runtime_groups(void) { return 0; }
 
 CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
 #if CF_LEGACY_MICRO
-    if (!strncmp(argv[*index], "--dynamo-run=", 13)) {
+    if (CF_CSTR_PREFIX(argv[*index], "--dynamo-run=")) {
         extern const char *cf_dynamo_select;
         cf_dynamo_select = argv[*index] + 13;
         return CF_FRONTEND_HANDLED;
     }
-    if (!strncmp(argv[*index], "--dynamo-graph=", 15)) {
+    if (CF_CSTR_PREFIX(argv[*index], "--dynamo-graph=")) {
         extern const char *cf_dynamo_graph;
         cf_dynamo_graph = argv[*index] + 15;
         return CF_FRONTEND_HANDLED;
     }
-    if (!strncmp(argv[*index], "--dynamo-sector=", 16)) {
+    if (CF_CSTR_PREFIX(argv[*index], "--dynamo-sector=")) {
         extern const char *cf_dynamo_sector;
         cf_dynamo_sector = argv[*index] + 16;
         return CF_FRONTEND_HANDLED;
@@ -116,7 +117,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
     }
 #endif
 #if CF_FRONTEND_V
-    if (!strncmp(argv[*index], "--v-cc=", 7)) {
+    if (CF_CSTR_PREFIX(argv[*index], "--v-cc=")) {
         const char *driver = argv[*index] + 7;
         if (!strcmp(driver, "cc")) v_c_compiler = NULL;
 #if CF_FRONTEND_C

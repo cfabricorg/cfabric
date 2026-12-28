@@ -1,4 +1,5 @@
 #include "vala.h"
+#include "cf_str.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -222,7 +223,7 @@ static const char *lex_tokens(VUnit *unit, const char *source, int *current_line
             s = lex_template(unit, s + 2, &line, nesting);
             continue;
         }
-        if (!strncmp(s, "\"\"\"", 3)) {
+        if (CF_CSTR_PREFIX(s, "\"\"\"")) {
             s = lex_verbatim(unit, s + 3, &line);
             continue;
         }

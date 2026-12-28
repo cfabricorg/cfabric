@@ -1,4 +1,5 @@
 #include "frontend/frontend.h"
+#include "cf_str.h"
 #include "policy.h"
 #include "cfabric_ir.h"
 #include "cf_vec.h"
@@ -464,7 +465,7 @@ static void read_project_manifest(VProgram *program) {
     if (!source) cf_die(0, "V: cannot read module manifest '%s'", manifest);
     const char *previous = g_cf.diagnostic_file;
     g_cf.diagnostic_file = manifest;
-    if (!strncmp(source, "#V Project#", 11)) source += 11;
+    if (CF_CSTR_PREFIX(source, "#V Project#")) source += 11;
     VLexer lex = {.next = source, .token.line = 1};
     v_advance(&lex);
     /* A project can mark its root without declaring package metadata. */
@@ -1244,7 +1245,7 @@ void v_load_program(VProgram *program, const char *path, const char *source,
      * so on. Any of them owns the sibling sources of its module. */
     const char *base = strrchr(canonical, '/');
     base = base ? base + 1 : canonical;
-    bool main_file = path && !strncmp(base, "main", 4) && (base[4] == '.' || base[4] == '_');
+    bool main_file = path && CF_CSTR_PREFIX(base, "main") && (base[4] == '.' || base[4] == '_');
     if (path && !grouped) parent(canonical);
     find_project_root(program->root, canonical);
     program->module_count = 1;

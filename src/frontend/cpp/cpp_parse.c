@@ -1,5 +1,6 @@
 /* C++ parser: token stream (with rewindable lookahead) -> AST (CppTU). */
 #include "cpp.h"
+#include "cf_str.h"
 
 /* ---- arena ---- */
 typedef struct CppBlock {
@@ -1203,7 +1204,7 @@ static CppExpr *parse_primary(void) {
                     (tpl_defining_proto >= 0 &&
                      struct_find_scoped(name) == tpl_defining_proto) ||
                     tpl_arg_depth == 0 ||
-                    !strncmp(name, "is_", 3) || !strncmp(name, "has_", 4);
+                    CF_CSTR_PREFIX(name, "is_") || CF_CSTR_PREFIX(name, "has_");
                 if (tpl_name_is_value_param(name) &&
                     cpp_find_class_template(name) < 0 &&
                     !trait_name_is_builtin(name) &&
@@ -1401,7 +1402,7 @@ static CppExpr *parse_primary(void) {
                         if (!can_scope3 && tpl_defining_proto >= 0 &&
                             struct_find_scoped(lseg3) == tpl_defining_proto) can_scope3 = true;
                         if (!can_scope3 && tpl_arg_depth == 0) can_scope3 = true;
-                        if (!can_scope3 && (!strncmp(lseg3, "is_", 3) || !strncmp(lseg3, "has_", 4))) can_scope3 = true;
+                        if (!can_scope3 && (CF_CSTR_PREFIX(lseg3, "is_") || CF_CSTR_PREFIX(lseg3, "has_"))) can_scope3 = true;
                         if (tpl_name_is_value_param(full) &&
                             cpp_find_class_template(full) < 0 &&
                             !trait_name_is_builtin(lseg3) &&
@@ -6833,7 +6834,7 @@ static bool try_resolve_dt_simple(CppType *t) {
         if (e->kind != CE_IDENT && e->kind != CE_SCOPE_IDENT) return false;
         CppGlobal *gfound = NULL;
         if (strstr(e->name, "::")) {
-            const char *name = !strncmp(e->name, "::", 2) ? e->name + 2 : e->name;
+            const char *name = CF_CSTR_PREFIX(e->name, "::") ? e->name + 2 : e->name;
             for (int i = 0; i < P->nglobal && !gfound; i++) {
                 CppGlobal *g = &P->globals[i];
                 if (cpp_name_matches(name, g->ns, g->name)) gfound = g;
@@ -7681,7 +7682,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 if (at_idx9 >= 0 && !strcmp(P->templates[at_idx9].name, "allocator_traits") &&
                     (!strcmp(mem9, "pointer") || !strcmp(mem9, "difference_type") ||
                      !strcmp(mem9, "is_always_equal") || !strcmp(mem9, "value_type") ||
-                     !strncmp(mem9, "propagate_on_container_", 23))) {
+                     CF_CSTR_PREFIX(mem9, "propagate_on_container_"))) {
                     CppType alloc9 = bs9->ntpl_args > 0 ? bs9->tpl_args[0]
                                                        : cpp_type_scalar(TY_VOID);
                     CppType result9;
@@ -7749,7 +7750,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     } else if (!have9) {
                         bool empty9 = alloc9.struct_id >= 0 &&
                                       P->structs[alloc9.struct_id].nfields == 0;
-                        const char *want9 = (!strncmp(mem9, "propagate_on_container_", 23) || !empty9)
+                        const char *want9 = (CF_CSTR_PREFIX(mem9, "propagate_on_container_") || !empty9)
                                                 ? "false_type" : "true_type";
                         CppTypedef *tt9 = typedef_find_qname(want9);
                         if (!tt9) {
@@ -7865,7 +7866,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         (!strcmp(mem9, "pointer") || !strcmp(mem9, "difference_type") ||
                          !strcmp(mem9, "is_always_equal") || !strcmp(mem9, "value_type") ||
                          !strcmp(mem9, "allocator_type") || !strcmp(mem9, "size_type") ||
-                         !strncmp(mem9, "propagate_on_container_", 23))) {
+                         CF_CSTR_PREFIX(mem9, "propagate_on_container_"))) {
                         CppType alloc9 = bs9->ntpl_args > 0 ? bs9->tpl_args[0]
                                                            : cpp_type_scalar(TY_VOID);
                         CppType result9;
@@ -7958,7 +7959,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         } else if (!have9) {
                             bool empty9 = alloc9.struct_id >= 0 &&
                                           P->structs[alloc9.struct_id].nfields == 0;
-                            const char *want9 = (!strncmp(mem9, "propagate_on_container_", 23) || !empty9)
+                            const char *want9 = (CF_CSTR_PREFIX(mem9, "propagate_on_container_") || !empty9)
                                                     ? "false_type" : "true_type";
                             CppTypedef *tt9 = typedef_find_qname(want9);
                             if (!tt9) {
@@ -8759,7 +8760,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if ((!strncmp(sub, "codecvt", 7)) && cur()->kind == TOP_LT && !have_type) {
+            if ((CF_CSTR_PREFIX(sub, "codecvt")) && cur()->kind == TOP_LT && !have_type) {
                 /* codecvt<...> / codecvt_utf8<Elem> etc: identity facet */
                 char dn2[160];
                 snprintf(dn2, sizeof(dn2), "%s", sub);
@@ -9328,7 +9329,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if (is_stl && !strncmp(w, "codecvt", 7) && tok_at(1)->kind == TOP_LT && !have_type) {
+            if (is_stl && CF_CSTR_PREFIX(w, "codecvt") && tok_at(1)->kind == TOP_LT && !have_type) {
                 char dn2[160];
                 cf_str_copy(dn2, sizeof(dn2), w);
                 advance();

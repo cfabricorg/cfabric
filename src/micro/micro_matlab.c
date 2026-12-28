@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -36,13 +37,13 @@ void micro_matlab_to_c(const char *src, MicroBuf *out) {
             mb_puts(out, "    }\n");
         } else if (strcmp(lbuf, "else") == 0) {
             mb_puts(out, "    } else {\n");
-        } else if (strncmp(lbuf, "elseif ", 7) == 0) {
+        } else if (CF_CSTR_PREFIX(lbuf, "elseif ")) {
             mb_printf(out, "    } else if (%s) {\n", lbuf + 7);
-        } else if (strncmp(lbuf, "if ", 3) == 0) {
+        } else if (CF_CSTR_PREFIX(lbuf, "if ")) {
             mb_printf(out, "    if (%s) {\n", lbuf + 3);
-        } else if (strncmp(lbuf, "while ", 6) == 0) {
+        } else if (CF_CSTR_PREFIX(lbuf, "while ")) {
             mb_printf(out, "    while (%s) {\n", lbuf + 6);
-        } else if (strncmp(lbuf, "for ", 4) == 0) {
+        } else if (CF_CSTR_PREFIX(lbuf, "for ")) {
             const char *eq = strchr(lbuf + 4, '=');
             const char *colon = eq ? strchr(eq + 1, ':') : NULL;
             if (eq && colon) {
@@ -60,7 +61,7 @@ void micro_matlab_to_c(const char *src, MicroBuf *out) {
                           end,
                           (int)(vend - var), var);
             }
-        } else if (strncmp(lbuf, "disp(", 5) == 0 && lbuf[clen - 1] == ')') {
+        } else if (CF_CSTR_PREFIX(lbuf, "disp(") && lbuf[clen - 1] == ')') {
             mb_printf(out, "    printf(\"%%lld\\n\", (long long)(%.*s));\n", (int)(clen - 6), lbuf + 5);
         } else {
             const char *eq = strchr(lbuf, '=');

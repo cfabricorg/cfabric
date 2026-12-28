@@ -10,6 +10,7 @@
 #define _XOPEN_SOURCE 700
 #endif
 #include "cfperl.h"
+#include "cf_str.h"
 #include "diag.h"
 #include "module_path.h"
 #include "policy.h"
@@ -373,7 +374,7 @@ static MplExpr *mpl_string_expr(MplLex *lex) {
             var->text = cf_str(id, 1 + (size_t)(p - name));
             p++;
         } else var->text = cf_str_between(dollar, p);
-        if (!braced && end - p >= 3 && !memcmp(p, "->{", 3)) {
+        if (!braced && CF_STR_PREFIX_LIT(p, (size_t)(end - p), "->{")) {
             p += 3;
             const char *key = p;
             while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;

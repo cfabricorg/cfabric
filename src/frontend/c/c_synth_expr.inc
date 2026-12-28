@@ -3724,7 +3724,7 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     if (cf_str_eq(name, CF_STR_LIT("__builtin_sub_overflow_p"))) return synth_overflow_builtin(OVERFLOW_SUB, line, true);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_mul_overflow_p"))) return synth_overflow_builtin(OVERFLOW_MUL, line, true);
 
-    if (name.len > 18 && !memcmp(name.ptr, "__builtin_ptrauth_", 18)) return synth_ptrauth_builtin(name, line);
+    if (CF_STR_PREFIX_GT_LIT(name.ptr, name.len, "__builtin_ptrauth_")) return synth_ptrauth_builtin(name, line);
 
     if (cf_str_eq(name, CF_STR_LIT("va_start")) || cf_str_eq(name, CF_STR_LIT("va_arg")) ||
         cf_str_eq(name, CF_STR_LIT("va_end")) || cf_str_eq(name, CF_STR_LIT("va_copy")))

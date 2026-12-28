@@ -1,5 +1,6 @@
 /* C++ lowering: CppTU AST -> netlist IR (direct, per docs/cpp.md). */
 #include "cpp.h"
+#include "cf_str.h"
 #include "frontend/diag.h"
 
 #include <stdarg.h>
@@ -949,8 +950,8 @@ static bool resolve_type_text(const char *text_in, CppType *out) {
         } else break;
         while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) s[--len] = '\0';
     }
-    while (!strncmp(s, "const ", 6) || !strncmp(s, "volatile ", 9)) {
-        s += !strncmp(s, "const ", 6) ? 6 : 9;
+    while (CF_CSTR_PREFIX(s, "const ") || CF_CSTR_PREFIX(s, "volatile ")) {
+        s += CF_CSTR_PREFIX(s, "const ") ? 6 : 9;
         while (*s == ' ' || *s == '\t') s++;
     }
     CppType base;
@@ -1700,7 +1701,7 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
         (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT)) {
         /* member of a constexpr object (tracked at its declaration) */
         const char *mn = e->name;
-        if (!strncmp(mn, "->", 2)) mn += 2;
+        if (CF_CSTR_PREFIX(mn, "->")) mn += 2;
         else if (mn[0] == '.') mn += 1;
         CppVar *v = var_lookup_scoped(e->a->name);
         if (v && v->type.struct_id >= 0 && v->type.ptr == 0) {
@@ -8999,7 +9000,7 @@ static CppFunction *try_member_template(int sid, const char *mname, CppType *arg
                         argt[i].struct_id >= 0 && argt[i].ptr == 0 && !argt[i].is_ref) {
                         /* captureless lambda converts to a function pointer */
                         CppStruct *as9 = &TU->structs[argt[i].struct_id];
-                        if (!strncmp(as9->name, "__cf_lambda_", 12) && as9->nfields == 0)
+                        if (CF_CSTR_PREFIX(as9->name, "__cf_lambda_") && as9->nfields == 0)
                             ok = true;
                     }
                 }
@@ -14745,7 +14746,7 @@ static CppValue lower_call(CppExpr *e) {
                 if (!strcmp(TU->fns[i].name, "quoted") && TU->fns[i].defined)
                     user_quoted = true;
         if (!strcmp(qlast, "quoted") && !user_quoted &&
-            (!strstr(nm, "::") || !strncmp(nm, "std::", 5))) {
+            (!strstr(nm, "::") || CF_CSTR_PREFIX(nm, "std::"))) {
             /* std::quoted proxy construction */
             CppType i64t = cpp_type_scalar(TY_I64);
             CppType pt = cpp_type_scalar(TY_VOID);
@@ -14792,7 +14793,7 @@ static CppValue lower_call(CppExpr *e) {
         const char *ql = nmq;
         for (const char *q = nmq; *q; q++)
             if (q[0] == ':' && q[1] == ':') ql = q + 2;
-        bool std_ok = !strstr(nmq, "::") || !strncmp(nmq, "std::", 5);
+        bool std_ok = !strstr(nmq, "::") || CF_CSTR_PREFIX(nmq, "std::");
         if (std_ok && (!strcmp(ql, "make_error_code") || !strcmp(ql, "make_error_condition")) && e->nargs == 1) {
             /* future_errc overloads (enum-typed overloads collapse to
              * int in this frontend, so route by the enumerator name) */
@@ -15109,7 +15110,7 @@ static CppValue lower_call(CppExpr *e) {
             return make_value(saddr9, stt9);
         }
         if (std_ok && e->nargs >= 3 &&
-            (!strncmp(ql, "atomic_compare_exchange", 23))) {
+            (CF_CSTR_PREFIX(ql, "atomic_compare_exchange"))) {
             /* atomic_compare_exchange_weak[explicit](shared_ptr<T>* p,
              * shared_ptr<T>* expected, shared_ptr<T> desired[, orders]) */
             CppValue pv9 = lower_expr(e->args[0]);
@@ -16655,7 +16656,7 @@ static CppValue lower_call(CppExpr *e) {
         CppValue pv0 = lower_expr(callee);
         noemit = saved_noemit8;
         if (pv0.type.struct_id >= 0 && pv0.type.ptr == 0 && pv0.type.ndims == 0 &&
-            !strncmp(TU->structs[pv0.type.struct_id].name, "__cf_lambda_", 12)) {
+            CF_CSTR_PREFIX(TU->structs[pv0.type.struct_id].name, "__cf_lambda_")) {
             int sid9 = pv0.type.struct_id;
             CppType argt9[128];
             for (int i = 0; i < e->nargs && i < 128; i++) {
@@ -17862,7 +17863,7 @@ static void lambda_collect_captures(CppExpr *e, int line) {
     for (int i = cap_floor9; i < nvars; i++) {
         CppVar *v = &vars[i];
         if (!v->name[0] || !strcmp(v->name, "this")) continue;
-        if (!strncmp(v->name, "__cf_", 5)) continue;
+        if (CF_CSTR_PREFIX(v->name, "__cf_")) continue;
         if (strstr(v->name, "::")) continue;
         bool dup = false;
         for (int c = 0; c < e->nlam_caps; c++)
@@ -19936,7 +19937,7 @@ static CppValue lower_expr(CppExpr *e) {
                 }
                 return make_value(addr, e->type);
             }
-            if (!strncmp(TU->structs[e->type.struct_id].name, "__cf_chrono_", 12)) {
+            if (CF_CSTR_PREFIX(TU->structs[e->type.struct_id].name, "__cf_chrono_")) {
                 if (ncargs >= 1)
                     seq_store_field_init(add_off(addr, (int32_t)TU->structs[e->type.struct_id].fields[0].offset),
                                          &TU->structs[e->type.struct_id].fields[0].type, cargs[0], e->line);
@@ -20755,7 +20756,7 @@ static void drain_move_source(const CppType *type, CppDeclarator *cd, uint16_t s
 static void lower_one_decl(CppDeclarator *cd, int line) {
     CppType type = resolve_decltype_type(cd->type, cd->init, line);
     if (type.struct_id >= 0 &&
-        !strncmp(TU->structs[type.struct_id].name, "__cf_ctad_", 10)) {
+        CF_CSTR_PREFIX(TU->structs[type.struct_id].name, "__cf_ctad_")) {
         /* copy deduction (std::map m(other)): take the source type */
         CppExpr *src9 = cd->init ? cd->init
                                  : (cd->nctor_args > 0 && cd->ctor_args ? cd->ctor_args[0] : NULL);
@@ -21151,7 +21152,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
         record_const_obj_decl(false, off, type.struct_id, cd);
         uint16_t addr = stack_addr(off);
         if (TU->structs[type.struct_id].is_wconv ||
-            !strncmp(TU->structs[type.struct_id].name, "__cf_codecvt", 12)) {
+            CF_CSTR_PREFIX(TU->structs[type.struct_id].name, "__cf_codecvt")) {
             zero_fill(addr, sz, line);
             if (cd->nctor_args >= 1 && TU->structs[type.struct_id].is_wconv) {
                 CppValue av = lower_expr(cd->ctor_args[0]);
@@ -23095,7 +23096,7 @@ static void emit_init_globals_core(void) {
             if (g->init->kind == CE_LAMBDA && g->type.struct_id >= 0 &&
                 g->type.ptr == 0 && g->type.ndims == 0 &&
                 TU->structs[g->type.struct_id].nfields == 0 &&
-                !strncmp(TU->structs[g->type.struct_id].name, "__cf_lambda_", 12))
+                CF_CSTR_PREFIX(TU->structs[g->type.struct_id].name, "__cf_lambda_"))
                 continue;
             bool scalarish = g->type.struct_id < 0 ||
                 (g->type.struct_id >= 0 && TU->structs[g->type.struct_id].nfields == 1 &&

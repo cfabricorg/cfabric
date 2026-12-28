@@ -613,8 +613,8 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
         CfStr sym = cf_str(word.ptr, n);
         const char *after = word.ptr + n;
         size_t alen = word.len - n;
-        bool rip_suffix = alen >= 7 && !memcmp(after, "(%%rip)", 7);
-        if (!rip_suffix && alen >= 6 && !memcmp(after, "(%rip)", 6)) rip_suffix = true;
+        bool rip_suffix = CF_STR_PREFIX_LIT(after, alen, "(%%rip)");
+        if (!rip_suffix && CF_STR_PREFIX_LIT(after, alen, "(%rip)")) rip_suffix = true;
         if (rip_suffix || alen == 0 || after[0] == '+' || after[0] == '-') {
             int64_t addend = 0;
             const char *q = after;
@@ -699,11 +699,11 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
         bool rip_base = false;
         bool no_base = false;
         asm_skip_space(text);
-        if (text->len >= 5 && !memcmp(text->ptr, "%rip)", 5)) {
+        if (CF_STR_PREFIX_LIT(text->ptr, text->len, "%rip)")) {
             rip_base = true;
             text->ptr += 4;
             text->len -= 4;
-        } else if (text->len >= 6 && !memcmp(text->ptr, "%%rip)", 6)) {
+        } else if (CF_STR_PREFIX_LIT(text->ptr, text->len, "%%rip)")) {
             rip_base = true;
             text->ptr += 5;
             text->len -= 5;
@@ -925,8 +925,8 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
              * "i" operand staged with its address, a plain (%reg) base
              * (lea (%reg),%dst yields the address value itself). */
             bool rip_suffix = false;
-            if (text->len >= 7 && !memcmp(text->ptr, "(%%rip)", 7)) rip_suffix = true;
-            else if (text->len >= 6 && !memcmp(text->ptr, "(%rip)", 6)) rip_suffix = true;
+            if (CF_STR_PREFIX_LIT(text->ptr, text->len, "(%%rip)")) rip_suffix = true;
+            else if (CF_STR_PREFIX_LIT(text->ptr, text->len, "(%rip)")) rip_suffix = true;
             if (rip_suffix) {
                 size_t adv = text->ptr[2] == '%' ? 7 : 6;
                 text->ptr += adv;

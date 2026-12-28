@@ -1,4 +1,5 @@
 #include "vala.h"
+#include "cf_str.h"
 #include "cli.h"
 #include "pkgconfig/pkgconfig.h"
 #include "util.h"
@@ -40,7 +41,7 @@ static bool identifier(CfStr name) {
 }
 
 static bool c_record_name(CfStr type) {
-    if (type.len > 7 && !memcmp(type.ptr, "struct ", 7))
+    if (CF_STR_PREFIX_GT_LIT(type.ptr, type.len, "struct "))
         type = cf_str(type.ptr + 7, type.len - 7);
     return identifier(type);
 }

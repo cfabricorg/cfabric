@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -67,7 +68,7 @@ void micro_nim_to_c(const char *src, MicroBuf *out) {
             mb_puts(out, "    }\n");
         }
 
-        if (strncmp(lbuf, "for ", 4) == 0) {
+        if (CF_CSTR_PREFIX(lbuf, "for ")) {
             const char *in_kw = strstr(lbuf + 4, " in ");
             const char *dots = in_kw ? strstr(in_kw + 4, "..") : NULL;
             const char *colon = strrchr(lbuf, ':');
@@ -83,17 +84,17 @@ void micro_nim_to_c(const char *src, MicroBuf *out) {
                           (int)(in_kw - var), var);
                 indent_stack[++sp] = ind + 2;
             }
-        } else if (strncmp(lbuf, "while ", 6) == 0 && lbuf[clen - 1] == ':') {
+        } else if (CF_CSTR_PREFIX(lbuf, "while ") && lbuf[clen - 1] == ':') {
             mb_puts(out, "    while (");
             nim_emit_expr(out, lbuf + 6, clen - 7);
             mb_puts(out, ") {\n");
             indent_stack[++sp] = ind + 2;
-        } else if (strncmp(lbuf, "if ", 3) == 0 && lbuf[clen - 1] == ':') {
+        } else if (CF_CSTR_PREFIX(lbuf, "if ") && lbuf[clen - 1] == ':') {
             mb_puts(out, "    if (");
             nim_emit_expr(out, lbuf + 3, clen - 4);
             mb_puts(out, ") {\n");
             indent_stack[++sp] = ind + 2;
-        } else if (strncmp(lbuf, "elif ", 5) == 0 && lbuf[clen - 1] == ':') {
+        } else if (CF_CSTR_PREFIX(lbuf, "elif ") && lbuf[clen - 1] == ':') {
             mb_puts(out, "    } else if (");
             nim_emit_expr(out, lbuf + 5, clen - 6);
             mb_puts(out, ") {\n");
@@ -101,11 +102,11 @@ void micro_nim_to_c(const char *src, MicroBuf *out) {
         } else if (strcmp(lbuf, "else:") == 0) {
             mb_puts(out, "    } else {\n");
             indent_stack[++sp] = ind + 2;
-        } else if (strncmp(lbuf, "var ", 4) == 0 || strncmp(lbuf, "let ", 4) == 0) {
+        } else if (CF_CSTR_PREFIX(lbuf, "var ") || CF_CSTR_PREFIX(lbuf, "let ")) {
             mb_puts(out, "    long long ");
             nim_emit_expr(out, lbuf + 4, strlen(lbuf + 4));
             mb_puts(out, ";\n");
-        } else if (strncmp(lbuf, "echo ", 5) == 0) {
+        } else if (CF_CSTR_PREFIX(lbuf, "echo ")) {
             mb_puts(out, "    printf(\"%lld\\n\", (long long)(");
             nim_emit_expr(out, lbuf + 5, strlen(lbuf + 5));
             mb_puts(out, "));\n");

@@ -1,4 +1,5 @@
 #include "vala.h"
+#include "cf_str.h"
 #include "pkgconfig/pkgconfig.h"
 
 #define PTR {.base = TY_VOID, .stars = 1}
@@ -205,7 +206,7 @@ bool vala_glib_callback(VParser *p, CfStr name, VExpr *result) {
         {"int64_equal", "g_int64_equal", TYPE(TY_I32), {PTR, PTR}, 2, false, V_BIND_GLIB},
     };
     if (!vala_has_glib()) return false;
-    bool qualified = name.len > 5 && !memcmp(name.ptr, "GLib.", 5);
+    bool qualified = CF_STR_PREFIX_GT_LIT(name.ptr, name.len, "GLib.");
     if (qualified) name = cf_str(name.ptr + 5, name.len - 5);
     else if (vala_posix_profile()) return false;
     for (size_t i = 0; i < sizeof(callbacks) / sizeof(*callbacks); i++) {

@@ -930,7 +930,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         spec = (VInterpolationFormat){0};
     }
     if (integer_width(value.type) && (!spec.conversion || spec.conversion == 'd') &&
-        spec.modifiers.len >= 2 && !memcmp(spec.modifiers.ptr, "-0", 2)) {
+        CF_STR_PREFIX_LIT(spec.modifiers.ptr, spec.modifiers.len, "-0")) {
         const char append[] = "%s%.*d";
         if (interpolation->count > MAX_CALL_ARGS - 3 ||
             interpolation->format_len + sizeof(append) > sizeof(interpolation->format))
@@ -973,7 +973,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
 static VValue display_value(VParser *p, VValue value, VDisplayStyle style, int at) {
     VInterpolation interpolation = {.count = 3};
     interpolation_argument(p, &interpolation, value, (VInterpolationFormat){0}, style, at);
-    if (interpolation.format_len == 2 && !memcmp(interpolation.format, "%s", 2))
+    if (CF_STR_EQ_LIT(interpolation.format, interpolation.format_len, "%s"))
         return interpolation.args[3];
     return format_string(p, interpolation.format, interpolation.args, interpolation.count, at);
 }
@@ -1419,7 +1419,7 @@ static VValue literal_interpolation(VParser *p, const VInterpolation *parts) {
             size += strlen(g_cf.str_pool + node->imm);
         else if (node->op == OP_CONST &&
                  ((arg.type == VT_I32 && format[1] == 'd') ||
-                  ((arg.type == VT_INT || arg.type == VT_I64) && !strncmp(format, "%lld", 4)))) {
+                  ((arg.type == VT_INT || arg.type == VT_I64) && CF_CSTR_PREFIX(format, "%lld")))) {
             if (arg.type != VT_I32) format += 2;
             size += snprintf(NULL, 0, "%" PRId64, (int64_t)g_cf.consts[node->imm]);
         } else return (VValue){0};

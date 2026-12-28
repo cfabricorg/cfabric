@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "cf_str.h"
 #include "cfabric_ir.h"
 #include <ctype.h>
 #include <stdarg.h>
@@ -63,16 +64,16 @@ static Lexeme position(Parser *p) {
 void ch_scan(Parser *p) {
     for (;;) {
         while (isspace((unsigned char)*p->cursor)) step(p);
-        if (!strncmp(p->cursor, "//", 2)) {
+        if (CF_CSTR_PREFIX(p->cursor, "//")) {
             while (*p->cursor && *p->cursor != '\n') step(p);
-        } else if (!strncmp(p->cursor, "/*", 2)) {
+        } else if (CF_CSTR_PREFIX(p->cursor, "/*")) {
             Lexeme start = position(p);
             int level = 1;
             p->cursor += 2;
             while (level) {
                 if (!*p->cursor) ch_error(p, start, "unterminated comment");
-                if (!strncmp(p->cursor, "/*", 2)) { level++; p->cursor += 2; }
-                else if (!strncmp(p->cursor, "*/", 2)) { level--; p->cursor += 2; }
+                if (CF_CSTR_PREFIX(p->cursor, "/*")) { level++; p->cursor += 2; }
+                else if (CF_CSTR_PREFIX(p->cursor, "*/")) { level--; p->cursor += 2; }
                 else step(p);
             }
         } else break;

@@ -79,7 +79,7 @@ static void profile_setting(ChapelOptions *options, char setting[48], const char
     snprintf(setting, 48, "%s=%s", name, fmt);
     for (int i = 0; i < options->count; i++) {
         const char *arg = options->settings[i];
-        if (!strncmp(arg, "ProjectionConfig.", 17)) arg += 17;
+        if (CF_CSTR_PREFIX(arg, "ProjectionConfig.")) arg += 17;
         if (strcspn(arg, "=") == strlen(name) && !strncmp(arg, name, strlen(name))) {
             if (strcmp(arg, setting)) cf_die(0, "--gpu-profile requires -s%s", setting);
             return;

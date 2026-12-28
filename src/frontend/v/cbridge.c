@@ -1,4 +1,5 @@
 #include "cbridge.h"
+#include "cf_str.h"
 #include "policy.h"
 #include "cf_vec.h"
 #include "cf_names.h"
@@ -441,7 +442,7 @@ static void index_declarations(VDeclarationIndex *index, const char *text) {
             const char *next = scan_skip_ws_comments(p, end);
             if (next < end && *next == '(') index_name(index, cf_str_between(start, p));
             p = next;
-        } else if (*p == '#' && end - p > 7 && !memcmp(p, "#define", 7) && isspace((unsigned char)p[7])) {
+        } else if (*p == '#' && CF_STR_PREFIX_GT_LIT(p, (size_t)(end - p), "#define") && isspace((unsigned char)p[7])) {
             p = scan_skip_ws_comments(p + 7, end);
             const char *start = p;
             while (p < end && v_name_char((unsigned char)*p)) p++;
@@ -981,7 +982,7 @@ static bool scan_header_integer(const char *text, CfStr name, uint64_t *bits, bo
         const char *le = eol ? eol : end;
         const char *q = line;
         while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
-        if (le - q >= 7 && !memcmp(q, "#define", 7) && (q[7] == ' ' || q[7] == '\t')) {
+        if (CF_STR_PREFIX_LIT(q, (size_t)(le - q), "#define") && (q[7] == ' ' || q[7] == '\t')) {
             q += 7;
             while (q < le && (*q == ' ' || *q == '\t')) q++;
             const char *id = q;
@@ -1000,7 +1001,7 @@ static bool scan_header_integer(const char *text, CfStr name, uint64_t *bits, bo
         const char *le = eol ? eol : end;
         const char *q = line;
         while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
-        if (le - q >= 7 && !memcmp(q, "#define", 7) && (q[7] == ' ' || q[7] == '\t')) {
+        if (CF_STR_PREFIX_LIT(q, (size_t)(le - q), "#define") && (q[7] == ' ' || q[7] == '\t')) {
             q += 7;
             while (q < le && (*q == ' ' || *q == '\t')) q++;
             const char *id = q;

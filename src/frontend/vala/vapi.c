@@ -1,4 +1,5 @@
 #include "vala.h"
+#include "cf_str.h"
 #include "policy.h"
 #include "cli.h"
 #include "pkgconfig/pkgconfig.h"
@@ -46,8 +47,7 @@ void vala_binding_record(VParser *p, VRecord *record, VAttributes attr) {
         while (end && isspace((unsigned char)type_id.ptr[end - 1])) end--;
         vala_symbol(p, record->native_type_function, cf_str(type_id.ptr, end));
         record->type_function = record->native_type_function;
-        if ((object || compact || record->native_c_layout) && !record->cprefix.len && end >= 9 &&
-            !memcmp(type_id.ptr + end - 9, "_get_type", 9))
+        if ((object || compact || record->native_c_layout) && !record->cprefix.len && CF_STR_SUFFIX_LIT(type_id.ptr, end, "_get_type"))
             record->cprefix = cf_str(record->native_type_function, end - 8);
         if (!compact || record->cprefix.len) return;
         break;

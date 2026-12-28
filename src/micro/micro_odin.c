@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,14 +123,14 @@ void micro_odin_to_c(const char *src, MicroBuf *out) {
         t[slen] = '\0';
 
         /* Skip package and import lines */
-        if (strncmp(t, "package ", 8) == 0 || strncmp(t, "import ", 7) == 0) continue;
+        if (CF_CSTR_PREFIX(t, "package ") || CF_CSTR_PREFIX(t, "import ")) continue;
 
         /* Procedure definition: `name :: proc(...) -> type {` or `main :: proc() {` */
         char *dcolon = strstr(t, "::");
         if (dcolon) {
             const char *after = dcolon + 2;
             odin_skip_ws(&after);
-            if (strncmp(after, "proc", 4) == 0) {
+            if (CF_CSTR_PREFIX(after, "proc")) {
                 char fname[128];
                 size_t fnlen = (size_t)(dcolon - t);
                 while (fnlen > 0 && (t[fnlen - 1] == ' ' || t[fnlen - 1] == '\t')) fnlen--;
@@ -159,7 +160,7 @@ void micro_odin_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `} else if cond {` or `} else {` */
-        if (strncmp(t, "} else if ", 10) == 0) {
+        if (CF_CSTR_PREFIX(t, "} else if ")) {
             const char *cond = t + 10;
             size_t clen = strlen(cond);
             if (clen > 0 && cond[clen - 1] == '{') clen--;
@@ -175,7 +176,7 @@ void micro_odin_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `if cond {` */
-        if (strncmp(t, "if ", 3) == 0 && t[slen - 1] == '{') {
+        if (CF_CSTR_PREFIX(t, "if ") && t[slen - 1] == '{') {
             const char *cond = t + 3;
             size_t clen = slen - 4;
             while (clen > 0 && (cond[clen - 1] == ' ' || cond[clen - 1] == '\t')) clen--;
@@ -186,7 +187,7 @@ void micro_odin_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `for ... {` */
-        if (strncmp(t, "for ", 4) == 0 && t[slen - 1] == '{') {
+        if (CF_CSTR_PREFIX(t, "for ") && t[slen - 1] == '{') {
             const char *body = t + 4;
             size_t blen = slen - 5;
             while (blen > 0 && (body[blen - 1] == ' ' || body[blen - 1] == '\t')) blen--;
@@ -256,13 +257,13 @@ void micro_odin_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `fmt.println(expr)` */
-        if (strncmp(t, "fmt.println(", 12) == 0 && t[slen - 1] == ')') {
+        if (CF_CSTR_PREFIX(t, "fmt.println(") && t[slen - 1] == ')') {
             mb_puts(out, "printf(\"%lld\\n\", (long long)(");
             odin_emit_expr(out, t + 12, slen - 13);
             mb_puts(out, "));\n");
             continue;
         }
-        if (strncmp(t, "fmt.printf(", 11) == 0 && t[slen - 1] == ')') {
+        if (CF_CSTR_PREFIX(t, "fmt.printf(") && t[slen - 1] == ')') {
             mb_puts(out, "printf(");
             odin_emit_expr(out, t + 11, slen - 12);
             mb_puts(out, ");\n");
@@ -270,7 +271,7 @@ void micro_odin_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `return expr` */
-        if (strncmp(t, "return ", 7) == 0) {
+        if (CF_CSTR_PREFIX(t, "return ")) {
             mb_puts(out, "return ");
             odin_emit_expr(out, t + 7, slen - 7);
             mb_puts(out, ";\n");

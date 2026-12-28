@@ -1,4 +1,5 @@
 #include "swift_internal.h"
+#include "cf_str.h"
 #include "re_dfa_pack.h"
 
 /* The same literal can be used as a search, prefix or whole match. Share
@@ -74,7 +75,7 @@ static SwVal sw_regex_dfa(SwiftParser *p, SwVal text, int type, const CfReDfa *d
 
 static bool sw_regex_compile(const char *pattern, size_t len, unsigned mode, int line,
                              CfReDfa *d, CfReLiteral *lit, char *scratch) {
-    bool fold = len >= 4 && !memcmp(pattern, "(?i)", 4);
+    bool fold = CF_STR_PREFIX_LIT(pattern, len, "(?i)");
     if (fold) { pattern += 4; len -= 4; }
     if (!fold && cf_re_literal_bytes(lit, pattern, len, len <= SW_MAX_STRING ? scratch : NULL))
         return false;

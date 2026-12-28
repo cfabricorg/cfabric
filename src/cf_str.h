@@ -11,7 +11,7 @@ typedef struct {
     size_t len;
 } CfStr;
 
-#define CF_STR_INIT(s) { (s), sizeof(s) - 1 }
+#define CF_STR_INIT(s) { ("" s), sizeof("" s) - 1 }
 #define CF_STR_LIT(s) ((CfStr)CF_STR_INIT(s))
 #define CF_STR_FMT(s) (int)(s).len, ((s).ptr ? (s).ptr : "")
 
@@ -35,6 +35,43 @@ static inline CfStr cf_str_clip(CfStr s, size_t max_len) {
 static inline bool cf_str_eq(CfStr a, CfStr b) {
     return a.len == b.len && (!a.len || memcmp(a.ptr, b.ptr, a.len) == 0);
 }
+
+static inline bool cf_str_eq_n(const char *s, size_t len,
+                               const char *lit, size_t lit_len) {
+    return len == lit_len && (lit_len == 0 || memcmp(s, lit, lit_len) == 0);
+}
+
+static inline bool cf_str_prefix_n(const char *s, size_t len,
+                                   const char *lit, size_t lit_len) {
+    return len >= lit_len && (lit_len == 0 || memcmp(s, lit, lit_len) == 0);
+}
+
+static inline bool cf_str_prefix_gt_n(const char *s, size_t len,
+                                      const char *lit, size_t lit_len) {
+    return len > lit_len && (lit_len == 0 || memcmp(s, lit, lit_len) == 0);
+}
+
+static inline bool cf_str_suffix_n(const char *s, size_t len,
+                                   const char *lit, size_t lit_len) {
+    return len >= lit_len &&
+           (lit_len == 0 || memcmp(s + (len - lit_len), lit, lit_len) == 0);
+}
+
+static inline bool cf_cstr_prefix_n(const char *s,
+                                    const char *lit, size_t lit_len) {
+    return lit_len == 0 || strncmp(s, lit, lit_len) == 0;
+}
+
+#define CF_STR_EQ_LIT(s, len, lit) \
+    cf_str_eq_n((s), (len), ("" lit), sizeof("" lit) - 1)
+#define CF_STR_PREFIX_LIT(s, len, lit) \
+    cf_str_prefix_n((s), (len), ("" lit), sizeof("" lit) - 1)
+#define CF_STR_PREFIX_GT_LIT(s, len, lit) \
+    cf_str_prefix_gt_n((s), (len), ("" lit), sizeof("" lit) - 1)
+#define CF_STR_SUFFIX_LIT(s, len, lit) \
+    cf_str_suffix_n((s), (len), ("" lit), sizeof("" lit) - 1)
+#define CF_CSTR_PREFIX(s, lit) \
+    cf_cstr_prefix_n((s), ("" lit), sizeof("" lit) - 1)
 
 static inline uint64_t cf_str_hash_mix(uint64_t a, uint64_t b) {
     uint64_t product = (a ^ ((b << 40) | (b >> 24))) * (b ^ ((a << 39) | (a >> 25)));

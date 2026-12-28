@@ -1,4 +1,5 @@
 #include "vala.h"
+#include "cf_str.h"
 #include <dlfcn.h>
 #include <float.h>
 #include <stdlib.h>
@@ -1663,8 +1664,8 @@ static VExpr stdio_read_line(VParser *p, VExpr stream) {
 }
 
 static bool stdio_call(VParser *p, const char *path, VExpr *result) {
-    if (!strncmp(path, "GLib.", 5)) path += 5;
-    else if (!strncmp(path, "Posix.", 6)) path += 6;
+    if (CF_CSTR_PREFIX(path, "GLib.")) path += 5;
+    else if (CF_CSTR_PREFIX(path, "Posix.")) path += 6;
     static const char *const streams[] = {"stdin", "stdout", "stderr"};
     static const char *const darwin[] = {"__stdinp", "__stdoutp", "__stderrp"};
     size_t index = 0;
@@ -2162,8 +2163,8 @@ static VExpr builtin_name(VParser *p, CfStr first) {
                        integer_format(p, prefix, previous, part, &native_constant))) return native_constant;
     if (vala_glib_callback(p, cf_str(name, length), &native_constant)) return native_constant;
     if (vala_gobject_constant(p, cf_str(name, length), &native_constant)) return native_constant;
-    if (vala_has_glib() && (!strncmp(name, "GLib.Priority.", 14) ||
-                            (!vala_posix_profile() && !strncmp(name, "Priority.", 9)))) {
+    if (vala_has_glib() && (CF_CSTR_PREFIX(name, "GLib.Priority.") ||
+                            (!vala_posix_profile() && CF_CSTR_PREFIX(name, "Priority.")))) {
         static const struct { const char *name; int value; } priorities[] = {
             {"HIGH", -100}, {"DEFAULT", 0}, {"HIGH_IDLE", 100}, {"DEFAULT_IDLE", 200}, {"LOW", 300},
         };
@@ -2172,7 +2173,7 @@ static VExpr builtin_name(VParser *p, CfStr first) {
                 return vala_value(VT(TY_I32), vala_int(p, priorities[i].value));
     }
     CfStr constant = cf_str(name, length);
-    if (!strncmp(name, "Posix.", 6)) constant = cf_str(name + 6, length - 6);
+    if (CF_CSTR_PREFIX(name, "Posix.")) constant = cf_str(name + 6, length - 6);
     bool posix = constant.ptr != name || vala_posix_profile() || vala_is_imported(p, CF_STR_LIT("Posix"));
     int64_t bits;
     if (posix && vala_posix_constant(constant, &bits))

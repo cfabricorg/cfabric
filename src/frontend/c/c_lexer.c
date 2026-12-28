@@ -7,6 +7,7 @@
  *   - Tokenization with line tracking
  * ============================================================================ */
 #include "c_preprocess.h"
+#include "cf_str.h"
 #include "c_extended.h"
 #ifndef CF_EMBED
 #include "frontend/analysis.h"
@@ -1183,8 +1184,8 @@ static bool pp_has_builtin(CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cfabric_fp16")))
         return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_METAL ||
                g_cf.target_arch == ARCH_CUDA;
-    if (name.len > 9 && !memcmp(name.ptr, "__atomic_", 9)) return true;
-    if (name.len > 7 && !memcmp(name.ptr, "__sync_", 7)) return true;
+    if (CF_STR_PREFIX_GT_LIT(name.ptr, name.len, "__atomic_")) return true;
+    if (CF_STR_PREFIX_GT_LIT(name.ptr, name.len, "__sync_")) return true;
     static const char *const known[] = {
         "__builtin_expect", "__builtin_offsetof", "__builtin_constant_p",
         "__builtin_choose_expr", "__builtin_types_compatible_p",
@@ -1626,21 +1627,21 @@ static IncludeGuard scan_include_guard(const char *s, size_t n) {
         if (after_end) return (IncludeGuard){0};  /* content after #endif */
 
         if (directives++ == 0) {
-            if (kw_len == 6 && memcmp(kw, "pragma", 6) == 0) {
-                if (le - q >= 4 && memcmp(q, "once", 4) == 0 &&
+            if (CF_STR_EQ_LIT(kw, kw_len, "pragma")) {
+                if (CF_STR_PREFIX_LIT(q, (size_t)(le - q), "once") &&
                     (q + 4 == le || q[4] == ' ' || q[4] == '\t' ||
                      (q + 5 < le && q[4] == '/' && q[5] == '*'))) {
                     g.kind = 2;
                 }
                 return g;
             }
-            if (kw_len == 6 && memcmp(kw, "ifndef", 6) == 0) {
+            if (CF_STR_EQ_LIT(kw, kw_len, "ifndef")) {
                 const char *ns = q;
                 while (q < le && is_ident_char(*q)) q++;
                 if (q == ns) return (IncludeGuard){0};
                 guard = ns;
                 guard_len = (size_t)(q - ns);
-            } else if (kw_len == 2 && memcmp(kw, "if", 2) == 0) {
+            } else if (CF_STR_EQ_LIT(kw, kw_len, "if")) {
                 if (!scan_not_defined(q, le, &guard, &guard_len)) return (IncludeGuard){0};
             } else {
                 return (IncludeGuard){0};
@@ -1654,22 +1655,22 @@ static IncludeGuard scan_include_guard(const char *s, size_t n) {
             awaiting_define = false;
             const char *ns = q;
             while (q < le && is_ident_char(*q)) q++;
-            if (kw_len != 6 || memcmp(kw, "define", 6) != 0 ||
+            if (!CF_STR_EQ_LIT(kw, kw_len, "define") ||
                 (size_t)(q - ns) != guard_len || memcmp(ns, guard, guard_len) != 0)
                 return (IncludeGuard){0};
             continue;
         }
 
-        if (kw_len == 2 && memcmp(kw, "if", 2) == 0) depth++;
-        else if (kw_len == 5 && memcmp(kw, "ifdef", 5) == 0) depth++;
-        else if (kw_len == 6 && memcmp(kw, "ifndef", 6) == 0) depth++;
-        else if (kw_len == 5 && memcmp(kw, "endif", 5) == 0) {
+        if (CF_STR_EQ_LIT(kw, kw_len, "if")) depth++;
+        else if (CF_STR_EQ_LIT(kw, kw_len, "ifdef")) depth++;
+        else if (CF_STR_EQ_LIT(kw, kw_len, "ifndef")) depth++;
+        else if (CF_STR_EQ_LIT(kw, kw_len, "endif")) {
             if (--depth <= 0) { depth = 0; after_end = true; }
         } else if (depth == 1 &&
-                   ((kw_len == 4 && memcmp(kw, "else", 4) == 0) ||
-                    (kw_len == 4 && memcmp(kw, "elif", 4) == 0) ||
-                    (kw_len == 7 && memcmp(kw, "elifdef", 7) == 0) ||
-                    (kw_len == 8 && memcmp(kw, "elifndef", 8) == 0))) {
+                   ((CF_STR_EQ_LIT(kw, kw_len, "else")) ||
+                    (CF_STR_EQ_LIT(kw, kw_len, "elif")) ||
+                    (CF_STR_EQ_LIT(kw, kw_len, "elifdef")) ||
+                    (CF_STR_EQ_LIT(kw, kw_len, "elifndef")))) {
             return (IncludeGuard){0};
         }
     }
@@ -1979,7 +1980,7 @@ static CfStr collect_line(const char **src, const char *end, int *line, bool *in
                 while (is_pp_space(*next) || *next == '\r') next++;
                 next++;
                 while (is_pp_space(*next)) next++;
-                if (!strncmp(next, "include", 7) && !is_ident_char(next[7])) break;
+                if (CF_CSTR_PREFIX(next, "include") && !is_ident_char(next[7])) break;
                 /* Directive inside a macro invocation's argument list
                  * (e.g. #ifdef inside struct_group(...)): process the
                  * conditional inline, joining the surviving lines. */
@@ -2296,7 +2297,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                     while (q < end && *q != ')') {
                         while (q < end && (is_pp_space(*q) || *q == ',')) q++;
                         if (q == end || *q == ')') break;
-                        if (end - q >= 3 && !memcmp(q, "...", 3)) {
+                        if (CF_STR_PREFIX_LIT(q, (size_t)(end - q), "...")) {
                             q += 3;
                             while (q < end && is_pp_space(*q)) q++;
                             if (q == end || *q != ')')
@@ -2314,7 +2315,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                         {
                             const char *r = q;
                             while (r < end && is_pp_space(*r)) r++;
-                            if (end - r >= 3 && !memcmp(r, "...", 3)) {
+                            if (CF_STR_PREFIX_LIT(r, (size_t)(end - r), "...")) {
                                 /* Named variadic parameter: X... */
                                 va_index = nparams - 1;
                                 variadic = true;
@@ -2418,7 +2419,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 /* Generated frontends use a numeric file id so paths never
                  * have to be escaped into generated C. Keep diagnostic and
                  * macro line numbers independent of debug locations. */
-                if (CF_DEBUG && CF_DEBUG->generated && end - q > 8 && !memcmp(q, "cf line ", 8)) {
+                if (CF_DEBUG && CF_DEBUG->generated && CF_STR_PREFIX_GT_LIT(q, (size_t)(end - q), "cf line ")) {
                     unsigned file = 0, original = 0;
                     q += 8;
                     while (q < end && *q >= '0' && *q <= '9')
@@ -2436,7 +2437,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 else if ((size_t)(end - r) >= 9 && !memcmp(r, "pop_macro", 9) &&
                          (r + 9 == end || r[9] == ' ' || r[9] == '\t' || r[9] == '('))
                     macro_pragma(r + 9, end, false);
-                if (cf_target_dos32() && end - r > 2 && !memcmp(r, "cf", 2) && is_pp_space(r[2]))
+                if (cf_target_dos32() && CF_STR_PREFIX_GT_LIT(r, (size_t)(end - r), "cf") && is_pp_space(r[2]))
                     dos_pragma(r + 2, end, line);
                 if ((g_cf.cli_flags & CLI_VERILOG) && (size_t)(end - r) >= 2 && !memcmp(r, "cf", 2) &&
                     (r + 2 == end || r[2] == ' ' || r[2] == '\t')) {
@@ -2459,13 +2460,13 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                             val = (uint16_t)(val * 10u + (uint16_t)(*r - '0'));
                             r++;
                         }
-                        if (kwlen == 6 && memcmp(kw, "kernel", 6) == 0) {
+                        if (CF_STR_EQ_LIT(kw, kwlen, "kernel")) {
                             cf_hls_pragma_add((uint32_t)line, CF_HLS_PRAGMA_KERNEL, val);
-                        } else if (kwlen == 6 && memcmp(kw, "stream", 6) == 0) {
+                        } else if (CF_STR_EQ_LIT(kw, kwlen, "stream")) {
                             cf_hls_pragma_add((uint32_t)line, CF_HLS_PRAGMA_STREAM, 1u);
-                        } else if (kwlen == 8 && memcmp(kw, "pipeline", 8) == 0) {
+                        } else if (CF_STR_EQ_LIT(kw, kwlen, "pipeline")) {
                             cf_hls_pragma_add((uint32_t)line, CF_HLS_PRAGMA_PIPELINE, val ? val : 1u);
-                        } else if (kwlen == 6 && memcmp(kw, "unroll", 6) == 0) {
+                        } else if (CF_STR_EQ_LIT(kw, kwlen, "unroll")) {
                             cf_hls_pragma_add((uint32_t)line, CF_HLS_PRAGMA_UNROLL, val ? val : 2u);
                         }
                     }
@@ -2608,87 +2609,74 @@ static inline uint32_t pp_source_line(uint32_t nl, uint32_t *map_index) {
 }
 
 static uint16_t lookup_keyword(const char *s, size_t len) {
-    switch (len) {
-    case 2:
-        if (memcmp(s, "if", 2) == 0) return TOK_KW_IF;
-        if (memcmp(s, "do", 2) == 0) return TOK_KW_DO;
-        break;
-    case 3:
-        if (memcmp(s, "int", 3) == 0) return TOK_KW_INT;
-        if (memcmp(s, "for", 3) == 0) return TOK_KW_FOR;
-        break;
-    case 4:
-        if (memcmp(s, "void", 4) == 0) return TOK_KW_VOID;
-        if (memcmp(s, "char", 4) == 0) return TOK_KW_CHAR;
-        if (memcmp(s, "long", 4) == 0) return TOK_KW_LONG;
-        if (memcmp(s, "else", 4) == 0) return TOK_KW_ELSE;
-        if (memcmp(s, "case", 4) == 0) return TOK_KW_CASE;
-        if (memcmp(s, "enum", 4) == 0) return TOK_KW_ENUM;
-        if (memcmp(s, "goto", 4) == 0) return TOK_KW_GOTO;
-        if (memcmp(s, "true", 4) == 0) return TOK_KW_TRUE;
-        if (memcmp(s, "NULL", 4) == 0) return TOK_KW_NULL;
-        if (g_cf.c_std == 23 && memcmp(s, "bool", 4) == 0) return TOK_KW_BOOL;
-        break;
-    case 5:
-        if (memcmp(s, "short", 5) == 0) return TOK_KW_SHORT;
-        if (memcmp(s, "float", 5) == 0) return TOK_KW_FLOAT;
-        if (memcmp(s, "const", 5) == 0) return TOK_KW_CONST;
-        if (memcmp(s, "while", 5) == 0) return TOK_KW_WHILE;
-        if (memcmp(s, "break", 5) == 0) return TOK_KW_BREAK;
-        if (memcmp(s, "union", 5) == 0) return TOK_KW_UNION;
-        if (memcmp(s, "false", 5) == 0) return TOK_KW_FALSE;
-        if (memcmp(s, "_Bool", 5) == 0) return TOK_KW_BOOL;
-        break;
-    case 6:
-        if (memcmp(s, "double", 6) == 0) return TOK_KW_DOUBLE;
-        if (memcmp(s, "signed", 6) == 0) return TOK_KW_SIGNED;
-        if (memcmp(s, "struct", 6) == 0) return TOK_KW_STRUCT;
-        if (memcmp(s, "static", 6) == 0) return TOK_KW_STATIC;
-        if (memcmp(s, "extern", 6) == 0) return TOK_KW_EXTERN;
-        if (memcmp(s, "inline", 6) == 0) return TOK_KW_INLINE;
-        if (memcmp(s, "return", 6) == 0) return TOK_KW_RETURN;
-        if (memcmp(s, "switch", 6) == 0) return TOK_KW_SWITCH;
-        if (memcmp(s, "sizeof", 6) == 0) return TOK_KW_SIZEOF;
-        break;
-    case 7:
-        if (memcmp(s, "_Atomic", 7) == 0) return TOK_KW_ATOMIC;
-        if (memcmp(s, "typedef", 7) == 0) return TOK_KW_TYPEDEF;
-        if (g_cf.c_std == 23) {
-            if (memcmp(s, "alignof", 7) == 0) return TOK_KW_ALIGNOF;
-            if (memcmp(s, "alignas", 7) == 0) return TOK_KW_ALIGNAS;
-            if (memcmp(s, "nullptr", 7) == 0) return TOK_KW_NULL;
-        }
-        if (memcmp(s, "default", 7) == 0) return TOK_KW_DEFAULT;
-        break;
-    case 8:
-        if (memcmp(s, "_Complex", 8) == 0) return TOK_KW_COMPLEX;
-        if (memcmp(s, "__inline", 8) == 0) return TOK_KW_INLINE;
-        if (memcmp(s, "_Alignof", 8) == 0) return TOK_KW_ALIGNOF;
-        if (memcmp(s, "_Alignas", 8) == 0) return TOK_KW_ALIGNAS;
-        if (memcmp(s, "unsigned", 8) == 0) return TOK_KW_UNSIGNED;
-        if (memcmp(s, "continue", 8) == 0) return TOK_KW_CONTINUE;
-        if (memcmp(s, "restrict", 8) == 0) return TOK_KW_RESTRICT;
-        if (memcmp(s, "register", 8) == 0) return TOK_KW_REGISTER;
-        if (memcmp(s, "volatile", 8) == 0) return TOK_KW_VOLATILE;
-        break;
-    case 9:
-        if (memcmp(s, "__alignof", 9) == 0) return TOK_KW_ALIGNOF;
-        if (memcmp(s, "__complex", 9) == 0) return TOK_KW_COMPLEX;
-        if (memcmp(s, "__const__", 9) == 0) return TOK_KW_CONST;
-        break;
-    case 10:
-        if (memcmp(s, "__inline__", 10) == 0) return TOK_KW_INLINE;
-        if (memcmp(s, "__signed__", 10) == 0) return TOK_KW_SIGNED;
-        if (memcmp(s, "__restrict", 10) == 0) return TOK_KW_RESTRICT;
-        break;
-    case 11:
-        if (memcmp(s, "__alignof__", 11) == 0) return TOK_KW_ALIGNOF;
-        if (memcmp(s, "__complex__", 11) == 0) return TOK_KW_COMPLEX;
-        break;
-    case 12:
-        if (memcmp(s, "__volatile__", 12) == 0) return TOK_KW_VOLATILE;
-        if (memcmp(s, "__restrict__", 12) == 0) return TOK_KW_RESTRICT;
-        break;
+    static const struct {
+        CfStr kw;
+        uint16_t kind;
+        bool c23_only;
+    } k_keywords[] = {
+        { CF_STR_INIT("if"),           TOK_KW_IF,       false },
+        { CF_STR_INIT("do"),           TOK_KW_DO,       false },
+        { CF_STR_INIT("int"),          TOK_KW_INT,      false },
+        { CF_STR_INIT("for"),          TOK_KW_FOR,      false },
+        { CF_STR_INIT("void"),         TOK_KW_VOID,     false },
+        { CF_STR_INIT("char"),         TOK_KW_CHAR,     false },
+        { CF_STR_INIT("long"),         TOK_KW_LONG,     false },
+        { CF_STR_INIT("else"),         TOK_KW_ELSE,     false },
+        { CF_STR_INIT("case"),         TOK_KW_CASE,     false },
+        { CF_STR_INIT("enum"),         TOK_KW_ENUM,     false },
+        { CF_STR_INIT("goto"),         TOK_KW_GOTO,     false },
+        { CF_STR_INIT("true"),         TOK_KW_TRUE,     false },
+        { CF_STR_INIT("NULL"),         TOK_KW_NULL,     false },
+        { CF_STR_INIT("bool"),         TOK_KW_BOOL,     true  },
+        { CF_STR_INIT("short"),        TOK_KW_SHORT,    false },
+        { CF_STR_INIT("float"),        TOK_KW_FLOAT,    false },
+        { CF_STR_INIT("const"),        TOK_KW_CONST,    false },
+        { CF_STR_INIT("while"),        TOK_KW_WHILE,    false },
+        { CF_STR_INIT("break"),        TOK_KW_BREAK,    false },
+        { CF_STR_INIT("union"),        TOK_KW_UNION,    false },
+        { CF_STR_INIT("false"),        TOK_KW_FALSE,    false },
+        { CF_STR_INIT("_Bool"),        TOK_KW_BOOL,     false },
+        { CF_STR_INIT("double"),       TOK_KW_DOUBLE,   false },
+        { CF_STR_INIT("signed"),       TOK_KW_SIGNED,   false },
+        { CF_STR_INIT("struct"),       TOK_KW_STRUCT,   false },
+        { CF_STR_INIT("static"),       TOK_KW_STATIC,   false },
+        { CF_STR_INIT("extern"),       TOK_KW_EXTERN,   false },
+        { CF_STR_INIT("inline"),       TOK_KW_INLINE,   false },
+        { CF_STR_INIT("return"),       TOK_KW_RETURN,   false },
+        { CF_STR_INIT("switch"),       TOK_KW_SWITCH,   false },
+        { CF_STR_INIT("sizeof"),       TOK_KW_SIZEOF,   false },
+        { CF_STR_INIT("_Atomic"),      TOK_KW_ATOMIC,   false },
+        { CF_STR_INIT("typedef"),      TOK_KW_TYPEDEF,  false },
+        { CF_STR_INIT("alignof"),      TOK_KW_ALIGNOF,  true  },
+        { CF_STR_INIT("alignas"),      TOK_KW_ALIGNAS,  true  },
+        { CF_STR_INIT("nullptr"),      TOK_KW_NULL,     true  },
+        { CF_STR_INIT("default"),      TOK_KW_DEFAULT,  false },
+        { CF_STR_INIT("_Complex"),     TOK_KW_COMPLEX,  false },
+        { CF_STR_INIT("__inline"),     TOK_KW_INLINE,   false },
+        { CF_STR_INIT("_Alignof"),     TOK_KW_ALIGNOF,  false },
+        { CF_STR_INIT("_Alignas"),     TOK_KW_ALIGNAS,  false },
+        { CF_STR_INIT("unsigned"),     TOK_KW_UNSIGNED, false },
+        { CF_STR_INIT("continue"),     TOK_KW_CONTINUE, false },
+        { CF_STR_INIT("restrict"),     TOK_KW_RESTRICT, false },
+        { CF_STR_INIT("register"),     TOK_KW_REGISTER, false },
+        { CF_STR_INIT("volatile"),     TOK_KW_VOLATILE, false },
+        { CF_STR_INIT("__alignof"),    TOK_KW_ALIGNOF,  false },
+        { CF_STR_INIT("__complex"),    TOK_KW_COMPLEX,  false },
+        { CF_STR_INIT("__const__"),    TOK_KW_CONST,    false },
+        { CF_STR_INIT("__inline__"),   TOK_KW_INLINE,   false },
+        { CF_STR_INIT("__signed__"),   TOK_KW_SIGNED,   false },
+        { CF_STR_INIT("__restrict"),   TOK_KW_RESTRICT, false },
+        { CF_STR_INIT("__alignof__"),  TOK_KW_ALIGNOF,  false },
+        { CF_STR_INIT("__complex__"),  TOK_KW_COMPLEX,  false },
+        { CF_STR_INIT("__volatile__"), TOK_KW_VOLATILE, false },
+        { CF_STR_INIT("__restrict__"), TOK_KW_RESTRICT, false },
+    };
+    if (len < 2 || len > 12) return TOK_IDENT;
+    CfStr tok = cf_str(s, len);
+    for (size_t i = 0; i < sizeof(k_keywords) / sizeof(k_keywords[0]); i++) {
+        if ((!k_keywords[i].c23_only || g_cf.c_std == 23) &&
+            cf_str_eq(tok, k_keywords[i].kw))
+            return k_keywords[i].kind;
     }
     return TOK_IDENT;
 }
@@ -3141,11 +3129,10 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     DEFINE_MACRO("__STDC__", "1");
     {
         int std = g_cf.c_std ? g_cf.c_std : 17;
-        const char *ver = "201710L";
-        if (std == 99)      ver = "199901L";
-        else if (std == 11) ver = "201112L";
-        else if (std == 23) ver = "202311L";
-        DEFINE_MACRO("__STDC_VERSION__", ver);
+        if (std == 99)      DEFINE_MACRO("__STDC_VERSION__", "199901L");
+        else if (std == 11) DEFINE_MACRO("__STDC_VERSION__", "201112L");
+        else if (std == 23) DEFINE_MACRO("__STDC_VERSION__", "202311L");
+        else                DEFINE_MACRO("__STDC_VERSION__", "201710L");
     }
     if (cf_target_ilp32()) {
         /* ESP32 / Xtensa: ILP32. */
@@ -3528,12 +3515,12 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
             /* C99 predefined identifiers.  __FILE__ is only ever used in
              * diagnostics here, so a single '?' keeps it usable without
              * threading a file name through the preprocessor. */
-            if (len == 8 && memcmp(st, "__FILE__", 8) == 0) {
+            if (CF_STR_EQ_LIT(st, len, "__FILE__")) {
                 uint32_t off = cf_c_store_text("?", 2);
                 emit_tok(TOK_STR, 1, line, (int64_t)off);
                 continue;
             }
-            if (len == 8 && memcmp(st, "__LINE__", 8) == 0) {
+            if (CF_STR_EQ_LIT(st, len, "__LINE__")) {
                 emit_tok(TOK_INT, 0, line, (int64_t)line);
                 continue;
             }
@@ -3578,7 +3565,7 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 }
                 continue;
             }
-            if (len == 11 && memcmp(st, "__VERSION__", 11) == 0) {
+            if (CF_STR_EQ_LIT(st, len, "__VERSION__")) {
                 uint32_t off = cf_c_store_text("CFabric C99", 12);
                 emit_tok(TOK_STR, 11, line, (int64_t)off);
                 continue;

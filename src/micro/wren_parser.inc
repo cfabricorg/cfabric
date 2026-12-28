@@ -404,7 +404,7 @@ static WExpr *w_parse_primary(WParser *p) {
             e = w_new_expr(p, WE_THIS, t);
             return e;
         case T_IDENT:
-            if (p->native_mode && t->len == 5 && memcmp(t->text, "super", 5) == 0) {
+            if (p->native_mode && CF_STR_EQ_LIT(t->text, t->len, "super")) {
                 e = w_new_expr(p, WE_SUPER, t);
                 return e;
             }

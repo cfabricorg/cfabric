@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -23,10 +24,10 @@ void micro_php_to_c(const char *src, MicroBuf *out) {
         const char *line = text.ptr;
         size_t len = text.len;
 
-        if (len == 0 || strncmp(line, "<?php", 5) == 0 || strncmp(line, "?>", 2) == 0) {
+        if (len == 0 || CF_CSTR_PREFIX(line, "<?php") || CF_CSTR_PREFIX(line, "?>")) {
             continue;
         }
-        if (len > 9 && strncmp(line, "function ", 9) == 0) {
+        if (CF_STR_PREFIX_GT_LIT(line, len, "function ")) {
             const char *lp = memchr(line + 9, '(', len - 9);
             const char *rp = lp ? memchr(lp, ')', (size_t)(line + len - lp)) : NULL;
             if (lp && rp) {
@@ -40,7 +41,7 @@ void micro_php_to_c(const char *src, MicroBuf *out) {
                 micro_emit_int_params(out, lp + 1, rp, '$', &locals);
                 mb_puts(out, ") {\n");
             }
-        } else if (len > 5 && strncmp(line, "echo ", 5) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "echo ")) {
             const char *expr = line + 5;
             size_t elen = len - 5;
             if (elen > 0 && expr[elen - 1] == ';') elen--;

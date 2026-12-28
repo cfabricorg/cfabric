@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -83,7 +84,7 @@ void micro_python_to_c(const char *src, MicroBuf *out) {
 
             for (int t = 0; t < sp; t++) mb_puts(out, "    ");
 
-            if (len > 4 && strncmp(line, "def ", 4) == 0) {
+            if (CF_STR_PREFIX_GT_LIT(line, len, "def ")) {
                 const char *lp = memchr(line + 4, '(', len - 4);
                 const char *rp = lp ? memchr(lp, ')', (size_t)(line + len - lp)) : NULL;
                 if (lp && rp) {
@@ -138,25 +139,25 @@ void micro_python_to_c(const char *src, MicroBuf *out) {
                     in_func = 1;
                     indent_stack[++sp] = ind + 1;
                 }
-            } else if (len > 3 && strncmp(line, "if ", 3) == 0 && line[len - 1] == ':') {
+            } else if (CF_STR_PREFIX_GT_LIT(line, len, "if ") && line[len - 1] == ':') {
                 mb_puts(out, "if (");
                 py_emit_expr(out, line + 3, len - 4);
                 mb_puts(out, ") {\n");
                 indent_stack[++sp] = ind + 1;
-            } else if (len > 5 && strncmp(line, "elif ", 5) == 0 && line[len - 1] == ':') {
+            } else if (CF_STR_PREFIX_GT_LIT(line, len, "elif ") && line[len - 1] == ':') {
                 mb_puts(out, "else if (");
                 py_emit_expr(out, line + 5, len - 6);
                 mb_puts(out, ") {\n");
                 indent_stack[++sp] = ind + 1;
-            } else if (len >= 5 && strncmp(line, "else:", 5) == 0) {
+            } else if (CF_STR_PREFIX_LIT(line, len, "else:")) {
                 mb_puts(out, "else {\n");
                 indent_stack[++sp] = ind + 1;
-            } else if (len > 6 && strncmp(line, "while ", 6) == 0 && line[len - 1] == ':') {
+            } else if (CF_STR_PREFIX_GT_LIT(line, len, "while ") && line[len - 1] == ':') {
                 mb_puts(out, "while (");
                 py_emit_expr(out, line + 6, len - 7);
                 mb_puts(out, ") {\n");
                 indent_stack[++sp] = ind + 1;
-            } else if (len > 4 && strncmp(line, "for ", 4) == 0 && line[len - 1] == ':') {
+            } else if (CF_STR_PREFIX_GT_LIT(line, len, "for ") && line[len - 1] == ':') {
                 /* for i in range(N): or for i in range(a, b): */
                 const char *in_kw = strstr(line, " in range(");
                 if (in_kw && in_kw < line + len) {
@@ -177,7 +178,7 @@ void micro_python_to_c(const char *src, MicroBuf *out) {
                     }
                     indent_stack[++sp] = ind + 1;
                 }
-            } else if (len >= 6 && strncmp(line, "print(", 6) == 0 && line[len - 1] == ')') {
+            } else if (CF_STR_PREFIX_LIT(line, len, "print(") && line[len - 1] == ')') {
                 const char *arg = line + 6;
                 size_t alen = len - 7;
                 if (alen >= 2 && arg[0] == '"') {
@@ -187,7 +188,7 @@ void micro_python_to_c(const char *src, MicroBuf *out) {
                     py_emit_expr(out, arg, alen);
                     mb_puts(out, "));\n");
                 }
-            } else if (len >= 6 && strncmp(line, "return", 6) == 0 && (len == 6 || isspace((unsigned char)line[6]))) {
+            } else if (CF_STR_PREFIX_LIT(line, len, "return") && (len == 6 || isspace((unsigned char)line[6]))) {
                 mb_puts(out, "return");
                 if (len > 6) { mb_putc(out, ' '); py_emit_expr(out, line + 7, len - 7); }
                 mb_puts(out, ";\n");

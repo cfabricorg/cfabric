@@ -3,6 +3,7 @@
  * #define (object/function-like), and #if-family conditionals (enough for
  * __cplusplus / defined() guards). */
 #include "cpp.h"
+#include "cf_str.h"
 #include "frontend/diag.h"
 #include "cpp_prelude.h"
 
@@ -278,7 +279,7 @@ static int64_t pp_parse_primary(PpParser *pp) {
         }
         return macro_find(arg) != NULL;
     }
-    if (!strncmp(name, "__has", 5)) { /* __has_include / __has_include_next */
+    if (CF_CSTR_PREFIX(name, "__has")) { /* __has_include / __has_include_next */
         char hdr[512] = "";
         bool quoted = false;
         pp_skip(pp);

@@ -205,7 +205,7 @@ static HcToken *skip_cond(HcToken *t) {
 	while (t->kind != TK_EOF) {
 		if (t->at_bol && tok_is (t, "#")) {
 			HcToken *d = t->next;
-			if (tok_is_word (d) && !strncmp (d->str, "if", 2)) {
+			if (tok_is_word (d) && CF_CSTR_PREFIX(d->str, "if")) {
 				depth++;
 			} else if (tok_is (d, "endif")) {
 				if (!depth) return d;

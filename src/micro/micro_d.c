@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,17 +72,17 @@ void micro_d_to_c(const char *src, MicroBuf *out) {
         t[slen] = '\0';
 
         /* Skip import / module declarations */
-        if (strncmp(t, "import ", 7) == 0 || strncmp(t, "module ", 7) == 0) continue;
+        if (CF_CSTR_PREFIX(t, "import ") || CF_CSTR_PREFIX(t, "module ")) continue;
 
         /* `void main() {` or `void main()` */
-        if (strncmp(t, "void main(", 10) == 0) {
+        if (CF_CSTR_PREFIX(t, "void main(")) {
             if (t[slen - 1] == '{') mb_puts(out, "int main(void) {\n");
             else mb_puts(out, "int main(void)\n");
             continue;
         }
 
         /* `foreach (i; a .. b) {` */
-        if (strncmp(t, "foreach", 7) == 0 && (t[7] == ' ' || t[7] == '(')) {
+        if (CF_CSTR_PREFIX(t, "foreach") && (t[7] == ' ' || t[7] == '(')) {
             const char *lp = strchr(t, '(');
             const char *rp = lp ? strrchr(t, ')') : NULL;
             if (lp && rp && rp > lp) {
@@ -112,7 +113,7 @@ void micro_d_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `writeln(expr);` */
-        if (strncmp(t, "writeln(", 8) == 0 && slen >= 10 && t[slen - 2] == ')' && t[slen - 1] == ';') {
+        if (CF_CSTR_PREFIX(t, "writeln(") && slen >= 10 && t[slen - 2] == ')' && t[slen - 1] == ';') {
             mb_puts(out, "printf(\"%lld\\n\", (long long)(");
             d_emit_expr(out, t + 8, slen - 10);
             mb_puts(out, "));\n");
@@ -120,7 +121,7 @@ void micro_d_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `auto x = expr;` */
-        if (strncmp(t, "auto ", 5) == 0) {
+        if (CF_CSTR_PREFIX(t, "auto ")) {
             mb_puts(out, "int64_t ");
             d_emit_expr(out, t + 5, slen - 5);
             mb_putc(out, '\n');
@@ -128,7 +129,7 @@ void micro_d_to_c(const char *src, MicroBuf *out) {
         }
 
         /* D static array: `int[4] a = [1, 2, 3, 4];` or `long[4] a = ...;` */
-        if ((strncmp(t, "int[", 4) == 0 || strncmp(t, "long[", 5) == 0) && strchr(t, ']')) {
+        if ((CF_CSTR_PREFIX(t, "int[") || CF_CSTR_PREFIX(t, "long[")) && strchr(t, ']')) {
             char *lb = strchr(t, '[');
             char *rb = strchr(lb, ']');
             if (lb && rb) {

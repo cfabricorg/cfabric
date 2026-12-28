@@ -240,7 +240,7 @@ static uint8_t par_effects_rec(int cid, int depth, uint8_t *seen) {
     seen[cid] = 1;
     const IPCore *c = &g_cf.cores[cid];
     if (!c->is_defined || c->end_node <= c->start_node ||
-        !strncmp(c->name, "__cf_par_", 9)) return PAR_UNSAFE;
+        CF_CSTR_PREFIX(c->name, "__cf_par_")) return PAR_UNSAFE;
     uint8_t effects = 0;
     for (uint32_t i = c->start_node; i < c->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
@@ -634,7 +634,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         PAR_REJECT("requires hosted native runtime");
     if (!g_cf.par_threads || g_cf.par_unroll) PAR_REJECT("threading disabled");
     if (s_in_par_synth) PAR_REJECT("nested");                     /* no nested regions */
-    if (strncmp(s_cur_core->name, "__cf_par_", 9) == 0) PAR_REJECT("in par core");
+    if (CF_CSTR_PREFIX(s_cur_core->name, "__cf_par_")) PAR_REJECT("in par core");
     if (s_par_site_count >= CF_PAR_MAX_SITES) PAR_REJECT("max sites");
     if (!par_cap_ok(iv_loc->type)) PAR_REJECT("iv type");
     if (g_cf.node_count + 4096 >= MAX_NODES) PAR_REJECT("node budget");

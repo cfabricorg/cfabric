@@ -1,4 +1,5 @@
 #include "swift_internal.h"
+#include "cf_str.h"
 #include "cf_utf8.h"
 #include <float.h>
 
@@ -334,10 +335,10 @@ void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
             continue;
         }
         const char *word = hash + (*hash == '#');
-        int start = *hash == '#' && !strncmp(word, "if", 2) && !sw_is_id(word[2]);
-        int elif = *hash == '#' && !strncmp(word, "elseif", 6) && !sw_is_id(word[6]);
-        int otherwise = *hash == '#' && !strncmp(word, "else", 4) && !sw_is_id(word[4]);
-        int finish = *hash == '#' && !strncmp(word, "endif", 5) && !sw_is_id(word[5]);
+        int start = *hash == '#' && CF_CSTR_PREFIX(word, "if") && !sw_is_id(word[2]);
+        int elif = *hash == '#' && CF_CSTR_PREFIX(word, "elseif") && !sw_is_id(word[6]);
+        int otherwise = *hash == '#' && CF_CSTR_PREFIX(word, "else") && !sw_is_id(word[4]);
+        int finish = *hash == '#' && CF_CSTR_PREFIX(word, "endif") && !sw_is_id(word[5]);
         if (start || elif || otherwise || finish) {
             if (active) {
                 if (l->nskips == capacity) {

@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,10 +96,10 @@ void micro_mojo_to_c(const char *src, MicroBuf *out) {
             sp--;
         }
 
-        if (strncmp(t, "from ", 5) == 0 || strncmp(t, "import ", 7) == 0) continue;
+        if (CF_CSTR_PREFIX(t, "from ") || CF_CSTR_PREFIX(t, "import ")) continue;
 
         /* `fn name(...) -> Int:` or `def name(...):` */
-        if (strncmp(t, "fn ", 3) == 0 || strncmp(t, "def ", 4) == 0) {
+        if (CF_CSTR_PREFIX(t, "fn ") || CF_CSTR_PREFIX(t, "def ")) {
             const char *fstart = (t[0] == 'f') ? t + 3 : t + 4;
             const char *lp = strchr(fstart, '(');
             const char *rp = lp ? strchr(lp, ')') : NULL;
@@ -122,7 +123,7 @@ void micro_mojo_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `for i in range(...):` */
-        if (strncmp(t, "for ", 4) == 0 && t[slen - 1] == ':') {
+        if (CF_CSTR_PREFIX(t, "for ") && t[slen - 1] == ':') {
             char *in_kw = strstr(t + 4, " in range(");
             if (in_kw) {
                 *in_kw = '\0';
@@ -150,7 +151,7 @@ void micro_mojo_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `while cond:` */
-        if (strncmp(t, "while ", 6) == 0 && t[slen - 1] == ':') {
+        if (CF_CSTR_PREFIX(t, "while ") && t[slen - 1] == ':') {
             mb_puts(out, "while (");
             mojo_emit_expr(out, t + 6, slen - 7);
             mb_puts(out, ") {\n");
@@ -159,14 +160,14 @@ void micro_mojo_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `if cond:` / `elif cond:` / `else:` */
-        if (strncmp(t, "if ", 3) == 0 && t[slen - 1] == ':') {
+        if (CF_CSTR_PREFIX(t, "if ") && t[slen - 1] == ':') {
             mb_puts(out, "if (");
             mojo_emit_expr(out, t + 3, slen - 4);
             mb_puts(out, ") {\n");
             if (sp + 1 < 64) indent_stack[++sp] = indent + 1;
             continue;
         }
-        if (strncmp(t, "elif ", 5) == 0 && t[slen - 1] == ':') {
+        if (CF_CSTR_PREFIX(t, "elif ") && t[slen - 1] == ':') {
             mb_puts(out, "else if (");
             mojo_emit_expr(out, t + 5, slen - 6);
             mb_puts(out, ") {\n");
@@ -180,7 +181,7 @@ void micro_mojo_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `print(expr)` */
-        if (strncmp(t, "print(", 6) == 0 && t[slen - 1] == ')') {
+        if (CF_CSTR_PREFIX(t, "print(") && t[slen - 1] == ')') {
             mb_puts(out, "printf(\"%lld\\n\", (long long)(");
             mojo_emit_expr(out, t + 6, slen - 7);
             mb_puts(out, "));\n");
@@ -188,7 +189,7 @@ void micro_mojo_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `return expr` */
-        if (strncmp(t, "return ", 7) == 0) {
+        if (CF_CSTR_PREFIX(t, "return ")) {
             mb_puts(out, "return ");
             mojo_emit_expr(out, t + 7, slen - 7);
             mb_puts(out, ";\n");
@@ -196,7 +197,7 @@ void micro_mojo_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `var x = expr` / `let x = expr` / `var x: Int = expr` */
-        if (strncmp(t, "var ", 4) == 0 || strncmp(t, "let ", 4) == 0) {
+        if (CF_CSTR_PREFIX(t, "var ") || CF_CSTR_PREFIX(t, "let ")) {
             const char *rest = t + 4;
             const char *colon = strchr(rest, ':');
             const char *eq = strchr(rest, '=');

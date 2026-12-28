@@ -11,6 +11,7 @@
  *     hardware math (sqrt/fabs/floor/abs) & bare-metal MMIO intrinsics
  * ============================================================================ */
 #include <stdarg.h>
+#include "cf_str.h"
 #include "policy.h"
 #include "c_synth_internal.h"
 #ifndef CF_EMBED
@@ -4700,7 +4701,7 @@ static FsAsmGroup *fs_asm_group_for(FsAsmGroup *groups, uint32_t *ngroups, CfStr
     memset(g, 0, sizeof(*g));
     g->section = fs_stable_sym(g, section);
     if (fs_str_contains(section, "ksymtab") ||
-        (section.len >= 8 && !memcmp(section.ptr, ".discard", 8)))
+        (CF_STR_PREFIX_LIT(section.ptr, section.len, ".discard")))
         g->ksymtab = true;   /* __ksymtab entries are carried by C; .discard.* is objtool-only */
     return g;
 }

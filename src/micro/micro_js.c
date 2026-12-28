@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -16,7 +17,7 @@ void micro_js_to_c(const char *src, MicroBuf *out) {
 
         if (len == 0) { continue; }
 
-        if (len > 9 && strncmp(line, "function ", 9) == 0) {
+        if (CF_STR_PREFIX_GT_LIT(line, len, "function ")) {
             const char *lp = memchr(line + 9, '(', len - 9);
             const char *rp = lp ? memchr(lp, ')', (size_t)(line + len - lp)) : NULL;
             if (lp && rp) {
@@ -29,9 +30,9 @@ void micro_js_to_c(const char *src, MicroBuf *out) {
                 micro_emit_int_params(out, lp + 1, rp, '\0', NULL);
                 mb_puts(out, ") {\n");
             }
-        } else if ((len > 4 && strncmp(line, "let ", 4) == 0) ||
-                   (len > 6 && strncmp(line, "const ", 6) == 0) ||
-                   (len > 4 && strncmp(line, "var ", 4) == 0)) {
+        } else if ((CF_STR_PREFIX_GT_LIT(line, len, "let ")) ||
+                   (CF_STR_PREFIX_GT_LIT(line, len, "const ")) ||
+                   (CF_STR_PREFIX_GT_LIT(line, len, "var "))) {
             const char *rest = line + ((line[0] == 'c') ? 6 : 4);
             const char *arr = strstr(rest, "new Int32Array(");
             const char *eq = memchr(rest, '=', (size_t)(line + len - rest));
@@ -44,9 +45,9 @@ void micro_js_to_c(const char *src, MicroBuf *out) {
             } else {
                 mb_printf(out, "    int64_t %.*s%s\n", (int)(line + len - rest), rest, (line[len - 1] == ';') ? "" : ";");
             }
-        } else if (len > 9 && strncmp(line, "for (let ", 9) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "for (let ")) {
             mb_printf(out, "    for (int64_t %.*s\n", (int)(len - 9), line + 9);
-        } else if (len > 12 && strncmp(line, "console.log(", 12) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "console.log(")) {
             const char *rp = line + len;
             while (rp > line && (rp[-1] == ';' || rp[-1] == ')' || isspace((unsigned char)rp[-1]))) rp--;
             mb_printf(out, "    printf(\"%%lld\\n\", (long long)(%.*s));\n", (int)(rp - (line + 12)), line + 12);

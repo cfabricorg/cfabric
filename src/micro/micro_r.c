@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -32,7 +33,7 @@ void micro_r_to_c(const char *src, MicroBuf *out) {
             mb_printf(out, "%s %s(", (strcmp(fname, "main") == 0) ? "int" : "int64_t", fname);
             if (rp) micro_emit_int_params(out, lp + 1, rp, '\0', &locals);
             mb_puts(out, ") {\n");
-        } else if (len > 4 && strncmp(line, "for ", 4) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "for ")) {
             const char *in_kw = strstr(line, " in ");
             const char *colon = in_kw ? memchr(in_kw + 4, ':', (size_t)(line + len - (in_kw + 4))) : NULL;
             const char *rp = colon ? memchr(colon + 1, ')', (size_t)(line + len - (colon + 1))) : NULL;
@@ -46,7 +47,7 @@ void micro_r_to_c(const char *src, MicroBuf *out) {
                           (int)vlen, vn, (int)(rp - (colon + 1)), colon + 1,
                           (int)vlen, vn);
             }
-        } else if ((len > 6 && strncmp(line, "print(", 6) == 0) || (len > 4 && strncmp(line, "cat(", 4) == 0)) {
+        } else if ((CF_STR_PREFIX_GT_LIT(line, len, "print(")) || (CF_STR_PREFIX_GT_LIT(line, len, "cat("))) {
             const char *arg = (line[0] == 'p') ? line + 6 : line + 4;
             const char *rp = line + len;
             while (rp > arg && (rp[-1] == ';' || rp[-1] == ')' || isspace((unsigned char)rp[-1]))) rp--;

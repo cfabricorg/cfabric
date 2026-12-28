@@ -1,6 +1,7 @@
 /* Cache emitted GPU source after Chapel resolution. Resolving imports on
  * every invocation also catches a new module earlier on the search path. */
 #include "internal.h"
+#include "cf_str.h"
 #include "cfabric_ir.h"
 #include "policy.h"
 #include "util.h"
@@ -59,7 +60,7 @@ static bool cache_key(Parser *p, const char *source, uint8_t digest[32]) {
     for (int i = 1; i < options->argc; i++) {
         const char *arg = options->argv[i];
         if (!strcmp(arg, "-o")) { i++; continue; }
-        if (!strncmp(arg, "--gpu-dump=", 11) || !strncmp(arg, "--gpu-cache=", 12)) continue;
+        if (CF_CSTR_PREFIX(arg, "--gpu-dump=") || CF_CSTR_PREFIX(arg, "--gpu-cache=")) continue;
         fprintf(key, "%s%c", arg, 0);
     }
     fputc(0, key);

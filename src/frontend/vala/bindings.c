@@ -1,4 +1,5 @@
 #include "vala.h"
+#include "cf_str.h"
 #include "pkgconfig/pkgconfig.h"
 
 #define T(t) {.base = (t)}
@@ -133,10 +134,10 @@ const VBinding *vala_binding(CfStr path, bool posix) {
         path = CF_STR_LIT("GLib.print");
     for (size_t i = 0; i < sizeof(bindings) / sizeof(*bindings); i++) {
         const VBinding *entry = &bindings[i];
-        bool glib = !strncmp(entry->path, "GLib.", 5);
+        bool glib = CF_CSTR_PREFIX(entry->path, "GLib.");
         if ((glib || (entry->flags & V_BIND_GLIB)) && !vala_has_glib()) continue;
         if (cf_str_eq(path, cf_str_cstr(entry->path))) return entry;
-        if ((posix || vala_posix_profile()) && !strncmp(entry->path, "Posix.", 6) &&
+        if ((posix || vala_posix_profile()) && CF_CSTR_PREFIX(entry->path, "Posix.") &&
             cf_str_eq(path, cf_str_cstr(entry->path + 6))) return entry;
         if (glib && !vala_posix_profile() &&
             cf_str_eq(path, cf_str_cstr(entry->path + 5))) return entry;

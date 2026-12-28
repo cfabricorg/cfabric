@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -24,17 +25,17 @@ void micro_zig_to_c(const char *src, MicroBuf *out) {
         if (len == 0 || strstr(lbuf, "@import(") != NULL) {
             continue;
         }
-        if (strncmp(lbuf, "//", 2) == 0) {
+        if (CF_CSTR_PREFIX(lbuf, "//")) {
             const char *hls = strstr(lbuf + 2, "@hls");
             if (hls) {
                 micro_emit_hls_directive(out, hls + 4, strlen(hls + 4));
             }
             continue;
         }
-        if (strncmp(lbuf, "pub fn main()", 13) == 0 || strncmp(lbuf, "fn main()", 9) == 0) {
+        if (CF_CSTR_PREFIX(lbuf, "pub fn main()") || CF_CSTR_PREFIX(lbuf, "fn main()")) {
             mb_puts(out, "int main(void) {\n");
-        } else if (strncmp(lbuf, "pub fn ", 7) == 0 || strncmp(lbuf, "fn ", 3) == 0) {
-            const char *fn_start = (strncmp(lbuf, "pub fn ", 7) == 0) ? lbuf + 7 : lbuf + 3;
+        } else if (CF_CSTR_PREFIX(lbuf, "pub fn ") || CF_CSTR_PREFIX(lbuf, "fn ")) {
+            const char *fn_start = (CF_CSTR_PREFIX(lbuf, "pub fn ")) ? lbuf + 7 : lbuf + 3;
             const char *lp = strchr(fn_start, '(');
             const char *rp = lp ? strchr(lp, ')') : NULL;
             const char *lb = rp ? strchr(rp, '{') : NULL;
@@ -72,8 +73,8 @@ void micro_zig_to_c(const char *src, MicroBuf *out) {
             } else {
                 mb_printf(out, "%s\n", lbuf);
             }
-        } else if (strncmp(lbuf, "var ", 4) == 0 || strncmp(lbuf, "const ", 6) == 0) {
-            const char *rest = (strncmp(lbuf, "var ", 4) == 0) ? lbuf + 4 : lbuf + 6;
+        } else if (CF_CSTR_PREFIX(lbuf, "var ") || CF_CSTR_PREFIX(lbuf, "const ")) {
+            const char *rest = (CF_CSTR_PREFIX(lbuf, "var ")) ? lbuf + 4 : lbuf + 6;
             const char *colon = strchr(rest, ':');
             const char *eq = strchr(rest, '=');
             if (colon && eq && colon < eq) {
@@ -99,7 +100,7 @@ void micro_zig_to_c(const char *src, MicroBuf *out) {
             } else {
                 mb_printf(out, "    long long %s\n", rest);
             }
-        } else if (strncmp(lbuf, "while (", 7) == 0 && strstr(lbuf, ") : (") != NULL) {
+        } else if (CF_CSTR_PREFIX(lbuf, "while (") && strstr(lbuf, ") : (") != NULL) {
             const char *cond_start = lbuf + 7;
             const char *sep = strstr(cond_start, ") : (");
             const char *step_start = sep + 5;

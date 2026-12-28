@@ -20,7 +20,7 @@ static uint32_t load_module(TsParser *p, CfStr spec, int line, enum TsImportKind
     char path[PATH_MAX];
     uint32_t builtin = load_builtin(p, spec, line);
     if (builtin) return builtin;
-    if (spec.len >= 5 && !memcmp(spec.ptr, "node:", 5))
+    if (CF_STR_PREFIX_LIT(spec.ptr, spec.len, "node:"))
         ts_die(line, "unsupported built-in module '%.*s'", CF_STR_FMT(spec));
     resolve_module(p, spec, line, path, kind == TS_REQUIRE ? CF_STR_LIT("require") : CF_STR_LIT("import"));
     for (uint32_t i = 0; i < file_count; i++) {

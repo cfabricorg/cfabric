@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -18,7 +19,7 @@ void micro_julia_to_c(const char *src, MicroBuf *out) {
 
         if (len == 0 || line[0] == '#') { continue; }
 
-        if (len > 9 && strncmp(line, "function ", 9) == 0) {
+        if (CF_STR_PREFIX_GT_LIT(line, len, "function ")) {
             const char *lp = memchr(line + 9, '(', len - 9);
             const char *rp = lp ? memchr(lp, ')', (size_t)(line + len - lp)) : NULL;
             if (lp && rp) {
@@ -32,9 +33,9 @@ void micro_julia_to_c(const char *src, MicroBuf *out) {
                 micro_emit_int_params(out, lp + 1, rp, '\0', &locals);
                 mb_puts(out, ") {\n");
             }
-        } else if (len == 3 && strncmp(line, "end", 3) == 0) {
+        } else if (CF_STR_EQ_LIT(line, len, "end")) {
             mb_puts(out, "}\n");
-        } else if (len > 4 && strncmp(line, "for ", 4) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "for ")) {
             const char *in_kw = strstr(line, " in ");
             const char *colon = in_kw ? memchr(in_kw + 4, ':', (size_t)(line + len - (in_kw + 4))) : NULL;
             if (in_kw && colon) {
@@ -46,15 +47,15 @@ void micro_julia_to_c(const char *src, MicroBuf *out) {
                           (int)vlen, vn, (int)(line + len - (colon + 1)), colon + 1,
                           (int)vlen, vn);
             }
-        } else if (len > 3 && strncmp(line, "if ", 3) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "if ")) {
             mb_printf(out, "    if (%.*s) {\n", (int)(len - 3), line + 3);
-        } else if (len > 7 && strncmp(line, "elseif ", 7) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "elseif ")) {
             mb_printf(out, "    } else if (%.*s) {\n", (int)(len - 7), line + 7);
-        } else if (len == 4 && strncmp(line, "else", 4) == 0) {
+        } else if (CF_STR_EQ_LIT(line, len, "else")) {
             mb_puts(out, "    } else {\n");
-        } else if (len > 6 && strncmp(line, "while ", 6) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "while ")) {
             mb_printf(out, "    while (%.*s) {\n", (int)(len - 6), line + 6);
-        } else if (len > 8 && strncmp(line, "println(", 8) == 0 && line[len - 1] == ')') {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "println(") && line[len - 1] == ')') {
             mb_printf(out, "    printf(\"%%lld\\n\", (long long)(%.*s));\n", (int)(len - 9), line + 8);
         } else {
             const char *eq = memchr(line, '=', len);

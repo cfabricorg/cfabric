@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -17,7 +18,7 @@ void micro_csharp_to_c(const char *src, MicroBuf *out) {
         const char *line = text.ptr;
         size_t len = text.len;
 
-        if (len == 0 || strncmp(line, "using ", 6) == 0) {
+        if (len == 0 || CF_CSTR_PREFIX(line, "using ")) {
             continue;
         }
         if ((strstr(line, "namespace ") || strstr(line, "class ")) && memchr(line, '{', len)) {
@@ -41,18 +42,18 @@ void micro_csharp_to_c(const char *src, MicroBuf *out) {
 
         if (strstr(line, "Main(")) {
             mb_puts(out, "int main(void) {\n");
-        } else if (len > 18 && strncmp(line, "Console.WriteLine(", 18) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "Console.WriteLine(")) {
             const char *rp = line + len;
             while (rp > line + 18 && (rp[-1] == ';' || rp[-1] == ')' || isspace((unsigned char)rp[-1]))) rp--;
             mb_printf(out, "    printf(\"%%lld\\n\", (long long)(%.*s));\n", (int)(rp - (line + 18)), line + 18);
-        } else if (len > 4 && strncmp(line, "var ", 4) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "var ")) {
             mb_printf(out, "    int64_t %.*s\n", (int)(len - 4), line + 4);
         } else {
             const char *s = line;
             size_t slen = len;
-            if (slen > 7 && strncmp(s, "public ", 7) == 0) { s += 7; slen -= 7; }
-            if (slen > 8 && strncmp(s, "private ", 8) == 0) { s += 8; slen -= 8; }
-            if (slen > 7 && strncmp(s, "static ", 7) == 0) { s += 7; slen -= 7; }
+            if (CF_STR_PREFIX_GT_LIT(s, slen, "public ")) { s += 7; slen -= 7; }
+            if (CF_STR_PREFIX_GT_LIT(s, slen, "private ")) { s += 8; slen -= 8; }
+            if (CF_STR_PREFIX_GT_LIT(s, slen, "static ")) { s += 7; slen -= 7; }
             mb_printf(out, "    %.*s\n", (int)slen, s);
         }
     }

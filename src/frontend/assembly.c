@@ -1,4 +1,5 @@
 #include "assembly.h"
+#include "cf_str.h"
 #include "frontend.h"
 #include "cfabric_ir.h"
 #include "arch/object.h"
@@ -726,8 +727,7 @@ static bool asm_parse_x86_operand(CfStr t, CfStr mnemonic, X86AsmArg *a, int lin
             a->reg = ba.reg;
             a->base_size = ba.size;
             have_base = true;
-            base_is_rip = ba.reg == 5 && ba.size == 3 && parts[0].len == 4 &&
-                          !memcmp(parts[0].ptr, "%rip", 4);
+            base_is_rip = ba.reg == 5 && ba.size == 3 && CF_STR_EQ_LIT(parts[0].ptr, parts[0].len, "%rip");
             if (base_is_rip) a->rip_rel = true;
         }
         if (nparts >= 2 && parts[1].len) {
@@ -4449,7 +4449,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     }
 
     /* --- imul r, r --- */
-    if (m.len >= 4 && !memcmp(m.ptr, "imul", 4) &&
+    if (CF_STR_PREFIX_LIT(m.ptr, m.len, "imul") &&
         (m.len == 4 || (m.len == 5 && (m.ptr[4] == 'b' || m.ptr[4] == 'w' ||
                                        m.ptr[4] == 'l' || m.ptr[4] == 'q')))) {
         uint8_t isz = m.len == 5 ? (m.ptr[4] == 'b' ? 1 : m.ptr[4] == 'w' ? 2

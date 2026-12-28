@@ -1,4 +1,5 @@
 #include "lexer.h"
+#include "cf_str.h"
 #include "cfabric_ir.h"
 #include "cf_utf8.h"
 
@@ -36,7 +37,7 @@ static void v_skip_trivia(VLexer *p) {
         if (isspace((unsigned char)*s)) {
             p->token.line += *s == '\n' || (*s == '\r' && s[1] != '\n');
             p->next++;
-        } else if (!strncmp(s, "#line", 5) && (s[5] == ' ' || s[5] == '\t')) {
+        } else if (CF_CSTR_PREFIX(s, "#line") && (s[5] == ' ' || s[5] == '\t')) {
             p->next = line_directive(p, s + 5);
         } else if (s[0] == '/' && s[1] == '/') {
             do { s++; } while (*s && *s != '\n' && *s != '\r');

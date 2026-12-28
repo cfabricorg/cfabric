@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -20,13 +21,13 @@ void micro_cpp_to_c(const char *src, MicroBuf *out) {
         memcpy(lbuf, line, clen);
         lbuf[clen] = '\0';
 
-        if (len == 0 || strncmp(lbuf, "#include <iostream>", 19) == 0 ||
-            strncmp(lbuf, "using namespace ", 16) == 0) {
+        if (len == 0 || CF_CSTR_PREFIX(lbuf, "#include <iostream>") ||
+            CF_CSTR_PREFIX(lbuf, "using namespace ")) {
             continue;
         }
-        if (len > 5 && strncmp(lbuf, "auto ", 5) == 0) {
+        if (CF_STR_PREFIX_GT_LIT(lbuf, len, "auto ")) {
             mb_printf(out, "    long long %.*s\n", (int)(len - 5), line + 5);
-        } else if (len > 10 && strncmp(lbuf, "constexpr ", 10) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(lbuf, len, "constexpr ")) {
             mb_printf(out, "    const %.*s\n", (int)(len - 10), line + 10);
         } else if (strstr(lbuf, "cout") && strstr(lbuf, "<<")) {
             const char *s1 = strstr(lbuf, "<<");

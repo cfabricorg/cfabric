@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -7,14 +8,14 @@
  * var x int64, for i := 0; i < N; i++ {, if cond {, fmt.Println(...), return. */
 
 static const char *go_map_type(const char *t, size_t n) {
-    if (n == 3 && strncmp(t, "int", 3) == 0) return "int64_t";
-    if (n == 5 && strncmp(t, "int32", 5) == 0) return "int32_t";
-    if (n == 5 && strncmp(t, "int64", 5) == 0) return "int64_t";
-    if (n == 6 && strncmp(t, "uint32", 6) == 0) return "uint32_t";
-    if (n == 6 && strncmp(t, "uint64", 6) == 0) return "uint64_t";
-    if (n == 7 && strncmp(t, "float32", 7) == 0) return "float";
-    if (n == 7 && strncmp(t, "float64", 7) == 0) return "double";
-    if (n == 4 && strncmp(t, "bool", 4) == 0) return "bool";
+    if (CF_STR_EQ_LIT(t, n, "int")) return "int64_t";
+    if (CF_STR_EQ_LIT(t, n, "int32")) return "int32_t";
+    if (CF_STR_EQ_LIT(t, n, "int64")) return "int64_t";
+    if (CF_STR_EQ_LIT(t, n, "uint32")) return "uint32_t";
+    if (CF_STR_EQ_LIT(t, n, "uint64")) return "uint64_t";
+    if (CF_STR_EQ_LIT(t, n, "float32")) return "float";
+    if (CF_STR_EQ_LIT(t, n, "float64")) return "double";
+    if (CF_STR_EQ_LIT(t, n, "bool")) return "bool";
     return "int64_t";
 }
 
@@ -26,10 +27,10 @@ void micro_go_to_c(const char *src, MicroBuf *out) {
         const char *line = text.ptr;
         size_t len = text.len;
 
-        if (len == 0 || strncmp(line, "package ", 8) == 0 || strncmp(line, "import ", 7) == 0) {
+        if (len == 0 || CF_CSTR_PREFIX(line, "package ") || CF_CSTR_PREFIX(line, "import ")) {
             continue;
         }
-        if (len >= 5 && strncmp(line, "func ", 5) == 0) {
+        if (CF_STR_PREFIX_LIT(line, len, "func ")) {
             const char *lp = memchr(line + 5, '(', len - 5);
             const char *rp = lp ? memchr(lp, ')', (size_t)(line + len - lp)) : NULL;
             if (lp && rp) {
@@ -67,7 +68,7 @@ void micro_go_to_c(const char *src, MicroBuf *out) {
                 if (first) mb_puts(out, "void");
                 mb_puts(out, ") {\n");
             }
-        } else if (len > 4 && strncmp(line, "for ", 4) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "for ")) {
             const char *ce = strstr(line + 4, ":=");
             const char *lb = memchr(line, '{', len);
             if (ce && lb) {
@@ -78,11 +79,11 @@ void micro_go_to_c(const char *src, MicroBuf *out) {
             } else {
                 mb_printf(out, "    for (%.*s\n", (int)(len - 4), line + 4);
             }
-        } else if (len > 3 && strncmp(line, "if ", 3) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "if ")) {
             const char *lb = memchr(line, '{', len);
             if (lb) mb_printf(out, "    if (%.*s) {\n", (int)(lb - (line + 3)), line + 3);
             else mb_printf(out, "    %.*s\n", (int)len, line);
-        } else if (len > 12 && strncmp(line, "fmt.Println(", 12) == 0) {
+        } else if (CF_STR_PREFIX_GT_LIT(line, len, "fmt.Println(")) {
             const char *rp = line + len;
             while (rp > line && (rp[-1] == ';' || rp[-1] == ')' || isspace((unsigned char)rp[-1]))) rp--;
             mb_printf(out, "    printf(\"%%lld\\n\", (long long)(%.*s));\n", (int)(rp - (line + 12)), line + 12);

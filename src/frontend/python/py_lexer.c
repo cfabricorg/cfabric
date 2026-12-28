@@ -1,4 +1,5 @@
 #include "py_internal.h"
+#include "cf_str.h"
 #include "frontend/diag.h"
 
 #include <ctype.h>
@@ -17,44 +18,46 @@ static void tv_push(PyTokenVec *tv, PyToken tok) {
 }
 
 static PyTokKind lookup_kw(const char *s, size_t n) {
-    if (n == 2) {
-        if (!memcmp(s, "if", 2)) return PY_TOK_KW_IF;
-        if (!memcmp(s, "in", 2)) return PY_TOK_KW_IN;
-        if (!memcmp(s, "or", 2)) return PY_TOK_KW_OR;
-        if (!memcmp(s, "as", 2)) return PY_TOK_KW_AS;
-    } else if (n == 3) {
-        if (!memcmp(s, "def", 3)) return PY_TOK_KW_DEF;
-        if (!memcmp(s, "for", 3)) return PY_TOK_KW_FOR;
-        if (!memcmp(s, "and", 3)) return PY_TOK_KW_AND;
-        if (!memcmp(s, "not", 3)) return PY_TOK_KW_NOT;
-        if (!memcmp(s, "try", 3)) return PY_TOK_KW_TRY;
-    } else if (n == 4) {
-        if (!memcmp(s, "elif", 4)) return PY_TOK_KW_ELIF;
-        if (!memcmp(s, "else", 4)) return PY_TOK_KW_ELSE;
-        if (!memcmp(s, "pass", 4)) return PY_TOK_KW_PASS;
-        if (!memcmp(s, "True", 4)) return PY_TOK_KW_TRUE;
-        if (!memcmp(s, "None", 4)) return PY_TOK_KW_NONE;
-        if (!memcmp(s, "from", 4)) return PY_TOK_KW_FROM;
-        if (!memcmp(s, "with", 4)) return PY_TOK_KW_WITH;
-    } else if (n == 5) {
-        if (!memcmp(s, "while", 5)) return PY_TOK_KW_WHILE;
-        if (!memcmp(s, "break", 5)) return PY_TOK_KW_BREAK;
-        if (!memcmp(s, "False", 5)) return PY_TOK_KW_FALSE;
-        if (!memcmp(s, "class", 5)) return PY_TOK_KW_CLASS;
-        if (!memcmp(s, "yield", 5)) return PY_TOK_KW_YIELD;
-        if (!memcmp(s, "raise", 5)) return PY_TOK_KW_RAISE;
-    } else if (n == 6) {
-        if (!memcmp(s, "return", 6)) return PY_TOK_KW_RETURN;
-        if (!memcmp(s, "assert", 6)) return PY_TOK_KW_ASSERT;
-        if (!memcmp(s, "import", 6)) return PY_TOK_KW_IMPORT;
-        if (!memcmp(s, "global", 6)) return PY_TOK_KW_GLOBAL;
-        if (!memcmp(s, "lambda", 6)) return PY_TOK_KW_LAMBDA;
-        if (!memcmp(s, "except", 6)) return PY_TOK_KW_EXCEPT;
-    } else if (n == 7) {
-        if (!memcmp(s, "finally", 7)) return PY_TOK_KW_FINALLY;
-    } else if (n == 8) {
-        if (!memcmp(s, "continue", 8)) return PY_TOK_KW_CONTINUE;
-        if (!memcmp(s, "nonlocal", 8)) return PY_TOK_KW_NONLOCAL;
+    static const struct {
+        CfStr kw;
+        PyTokKind kind;
+    } k_keywords[] = {
+        { CF_STR_INIT("if"),       PY_TOK_KW_IF },
+        { CF_STR_INIT("in"),       PY_TOK_KW_IN },
+        { CF_STR_INIT("or"),       PY_TOK_KW_OR },
+        { CF_STR_INIT("as"),       PY_TOK_KW_AS },
+        { CF_STR_INIT("def"),      PY_TOK_KW_DEF },
+        { CF_STR_INIT("for"),      PY_TOK_KW_FOR },
+        { CF_STR_INIT("and"),      PY_TOK_KW_AND },
+        { CF_STR_INIT("not"),      PY_TOK_KW_NOT },
+        { CF_STR_INIT("try"),      PY_TOK_KW_TRY },
+        { CF_STR_INIT("elif"),     PY_TOK_KW_ELIF },
+        { CF_STR_INIT("else"),     PY_TOK_KW_ELSE },
+        { CF_STR_INIT("pass"),     PY_TOK_KW_PASS },
+        { CF_STR_INIT("True"),     PY_TOK_KW_TRUE },
+        { CF_STR_INIT("None"),     PY_TOK_KW_NONE },
+        { CF_STR_INIT("from"),     PY_TOK_KW_FROM },
+        { CF_STR_INIT("with"),     PY_TOK_KW_WITH },
+        { CF_STR_INIT("while"),    PY_TOK_KW_WHILE },
+        { CF_STR_INIT("break"),    PY_TOK_KW_BREAK },
+        { CF_STR_INIT("False"),    PY_TOK_KW_FALSE },
+        { CF_STR_INIT("class"),    PY_TOK_KW_CLASS },
+        { CF_STR_INIT("yield"),    PY_TOK_KW_YIELD },
+        { CF_STR_INIT("raise"),    PY_TOK_KW_RAISE },
+        { CF_STR_INIT("return"),   PY_TOK_KW_RETURN },
+        { CF_STR_INIT("assert"),   PY_TOK_KW_ASSERT },
+        { CF_STR_INIT("import"),   PY_TOK_KW_IMPORT },
+        { CF_STR_INIT("global"),   PY_TOK_KW_GLOBAL },
+        { CF_STR_INIT("lambda"),   PY_TOK_KW_LAMBDA },
+        { CF_STR_INIT("except"),   PY_TOK_KW_EXCEPT },
+        { CF_STR_INIT("finally"),  PY_TOK_KW_FINALLY },
+        { CF_STR_INIT("continue"), PY_TOK_KW_CONTINUE },
+        { CF_STR_INIT("nonlocal"), PY_TOK_KW_NONLOCAL },
+    };
+    if (n < 2 || n > 8) return PY_TOK_IDENT;
+    CfStr tok = cf_str(s, n);
+    for (size_t i = 0; i < sizeof(k_keywords) / sizeof(k_keywords[0]); i++) {
+        if (cf_str_eq(tok, k_keywords[i].kw)) return k_keywords[i].kind;
     }
     return PY_TOK_IDENT;
 }

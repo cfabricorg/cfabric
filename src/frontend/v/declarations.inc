@@ -1934,7 +1934,7 @@ static int find_generic_function(uint16_t module, CfStr name, VType receiver, Cf
     }
     else if (pointer_type(receiver)) {
         const char *name = type_name(receiver);
-        if (!strncmp(name, "&C.", 3)) receiver_name = cf_str_cstr(name + 1);
+        if (CF_CSTR_PREFIX(name, "&C.")) receiver_name = cf_str_cstr(name + 1);
     }
     else if (array_type(receiver) || map_type(receiver)) collection = receiver;
     else if (record) receiver_name = record->generic

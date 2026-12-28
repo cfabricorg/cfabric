@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "cf_str.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,16 +121,16 @@ void micro_ada_to_c(const char *src, MicroBuf *out) {
         t[slen] = '\0';
 
         /* Skip with / use / begin */
-        if (strncmp(t, "with ", 5) == 0 || strncmp(t, "use ", 4) == 0 || strcmp(t, "begin") == 0) continue;
+        if (CF_CSTR_PREFIX(t, "with ") || CF_CSTR_PREFIX(t, "use ") || strcmp(t, "begin") == 0) continue;
 
         /* `procedure Main is` */
-        if (strncmp(t, "procedure ", 10) == 0) {
+        if (CF_CSTR_PREFIX(t, "procedure ")) {
             mb_puts(out, "int main(void) {\n");
             continue;
         }
 
         /* `function Name(...) return Integer is` */
-        if (strncmp(t, "function ", 9) == 0) {
+        if (CF_CSTR_PREFIX(t, "function ")) {
             const char *lp = strchr(t + 9, '(');
             const char *rp = lp ? strchr(lp, ')') : NULL;
             char fname[128];
@@ -146,13 +147,13 @@ void micro_ada_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `end ...;` */
-        if (strncmp(t, "end ", 4) == 0 || strcmp(t, "end;") == 0) {
+        if (CF_CSTR_PREFIX(t, "end ") || strcmp(t, "end;") == 0) {
             mb_puts(out, "}\n");
             continue;
         }
 
         /* `for I in A .. B loop` */
-        if (strncmp(t, "for ", 4) == 0) {
+        if (CF_CSTR_PREFIX(t, "for ")) {
             char *in_kw = strstr(t + 4, " in ");
             char *loop_kw = strstr(t, " loop");
             if (in_kw && loop_kw) {
@@ -176,7 +177,7 @@ void micro_ada_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `while Cond loop` */
-        if (strncmp(t, "while ", 6) == 0) {
+        if (CF_CSTR_PREFIX(t, "while ")) {
             char *loop_kw = strstr(t, " loop");
             if (loop_kw) {
                 *loop_kw = '\0';
@@ -188,7 +189,7 @@ void micro_ada_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `if Cond then` / `elsif Cond then` / `else` */
-        if (strncmp(t, "if ", 3) == 0) {
+        if (CF_CSTR_PREFIX(t, "if ")) {
             char *then_kw = strstr(t, " then");
             if (then_kw) {
                 *then_kw = '\0';
@@ -198,7 +199,7 @@ void micro_ada_to_c(const char *src, MicroBuf *out) {
                 continue;
             }
         }
-        if (strncmp(t, "elsif ", 6) == 0) {
+        if (CF_CSTR_PREFIX(t, "elsif ")) {
             char *then_kw = strstr(t, " then");
             if (then_kw) {
                 *then_kw = '\0';
@@ -214,7 +215,7 @@ void micro_ada_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `Put_Line(Integer'Image(Expr));` or `Put_Line(Expr);` */
-        if (strncmp(t, "Put_Line(", 9) == 0) {
+        if (CF_CSTR_PREFIX(t, "Put_Line(")) {
             const char *arg = t + 9;
             size_t alen = slen - 9;
             if (alen >= 2 && arg[alen - 1] == ';' && arg[alen - 2] == ')') alen -= 2;
@@ -230,7 +231,7 @@ void micro_ada_to_c(const char *src, MicroBuf *out) {
         }
 
         /* `return Expr;` */
-        if (strncmp(t, "return ", 7) == 0) {
+        if (CF_CSTR_PREFIX(t, "return ")) {
             mb_puts(out, "return ");
             ada_emit_expr(out, t + 7, slen - 7, 0);
             mb_putc(out, '\n');

@@ -1,4 +1,5 @@
 #include "frontend/frontend.h"
+#include "cf_str.h"
 #include "frontend/assembly.h"
 #include "policy.h"
 #include "cfabric_ir.h"
@@ -11198,7 +11199,7 @@ static bool panic_on_propagation(const VParser *p) {
     if (id == g_cf.main_core_id) return true;
     if (!p->tests || !function_from_test_file(p, (uint32_t)id) || functions[id].param_count) return false;
     const char *name = p->core->name;
-    return !strncmp(name, "test_", 5) || !strcmp(name, "testsuite_begin") ||
+    return CF_CSTR_PREFIX(name, "test_") || !strcmp(name, "testsuite_begin") ||
            !strcmp(name, "testsuite_end");
 }
 
@@ -12629,7 +12630,7 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
     }
     if (pointer_type(reference) && record_type(value.type)) {
         const char *name = pointer_types.data[underlying(reference) - VT_POINTER_BASE].name;
-        if (!strncmp(name, "&C.", 3)) {
+        if (CF_CSTR_PREFIX(name, "&C.")) {
             VType layout = host_c_record_type((VToken){cf_str_cstr(name + 3), V_NAME, at});
             if (!p->unsafe) cf_die(at, "V: casting a struct to a C reference requires unsafe");
             if (!layout || !c_record_layout_matches(record_of(value.type), record_of(layout)))

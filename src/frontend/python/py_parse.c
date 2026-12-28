@@ -1,4 +1,5 @@
 #include "py_internal.h"
+#include "cf_str.h"
 #include "policy.h"
 #include "frontend/diag.h"
 
@@ -91,11 +92,11 @@ static int skip_type_ann_ex(Parser *p, uint8_t *out_width) {
                            k == PY_TOK_NEWLINE || k == PY_TOK_COLON))
             break;
         if (toks == 0 && depth == 0 && k == PY_TOK_IDENT) {
-            if (tk->len == 5 && memcmp(tk->text, "float", 5) == 0) is_flt = 1;
-            else if (tk->len == 2 && memcmp(tk->text, "i8", 2) == 0) width = 8;
-            else if (tk->len == 3 && memcmp(tk->text, "i16", 3) == 0) width = 16;
-            else if (tk->len == 3 && memcmp(tk->text, "i32", 3) == 0) width = 32;
-            else if (tk->len == 3 && memcmp(tk->text, "i64", 3) == 0) width = 64;
+            if (CF_STR_EQ_LIT(tk->text, tk->len, "float")) is_flt = 1;
+            else if (CF_STR_EQ_LIT(tk->text, tk->len, "i8")) width = 8;
+            else if (CF_STR_EQ_LIT(tk->text, tk->len, "i16")) width = 16;
+            else if (CF_STR_EQ_LIT(tk->text, tk->len, "i32")) width = 32;
+            else if (CF_STR_EQ_LIT(tk->text, tk->len, "i64")) width = 64;
         } else {
             is_flt = 0;
             width = 0;
@@ -361,7 +362,7 @@ static PyExpr *parse_power(Parser *p);
 
 static PyExpr *parse_unary(Parser *p) {
     PyToken *t = peek(p);
-    if (t->kind == PY_TOK_IDENT && t->len == 5 && !strncmp(t->text, "await", 5)) {
+    if (t->kind == PY_TOK_IDENT && CF_STR_EQ_LIT(t->text, t->len, "await")) {
         advance(p);
         return parse_unary(p);
     }
@@ -669,18 +670,18 @@ static PyStmt *parse_stmt(Parser *p) {
         advance(p);
         PyToken *dt = peek(p);
         if (dt->kind == PY_TOK_IDENT) {
-            if (dt->len == 12 && !memcmp(dt->text, "staticmethod", 12)) dec_flags |= PY_DEC_STATICMETHOD;
-            else if (dt->len == 11 && !memcmp(dt->text, "classmethod", 11)) dec_flags |= PY_DEC_CLASSMETHOD;
-            else if (dt->len == 8 && !memcmp(dt->text, "property", 8)) dec_flags |= PY_DEC_PROPERTY;
-            else if (dt->len == 2 && !memcmp(dt->text, "hw", 2)) dec_flags |= PY_DEC_HW;
-            else if (dt->len == 14 && !memcmp(dt->text, "cfabric_extern", 14)) dec_flags |= PY_DEC_CF_EXTERN;
-            else if (dt->len == 14 && !memcmp(dt->text, "cfabric_export", 14)) dec_flags |= PY_DEC_CF_EXPORT;
+            if (CF_STR_EQ_LIT(dt->text, dt->len, "staticmethod")) dec_flags |= PY_DEC_STATICMETHOD;
+            else if (CF_STR_EQ_LIT(dt->text, dt->len, "classmethod")) dec_flags |= PY_DEC_CLASSMETHOD;
+            else if (CF_STR_EQ_LIT(dt->text, dt->len, "property")) dec_flags |= PY_DEC_PROPERTY;
+            else if (CF_STR_EQ_LIT(dt->text, dt->len, "hw")) dec_flags |= PY_DEC_HW;
+            else if (CF_STR_EQ_LIT(dt->text, dt->len, "cfabric_extern")) dec_flags |= PY_DEC_CF_EXTERN;
+            else if (CF_STR_EQ_LIT(dt->text, dt->len, "cfabric_export")) dec_flags |= PY_DEC_CF_EXPORT;
             else {
                 advance(p);
                 if (peek(p)->kind == PY_TOK_DOT) {
                     advance(p);
                     PyToken *sub = peek(p);
-                    if (sub->kind == PY_TOK_IDENT && sub->len == 6 && !memcmp(sub->text, "setter", 6))
+                    if (sub->kind == PY_TOK_IDENT && CF_STR_EQ_LIT(sub->text, sub->len, "setter"))
                         dec_flags |= PY_DEC_SETTER;
                 }
             }
@@ -865,7 +866,7 @@ static PyStmt *parse_stmt(Parser *p) {
         return s;
     }
     if (t->kind == PY_TOK_KW_DEF ||
-        (t->kind == PY_TOK_IDENT && t->len == 5 && !strncmp(t->text, "async", 5) &&
+        (t->kind == PY_TOK_IDENT && CF_STR_EQ_LIT(t->text, t->len, "async") &&
          p->pos + 1 < p->tv.count && p->tv.items[p->pos + 1].kind == PY_TOK_KW_DEF)) {
         int is_async = 0;
         if (t->kind == PY_TOK_IDENT) {
@@ -1126,10 +1127,10 @@ void py_load_pkg_graph(PyProgram *prog, const char *graph_path) {
     while (*line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = '\0';
-        if (!strncmp(line, "root ", 5)) {
+        if (CF_CSTR_PREFIX(line, "root ")) {
             free(prog->root_name);
             prog->root_name = dup_str(line + 5, strlen(line + 5));
-        } else if (!strncmp(line, "module ", 7)) {
+        } else if (CF_CSTR_PREFIX(line, "module ")) {
             char *name = line + 7;
             char *sp1 = strchr(name, ' ');
             if (sp1) {

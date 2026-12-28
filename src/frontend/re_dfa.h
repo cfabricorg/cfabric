@@ -212,7 +212,7 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
             if (*r->p == '(') {
                 if (depth >= 32) { r->error = "regex nesting too deep"; break; }
                 r->p++;
-                if (r->end - r->p >= 2 && !memcmp(r->p, "?:", 2)) r->p += 2;
+                if (r->end - r->p >= 2 && memcmp(r->p, "?:", 2) == 0) r->p += 2;
                 a = cf_re_choices(r, depth + 1, anchored);
                 if (r->error) break;
                 if (r->p == r->end) { r->error = "unclosed group"; break; }

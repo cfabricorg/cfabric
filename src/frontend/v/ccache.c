@@ -1,6 +1,7 @@
 /* Native objects used by the V frontend. Cache entries are disposable:
  * a missing, stale or incomplete entry always falls back to the compiler. */
 #include "ccache.h"
+#include "cf_str.h"
 #include "policy.h"
 #include "cfabric_ir.h"
 #include "util.h"
@@ -99,9 +100,9 @@ static bool cache_path(VCacheEntry *entry, char **args, size_t argc, const char 
         fwrite(arg, 1, strlen(arg) + 1, out);
         /* A new header earlier in an explicit search path can shadow the
          * previous dependency without changing the old header itself. */
-        const char *dir_arg = !strncmp(arg, "-I", 2) ? arg + 2 :
-                              !strncmp(arg, "-isystem", 8) ? arg + 8 :
-                              !strncmp(arg, "-iquote", 7) ? arg + 7 : NULL;
+        const char *dir_arg = CF_CSTR_PREFIX(arg, "-I") ? arg + 2 :
+                              CF_CSTR_PREFIX(arg, "-isystem") ? arg + 8 :
+                              CF_CSTR_PREFIX(arg, "-iquote") ? arg + 7 : NULL;
         if (dir_arg) {
             if (!*dir_arg && i + 1 < argc) dir_arg = args[i + 1];
             errno = 0;

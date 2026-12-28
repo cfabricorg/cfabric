@@ -42,15 +42,15 @@ static void template_line(VTemplate *t, const char *s, int at, bool *comment) {
     template_write(t, cf_str_cstr(t->output));
     template_write(t, CF_STR_LIT(" += '"));
     while (*s) {
-        if (!strncmp(s, "<!--", 4)) *comment = true;
-        if (!strncmp(s, "-->", 3)) *comment = false;
+        if (CF_CSTR_PREFIX(s, "<!--")) *comment = true;
+        if (CF_CSTR_PREFIX(s, "-->")) *comment = false;
         if (*comment) {
             if (*s == '\\' || *s == '\'' || *s == '$') template_write(t, CF_STR_LIT("\\"));
             template_write(t, cf_str(s++, 1));
         } else if (*s == '$' && s[1] == '$') {
             template_write(t, t->html.len ? CF_STR_LIT("\\$") : CF_STR_LIT("\\\\@"));
             s += 2;
-        } else if (t->partials && !strncmp(s, "@html(", 6)) {
+        } else if (t->partials && CF_CSTR_PREFIX(s, "@html(")) {
             VLexer lex = {.next = s + 5, .token.line = at};
             unsigned depth = 0;
             do {
@@ -111,13 +111,13 @@ static void expand_template(VTemplate *t, const char *path, int at, unsigned dep
         size_t n = strlen(s);
         if (n && s[n - 1] == '\r') s[--n] = 0;
         char *start = s + strspn(s, " \t");
-        if (comment || !strncmp(start, "<!--", 4)) {
+        if (comment || CF_CSTR_PREFIX(start, "<!--")) {
             template_line(t, s, at, &comment);
-        } else if (t->html.len && !strncmp(start, "@params", 7) && isspace((unsigned char)start[7])) {
+        } else if (t->html.len && CF_CSTR_PREFIX(start, "@params") && isspace((unsigned char)start[7])) {
             if (t->params) cf_die(at, "V: duplicate HTML template parameters");
             t->params = strdup(start + 8);
             if (!t->params) cf_die(at, "V: cannot copy HTML parameter list");
-        } else if (!strncmp(start, "@if ", 4) && strchr(start, '{') && s[n - 1] == '}') {
+        } else if (CF_CSTR_PREFIX(start, "@if ") && strchr(start, '{') && s[n - 1] == '}') {
             char *body = strchr(start, '{') + 1;
             template_write(t, cf_str_between(start + 1, body));
             template_write(t, CF_STR_LIT("\n"));
@@ -128,10 +128,10 @@ static void expand_template(VTemplate *t, const char *path, int at, unsigned dep
             start[end - body] = 0;
             template_line(t, s, at, &comment);
             template_write(t, CF_STR_LIT("}\n"));
-        } else if (!strncmp(start, "@if ", 4) || !strncmp(start, "@for ", 5)) {
+        } else if (CF_CSTR_PREFIX(start, "@if ") || CF_CSTR_PREFIX(start, "@for ")) {
             template_write(t, cf_str_cstr(start + 1));
             template_write(t, s[n - 1] == '{' ? CF_STR_LIT("\n") : CF_STR_LIT(" {\n"));
-        } else if (!strcmp(start, "@else") || !strncmp(start, "@else if ", 9)) {
+        } else if (!strcmp(start, "@else") || CF_CSTR_PREFIX(start, "@else if ")) {
             template_write(t, CF_STR_LIT("} "));
             template_write(t, cf_str_cstr(start + 1));
             template_write(t, CF_STR_LIT(" {\n"));

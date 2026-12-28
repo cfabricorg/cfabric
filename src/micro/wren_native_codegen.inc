@@ -195,7 +195,7 @@ static void wrn_collect_lits_stmt(WrnCodegen *g, WStmt *st);
 
 static int wrn_sym_name_is(const char *key, const char *name) {
     if (!key) return 0;
-    if (strncmp(key, "m:", 2) == 0 || strncmp(key, "g:", 2) == 0) key += 2;
+    if (CF_CSTR_PREFIX(key, "m:") || CF_CSTR_PREFIX(key, "g:")) key += 2;
     else return 0;
     size_t n = strlen(name);
     return strncmp(key, name, n) == 0 && (key[n] == '\0' || key[n] == '/');

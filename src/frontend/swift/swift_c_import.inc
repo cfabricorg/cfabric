@@ -178,30 +178,30 @@ static void sw_c_declarations(SwiftParser *p, const char *text, const char *path
     while (*s) {
         if (*s == '#') {
             const char *directive = sw_c_space(s + 1);
-            if (!strncmp(directive, "if", 2)) {
-                if (s == sw_c_space(text) && !strncmp(directive, "ifndef ", 7)) guard = 1;
+            if (CF_CSTR_PREFIX(directive, "if")) {
+                if (s == sw_c_space(text) && CF_CSTR_PREFIX(directive, "ifndef ")) guard = 1;
                 /* On Darwin the #else arm of #ifdef _WIN32 is active.
                  * Keep unknown nested conditions opaque. */
-                if (depth == guard && cf_target_darwin() && !strncmp(directive, "ifdef", 5)) {
+                if (depth == guard && cf_target_darwin() && CF_CSTR_PREFIX(directive, "ifdef")) {
                     const char *macro = sw_c_space(directive + 5);
-                    if (!strncmp(macro, "_WIN32", 6) && !sw_is_id(macro[6]) &&
+                    if (CF_CSTR_PREFIX(macro, "_WIN32") && !sw_is_id(macro[6]) &&
                         strspn(macro + 6, " \t\r") == strcspn(macro + 6, "\n"))
                         windows = depth + 1;
                 }
                 depth++;
-            } else if (depth == windows && !strncmp(directive, "else", 4)) {
+            } else if (depth == windows && CF_CSTR_PREFIX(directive, "else")) {
                 posix = 1;
-            } else if (depth == windows && !strncmp(directive, "elif", 4)) {
+            } else if (depth == windows && CF_CSTR_PREFIX(directive, "elif")) {
                 windows = -1;
-            } else if (!strncmp(directive, "endif", 5)) {
+            } else if (CF_CSTR_PREFIX(directive, "endif")) {
                 if (depth == windows) { windows = -1; posix = 0; }
                 if (!depth) sw_die(line, "unmatched #endif in C header '%s'", path);
                 if (--depth == 0) guard = 0;
-            } else if (depth == 1 && (!strncmp(directive, "else", 4) || !strncmp(directive, "elif", 4)))
+            } else if (depth == 1 && (CF_CSTR_PREFIX(directive, "else") || CF_CSTR_PREFIX(directive, "elif")))
                 guard = 0;
-        } else if (depth == guard + posix && !strncmp(s, "typedef", 7)) {
+        } else if (depth == guard + posix && CF_CSTR_PREFIX(s, "typedef")) {
             sw_c_typedef(p, s, line);
-        } else if (depth == guard + posix && !strncmp(s, "enum", 4) && *sw_c_space(s + 4) == '{') {
+        } else if (depth == guard + posix && CF_CSTR_PREFIX(s, "enum") && *sw_c_space(s + 4) == '{') {
             s = sw_c_space(sw_c_space(s + 4) + 1);
             int64_t value = 0;
             while (*s != '}') {

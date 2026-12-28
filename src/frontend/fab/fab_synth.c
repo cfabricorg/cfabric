@@ -138,7 +138,7 @@ static void map_type(FabParser *p, char *out, size_t out_sz) {
     }
     if (t->kind != FAB_IDENT) cf_die((int)t->line, "fab: expected type");
     advance(p);
-    if (t->len == 6 && !memcmp(t->ptr, "Result", 6) && at(p, FAB_LBRACK)) {
+    if (CF_STR_EQ_LIT(t->ptr, t->len, "Result") && at(p, FAB_LBRACK)) {
         advance(p);
         char ok_t[128], err_t[128] = "const char *";
         map_type(p, ok_t, sizeof(ok_t));
@@ -150,7 +150,7 @@ static void map_type(FabParser *p, char *out, size_t out_sz) {
         snprintf(out, out_sz, "_fab_res_int64_t_cstr");
         return;
     }
-    if (t->len == 5 && !memcmp(t->ptr, "stack", 5)) {
+    if (CF_STR_EQ_LIT(t->ptr, t->len, "stack")) {
         if (at(p, FAB_LBRACK)) {
             advance(p);
             char elem[128];
@@ -160,23 +160,38 @@ static void map_type(FabParser *p, char *out, size_t out_sz) {
         snprintf(out, out_sz, "_fab_stack_int64_t");
         return;
     }
-    if (t->len == 3 && !memcmp(t->ptr, "int", 3))       snprintf(out, out_sz, "int64_t");
-    else if (t->len == 5 && !memcmp(t->ptr, "float", 5)) snprintf(out, out_sz, "double");
-    else if (t->len == 3 && !memcmp(t->ptr, "str", 3))   snprintf(out, out_sz, "const char *");
-    else if (t->len == 4 && !memcmp(t->ptr, "cstr", 4))  snprintf(out, out_sz, "const char *");
-    else if (t->len == 3 && !memcmp(t->ptr, "i32", 3))   snprintf(out, out_sz, "int32_t");
-    else if (t->len == 3 && !memcmp(t->ptr, "i64", 3)) snprintf(out, out_sz, "int64_t");
-    else if (t->len == 2 && !memcmp(t->ptr, "i8", 2))  snprintf(out, out_sz, "int8_t");
-    else if (t->len == 3 && !memcmp(t->ptr, "i16", 3)) snprintf(out, out_sz, "int16_t");
-    else if (t->len == 3 && !memcmp(t->ptr, "u32", 3)) snprintf(out, out_sz, "uint32_t");
-    else if (t->len == 3 && !memcmp(t->ptr, "u64", 3)) snprintf(out, out_sz, "uint64_t");
-    else if (t->len == 2 && !memcmp(t->ptr, "u8", 2))  snprintf(out, out_sz, "uint8_t");
-    else if (t->len == 3 && !memcmp(t->ptr, "u16", 3)) snprintf(out, out_sz, "uint16_t");
-    else if (t->len == 3 && !memcmp(t->ptr, "f32", 3)) snprintf(out, out_sz, "float");
-    else if (t->len == 3 && !memcmp(t->ptr, "f64", 3)) snprintf(out, out_sz, "double");
-    else if (t->len == 4 && !memcmp(t->ptr, "bool", 4)) snprintf(out, out_sz, "bool");
-    else if (t->len == 4 && !memcmp(t->ptr, "void", 4)) snprintf(out, out_sz, "void");
-    else {
+    static const struct {
+        CfStr name;
+        const char *c_type;
+    } k_prim_types[] = {
+        { CF_STR_INIT("int"),   "int64_t" },
+        { CF_STR_INIT("float"), "double" },
+        { CF_STR_INIT("str"),   "const char *" },
+        { CF_STR_INIT("cstr"),  "const char *" },
+        { CF_STR_INIT("i32"),   "int32_t" },
+        { CF_STR_INIT("i64"),   "int64_t" },
+        { CF_STR_INIT("i8"),    "int8_t" },
+        { CF_STR_INIT("i16"),   "int16_t" },
+        { CF_STR_INIT("u32"),   "uint32_t" },
+        { CF_STR_INIT("u64"),   "uint64_t" },
+        { CF_STR_INIT("u8"),    "uint8_t" },
+        { CF_STR_INIT("u16"),   "uint16_t" },
+        { CF_STR_INIT("f32"),   "float" },
+        { CF_STR_INIT("f64"),   "double" },
+        { CF_STR_INIT("bool"),  "bool" },
+        { CF_STR_INIT("void"),  "void" },
+    };
+    const char *mapped = NULL;
+    CfStr tok_s = cf_str(t->ptr, t->len);
+    for (size_t i = 0; i < sizeof(k_prim_types) / sizeof(k_prim_types[0]); i++) {
+        if (cf_str_eq(tok_s, k_prim_types[i].name)) {
+            mapped = k_prim_types[i].c_type;
+            break;
+        }
+    }
+    if (mapped) {
+        snprintf(out, out_sz, "%s", mapped);
+    } else {
         if (t->len >= out_sz) cf_die((int)t->line, "fab: type name too long");
         cf_str_terminate(out, cf_str(t->ptr, t->len));
     }
@@ -240,7 +255,7 @@ static FabValue field_value(FabParser *p, FabValue base, const FabTok *member) {
             if (ident_is(member, def->fnames[i]))
                 return value_of(def->ftypes[i], base.lvalue);
     }
-    if (!strncmp(base.type, "_fab_list_", 10)) {
+    if (CF_CSTR_PREFIX(base.type, "_fab_list_")) {
         if (ident_is(member, "len")) return value_of("int64_t", base.lvalue);
         if (ident_is(member, "data")) {
             FabValue value = {.lvalue = base.lvalue};
@@ -578,7 +593,7 @@ static void emit_loop_pipeline(FabParser *p, const char *input, const char *rang
         char idx[32];
         snprintf(idx, sizeof(idx), "_fab_idx_%d", id);
         snprintf(iv, sizeof(iv), "_fab_it_%d", id);
-        if (!strncmp(source_type, "_fab_list_", 10)) record = find_struct(p, source_type + 10);
+        if (CF_CSTR_PREFIX(source_type, "_fab_list_")) record = find_struct(p, source_type + 10);
         p->it_type = record >= 0 ? p->structs[record].name : "int64_t";
         sb_printf(p, "for (int64_t %s = 0; %s < (%s).len; %s++) {\n", idx, idx, input, idx);
         sb_printf(p, "%s %s = (%s).data[%s];\n", p->it_type, iv, input, idx);
@@ -1044,7 +1059,7 @@ static void parse_block(FabParser *p) {
                 p->toks[p->pos + 1].kind == FAB_LPAREN &&
                 p->toks[p->pos + 2].kind == FAB_IDENT && ident_is(&p->toks[p->pos + 3], "in")) {
                 emit_indexed_sum(p, name, vtype);
-            } else if (strncmp(vtype, "_fab_list_", 10) == 0 && at(p, FAB_LBRACK)) {
+            } else if (CF_CSTR_PREFIX(vtype, "_fab_list_") && at(p, FAB_LBRACK)) {
                 advance(p);
                 int id = p->tmp_id++;
                 const char *elem_t = "int64_t";
@@ -1066,7 +1081,7 @@ static void parse_block(FabParser *p) {
                 while (at(p, FAB_NEWLINE)) advance(p);
             } else if (peek(p)->kind == FAB_IDENT && p->pos + 1 < p->count &&
                 p->toks[p->pos + 1].kind == FAB_IDENT &&
-                p->toks[p->pos + 1].len == 4 && !memcmp(p->toks[p->pos + 1].ptr, "with", 4)) {
+                CF_STR_EQ_LIT(p->toks[p->pos + 1].ptr, p->toks[p->pos + 1].len, "with")) {
                 FabTok *base = advance(p);
                 advance(p); /* with */
                 expect(p, FAB_LPAREN, "'(' after with");

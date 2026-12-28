@@ -138,7 +138,7 @@ static bool package_segments(CfStr path) {
 }
 
 static bool ts_package_path(char *candidate, int n, CfStr entry, CfStr spec, char *out, int line) {
-    if (entry.len >= 2 && !memcmp(entry.ptr, "./", 2)) entry = cf_str(entry.ptr + 2, entry.len - 2);
+    if (CF_STR_PREFIX_LIT(entry.ptr, entry.len, "./")) entry = cf_str(entry.ptr + 2, entry.len - 2);
     if (!package_segments(entry) || memchr(entry.ptr, '\\', entry.len))
         ts_die(line, "invalid package entry for '%.*s'", CF_STR_FMT(spec));
     int added = snprintf(candidate + n, PATH_MAX - n, "/%.*s", CF_STR_FMT(entry));
@@ -162,8 +162,8 @@ static void resolve_module(TsParser *p, CfStr spec, int line, char *out, CfStr c
     } else if (!realpath(".", dir)) ts_die(line, "cannot resolve current directory");
 
     if (cf_str_eq(spec, CF_STR_LIT(".")) || cf_str_eq(spec, CF_STR_LIT("..")) ||
-        (spec.len >= 2 && !memcmp(spec.ptr, "./", 2)) ||
-        (spec.len >= 3 && !memcmp(spec.ptr, "../", 3))) {
+        (CF_STR_PREFIX_LIT(spec.ptr, spec.len, "./")) ||
+        (CF_STR_PREFIX_LIT(spec.ptr, spec.len, "../"))) {
         int n = snprintf(candidate, sizeof(candidate), "%s/%.*s", dir, CF_STR_FMT(spec));
         if (n < 0 || (size_t)n >= sizeof(candidate)) ts_die(line, "module path is too long");
         /* Relative directory loads prefer a sibling file, then the

@@ -9,33 +9,33 @@
 uint32_t g_cf_py_core_groups = 0;
 
 static void py_note_rt_symbol(const char *name) {
-    if (!name || strncmp(name, "cfrt_", 5) != 0) return;
-    if (!strncmp(name, "cfrt_bigint_", 12))
+    if (!name || !CF_CSTR_PREFIX(name, "cfrt_")) return;
+    if (CF_CSTR_PREFIX(name, "cfrt_bigint_"))
         g_cf_py_core_groups |= 1u << CF_RT_GROUP_BIGINT;
-    else if (!strncmp(name, "cfrt_obj_", 9) || !strncmp(name, "cfrt_cell_", 10) ||
-        !strncmp(name, "cfrt_closure_", 13) || !strncmp(name, "cfrt_class_", 11) ||
-        !strncmp(name, "cfrt_dict_", 10))
+    else if (CF_CSTR_PREFIX(name, "cfrt_obj_") || CF_CSTR_PREFIX(name, "cfrt_cell_") ||
+        CF_CSTR_PREFIX(name, "cfrt_closure_") || CF_CSTR_PREFIX(name, "cfrt_class_") ||
+        CF_CSTR_PREFIX(name, "cfrt_dict_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_OBJ);
-    else if (!strncmp(name, "cfrt_vec_", 9))
+    else if (CF_CSTR_PREFIX(name, "cfrt_vec_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_VEC);
-    else if (!strncmp(name, "cfrt_fiber_", 11))
+    else if (CF_CSTR_PREFIX(name, "cfrt_fiber_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_FIBER);
-    else if (!strncmp(name, "cfrt_exc_", 9))
+    else if (CF_CSTR_PREFIX(name, "cfrt_exc_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_EXC);
-    else if (!strncmp(name, "cfrt_so_", 8))
+    else if (CF_CSTR_PREFIX(name, "cfrt_so_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_STROPS);
-    else if (!strncmp(name, "cfrt_rng_", 9))
+    else if (CF_CSTR_PREFIX(name, "cfrt_rng_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_RNG);
-    else if (!strncmp(name, "cfrt_sha256_", 12) || !strncmp(name, "cfrt_hex_", 9))
+    else if (CF_CSTR_PREFIX(name, "cfrt_sha256_") || CF_CSTR_PREFIX(name, "cfrt_hex_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_HASH);
-    else if (!strncmp(name, "cfrt_re_", 8))
+    else if (CF_CSTR_PREFIX(name, "cfrt_re_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_RE);
-    else if (!strncmp(name, "cfrt_json_", 10))
+    else if (CF_CSTR_PREFIX(name, "cfrt_json_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_JSON);
-    else if (!strncmp(name, "cfrt_async_", 11))
+    else if (CF_CSTR_PREFIX(name, "cfrt_async_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_ASYNC) | (1u << CF_RT_GROUP_FIBER);
 #if CF_RT_HTTP
-    else if (!strncmp(name, "cfrt_http_", 10))
+    else if (CF_CSTR_PREFIX(name, "cfrt_http_"))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_HTTP);
 #endif
 }
@@ -773,7 +773,7 @@ static void setup_core(unsigned core_id, const char *name, size_t arity, bool is
     IPCore *core = &g_cf.cores[core_id];
     cf_reset_core(core);
     const char *emit_name = name;
-    if ((g_cf.cli_flags & CLI_VERILOG) && name && !strncmp(name, "__cf_py_", 8) && name[8])
+    if ((g_cf.cli_flags & CLI_VERILOG) && name && CF_CSTR_PREFIX(name, "__cf_py_") && name[8])
         emit_name = name + 8;
     snprintf(core->name, sizeof(core->name), "%s", emit_name);
     core->is_defined = true;
@@ -3441,7 +3441,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
 
 static bool is_root_test(const PyFnEntry *f, const PyModule *root) {
     return f->mod == root && !f->is_method && !f->is_closure &&
-           f->arity == 0 && !strncmp(f->name, "test_", 5);
+           f->arity == 0 && CF_CSTR_PREFIX(f->name, "test_");
 }
 
 static uint16_t test_arg_differs(Lower *l, const char *name) {

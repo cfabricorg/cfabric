@@ -2489,7 +2489,7 @@ SwVal sw_url_operation(SwiftParser *p, SwVal value, const char *selector, SwVal 
         uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, result, sw_const(0), WIRE_NONE, 0);
         out = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
                       .w = {ok, sw_objc_send(p, NULL, "longValue", result, NULL, 0)}};
-    } else if (!strncmp(selector, "URLBy", 5) || !strcmp(selector, "absoluteURL")) {
+    } else if (CF_CSTR_PREFIX(selector, "URLBy") || !strcmp(selector, "absoluteURL")) {
         out = sw_url_snapshot(p, sw_node(OP_MUX, FLAG_PURE, 0, result, url, result, 0), line);
     } else {
         out = sw_foundation_text(p, result, line);
