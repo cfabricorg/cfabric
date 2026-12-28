@@ -5568,8 +5568,19 @@ void sw_class_def(SwiftParser *p) {
                 if (look.t.kind == SW_ID && !strcmp(look.t.text, "get")) {
                     p->lex = look;
                     sw_next(&p->lex);
+                    int effects = 0;
+                    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
+                        effects |= SW_ASYNC;
+                        sw_next(&p->lex);
+                    }
+                    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
+                        effects |= SW_THROWS;
+                        sw_next(&p->lex);
+                    }
+                    if (effects) getter->ret_type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, ftype);
                     sw_skip_block(p);
                     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
+                        if (effects) sw_die(fline, "effectful getter cannot have a setter");
                         if (g_cf.core_count >= MAX_CORES) sw_die(fline, "too many class accessors");
                         getter->setter_core = g_cf.core_count++;
                         sw_next(&p->lex);
@@ -6849,6 +6860,11 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         int explicit_get = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get");
         if (explicit_get) {
             sw_next(&p->lex);
+            if (p->types[f->ret_type].kind == SW_T_EFFECT_RESULT) {
+                int effects = p->types[f->ret_type].ref;
+                if (effects & SW_ASYNC) sw_expect_word(p, "async");
+                if (effects & SW_THROWS) sw_expect_word(p, "throws");
+            }
             sw_expect_sym(p, "{");
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
