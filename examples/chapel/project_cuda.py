@@ -31,6 +31,7 @@ MATRIX_THREADS = 128
 LAYOUTS = ('row_major', 'packed')
 ACTIVATION_PATHS = ('fused', 'separate')
 GRAPH_SAMPLES = {'direct', 'capture', 'first', 'graph'}
+GRAPH_REQUIRED_WINS = TRIALS - 1
 VECTOR_SAMPLES = {f'{s}-{t}' for s in LANES for t in THREADS}
 LAYOUT_SAMPLES = {f'{mode}-{s}' for mode in LAYOUTS for s in ACTIVATION_PATHS} | {'pack'}
 
@@ -108,6 +109,8 @@ class GraphComparison:
     profile_path: Path
     _profile: Optional[_TimingProfile] = field(default=None, repr=False, compare=False)
     warm_graph_us: Optional[float] = None
+    median_min_graph_uses: Optional[int] = None
+    graph_wins: int = 0
 
     def with_native_samples(self, samples):
         """Attach C measurements of this exact chain without changing Python selection."""
@@ -709,17 +712,32 @@ def _measure_graph(launch, y, count):
     return samples
 
 
+def _graph_break_even(direct, graph, first, capture):
+    """First call count giving a strict saving, including one cold replay."""
+    if direct <= graph:
+        return None
+    return (capture + max(0, first - graph)) // (direct - graph) + 1
+
+
 def _choose_graph(profile, uses, cached, *, native=False):
-    medians = ({k: statistics.median(v) for k, v in profile.native_samples.items()}
-               if native else profile.medians)
-    # The first replay can include driver setup. Charge only its excess over a warm launch.
+    samples = profile.native_samples if native else profile.samples
+    medians = {k: statistics.median(v) for k, v in samples.items()}
+    median_min = _graph_break_even(**medians)
+    # Each index is one trial, including its own capture and first replay.
+    # The sixth finite threshold lets one outlier disagree at any use count.
+    trials = zip(samples['direct'], samples['graph'], samples['first'], samples['capture'])
+    thresholds = [_graph_break_even(*trial) for trial in trials]
+    limits = sorted(n for n in thresholds if n is not None)
+    wins = sum(n <= uses for n in limits)
+    threshold = None
+    if median_min is not None and len(limits) >= GRAPH_REQUIRED_WINS:
+        threshold = max(median_min, limits[GRAPH_REQUIRED_WINS-1])
     extra = max(0, medians['first'] - medians['graph'])
     setup = medians['capture'] + extra
-    saving = medians['direct'] - medians['graph']
-    threshold = setup//saving + 1 if saving > 0 else None
     estimates = {'direct': medians['direct']/1000, 'graph': (medians['graph'] + setup/uses)/1000}
     return GraphComparison(uses, profile.key['count'], medians['capture']/1000, extra/1000, threshold,
-                           estimates, cached, profile.path, profile, medians['graph']/1000)
+                           estimates, cached, profile.path, profile, medians['graph']/1000,
+                           median_min_graph_uses=median_min, graph_wins=wins)
 
 
 def _graph_key(plan, stages, count):

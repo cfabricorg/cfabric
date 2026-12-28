@@ -476,8 +476,7 @@ static int measure(CfCudaRun *r, uint64_t passes, CfCudaGraphTimings *t, void **
             }
         }
     }
-    t->min_uses = cf_package_graph_threshold(cf_package_median(t->direct), cf_package_median(t->graph),
-                                            cf_package_median(t->first), cf_package_median(t->capture));
+    t->min_uses = cf_package_graph_threshold(t);
     return 0;
 }
 

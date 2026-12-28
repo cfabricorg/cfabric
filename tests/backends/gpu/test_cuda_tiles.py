@@ -321,11 +321,13 @@ def graph_selection(tmp):
         probe.assert_not_called()
         graph, cost = select(3)
         assert not graph and not cost.cached and cost.min_graph_uses == 4
+        assert cost.graph_wins == 0 and cost.median_min_graph_uses == 4
         assert cost.capture_us == 7 and cost.first_launch_extra_us == 2
         assert cost.estimated_us == {'direct': 10, 'graph': 10}
         cu.cuStreamBeginCapture_v2.assert_not_called()
         graph, reused = select(4, first=replace(a, weights=(C.c_float*4)(1, 2, 3, 4)))
         assert graph and reused.cached and reused.profile_path == cost.profile_path
+        assert reused.graph_wins == 6  # One expensive capture is tolerated.
         assert reused.estimated_us['graph'] == 9.25
         probe.assert_called_once()
         assert cu.cuGraphLaunch.call_count == 3
@@ -347,6 +349,27 @@ def graph_selection(tmp):
         assert select(10000)[1].cached
         cost.profile_path.write_text('broken')
         assert not select(10000)[1].cached
+
+    # A second slow capture ties at four calls. Re-evaluate the same samples
+    # at five calls without another probe. Ties never count as wins.
+    slow = dict(times, capture=[7000]*5 + [10000, 1000000])
+    with patch('project_cuda._measure_graph', return_value=slow) as probe:
+        cu.reset_mock()
+        graph, cost = select(4, retune=True)
+        assert not graph and cost.graph_wins == 5 and cost.min_graph_uses == 5
+        assert cost.median_min_graph_uses == 4 and cost.estimated_us['graph'] < cost.estimated_us['direct']
+        cu.cuStreamBeginCapture_v2.assert_not_called()
+        graph, cost = select(5)
+        assert graph and cost.cached and cost.graph_wins == 6
+        probe.assert_called_once()
+        # Two warm replays lose or tie even at unlimited reuse.
+        probe.return_value = dict(times, graph=[7000]*5 + [10000, 11000])
+        cu.reset_mock()
+        for retune in (True, False):
+            graph, cost = select(10**9, retune=retune)
+            assert not graph and cost.min_graph_uses is None and cost.graph_wins == 5
+            assert cost.median_min_graph_uses == 4
+        cu.cuStreamBeginCapture_v2.assert_not_called()
 
     # A rejected capture falls back once. A failed replay must still be reported.
     cu.reset_mock()
@@ -709,11 +732,26 @@ def chapel_native_reader(tmp):
             assert run.graph and cost.min_graph_uses == 4
     with TestCase().assertRaisesRegex(ValueError, 'native'):
         cost.with_native_samples(dict(times, first=[1]))
-    for direct, threshold in ((7, None), (8, 10)):
-        native = dict(times, direct=[direct]*7)
+    maximum = 2**63 - 1
+    for native, threshold, wins in (
+            (dict(times, direct=[7]*7), None, 0),
+            (dict(times, direct=[8]*7), 10, 0),
+            (dict(times, direct=[10]*5+[7, 6]), None, 5),
+            # Identical individual medians, different pairings. Only the
+            # first case concentrates both slow measurements in one trial.
+            (dict(times, first=[9]*6+[19], capture=[7]*6+[17]), 4, 6),
+            (dict(times, first=[9]*6+[19], capture=[17]+[7]*6), 7, 5),
+            # Six paired wins cannot overrule a tie at the medians.
+            (dict(direct=[2]*3+[3]+[4]*3, graph=[1]*3+[3]*4,
+                  first=[1]*7, capture=[1]*7), None, 6),
+            # Exact integer comparison near the unsigned 64-bit limit.
+            (dict(direct=[2]*7, graph=[1]*7, first=[maximum]*7, capture=[maximum]*7),
+             2**64 - 2, 0)):
+        native['direct'] = native['direct'].copy()
         calibrated = cost.with_native_samples(native)
         native['direct'][0] = 0
-        assert calibrated.native_cost(5).min_graph_uses == threshold
+        estimate = calibrated.native_cost(5)
+        assert estimate.min_graph_uses == threshold and estimate.graph_wins == wins
         save_package(path, up, graph=calibrated)
         original = path.read_bytes()
         assert native_package(tmp, path).stdout.splitlines()[0] == f'1 1 {threshold or 0}'.encode()

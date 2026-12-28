@@ -90,15 +90,19 @@ static bool checksum(const Json *j, size_t package) {
     return ok && equals(j, json_get(j, 1, "checksum"), hex);
 }
 
-static uint64_t median(const Json *j, size_t samples, const char *name) {
+static bool read_samples(const Json *j, size_t samples, const char *name, uint64_t *ns) {
     size_t items[CF_CUDA_GRAPH_TRIALS];
-    uint64_t ns[CF_CUDA_GRAPH_TRIALS];
-    if (!array(j, json_get(j, samples, name), items, CF_CUDA_GRAPH_TRIALS)) return 0;
+    if (!array(j, json_get(j, samples, name), items, CF_CUDA_GRAPH_TRIALS)) return false;
     for (int i = 0; i < CF_CUDA_GRAPH_TRIALS; i++) {
         ns[i] = number(j, items[i]);
-        if (!ns[i] || ns[i] > INT64_MAX) return 0;
+        if (!ns[i] || ns[i] > INT64_MAX) return false;
     }
-    return cf_package_median(ns);
+    return true;
+}
+
+static uint64_t median(const Json *j, size_t samples, const char *name) {
+    uint64_t ns[CF_CUDA_GRAPH_TRIALS];
+    return read_samples(j, samples, name, ns) ? cf_package_median(ns) : 0;
 }
 
 static bool device_key(const Json *j, size_t key, CfCudaPackage *p) {
@@ -285,10 +289,11 @@ static bool graph_step(const Json *j, size_t step, size_t hashes, size_t index,
 }
 
 static bool graph_times(const Json *j, size_t times, uint64_t *threshold) {
-    uint64_t direct = median(j, times, "direct"), replay = median(j, times, "graph");
-    uint64_t first = median(j, times, "first"), capture = median(j, times, "capture");
-    if (fields(j, times) != 4 || !direct || !replay || !first || !capture) return false;
-    *threshold = cf_package_graph_threshold(direct, replay, first, capture);
+    CfCudaGraphTimings t;
+    if (fields(j, times) != 4 || !read_samples(j, times, "direct", t.direct) ||
+        !read_samples(j, times, "graph", t.graph) || !read_samples(j, times, "first", t.first) ||
+        !read_samples(j, times, "capture", t.capture)) return false;
+    *threshold = cf_package_graph_threshold(&t);
     return true;
 }
 

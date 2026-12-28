@@ -40,7 +40,8 @@ void cf_cuda_package_free(CfCudaPackage *package);
 size_t cf_cuda_package_count(const CfCudaPackage *package);
 /* Borrowed until package_free. Out-of-range indices return NULL. */
 const CfCudaPlan *cf_cuda_package_plan(const CfCudaPackage *package, size_t index);
-/* Zero means no recorded pass count or no profitable graph reuse threshold. */
+/* Zero means no recorded pass count or no supported graph reuse threshold.
+ * Replay must save time at the medians and in at least six of seven trials. */
 uint64_t cf_cuda_package_passes(const CfCudaPackage *package);
 uint64_t cf_cuda_package_min_uses(const CfCudaPackage *package);
 
@@ -56,7 +57,7 @@ typedef struct {
     /* Nanoseconds per group of passes, except capture (once per binding). */
     uint64_t direct[CF_CUDA_GRAPH_TRIALS], graph[CF_CUDA_GRAPH_TRIALS];
     uint64_t capture[CF_CUDA_GRAPH_TRIALS], first[CF_CUDA_GRAPH_TRIALS];
-    uint64_t min_uses; /* Zero if replay did not save time. */
+    uint64_t min_uses; /* First call count meeting both tests, or zero. */
 } CfCudaGraphTimings;
 
 /* Explicitly benchmark native launches on one representative request. On
