@@ -1,0 +1,96 @@
+# Microkernel test OS
+
+`examples/microkernel/` is a small bare-metal microkernel written in C99 and
+compiled only through `cfabric --bare-metal`. It boots under QEMU, runs a
+deterministic in-kernel compiler test suite, prints a transcript over the UART
+and shuts the machine down. It is both a test of the compiler backends and a
+step toward an OS kernel testbed.
+
+## Orchestration: `cfpkg kernel microkernel`
+
+`cfpkg` owns the build and test pipeline, alongside `kernel linux`:
+
+```sh
+cfpkg kernel microkernel list  [srcdir]
+cfpkg kernel microkernel build [--arch=NAME ...|--all] [--release] [--dry-run] [-jN] [--cfabric PATH] [srcdir]
+cfpkg kernel microkernel test  [--arch=NAME ...|--all] [--release] [--dry-run] [-jN] [--timeout=S] [--require-all] [--cfabric PATH] [srcdir]
+cfpkg kernel microkernel run   <arch> [--release] [--cfabric PATH] [srcdir]
+```
+
+`srcdir` defaults to `examples/microkernel`.
+
+- **build** invokes `cfabric --bare-metal --arch=<cfabric_arch>` once per
+  architecture (single translation unit, HAL selected by the manifest's
+  `-D` define), in parallel up to `-jN`, into
+  `<srcdir>/build/<dev|release>/<arch>/microkernel.elf`. A SHA-256
+  fingerprint over the manifest, sources, headers under `include_dirs`,
+  cfabric `--version`, flags and profile decides freshness; unchanged arches
+  print `[up-to-date]`. `--release` selects `build/release/` and adds
+  `[build].release_flags`.
+- **test** builds stale arches, boots each image with its manifest QEMU
+  command (`{image}` replaced by the ELF path), captures the serial
+  transcript with a per-arch timeout, and requires every `expect` string,
+  no `KTEST FAIL`/`MICROKERNEL FAIL` markers, and QEMU exit status 0. Missing
+  QEMU binaries are reported as `[SKIP]` unless `--require-all` is given.
+- **run** builds one arch and attaches QEMU to the terminal.
+- **list** prints each arch, QEMU availability and image presence.
+
+`make test-microkernel` wraps `cfpkg kernel microkernel test -j4`.
+
+## Manifest (`examples/microkernel/microkernel.toml`)
+
+```toml
+[build]
+sources = ["src/kernel.c"]
+include_dirs = ["src"]
+image = "microkernel.elf"          # optional
+# flags = [...]                    # extra cfabric flags (dev)
+# release_flags = [...]            # extra cfabric flags (--release)
+
+[archs.rv64]
+cfabric_arch = "rv64"              # optional; defaults to the table key
+define = "CF_MK_ARCH_RV64"         # optional; defaults to CF_MK_ARCH_<NAME>
+qemu = ["qemu-system-riscv64", "-M", "virt", "-bios", "none", "-m", "128M",
+        "-nographic", "-kernel", "{image}"]
+timeout = 30                       # optional, seconds
+expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 25/25"]
+```
+
+Unknown keys are rejected. A new architecture needs an `[archs.<name>]`
+entry and a HAL header selected from `src/kernel.c`.
+
+## Targets (M0)
+
+| Arch | Machine / boot | Console | Shutdown |
+| :--- | :--- | :--- | :--- |
+| `rv64` | QEMU virt, M-mode, `-bios none` | NS16550A @ `0x10000000` | SiFive test finisher |
+| `rv32` | QEMU virt, M-mode, `-bios none` | NS16550A @ `0x10000000` | SiFive test finisher |
+| `arm32` | QEMU virt cortex-a15, SVC, `-semihosting` | PL011 @ `0x09000000` | ARM semihosting `SYS_EXIT` |
+| `x64` | QEMU Multiboot1 long mode, `-no-reboot` | COM1 `0x3F8` | ACPI poweroff |
+
+The kernel prints `MICROKERNEL BOOT <arch>`, one `KTEST PASS <name>` line
+per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
+`MICROKERNEL PASS <n>/<total>` (or FAIL) and `MICROKERNEL DONE`.
+
+## Compiler-checks in the M0 suite
+
+25 checks: 32-bit add/sub, unsigned and signed div/mod, shifts, bit ops,
+branches/ternary/short-circuit, counted loops with break/continue, dense and
+sparse switch tables, recursion (fib + gcd), goto loops, function-static
+locals, struct copy, little-endian union overlay, 2D arrays, function
+pointers, pointer walking, string literals, 64-bit unsigned mul/div/shift,
+signed 64-bit div/mod, width conversions (i8/u8/i16/u16), and f32/f64
+arithmetic. Inputs come from volatile globals so the optimizer cannot fold
+the tests away; every target is little-endian.
+
+## Next milestones
+
+- **M1** — traps/exceptions, timer interrupts, preemptive round-robin
+  scheduling, context switching, synchronous IPC. Compiler additions:
+  `cfabric/kernel.h` intrinsics (RISC-V CSR access, ARM32 CP15/CPSR ops,
+  `karch_ctx_switch`, `karch_exit(status)`), `__attribute__((interrupt))`
+  across rv32/rv64/arm32/x64, and bare-metal alignment support in the image
+  writers.
+- **M2** — user-mode tasks, per-task page tables (Sv39, ARM32 short
+  descriptors, x86-64 4-level), syscall entry, capability-based IPC and
+  fault isolation.

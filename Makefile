@@ -190,7 +190,7 @@ CFPKG_SRCS      := tools/cfpkg/native.c tools/cfpkg/graph.c tools/cfpkg/features
                    tools/cfpkg/provider.c tools/cfpkg/provider_rust.c \
                    tools/cfpkg/provider_python.c tools/cfpkg/provider_generic.c \
                    tools/cfpkg/import_cargo.c tools/cfpkg/import_pyproject.c \
-                   tools/cfpkg/import_requirements.c tools/cfpkg/import_swiftpm.c tools/cfpkg/import_module.c tools/cfpkg/kernel.c src/lsp/json.c
+                   tools/cfpkg/import_requirements.c tools/cfpkg/import_swiftpm.c tools/cfpkg/import_module.c tools/cfpkg/kernel.c tools/cfpkg/kernel_microkernel.c src/lsp/json.c
 CFPKG_HEADERS   := tools/cfpkg/native.h tools/cfpkg/graph.h tools/cfpkg/feature_query.h \
                    tools/cfpkg/fmt.h \
                    tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
@@ -264,7 +264,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-soname,$(LIB_ABI) -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-compiler-test-suite-cpp test-cpp test-cpp-matrix test-vala test-v test-v-upstream test-ts test-tforth test-qasm test-qasm-oracle test-qasm-itsubaki test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-compiler-test-suite-cpp test-cpp test-cpp-matrix test-vala test-v test-v-upstream test-ts test-tforth test-qasm test-qasm-oracle test-qasm-itsubaki test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-microkernel test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -641,6 +641,12 @@ test-arm32-qemu: $(TARGET)
 
 test-rv32-qemu: $(TARGET)
 	@python3 tests/test_rv32_qemu.py
+
+# Bare-metal microkernel test OS under examples/microkernel, built and booted
+# by `cfpkg kernel microkernel test` across rv64/rv32/arm32/x64 (missing QEMU
+# binaries are reported as skipped).
+test-microkernel: $(TARGET) $(CFPKG_TARGET)
+	./$(CFPKG_TARGET) kernel microkernel test -j4
 
 test-rv32-object: $(TARGET)
 	@python3 tests/test_rv32_object.py; rc=$$?; \

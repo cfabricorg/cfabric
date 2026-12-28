@@ -13780,6 +13780,10 @@ static void kernel_usage(void) {
     fprintf(stderr,
             "usage: cfpkg kernel linux config <srcdir>\n"
             "       cfpkg kernel linux build [--dry-run] [-jN] <srcdir>\n"
+            "       cfpkg kernel microkernel list [srcdir]\n"
+            "       cfpkg kernel microkernel build [--arch=NAME ...] [--release] [--dry-run] [-jN] [--cfabric PATH] [srcdir]\n"
+            "       cfpkg kernel microkernel test [--arch=NAME ...] [--release] [--dry-run] [-jN] [--timeout=S] [--require-all] [--cfabric PATH] [srcdir]\n"
+            "       cfpkg kernel microkernel run <arch> [--release] [--cfabric PATH] [srcdir]\n"
             "       cfpkg kernel tool ar <out.a> <obj>...\n"
             "       cfpkg kernel tool objcopy-binary <in> <out> [section ...]\n"
             "       cfpkg kernel tool objcopy-strip <in> <out> [-S] [-R <section>]...\n"
@@ -13806,6 +13810,8 @@ int cfpkg_cmd_kernel(int argc, char **argv) {
         kernel_usage();
         return 2;
     }
+    if (!strcmp(argv[2], "microkernel"))
+        return cfpkg_cmd_kernel_microkernel(argc, argv);
     if (!strcmp(argv[2], "tool")) {
         if (argc < 5) {
             kernel_usage();

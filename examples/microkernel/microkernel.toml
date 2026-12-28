@@ -1,0 +1,41 @@
+# CFabric microkernel test OS — build/test description for
+# `cfpkg kernel microkernel build|test|run`.
+#
+# [build] names the single translation unit and include roots passed to
+# cfabric --bare-metal. Each [archs.<name>] entry selects the cfabric
+# backend, the preprocessor define picking the HAL in src/kernel.c, the
+# QEMU command ("{image}" is replaced by the built ELF), the boot timeout
+# in seconds, and the transcript strings every passing boot must contain.
+
+[build]
+sources = ["src/kernel.c"]
+include_dirs = ["src"]
+image = "microkernel.elf"
+
+[archs.rv64]
+cfabric_arch = "rv64"
+define = "CF_MK_ARCH_RV64"
+qemu = ["qemu-system-riscv64", "-M", "virt", "-bios", "none", "-m", "128M", "-nographic", "-kernel", "{image}"]
+timeout = 30
+expect = ["MICROKERNEL BOOT rv64", "MICROKERNEL PASS 25/25"]
+
+[archs.rv32]
+cfabric_arch = "rv32"
+define = "CF_MK_ARCH_RV32"
+qemu = ["qemu-system-riscv32", "-M", "virt", "-bios", "none", "-m", "128M", "-nographic", "-kernel", "{image}"]
+timeout = 30
+expect = ["MICROKERNEL BOOT rv32", "MICROKERNEL PASS 25/25"]
+
+[archs.arm32]
+cfabric_arch = "arm32"
+define = "CF_MK_ARCH_ARM32"
+qemu = ["qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-m", "128M", "-nographic", "-semihosting", "-kernel", "{image}"]
+timeout = 30
+expect = ["MICROKERNEL BOOT arm32", "MICROKERNEL PASS 25/25"]
+
+[archs.x64]
+cfabric_arch = "x64"
+define = "CF_MK_ARCH_X64"
+qemu = ["qemu-system-x86_64", "-nographic", "-no-reboot", "-kernel", "{image}"]
+timeout = 30
+expect = ["MICROKERNEL BOOT x64", "MICROKERNEL PASS 25/25"]

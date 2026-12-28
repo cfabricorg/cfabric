@@ -17,9 +17,10 @@ cc -std=c99 -O2 tools/cfpkg/*.c src/lsp/json.c -o cfpkg
 `cfpkg` looks for `cfabric` via `--cfabric <path>`, `$CFABRIC`, a sibling of the
 `cfpkg` executable, or `PATH`.
 
-`cfpkg kernel` drives OS kernel builds (Linux today; Vinix/Darwin-style
-targets share the same umbrella, with target-specific pieces under
-`kernel <target>` and shared binary tools under `kernel tool`). See
+`cfpkg kernel` drives OS kernel builds (Linux and the bare-metal microkernel
+test OS; Vinix/Darwin-style targets share the same umbrella, with
+target-specific pieces under `kernel <target>` and shared binary tools under
+`kernel tool`). See
 `docs/linux-kernel-boot.md` for the full bring-up story.
 `cfpkg kernel linux build [--dry-run] [-jN] <srcdir>` runs the whole
 make-free pipeline in-tree (config, generated headers including
@@ -36,6 +37,22 @@ allnoconfig tree: cfpkg 9.1 s wall at `-j32` / 54.8 s at `-j1`
 vs GCC/kbuild 17.5 s / 151.4 s and CFabric/kbuild-shim
 12.0 s / 99.8 s — see the timing matrix in
 `docs/linux-kernel-boot.md`.
+
+The same umbrella also hosts the bare-metal test OS under
+`examples/microkernel/` (see [`microkernel.md`](microkernel.md)):
+
+```sh
+cfpkg kernel microkernel list
+cfpkg kernel microkernel build [--arch=NAME ...] [--release] [--dry-run] [-jN] [--cfabric PATH] [srcdir]
+cfpkg kernel microkernel test  [--arch=NAME ...] [--release] [--dry-run] [-jN] [--timeout=S] [--require-all] [srcdir]
+cfpkg kernel microkernel run <arch>
+```
+
+`build` compiles one single-TU kernel image per architecture (rv64, rv32,
+arm32, x64 by default) with `cfabric --bare-metal`, fingerprint-cached and
+parallel up to `-jN`; `test` boots each image under QEMU, checks the UART
+transcript against the manifest's expected markers, and reports missing QEMU
+binaries as skipped. `make test-microkernel` runs the suite.
 
 The same kernel build runs from Windows with CFabric-built
 `cfabric.exe` and `cfpkg.exe` (no MinGW/MSVC/SDK, make or external
