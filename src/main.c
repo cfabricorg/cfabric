@@ -380,6 +380,7 @@ static void print_usage(void) {
         "  --gpu-threads=<N>       Threads per launch or CUDA block (default: 1)\n"
         "  --gpu-blocks=<N>        CUDA blocks per grid (default: 1)\n"
         "  --gpu-persistent-dump   Emit the persistent kernel form (testing)\n"
+        "  --gpu-tensor-cores      Use CUDA Tensor Cores for Chapel batch projections (rounds FP32 inputs)\n"
         "  --gpu-sm=<arch>         Target CUDA 100a, 110a or 120a (PTX 9.0)\n"
         "  --gpu-inline-args       Pass void CUDA kernel arguments as a by-value slot array\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
@@ -4884,6 +4885,7 @@ static int run_cli(int argc, char **argv) {
         }
         if (strcmp(a, "--gpu-run") == 0) { g_cf.cli_flags |= CLI_GPU_RUN; continue; }
         if (strcmp(a, "--gpu-persistent-dump") == 0) { g_cf.cli_flags |= CLI_GPU_PERSIST; continue; }
+        if (!strcmp(a, "--gpu-tensor-cores")) { g_cf.gpu_tensor_cores = true; continue; }
         if (!strncmp(a, "--gpu-sm=", 9)) {
             if (!strcmp(a + 9, "100a")) g_cf.gpu_sm = 100;
             else if (!strcmp(a + 9, "110a")) g_cf.gpu_sm = 110;
@@ -5932,6 +5934,9 @@ static int run_cli(int argc, char **argv) {
         return cf_wrenvm_run(input_arg, source);
     }
 #endif
+    if (g_cf.gpu_tensor_cores && (lang != CF_LANG_CHAPEL || g_cf.target_arch != ARCH_CUDA ||
+        !(g_cf.cli_flags & CLI_GPU_AUTOLOOP)))
+        cf_die(0, "--gpu-tensor-cores requires Chapel --gpu=cuda --gpu-auto-loop");
     if ((g_cf.cli_flags & CLI_GPU_AUTOLOOP) && lang == CF_LANG_C) {
         const char *rewritten = cf_gpu_autoloop(source);
         if (rewritten == source && g_cf.target_arch == ARCH_METAL)

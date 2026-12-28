@@ -17,6 +17,8 @@ def compile_ptx(path, source, *flags):
     ptx = path.read_text()
     if shutil.which('ptxas'):
         arch = ptx.split('.target ')[1].split()[0]
+        if arch == "sm_70":
+            arch = "sm_80"  # CUDA 13 retired offline Volta assembly.
         if arch in subprocess.check_output(['ptxas', '--help'], text=True):
             subprocess.run(['ptxas', '-arch='+arch, path, '-o', path.with_suffix('.cubin')],
                            check=True)
@@ -128,6 +130,55 @@ def nvfp4_matrix(tmp, gpu):
     print('NVFP4 weight-only, FP16 MMA and register accumulation passed')
 
 
+def chapel_matrix(tmp, gpu):
+    for fmt in ('bf16', 'f16'):
+        for residual in (False, True):
+            stem = 'project_residual' if residual else 'project_batch'
+            source = (ROOT/f'examples/chapel/{stem}.chpl').read_text()
+            if fmt == 'f16':
+                source = source.replace('_bf16', '_fp16')
+            flags = ['--gpu-auto-loop', '--lang=chapel']
+            scalar = compile_ptx(tmp/'scalar.ptx', source, *flags)
+            assert 'mma.sync' not in scalar
+            ptx = compile_ptx(tmp/'tensor.ptx', source, '--gpu-tensor-cores', *flags)
+            assert f'mma.sync.aligned.m16n8k16.row.col.f32.{fmt}.{fmt}.f32' in ptx
+            assert '.local' not in ptx
+            if not gpu or gpu.sm < 80:
+                continue
+            # Odd output and batch tails, K tail, shifted weight pointer,
+            # undersubscribed grid, non-warp block and an empty reduction.
+            for rows, k, batch, shift, threads in [
+                    (16, 16, 8, 0, 32), (1, 16, 1, 0, 64), (139, 64, 13, 0, 32),
+                    (31, 33, 5, 0, 32), (19, 32, 3, 1, 64), (32, 16, 6, 0, 33),
+                    (17, 0, 2, 0, 64), (65, 2048, 7, 0, 128)]:
+                x = (C.c_float*(batch*k+1))()
+                w = (C.c_uint16*(rows*k+1))()
+                y = (C.c_float*(rows*batch+2))()
+                bias = (C.c_float*rows)(*(j % 7 for j in range(rows)))
+                skip = (C.c_float*(rows*batch))(*(j % 5 for j in range(rows*batch)))
+                y[0] = y[-1] = -9999
+                for j in range(batch*k):
+                    x[j] = (j*7 % 17)-8
+                for i in range(rows*k):
+                    value = float((i*3 % 13)-6)
+                    w[shift+i] = (struct.unpack('<I', struct.pack('<f', value))[0] >> 16
+                                  if fmt == 'bf16' else struct.unpack('<H', struct.pack('<e', value))[0])
+                slots = [(0, 0), (1, 2*shift)]
+                if residual:
+                    slots.extend([(3, 0), (4, 0)])
+                slots.extend([(2, 4), rows, k, batch])
+                gpu.run(ptx, [x, w, y, bias, skip], slots, 1, threads)
+                assert y[0] == y[-1] == -9999
+                for i in range(rows*batch):
+                    t, r = divmod(i, rows)
+                    ref = sum(x[t*k+j]*(((r*k+j)*3 % 13)-6) for j in range(k))
+                    if residual:
+                        ref += bias[r]+skip[i]
+                    assert y[i+1] == ref, (stem, fmt, rows, k, batch, i, y[i+1], ref)
+    if gpu and gpu.sm >= 80:
+        print('Chapel BF16 and FP16 projections, bias, residual and tails passed')
+
+
 def test_cuda_tiles():
     try:
         cu = C.CDLL('libcuda.so.1')
@@ -137,6 +188,7 @@ def test_cuda_tiles():
     with tempfile.TemporaryDirectory() as d:
         blackwell(Path(d), gpu)
         nvfp4_matrix(Path(d), gpu)
+        chapel_matrix(Path(d), gpu)
     if not gpu:
         print('CUDA tile compilation passed, no CUDA device')
 

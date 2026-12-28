@@ -140,6 +140,24 @@ cc -O2 -DPROJECT_HIP -Iinclude bench/chapel_project.c -L. -lcfabric -Wl,-rpath,"
 /tmp/project-hip /tmp/project.hip
 ```
 
+### CUDA Tensor Core projections
+
+```sh
+./cfabric --gpu=cuda --gpu-auto-loop --gpu-tensor-cores examples/chapel/project_batch.chpl -o projection.ptx
+```
+
+This opt-in lowering recognizes a nested projection with FP32 activations
+and packed BF16 or FP16 weights, including the bias and residual additions
+in [project_residual.chpl](../examples/chapel/project_residual.chpl).
+It requires SM 80 or newer. A warp computes 16 outputs across up to eight
+inputs, rounding activations to the weight format before FP32 accumulation.
+This changes rounding and reduction order. Keep the default for FP32 input
+precision. The weight pointer must be four-byte aligned, K must be a positive
+multiple of 16 and the block size a multiple of 32 for the fast path.
+Other layouts use the ordinary loop. The grid strides across output tiles,
+so a grid of `ceil(rows / 64)` blocks of 128 threads covers every batch.
+Partial row and batch tiles mask stores and borrow valid inputs for padding.
+
 ### Metal projection scheduling
 
 An order-independent `foreach` over a range or domain uses the same

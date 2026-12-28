@@ -684,7 +684,56 @@ static Stmt *simd_store(Stmt *loop) {
     return NULL;
 }
 
+/* A warp owns 16 weight rows by eight activations. Each lane supplies
+ * two adjacent K values for rows g,g+8 and columns k,k+8. Reuse the
+ * checked Chapel store expression for the optional FP32 epilogue. */
+static void cuda_matrix(Parser *p, Stmt *rows) {
+    if (!grid_matrix(rows))
+        ch_error(p, rows->token, "--gpu-tensor-cores requires a batched matrix projection");
+    Stmt *batch = rows->body, *dot = batch->body;
+    Stmt *store = dot->kind == DECL ? dot->next : dot;
+    Expr *sum = dot->value, *x = sum->left->left, *w = sum->left->right;
+    if (x->kind != INDEX || w->kind != PACKED_LOAD)
+        ch_error(p, dot->token, "--gpu-tensor-cores requires FP32 activations and BF16 or FP16 weights");
+    const char *type = !strcmp(w->token.text, "__builtin_cfabric_fp16") ? "f16" : "bf16";
+    int weight = w->left->symbol->id;
+    emit(p, "long long ch_rows=v%d, ch_batch=v%d, ch_k=v%d;\n",
+         rows->high->symbol->id, batch->high->symbol->id, sum->right->symbol->id);
+    emit(p, "if (ch_rows>0 && ch_batch>0 && ch_k>0 && !(ch_k&15) && "
+            "!((unsigned long long)v%d&3) && !(cf_cuda_block_size()&31)) {\n"
+            "unsigned g=cf_cuda_lane()/4, pair=cf_cuda_lane()%%4;\n"
+            "for (long long base=0; base<ch_batch; base+=8) {\n"
+            "long long input=base+g<ch_batch ? base+g : base;\n"
+            "for (long long tile=(__cf_tid()/32)*16; tile<ch_rows; "
+            "tile+=(__cf_grid_threads()/32)*16) {\n"
+            "long long r=tile+g, lo=r<ch_rows?r:0, hi=r+8<ch_rows?r+8:0;\n"
+            "cf_cuda_mma_zero();\n"
+            "for (long long k=0; k<ch_k; k+=16) {\n"
+            "const unsigned *a=(const unsigned *)(v%d+lo*ch_k+k)+pair;\n"
+            "const unsigned *d=(const unsigned *)(v%d+hi*ch_k+k)+pair;\n"
+            "const float *b=v%d+input*ch_k+k+2*pair;\n"
+            "unsigned long long a01=a[0]|((unsigned long long)d[0]<<32);\n"
+            "unsigned long long a23=a[4]|((unsigned long long)d[4]<<32);\n"
+            "unsigned long long b01=cf_cuda_pack_%s(b[0],b[1])|"
+            "((unsigned long long)cf_cuda_pack_%s(b[8],b[9])<<32);\n"
+            "cf_cuda_mma_accum_%s(a01,a23,b01);\n}\n",
+            weight, weight, weight, x->symbol->id, type, type, type);
+    for (int i = 0; i < 4; i++) {
+        emit(p, "{ long long v%d=r+%d, v%d=base+pair*2+%d;\n"
+                "if (v%d<ch_batch && v%d<ch_rows) {\n", rows->symbol->id, i/2*8,
+                batch->symbol->id, i%2, batch->symbol->id, rows->symbol->id);
+        if (dot != store) emit(p, "float v%d=cf_cuda_mma_read(%d);\n", dot->symbol->id, i);
+        expr(p, store->target);
+        emit(p, " = ");
+        if (dot == store) emit(p, "cf_cuda_mma_read(%d)", i);
+        else expr(p, store->value);
+        emit(p, ";\n} }\n");
+    }
+    emit(p, "} }\nreturn;\n}\n");
+}
+
 static void grid_loop(Parser *p, Stmt *loop) {
+    if (g_cf.gpu_tensor_cores) cuda_matrix(p, loop);
     int iv = loop->symbol->id;
     emit(p, "long long ch_end = ");
     expr(p, loop->high);
@@ -737,6 +786,11 @@ void ch_lower(Parser *p) {
     if (grid && g_cf.target_arch == ARCH_CUDA)
         emit(p, "extern unsigned cf_cuda_block_size(void); extern unsigned cf_cuda_lane(void); "
                 "extern float cf_cuda_warp_sum(float);\n");
+    if (grid && g_cf.gpu_tensor_cores)
+        emit(p, "extern void cf_cuda_mma_zero(void); extern float cf_cuda_mma_read(unsigned);\n"
+                "extern unsigned cf_cuda_pack_bf16(float,float), cf_cuda_pack_f16(float,float);\n"
+                "extern void cf_cuda_mma_accum_f16(unsigned long long,unsigned long long,unsigned long long);\n"
+                "extern void cf_cuda_mma_accum_bf16(unsigned long long,unsigned long long,unsigned long long);\n");
     emit(p, "extern int printf(const char *, ...);\n");
     if (p->math) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n");
