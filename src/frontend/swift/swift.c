@@ -7,6 +7,44 @@ static void sw_trace_phase(const char *phase) {
         fprintf(stderr, "swift-phase: %s\n", phase);
 }
 
+static void sw_foundation_field_types(SwiftParser *p, const char *source) {
+    int need_resources = cf_target_darwin() && (strstr(source, "URLResourceKey") ||
+        strstr(source, "URLResourceValues") || strstr(source, "resourceValues") ||
+        strstr(source, "includingPropertiesForKeys"));
+    if (need_resources && !sw_enum_find(p, "URLResourceKey") && !sw_struct_find(p, "URLResourceValues")) {
+        SwLexer saved = p->lex;
+        p->lex = (SwLexer){.line = 1, .src =
+            "enum URLResourceKey: String, Hashable { "
+            "case isRegularFileKey = \"NSURLIsRegularFileKey\" "
+            "case isSymbolicLinkKey = \"NSURLIsSymbolicLinkKey\" "
+            "case isDirectoryKey = \"NSURLIsDirectoryKey\" "
+            "case fileSizeKey = \"NSURLFileSizeKey\" "
+            "case fileAllocatedSizeKey = \"NSURLFileAllocatedSizeKey\" "
+            "case totalFileAllocatedSizeKey = \"NSURLTotalFileAllocatedSizeKey\" } "
+            "struct URLResourceValues { var isRegularFile: Bool?; var isSymbolicLink: Bool?; "
+            "var isDirectory: Bool?; var fileSize: Int?; var fileAllocatedSize: Int?; var totalFileAllocatedSize: Int? }"};
+        sw_next(&p->lex);
+        sw_enum_def(p);
+        sw_struct_def(p);
+        p->resource_key_type = sw_named_type(p, "URLResourceKey");
+        p->lex = saved;
+    }
+    int checking = strstr(source, "NSRegularExpression") || strstr(source, "NSTextCheckingResult");
+    if ((checking || strstr(source, "NSRange")) && !sw_struct_find(p, "NSRange")) {
+        SwLexer saved = p->lex;
+        p->lex = (SwLexer){.line = 1, .src = "struct NSRange: Equatable { var location: Int; var length: Int }"};
+        sw_next(&p->lex);
+        sw_struct_def(p);
+        if (checking && !sw_struct_find(p, "NSTextCheckingResult")) {
+            p->lex = (SwLexer){.line = 1, .src = "struct NSTextCheckingResult { let ranges: [NSRange] }"};
+            sw_next(&p->lex);
+            sw_struct_def(p);
+            p->checking_result = p->structs[p->struct_count - 1].type_id;
+        }
+        p->lex = saved;
+    }
+}
+
 void sw_compile_unit(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     /* The fixed tables are several MiB. Keep them off the host stack and
@@ -78,31 +116,11 @@ void sw_compile_unit(const char *source, const char *path) {
 
     /* Pass 1: collect type definitions and function signatures (allocating
      * core ids) without emitting code, so calls can refer forward/mutually. */
-    int need_resources = cf_target_darwin() && (strstr(source, "URLResourceKey") ||
-        strstr(source, "URLResourceValues") || strstr(source, "resourceValues") ||
-        strstr(source, "includingPropertiesForKeys"));
+    int foundation_fields = 0;
     while (p.lex.t.kind != SW_EOF) {
-        /* Tuple annotations can require these types during declaration. */
-        if (need_resources && p.imports_foundation) {
-            need_resources = 0;
-            if (!sw_enum_find(&p, "URLResourceKey") && !sw_struct_find(&p, "URLResourceValues")) {
-                SwLexer saved = p.lex;
-                p.lex = (SwLexer){.line = 1, .src =
-                    "enum URLResourceKey: String, Hashable { "
-                    "case isRegularFileKey = \"NSURLIsRegularFileKey\" "
-                    "case isSymbolicLinkKey = \"NSURLIsSymbolicLinkKey\" "
-                    "case isDirectoryKey = \"NSURLIsDirectoryKey\" "
-                    "case fileSizeKey = \"NSURLFileSizeKey\" "
-                    "case fileAllocatedSizeKey = \"NSURLFileAllocatedSizeKey\" "
-                    "case totalFileAllocatedSizeKey = \"NSURLTotalFileAllocatedSizeKey\" } "
-                    "struct URLResourceValues { var isRegularFile: Bool?; var isSymbolicLink: Bool?; "
-                    "var isDirectory: Bool?; var fileSize: Int?; var fileAllocatedSize: Int?; var totalFileAllocatedSize: Int? }"};
-                sw_next(&p.lex);
-                sw_enum_def(&p);
-                sw_struct_def(&p);
-                p.resource_key_type = sw_named_type(&p, "URLResourceKey");
-                p.lex = saved;
-            }
+        if (!foundation_fields && p.imports_foundation) {
+            foundation_fields = 1;
+            sw_foundation_field_types(&p, source);
         }
         if (sw_native_decl(&p, 1)) continue;
         if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "enum")) {
@@ -184,19 +202,6 @@ void sw_compile_unit(const char *source, const char *path) {
             sw_enum_def(&p);
             p.lex = saved;
         }
-    }
-    if (p.imports_foundation && strstr(source, "NSRange") && !sw_struct_find(&p, "NSRange")) {
-        SwLexer saved = p.lex;
-        p.lex = (SwLexer){.line = 1, .src = "struct NSRange: Equatable { var location: Int; var length: Int }"};
-        sw_next(&p.lex);
-        sw_struct_def(&p);
-        if (strstr(source, "NSRegularExpression") && !sw_struct_find(&p, "NSTextCheckingResult")) {
-            p.lex = (SwLexer){.line = 1, .src = "struct NSTextCheckingResult { let ranges: [NSRange] }"};
-            sw_next(&p.lex);
-            sw_struct_def(&p);
-            p.checking_result = p.structs[p.struct_count - 1].type_id;
-        }
-        p.lex = saved;
     }
     if (p.imports_foundation && strstr(source, "DecodingError") &&
         !sw_enum_find(&p, "DecodingError") && !sw_struct_find(&p, "DecodingError")) {
