@@ -16380,7 +16380,14 @@ static bool block(VParser *p, VJoin *join) {
     return terminates;
 }
 
+static bool select_statement(VParser *p, bool looping, uint16_t active);
+
 static VValue condition(VParser *p) {
+    if (select_start(p)) {
+        uint16_t active = typed_slot(p, VT_BOOL);
+        select_statement(p, false, active);
+        return read_slot(p, VT_BOOL, active);
+    }
     int at = line(p);
     VValue value = expression(p, 1);
     if (pointer_type(value.type) || callback_type(value.type)) return compare(p, CC_NE, value, constant(p, value.type, 0));
@@ -17765,7 +17772,6 @@ static void guard_unsigned_for_step(VParser *p, VLexer condition, const char *en
     branch(p, OP_BRNZ, compare(p, CC_EQ, value, constant(p, type, limit)).wire, finish);
 }
 
-static bool select_statement(VParser *p, bool looping);
 
 static bool emit_for(VParser *p, CfStr name) {
     int locals = p->local;
@@ -17804,7 +17810,7 @@ static bool emit_for(VParser *p, CfStr name) {
     } else {
         mark(p, loop.step);
         infinite = kind(p) == '{';
-        if (select_start(p)) select_statement(p, true);
+        if (select_start(p)) select_statement(p, true, WIRE_NONE);
         else if (!infinite) {
             VValue test = condition(p);
             branch(p, OP_BRZ, test.wire, loop.end);
@@ -18702,7 +18708,7 @@ static bool statement(VParser *p) {
         spawn_call(p, tok.line, true);
         return false;
     }
-    if (select_start(p)) return select_statement(p, false);
+    if (select_start(p)) return select_statement(p, false, WIRE_NONE);
     if (static_local_start(p)) {
         declare_static_local(p);
         return false;
