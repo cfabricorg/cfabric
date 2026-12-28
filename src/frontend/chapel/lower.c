@@ -73,14 +73,46 @@ static void array_decl(Parser *p, Symbol *sym) {
          type, sym->id, type, sym->domain->id, type);
 }
 
+/* Specialize a feature vector times one matrix row when both inner
+ * strides are one. Keep offsets and padded outer strides in elements.
+ * The fallback handles transposes, broadcasting and negative strides. */
+static bool contiguous_dot(Parser *p, Expr *sum, int id) {
+    if (p->metal || g_cf.no_simd || (g_cf.cli_flags & CLI_OVERFLOW) ||
+        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64)) return false;
+    Expr *product = sum->left;
+    if (product->kind != BINARY || strcmp(product->token.text, "*")) return false;
+    Expr *x = product->left, *w = product->right;
+    bool packed = w->kind == PACKED_LOAD;
+    if (packed) w = w->left;
+    if (x->kind != INDEX || !x->symbol->view || x->right || x->type != F32 ||
+        w->kind != INDEX || !w->symbol->view || !w->right || (!packed && w->type != F32) ||
+        x->left->kind != VARIABLE || x->left->symbol != sum->symbol ||
+        w->right->kind != VARIABLE || w->right->symbol != sum->symbol ||
+        w->left->kind != VARIABLE || w->left->symbol == sum->symbol) return false;
+
+    int a = x->symbol->id, b = w->symbol->id, iv = sum->symbol->id;
+    emit(p, ";\nif (count%d > 0 && stride%d_0 == 1 && stride%d_1 == 1) {\n", id, a, b);
+    emit(p, "long long base%d = off%d + stride%d_0 * ", id, b, b);
+    expr(p, w->left);
+    emit(p, ";\nfor (long long v%d = 0; v%d < count%d; v%d++) {\n", iv, iv, id, iv);
+    emit(p, "v%d += v%d[off%d + v%d] * ", id, a, a, iv);
+    if (packed) emit(p, "%s(", product->right->token.text);
+    emit(p, "v%d[base%d + v%d]", b, id, iv);
+    if (packed) emit(p, ")");
+    emit(p, ";\n}\n} else {\n");
+    return true;
+}
+
 /* Reduce over flat storage without materializing the promoted expression. */
 static void reduction(Parser *p, Expr *e, int id, bool warp) {
     emit(p, "%s v%d = 0;\n", ctype(p, e->type), id);
+    bool specialized = false;
     if (e->right) {
         int iv = e->symbol->id;
         const char *index = ctype(p, I64);
         emit(p, "%s count%d = ", ctype(p, e->right->type), id);
         expr(p, e->right);
+        specialized = contiguous_dot(p, e, id);
         /* A final warp stride can cross INT64_MAX. Keep the counter
          * unsigned, but expose a signed Chapel index inside the body. */
         if (warp && e->right->type == I64 && (e->right->kind != LITERAL ||
@@ -109,6 +141,7 @@ static void reduction(Parser *p, Expr *e, int id, bool warp) {
     } else expr(p, body);
     p->reduce_id = 0;
     emit(p, ";\n}\n");
+    if (specialized) emit(p, "}\n");
     if (warp) emit(p, "if (ch_width == 32) v%d = %s(v%d);\n", id,
                    p->metal ? "simd_sum" : "cf_cuda_warp_sum", id);
 }

@@ -275,21 +275,24 @@ class Chapel(unittest.TestCase):
         self.reject(src.read_text().replace("w[row, i]", "w[i]"), "expected")
         with tempfile.TemporaryDirectory() as d:
             obj = Path(d) / "views.o"
-            result = run("-c", "-o", obj, src)
+            result = run("--netlist", "-c", "-o", obj, src)
             self.assertEqual(result.returncode, 0, result.stderr)
+            if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+                self.assertIn("VFMA", result.stderr)
             harness = obj.with_suffix(".c")
             harness.write_text("""
                 typedef long long I;
                 extern void project(int,int,const float*,I,I,const float*,I,I,I,float*);
                 int main(void) {
-                    float x[20], w[200], y[9];
-                    for(int i=0;i<20;i++) x[i]=i;
-                    for(int i=0;i<200;i++) w[i]=i%11;
-                    for(int n=0;n<=9;n++) {
-                        project(9,n,x,18,-2,w,3,2,20,y);
+                    float x[140], w[1500], y[9];
+                    for(int i=0;i<140;i++) x[i]=i;
+                    for(int i=0;i<1500;i++) w[i]=i%11;
+                    for(int dense=0;dense<=1;dense++) for(int n=0;n<=67;n++) {
+                        I start=dense?1:138, sx=dense?1:-2, sr=dense?71:2, sc=dense?1:20;
+                        project(9,n,x,start,sx,w,3,sr,sc,y);
                         for(int r=0;r<9;r++) {
                             float ref=0;
-                            for(int i=0;i<n;i++) ref+=x[18-2*i]*w[3+2*r+20*i];
+                            for(int i=0;i<n;i++) ref+=x[start+sx*i]*w[3+sr*r+sc*i];
                             if(y[r]!=ref) return 1;
                         }
                     }
