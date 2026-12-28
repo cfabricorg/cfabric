@@ -334,6 +334,21 @@ $(CFPKG_SELFTEST): tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provide
 build:
 	mkdir -p build
 
+# Standalone deployment library. No compiler objects or CUDA SDK required.
+CUDA_PACKAGE_SRCS := runtime/cuda/package.c runtime/cuda/launch.c src/lsp/json.c tools/cfpkg/sha256.c
+CUDA_PACKAGE_OBJS := $(CUDA_PACKAGE_SRCS:%.c=build/cuda-package/%.o)
+.PHONY: cuda-package
+cuda-package: build/libcf_cuda_package.a
+
+build/libcf_cuda_package.a: $(CUDA_PACKAGE_OBJS)
+	$(AR) rcs $@ $^
+
+build/cuda-package/%.o: %.c | build
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) -std=c99 -O2 -Wall -Wextra -fPIC -MMD -MP -Iinclude -Isrc -Itools/cfpkg -c -o $@ $<
+
+-include $(CUDA_PACKAGE_OBJS:.o=.d)
+
 # Rebuild objects when the compile flags change.  `make check`, `make asan` and
 # `make size` each rebuild with a different CFLAGS; without this stamp the next
 # plain `make` would happily link those objects with the default flags -- an
