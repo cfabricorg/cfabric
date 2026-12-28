@@ -778,6 +778,7 @@ typedef enum {
     SW_SK_CAST,
     SW_SK_INT,
     SW_SK_STRING,
+    SW_SK_INTEGER_EXPR,
     SW_SK_ENUM,
     SW_SK_NIL,
     SW_SK_SOME,
@@ -790,7 +791,7 @@ typedef struct {
     int is_var;
     int line;
     int case_idx;
-    uint16_t string[2];
+    uint16_t operand[2];
     long long value, upper;
     int range, closed;
     char name[48];

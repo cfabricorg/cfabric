@@ -1190,8 +1190,16 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
     if (sw_is_string(p, type) && p->lex.t.kind == SW_STR) {
         int id = sw_spat_add(sp, SW_SK_STRING, line);
         SwVal literal = sw_primary(p);
-        sp->nodes[id].string[0] = literal.w[0];
-        sp->nodes[id].string[1] = literal.w[1];
+        sp->nodes[id].operand[0] = literal.w[0];
+        sp->nodes[id].operand[1] = literal.w[1];
+        return id;
+    }
+    if ((type == SW_TYPE_INT || sw_fixed_integer(p, type)) &&
+        (p->lex.t.kind == SW_ID || (sw_fixed_integer(p, type) &&
+         p->types[type].kind != SW_T_UINT8 && p->types[type].kind != SW_T_UINT32))) {
+        int id = sw_spat_add(sp, SW_SK_INTEGER_EXPR, line);
+        SwVal operand = sw_convert(p, sw_typed_expr(p, type), type, line);
+        sp->nodes[id].operand[0] = operand.w[0];
         return id;
     }
     if (type == SW_TYPE_INT || (type >= 0 && (p->types[type].kind == SW_T_UINT32 ||
@@ -1239,11 +1247,14 @@ static uint16_t sw_match_active(SwiftParser *p, const SwSPat *sp, int idx,
         b->is_var = n->is_var;
         return match;
     }
+    case SW_SK_INTEGER_EXPR:
+        return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                       n->operand[0], WIRE_NONE, 0);
     case SW_SK_STRING: {
         /* Inactive enum payloads may contain unrelated pointer bits. */
         if (active != WIRE_NONE)
             value.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[1], sw_const(0), active, 0);
-        SwVal literal = {.type = SW_TYPE_STRING, .n = 2, .w = {n->string[0], n->string[1]}};
+        SwVal literal = {.type = SW_TYPE_STRING, .n = 2, .w = {n->operand[0], n->operand[1]}};
         return sw_string_compare(p, value, literal, "==", n->line).w[0];
     }
     case SW_SK_INT:
