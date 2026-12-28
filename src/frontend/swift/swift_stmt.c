@@ -1596,6 +1596,14 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
         sw_die(mline, "actor '%s' has no method '%s'", ac->name, mname);
     if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))
         sw_die(mline, "async let initializer must be an actor method call");
+    if (ac->scalar_storage) {
+        SwVal value = sw_actor_call_method(p, ac, mi, sw_read_var(p, rv), mline);
+        if (value.type != SW_TYPE_INT) sw_die(mline, "async let requires a nonthrowing Int actor result");
+        sw_add_local(p, name, value.type, value, nline);
+        p->vars[p->var_count - 1].is_pending = -1;
+        (void)sw_accept_sym(p, ";");
+        return;
+    }
     SwVal args[64];
     unsigned nargs = 0;
     mi = sw_actor_method_args(p, ac, mi, args, &nargs, mline);

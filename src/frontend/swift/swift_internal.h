@@ -509,6 +509,8 @@ typedef struct {
     int bindings[SW_MAX_ACTOR_METHODS][SW_MAX_GEN_PARAMS];
     int ninstances;
     int next_construct;
+    int scalar_storage;
+    unsigned scalar_core[SW_MAX_ACTOR_METHODS];
     SwActorInstance inst[SW_MAX_ACTOR_INSTANCES];
     int naliases;
     char alias_names[SW_MAX_TYPEALIASES][48];
@@ -1353,6 +1355,7 @@ void sw_struct_functions(SwiftParser *p);
 void sw_enum_functions(SwiftParser *p);
 SwActorInstance *sw_actor_reserve(SwiftParser *p, SwActor *ac, int line);
 void sw_actor_reserve_receiver(SwiftParser *p, SwActor *ac, int line);
+int sw_emit_scalar_actors(SwiftParser *p);
 void sw_actor_discover_instances(SwiftParser *p);
 void sw_actor_send_reply(SwiftParser *p, uint16_t token, uint16_t value, int line);
 int sw_actor_collect_instances(SwiftParser *p, SwActorInstance **insts);

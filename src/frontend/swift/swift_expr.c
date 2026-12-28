@@ -327,6 +327,13 @@ static void sw_init_class_fields(SwiftParser *p, SwClass *cd, uint16_t obj, int 
         uint16_t initial;
         if (kind == SW_T_ACTOR) {
             SwActor *child = &p->actors[p->types[cd->fields[i].type].ref];
+            if (child->scalar_storage) {
+                uint16_t state = sw_alloc_words(p, child->nfields + 1, child->name, line);
+                for (int j = 0; j < child->nfields; j++)
+                    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), state, WIRE_NONE, sw_const(child->defaults[j]), (j+1)*8);
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, state, cd->field_off[i]*8);
+                continue;
+            }
             if (!p->in_top_level || child->next_construct >= child->ninstances)
                 sw_die(line, "class with actor fields requires a top-level construction site");
             int id = child->next_construct++;
@@ -2160,6 +2167,18 @@ static SwVal sw_actor_invoke(SwiftParser *p, SwActor *ac, int message, SwFunc *m
                              SwVal receiver, SwVal *args, unsigned nargs, int line) {
     uint16_t flat[SW_MAX_WIRES];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
+    if (ac->scalar_storage) {
+        if (words >= MAX_CALL_ARGS || words >= SW_MAX_WIRES || message < 1 || message > ac->nmethods)
+            sw_die(line, "invalid scalar actor call");
+        unsigned *id = &ac->scalar_core[message - 1];
+        if (!*id) {
+            if (g_cf.core_count == MAX_CORES) sw_die(line, "too many actor methods");
+            *id = g_cf.core_count++;
+        }
+        memmove(flat + 1, flat, words * sizeof(*flat));
+        flat[0] = receiver.w[0];
+        return (SwVal){.type = m->ret_type, .n = 1, .w = {sw_call_raw(p, *id, flat, words + 1, line)}};
+    }
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
     if (!ac->ninstances) sw_actor_reserve_receiver(p, ac, line);
     uint16_t token = sw_const(SW_MAX_PENDING + 1);

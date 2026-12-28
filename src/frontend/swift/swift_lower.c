@@ -1343,6 +1343,8 @@ static unsigned sw_actor_supplied_mask(SwLexer look, SwActor *ac) {
     return mask;
 }
 
+static int sw_scalar_actor(SwiftParser *p, SwActor *ac);
+
 void sw_actor_discover_instances(SwiftParser *p) {
     if (p->actor_count == 0) return;
     int state[SW_MAX_ACTORS] = {0};
@@ -1404,6 +1406,15 @@ void sw_actor_discover_instances(SwiftParser *p) {
     for (int i = 0; i < p->actor_count; i++)
         for (int k = 0; k < roots[i]; k++)
             sw_actor_reserve_children(p, &p->actors[i], &p->actors[i].inst[k]);
+    for (int i = 0; i < p->class_count; i++) {
+        SwClass *cd = &p->classes[i];
+        for (int j = 0; j < cd->nfields; j++) {
+            int type = cd->fields[j].type;
+            if (!(cd->default_mask & (1u << j)) || !sw_is_actor(p, type)) continue;
+            SwActor *child = &p->actors[p->types[type].ref];
+            child->scalar_storage = sw_scalar_actor(p, child);
+        }
+    }
 }
 
 
@@ -1615,6 +1626,96 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     p->actor_ret_slots = saved_ret_slots;
     p->actor_ret_label = saved_ret_label;
     return result;
+}
+
+/* A class created in a function can own independent
+ * counters. Synchronous scalar actors need only a per-instance lock and
+ * their field words, without a mailbox or a suspension point. */
+static int sw_scalar_actor(SwiftParser *p, SwActor *ac) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) || ac->ninstances ||
+        ac->has_init || ac->deinit_body.line || !ac->nfields) return 0;
+    for (int i = 0; i < ac->nfields; i++) {
+        int type = ac->fields[i].type;
+        if (ac->nonisolated[i] || !ac->has_default[i] ||
+            (type != SW_TYPE_INT && type != SW_TYPE_BOOL && type != SW_TYPE_DOUBLE)) return 0;
+    }
+    for (int i = 0; i < ac->nmethods; i++) {
+        SwFunc *m = &ac->methods[i];
+        if (m->is_generic || m->inout_mask || m->isolated_param || m->ret_type < 0 ||
+            p->types[m->ret_type].kind == SW_T_EFFECT_RESULT || sw_type_nvals(p, m->ret_type) != 1 ||
+            sw_managed_type(p, m->ret_type)) return 0;
+    }
+    return 1;
+}
+
+static void sw_emit_scalar_method(SwiftParser *p, SwActor *ac, int mi) {
+    SwFunc *m = &ac->methods[mi];
+    int line = m->body_line;
+    IPCore *core = &g_cf.cores[ac->scalar_core[mi]];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "__swift_isolated_%d_%d", ac->type_id, mi);
+    core->is_static = core->is_defined = true;
+    core->ret_type = (CType){.base = TY_I64};
+    unsigned words = 1;
+    for (int i = 0; i < m->nparams; i++) words += sw_type_nvals(p, m->ptypes[i]);
+    if (words > MAX_CALL_ARGS) sw_die(line, "too many actor arguments");
+    core->num_params = words;
+    core->param_offset = cf_reserve_param_types(words);
+    for (unsigned i = 0; i < words; i++) {
+        g_cf.param_types[core->param_offset + i] = (CType){.base = TY_I64};
+        (void)sw_new_slot(core);
+    }
+    core->start_node = g_cf.node_count;
+    p->core = core;
+    SwActorInstance *inst = &ac->inst[0];
+    inst->handle_slot = 0;
+    uint16_t handle = sw_read_slot(0);
+    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+    sw_extern_call(p, "os_unfair_lock_lock", (CType){.base = TY_VOID}, &handle, 1, &ptr, line);
+    for (int i = 0; i < ac->nfields; i++) {
+        SwVar *field = &inst->state[i];
+        field->type = ac->fields[i].type;
+        field->actor_field = 1;
+        field->is_var = !ac->fields[i].is_let;
+        field->n = 1;
+        field->slots[0] = sw_new_slot(core);
+        sw_write_slot(field->slots[0], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), handle, WIRE_NONE, WIRE_NONE, (i+1)*8));
+    }
+    uint16_t args[MAX_CALL_ARGS];
+    for (unsigned i = 1; i < words; i++) args[i-1] = sw_read_slot(i);
+    p->lex.pos = m->body_pos;
+    p->lex.line = line;
+    p->lex.t = m->body_tok;
+    SwVal result = sw_actor_body(p, ac, inst, m, args, line);
+    for (int i = 0; i < ac->nfields; i++) {
+        SwVar *field = &inst->state[i];
+        if (field->is_var)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), handle, WIRE_NONE, sw_read_slot(field->slots[0]), (i+1)*8);
+    }
+    sw_extern_call(p, "os_unfair_lock_unlock", (CType){.base = TY_VOID}, &handle, 1, &ptr, line);
+    sw_node(OP_RET, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    sw_batch_boundary();
+}
+
+int sw_emit_scalar_actors(SwiftParser *p) {
+    int progress = 0;
+    IPCore *saved = p->core;
+    SwLexer lex = p->lex;
+    int self = p->actor_self_id;
+    for (int i = 0; i < p->actor_count; i++) {
+        SwActor *ac = &p->actors[i];
+        if (!ac->scalar_storage) continue;
+        for (int j = 0; j < ac->nmethods; j++)
+            if (ac->scalar_core[j] && !g_cf.cores[ac->scalar_core[j]].is_defined) {
+                sw_emit_scalar_method(p, ac, j);
+                progress = 1;
+            }
+    }
+    p->actor_self_id = self;
+    p->lex = lex;
+    p->core = saved;
+    return progress;
 }
 
 void sw_actor_writeback(SwiftParser *p, SwFunc *f, SwVal *args, const uint16_t *direct, int line) {
