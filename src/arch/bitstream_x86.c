@@ -334,13 +334,36 @@ static int32_t x86_arg_bytes(CType t) {
     return 4;
 }
 
+static uint32_t s_saved_callee_mask;
+
+/* Which callee-saved GPRs (ebx=3, esi=6, edi=7) a function actually uses.
+ * Any inline asm may clobber all three (operands are staged directly into
+ * physical registers), so keep all of them for asm functions. */
+static uint32_t x86_callee_saved_mask(IPCore *core) {
+    uint32_t mask = 0;
+    for (uint32_t ni = core->start_node; ni < core->end_node; ni++) {
+        const Node *n = &g_cf.nodes[ni];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_ASM_BYTES || n->op == OP_X86_ASM_STAGE ||
+            n->op == OP_X86_ASM_STORE || n->op == OP_ASM_FIXED ||
+            n->op == OP_ASM_SECTION_DATA)
+            return (1u << X_EBX) | (1u << X_ESI) | (1u << X_EDI);
+        if (n->reg == X_EBX || n->reg == X_ESI || n->reg == X_EDI)
+            mask |= (1u << n->reg);
+    }
+    return mask;
+}
+
 static void emit_prologue(IPCore *core) {
     /* [ebp-4..-12] hold ebx/esi/edi, so frame slots start below them. */
     uint32_t raw = 16u + (uint32_t)core->num_extra_flops * 8u +
                    (uint32_t)core->num_spills * 8u + core->local_mem_bytes;
     /* After `push ebp` esp is 8 mod 16.  A frame of 8 mod 16 bytes leaves
-     * esp 16-byte aligned in the body, which is what call sites need. */
-    s_frame = (int32_t)((raw + 8u + 15u) & ~15u);
+     * esp 16-byte aligned in the body, which is what call sites need.  In
+     * 16-bit real-mode setup code (gcc uses -mpreferred-stack-boundary=2)
+     * 4-byte alignment suffices and saves frame bytes. */
+    if (s_code16) s_frame = (int32_t)((raw + 3u) & ~3u);
+    else s_frame = (int32_t)((raw + 8u + 15u) & ~15u);
 
     p_op32();
     eb(0x55);              /* push ebp */
@@ -349,9 +372,10 @@ static void emit_prologue(IPCore *core) {
     g_cf.dos_stack_bytes += (uint64_t)s_frame + 128u;
     if (s_frame) { p_op32(); eb(0x81); eb(0xEC); e32((uint32_t)s_frame); } /* sub esp, frame */
 
-    mov_mr(X_EBP, -1, 0, -4,  X_EBX);
-    mov_mr(X_EBP, -1, 0, -8,  X_ESI);
-    mov_mr(X_EBP, -1, 0, -12, X_EDI);
+    s_saved_callee_mask = x86_callee_saved_mask(core);
+    if (s_saved_callee_mask & (1u << X_EBX)) mov_mr(X_EBP, -1, 0, -4,  X_EBX);
+    if (s_saved_callee_mask & (1u << X_ESI)) mov_mr(X_EBP, -1, 0, -8,  X_ESI);
+    if (s_saved_callee_mask & (1u << X_EDI)) mov_mr(X_EBP, -1, 0, -12, X_EDI);
 
     s_extra_base = 16u;
     s_spill_base = s_extra_base + (uint32_t)core->num_extra_flops * 8u;
@@ -419,9 +443,9 @@ static void emit_prologue(IPCore *core) {
 }
 
 static void emit_epilogue(void) {
-    mov_rm(X_EBX, X_EBP, -1, 0, -4);
-    mov_rm(X_ESI, X_EBP, -1, 0, -8);
-    mov_rm(X_EDI, X_EBP, -1, 0, -12);
+    if (s_saved_callee_mask & (1u << X_EBX)) mov_rm(X_EBX, X_EBP, -1, 0, -4);
+    if (s_saved_callee_mask & (1u << X_ESI)) mov_rm(X_ESI, X_EBP, -1, 0, -8);
+    if (s_saved_callee_mask & (1u << X_EDI)) mov_rm(X_EDI, X_EBP, -1, 0, -12);
     p_op32(); eb(0xC9); /* leave */
     p_op32(); eb(0xC3); /* ret */
 }
