@@ -28,13 +28,14 @@ struct Symbol {
     int id;
     Type type;
     bool immutable, procedure, exported;
+    Expr *param;
     Domain *domain;      /* Named domain or array shape. */
     Domain *iteration;   /* Coordinate of a rectangular domain loop. */
     int axis;
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
@@ -64,7 +65,7 @@ typedef struct {
     Lexeme token;
     Symbol *symbols, *function;
     int forall_scope;
-    Symbol *reduction;
+    Symbol *reduction, *promotion;
     bool arrays, reducing;
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;

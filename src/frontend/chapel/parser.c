@@ -101,17 +101,29 @@ static Expr *call(Parser *p, Symbol *s) {
 }
 
 static Expr *reference(Parser *p, Symbol *s, Lexeme t) {
+    if (s->domain && take(p, ".")) {
+        expect(p, "size");
+        Expr *size = node(p, ARRAY_SIZE, t, I64, NULL, NULL);
+        size->symbol = s;
+        return size;
+    }
     if (s->type == UNKNOWN) ch_error(p, t, "expected scalar or array");
     Expr *e = node(p, VARIABLE, t, s->type, NULL, NULL);
     e->symbol = s;
     if (!s->domain) return e;
     if (!take(p, "[")) {
+        if (p->promotion) {
+            if (s->domain != p->promotion->domain)
+                ch_error(p, t, "unsupported promotion across different domains");
+            return e;
+        }
         if (!p->reducing) ch_error(p, t, "expected array indices");
         if (!p->reduction) p->reduction = s;
         if (s->domain != p->reduction->domain)
             ch_error(p, t, "unsupported reduction across different domains");
         return e;
     }
+    if (p->promotion) ch_error(p, t, "unsupported indexed operand in array promotion");
     e->kind = INDEX;
     e->left = expression(p, 1);
     check_value(p, I64, e->left);
@@ -133,7 +145,7 @@ static Expr *primary(Parser *p) {
     }
     if (take(p, "-") || take(p, "+") || take(p, "!")) {
         if (*t.text == '+' && take(p, "reduce")) {
-            if (p->reducing) ch_error(p, t, "nested reduction is unsupported");
+            if (p->reducing || p->promotion) ch_error(p, t, "nested reduction is unsupported");
             p->reducing = true;
             Expr *arg = expression(p, 7);
             p->reducing = false;
@@ -172,7 +184,11 @@ static Expr *primary(Parser *p) {
         return node(p, maximum ? MAXIMUM : MINIMUM, t, a->type, a, b);
     }
     Symbol *s = lookup(p, identifier(p));
-    if (s->procedure) return call(p, s);
+    if (s->procedure) {
+        if (p->promotion || p->reducing)
+            ch_error(p, t, "unsupported procedure call in promoted expression");
+        return call(p, s);
+    }
     return reference(p, s, t);
 }
 
@@ -254,8 +270,19 @@ static Domain *named_domain(Parser *p) {
     return NULL;
 }
 
+static bool constant(Expr *e) {
+    switch (e->kind) {
+    case LITERAL: return true;
+    case VARIABLE: return e->symbol->param != NULL;
+    case UNARY: case CAST: return constant(e->left);
+    case BINARY: return constant(e->left) && constant(e->right);
+    default: return false;
+    }
+}
+
 static void declaration(Parser *p, Stmt *s) {
     bool immutable = !at(p, "var");
+    bool param = at(p, "param");
     pop(p);
     Lexeme name = identifier(p);
     typedef struct Name { Lexeme token; struct Name *next; } Name;
@@ -290,6 +317,11 @@ static void declaration(Parser *p, Stmt *s) {
     if (first && !shape) ch_error(p, name, "multiple declarations require an array type");
     s->symbol = bind(p, name, type, immutable);
     s->symbol->domain = shape;
+    if (param) {
+        if (shape || !constant(s->value))
+            ch_error(p, name, "expected scalar param expression");
+        s->symbol->param = s->value;
+    }
     s->kind = DECL;
     Symbol *last = s->symbol;
     for (Name *a = first; a; a = a->next) {
@@ -355,7 +387,7 @@ static Stmt *statement(Parser *p) {
         s->body = body(p, take(p, s->kind == IF_STMT ? "then" : "do"));
         if (s->kind == IF_STMT && take(p, "else")) s->other = body(p, true);
     } else {
-        if (at(p, "var") || at(p, "const")) declaration(p, s);
+        if (at(p, "var") || at(p, "const") || at(p, "param")) declaration(p, s);
         else if (take(p, "writeln")) {
             s->kind = OUTPUT;
             expect(p, "(");
@@ -384,7 +416,11 @@ static Stmt *statement(Parser *p) {
                 if (sym->immutable) ch_error(p, s->token, "cannot modify '%s'", sym->name.text);
                 if (sym->id <= p->forall_scope && !sym->domain)
                     ch_error(p, s->token, "cannot modify default scalar forall capture");
-                s->target = reference(p, sym, s->token);
+                bool promoted = sym->domain && !at(p, "[") && !at(p, ".");
+                if (promoted) p->promotion = sym;
+                else s->target = reference(p, sym, s->token);
+                if (s->target && s->target->kind == ARRAY_SIZE)
+                    ch_error(p, s->token, "cannot modify array size");
                 s->kind = ASSIGN;
                 s->symbol = sym;
                 s->token = p->token;
@@ -392,6 +428,7 @@ static Stmt *statement(Parser *p) {
                     !take(p, "*=") && !take(p, "/=")) ch_error(p, p->token, "expected assignment");
                 s->value = expression(p, 1);
                 check_value(p, sym->type, s->value);
+                p->promotion = NULL;
             }
         }
         expect(p, ";");

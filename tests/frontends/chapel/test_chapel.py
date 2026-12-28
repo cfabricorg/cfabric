@@ -87,6 +87,25 @@ class Chapel(unittest.TestCase):
             writeln(dot(0)); writeln(dot(1)); writeln(dot(17));
         """, "0\n2\n3570")
 
+    def test_promotion(self):
+        self.check("""
+            proc energy(n: int): int {
+                const D = {0..<n};
+                var x, y: [D] int;
+                x = 2;
+                y = x * x + 3;
+                y += x;
+                return + reduce (y*y);
+            }
+            param n = 2*8+1;
+            var z: [0..<n] int;
+            writeln(z.size);
+            writeln(energy(n));
+        """, "17\n1377")
+        self.reject("var n = 1; param k = n;", "param expression")
+        self.reject("var a: [1..4] int; a = a[1];", "indexed operand")
+        self.reject("var a: [1..4] int; a.size = 3;", "array size")
+
     def test_array_checks(self):
         self.reject("var a: [0..<3] int; writeln(a);", "indices")
         self.reject("const D = {1..2,1..2}; forall i in D do writeln(i);", "rank")

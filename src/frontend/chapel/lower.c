@@ -72,7 +72,7 @@ static void array_decl(Parser *p, Symbol *sym) {
          type, sym->id, type, sym->domain->id, type);
 }
 
-/* Both statements and loops can introduce a reduction initializer. */
+/* Reduce over flat storage without materializing the promoted expression. */
 static void reduction(Parser *p, Expr *e, int id) {
     emit(p, "%s v%d = 0;\n", ctype(e->type), id);
     emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
@@ -99,6 +99,9 @@ static void expr(Parser *p, Expr *e) {
         else emit(p, "v%d", v->id);
         break;
     }
+    case ARRAY_SIZE:
+        emit(p, "size%d", e->symbol->domain->id);
+        break;
     case INDEX: {
         Domain *d = e->symbol->domain;
         emit(p, "v%d[", e->symbol->id);
@@ -111,7 +114,7 @@ static void expr(Parser *p, Expr *e) {
         break;
     }
     case REDUCE:
-        ch_error(p, e->token, "reduction requires a direct initializer or writeln");
+        ch_error(p, e->token, "unsupported nested reduction expression");
     case MAXIMUM:
     case MINIMUM:
         emit(p, "ch_%s%d(", text, e->type);
@@ -182,6 +185,21 @@ static void statements(Parser *p, Stmt *s) {
     Stmt *first = s;
     for (; s; s = s->next) {
         Symbol *sym = s->symbol;
+        /* Evaluate reductions before using the scalar result, including
+         * before releasing any live arrays at an early return. */
+        Symbol temporary = {0};
+        Expr result = {0};
+        Expr *value = s->value;
+        if (value && value->kind == REDUCE) {
+            if (s->kind == WHILE_STMT || s->kind == FOR_STMT)
+                ch_error(p, value->token, "unsupported reduction in loop header");
+            temporary.id = ++p->next_id;
+            reduction(p, value, temporary.id);
+            result.kind = VARIABLE;
+            result.type = value->type;
+            result.symbol = &temporary;
+            value = &result;
+        }
         switch (s->kind) {
         case DECL:
             if (s->domain) domain(p, s->domain);
@@ -190,46 +208,44 @@ static void statements(Parser *p, Stmt *s) {
                     for (Symbol *a = sym; a; a = a->next_array) array_decl(p, a);
                 break;
             }
-            if (s->value && s->value->kind == REDUCE) {
-                if (sym->type != s->value->type)
-                    ch_error(p, s->token, "unsupported reduction conversion");
-                reduction(p, s->value, sym->id);
-                break;
-            }
             emit(p, "%s v%d = ", ctype(sym->type), sym->id);
-            if (s->value) expr(p, s->value);
+            if (value) expr(p, value);
             else emit(p, "0");
             emit(p, ";\n");
             break;
         case ASSIGN:
-            expr(p, s->target);
-            emit(p, " %s ", s->token.text);
-            expr(p, s->value);
-            emit(p, ";\n");
+            if (!s->target) {
+                int id = ++p->next_id;
+                emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
+                     id, id, sym->domain->id, id);
+                emit(p, "v%d[r%d] %s ", sym->id, id, s->token.text);
+                p->reduce_id = id;
+                expr(p, value);
+                p->reduce_id = 0;
+                emit(p, ";\n}\n");
+            } else {
+                expr(p, s->target);
+                emit(p, " %s ", s->token.text);
+                expr(p, value);
+                emit(p, ";\n");
+            }
             break;
         case OUTPUT:
-            if (s->value->kind == REDUCE) {
-                int id = ++p->next_id;
-                reduction(p, s->value, id);
-                if (s->value->type >= F32) emit(p, "printf(\"%%g\\n\", (double)v%d);\n", id);
-                else emit(p, "printf(\"%%lld\\n\", (long long)v%d);\n", id);
-                break;
-            }
-            if (s->value->type == BOOL) {
+            if (value->type == BOOL) {
                 emit(p, "printf(\"%%s\\n\", ");
-                expr(p, s->value);
+                expr(p, value);
                 emit(p, " ? \"true\" : \"false\");\n");
             } else {
-                emit(p, s->value->type >= F32 ? "printf(\"%%g\\n\", (double)(" :
+                emit(p, value->type >= F32 ? "printf(\"%%g\\n\", (double)(" :
                                                 "printf(\"%%lld\\n\", (long long)(");
-                expr(p, s->value);
+                expr(p, value);
                 emit(p, "));\n");
             }
             break;
         case IF_STMT:
         case WHILE_STMT:
             emit(p, "%s (", s->kind == IF_STMT ? "if" : "while");
-            expr(p, s->value);
+            expr(p, value);
             emit(p, ") ");
             block(p, s->body);
             if (s->other) {
@@ -241,17 +257,17 @@ static void statements(Parser *p, Stmt *s) {
         case BLOCK: block(p, s->body); break;
         case RETURN_STMT:
             emit(p, "{\n");
-            if (s->value) {
-                emit(p, "%s result = ", ctype(s->value->type));
-                expr(p, s->value);
+            if (value) {
+                emit(p, "%s result = ", ctype(value->type));
+                expr(p, value);
                 emit(p, ";\n");
             }
             for (Symbol *a = sym; a && !a->procedure; a = a->previous)
                 if (a->domain && a->type) emit(p, "free(v%d);\n", a->id);
-            emit(p, "return%s; }\n", s->value ? " result" : "");
+            emit(p, "return%s; }\n", value ? " result" : "");
             break;
         case CALL_STMT:
-            expr(p, s->value);
+            expr(p, value);
             emit(p, ";\n");
             break;
         case PROCEDURE: ch_error(p, s->token, "nested procedure");
