@@ -9873,6 +9873,18 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
     }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any")) sw_next(&p->lex);
     int type = sw_parse_base_type(p);
+    if ((test || conditional || forced) && (sw_is_struct(p, source) || sw_is_enum(p, source)) &&
+        (sw_is_struct(p, type) || sw_is_enum(p, type))) {
+        uint16_t match = source != type ? sw_const(0) : source == value.type ? sw_const(1) : value.w[0];
+        if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
+        if (forced) {
+            if (source != type) sw_die(line, "invalid forced value cast");
+            sw_index_check(match, line);
+            return source == value.type ? value : sw_optional_payload(p, value, line);
+        }
+        int opt = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+        return sw_convert(p, source == type ? value : (SwVal){.type = SW_TYPE_NIL}, opt, line);
+    }
     if ((test || conditional || forced) && sw_is_protocol(p, type) &&
         (sw_is_struct(p, source) || sw_is_enum(p, source))) {
         int conforms = sw_type_conforms(p, source, p->types[type].ref);
