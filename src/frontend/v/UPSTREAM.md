@@ -131,6 +131,25 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,515 of 2,598 executed files (96.81%)** on macOS ARM64.
+All 2,504 previous passes held. Eleven additional files passed, covering
+attribute schemas, generic defaults and reflection, result references,
+array updates and sum projections. There were 83 failures, no timeouts
+and 114 unchanged skips. Including skips, 2,515 of 2,712 files passed
+(92.74%).
+
+The full run used eight workers and a 150-second timeout. It recorded
+2,511 passes and four regressions. After fixing enum arguments, compile-time
+comparisons and deferred field updates, we repeated 733 files including
+every changed status. All four regressions passed. The combined report
+`build/v-repair8-complete.jsonl` uses the latest result per path from
+`build/v-repair8.jsonl` and `build/v-repair8f.jsonl`.
+
+The largest remaining groups include ten files in `comptime/`, nine
+top-level `orm_*` files, five in `concurrency/` and four in `interfaces/`.
+
+#### Earlier run after embedded callback fixes
+
 CFabric passed **2,504 of 2,598 executed files (96.38%)** on macOS ARM64.
 All 2,485 previous passes held. Nineteen more files passed, including
 cases for escaping array elements, generic specialization, error handling
