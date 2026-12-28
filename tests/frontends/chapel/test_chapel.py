@@ -257,6 +257,7 @@ class Chapel(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             src = result.stdout
             self.assertIn('extern "C" __global__ void cf_k_0', src)
+            self.assertIn("#pragma unroll 4\nfor (long long k", src)
             self.assertIn("__shfl_down(acc[j], d, 32)", src)
             self.assertIn("(blockDim.x & 31) ? 1 : 32", src)
             self.assertIn("t+j < batch", src)

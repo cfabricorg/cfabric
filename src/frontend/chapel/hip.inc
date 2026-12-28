@@ -37,6 +37,9 @@ static void hip_matrix(Parser *p, Stmt *entry) {
             "r < rows; r += step) {\n"
             "for (long long t = 0; t < batch; t += 4) {\n"
             "float acc[4] = {};\n"
+            /* Expose independent load pairs to AMDGPU scheduling without
+             * reassociating the lane sum. Clang emits a remainder loop. */
+            "#pragma unroll 4\n"
             "for (long long k = lane; k < cols; k += width) {\n"
             "float weight = %s;\n"
             "#pragma unroll\nfor (int j = 0; j < 4; j++) if (t+j < batch)\n"
