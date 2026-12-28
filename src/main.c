@@ -3127,7 +3127,7 @@ static int write_hosted(const char *input, const char *output, bool object,
 #ifdef __APPLE__
                 if (host_lang == CF_LANG_SWIFT) {
                     for (unsigned i = 0; i < g_cf.extern_count; i++) {
-                        if (strcmp(g_cf.externs[i].name, "objc_msgSend")) continue;
+                        if (strncmp(g_cf.externs[i].name, "objc_", 5)) continue;
                         args[n++] = "-lobjc";
                         args[n++] = "-framework";
                         args[n++] = "Foundation";
