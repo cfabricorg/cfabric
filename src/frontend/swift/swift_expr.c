@@ -227,6 +227,7 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 args[n++] = context < 0 ? sw_expr(p, 1) : sw_typed_expr(p, context);
             }
             if (!sw_accept_sym(p, ",")) break;
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")) break;
         }
     }
     if (!bare) sw_expect_sym(p, ")");
