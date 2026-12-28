@@ -108,6 +108,7 @@ typedef struct {
 typedef struct {
     char name[SW_FUNCTION_NAME_SIZE];
     int static_owner;
+    int error_type; /* one-based explicit thrown type */
     int rethrows_param; /* one-based index of the throwing callback */
     int ntypes;
     char tnames[SW_MAX_GEN_PARAMS][48];
@@ -464,6 +465,9 @@ typedef struct {
     SwFunc methods[SW_MAX_PROTO_METHODS];
     int signature_end[SW_MAX_PROTO_METHODS];
     int main_actor, class_only;
+    int nstatic_requirements;
+    SwSave static_requirements[SW_MAX_PROTO_METHODS];
+    int static_end[SW_MAX_PROTO_METHODS], static_generic[SW_MAX_PROTO_METHODS];
     int generic_init; /* one-based initializer requirement, separate from instance methods */
     int unresolved_line, decl_line, resolution, existential_line;
     int parents[SW_MAX_PROTOCOLS], nparents;

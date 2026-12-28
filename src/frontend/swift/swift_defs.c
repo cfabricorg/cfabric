@@ -2878,7 +2878,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               char labels[16][48], int allow_effects) {
     unsigned default_mask = 0;
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
-    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->static_owner || !strcmp(generic->name, "init")))
+    if (generic && (generic->owner_kind == SW_GENERIC_ACTOR || generic->static_owner || generic->owner_kind == 5 || !strcmp(generic->name, "init")))
         labels = generic->param_labels;
     int nil_defaults = generic && (generic->owner_kind == SW_GENERIC_ACTOR ||
                                    generic->owner_kind == 1 || generic->owner_kind == 2);
@@ -3198,6 +3198,14 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     if (allow_effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
         effects |= SW_THROWS;
         sw_next(&p->lex);
+        if (generic && sw_accept_sym(p, "(")) {
+            int error = sw_parse_type(p);
+            sw_expect_sym(p, ")");
+            SwProtocol *base = sw_protocol_requirement(p, "Error", line);
+            if (error != base->type_id && !sw_type_conforms(p, error, (int)(base - p->protocols)))
+                sw_die(line, "thrown type must conform to Error");
+            generic->error_type = error + 1;
+        }
     }
     if (!effects && allow_effects && p->generic_decl >= 0 && p->lex.t.kind == SW_ID &&
         !strcmp(p->lex.t.text, "rethrows")) {
@@ -3288,7 +3296,7 @@ int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
     int effects = generic && (!generic->owner_kind || generic->owner_kind == SW_GENERIC_ACTOR ||
         generic->owner_kind == 1 || generic->owner_kind == 2 ||
-        (generic->owner_kind == 5 && !strcmp(generic->name, "init")));
+        generic->owner_kind == 5);
     return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL, effects);
 }
 
@@ -4449,6 +4457,31 @@ void sw_protocol_def(SwiftParser *p) {
             (void)sw_accept_sym(p, ";");
             continue;
         }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
+            int line = p->lex.t.line;
+            sw_next(&p->lex);
+            sw_expect_word(p, "func");
+            if (p->lex.t.kind != SW_ID) sw_die(line, "expected static requirement name");
+            if (pr->nstatic_requirements == SW_MAX_PROTO_METHODS)
+                sw_die(line, "too many static protocol requirements");
+            int slot = pr->nstatic_requirements++;
+            pr->static_requirements[slot] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            /* Resolve generic bounds and forward references with the other
+             * protocol signatures. No instance dispatch slot is needed. */
+            sw_next(&p->lex);
+            if (!sw_accept_sym(p, "<")) sw_die(line, "expected generic static requirement");
+            while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM &&
+                   (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "}")))) sw_next(&p->lex);
+            sw_skip_parameters(p);
+            while (p->lex.t.kind != SW_EOF &&
+                   !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
+                   !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var") ||
+                     !strcmp(p->lex.t.text, "init") || !strcmp(p->lex.t.text, "static") ||
+                     !strcmp(p->lex.t.text, "associatedtype")))) sw_next(&p->lex);
+            pr->static_end[slot] = p->lex.pos;
+            (void)sw_accept_sym(p, ";");
+            continue;
+        }
         int is_mutating = 0;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
             is_mutating = 1;
@@ -4988,6 +5021,17 @@ void sw_collect_extensions(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++) {
         SwProtocol *pr = &p->protocols[i];
         p->protocol_decl = i;
+        for (int j = 0; j < pr->nstatic_requirements; j++) {
+            SwSave site = pr->static_requirements[j];
+            p->lex.pos = site.pos;
+            p->lex.line = site.line;
+            p->lex.t = site.t;
+            sw_next(&p->lex);
+            SwFunc req;
+            sw_declare_generic_protocol_requirement(p, pr, &req, site.t.text, -1, 0, site.line);
+            if (p->lex.pos != pr->static_end[j]) sw_die(site.line, "invalid static requirement");
+            pr->static_generic[j] = req.gen_index;
+        }
         for (int j = 0; j < pr->nmethods; j++) {
             if (!pr->signature_end[j]) continue;
             SwFunc *m = &pr->methods[j];

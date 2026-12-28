@@ -1672,6 +1672,10 @@ int sw_subst_protocol_type(SwiftParser *p, int t, int naliases,
                                   char alias_names[SW_MAX_TYPEALIASES][48],
                                   int *alias_types, int line) {
     if (t < 0) return t;
+    if (p->types[t].kind == SW_T_EFFECT_RESULT) {
+        int inner = sw_subst_protocol_type(p, p->types[t].inner, naliases, alias_names, alias_types, line);
+        return sw_type_intern(p, SW_T_EFFECT_RESULT, p->types[t].ref, inner);
+    }
     if (p->types[t].kind == SW_T_OPTIONAL) {
         int inner = sw_subst_protocol_type(p, p->types[t].inner, naliases,
                                            alias_names, alias_types, line);
@@ -1893,6 +1897,23 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                        "%s '%s' associated type '%s' does not conform to protocol '%s'",
                        kind, name, pr->assoc_names[ai],
                        p->protocols[pr->assoc_proto[ai]].name);
+        }
+        for (int ri = 0; ri < pr->nstatic_requirements; ri++) {
+            SwGeneric *req = &p->generics[pr->static_generic[ri]];
+            char qualified[SW_FUNCTION_NAME_SIZE];
+            sw_static_name(qualified, sizeof(qualified), name, &pr->static_requirements[ri].t);
+            int found = 0;
+            for (int gi = 0; gi < p->generic_count; gi++) {
+                SwGeneric *got = &p->generics[gi];
+                if (!got->static_owner || strcmp(got->name, qualified) ||
+                    memcmp(req->param_labels, got->param_labels, sizeof(req->param_labels)) ||
+                    (req->error_type && req->error_type != got->error_type)) continue;
+                if (sw_generic_requirement_matches(p, req, got, naliases, alias_names, alias_types, line)) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) sw_die(line, "missing static requirement '%s' for '%s'", qualified, pr->name);
         }
         if (pr->generic_init) {
             SwClass *cd = !strcmp(kind, "class") ? sw_class_find(p, name) : NULL;
