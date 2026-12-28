@@ -3203,6 +3203,10 @@ assigned:
                     SwClass *cd = &p->classes[p->types[expected].ref];
                     int fi = sw_class_field_index(cd, path[i]);
                     expected = fi < 0 ? SW_TYPE_INVALID : cd->fields[fi].type;
+                    if (fi < 0 && i + 1 == path_n) {
+                        int mi = sw_class_method_index(cd, path[i]);
+                        if (mi >= 0 && cd->methods[mi].setter_core) expected = cd->methods[mi].ret_type;
+                    }
                 } else {
                     expected = SW_TYPE_INVALID;
                     break;
@@ -3360,6 +3364,17 @@ assigned:
                         SwClass *cd = &p->classes[p->types[cur_type].ref];
                         sw_check_class_isolation(p, cd, path_line);
                         int fi = sw_class_field_index(cd, path[i]);
+                        if (fi < 0 && i + 1 == path_n) {
+                            int mi = sw_class_method_index(cd, path[i]);
+                            if (mi >= 0 && cd->methods[mi].setter_core) {
+                                SwFunc *getter = &cd->methods[mi];
+                                SwVal arg = sw_convert(p, value, getter->ret_type, path_line);
+                                uint16_t args[MAX_CALL_ARGS] = {base};
+                                unsigned n = sw_value_args(p, &arg, args + 1, path_line);
+                                sw_call_raw(p, getter->setter_core, args, n + 1, path_line);
+                                return;
+                            }
+                        }
                         if (fi < 0)
                             sw_die(path_line, "class '%s' has no field '%s'",
                                    cd->name, path[i]);

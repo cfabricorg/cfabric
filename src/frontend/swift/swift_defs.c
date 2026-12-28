@@ -5381,7 +5381,21 @@ void sw_class_def(SwiftParser *p) {
                 SwFunc *getter = &cd->methods[cd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
                 getter->is_getter = 1;
-                sw_skip_block(p);
+                SwLexer look = p->lex;
+                sw_next(&look);
+                if (look.t.kind == SW_ID && !strcmp(look.t.text, "get")) {
+                    p->lex = look;
+                    sw_next(&p->lex);
+                    sw_skip_block(p);
+                    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "set")) {
+                        if (g_cf.core_count >= MAX_CORES) sw_die(fline, "too many class accessors");
+                        getter->setter_core = g_cf.core_count++;
+                        sw_next(&p->lex);
+                        if (!strcmp(p->lex.t.text, "(")) sw_skip_parameters(p);
+                        sw_skip_block(p);
+                    }
+                    sw_expect_sym(p, "}");
+                } else sw_skip_block(p);
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
@@ -6579,7 +6593,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
     int flat = 0;
-    int value_abi = f == &cd->init && !cd->from_generic && !f->is_generic;
+    int value_abi = f->is_setter || (f == &cd->init && !cd->from_generic && !f->is_generic);
     for (unsigned i = 0; i < nparams; i++) {
         int width = sw_type_nvals(p, ptypes[i]);
         flat += value_abi ? sw_value_arg_count(width) : width;
@@ -6647,7 +6661,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         sw_cleanup_end(p, &scope, line);
         (void)sw_accept_sym(p, ";");
         if (explicit_get) sw_expect_sym(p, "}");
-        sw_expect_sym(p, "}");
+        if (!f->setter_core) sw_expect_sym(p, "}");
     } else {
         if (f != &cd->deinit || !cd->implicit_deinit) sw_function_block(p, f->has_result);
     }
@@ -6724,7 +6738,25 @@ void sw_class_functions(SwiftParser *p) {
                 int mi = sw_class_method_index(cd, field.text);
                 if (mi < 0 || !cd->methods[mi].is_getter)
                     sw_die(field.line, "undeclared getter '%s'", field.text);
-                sw_emit_class_callable(p, cd, &cd->methods[mi], NULL, NULL, 0, field.line, -1);
+                SwFunc *getter = &cd->methods[mi];
+                sw_emit_class_callable(p, cd, getter, NULL, NULL, 0, field.line, -1);
+                if (getter->setter_core) {
+                    sw_expect_word(p, "set");
+                    char params[16][48] = {"newValue"};
+                    if (sw_accept_sym(p, "(")) {
+                        if (p->lex.t.kind != SW_ID) sw_die(field.line, "expected setter parameter");
+                        cf_str_copy(params[0], sizeof(params[0]), p->lex.t.text);
+                        sw_next(&p->lex);
+                        sw_expect_sym(p, ")");
+                    }
+                    int types[16] = {getter->ret_type};
+                    SwFunc setter;
+                    sw_store_callable(&setter, getter->name, getter->setter_core, params, types, 1,
+                                      SW_TYPE_VOID, sw_value_arg_count(sw_type_nvals(p, types[0])));
+                    setter.is_setter = 1;
+                    sw_emit_class_callable(p, cd, &setter, params, types, 1, field.line, -1);
+                    sw_expect_sym(p, "}");
+                }
             }
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
