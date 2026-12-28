@@ -3257,6 +3257,74 @@ fn main() {
         assert failed.returncode and "does not implement Reader.read" in failed.stderr, failed
 
 
+def test_recursive_generics_and_prototypes():
+    run(CFABRIC, "--lang=v", "-e", """
+fn unnamed(string)
+fn declared()
+fn count(n int) int
+type Count = int
+struct Tree[T] {
+    item T
+    children []Tree[T]
+}
+fn main() {
+    leaf := Tree[int]{item: 42}
+    root := Tree[int]{children: [leaf]}
+    assert root.children[0].item == 42
+}
+""")
+    failed = run(CFABRIC, "--lang=v", "-e", """
+struct Loop[T] { next Loop[T] }
+fn main() { _ := Loop[int]{} }
+""", check=False)
+    assert failed.returncode and "recursive layout" in failed.stderr, failed
+
+
+def test_shared_map_select_condition():
+    run(CFABRIC, "--lang=v", "-e", """
+fn lookup[T](shared m map[string]T, key string) T { return m[key] }
+fn main() {
+    shared counts := {'start': 42}
+    ch := chan int{cap: 1}
+    task := spawn fn (shared m map[string]int, out chan int) {
+        if select { out <- lookup(shared m, 'start') {} } {
+            m.delete('start')
+        }
+    }(shared counts, ch)
+    task.wait()
+    assert <-ch == 42
+    ch.close()
+    if select { _ := <-ch { panic('closed receive') } } {
+        panic('all channels closed')
+    }
+    lock counts {
+        counts['a'] = 1
+        counts['a']++
+        assert 'a' in counts && counts['a'] == 2
+        counts.delete('a')
+        assert counts.len == 0
+    }
+}
+""")
+
+
+def test_global_array_addresses():
+    run(CFABRIC, "--lang=v", "-e", """
+__global values = &[1, 2]!
+__global filled = &[2]int{init: index + 3}
+__global choice = 1
+__global selected = match choice {
+    0 { &[2]int{} }
+    else { &[2]int{init: 5} }
+}
+fn main() {
+    assert values[1] == 2
+    assert filled[1] == 4
+    assert selected[1] == 5
+}
+""")
+
+
 def test_named_sum_variants():
     run(CFABRIC, "--lang=v", "-e", """
 type Event = Start(int) | Stop(int) | Idle
@@ -8362,6 +8430,9 @@ def main():
     test_interface_fields()
     test_float_alias_interface_methods()
     test_unsafe_interface_methods()
+    test_recursive_generics_and_prototypes()
+    test_shared_map_select_condition()
+    test_global_array_addresses()
     test_named_sum_variants()
     test_sum_types()
     test_interpolation()
