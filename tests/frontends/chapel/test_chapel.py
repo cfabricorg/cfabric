@@ -138,6 +138,31 @@ class Chapel(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(msg, result.stdout + result.stderr)
 
+    def test_numeric_interop(self):
+        self.check("""use Math;
+            var a: [0..<17] int;
+            for i in 0..<17 do a[i] = i;
+            writeln(+ reduce [i in 0..<17] a[i] * a[i]);
+            writeln(+ reduce [i in 0..<0] i);
+            writeln(sqrt(16.0) + exp(0.0));
+        """, "1496\n0\n5")
+        self.reject("use CTypes; export proc f(x: c_ptrConst(real(32))) { x[0] = 0; }",
+                    "cannot modify")
+        self.reject("use CTypes; export proc f(x: c_ptr(int)) { x[1.5] = 0; }",
+                    "narrowing")
+        src = """use CTypes;
+            export proc dot(x: c_ptrConst(real(32)), y: c_ptrConst(real(32)),
+                            n: int(32)): real(32) {
+                return + reduce [i in 0..<n] x[i] * y[i];
+            }"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dot.chpl"
+            path.write_text(src)
+            result = run("--netlist", "-c", "-o", path.with_suffix(".o"), path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if platform.machine() in ("aarch64", "arm64"):
+                self.assertIn("VLOAD", result.stdout + result.stderr)
+
     def test_export(self):
         with tempfile.TemporaryDirectory() as directory:
             src = Path(directory) / "kernel.chpl"

@@ -75,11 +75,25 @@ static void array_decl(Parser *p, Symbol *sym) {
 /* Reduce over flat storage without materializing the promoted expression. */
 static void reduction(Parser *p, Expr *e, int id) {
     emit(p, "%s v%d = 0;\n", ctype(e->type), id);
-    emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
-         id, id, e->symbol->domain->id, id);
+    if (e->right) {
+        int iv = e->symbol->id;
+        emit(p, "%s count%d = ", ctype(e->right->type), id);
+        expr(p, e->right);
+        emit(p, ";\nfor (long long v%d = 0; v%d < count%d; v%d++) {\n", iv, iv, id, iv);
+    } else {
+        emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
+             id, id, e->symbol->domain->id, id);
+    }
     emit(p, "v%d += ", id);
     p->reduce_id = id;
-    expr(p, e->left);
+    /* A reduction permits a tree. Expose a top-level product to the
+     * SIMD dot matcher, preserving grouping inside each operand. */
+    Expr *body = e->left;
+    if (body->kind == BINARY && !strcmp(body->token.text, "*")) {
+        expr(p, body->left);
+        emit(p, " * ");
+        expr(p, body->right);
+    } else expr(p, body);
     p->reduce_id = 0;
     emit(p, ";\n}\n");
 }
@@ -108,6 +122,11 @@ static void expr(Parser *p, Expr *e) {
     case INDEX: {
         Domain *d = e->symbol->domain;
         emit(p, "v%d[", e->symbol->id);
+        if (e->symbol->pointer) {
+            expr(p, e->left);
+            emit(p, "]");
+            break;
+        }
         offset(p, d, 0, e->left);
         if (d->rank == 2) {
             emit(p, " * n%d_1 + ", d->id);
@@ -116,6 +135,11 @@ static void expr(Parser *p, Expr *e) {
         emit(p, "]");
         break;
     }
+    case MATH_CALL:
+        emit(p, "%s%s(", text, e->type == F32 ? "f" : "");
+        expr(p, e->left);
+        emit(p, ")");
+        break;
     case REDUCE:
         ch_error(p, e->token, "unsupported nested reduction expression");
     case MAXIMUM:
@@ -179,6 +203,14 @@ static void range_loop(Parser *p, Stmt *s) {
         return;
     }
     int id = s->symbol->id;
+    /* Keep zero and the original signed extent visible to SIMD and worker
+     * selection. Other ranges still snapshot both expressions exactly once. */
+    if (!s->inclusive && s->value->kind == LITERAL && !strcmp(s->value->token.text, "0") &&
+        s->high->kind == VARIABLE && s->high->symbol->immutable && !s->high->symbol->iteration) {
+        emit(p, "for (long long v%d = 0; v%d < v%d; v%d++) ", id, id, s->high->symbol->id, id);
+        block(p, s->body);
+        return;
+    }
     emit(p, "{ long long lo%d = ", id);
     expr(p, s->value);
     emit(p, "; long long hi%d = ", id);
@@ -315,6 +347,8 @@ static const char array_runtime[] =
 
 void ch_lower(Parser *p) {
     emit(p, "extern int printf(const char *, ...);\n");
+    if (p->math) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
+                          "extern float expf(float); extern double exp(double);\n");
     if (p->arrays) emit(p, "%s", array_runtime);
     for (Type t = I32; t <= F64; t++) {
         const char *ty = ctype(t);
@@ -337,7 +371,8 @@ void ch_lower(Parser *p) {
         if (!sym->params) emit(p, "void");
         for (Symbol *a = sym->params; a; a = a->next_param) {
             if (a != sym->params) emit(p, ", ");
-            emit(p, "%s %sv%d", ctype(a->type), a->domain ? "*" : "", a->id);
+            if (a->pointer && a->immutable) emit(p, "const ");
+            emit(p, "%s %sv%d", ctype(a->type), a->domain || a->pointer ? "*" : "", a->id);
             if (a->query)
                 emit(p, ", long long lo%d_0, int n%d_0", a->domain->id, a->domain->id);
         }

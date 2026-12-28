@@ -93,7 +93,14 @@ static Expr *call(Parser *p, Symbol *s) {
     Domain *actual = NULL;
     for (Symbol *arg = s->params; arg; arg = arg->next_param) {
         if (arg != s->params) expect(p, ",");
-        if (arg->domain) {
+        if (arg->pointer) {
+            Lexeme t = identifier(p);
+            Symbol *a = lookup(p, t);
+            if (!a->pointer || a->type != arg->type || (a->immutable && !arg->immutable))
+                ch_error(p, t, "incompatible C pointer argument");
+            *tail = node(p, ARRAY_ARG, t, a->type, NULL, NULL);
+            (*tail)->symbol = a;
+        } else if (arg->domain) {
             Lexeme t = identifier(p);
             Symbol *a = lookup(p, t);
             if (!a->domain || a->domain->rank != 1 || a->type != arg->type)
@@ -125,6 +132,14 @@ static Expr *reference(Parser *p, Symbol *s, Lexeme t) {
     if (s->type == UNKNOWN) ch_error(p, t, "expected scalar or array");
     Expr *e = node(p, VARIABLE, t, s->type, NULL, NULL);
     e->symbol = s;
+    if (s->pointer) {
+        expect(p, "[");
+        e->kind = INDEX;
+        e->left = expression(p, 1);
+        check_value(p, I64, e->left);
+        expect(p, "]");
+        return e;
+    }
     if (!s->domain) return e;
     if (!take(p, "[")) {
         if (p->promotion) {
@@ -161,6 +176,28 @@ static Expr *primary(Parser *p) {
     if (take(p, "-") || take(p, "+") || take(p, "!")) {
         if (*t.text == '+' && take(p, "reduce")) {
             if (p->reducing || p->promotion) ch_error(p, t, "nested reduction is unsupported");
+            if (take(p, "[")) {
+                Lexeme index = identifier(p);
+                expect(p, "in");
+                expect(p, "0");
+                expect(p, "..<");
+                Expr *bound = expression(p, 1);
+                check_value(p, I64, bound);
+                expect(p, "]");
+                int scope = p->scope;
+                p->scope = p->next_id;
+                Symbol *iv = bind(p, index, I64, true);
+                p->reducing = true;
+                Expr *body = expression(p, 1);
+                if (body->type < I32 || p->reduction)
+                    ch_error(p, t, "expected scalar comprehension element");
+                p->reducing = false;
+                p->symbols = iv->previous;
+                p->scope = scope;
+                Expr *r = node(p, REDUCE, t, body->type, body, bound);
+                r->symbol = iv;
+                return r;
+            }
             p->reducing = true;
             Expr *arg = expression(p, 7);
             p->reducing = false;
@@ -185,6 +222,13 @@ static Expr *primary(Parser *p) {
             if (errno) ch_error(p, t, "integer literal out of range");
         }
         return node(p, LITERAL, t, t.kind == INTEGER ? I64 : F64, NULL, NULL);
+    }
+    if (p->math && (take(p, "sqrt") || take(p, "exp"))) {
+        expect(p, "(");
+        Expr *x = expression(p, 1);
+        expect(p, ")");
+        if (x->type != F32 && x->type != F64) ch_error(p, t, "expected real argument");
+        return node(p, MATH_CALL, t, x->type, x, NULL);
     }
     if (take(p, "max") || take(p, "min")) {
         expect(p, "(");
@@ -429,7 +473,7 @@ static Stmt *statement(Parser *p) {
                 s->value = call(p, sym);
             } else {
                 if (sym->immutable) ch_error(p, s->token, "cannot modify '%s'", sym->name.text);
-                if (sym->id <= p->forall_scope && !sym->domain)
+                if (sym->id <= p->forall_scope && !sym->domain && !sym->pointer)
                     ch_error(p, s->token, "cannot modify default scalar forall capture");
                 bool promoted = sym->domain && !at(p, "[") && !at(p, ".");
                 if (promoted) p->promotion = sym;
@@ -483,6 +527,18 @@ static Stmt *procedure(Parser *p, bool exported) {
             expect(p, ":");
             Domain *shape = NULL;
             bool defines = false;
+            if (p->ctypes && (at(p, "c_ptr") || at(p, "c_ptrConst"))) {
+                if (ref) ch_error(p, arg, "unsupported ref pointer");
+                bool pointee_const = at(p, "c_ptrConst");
+                pop(p);
+                expect(p, "(");
+                Type elem = parse_type(p);
+                expect(p, ")");
+                *next = bind(p, arg, elem, pointee_const);
+                (*next)->pointer = true;
+                next = &(*next)->next_param;
+                continue;
+            }
             if (take(p, "[")) {
                 if (exported) ch_error(p, arg, "array exports require an ABI descriptor");
                 if (!ref) ch_error(p, arg, "array formal requires ref or const ref");
@@ -525,6 +581,13 @@ void ch_parse(Parser *p) {
     ch_scan(p);
     Stmt **fn = &p->functions, **main = &p->main;
     while (p->token.kind != END) {
+        if (take(p, "use")) {
+            if (take(p, "CTypes")) p->ctypes = true;
+            else if (take(p, "Math")) p->math = true;
+            else ch_error(p, p->token, "unsupported module");
+            expect(p, ";");
+            continue;
+        }
         bool exported = take(p, "export");
         if (exported || at(p, "proc")) {
             expect(p, "proc");

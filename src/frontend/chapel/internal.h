@@ -27,7 +27,7 @@ struct Symbol {
     Lexeme name;
     int id;
     Type type;
-    bool immutable, procedure, exported, borrowed, query;
+    bool immutable, procedure, exported, borrowed, query, pointer;
     Expr *param;
     Domain *domain;      /* Named domain or array shape. */
     Domain *iteration;   /* Coordinate of a rectangular domain loop. */
@@ -35,7 +35,7 @@ struct Symbol {
     Symbol *previous, *params, *next_param, *next_array;
 };
 
-typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
+typedef enum { LITERAL, VARIABLE, UNARY, BINARY, CAST, CALL, INDEX, MATH_CALL, ARRAY_ARG, ARRAY_SIZE, MAXIMUM, MINIMUM, REDUCE } ExprKind;
 struct Expr {
     ExprKind kind;
     Lexeme token;
@@ -66,7 +66,7 @@ typedef struct {
     Symbol *symbols, *function;
     int forall_scope;
     Symbol *reduction, *promotion;
-    bool arrays, reducing;
+    bool arrays, reducing, ctypes, math;
     bool min_used[F64 + 1], max_used[F64 + 1];
     int reduce_id;
     struct Page *pages;

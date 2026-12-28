@@ -61,3 +61,19 @@ Modules, overloads, general generics, slicing, user-defined iterators,
 `coforall`, synchronization variables, distributed locales and GPU placement
 remain open. Full Chapel compatibility and numerical parity across targets
 have not been established.
+
+## Numerical C interop
+
+`use CTypes;` enables typed `c_ptr(T)` and `c_ptrConst(T)` formals for
+scalar element types. The caller owns storage and must validate all
+lengths, strides, lifetimes and overlap. Pointer subscripts are unchecked.
+`use Math;` enables real-valued `sqrt` and `exp`. These imports recognize
+the listed names only. Indexed sums over zero-based half-open ranges lower
+directly to reduction loops. The optimizer may combine partial sums in
+a different order, so floating-point results can differ from a serial fold.
+
+    use CTypes;
+    export proc dot(x: c_ptrConst(real(32)), w: c_ptrConst(real(32)),
+                    n: int(32)): real(32) {
+        return + reduce [i in 0..<n] x[i] * w[i];
+    }
