@@ -438,6 +438,94 @@ static void rv_add_imm(uint32_t rd, uint32_t rs, int32_t imm, uint32_t scratch) 
     }
 }
 
+/* ---- Machine-trap wrapper (__attribute__((interrupt))) ---- */
+
+#define RV_IF_MEPC    256u
+#define RV_IF_MSTATUS 264u
+#define RV_IF_MCAUSE  272u
+#define RV_IF_MTVAL   280u
+#define RV_IF_SIZE    288u
+#define RV_IF_SP_SLOT  16u
+#define RV_IF_T0_SLOT  40u
+
+static uint32_t load_int_op(uint16_t w, uint32_t scratch);
+
+static inline uint32_t rv_csr_word(uint32_t csr, uint32_t rs1, uint32_t f3, uint32_t rd) {
+    return (csr << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x73u;
+}
+
+/* Enter on any M-mode trap with the task sp still active. Saves x1..x31,
+ * mepc/mstatus/mcause/mtval into a 288-byte frame and leaves a0 = &frame so
+ * the C body (declared with one pointer parameter) can inspect/fix it. */
+static void rv_if_save(void) {
+    rv_addi(RV_SP, RV_SP, -(int32_t)RV_IF_SIZE);
+    rv_sd(RV_RA, RV_SP, 8);
+    rv_sd(3, RV_SP, 24);
+    rv_sd(4, RV_SP, 32);
+    rv_sd(RV_T0, RV_SP, RV_IF_T0_SLOT);
+    rv_addi(RV_T0, RV_SP, (int32_t)RV_IF_SIZE);
+    rv_sd(RV_T0, RV_SP, RV_IF_SP_SLOT);   /* original sp */
+    for (uint32_t r = 6; r <= 31; r++)
+        rv_sd(r, RV_SP, (int32_t)(r * 8u));
+    emit32(rv_csr_word(0x341u, 0, 2, RV_T0)); /* csrr t0, mepc */
+    rv_sd(RV_T0, RV_SP, RV_IF_MEPC);
+    emit32(rv_csr_word(0x300u, 0, 2, RV_T0)); /* csrr t0, mstatus */
+    rv_sd(RV_T0, RV_SP, RV_IF_MSTATUS);
+    emit32(rv_csr_word(0x342u, 0, 2, RV_T0)); /* csrr t0, mcause */
+    rv_sd(RV_T0, RV_SP, RV_IF_MCAUSE);
+    emit32(rv_csr_word(0x343u, 0, 2, RV_T0)); /* csrr t0, mtval */
+    rv_sd(RV_T0, RV_SP, RV_IF_MTVAL);
+    rv_mv(RV_A0, RV_SP);                 /* C handler arg0 = trap frame */
+}
+
+/* Restore the saved context from the frame at sp and return with mret. */
+static void rv_if_restore(void) {
+    rv_ld(RV_T0, RV_SP, RV_IF_MEPC);
+    emit32(rv_csr_word(0x341u, RV_T0, 1, 0)); /* csrw mepc, t0 */
+    rv_ld(RV_T0, RV_SP, RV_IF_MSTATUS);
+    emit32(rv_csr_word(0x300u, RV_T0, 1, 0)); /* csrw mstatus, t0 */
+    rv_ld(RV_RA, RV_SP, 8);
+    rv_ld(RV_T0, RV_SP, 24);
+    rv_ld(RV_T0, RV_SP, 32);
+    for (uint32_t r = 6; r <= 31; r++)
+        rv_ld(r, RV_SP, (int32_t)(r * 8u));
+    rv_ld(RV_SP, RV_SP, RV_IF_SP_SLOT);
+    emit32(0x30200073u); /* mret */
+}
+
+/* Save callee-saved state, switch stacks and resume the new context at its
+ * own post-switch label. Frame (112 bytes): [0]=resume pc, [8]=ra,
+ * [16..104]=s0..s11. A brand-new task's frame has resume pc = trampoline. */
+static void rv_ctx_switch(const Node *n) {
+    static const uint8_t regs[13] = { 1, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 };
+    uint32_t oldp = load_int_op(n->in0, RV_T1);
+    uint32_t newp = load_int_op(n->in1, RV_T2);
+    rv_mv(RV_T1, oldp);
+    rv_mv(RV_T2, newp);
+    rv_addi(RV_SP, RV_SP, -112);
+    uint32_t pc_off = s_off;
+    rv_auipc(RV_T0, 0);            /* + addi -> address of L_resume */
+    emit32(enc_i(0, RV_T0, 0, RV_T0, 0x13));
+    rv_sd(RV_T0, RV_SP, 0);
+    for (int i = 0; i < 13; i++) rv_sd(regs[i], RV_SP, 8 + i * 8);
+    rv_sd(RV_SP, RV_T1, 0);        /* *old_sp = frame */
+    rv_mv(RV_SP, RV_T2);
+    rv_ld(RV_T0, RV_SP, 0);        /* resume pc */
+    for (int i = 0; i < 13; i++) rv_ld(regs[i], RV_SP, 8 + i * 8);
+    rv_addi(RV_SP, RV_SP, 112);
+    rv_jalr(RV_ZERO, RV_T0, 0);    /* jr resume pc */
+    uint32_t delta = s_off - pc_off;
+    uint32_t hi = (((uint32_t)delta + 0x800u) >> 12) & 0xFFFFFu;
+    uint32_t lo = (uint32_t)delta & 0xFFFu;
+    uint32_t w0, w1;
+    memcpy(&w0, g_cf.jit_buf + pc_off, 4);
+    memcpy(&w1, g_cf.jit_buf + pc_off + 4, 4);
+    w0 = (w0 & 0xFFFu) | (hi << 12);
+    w1 = (w1 & 0xFFFFFu) | (lo << 20); /* addi imm[11:0] lives in bits 31:20 */
+    memcpy(g_cf.jit_buf + pc_off, &w0, 4);
+    memcpy(g_cf.jit_buf + pc_off + 4, &w1, 4);
+}
+
 /* Stack load/store at [sp + off] (safe for arbitrary frame sizes; uses RV_T0 if off > 2047) */
 static void rv_sp_ld(uint32_t rd, uint32_t off) {
     if (s_frame_reg == RV_SP && dens() && rd != 0 && off <= 504u && (off & 7u) == 0u) {
@@ -1120,6 +1208,7 @@ static void emit_one_core_rv64(IPCore *core) {
     }
 
     /* ---- Prologue ---- */
+    if (core->is_interrupt) rv_if_save();
     if (!rv_frameless) {
         rv_add_imm(RV_SP, RV_SP, -(int32_t)s_frame_size, RV_T0);
         rv_sd(RV_RA, RV_SP, 0);
@@ -2168,6 +2257,29 @@ static void emit_one_core_rv64(IPCore *core) {
         case OP_BREAKPOINT:
             emit32(0x00100073u);
             break;
+        case OP_CSR_READ: {
+            uint32_t rd = dst_int_reg(n, RV_T0);
+            emit32(rv_csr_word((uint32_t)n->imm, 0, 2, rd));
+            store_int_dst(n, rd);
+            break;
+        }
+        case OP_CSR_WRITE:
+        case OP_CSR_SET:
+        case OP_CSR_CLEAR: {
+            uint32_t rs = load_int_op(n->in0, RV_T0);
+            uint32_t f3 = (op == OP_CSR_WRITE) ? 1u : (op == OP_CSR_SET) ? 2u : 3u;
+            emit32(rv_csr_word((uint32_t)n->imm, rs, f3, 0));
+            break;
+        }
+        case OP_IRQ_ENABLE:
+            emit32(rv_csr_word(0x300u, 8u, 6u, 0)); /* csrsi mstatus, 8 (MIE) */
+            break;
+        case OP_IRQ_DISABLE:
+            emit32(rv_csr_word(0x300u, 8u, 7u, 0)); /* csrci mstatus, 8 */
+            break;
+        case OP_CTX_SWITCH:
+            rv_ctx_switch(n);
+            break;
         case OP_WFI:
             emit32(0x10500073u); /* wfi */
             break;
@@ -2204,7 +2316,8 @@ static void emit_one_core_rv64(IPCore *core) {
         rv_ld(RV_S0, RV_SP, 8);
         rv_add_imm(RV_SP, RV_SP, (int32_t)s_frame_size, RV_T0);
     }
-    rv_jalr(RV_ZERO, RV_RA, 0); /* ret */
+    if (core->is_interrupt) rv_if_restore();
+    else rv_jalr(RV_ZERO, RV_RA, 0); /* ret */
 }
 
 static void patch_rv_pair(uint32_t offset, int32_t delta) {

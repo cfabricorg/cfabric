@@ -151,7 +151,7 @@ static bool pass_if_convert(IPCore *core) {
                             kop == OP_POKE8 || kop == OP_POKE32 || kop == OP_POKE64 ||
                             kop == OP_OUTB || kop == OP_OUTW || kop == OP_WFI || kop == OP_POWEROFF ||
                             kop == OP_MEM_BLOCK || kop == OP_TLS_ADDR || cf_op_is_atomic(kop) ||
-                            cf_op_is_inline_asm(kop)) {
+                            cf_op_is_opaque(kop)) {
                             ok_ret = false;
                         }
                     }
@@ -168,7 +168,7 @@ static bool pass_if_convert(IPCore *core) {
                             kop == OP_POKE8 || kop == OP_POKE32 || kop == OP_POKE64 ||
                             kop == OP_OUTB || kop == OP_OUTW || kop == OP_WFI || kop == OP_POWEROFF ||
                             kop == OP_MEM_BLOCK || kop == OP_TLS_ADDR || cf_op_is_atomic(kop) ||
-                            cf_op_is_inline_asm(kop)) {
+                            cf_op_is_opaque(kop)) {
                             ok_ret = false;
                         }
                     }
@@ -279,7 +279,7 @@ static bool pass_if_convert(IPCore *core) {
                                     kop == OP_POKE8 || kop == OP_POKE32 || kop == OP_POKE64 ||
                                     kop == OP_OUTB || kop == OP_OUTW || kop == OP_WFI || kop == OP_POWEROFF ||
                                     kop == OP_MEM_BLOCK || kop == OP_TLS_ADDR || cf_op_is_atomic(kop) ||
-                                    cf_op_is_inline_asm(kop)) {
+                                    cf_op_is_opaque(kop)) {
                                     ok = false; break;
                                 }
                                 s_ifc_subst[k] = WIRE_NONE;
@@ -669,7 +669,7 @@ static bool pass_recognize_bit_idioms(IPCore *core) {
                             continue;
                         }
                         if (is_opt_branch(kop) || kop == OP_MEM_LD || kop == OP_MEM_ST || kop == OP_MEM_BLOCK ||
-                            kop == OP_TLS_ADDR || cf_op_is_atomic(kop) || cf_op_is_inline_asm(kop) ||
+                            kop == OP_TLS_ADDR || cf_op_is_atomic(kop) || cf_op_is_opaque(kop) ||
                             kop == OP_CORE_CALL || kop == OP_CORE_TAIL || kop == OP_EXTERN_CALL ||
                             kop == OP_CALL_IND || kop == OP_RET || kop == OP_ARG) {
                             ok = false; break;

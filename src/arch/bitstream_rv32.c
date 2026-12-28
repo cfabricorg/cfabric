@@ -483,6 +483,52 @@ static void emit_mem_addr(const IPCore *core, const Node *n) {
     if (n->imm != 0) add_imm32(RV_A0, RV_A0, (int32_t)n->imm, RV_T0);
 }
 
+/* ---- machine-trap wrapper (__attribute__((interrupt))) ------------------ */
+
+#define RV32_IF_MEPC    128
+#define RV32_IF_MSTATUS 132
+#define RV32_IF_MCAUSE  136
+#define RV32_IF_MTVAL   140
+#define RV32_IF_SIZE    144
+
+static int s_core_interrupt;
+
+static inline uint32_t rv32_csr_word(uint32_t csr, uint32_t rs1, uint32_t f3, uint32_t rd) {
+    return (csr << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x73u;
+}
+
+static void rv32_if_save(void) {
+    rv_addi(RV_SP, RV_SP, -(int32_t)RV32_IF_SIZE);
+    rv_sw(RV_RA, RV_SP, 4);
+    rv_sw(3, RV_SP, 12);
+    rv_sw(4, RV_SP, 16);
+    rv_sw(RV_T0, RV_SP, 20);
+    rv_addi(RV_T0, RV_SP, (int32_t)RV32_IF_SIZE);
+    rv_sw(RV_T0, RV_SP, 8); /* original sp */
+    for (uint32_t r = 6; r <= 31; r++)
+        rv_sw(r, RV_SP, (int32_t)(r * 4u));
+    emit32(rv32_csr_word(0x341u, 0, 2, RV_T0)); rv_sw(RV_T0, RV_SP, RV32_IF_MEPC);
+    emit32(rv32_csr_word(0x300u, 0, 2, RV_T0)); rv_sw(RV_T0, RV_SP, RV32_IF_MSTATUS);
+    emit32(rv32_csr_word(0x342u, 0, 2, RV_T0)); rv_sw(RV_T0, RV_SP, RV32_IF_MCAUSE);
+    emit32(rv32_csr_word(0x343u, 0, 2, RV_T0)); rv_sw(RV_T0, RV_SP, RV32_IF_MTVAL);
+    rv_mv(RV_A0, RV_SP);
+}
+
+static void rv32_if_restore(void) {
+    rv_lw(RV_T0, RV_SP, RV32_IF_MEPC);
+    emit32(rv32_csr_word(0x341u, RV_T0, 1, 0));
+    rv_lw(RV_T0, RV_SP, RV32_IF_MSTATUS);
+    emit32(rv32_csr_word(0x300u, RV_T0, 1, 0));
+    rv_lw(RV_RA, RV_SP, 4);
+    rv_lw(3, RV_SP, 12);
+    rv_lw(4, RV_SP, 16);
+    for (uint32_t r = 6; r <= 31; r++)
+        rv_lw(r, RV_SP, (int32_t)(r * 4u));
+    rv_lw(RV_T0, RV_SP, 20);
+    emit32(enc_i(8, RV_SP, 2, RV_SP, 0x03)); /* lw sp, 8(sp) */
+    emit32(0x30200073u);                     /* mret */
+}
+
 /* ---- prologue / epilogue -------------------------------------------------- */
 
 static void emit_epilogue(void) {
@@ -493,7 +539,8 @@ static void emit_epilogue(void) {
         fp_fld(s_fp_saved_regs[k], RV_SP, -16 - (int32_t)s_gpr_span - 8 * (k + 1));
     rv_lw(RV_RA, RV_SP, -4);
     rv_lw(RV_S0, RV_SP, -8);
-    rv_ret();
+    if (s_core_interrupt) rv32_if_restore();
+    else rv_ret();
 }
 
 /* ---- argument staging (ILP32D) ------------------------------------------- */
@@ -789,6 +836,8 @@ static uint32_t s_va_base;       /* offset from s0 to that saved block */
 static void emit_core(IPCore *core) {
     core->jit_offset = s_off;
     if (CF_DEBUG) cf_debug_core(core);
+    s_core_interrupt = core->is_interrupt != 0;
+    if (core->is_interrupt) rv32_if_save();
     s_argc = 0;
     s_va_home = core->uses_va_start != 0;
     s_va_base = 0;
@@ -1785,6 +1834,79 @@ static void emit_core(IPCore *core) {
                 rv_addi(RV_A0, RV_ZERO, 0);
             }
             emit_epilogue();
+            break;
+        case OP_CSR_READ:
+            emit32(rv32_csr_word((uint32_t)n->imm, 0, 2, RV_A0));
+            store_wire(core, i, RV_A0);
+            break;
+        case OP_CSR_WRITE:
+        case OP_CSR_SET:
+        case OP_CSR_CLEAR: {
+            load_wire(core, RV_A0, n->in0);
+            uint32_t f3 = (n->op == OP_CSR_WRITE) ? 1u : (n->op == OP_CSR_SET) ? 2u : 3u;
+            emit32(rv32_csr_word((uint32_t)n->imm, RV_A0, f3, 0));
+            break;
+        }
+        case OP_IRQ_ENABLE:
+            emit32(rv32_csr_word(0x300u, 8u, 6u, 0));
+            break;
+        case OP_IRQ_DISABLE:
+            emit32(rv32_csr_word(0x300u, 8u, 7u, 0));
+            break;
+        case OP_CTX_SWITCH: {
+            /* Frame (56 bytes): [0]=resume pc, [4]=ra, [8..52]=s0..s11. */
+            load_wire(core, RV_T1, n->in0);
+            load_wire(core, RV_T2, n->in1);
+            rv_addi(RV_SP, RV_SP, -56);
+            uint32_t pc_off = s_off;
+            emit32(enc_u(0, RV_T0, 0x17));             /* auipc t0, 0 */
+            emit32(enc_i(0, RV_T0, 0, RV_T0, 0x13));   /* addi t0, t0, delta */
+            rv_sw(RV_T0, RV_SP, 0);
+            rv_sw(RV_RA, RV_SP, 4);
+            rv_sw(RV_S0, RV_SP, 8);
+            rv_sw(9, RV_SP, 12);
+            rv_sw(18, RV_SP, 16);
+            rv_sw(19, RV_SP, 20);
+            rv_sw(20, RV_SP, 24);
+            rv_sw(21, RV_SP, 28);
+            rv_sw(22, RV_SP, 32);
+            rv_sw(23, RV_SP, 36);
+            rv_sw(24, RV_SP, 40);
+            rv_sw(25, RV_SP, 44);
+            rv_sw(26, RV_SP, 48);
+            rv_sw(27, RV_SP, 52);
+            rv_sw(RV_SP, RV_T1, 0);
+            rv_mv(RV_SP, RV_T2);
+            rv_lw(RV_T0, RV_SP, 0);
+            rv_lw(RV_RA, RV_SP, 4);
+            rv_lw(RV_S0, RV_SP, 8);
+            rv_lw(9, RV_SP, 12);
+            rv_lw(18, RV_SP, 16);
+            rv_lw(19, RV_SP, 20);
+            rv_lw(20, RV_SP, 24);
+            rv_lw(21, RV_SP, 28);
+            rv_lw(22, RV_SP, 32);
+            rv_lw(23, RV_SP, 36);
+            rv_lw(24, RV_SP, 40);
+            rv_lw(25, RV_SP, 44);
+            rv_lw(26, RV_SP, 48);
+            rv_lw(27, RV_SP, 52);
+            rv_addi(RV_SP, RV_SP, 56);
+            rv_jalr(RV_ZERO, RV_T0, 0);
+            uint32_t delta = s_off - pc_off;
+            uint32_t hi = (((uint32_t)delta + 0x800u) >> 12) & 0xFFFFFu;
+            uint32_t lo = (uint32_t)delta & 0xFFFu;
+            uint32_t w0, w1;
+            memcpy(&w0, s_buf + pc_off, 4);
+            memcpy(&w1, s_buf + pc_off + 4, 4);
+            w0 = (w0 & 0xFFFu) | (hi << 12);
+            w1 = (w1 & 0xFFFFFu) | (lo << 20);
+            memcpy(s_buf + pc_off, &w0, 4);
+            memcpy(s_buf + pc_off + 4, &w1, 4);
+            break;
+        }
+        case OP_BREAKPOINT:
+            emit32(0x00100073u); /* ebreak */
             break;
         case OP_WFI:
             rv_wfi();

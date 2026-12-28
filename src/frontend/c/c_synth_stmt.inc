@@ -342,7 +342,8 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
      * normal call+return path.  x86-64 has only 6 integer regs. */
     int int_regs = (g_cf.target_arch == ARCH_X64) ? 6 : 8;
     int n_int = 0, n_fp = 0;
-    bool stack_args = s_cur_core->local_mem_bytes || s_cur_core->dynamic_stack;
+    bool stack_args = s_cur_core->local_mem_bytes || s_cur_core->dynamic_stack ||
+                      s_cur_core->is_interrupt;
     for (uint16_t i = 0; i < nargs; i++) {
         if (ty_is_float(ptypes[i])) {
             if (n_fp++ >= 8) stack_args = true;

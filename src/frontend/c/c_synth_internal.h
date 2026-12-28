@@ -19,6 +19,7 @@ typedef struct {
     bool inline_hint;
     bool always_inline;
     bool pure;
+    bool interrupt;  /* __attribute__((interrupt)): hardware trap entry wrapper */
     bool weak;
     bool thread_local;
     bool dll_import;

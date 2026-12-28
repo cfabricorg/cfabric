@@ -683,6 +683,21 @@ enum NetOp {
     OP_WFI,
     OP_POWEROFF,
 
+    /* Kernel/trap intrinsics (cfabric/kernel.h):
+     *   OP_CSR_READ   imm = CSR number, result = value
+     *   OP_CSR_WRITE/SET/CLEAR  imm = CSR number, in0 = value
+     *   OP_IRQ_ENABLE/DISABLE   architecturally enable/disable interrupts
+     *   OP_CTX_SWITCH in0 = &old_sp slot, in1 = new_sp
+     * RISC-V implements every op here; other backends add their own
+     * equivalent (ARM32 CP15/CPSR, x64 sti/cli) as support lands. */
+    OP_CSR_READ,
+    OP_CSR_WRITE,
+    OP_CSR_SET,
+    OP_CSR_CLEAR,
+    OP_IRQ_ENABLE,
+    OP_IRQ_DISABLE,
+    OP_CTX_SWITCH,
+
     OP_LABEL_ADDR,    /* void * address of label imm */
     OP_JMP_IND,       /* jump to the address in in0 */
     OP_SWITCH_TBL,    /* dense jump table: in0 = value, imm = switch_tables index */
@@ -743,6 +758,17 @@ static inline bool cf_op_is_inline_asm(uint8_t op) {
     return op == OP_COMPILER_BARRIER || op == OP_BREAKPOINT ||
            op == OP_ASM_FIXED || op == OP_ARM64_ASM_REG || op == OP_ARM64_PTRAUTH ||
            op == OP_ASM_BYTES || op == OP_X86_ASM_STAGE || op == OP_X86_ASM_STORE;
+}
+
+/* Trap/context intrinsics are opaque barriers to every generic optimizer
+ * pass: they read and write architectural state outside the C memory
+ * model and must never be hoisted, duplicated, speculated or reordered. */
+static inline bool cf_op_is_arch_sys(uint8_t op) {
+    return op >= OP_CSR_READ && op <= OP_CTX_SWITCH;
+}
+
+static inline bool cf_op_is_opaque(uint8_t op) {
+    return cf_op_is_inline_asm(op) || cf_op_is_arch_sys(op);
 }
 
 /* Pointer authentication; an authentication failure traps as arm64e's does. */
@@ -1069,6 +1095,7 @@ typedef struct {
                                 * OP_RET copies the result there instead of
                                 * returning the address of a dead frame temp. */
     uint8_t  is_static;
+    uint8_t  is_interrupt;     /* __attribute__((interrupt)): trap entry wrapper. */
     uint8_t  py_export;         /* Frontend marks this as an exported entry point (py-ext). */
     bool     is_asm;           /* A standalone assembly label uses its literal object symbol name. */
     bool     has_checked_memory;

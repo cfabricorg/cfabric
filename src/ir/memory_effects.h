@@ -64,7 +64,7 @@ static inline CfMemoryAccess cf_memory_access(const Node *n) {
         a.effects = CF_MEM_UNKNOWN;
         break;
     default:
-        if (cf_op_is_inline_asm(n->op) || n->op >= OP_COUNT) a.effects = CF_MEM_UNKNOWN;
+        if (cf_op_is_opaque(n->op) || n->op >= OP_COUNT) a.effects = CF_MEM_UNKNOWN;
         break;
     }
     return a;

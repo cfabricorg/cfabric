@@ -45,7 +45,7 @@ static void cf_opt_validate_unrolled(void) {
             const Node *n = &g_cf.nodes[i];
             if (n->flags & FLAG_DEAD) continue;
             uint8_t op = n->op;
-            bool bad = (op == OP_MEM_LD || op == OP_MEM_ST || op == OP_VLOAD || cf_op_is_inline_asm(op) ||
+            bool bad = (op == OP_MEM_LD || op == OP_MEM_ST || op == OP_VLOAD || cf_op_is_opaque(op) ||
                         op == OP_VSTORE || op == OP_CORE_CALL || op == OP_CORE_TAIL ||
                         op == OP_EXTERN_CALL || op == OP_CALL_IND || op == OP_ARG || op == OP_ALLOCA ||
                         op == OP_PEEK8 || op == OP_PEEK32 || op == OP_PEEK64 ||
@@ -84,7 +84,7 @@ static void cf_opt_validate_parallel(void) {
             for (uint32_t i = core->start_node; i < core->end_node; i++) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
-                bool bad = cf_op_is_inline_asm(n->op) || cf_mem_is_volatile(n);
+                bool bad = cf_op_is_opaque(n->op) || cf_mem_is_volatile(n);
                 if ((cf_memory_access(n).effects & CF_MEM_WRITE) && cf_par_addr_shared(n->in0, 0)) {
                     bad = true;
                 } else if (n->op == OP_ARG && cf_par_addr_shared(n->in0, 0)) {
@@ -113,7 +113,7 @@ static void cf_opt_validate_parallel(void) {
         for (uint32_t i = core->start_node; i < core->end_node; i++) {
             const Node *n = &g_cf.nodes[i];
             if (n->flags & FLAG_DEAD) continue;
-            if (cf_op_is_inline_asm(n->op))
+            if (cf_op_is_opaque(n->op))
                 cf_die(0, "--parallel: loop '%s' contains inline assembly", core->name);
             if (cf_mem_is_volatile(n))
                 cf_die(0, "--parallel: loop '%s' accesses volatile memory", core->name);
@@ -405,7 +405,7 @@ static bool is_barrier_op(uint8_t op) {
            op == OP_CORE_CALL || op == OP_CORE_TAIL || op == OP_EXTERN_CALL ||
            op == OP_CALL_IND || op == OP_RET || op == OP_ALLOCA ||
            op == OP_TLS_ADDR || op == OP_MEM_BLOCK || op == OP_X87 ||
-           cf_op_is_atomic(op) || cf_op_is_inline_asm(op);
+           cf_op_is_atomic(op) || cf_op_is_opaque(op);
 }
 
 static bool is_vn_eligible(const Node *n) {
@@ -2031,7 +2031,7 @@ static bool is_side_effect_root(uint8_t op) {
      * staging (OP_X86_ASM_STAGE/STORE) with no data-flow consumers: the
      * ordering is positional.  Without this they are pruned as unused and the
      * asm statement silently disappears. */
-    if (cf_op_is_inline_asm(op)) return true;
+    if (cf_op_is_opaque(op)) return true;
     switch (op) {
     case OP_MEM_ST:
     case OP_MEM_BLOCK:
@@ -2191,7 +2191,7 @@ static bool pass_forward_single_write_flops_x86(IPCore *core) {
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
-        if (cf_op_is_inline_asm(n->op) || n->op == OP_ASM_SECTION_DATA) { has_asm = true; break; }
+        if (cf_op_is_opaque(n->op) || n->op == OP_ASM_SECTION_DATA) { has_asm = true; break; }
         if (n->op == OP_FFLOP_WR && n->imm >= 0 && n->imm < MAX_LOCALS &&
             !(n->flags & FLAG_FLOAT)) { write_count[n->imm]++; write_node[n->imm] = i; }
     }

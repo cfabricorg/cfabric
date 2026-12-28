@@ -49,7 +49,7 @@ static bool rotate_counted_loop(uint32_t start, uint32_t hdr, uint32_t end, uint
         if (n->flags & FLAG_DEAD) continue;
         if (n->op == OP_JMP) break;
         if (is_opt_branch(n->op) || n->op == OP_LABEL || n->op == OP_RET ||
-            n->op == OP_CORE_TAIL || cf_op_is_inline_asm(n->op)) return false;
+            n->op == OP_CORE_TAIL || cf_op_is_opaque(n->op)) return false;
         if (n->op == OP_FFLOP_WR && n->imm == slot) {
             if (update != WIRE_NONE) return false;
             update = n->in0;
@@ -480,7 +480,7 @@ static bool pass_loop_unroll(IPCore *core) {
                     kop == OP_EXTERN_CALL || kop == OP_CALL_IND ||
                     kop == OP_RET || kop == OP_ARG ||
                     kop == OP_MEM_BLOCK || kop == OP_TLS_ADDR ||
-                    cf_op_is_atomic(kop) || cf_op_is_inline_asm(kop)) {
+                    cf_op_is_atomic(kop) || cf_op_is_opaque(kop)) {
                     ok = false;
                     break;
                 }
@@ -801,7 +801,7 @@ static bool peel_analyze(IPCore *core, PeelLoop *L, uint32_t hdr, uint32_t back)
         uint8_t kop = kn->op;
         if (kop == OP_CORE_CALL || kop == OP_CORE_TAIL || kop == OP_EXTERN_CALL || kop == OP_CALL_IND ||
             kop == OP_RET || kop == OP_ARG || kop == OP_MEM_BLOCK || kop == OP_TLS_ADDR ||
-            cf_op_is_atomic(kop) || cf_op_is_inline_asm(kop)) PEEL_BAIL("call/ret/atomic in loop");
+            cf_op_is_atomic(kop) || cf_op_is_opaque(kop)) PEEL_BAIL("call/ret/atomic in loop");
         if (kop == OP_FFLOP_WR) {
             if (kn->imm == bnd_slot) PEEL_BAIL("bound written in loop");
             if (kn->imm == iv_slot) {

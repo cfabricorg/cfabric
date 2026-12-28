@@ -304,6 +304,71 @@ static void test_fp(void) {
     ktest_u64("fp_basic", (uint64_t)((a << 8) | b), 4377ULL);
 }
 
+#ifdef CF_MK_HAS_SCHED
+/* ---- milestone 1: traps, timer IRQ, preemptive scheduler, IPC ---- */
+
+static volatile uint32_t g_t_a;
+static volatile uint32_t g_t_b;
+static mk_endpoint g_ep;
+static volatile uint32_t g_ipc_sum;
+static volatile uint32_t g_ipc_sent;
+
+static void preempt_task_a(void) {
+    for (uint32_t i = 1; i <= 3000000u; i++) g_t_a = i;
+}
+
+static void preempt_task_b(void) {
+    for (uint32_t i = 1; i <= 3000000u; i++) g_t_b = i;
+}
+
+static void ipc_sender(void) {
+    for (uint32_t i = 1; i <= 20u; i++) {
+        ep_send(&g_ep, (uintptr_t)i);
+        g_ipc_sent++;
+    }
+}
+
+static void ipc_receiver(void) {
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < 20u; i++) sum += (uint32_t)ep_recv(&g_ep);
+    g_ipc_sum = sum;
+}
+
+static void m1_tests(void) {
+    hal_traps_init();
+    hal_timer_init();
+    hal_irq_enable();
+
+    uint32_t f0 = mk_fault_count();
+    __builtin_trap();
+    ktest_u64("trap_recover", (uint64_t)(mk_fault_count() - f0), 1ULL);
+
+    uint32_t t0 = mk_tick_count();
+    uint32_t guard = 0;
+    while ((uint32_t)(mk_tick_count() - t0) < 3u && guard < 20000000u) guard++;
+    ktest_u64("timer_irq", (uint64_t)((uint32_t)(mk_tick_count() - t0) >= 3u && guard < 20000000u), 1ULL);
+
+    sched_init();
+    g_t_a = 0;
+    g_t_b = 0;
+    int ida = sched_spawn(preempt_task_a);
+    int idb = sched_spawn(preempt_task_b);
+    while (!sched_task_done(ida) || !sched_task_done(idb)) sched_yield();
+    uint32_t pre = (g_t_a == 3000000u && g_t_b == 3000000u && mk_preempt_count() > 0) ? 1u : 0u;
+    ktest_u64("preempt_tasks", (uint64_t)pre, 1ULL);
+
+    sched_init();
+    ep_init(&g_ep);
+    g_ipc_sum = 0;
+    g_ipc_sent = 0;
+    ida = sched_spawn(ipc_sender);
+    idb = sched_spawn(ipc_receiver);
+    while (!sched_task_done(ida) || !sched_task_done(idb)) sched_yield();
+    ktest_u64("ipc_pingpong", (uint64_t)g_ipc_sum, 210ULL);
+    ktest_u64("ipc_sends", (uint64_t)g_ipc_sent, 20ULL);
+}
+#endif
+
 int suite_run(void) {
     g_seed = 0x12345678u;
     test_add_sub();
@@ -328,6 +393,9 @@ int suite_run(void) {
     test_i64_ops();
     test_width_conv();
     test_fp();
+#ifdef CF_MK_HAS_SCHED
+    m1_tests();
+#endif
     return ktest_summary();
 }
 

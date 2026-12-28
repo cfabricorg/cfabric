@@ -1,0 +1,232 @@
+/* Milestone 1 microkernel core: trap dispatch, round-robin scheduler with
+ * timer preemption, context switch glue and synchronous endpoint IPC.
+ * Requires the arch HAL to define CF_MK_HAS_SCHED, cf_trap_frame and the
+ * trap/timer entry points (RISC-V M-mode today).
+ */
+#ifndef CF_MK_CORE_SCHED_C
+#define CF_MK_CORE_SCHED_C
+
+#ifdef CF_MK_HAS_SCHED
+
+#include <stdint.h>
+
+#define MK_MAX_TASKS 4          /* power of two: index math uses a mask */
+#define MK_STACK_SIZE 4096
+#define MK_QUANTUM_TICKS 1
+
+enum {
+    MK_UNUSED = 0,
+    MK_READY,
+    MK_RUNNING,
+    MK_BLOCKED,
+    MK_DEAD
+};
+
+typedef struct mk_task {
+    uintptr_t sp;
+    uint8_t *stack;
+    uint32_t state;
+    void (*entry)(void);
+    uintptr_t ipc_msg;
+} mk_task;
+
+typedef struct mk_endpoint {
+    mk_task *send_waiter;
+    mk_task *recv_waiter;
+    uintptr_t send_val;
+} mk_endpoint;
+
+static mk_task g_tasks[MK_MAX_TASKS];
+static uint8_t g_task_stacks[MK_MAX_TASKS][MK_STACK_SIZE];
+static mk_task *g_current;
+static uint32_t g_task_slots;
+static uint32_t g_quantum;
+static volatile uint32_t g_fault_count;
+static volatile uint32_t g_tick_count;
+static volatile uint32_t g_preempt_count;
+
+static void mk_task_trampoline(void);
+static void mk_task_exit(void);
+
+static void sched_init(void) {
+    for (uint32_t i = 0; i < MK_MAX_TASKS; i++) {
+        g_tasks[i].sp = 0;
+        g_tasks[i].stack = 0;
+        g_tasks[i].state = MK_UNUSED;
+        g_tasks[i].entry = 0;
+        g_tasks[i].ipc_msg = 0;
+    }
+    g_tasks[0].state = MK_RUNNING;
+    g_tasks[0].stack = g_task_stacks[0];
+    g_current = &g_tasks[0];
+    g_task_slots = 1;
+    g_quantum = 0;
+}
+
+static int sched_spawn(void (*entry)(void)) {
+    if (g_task_slots >= MK_MAX_TASKS) return -1;
+    uintptr_t flags = hal_irq_save();
+    uint32_t id = g_task_slots++;
+    mk_task *t = &g_tasks[id];
+    t->entry = entry;
+    t->state = MK_READY;
+    t->stack = g_task_stacks[id];
+    t->ipc_msg = 0;
+    uintptr_t top = ((uintptr_t)t->stack + MK_STACK_SIZE) & ~(uintptr_t)15;
+    uintptr_t *frame = (uintptr_t *)(top - 14u * sizeof(uintptr_t));
+    for (uint32_t i = 0; i < 14u; i++) frame[i] = 0;
+    frame[0] = (uintptr_t)&mk_task_trampoline; /* resume PC slot */
+    t->sp = (uintptr_t)frame;
+    hal_irq_restore(flags);
+    return (int)id;
+}
+
+static int sched_task_done(int id) {
+    if (id < 0 || (uint32_t)id >= g_task_slots) return 1;
+    return g_tasks[id].state == MK_DEAD;
+}
+
+static mk_task *sched_pick_next(void) {
+    uint32_t cur = (uint32_t)(g_current - &g_tasks[0]);
+    for (uint32_t k = 1; k <= MK_MAX_TASKS; k++) {
+        uint32_t i = (cur + k) & (MK_MAX_TASKS - 1u);
+        if (g_tasks[i].state == MK_READY) return &g_tasks[i];
+    }
+    return 0;
+}
+
+static void sched_switch_locked(void) {
+    mk_task *next = sched_pick_next();
+    if (!next) return;
+    mk_task *old = g_current;
+    if (old == next) {
+        next->state = MK_RUNNING;
+        return;
+    }
+    if (old->state == MK_RUNNING) old->state = MK_READY;
+    next->state = MK_RUNNING;
+    g_current = next;
+    karch_ctx_switch(&old->sp, next->sp);
+}
+
+static void sched_yield(void) {
+    uintptr_t flags = hal_irq_save();
+    sched_switch_locked();
+    hal_irq_restore(flags);
+}
+
+static void mk_task_trampoline(void) {
+    mk_task *t = g_current;
+    hal_irq_enable();
+    t->entry();
+    mk_task_exit();
+}
+
+static void mk_task_exit(void) {
+    uintptr_t flags = hal_irq_save();
+    g_current->state = MK_DEAD;
+    sched_switch_locked();
+    hal_irq_restore(flags);
+    for (;;) { }
+}
+
+/* Called from the trap handler with interrupts already masked by the trap. */
+static void sched_on_tick(void) {
+    g_tick_count++;
+    g_quantum++;
+    if (g_quantum < MK_QUANTUM_TICKS) return;
+    g_quantum = 0;
+    if (!g_current) return;
+    uintptr_t flags = hal_irq_save();
+    int have_other = 0;
+    for (uint32_t i = 0; i < MK_MAX_TASKS; i++) {
+        if (&g_tasks[i] != g_current && g_tasks[i].state == MK_READY) have_other = 1;
+    }
+    if (have_other) {
+        g_preempt_count++;
+        sched_switch_locked();
+    }
+    hal_irq_restore(flags);
+}
+
+static uint32_t mk_fault_count(void) { return g_fault_count; }
+static uint32_t mk_tick_count(void) { return g_tick_count; }
+static uint32_t mk_preempt_count(void) { return g_preempt_count; }
+
+/* ---- synchronous endpoint IPC ---- */
+
+static void ep_init(mk_endpoint *ep) {
+    ep->send_waiter = 0;
+    ep->recv_waiter = 0;
+    ep->send_val = 0;
+}
+
+static void ep_send(mk_endpoint *ep, uintptr_t val) {
+    uintptr_t flags = hal_irq_save();
+    if (ep->recv_waiter) {
+        mk_task *r = ep->recv_waiter;
+        ep->recv_waiter = 0;
+        r->ipc_msg = val;
+        r->state = MK_READY;
+        hal_irq_restore(flags);
+        return;
+    }
+    ep->send_val = val;
+    ep->send_waiter = g_current;
+    g_current->state = MK_BLOCKED;
+    sched_switch_locked();
+    hal_irq_restore(flags);
+}
+
+static uintptr_t ep_recv(mk_endpoint *ep) {
+    uintptr_t flags = hal_irq_save();
+    if (ep->send_waiter) {
+        mk_task *s = ep->send_waiter;
+        ep->send_waiter = 0;
+        uintptr_t v = ep->send_val;
+        s->state = MK_READY;
+        hal_irq_restore(flags);
+        return v;
+    }
+    ep->recv_waiter = g_current;
+    g_current->state = MK_BLOCKED;
+    sched_switch_locked();
+    hal_irq_restore(flags);
+    return g_current->ipc_msg;
+}
+
+/* ---- trap handler ---- */
+
+void mk_trap_handler(cf_trap_frame *tf) {
+    uintptr_t cause = tf->mcause;
+#if defined(CF_MK_ARCH_RV64)
+    uintptr_t intbit = (uintptr_t)1 << 63;
+#else
+    uintptr_t intbit = (uintptr_t)1 << 31;
+#endif
+    uintptr_t code = cause & 0xFFu;
+    if (cause & intbit) {
+        if (code == 7u) { /* machine timer interrupt */
+            hal_timer_rearm();
+            sched_on_tick();
+        }
+        return;
+    }
+    g_fault_count++;
+    if (code == 2u || code == 3u) { /* illegal instruction / breakpoint */
+        tf->mepc += 4;
+        return;
+    }
+    con_puts("TRAP FATAL cause=");
+    con_put_hex64((uint64_t)cause);
+    con_puts(" mepc=");
+    con_put_hex64((uint64_t)tf->mepc);
+    con_puts(" mtval=");
+    con_put_hex64((uint64_t)tf->mtval);
+    con_putc('\n');
+    hal_exit(1);
+    for (;;) { }
+}
+
+#endif /* CF_MK_HAS_SCHED */
+#endif

@@ -284,7 +284,7 @@ static void pass_switch_tail_dup(IPCore *core) {
                 pn->op == OP_CORE_CALL || pn->op == OP_EXTERN_CALL || pn->op == OP_CALL_IND ||
                 pn->op == OP_CORE_TAIL || pn->op == OP_MEM_ST || pn->op == OP_MEM_BLOCK ||
                 pn->op == OP_X87 ||
-                cf_op_is_atomic(pn->op) || cf_op_is_inline_asm(pn->op)) {
+                cf_op_is_atomic(pn->op) || cf_op_is_opaque(pn->op)) {
                 ok = false; break;
             }
             if (++live > 24) { ok = false; break; }

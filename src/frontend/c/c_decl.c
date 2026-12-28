@@ -516,6 +516,9 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                 if (attrs) { attrs->inline_hint = true; attrs->always_inline = true; }
             } else if (cf_str_eq(name, CF_STR_LIT("pure"))) {
                 if (attrs) attrs->pure = true;
+            } else if (cf_str_eq(name, CF_STR_LIT("interrupt"))) {
+                if (attrs) attrs->interrupt = true;
+                if (peek_kind() == TOK_LPAREN) skip_attribute_arguments();
             } else if (cf_str_eq(name, CF_STR_LIT("dllimport"))) {
                 if (attrs) attrs->dll_import = true;
             } else if (cf_str_eq(name, CF_STR_LIT("nonnull")) && attrs) {
@@ -643,6 +646,7 @@ static void merge_declarator_attrs(DeclAttributes *dst, const DeclAttributes *sr
     dst->inline_hint |= src->inline_hint;
     dst->always_inline |= src->always_inline;
     dst->pure |= src->pure;
+    dst->interrupt |= src->interrupt;
     dst->weak |= src->weak;
     dst->thread_local |= src->thread_local;
     dst->dll_import |= src->dll_import;

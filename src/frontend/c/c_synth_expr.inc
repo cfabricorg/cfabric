@@ -3887,6 +3887,49 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         ExprVal r = { emit_node(OP_ABS, FLAG_PURE | FLAG_NONNEG, 0, w, WIRE_NONE, WIRE_NONE, 0), ty };
         return r;
     }
+    /* Trap/context intrinsics (cfabric/kernel.h). CSR numbers and
+     * architectural register encodings must be compile-time constants. */
+    if (cf_str_eq(name, CF_STR_LIT("karch_csr_read"))) {
+        ExprVal a = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        int64_t csr = 0;
+        if (!synth_const_wire_value(a.wire, &csr, 0) || csr < 0 || csr > 0xfff)
+            cf_die((int)cur_line(), "karch_csr_read requires a constant CSR number (0..0xfff)");
+        CType ty = make_type(cf_long_size() == 8 ? TY_U64 : TY_U32);
+        uint16_t w = emit_node(OP_CSR_READ, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)csr);
+        return (ExprVal){ w, ty };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_csr_write")) ||
+        cf_str_eq(name, CF_STR_LIT("karch_csr_set")) ||
+        cf_str_eq(name, CF_STR_LIT("karch_csr_clear"))) {
+        ExprVal a = synth_assign();
+        expect_tok(TOK_COMMA, "','");
+        ExprVal v = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        int64_t csr = 0;
+        if (!synth_const_wire_value(a.wire, &csr, 0) || csr < 0 || csr > 0xfff)
+            cf_die((int)cur_line(), "karch_csr_write/set/clear require a constant CSR number (0..0xfff)");
+        uint8_t op = cf_str_eq(name, CF_STR_LIT("karch_csr_write")) ? OP_CSR_WRITE
+                   : cf_str_eq(name, CF_STR_LIT("karch_csr_set"))   ? OP_CSR_SET
+                                                                   : OP_CSR_CLEAR;
+        emit_node(op, 0, 0, v.wire, WIRE_NONE, WIRE_NONE, (int32_t)csr);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_irq_enable")) ||
+        cf_str_eq(name, CF_STR_LIT("karch_irq_disable"))) {
+        expect_tok(TOK_RPAREN, "')'");
+        uint8_t op = name.ptr[10] == 'e' ? OP_IRQ_ENABLE : OP_IRQ_DISABLE;
+        emit_node(op, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
+    if (cf_str_eq(name, CF_STR_LIT("karch_ctx_switch"))) {
+        ExprVal old_sp = synth_assign();
+        expect_tok(TOK_COMMA, "','");
+        ExprVal new_sp = synth_assign();
+        expect_tok(TOK_RPAREN, "')'");
+        emit_node(OP_CTX_SWITCH, 0, 0, old_sp.wire, new_sp.wire, WIRE_NONE, 0);
+        return (ExprVal){ emit_const_int(0), make_type(TY_VOID) };
+    }
     if (cf_str_eq(name, CF_STR_LIT("mmio_read8")) || cf_str_eq(name, CF_STR_LIT("mmio_read32")) || cf_str_eq(name, CF_STR_LIT("mmio_read64"))) {
         ExprVal a = synth_assign();
         expect_tok(TOK_RPAREN, "')'");

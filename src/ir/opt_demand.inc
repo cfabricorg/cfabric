@@ -17,7 +17,7 @@ static bool demand_slots(IPCore *core, uint64_t *incoming) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
         if (n->op == OP_SWITCH_TBL || n->op == OP_JMP_IND || n->op == OP_CORE_TAIL ||
-            n->op == OP_LABEL_ADDR || cf_op_is_inline_asm(n->op)) return false;
+            n->op == OP_LABEL_ADDR || cf_op_is_opaque(n->op)) return false;
         if (n->op == OP_FFLOP_WR || n->op == OP_FFLOP_RD) {
             if ((unsigned)n->imm >= MAX_LOCALS) return false;
             if ((unsigned)n->imm >= limit) limit = n->imm + 1;
@@ -107,7 +107,7 @@ static uint64_t demand_writes(const IPCore *f) {
     for (uint32_t i = f->start_node; i < f->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
-        if (cf_op_is_inline_asm(n->op) || n->op == OP_CORE_TAIL) return 0;
+        if (cf_op_is_opaque(n->op) || n->op == OP_CORE_TAIL) return 0;
         if (n->op == OP_FFLOP_WR && (unsigned)n->imm < 63)
             other |= UINT64_C(2) << n->imm;
         uint64_t base = demand_param(f, n->in0);
@@ -289,7 +289,7 @@ static bool pass_demand(void) {
                 if (n->op == OP_STACK_ADDR) {
                     if (sole != WIRE_NONE) ambiguous = true;
                     sole = (uint16_t)i;
-                } else if (cf_op_is_inline_asm(n->op) || n->op == OP_VA_BASE) ambiguous = true;
+                } else if (cf_op_is_opaque(n->op) || n->op == OP_VA_BASE) ambiguous = true;
                 if ((n->op == OP_CORE_TAIL || n->op == OP_CORE_CALL) &&
                     (uint32_t)n->imm < g_cf.core_count) {
                     CoreDemand *target = &s_demand[n->imm];
@@ -365,7 +365,7 @@ static int demand_clone(uint32_t id, uint64_t mask, unsigned budget) {
     for (uint32_t i = src->start_node; i < src->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
-        if (cf_op_is_inline_asm(n->op) || n->op == OP_SWITCH_TBL || n->op == OP_LABEL_ADDR ||
+        if (cf_op_is_opaque(n->op) || n->op == OP_SWITCH_TBL || n->op == OP_LABEL_ADDR ||
             n->op == OP_JMP_IND || n->op == OP_CORE_TAIL || n->op == OP_RET_ADDR ||
             (n->op == OP_CORE_CALL && (uint32_t)n->imm == id)) return -1;
         if (n->op == OP_LABEL) labels++;

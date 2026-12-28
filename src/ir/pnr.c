@@ -277,6 +277,8 @@ static bool op_produces_value(uint8_t op) {
     case OP_REG_WRITE: case OP_ASM_SECTION_DATA:
     case OP_OUTB:  case OP_OUTW:
     case OP_WFI:   case OP_POWEROFF:
+    case OP_CSR_WRITE: case OP_CSR_SET: case OP_CSR_CLEAR:
+    case OP_IRQ_ENABLE: case OP_IRQ_DISABLE: case OP_CTX_SWITCH:
     case OP_ATOMIC_FENCE: case OP_COMPILER_BARRIER: case OP_BREAKPOINT: case OP_ASM_FIXED:
         return false;
     default:
@@ -405,7 +407,7 @@ static bool x86_call_ind_foldable(const IPCore *core, uint32_t call_node) {
         uint8_t op = n->op;
         if (op == OP_MEM_ST || op == OP_ATOMIC_ST || op == OP_ATOMIC_ADD ||
             op == OP_ATOMIC_RMW || op == OP_ATOMIC_CAS ||
-            cf_op_is_inline_asm(op) || op == OP_COMPILER_BARRIER ||
+            cf_op_is_opaque(op) || op == OP_COMPILER_BARRIER ||
             op == OP_CORE_CALL || op == OP_CORE_TAIL || op == OP_CALL_IND ||
             op == OP_EXTERN_CALL || op == OP_LABEL || op == OP_JMP ||
             op == OP_JMP_IND || op == OP_SWITCH_TBL || op == OP_RET ||
@@ -501,7 +503,7 @@ static bool pnr_abi_interval_safe(const IPCore *core, int target_arch, uint32_t 
             if (kop == OP_LABEL || kop == OP_JMP_IND || kop == OP_SWITCH_TBL || is_branch_op(kop) ||
                 kop == OP_CORE_CALL || kop == OP_EXTERN_CALL || kop == OP_CALL_IND ||
                 kop == OP_CORE_TAIL || kop == OP_TLS_ADDR || kop == OP_MEM_BLOCK ||
-                cf_op_is_inline_asm(kop) || cf_op_is_atomic(kop)) {
+                cf_op_is_opaque(kop) || cf_op_is_atomic(kop)) {
                 return false;
             }
             if (kop == OP_ARG) {
@@ -689,14 +691,15 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 s_lbl_node[n->imm] = i;
                 s_last_hot_branch[n->imm] = 0;
             }
-            if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND || n->op == OP_TLS_ADDR) {
+            if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND ||
+                n->op == OP_TLS_ADDR || n->op == OP_CTX_SWITCH) {
                 call_cnt++;
                 core->has_calls = 1;
             }
             if (n->op == OP_MEM_BLOCK) has_mem_block = true;
             if (n->op == OP_CORE_TAIL) has_any_tail = true;
-            if (cf_op_is_atomic(n->op) || cf_op_is_inline_asm(n->op)) has_atomic_or_asm = true;
-            if (cf_op_is_inline_asm(n->op)) {
+            if (cf_op_is_atomic(n->op) || cf_op_is_opaque(n->op)) has_atomic_or_asm = true;
+            if (cf_op_is_opaque(n->op)) {
                 if (i < asm_first) asm_first = i;
                 asm_last = i;
                 /* Staging/byte-emitting asm clobbers physical registers;
@@ -1014,7 +1017,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             for (int32_t i = (int32_t)be - 1; i >= (int32_t)bs; i--) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
-                if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND || n->op == OP_TLS_ADDR) {
+                if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND ||
+                    n->op == OP_TLS_ADDR || n->op == OP_CTX_SWITCH) {
                     for (int w = 0; w < PNR_WORDS; w++) {
                         uint64_t bits = cur[w];
                         while (bits) {

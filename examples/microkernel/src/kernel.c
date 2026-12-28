@@ -24,6 +24,7 @@
 
 #include "core/console.c"
 #include "core/ktest.c"
+#include "core/sched.c"
 #include "core/suite.c"
 
 int kmain(void) {

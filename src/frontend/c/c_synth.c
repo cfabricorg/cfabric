@@ -3134,6 +3134,10 @@ static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes at
         g_cf.cores[cid].inline_hint |= attrs.inline_hint;
         g_cf.cores[cid].always_inline |= attrs.always_inline;
         g_cf.cores[cid].is_pure |= attrs.pure;
+        if (attrs.interrupt) {
+            g_cf.cores[cid].is_interrupt = 1;
+            g_cf.cores[cid].no_inline = true;
+        }
         g_cf.cores[cid].weak |= weak;
         if (alignment > g_cf.cores[cid].alignment) g_cf.cores[cid].alignment = alignment;
         merge_function_nullability(&g_cf.cores[cid].nullability, &nullability);
@@ -5286,6 +5290,10 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                     g_cf.cores[cid].inline_hint |= attrs.inline_hint;
                     g_cf.cores[cid].always_inline |= attrs.always_inline;
                     g_cf.cores[cid].is_pure |= attrs.pure;
+                    if (attrs.interrupt) {
+                        g_cf.cores[cid].is_interrupt = 1;
+                        g_cf.cores[cid].no_inline = true;
+                    }
                     if (attrs.alignment > g_cf.cores[cid].alignment)
                         g_cf.cores[cid].alignment = attrs.alignment;
                     FnNullability nullability = function_nullability(sig, &attrs);
@@ -5331,7 +5339,13 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                     cf_die((int)cur_line(), "assembler label on a function definition is unsupported");
                 uint8_t visibility = cf_merge_visibility(eid >= 0 ? g_cf.externs[eid].visibility : 0,
                                                       attrs.visibility);
-                bool no_inline = attrs.no_inline || (cid >= 0 && g_cf.cores[cid].no_inline) ||
+                bool is_interrupt = attrs.interrupt || (cid >= 0 && g_cf.cores[cid].is_interrupt != 0);
+                if (is_interrupt && g_cf.target_arch != ARCH_RV64 &&
+                    g_cf.target_arch != ARCH_RV32)
+                    cf_die((int)cur_line(),
+                           "__attribute__((interrupt)) is not supported for this target yet");
+                bool no_inline = attrs.no_inline || is_interrupt ||
+                                 (cid >= 0 && g_cf.cores[cid].no_inline) ||
                                  (eid >= 0 && g_cf.externs[eid].no_inline);
                 FnNullability nullability = function_nullability(sig, &attrs);
                 if (cid >= 0) merge_function_nullability(&nullability, &g_cf.cores[cid].nullability);
@@ -5379,6 +5393,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 c->inline_hint = inline_hint;
                 c->always_inline = always_inline;
                 c->is_pure = is_pure;
+                c->is_interrupt = is_interrupt ? 1 : 0;
                 c->weak = attrs.weak || (eid >= 0 && g_cf.externs[eid].weak);
                 c->extern_inline = is_ext && attrs.inline_hint;
                 c->section = attrs.section ? attrs.section

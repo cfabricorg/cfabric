@@ -405,7 +405,7 @@ static bool pass_licm(IPCore *core) {
             if (kn->op == OP_MEM_ST || kn->op == OP_MEM_BLOCK || kn->op == OP_VSTORE ||
                 kn->op == OP_X87 ||
                 cf_op_is_atomic(kn->op) ||
-                cf_op_is_inline_asm(kn->op) ||
+                cf_op_is_opaque(kn->op) ||
                 kn->op == OP_POKE8 || kn->op == OP_POKE32 || kn->op == OP_POKE64) {
                 lp->has_mem_st = true;
             }

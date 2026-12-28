@@ -2701,7 +2701,7 @@ static Value block(Lower *l, const RsBlock *b, Type expected) {
  * 16-bit wire space is reclaimed before lowering the next function. */
 static bool compact_is_root(uint8_t op) {
     if (cf_op_is_atomic(op)) return true;
-    if (cf_op_is_inline_asm(op)) return true;
+    if (cf_op_is_opaque(op)) return true;
     switch (op) {
     case OP_MEM_ST: case OP_MEM_BLOCK: case OP_VSTORE: case OP_X87:
     case OP_LABEL: case OP_JMP: case OP_JMP_IND: case OP_SWITCH_TBL:

@@ -72,6 +72,38 @@ The kernel prints `MICROKERNEL BOOT <arch>`, one `KTEST PASS <name>` line
 per check (`KTEST FAIL <name> got=0x… want=0x…` on mismatch), then
 `MICROKERNEL PASS <n>/<total>` (or FAIL) and `MICROKERNEL DONE`.
 
+## Milestone status
+
+`rv64` and `rv32` run 30 checks (`MICROKERNEL PASS 30/30`): the 25 M0
+compiler checks plus trap recovery, timer IRQ, preemptive scheduling and
+blocking endpoint IPC. `arm32` and `x64` still run the 25 M0 checks; their
+M1 trap/timer HALs are pending compiler support for those backends.
+
+## Kernel compiler support (rv32/rv64)
+
+M1 adds two features to the C frontend and RISC-V backends:
+
+- **Trap/context intrinsics**, callable like `mmio_*`:
+  `karch_csr_read/write/set/clear(csr[, value])` with a constant CSR number,
+  `karch_irq_enable()`, `karch_irq_disable()` and
+  `karch_ctx_switch(&old_sp, new_sp)`. The context switch saves
+  `ra` and `s0..s11`, stores the stack pointer to `*old_sp`, switches to
+  `new_sp`, restores the target context and continues at the target's own
+  post-switch point (a brand-new task's frame holds a trampoline PC).
+- **`__attribute__((interrupt))`** on a function `void h(struct tf *p)`:
+  the emitter wraps the C body with a hardware trap entry that saves all 31
+  GPRs plus `mepc`/`mstatus`/`mcause`/`mtval` in a 288-byte (rv64) or
+  144-byte (rv32) frame on the current stack, passes the frame pointer in
+  `a0`, and returns with `mret` after restoring the frame. The handler can
+  edit `mepc` (for example to skip a faulting instruction) or the saved
+  registers. Interrupt functions are never inlined and never tail-called.
+
+Frame layout (`cf_trap_frame`): `uintptr_t x[32]`, `mepc`, `mstatus`,
+`mcause`, `mtval`. The scheduler switches contexts both cooperatively and
+from the timer trap handler; endpoints implement synchronous blocking IPC
+(two tasks ping-pong values 1..20). Other targets reject the attribute and
+intrinsics at compile time until their backends implement them.
+
 ## Compiler-checks in the M0 suite
 
 25 checks: 32-bit add/sub, unsigned and signed div/mod, shifts, bit ops,
