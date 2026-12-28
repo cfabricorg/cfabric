@@ -62,6 +62,7 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     if (path) return type;
     if (closure) return type >= 0 && p->types[type].kind == SW_T_CALLBACK ? type : -1;
     if (array) return type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET) ? type : -1;
+    if (type == SW_TYPE_INT || type == SW_TYPE_DOUBLE || type == SW_TYPE_FLOAT) return type;
     if (sw_is_enum(p, type) || (type >= 0 && (p->types[type].kind == SW_T_FILE_MANAGER ||
         p->types[type].kind == SW_T_COCOA_CODE || p->types[type].kind == SW_T_URL_ERROR_CODE))) return type;
     return sw_is_struct(p, type) ? type : -1;
