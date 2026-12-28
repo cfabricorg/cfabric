@@ -145,8 +145,8 @@ int main(int argc, char **argv) {
 #endif
     int failed = measure(0, 7, 1, 32, 0) || measure(7, 0, 1, 32, 0) ||
                  measure(67, 33, 2, 13, 0) || measure(257, 65, 1, 64, 0) ||
-                 measure(64, 64, 1, 64, 256) || measure(257, 513, 5, 64, 64) ||
-                 measure(1024, 1024, 16, 64, 24);
+                 measure(64, 64, 32, 64, 256) || measure(257, 513, 129, 64, 64) ||
+                 measure(1024, 1024, 512, 64, 24);
 #if defined(PROJECT_CUDA) || defined(PROJECT_HIP)
     CHECK(release(dx));
     CHECK(release(dw));

@@ -73,13 +73,16 @@ static void array_decl(Parser *p, Symbol *sym) {
 }
 
 /* Reduce over flat storage without materializing the promoted expression. */
-static void reduction(Parser *p, Expr *e, int id) {
+static void reduction(Parser *p, Expr *e, int id, bool warp) {
     emit(p, "%s v%d = 0;\n", ctype(e->type), id);
     if (e->right) {
         int iv = e->symbol->id;
         emit(p, "%s count%d = ", ctype(e->right->type), id);
         expr(p, e->right);
-        emit(p, ";\nfor (long long v%d = 0; v%d < count%d; v%d++) {\n", iv, iv, id, iv);
+        if (warp)
+            emit(p, ";\nfor (long long v%d = ch_lane; v%d < count%d; v%d += ch_width) {\n",
+                 iv, iv, id, iv);
+        else emit(p, ";\nfor (long long v%d = 0; v%d < count%d; v%d++) {\n", iv, iv, id, iv);
     } else {
         emit(p, "for (long long r%d = 0; r%d < size%d; r%d++) {\n",
              id, id, e->symbol->domain->id, id);
@@ -96,6 +99,7 @@ static void reduction(Parser *p, Expr *e, int id) {
     } else expr(p, body);
     p->reduce_id = 0;
     emit(p, ";\n}\n");
+    if (warp) emit(p, "if (ch_width == 32) v%d = cf_cuda_warp_sum(v%d);\n", id, id);
 }
 
 static void expr(Parser *p, Expr *e) {
@@ -188,7 +192,8 @@ static void expr(Parser *p, Expr *e) {
     }
 }
 
-static void statements(Parser *p, Stmt *s);
+static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store);
+static void statements(Parser *p, Stmt *s) { lower_statements(p, s, NULL); }
 
 static void block(Parser *p, Stmt *s) {
     emit(p, "{\n");
@@ -228,7 +233,7 @@ static void range_loop(Parser *p, Stmt *s) {
     emit(p, "}}\n");
 }
 
-static void statements(Parser *p, Stmt *s) {
+static void lower_statements(Parser *p, Stmt *s, Stmt *warp_store) {
     Stmt *first = s;
     for (; s; s = s->next) {
         Symbol *sym = s->symbol;
@@ -241,7 +246,7 @@ static void statements(Parser *p, Stmt *s) {
             if (s->kind == WHILE_STMT || s->kind == FOR_STMT)
                 ch_error(p, value->token, "unsupported reduction in loop header");
             temporary.id = ++p->next_id;
-            reduction(p, value, temporary.id);
+            reduction(p, value, temporary.id, s == warp_store);
             result.kind = VARIABLE;
             result.type = value->type;
             result.symbol = &temporary;
@@ -271,6 +276,7 @@ static void statements(Parser *p, Stmt *s) {
                 p->reduce_id = 0;
                 emit(p, ";\n}\n");
             } else {
+                if (s == warp_store) emit(p, "if (ch_lane == 0) ");
                 expr(p, s->target);
                 emit(p, " %s ", s->token.text);
                 expr(p, value);
@@ -381,8 +387,23 @@ static void grid_loop(Parser *p, Stmt *loop) {
     emit(p, "long long ch_end = ");
     expr(p, loop->high);
     emit(p, ";\nlong long ch_step = (long long)__cf_grid_threads();\n"
-            "long long v%d = (long long)__cf_tid();\nwhile (v%d < ch_end) {\n", iv, iv);
-    statements(p, loop->body);
+            "long long v%d = (long long)__cf_tid();\n", iv);
+    /* Each full warp owns one output and walks adjacent reduction indices.
+     * With a partial warp, use the regular one-thread-per-output schedule.
+     * Every lane, including lanes with no elements, must reach the shuffle. */
+    Stmt *store = loop->body;
+    while (store->next) store = store->next;
+    Expr *e = store->value;
+    bool warp = g_cf.target_arch == ARCH_CUDA && e->kind == REDUCE && e->type == F32 &&
+                e->right && e->right->type == I32;
+    if (warp) {
+        emit(p, "long long ch_lane = 0, ch_width = 1;\n"
+                "if ((cf_cuda_block_size() & 31) == 0) {\n"
+                "ch_width = 32; ch_lane = cf_cuda_lane();\n"
+                "ch_step >>= 5; v%d >>= 5;\n}\n", iv);
+    }
+    emit(p, "while (v%d < ch_end) {\n", iv);
+    lower_statements(p, loop->body, warp ? store : NULL);
     /* Do not advance past INT64_MAX, even for an overprovisioned grid. */
     emit(p, "if (ch_step >= ch_end - v%d) break;\nv%d += ch_step;\n}\n", iv, iv);
 }
@@ -415,6 +436,9 @@ void ch_lower(Parser *p) {
     Stmt *grid = grid_function(p);
     if (grid) emit(p, "extern unsigned long long __cf_tid(void); "
                       "extern unsigned long long __cf_grid_threads(void);\n");
+    if (grid && g_cf.target_arch == ARCH_CUDA)
+        emit(p, "extern unsigned cf_cuda_block_size(void); extern unsigned cf_cuda_lane(void); "
+                "extern float cf_cuda_warp_sum(float);\n");
     emit(p, "extern int printf(const char *, ...);\n");
     if (p->math) emit(p, "extern float sqrtf(float); extern double sqrt(double);\n"
                           "extern float expf(float); extern double exp(double);\n");

@@ -167,7 +167,7 @@ class Chapel(unittest.TestCase):
         src = ROOT / "examples/chapel/project.chpl"
         opts = ["--gpu-auto-loop", "--gpu-kernel=project"]
         for target, instructions in {
-            "cuda": ("%nctaid.x", "%global_id;", "fma.rn.f32"),
+            "cuda": ("%nctaid.x", "%global_id;", "fma.rn.f32", "%laneid", "shfl.sync.bfly"),
             "hip": ("(uint64_t)gridDim.x * blockDim.x", "(uint64_t)cf_tid"),
             "metal": ("[[threads_per_grid]]", "(uint64_t)cf_tid"),
         }.items():
