@@ -1025,7 +1025,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
 /* A stream, its iterator and all continuation copies share a FIFO.
  * Only an empty open stream needs a semaphore. The reader owns that
  * semaphore until the producer detaches and signals it. */
-enum { FINISHED = 8, WAITER = 16, HEAD = 24, TAIL = 32, WEAK_TASK = 40, STREAM_STATUS = 48 };
+enum { FINISHED = 8, WAITER = 16, HEAD = 24, TAIL = 32, WEAK_TASK = 40, STREAM_STATUS = 48, TERMINATION = 56 };
 
 int sw_stream_type(SwiftParser *p, int throwing, int member, int line) {
     sw_expect_sym(p, "<");
@@ -1066,7 +1066,7 @@ SwVal sw_make_stream(SwiftParser *p, int throwing, int line) {
         }
         sw_expect_sym(p, ")");
     }
-    uint16_t base = sw_alloc_words(p, 7, "AsyncStream", line);
+    uint16_t base = sw_alloc_words(p, 8, "AsyncStream", line);
     /* Tail points to the next empty link, initially the head itself. */
     store_word(base, TAIL, sw_node(OP_ADD, FLAG_PURE, 0, base, sw_const(HEAD), WIRE_NONE, 0));
     if (!factory) {
@@ -1098,9 +1098,27 @@ static void stream_set_weak(SwiftParser *p, uint16_t base, uint16_t task, int li
     sw_extern_call(p, "objc_storeWeak", ptr, args, 2, types, line);
 }
 
+static void stream_notify(SwiftParser *p, uint16_t callback, int cancelled, int line) {
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, callback, WIRE_NONE, WIRE_NONE, done);
+    SwVal reason = {.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(cancelled)}};
+    sw_call_callback(p, callback, reason, sw_type_intern(p, SW_T_UNIT, 0, 0), line, 1);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+}
+
 void sw_stream_termination(SwiftParser *p, SwVal writer, int line) {
-    uint16_t task = sw_const(0);
-    if (!word(p, "nil")) {
+    uint16_t task = sw_const(0), callback = sw_const(0);
+    SwLexer look = p->lex;
+    if (!strcmp(look.t.text, "{")) sw_next(&look);
+    if (!strcmp(look.t.text, "[")) {
+        const char *capture[] = {"[", "weak", "self", "]"};
+        for (int i = 0; i < 4 && !strcmp(look.t.text, capture[i]); i++) sw_next(&look);
+    }
+    int ignored = !strcmp(look.t.text, "_");
+    if (ignored) {
+        int type = sw_type_intern(p, SW_T_CALLBACK, SW_TYPE_BOOL + 1, sw_type_intern(p, SW_T_UNIT, 0, 0));
+        callback = sw_closure_value(p, type, line).w[0];
+    } else if (!word(p, "nil")) {
         sw_expect_sym(p, "{");
         if (sw_accept_sym(p, "@")) expect(p, "Sendable");
         sw_expect_sym(p, "[");
@@ -1138,6 +1156,7 @@ void sw_stream_termination(SwiftParser *p, SwVal writer, int line) {
     sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
     uint16_t live = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0), task, load_word(base, FINISHED), 0);
     stream_set_weak(p, base, live, line);
+    store_word(base, TERMINATION, sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0), callback, load_word(base, FINISHED), 0));
     sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
 }
 
@@ -1168,10 +1187,17 @@ static SwVal stream_write(SwiftParser *p, SwVal v, const char *name, int line) {
     }
     sw_expect_sym(p, ")");
     uint16_t base = v.w[0];
+    unsigned notification = 0;
+    if (finish) {
+        notification = sw_new_slot(p->core);
+        sw_write_slot(notification, sw_const(0));
+    }
     uint32_t unlock = cf_new_label(line);
     sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
     sw_node(OP_BRNZ, 0, 0, load_word(base, FINISHED), WIRE_NONE, WIRE_NONE, unlock);
     if (finish) {
+        sw_write_slot(notification, load_word(base, TERMINATION));
+        store_word(base, TERMINATION, sw_const(0));
         store_word(base, STREAM_STATUS, status);
         store_word(base, FINISHED, sw_const(1));
         stream_set_weak(p, base, sw_const(0), line);
@@ -1190,6 +1216,7 @@ static SwVal stream_write(SwiftParser *p, SwVal v, const char *name, int line) {
     sw_extern_call(p, "dispatch_semaphore_signal", integer, &sem, 1, &ptr, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
     sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
+    if (finish) stream_notify(p, sw_read_slot(notification), 0, line);
     return sw_void_value();
 }
 
@@ -1249,8 +1276,11 @@ SwVal sw_stream_next(SwiftParser *p, SwVal v, int line) {
     store_word(base, FINISHED, sw_const(1));
     uint16_t slot = stream_task_slot(base);
     uint16_t task = sw_extern_call(p, "objc_loadWeakRetained", ptr, &slot, 1, &ptr, line);
+    uint16_t callback = load_word(base, TERMINATION);
+    store_word(base, TERMINATION, zero);
     stream_set_weak(p, base, zero, line);
     sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
+    stream_notify(p, callback, 1, line);
     sw_cancel_url_task(p, task);
     sw_objc_reference(p, task, 0);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, release);

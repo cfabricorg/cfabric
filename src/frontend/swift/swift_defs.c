@@ -2481,16 +2481,16 @@ static SwVal sw_capture_closure(SwiftParser *p, int type, int line, int returnin
     int nparams = 0;
     sw_next(&scan);
     SwVar *weak = NULL;
-    if (!local && p->weak_captures && !strcmp(scan.t.text, "[")) {
+    if (!local && (p->weak_captures || p->in_actor_method) && !strcmp(scan.t.text, "[")) {
         const char *tokens[] = {"[", "weak", "self", "]"};
         for (int j = 0; j < 4; j++) {
             if (strcmp(scan.t.text, tokens[j])) sw_die(line, "expected [weak self]");
             sw_next(&scan);
         }
         weak = sw_find_var(p, "self");
-        if (!weak || !sw_is_class(p, weak->type) || p->classes[p->types[weak->type].ref].nsobject ||
+        if (!weak || (!sw_is_actor(p, weak->type) && (!sw_is_class(p, weak->type) || p->classes[p->types[weak->type].ref].nsobject ||
             p->classes[p->types[weak->type].ref].url_protocol ||
-            !sw_managed_type(p, weak->type)) sw_die(line, "weak self requires a managed Swift class");
+            !sw_managed_type(p, weak->type)))) sw_die(line, "weak self requires a managed Swift class or actor");
     }
     if (local) {
         for (int i = 0; i < local->nparams; i++) shadowed[nparams++] = sw_find_var(p, local->pnames[i]);
@@ -6313,7 +6313,11 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                 for (int j = 0; j < field.n; j++)
                     field.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, offset++ * 8);
                 int weak = p->default_closures[i].captures[k].weak;
-                if (weak) field = sw_load_weak(p, type, field.w[0], line);
+                /* Actor handles are stable for the dispatcher lifetime,
+                 * including instance zero. No class retain is needed. */
+                if (weak && sw_is_actor(p, type))
+                    field = sw_convert(p, field, sw_type_intern(p, SW_T_OPTIONAL, 0, type), line);
+                else if (weak) field = sw_load_weak(p, type, field.w[0], line);
                 sw_add_local(p, p->default_closures[i].captures[k].name, field.type, field, line);
                 if (weak || p->default_closures[i].captures[k].transferred) sw_release_value(p, field, line);
                 SwVar *local = &p->vars[p->var_count - 1];
