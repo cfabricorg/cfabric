@@ -48,6 +48,18 @@ with a classical loop:
 - Gates: `h x y z s sdg t tdg id rx ry rz p u1 u2 u3 cx cz cy swap crz cp cu1
   ch cu3 ccz ccx cswap` plus the `U`/`CX` primitives and aliases `cnot`,
   `toffoli`, `fredkin`, `cphase`, `cnot`.
+- OpenQASM 3 modifiers and phases: `ctrl @ g`, `negctrl @ g`, `ctrl(n) @ g`,
+  `negctrl(n) @ g` (chainable, broadcast over registers), `gphase(theta)`, and
+  the OpenQASM 3 `U(theta, phi, lambda)` primitive with its `e^{i theta/2}`
+  phase (so `U(...) ; gphase(...)` and `ctrl @ U(...) ; ctrl @ gphase(...)`
+  compose exactly). Single-qubit gates under controls lower to
+  `cfrt_q_cgate`, phases to `cfrt_q_phase_mask`.
+- User-defined `gate` definitions may shadow built-in gate names (the
+  itsubaki `stdgates` style); `def name(qubit a, qubit[n] r) { ... }`
+  subroutines take scalar or register qubit arguments and are inlined.
+- `const <type> name = <expr>;` compile-time constants usable in parameter
+  expressions; `if (<classical expr>) { ... }` with `! && || == != < > <= >=`
+  over classical bits/registers, or a single conditional statement.
 - User-defined gates: `gate name(params) a, b { ... }` are expanded by inlining
   with parameter substitution; bodies may call built-ins or earlier user gates.
   Recursion is rejected. `opaque` and custom definitions with the same name as
@@ -104,13 +116,21 @@ git clone --depth 1 https://github.com/itsubaki/qasm /tmp/qasm-src
 make test-qasm-oracle QASM_ORACLE=/tmp/qasm-go
 # regenerate the golden file:
 QASM_ORACLE=/tmp/qasm-go python3 tests/frontends/qasm/oracle_itsubaki.py --write-golden tests/frontends/qasm/oracle_golden.json
+# run the unmodified upstream testdata files (statevector comparison):
+QASM_ORACLE=/tmp/qasm-go python3 tests/frontends/qasm/oracle_itsubaki.py --itsubaki-dir /tmp/qasm-src
 ```
+
+`examples/qasm/error_correct.qasm` exercises the OpenQASM 3 forms (gate
+definitions with `U`/`gphase`/`ctrl @`, `bit m = measure`, boolean `if` blocks)
+with the 3-qubit bit-flip code; it always prints `out=1`.
 
 ## Limits
 
 - 24 qubits (256 MB statevector), noiseless simulation, no density matrix.
 - Single-shot semantics for hybrid programs beyond `--qasm-shots`; for classical
   loops around circuits call the `cfrt_q_*` functions directly from C.
-- OpenQASM 3 control/definition statements (`ctrl @`, `gphase`, `def`, `for`,
-  `while`, `const`, classical expressions) are rejected with a diagnostic; the
-  accepted OpenQASM 3 subset is the declaration/broadcast/measure syntax above.
+- OpenQASM 3 `for`/`while` loops and run-time classical arithmetic variables
+  are rejected with a diagnostic (compile-time `const` is supported). Using
+  those, the upstream `grover.qasm`, `quantum_counting.qasm`, `shor15.qasm`
+  (testdata) and `emit.qasm` do not run yet; the other itsubaki testdata files
+  do (see the oracle section).

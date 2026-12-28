@@ -69,6 +69,7 @@ def main():
                 "ghz.qasm": "c=111",
                 "grover2.qasm": "c=11",
                 "teleport.qasm": "c=01",
+                "error_correct.qasm": "m0=0\nm1=1\nout=1",
             }
             for name, out in want.items():
                 r = run(EXAMPLES / name)
@@ -269,6 +270,77 @@ c = measure e;
             return "qubit/bit declarations, broadcast, register measure/reset"
         case("qasm3", case_qasm3)
 
+        def case_qasm3_advanced():
+            def run3(name, body, want):
+                path = tmp / name
+                path.write_text("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n" + body)
+                r = run(path)
+                assert r.returncode == 0, f"{name}: {r.stderr}"
+                assert r.stdout.strip() == want, f"{name}: got {r.stdout.strip()!r}"
+
+            # User gate definitions shadowing builtins, built from U + gphase
+            # and ctrl @ (the itsubaki stdgates pattern).
+            run3("defmods.qasm", """
+gate x q { U(pi, 0, pi) q; gphase(-pi/2); }
+gate h q { U(pi/2, 0, pi) q; gphase(-pi/4); }
+gate cx c, t { ctrl @ U(pi, 0, pi) c, t; ctrl @ gphase(-pi/2) c; }
+qubit[2] q;
+
+bit[2] c;
+h q[0];
+cx q[0], q[1];
+c = measure q;
+""", "c=11")
+            run3("ctrl2.qasm", """
+qubit[3] q; bit[3] c;
+x q[0]; x q[1];
+ctrl(2) @ x q[0], q[1], q[2];
+c = measure q;
+""", "c=111")
+            run3("negctrl.qasm", """
+qubit[2] q; bit[2] c;
+x q[1];
+negctrl @ x q[0], q[1];
+c = measure q;
+""", "c=00")
+            run3("ctrl_phase.qasm", """
+qubit q; bit c;
+h q;
+ctrl @ gphase(pi) q;
+h q;
+c = measure q;
+""", "c=1")
+            run3("def.qasm", """
+def flip(qubit a) { x a; }
+def both(qubit[2] r) { flip(r[0]); flip(r[1]); }
+qubit[2] q; bit[2] c;
+both(q);
+c = measure q;
+""", "c=11")
+            run3("const.qasm", """
+const float theta = pi;
+qubit q; bit c;
+rx(theta) q;
+c = measure q;
+""", "c=1")
+            run3("boolif.qasm", """
+qubit[2] q; bit[2] c;
+x q[0]; x q[1];
+bit m0 = measure q[0];
+bit m1 = measure q[1];
+if (m0 && m1) { x q[0]; }
+if (!m0 || !m1) { x q[1]; }
+c = measure q;
+""", "c=10\nm0=1\nm1=1")
+            run3("bcastctrl.qasm", """
+qubit[2] a; qubit[2] b; bit[2] c;
+x a;
+ctrl @ x a, b;
+c = measure b;
+""", "c=11")
+            return "modifiers, gphase, def, const, boolean if"
+        case("qasm3_adv", case_qasm3_advanced)
+
         def case_qasm2_regmeasure():
             qasm_run("regmeasure.qasm", """
 qreg q[2]; creg c[2];
@@ -392,7 +464,7 @@ measure q[2] -> c[1];
             fails("cond.qasm", "OPENQASM 2.0;\nqreg q[1]; creg c[1];\nif (c = 1) x q[0];\n",
                   "expected '=='")
             fails("redef.qasm", "OPENQASM 2.0;\nqreg q[1];\n"
-                  "gate h a { x a; }\n", "redefine built-in")
+                  "gate g a { x a; }\ngate g a { x a; }\n", "already defined")
             fails("arity.qasm", "OPENQASM 2.0;\nqreg q[2];\n"
                   "gate g a { x a; }\ng q[0], q[1];\n", "expects 1 qubit")
             fails("recursive.qasm", "OPENQASM 2.0;\nqreg q[1];\n"

@@ -1,17 +1,16 @@
-/* OpenQASM 2.0 subset frontend.
+/* OpenQASM 2 + OpenQASM 3 declaration subset frontend.
  *
  * Translates a quantum circuit into a small C program that drives the
  * cfrt_q_* statevector runtime (src/runtime/q/q_core.c) and hands that
  * program to the ordinary C frontend, so every native output path the C
  * frontend has (JIT, --exe, -c, --verilog) works unchanged.
  *
- * Supported: OPENQASM 2.0 and include directives (skipped), qreg/creg,
- * measure, reset, barrier, if (creg == N) conditionals, user-defined gates
- * (expanded by inlining, with parameter substitution), and the standard
- * gates h x y z s sdg t tdg id rx ry rz p u1 u2 u3 cx cz cy swap crz ch cu3
- * cp cu1 ccz ccx cswap. Custom gate definitions are expanded; opaque is
- * rejected. Output: after the circuit runs (--qasm-shots times, default 1)
- * each classical register is printed, or a histogram when shots > 1.
+ * Supported: OPENQASM 2.0/3.0 and include directives (skipped), qreg/creg,
+ * qubit/bit declarations, measure/reset (indexed, register-wide, discard,
+ * assignment and declaration forms), barrier, if with classical expressions
+ * and blocks, user-defined gate and def subroutines (inlined with parameter
+ * and qubit substitution), gate modifiers ctrl/negctrl with counts,
+ * gphase, the U primitive, and the standard gates.
  */
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
@@ -79,8 +78,47 @@ typedef struct {
     int nparams;
     char qubits[8][32];
     int nqubits;
-    int body_start, body_end;   /* token range of the body between { and } */
+    int body_start, body_end;
 } QGateDef;
+
+typedef struct {
+    char name[32];
+    long long size;     /* 0 = scalar qubit, >0 = qubit array */
+} QDefParam;
+
+typedef struct {
+    char name[64];
+    int nparams;
+    QDefParam params[8];
+    int body_start, body_end;
+} QDef;
+
+typedef struct {
+    char name[64];
+    char expr[QASM_EXPR];
+} QConst;
+
+typedef struct {
+    long long base, size;
+} QArg;
+
+typedef struct {
+    int n;
+    long long q[16];
+    int neg[16];
+} QControls;
+
+typedef struct {
+    int n;
+    const char *names[8];
+    QArg vals[8];
+} QFrame;
+
+typedef struct {
+    int n;
+    const char *names[4];
+    const char *vals[4];
+} QSub;
 
 typedef struct {
     const char *src;
@@ -94,16 +132,14 @@ typedef struct {
     int ncreg;
     QGateDef gates[64];
     int ngates;
+    QDef defs[32];
+    int ndefs;
+    QConst consts[64];
+    int nconsts;
     long long total;
     int cond_used;
     int funcs_used;
 } QParse;
-
-typedef struct {
-    int n;
-    const char *names[4];
-    const char *vals[4];
-} QSub;
 
 static void qdie(int line, const char *fmt, ...) __attribute__((noreturn));
 static void qdie(int line, const char *fmt, ...) {
@@ -132,6 +168,20 @@ static void qout(QParse *p, const char *fmt, ...) {
     }
     memcpy(p->out + p->olen, tmp, (size_t)n + 1);
     p->olen += (size_t)n;
+}
+
+static void qappend(QParse *p, const char *text) {
+    size_t len = strlen(text);
+    if (!len) return;
+    if (p->olen + len + 1 > p->ocap) {
+        size_t cap = p->ocap ? p->ocap * 2 : 4096;
+        while (cap < p->olen + len + 1) cap *= 2;
+        p->out = realloc(p->out, cap);
+        if (!p->out) qdie(0, "out of memory");
+        p->ocap = cap;
+    }
+    memcpy(p->out + p->olen, text, len + 1);
+    p->olen += len;
 }
 
 static QTok *qtok(QParse *p) { return &p->t[p->pos]; }
@@ -173,6 +223,7 @@ static void qlex(QParse *p) {
         }
         {
             QTok *t = &p->t[p->nt++];
+            char c2 = s[i + 1];
             t->off = (int)i;
             t->line = line;
             if (c == '"') {
@@ -189,7 +240,7 @@ static void qlex(QParse *p) {
                 continue;
             }
             if ((c >= '0' && c <= '9') ||
-                (c == '.' && s[i + 1] >= '0' && s[i + 1] <= '9')) {
+                (c == '.' && c2 >= '0' && c2 <= '9')) {
                 int st = (int)i;
                 t->kind = Q_NUM;
                 while (i < n && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.')) i++;
@@ -212,8 +263,10 @@ static void qlex(QParse *p) {
                 continue;
             }
             t->kind = Q_SYM;
-            if ((c == '-' && s[i + 1] == '>') ||
-                (c == '=' && s[i + 1] == '=')) { t->len = 2; i += 2; }
+            if ((c == '-' && c2 == '>') || (c == '=' && c2 == '=') ||
+                (c == '&' && c2 == '&') || (c == '|' && c2 == '|') ||
+                (c == '!' && c2 == '=') || (c == '<' && c2 == '=') ||
+                (c == '>' && c2 == '=')) { t->len = 2; i += 2; }
             else { t->len = 1; i++; }
         }
     }
@@ -275,9 +328,25 @@ static void qskip_to_semi(QParse *p) {
     qadvance(p);
 }
 
-/* --- numeric parameter expressions --------------------------------------
- * Rendered directly to a C expression. `sub` maps a gate's formal parameter
- * names to already-rendered caller expressions (NULL at top level). */
+/* Find the matching '}' for an already-consumed '{'. Records the body token
+ * range [first, closing-brace) and leaves the cursor after the '}'. */
+static void qskip_block(QParse *p, int *start, int *end) {
+    int depth = 1;
+    *start = p->pos;
+    while (p->pos < p->nt) {
+        QTok *t = qtok(p);
+        if (t->kind == Q_EOF) qdie(t->line, "unterminated '{' block");
+        if (qtxt(p, t, "{")) depth++;
+        else if (qtxt(p, t, "}")) {
+            depth--;
+            if (depth == 0) { *end = p->pos; qadvance(p); return; }
+        }
+        qadvance(p);
+    }
+    qdie(qtok(p)->line, "unterminated '{' block");
+}
+
+/* --- numeric parameter expressions -------------------------------------- */
 
 static void qexpr_put(QParse *p, char *b, int *n, int cap, const char *s) {
     int k = (int)strlen(s);
@@ -329,6 +398,15 @@ static void qexpr_atom(QParse *p, char *b, int *n, int cap, QSub *sub) {
                     qadvance(p);
                     return;
                 }
+            }
+        }
+        for (i = 0; i < p->nconsts; i++) {
+            if (!strcmp(p->consts[i].name, nm)) {
+                qexpr_put(p, b, n, cap, "(");
+                qexpr_put(p, b, n, cap, p->consts[i].expr);
+                qexpr_put(p, b, n, cap, ")");
+                qadvance(p);
+                return;
             }
         }
         fn = qexpr_func(nm);
@@ -424,22 +502,6 @@ static QReg *qlookup(QParse *p, QTok *name, QReg *regs, int count, int line) {
     qdie(line, "unknown register '%s'", nm);
 }
 
-static long long qqubit_ref(QParse *p) {
-    QTok id = qexpect_ident(p, "qubit register");
-    long long idx;
-    QReg *r = qlookup(p, &id, p->qregs, p->nqreg, id.line);
-    qexpect(p, "[");
-    idx = qexpect_int(p, "qubit index");
-    qexpect(p, "]");
-    if (idx >= r->size) qdie(id.line, "qubit index %lld out of range", idx);
-    return r->base + idx;
-}
-
-/* A gate operand: one indexed qubit, or a whole register for broadcast. */
-typedef struct {
-    long long base, size;
-} QArg;
-
 static QArg qqubit_arg(QParse *p) {
     QTok id = qexpect_ident(p, "qubit register");
     QReg *r = qlookup(p, &id, p->qregs, p->nqreg, id.line);
@@ -453,330 +515,6 @@ static QArg qqubit_arg(QParse *p) {
     }
     return (QArg){ r->base, r->size };
 }
-
-static void qcreg_ref(QParse *p, QReg **out_reg, long long *out_idx) {
-    QTok id = qexpect_ident(p, "classical register");
-    QReg *r = qlookup(p, &id, p->cregs, p->ncreg, id.line);
-    qexpect(p, "[");
-    *out_idx = qexpect_int(p, "classical bit index");
-    qexpect(p, "]");
-    if (*out_idx >= r->size) qdie(id.line, "classical bit index %lld out of range", *out_idx);
-    *out_reg = r;
-}
-
-static void qemit_cond(QParse *p, const char *cond, const char *fmt, ...) {
-    char body[1024];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(body, sizeof body, fmt, ap);
-    va_end(ap);
-    qout(p, "    %s%s\n", cond ? cond : "", body);
-}
-
-/* --- gates -------------------------------------------------------------- */
-
-static int qgate_kind(const char *name) {
-    static const struct { const char *name; int kind; } table[] = {
-        {"h", 1}, {"x", 2}, {"y", 3}, {"z", 4}, {"s", 5}, {"t", 6},
-        {"sdg", 7}, {"tdg", 8}, {"id", 9},
-        {"rx", 10}, {"ry", 11}, {"rz", 12}, {"p", 13}, {"u1", 13},
-        {"u2", 14}, {"u3", 15}, {"u", 15}, {"U", 15},
-        {"cx", 20}, {"cnot", 20}, {"CX", 20}, {"cz", 21}, {"cy", 22},
-        {"swap", 23}, {"crz", 24}, {"cp", 25}, {"cu1", 25}, {"cphase", 25},
-        {"ch", 26}, {"cu3", 27},
-        {"ccx", 30}, {"toffoli", 30}, {"cswap", 31}, {"fredkin", 31},
-        {"ccz", 32},
-    };
-    size_t i;
-    for (i = 0; i < sizeof table / sizeof table[0]; i++)
-        if (!strcmp(table[i].name, name)) return table[i].kind;
-    return 0;
-}
-
-static const QGateDef *qfind_gate(QParse *p, const char *name) {
-    int i;
-    for (i = 0; i < p->ngates; i++)
-        if (!strcmp(p->gates[i].name, name)) return &p->gates[i];
-    return NULL;
-}
-
-static void qemit_gate(QParse *p, const char *name, int line, char par[4][QASM_EXPR], int np,
-                       const long long *qs, int nq, const char *cond, int depth) {
-    int kind = qgate_kind(name);
-    int i, j;
-    if (nq > 1) {
-        for (i = 0; i < nq; i++)
-            for (j = i + 1; j < nq; j++)
-                if (qs[i] == qs[j])
-                    qdie(line, "'%s' requires distinct qubits", name);
-    }
-    if (!kind) {
-        const QGateDef *g = qfind_gate(p, name);
-        QSub sub;
-        long long qmap[8];
-        int saved;
-        if (!g) qdie(line, "unknown gate '%s'", name);
-        if (depth >= 32) qdie(line, "gate '%s' expands too deeply (recursive?)", name);
-        if (np != g->nparams)
-            qdie(line, "gate '%s' expects %d parameter(s), got %d", name, g->nparams, np);
-        if (nq != g->nqubits)
-            qdie(line, "gate '%s' expects %d qubit(s), got %d", name, g->nqubits, nq);
-        sub.n = g->nparams;
-        for (i = 0; i < g->nparams; i++) {
-            sub.names[i] = g->params[i];
-            sub.vals[i] = par[i];
-        }
-        for (i = 0; i < nq; i++) qmap[i] = qs[i];
-        saved = p->pos;
-        p->pos = g->body_start;
-        while (p->pos < g->body_end) {
-            QTok *gt = qtok(p);
-            char gname[64];
-            char bpar[4][QASM_EXPR];
-            long long bqs[8];
-            int bnp = 0, bnq = 0;
-            if (gt->kind != Q_IDENT)
-                qdie(gt->line, "unsupported statement in gate '%s'", name);
-            qtok_str(p, gt, gname, sizeof gname);
-            qadvance(p);
-            if (qtxt(p, qtok(p), "barrier")) {
-                qskip_to_semi(p);
-                continue;
-            }
-            if (qtxt(p, qtok(p), "(")) {
-                qadvance(p);
-                do {
-                    int bn = 0;
-                    if (bnp >= 4) qdie(qtok(p)->line, "too many parameters");
-                    bpar[bnp][0] = '\0';
-                    qexpr_sum(p, bpar[bnp], &bn, QASM_EXPR, &sub);
-                    bnp++;
-                    if (qtxt(p, qtok(p), ",")) qadvance(p);
-                    else break;
-                } while (1);
-                qexpect(p, ")");
-            }
-            do {
-                QTok id;
-                char qn[64];
-                int found = -1;
-                if (bnq >= 8) qdie(qtok(p)->line, "too many qubits");
-                id = qexpect_ident(p, "qubit argument");
-                qtok_str(p, &id, qn, sizeof qn);
-                for (i = 0; i < g->nqubits; i++)
-                    if (!strcmp(g->qubits[i], qn)) { found = i; break; }
-                if (found < 0)
-                    qdie(id.line, "unknown qubit '%s' in gate '%s'", qn, name);
-                bqs[bnq++] = qmap[found];
-                if (qtxt(p, qtok(p), ",")) qadvance(p);
-                else break;
-            } while (1);
-            qexpect(p, ";");
-            qemit_gate(p, gname, gt->line, bpar, bnp, bqs, bnq, cond, depth + 1);
-        }
-        p->pos = saved;
-        return;
-    }
-
-    if (kind >= 1 && kind <= 9) {
-        static const struct { int code; const char *theta; } g[] = {
-            {0,0}, {0,"0.0"}, {1,"0.0"}, {2,"0.0"}, {3,"0.0"},
-            {4,"0.0"}, {5,"0.0"},
-            {9,"(-1.57079632679489661923)"}, {9,"(-0.78539816339744830962)"},
-            {0,0}
-        };
-        if (np != 0 || nq != 1) qdie(line, "'%s' takes 1 qubit and no parameters", name);
-        if (kind == 9) return;   /* id */
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);", qs[0], g[kind].code, g[kind].theta);
-        return;
-    }
-    if (kind >= 10 && kind <= 13) {
-        static const int code[] = {0, 6, 7, 8, 9};
-        if (np != 1 || nq != 1) qdie(line, "'%s' takes 1 qubit and 1 parameter", name);
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);", qs[0], code[kind - 9], par[0]);
-        return;
-    }
-    if (kind == 14) {
-        if (np != 2 || nq != 1) qdie(line, "'%s' takes 1 qubit and 2 parameters", name);
-        qemit_cond(p, cond, "cfrt_q_u3(__q, %lld, 1.57079632679489661923, %s, %s);",
-                   qs[0], par[0], par[1]);
-        return;
-    }
-    if (kind == 15) {
-        if (np != 3 || nq != 1) qdie(line, "'%s' takes 1 qubit and 3 parameters", name);
-        qemit_cond(p, cond, "cfrt_q_u3(__q, %lld, %s, %s, %s);",
-                   qs[0], par[0], par[1], par[2]);
-        return;
-    }
-    if (kind >= 20 && kind <= 25) {
-        static const int code[] = {0, 0, 1, 2, 3, 4, 5};
-        static const char *zero = "0.0";
-        const char *theta = np == 1 ? par[0] : zero;
-        if (nq != 2 || (kind >= 24 ? np != 1 : np != 0))
-            qdie(line, "'%s' expects 2 qubits%s", name,
-                 kind >= 24 ? " and 1 parameter" : "");
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, %d, %s);",
-                   qs[0], qs[1], code[kind - 19], theta);
-        return;
-    }
-    if (kind == 26) {             /* ch */
-        if (np != 0 || nq != 2) qdie(line, "'%s' takes 2 qubits and no parameters", name);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 6, 0.0);", qs[0], qs[1]);
-        return;
-    }
-    if (kind == 27) {             /* cu3(theta, phi, lambda) */
-        char alpha[QASM_EXPR * 2 + 16];
-        if (np != 3 || nq != 2) qdie(line, "'%s' takes 2 qubits and 3 parameters", name);
-        snprintf(alpha, sizeof alpha, "(((%s)+(%s))/2.0)", par[1], par[2]);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 4, %s);", qs[0], qs[1], par[2]);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 7, %s);", qs[0], qs[1], par[0]);
-        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 4, %s);", qs[0], qs[1], par[1]);
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 9, %s);", qs[0], alpha);
-        return;
-    }
-    if (kind == 30 || kind == 31) {
-        if (np != 0 || nq != 3) qdie(line, "'%s' takes 3 qubits and no parameters", name);
-        qemit_cond(p, cond, "cfrt_q_gate3(__q, %lld, %lld, %lld, %d);",
-                   qs[0], qs[1], qs[2], kind == 30 ? 0 : 1);
-        return;
-    }
-    if (kind == 32) {             /* ccz = H(target) CCX H(target) */
-        if (np != 0 || nq != 3) qdie(line, "'%s' takes 3 qubits and no parameters", name);
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 0, 0.0);", qs[2]);
-        qemit_cond(p, cond, "cfrt_q_gate3(__q, %lld, %lld, %lld, 0);", qs[0], qs[1], qs[2]);
-        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 0, 0.0);", qs[2]);
-        return;
-    }
-}
-
-static void qgate_stmt(QParse *p, QTok name_tok, const char *cond) {
-    char name[64];
-    char par[4][QASM_EXPR];
-    QArg args[4];
-    int np = 0, nq = 0, i;
-    long long width = 1, t, qs[4];
-    qtok_str(p, &name_tok, name, sizeof name);
-    if (qtxt(p, qtok(p), "(")) {
-        qadvance(p);
-        do {
-            int n = 0;
-            if (np >= 4) qdie(qtok(p)->line, "too many parameters");
-            par[np][0] = '\0';
-            qexpr_sum(p, par[np], &n, QASM_EXPR, NULL);
-            np++;
-            if (qtxt(p, qtok(p), ",")) qadvance(p);
-            else break;
-        } while (1);
-        qexpect(p, ")");
-    }
-    do {
-        if (nq >= 4) qdie(qtok(p)->line, "too many qubits");
-        args[nq++] = qqubit_arg(p);
-        if (qtxt(p, qtok(p), ",")) qadvance(p);
-        else break;
-    } while (1);
-    qexpect(p, ";");
-    for (i = 0; i < nq; i++)
-        if (args[i].size > width) width = args[i].size;
-    for (i = 0; i < nq; i++)
-        if (args[i].size != 1 && args[i].size != width)
-            qdie(name_tok.line, "cannot broadcast '%s' over register sizes %lld and %lld",
-                 name, args[i].size, width);
-    for (t = 0; t < width; t++) {
-        for (i = 0; i < nq; i++)
-            qs[i] = args[i].base + (args[i].size > 1 ? t : 0);
-        qemit_gate(p, name, name_tok.line, par, np, qs, nq, cond, 0);
-    }
-}
-
-static void qcond_stmt(QParse *p) {
-    char cond[256];
-    QTok id, head;
-    QReg *r;
-    long long val;
-    qexpect(p, "(");
-    id = qexpect_ident(p, "classical register");
-    r = qlookup(p, &id, p->cregs, p->ncreg, id.line);
-    qexpect(p, "==");
-    val = qexpect_int(p, "comparison value");
-    qexpect(p, ")");
-    p->cond_used = 1;
-    snprintf(cond, sizeof cond, "if (__qasm_val(__c_%s, %lld) == %lldLL) ", r->name, r->size, val);
-    if (qtok(p)->kind != Q_IDENT) qdie(qtok(p)->line, "expected a gate after 'if'");
-    head = *qtok(p);
-    qadvance(p);
-    if (qtxt(p, &head, "measure")) {
-        long long q, ci;
-        QReg *cr;
-        q = qqubit_ref(p);
-        qexpect(p, "->");
-        qcreg_ref(p, &cr, &ci);
-        qexpect(p, ";");
-        qemit_cond(p, cond, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);", cr->name, ci, q);
-    } else if (qtxt(p, &head, "reset")) {
-        long long q = qqubit_ref(p);
-        qexpect(p, ";");
-        qemit_cond(p, cond, "cfrt_q_reset(__q, %lld);", q);
-    } else {
-        qgate_stmt(p, head, cond);
-    }
-}
-
-/* --- gate definitions --------------------------------------------------- */
-
-static void qparse_gate_def(QParse *p) {
-    QTok nm;
-    QGateDef *g;
-    int depth;
-    if (p->ngates >= 64) qdie(qtok(p)->line, "too many gate definitions");
-    nm = qexpect_ident(p, "gate name");
-    g = &p->gates[p->ngates];
-    memset(g, 0, sizeof *g);
-    qtok_str(p, &nm, g->name, sizeof g->name);
-    if (qgate_kind(g->name))
-        qdie(nm.line, "cannot redefine built-in gate '%s'", g->name);
-    if (qfind_gate(p, g->name)) qdie(nm.line, "gate '%s' is already defined", g->name);
-    if (qtxt(p, qtok(p), "(")) {
-        qadvance(p);
-        do {
-            QTok id;
-            if (g->nparams >= 4) qdie(qtok(p)->line, "too many gate parameters");
-            id = qexpect_ident(p, "parameter name");
-            qtok_str(p, &id, g->params[g->nparams++], sizeof g->params[0]);
-            if (qtxt(p, qtok(p), ",")) qadvance(p);
-            else break;
-        } while (1);
-        qexpect(p, ")");
-    }
-    do {
-        QTok id;
-        if (g->nqubits >= 8) qdie(qtok(p)->line, "too many gate qubits");
-        id = qexpect_ident(p, "qubit name");
-        qtok_str(p, &id, g->qubits[g->nqubits++], sizeof g->qubits[0]);
-        if (qtxt(p, qtok(p), ",")) qadvance(p);
-        else break;
-    } while (1);
-    if (g->nqubits < 1) qdie(nm.line, "gate '%s' needs at least one qubit", g->name);
-    qexpect(p, "{");
-    g->body_start = p->pos;
-    depth = 1;
-    while (p->pos < p->nt) {
-        QTok *t = qtok(p);
-        if (t->kind == Q_EOF) qdie(t->line, "unterminated gate body");
-        if (qtxt(p, t, "{")) depth++;
-        else if (qtxt(p, t, "}")) {
-            depth--;
-            if (depth == 0) break;
-        }
-        qadvance(p);
-    }
-    if (depth != 0) qdie(nm.line, "unterminated gate body");
-    g->body_end = p->pos;
-    qexpect(p, "}");
-    p->ngates++;
-}
-
-/* --- statements --------------------------------------------------------- */
 
 static QReg *qdeclare_reg(QParse *p, int is_q, QTok *nm, long long size) {
     if (size < 1) qdie(nm->line, "register '%s' must have at least 1 element",
@@ -804,6 +542,802 @@ static QReg *qdeclare_reg(QParse *p, int is_q, QTok *nm, long long size) {
     }
 }
 
+/* --- emission helpers --------------------------------------------------- */
+
+static void qemit_cond(QParse *p, const char *cond, const char *fmt, ...) {
+    char body[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(body, sizeof body, fmt, ap);
+    va_end(ap);
+    qout(p, "    %s%s\n", cond ? cond : "", body);
+}
+
+static long long qctrl_mask(const QControls *ctrl) {
+    long long mask = 0;
+    int i;
+    for (i = 0; i < ctrl->n; i++) mask |= 1LL << ctrl->q[i];
+    return mask;
+}
+
+static void qemit_negx(QParse *p, const char *cond, const QControls *ctrl, int forward) {
+    int i;
+    if (forward) {
+        for (i = 0; i < ctrl->n; i++)
+            if (ctrl->neg[i])
+                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 1, 0.0);", ctrl->q[i]);
+    } else {
+        for (i = ctrl->n - 1; i >= 0; i--)
+            if (ctrl->neg[i])
+                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 1, 0.0);", ctrl->q[i]);
+    }
+}
+
+static void qemit_phase_ctrl(QParse *p, const char *cond, const QControls *ctrl,
+                             const char *angle) {
+    if (ctrl->n == 0) return;    /* global phase: unobservable */
+    qemit_negx(p, cond, ctrl, 1);
+    qemit_cond(p, cond, "cfrt_q_phase_mask(__q, %lldLL, %s);", qctrl_mask(ctrl), angle);
+    qemit_negx(p, cond, ctrl, 0);
+}
+
+/* Apply single-qubit gate `code` to target under the (possibly empty) controls. */
+static void qemit_c1(QParse *p, const char *cond, const QControls *ctrl,
+                     long long target, int code, const char *theta) {
+    if (ctrl->n == 0) {
+        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);", target, code, theta);
+        return;
+    }
+    qemit_negx(p, cond, ctrl, 1);
+    qemit_cond(p, cond, "cfrt_q_cgate(__q, %lldLL, %lld, %d, %s);",
+               qctrl_mask(ctrl), target, code, theta);
+    qemit_negx(p, cond, ctrl, 0);
+}
+
+/* Controlled U3-family gate as phase(alpha) * C(Rz(lam)) C(Ry(theta)) C(Rz(phi)). */
+static void qemit_cu3(QParse *p, const char *cond, const QControls *ctrl, long long target,
+                      const char *theta, const char *phi, const char *lam, const char *alpha) {
+    qemit_c1(p, cond, ctrl, target, 8, lam);
+    qemit_c1(p, cond, ctrl, target, 7, theta);
+    qemit_c1(p, cond, ctrl, target, 8, phi);
+    qemit_phase_ctrl(p, cond, ctrl, alpha);
+}
+
+/* --- gates and definitions --------------------------------------------- */
+
+static int qgate_kind(const char *name) {
+    static const struct { const char *name; int kind; } table[] = {
+        {"h", 1}, {"x", 2}, {"y", 3}, {"z", 4}, {"s", 5}, {"t", 6},
+        {"sdg", 7}, {"tdg", 8}, {"id", 9}, {"i", 9},
+        {"rx", 10}, {"ry", 11}, {"rz", 12}, {"p", 13}, {"phase", 13}, {"u1", 13},
+        {"u2", 14}, {"u3", 15}, {"u", 15}, {"U", 16},
+        {"cx", 20}, {"cnot", 20}, {"CX", 20}, {"cz", 21}, {"cy", 22},
+        {"swap", 23}, {"crz", 24}, {"cp", 25}, {"cu1", 25}, {"cphase", 25},
+        {"ch", 26}, {"cu3", 27},
+        {"ccx", 30}, {"toffoli", 30}, {"cswap", 31}, {"fredkin", 31},
+        {"ccz", 32},
+        {"gphase", 40},
+    };
+    size_t i;
+    for (i = 0; i < sizeof table / sizeof table[0]; i++)
+        if (!strcmp(table[i].name, name)) return table[i].kind;
+    return 0;
+}
+
+static const QGateDef *qfind_gate(QParse *p, const char *name) {
+    int i;
+    for (i = 0; i < p->ngates; i++)
+        if (!strcmp(p->gates[i].name, name)) return &p->gates[i];
+    return NULL;
+}
+
+static const QDef *qfind_def(QParse *p, const char *name) {
+    int i;
+    for (i = 0; i < p->ndefs; i++)
+        if (!strcmp(p->defs[i].name, name)) return &p->defs[i];
+    return NULL;
+}
+
+static void qparse_mods(QParse *p, QControls *mods) {
+    mods->n = 0;
+    for (;;) {
+        QTok *t = qtok(p);
+        int neg, cnt = 1, k;
+        if (!(t->kind == Q_IDENT && (qtxt(p, t, "ctrl") || qtxt(p, t, "negctrl")))) break;
+        neg = qtxt(p, t, "negctrl");
+        qadvance(p);
+        if (qtxt(p, qtok(p), "(")) {
+            qadvance(p);
+            cnt = (int)qexpect_int(p, "control count");
+            if (cnt < 1 || cnt > 8) qdie(t->line, "control count out of range");
+            qexpect(p, ")");
+        }
+        if (!qtxt(p, qtok(p), "@")) qdie(t->line, "expected '@' after gate modifier");
+        qadvance(p);
+        for (k = 0; k < cnt; k++) {
+            if (mods->n >= 8) qdie(t->line, "too many controls");
+            mods->neg[mods->n] = neg;
+            mods->q[mods->n] = 0;
+            mods->n++;
+        }
+    }
+}
+
+static void qemit_body(QParse *p, int start, int end, QFrame *frame, QSub *sub,
+                       const QControls *outer, const char *cond, int depth);
+static void qemit_call(QParse *p, const char *name, int line,
+                       char par[4][QASM_EXPR], int np, QArg *args, int nargs,
+                       const QControls *mods, const QControls *outer,
+                       const char *cond, int depth);
+
+/* One qubit argument inside a gate/def body: a formal parameter, optionally
+ * indexed when the parameter is a qubit array. */
+static QArg qemit_frame_arg(QParse *p, QFrame *frame) {
+    QTok id = qexpect_ident(p, "qubit argument");
+    char qn[64];
+    int i, found = -1;
+    QArg a = { 0, 0 };
+    qtok_str(p, &id, qn, sizeof qn);
+    for (i = 0; i < frame->n; i++)
+        if (!strcmp(frame->names[i], qn)) { found = i; break; }
+    if (found < 0) qdie(id.line, "unknown qubit '%s' in gate/def body", qn);
+    a = frame->vals[found];
+    if (qtxt(p, qtok(p), "[")) {
+        long long idx;
+        qadvance(p);
+        idx = qexpect_int(p, "qubit index");
+        qexpect(p, "]");
+        if (idx >= a.size) qdie(id.line, "qubit index %lld out of range", idx);
+        a.base += idx;
+        a.size = 1;
+    }
+    return a;
+}
+
+static void qemit_builtin(QParse *p, const char *name, int line,
+                          char par[4][QASM_EXPR], int np, long long *qs, int nq,
+                          const QControls *ctrl, const char *cond) {
+    int kind = qgate_kind(name);
+    if (kind == 40) {             /* gphase(angle) */
+        if (np != 1 || nq != 0) qdie(line, "'gphase' takes 1 parameter and no qubits");
+        qemit_phase_ctrl(p, cond, ctrl, par[0]);
+        return;
+    }
+    if (kind >= 1 && kind <= 16) {
+        if (nq != 1) qdie(line, "'%s' takes 1 qubit", name);
+        if (ctrl->n == 0) {
+            if (kind >= 1 && kind <= 9) {
+                static const struct { int code; const char *theta; } g[] = {
+                    {0,0}, {0,"0.0"}, {1,"0.0"}, {2,"0.0"}, {3,"0.0"},
+                    {4,"0.0"}, {5,"0.0"},
+                    {9,"(-1.57079632679489661923)"}, {9,"(-0.78539816339744830962)"},
+                    {0,0}
+                };
+                if (np != 0) qdie(line, "'%s' takes no parameters", name);
+                if (kind == 9) return;
+                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);",
+                           qs[0], g[kind].code, g[kind].theta);
+                return;
+            }
+            if (kind >= 10 && kind <= 13) {
+                static const int code[] = {0, 6, 7, 8, 9};
+                if (np != 1) qdie(line, "'%s' takes 1 parameter", name);
+                qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, %d, %s);",
+                           qs[0], code[kind - 9], par[0]);
+                return;
+            }
+            if (kind == 14) {
+                if (np != 2) qdie(line, "'%s' takes 2 parameters", name);
+                qemit_cond(p, cond, "cfrt_q_u3(__q, %lld, 1.57079632679489661923, %s, %s);",
+                           qs[0], par[0], par[1]);
+                return;
+            }
+            if (kind == 15 || kind == 16) {
+                if (np != 3) qdie(line, "'%s' takes 3 parameters", name);
+                qemit_cond(p, cond, "cfrt_q_u3(__q, %lld, %s, %s, %s);",
+                           qs[0], par[0], par[1], par[2]);
+                return;
+            }
+        } else {
+            /* controlled single-qubit gate */
+            if (kind >= 1 && kind <= 9) {
+                static const int code[] = {0, 0, 1, 2, 3, 4, 5, 9, 9, 0};
+                static const char *theta[] = {"0.0", "0.0", "0.0", "0.0", "0.0",
+                                              "0.0", "0.0",
+                                              "(-1.57079632679489661923)",
+                                              "(-0.78539816339744830962)", "0.0"};
+                if (np != 0) qdie(line, "'%s' takes no parameters", name);
+                if (kind == 9) return;
+                qemit_c1(p, cond, ctrl, qs[0], code[kind], theta[kind]);
+                return;
+            }
+            if (kind >= 10 && kind <= 13) {
+                static const int code[] = {0, 6, 7, 8, 9};
+                if (np != 1) qdie(line, "'%s' takes 1 parameter", name);
+                qemit_c1(p, cond, ctrl, qs[0], code[kind - 9], par[0]);
+                return;
+            }
+            {
+                char alpha[QASM_EXPR * 3 + 64];
+                const char *theta, *phi, *lam;
+                if (kind == 14) {
+                    if (np != 2) qdie(line, "'%s' takes 2 parameters", name);
+                    theta = "1.57079632679489661923"; phi = par[0]; lam = par[1];
+                    snprintf(alpha, sizeof alpha, "(((%s)+(%s))/2.0)", phi, lam);
+                } else if (kind == 15) {
+                    if (np != 3) qdie(line, "'%s' takes 3 parameters", name);
+                    theta = par[0]; phi = par[1]; lam = par[2];
+                    snprintf(alpha, sizeof alpha, "(((%s)+(%s))/2.0)", phi, lam);
+                } else {          /* kind == 16: OpenQASM 3 U primitive */
+                    if (np != 3) qdie(line, "'%s' takes 3 parameters", name);
+                    theta = par[0]; phi = par[1]; lam = par[2];
+                    snprintf(alpha, sizeof alpha, "(((%s)+(%s)+(%s))/2.0)",
+                             theta, phi, lam);
+                }
+                qemit_cu3(p, cond, ctrl, qs[0], theta, phi, lam, alpha);
+                return;
+            }
+        }
+    }
+    if (ctrl->n > 0)
+        qdie(line, "controlled multi-qubit gate '%s' is not supported", name);
+    if (kind >= 20 && kind <= 25) {
+        static const int code[] = {0, 0, 1, 2, 3, 4, 5};
+        static const char *zero = "0.0";
+        const char *theta = np == 1 ? par[0] : zero;
+        if (nq != 2 || (kind >= 24 ? np != 1 : np != 0))
+            qdie(line, "'%s' expects 2 qubits%s", name,
+                 kind >= 24 ? " and 1 parameter" : "");
+        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, %d, %s);",
+                   qs[0], qs[1], code[kind - 19], theta);
+        return;
+    }
+    if (kind == 26) {
+        if (np != 0 || nq != 2) qdie(line, "'%s' takes 2 qubits and no parameters", name);
+        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 6, 0.0);", qs[0], qs[1]);
+        return;
+    }
+    if (kind == 27) {
+        char alpha[QASM_EXPR * 2 + 16];
+        if (np != 3 || nq != 2) qdie(line, "'%s' takes 2 qubits and 3 parameters", name);
+        snprintf(alpha, sizeof alpha, "(((%s)+(%s))/2.0)", par[1], par[2]);
+        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 4, %s);", qs[0], qs[1], par[2]);
+        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 7, %s);", qs[0], qs[1], par[0]);
+        qemit_cond(p, cond, "cfrt_q_gate2(__q, %lld, %lld, 4, %s);", qs[0], qs[1], par[1]);
+        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 9, %s);", qs[0], alpha);
+        return;
+    }
+    if (kind == 30 || kind == 31) {
+        if (np != 0 || nq != 3) qdie(line, "'%s' takes 3 qubits and no parameters", name);
+        qemit_cond(p, cond, "cfrt_q_gate3(__q, %lld, %lld, %lld, %d);",
+                   qs[0], qs[1], qs[2], kind == 30 ? 0 : 1);
+        return;
+    }
+    if (kind == 32) {
+        if (np != 0 || nq != 3) qdie(line, "'%s' takes 3 qubits and no parameters", name);
+        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 0, 0.0);", qs[2]);
+        qemit_cond(p, cond, "cfrt_q_gate3(__q, %lld, %lld, %lld, 0);", qs[0], qs[1], qs[2]);
+        qemit_cond(p, cond, "cfrt_q_gate1(__q, %lld, 0, 0.0);", qs[2]);
+        return;
+    }
+    qdie(line, "unknown gate '%s'", name);
+}
+
+static void qemit_call(QParse *p, const char *name, int line,
+                       char par[4][QASM_EXPR], int np, QArg *args, int nargs,
+                       const QControls *mods, const QControls *outer,
+                       const char *cond, int depth) {
+    const QDef *def = qfind_def(p, name);
+    const QGateDef *g = qfind_gate(p, name);
+    QControls ctrl;
+    long long qs[8];
+    int i, j, w, width = 1;
+
+    if (depth > 40) qdie(line, "'%s' expands too deeply (recursive?)", name);
+
+    if (def) {
+        QFrame fr;
+        QControls all = *outer;
+        int cstart = mods->n;
+        if (nargs - cstart != def->nparams)
+            qdie(line, "'%s' expects %d argument(s), got %d", name,
+                 def->nparams, nargs - cstart);
+        for (i = 0; i < cstart; i++) {
+            if (args[i].size != 1)
+                qdie(line, "control of '%s' must be a single qubit", name);
+            if (all.n >= 16) qdie(line, "too many controls");
+            all.q[all.n] = args[i].base;
+            all.neg[all.n] = mods->neg[i];
+            all.n++;
+        }
+        fr.n = def->nparams;
+        for (i = 0; i < def->nparams; i++) {
+            QArg a = args[cstart + i];
+            if (def->params[i].size == 0) {
+                if (a.size != 1)
+                    qdie(line, "parameter '%s' of '%s' must be a single qubit",
+                         def->params[i].name, name);
+            } else if (a.size != def->params[i].size) {
+                qdie(line, "parameter '%s' of '%s' expects %lld qubits, got %lld",
+                     def->params[i].name, name, def->params[i].size, a.size);
+            }
+            fr.names[i] = def->params[i].name;
+            fr.vals[i] = a;
+        }
+        for (i = 0; i < all.n; i++)
+            for (j = 0; j < fr.n; j++)
+                if (all.q[i] >= fr.vals[j].base &&
+                    all.q[i] < fr.vals[j].base + fr.vals[j].size)
+                    qdie(line, "control qubit aliases a qubit of '%s'", name);
+        qemit_body(p, def->body_start, def->body_end, &fr, NULL, &all, cond, depth + 1);
+        return;
+    }
+
+    if (mods->n > nargs) qdie(line, "too few qubits for modifiers of '%s'", name);
+    for (i = 0; i < nargs; i++)
+        if (args[i].size > width) width = (int)args[i].size;
+    for (i = 0; i < nargs; i++)
+        if (args[i].size != 1 && args[i].size != width)
+            qdie(line, "cannot broadcast '%s' over register sizes %lld and %d",
+                 name, args[i].size, width);
+
+    for (w = 0; w < width; w++) {
+        int nq = nargs - mods->n;
+        ctrl = *outer;
+        for (i = 0; i < mods->n; i++) {
+            if (ctrl.n >= 16) qdie(line, "too many controls");
+            ctrl.q[ctrl.n] = args[i].base + (args[i].size > 1 ? w : 0);
+            ctrl.neg[ctrl.n] = mods->neg[i];
+            ctrl.n++;
+        }
+        if (nq > 8) qdie(line, "too many qubits for '%s'", name);
+        for (i = 0; i < nq; i++)
+            qs[i] = args[mods->n + i].base + (args[mods->n + i].size > 1 ? w : 0);
+        for (i = 0; i < ctrl.n; i++) {
+            if (ctrl.q[i] < 0 || ctrl.q[i] >= p->total)
+                qdie(line, "invalid control qubit");
+            for (j = i + 1; j < ctrl.n; j++)
+                if (ctrl.q[i] == ctrl.q[j])
+                    qdie(line, "'%s' requires distinct qubits", name);
+            for (j = 0; j < nq; j++)
+                if (ctrl.q[i] == qs[j])
+                    qdie(line, "'%s' requires distinct qubits", name);
+        }
+        for (i = 0; i < nq; i++)
+            for (j = i + 1; j < nq; j++)
+                if (qs[i] == qs[j])
+                    qdie(line, "'%s' requires distinct qubits", name);
+
+        if (g) {
+            QFrame fr;
+            QSub sub;
+            if (np != g->nparams)
+                qdie(line, "gate '%s' expects %d parameter(s), got %d",
+                     name, g->nparams, np);
+            if (nq != g->nqubits)
+                qdie(line, "gate '%s' expects %d qubit(s), got %d",
+                     name, g->nqubits, nq);
+            sub.n = g->nparams;
+            for (i = 0; i < g->nparams; i++) {
+                sub.names[i] = g->params[i];
+                sub.vals[i] = par[i];
+            }
+            fr.n = g->nqubits;
+            for (i = 0; i < g->nqubits; i++) {
+                fr.names[i] = g->qubits[i];
+                fr.vals[i] = (QArg){ qs[i], 1 };
+            }
+            qemit_body(p, g->body_start, g->body_end, &fr, &sub, &ctrl, cond, depth + 1);
+        } else {
+            qemit_builtin(p, name, line, par, np, qs, nq, &ctrl, cond);
+        }
+    }
+}
+
+static void qemit_body(QParse *p, int start, int end, QFrame *frame, QSub *sub,
+                       const QControls *outer, const char *cond, int depth) {
+    int saved = p->pos;
+    p->pos = start;
+    while (p->pos < end) {
+        QTok *t = qtok(p);
+        char name[64];
+        char par[4][QASM_EXPR];
+        QArg args[16];
+        QControls mods;
+        int np = 0, nargs = 0, i;
+        if (t->kind != Q_IDENT) qdie(t->line, "unsupported statement in gate/def body");
+        if (qtxt(p, t, "barrier")) {
+            qadvance(p);
+            qskip_to_semi(p);
+            continue;
+        }
+        qparse_mods(p, &mods);
+        if (qtok(p)->kind != Q_IDENT)
+            qdie(qtok(p)->line, "expected gate name");
+        qtok_str(p, qtok(p), name, sizeof name);
+        qadvance(p);
+        if (qtxt(p, qtok(p), "(") && qfind_def(p, name)) {
+            /* OpenQASM 3 subroutine call: name(a, b) */
+            qadvance(p);
+            if (!qtxt(p, qtok(p), ")")) {
+                do {
+                    QArg a = qemit_frame_arg(p, frame);
+                    if (nargs >= 16) qdie(qtok(p)->line, "too many arguments");
+                    args[nargs++] = a;
+                    if (qtxt(p, qtok(p), ",")) qadvance(p);
+                    else break;
+                } while (1);
+            }
+            qexpect(p, ")");
+            qexpect(p, ";");
+            qemit_call(p, name, t->line, par, 0, args, nargs, &mods, outer, cond, depth);
+            continue;
+        }
+        if (qtxt(p, qtok(p), "(")) {
+            qadvance(p);
+            do {
+                int n = 0;
+                if (np >= 4) qdie(qtok(p)->line, "too many parameters");
+                par[np][0] = '\0';
+                qexpr_sum(p, par[np], &n, QASM_EXPR, sub);
+                np++;
+                if (qtxt(p, qtok(p), ",")) qadvance(p);
+                else break;
+            } while (1);
+            qexpect(p, ")");
+        }
+        if (!qtxt(p, qtok(p), ";")) {
+            do {
+                if (nargs >= 16) qdie(qtok(p)->line, "too many qubits");
+                args[nargs++] = qemit_frame_arg(p, frame);
+                if (qtxt(p, qtok(p), ",")) qadvance(p);
+                else break;
+            } while (1);
+        }
+        qexpect(p, ";");
+        qemit_call(p, name, t->line, par, np, args, nargs, &mods, outer, cond, depth);
+    }
+    p->pos = saved;
+}
+
+/* --- top-level statements ----------------------------------------------- */
+
+static void qparse_measure_stmt(QParse *p, const char *cond) {
+    QArg a;
+    qadvance(p);    /* past 'measure' */
+    a = qqubit_arg(p);
+    if (qtxt(p, qtok(p), "->")) {
+        QTok cid;
+        QReg *cr;
+        long long k;
+        qadvance(p);
+        cid = qexpect_ident(p, "classical register");
+        cr = qlookup(p, &cid, p->cregs, p->ncreg, cid.line);
+        if (qtxt(p, qtok(p), "[")) {
+            long long ci;
+            qadvance(p);
+            ci = qexpect_int(p, "classical bit index");
+            qexpect(p, "]");
+            qexpect(p, ";");
+            if (ci >= cr->size)
+                qdie(cid.line, "classical bit index %lld out of range", ci);
+            if (a.size != 1)
+                qdie(cid.line, "cannot measure %lld qubits into one classical bit", a.size);
+            qemit_cond(p, cond, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
+                       cr->name, ci, a.base);
+        } else {
+            qexpect(p, ";");
+            if (a.size != cr->size)
+                qdie(cid.line, "classical register '%s' has %lld bits, qubits have %lld",
+                     cr->name, cr->size, a.size);
+            for (k = 0; k < cr->size; k++)
+                qemit_cond(p, cond, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
+                           cr->name, k, a.base + k);
+        }
+    } else {
+        long long k;
+        qexpect(p, ";");
+        for (k = 0; k < a.size; k++)
+            qemit_cond(p, cond, "cfrt_q_measure(__q, %lld);", a.base + k);
+    }
+}
+
+static void qparse_reset_stmt(QParse *p, const char *cond) {
+    QArg a;
+    long long k;
+    qadvance(p);    /* past 'reset' */
+    a = qqubit_arg(p);
+    qexpect(p, ";");
+    for (k = 0; k < a.size; k++)
+        qemit_cond(p, cond, "cfrt_q_reset(__q, %lld);", a.base + k);
+}
+
+static void qparse_call_stmt(QParse *p, const char *cond) {
+    QControls mods;
+    QArg args[16];
+    char name[64];
+    char par[4][QASM_EXPR];
+    QTok name_tok;
+    QControls none;
+    int np = 0, nargs = 0;
+    none.n = 0;
+    qparse_mods(p, &mods);
+    name_tok = qexpect_ident(p, "gate name");
+    qtok_str(p, &name_tok, name, sizeof name);
+    if (qtxt(p, qtok(p), "(") && qfind_def(p, name)) {
+        /* OpenQASM 3 subroutine call: name(a, b) */
+        qadvance(p);
+        if (!qtxt(p, qtok(p), ")")) {
+            do {
+                if (nargs >= 16) qdie(qtok(p)->line, "too many arguments");
+                args[nargs++] = qqubit_arg(p);
+                if (qtxt(p, qtok(p), ",")) qadvance(p);
+                else break;
+            } while (1);
+        }
+        qexpect(p, ")");
+        qexpect(p, ";");
+        qemit_call(p, name, name_tok.line, par, 0, args, nargs, &mods, &none, cond, 0);
+        return;
+    }
+    if (qtxt(p, qtok(p), "(")) {
+        qadvance(p);
+        do {
+            int n = 0;
+            if (np >= 4) qdie(qtok(p)->line, "too many parameters");
+            par[np][0] = '\0';
+            qexpr_sum(p, par[np], &n, QASM_EXPR, NULL);
+            np++;
+            if (qtxt(p, qtok(p), ",")) qadvance(p);
+            else break;
+        } while (1);
+        qexpect(p, ")");
+    }
+    if (!qtxt(p, qtok(p), ";")) {
+        do {
+            if (nargs >= 16) qdie(qtok(p)->line, "too many qubits");
+            args[nargs++] = qqubit_arg(p);
+            if (qtxt(p, qtok(p), ",")) qadvance(p);
+            else break;
+        } while (1);
+    }
+    qexpect(p, ";");
+    qemit_call(p, name, name_tok.line, par, np, args, nargs, &mods, &none, cond, 0);
+}
+
+static void qparse_gate_def(QParse *p) {
+    QTok nm;
+    QGateDef *g;
+    if (p->ngates >= 64) qdie(qtok(p)->line, "too many gate definitions");
+    nm = qexpect_ident(p, "gate name");
+    g = &p->gates[p->ngates];
+    memset(g, 0, sizeof *g);
+    qtok_str(p, &nm, g->name, sizeof g->name);
+    if (qfind_gate(p, g->name)) qdie(nm.line, "gate '%s' is already defined", g->name);
+    if (qtxt(p, qtok(p), "(")) {
+        qadvance(p);
+        do {
+            QTok id;
+            if (g->nparams >= 4) qdie(qtok(p)->line, "too many gate parameters");
+            id = qexpect_ident(p, "parameter name");
+            qtok_str(p, &id, g->params[g->nparams++], sizeof g->params[0]);
+            if (qtxt(p, qtok(p), ",")) qadvance(p);
+            else break;
+        } while (1);
+        qexpect(p, ")");
+    }
+    do {
+        QTok id;
+        if (g->nqubits >= 8) qdie(qtok(p)->line, "too many gate qubits");
+        id = qexpect_ident(p, "qubit name");
+        qtok_str(p, &id, g->qubits[g->nqubits++], sizeof g->qubits[0]);
+        if (qtxt(p, qtok(p), ",")) qadvance(p);
+        else break;
+    } while (1);
+    if (g->nqubits < 1) qdie(nm.line, "gate '%s' needs at least one qubit", g->name);
+    qexpect(p, "{");
+    qskip_block(p, &g->body_start, &g->body_end);
+    p->ngates++;
+}
+
+static void qparse_def(QParse *p) {
+    QTok nm;
+    QDef *d;
+    if (p->ndefs >= 32) qdie(qtok(p)->line, "too many def definitions");
+    nm = qexpect_ident(p, "def name");
+    d = &p->defs[p->ndefs];
+    memset(d, 0, sizeof *d);
+    qtok_str(p, &nm, d->name, sizeof d->name);
+    if (qfind_def(p, d->name)) qdie(nm.line, "def '%s' is already defined", d->name);
+    qexpect(p, "(");
+    if (!qtxt(p, qtok(p), ")")) {
+        do {
+            QTok id;
+            QDefParam *dp;
+            if (d->nparams >= 8) qdie(qtok(p)->line, "too many def parameters");
+            dp = &d->params[d->nparams++];
+            memset(dp, 0, sizeof *dp);
+            if (!(qtok(p)->kind == Q_IDENT && qtxt(p, qtok(p), "qubit")))
+                qdie(qtok(p)->line, "def parameters must be qubit or qubit[n]");
+            qadvance(p);
+            if (qtxt(p, qtok(p), "[")) {
+                qadvance(p);
+                dp->size = qexpect_int(p, "qubit array size");
+                qexpect(p, "]");
+            }
+            id = qexpect_ident(p, "parameter name");
+            qtok_str(p, &id, dp->name, sizeof dp->name);
+            if (qtxt(p, qtok(p), ",")) qadvance(p);
+            else break;
+        } while (1);
+    }
+    qexpect(p, ")");
+    qexpect(p, "{");
+    qskip_block(p, &d->body_start, &d->body_end);
+    p->ndefs++;
+}
+
+static void qparse_const_stmt(QParse *p) {
+    QTok nm;
+    char expr[QASM_EXPR];
+    int n = 0;
+    if (p->nconsts >= 64) qdie(qtok(p)->line, "too many const definitions");
+    qadvance(p);    /* past 'const' */
+    if (qtok(p)->kind != Q_IDENT) qdie(qtok(p)->line, "expected type after 'const'");
+    qadvance(p);    /* type: float / int / double / bool / angle */
+    nm = qexpect_ident(p, "constant name");
+    qexpect(p, "=");
+    expr[0] = '\0';
+    qexpr_sum(p, expr, &n, QASM_EXPR, NULL);
+    qexpect(p, ";");
+    qtok_str(p, &nm, p->consts[p->nconsts].name, sizeof p->consts[0].name);
+    strncpy(p->consts[p->nconsts].expr, expr, QASM_EXPR - 1);
+    p->consts[p->nconsts].expr[QASM_EXPR - 1] = '\0';
+    p->nconsts++;
+}
+
+/* --- classical condition expressions ------------------------------------ */
+
+static void qc_put(QParse *p, char *b, int *n, int cap, const char *s) {
+    int k = (int)strlen(s);
+    if (*n + k >= cap) qdie(qtok(p)->line, "condition expression too long");
+    memcpy(b + *n, s, (size_t)k + 1);
+    *n += k;
+}
+
+static void qc_or(QParse *p, char *b, int *n, int cap);
+
+static void qc_prim(QParse *p, char *b, int *n, int cap) {
+    QTok *t = qtok(p);
+    if (qtxt(p, t, "(")) {
+        qadvance(p);
+        qc_put(p, b, n, cap, "(");
+        qc_or(p, b, n, cap);
+        qc_put(p, b, n, cap, ")");
+        qexpect(p, ")");
+    } else if (t->kind == Q_NUM) {
+        char tmp[64];
+        if (t->len >= (int)sizeof tmp) qdie(t->line, "number too long");
+        memcpy(tmp, p->src + t->off, (size_t)t->len);
+        tmp[t->len] = '\0';
+        qc_put(p, b, n, cap, tmp);
+        qadvance(p);
+    } else if (t->kind == Q_IDENT) {
+        QTok id = *t;
+        char nm[64];
+        QReg *r;
+        qtok_str(p, &id, nm, sizeof nm);
+        if (!strcmp(nm, "true")) { qc_put(p, b, n, cap, "1"); qadvance(p); return; }
+        if (!strcmp(nm, "false")) { qc_put(p, b, n, cap, "0"); qadvance(p); return; }
+        r = qlookup(p, &id, p->cregs, p->ncreg, id.line);
+        qadvance(p);
+        if (r->size == 1) {
+            char tmp[96];
+            snprintf(tmp, sizeof tmp, "(__c_%s[0] & 1)", r->name);
+            qc_put(p, b, n, cap, tmp);
+        } else {
+            char tmp[96];
+            snprintf(tmp, sizeof tmp, "__qasm_val(__c_%s, %lld)", r->name, r->size);
+            qc_put(p, b, n, cap, tmp);
+        }
+    } else {
+        qdie(t->line, "unsupported classical condition");
+    }
+}
+
+static void qc_cmp(QParse *p, char *b, int *n, int cap) {
+    qc_prim(p, b, n, cap);
+    for (;;) {
+        QTok *t = qtok(p);
+        if (qtxt(p, t, "==") || qtxt(p, t, "!=") || qtxt(p, t, "<") ||
+            qtxt(p, t, ">") || qtxt(p, t, "<=") || qtxt(p, t, ">=")) {
+            char op[4];
+            int k = t->len < 3 ? t->len : 2;
+            memcpy(op, p->src + t->off, (size_t)k);
+            op[k] = '\0';
+            qadvance(p);
+            qc_put(p, b, n, cap, op);
+            qc_prim(p, b, n, cap);
+        } else break;
+    }
+}
+
+static void qc_not(QParse *p, char *b, int *n, int cap) {
+    if (qtxt(p, qtok(p), "!")) {
+        qadvance(p);
+        qc_put(p, b, n, cap, "!");
+        qc_not(p, b, n, cap);
+    } else {
+        qc_cmp(p, b, n, cap);
+    }
+}
+
+static void qc_and(QParse *p, char *b, int *n, int cap) {
+    qc_not(p, b, n, cap);
+    while (qtxt(p, qtok(p), "&&")) {
+        qadvance(p);
+        qc_put(p, b, n, cap, "&&");
+        qc_not(p, b, n, cap);
+    }
+}
+
+static void qc_or(QParse *p, char *b, int *n, int cap) {
+    qc_and(p, b, n, cap);
+    while (qtxt(p, qtok(p), "||")) {
+        qadvance(p);
+        qc_put(p, b, n, cap, "||");
+        qc_and(p, b, n, cap);
+    }
+}
+
+static void qparse_stmt_cond(QParse *p, const char *cond);
+
+static void qcond_stmt(QParse *p, const char *outer) {
+    char expr[QASM_EXPR], cond[QASM_EXPR + 32];
+    int n = 0;
+    expr[0] = '\0';
+    qexpect(p, "(");
+    qc_or(p, expr, &n, QASM_EXPR);
+    if (qtxt(p, qtok(p), "=")) qdie(qtok(p)->line, "expected '=='");
+    qexpect(p, ")");
+    p->cond_used = 1;
+    if (outer) snprintf(cond, sizeof cond, "%sif (%s) ", outer, expr);
+    else snprintf(cond, sizeof cond, "if (%s) ", expr);
+    if (qtxt(p, qtok(p), "{")) {
+        qadvance(p);
+        while (!qtxt(p, qtok(p), "}")) {
+            if (qtok(p)->kind == Q_EOF) qdie(qtok(p)->line, "unterminated 'if' block");
+            qparse_stmt_cond(p, cond);
+        }
+        qexpect(p, "}");
+    } else {
+        qparse_stmt_cond(p, cond);
+    }
+}
+
+static void qparse_stmt_cond(QParse *p, const char *cond) {
+    QTok *t = qtok(p);
+    if (t->kind == Q_IDENT && qtxt(p, t, "measure")) {
+        qparse_measure_stmt(p, cond);
+        return;
+    }
+    if (t->kind == Q_IDENT && qtxt(p, t, "reset")) {
+        qparse_reset_stmt(p, cond);
+        return;
+    }
+    if (t->kind == Q_IDENT && qtxt(p, t, "barrier")) {
+        qadvance(p);
+        qskip_to_semi(p);
+        return;
+    }
+    if (t->kind == Q_IDENT && qtxt(p, t, "if")) {
+        qadvance(p);
+        qcond_stmt(p, cond);
+        return;
+    }
+    qparse_call_stmt(p, cond);
+}
+
 static void qparse_stmt(QParse *p) {
     QTok *t = qtok(p);
     if (t->kind == Q_IDENT && qtxt(p, t, "OPENQASM")) {
@@ -814,6 +1348,10 @@ static void qparse_stmt(QParse *p) {
     if (t->kind == Q_IDENT && qtxt(p, t, "include")) {
         qadvance(p);
         qskip_to_semi(p);
+        return;
+    }
+    if (t->kind == Q_IDENT && qtxt(p, t, "const")) {
+        qparse_const_stmt(p);
         return;
     }
     if (t->kind == Q_IDENT && (qtxt(p, t, "qreg") || qtxt(p, t, "creg"))) {
@@ -830,8 +1368,6 @@ static void qparse_stmt(QParse *p) {
         return;
     }
     if (t->kind == Q_IDENT && (qtxt(p, t, "qubit") || qtxt(p, t, "bit"))) {
-        /* OpenQASM 3 declarations: qubit[n] q / qubit q; bit[n] c / bit c;
-         * bit c = measure q[i]; */
         int is_q = qtxt(p, t, "qubit");
         QTok nm;
         long long size = 1;
@@ -867,7 +1403,6 @@ static void qparse_stmt(QParse *p) {
     }
     if (t->kind == Q_IDENT && p->pos + 1 < p->nt &&
         p->t[p->pos + 1].kind == Q_SYM && qtxt(p, &p->t[p->pos + 1], "=")) {
-        /* OpenQASM 3: c = measure q; */
         QTok id = *t;
         QReg *r;
         QArg a;
@@ -893,12 +1428,16 @@ static void qparse_stmt(QParse *p) {
         qparse_gate_def(p);
         return;
     }
+    if (t->kind == Q_IDENT && qtxt(p, t, "def")) {
+        qadvance(p);
+        qparse_def(p);
+        return;
+    }
     if (t->kind == Q_IDENT && qtxt(p, t, "opaque")) {
         qdie(t->line, "opaque declarations are not supported by the qasm frontend");
     }
-    if (t->kind == Q_IDENT && (qtxt(p, t, "def") || qtxt(p, t, "for") ||
-                               qtxt(p, t, "while"))) {
-        qdie(t->line, "'%.*s' is not supported by the qasm frontend (OpenQASM 2 + declarations)",
+    if (t->kind == Q_IDENT && (qtxt(p, t, "for") || qtxt(p, t, "while"))) {
+        qdie(t->line, "'%.*s' is not supported by the qasm frontend",
              t->len, p->src + t->off);
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "barrier")) {
@@ -908,63 +1447,19 @@ static void qparse_stmt(QParse *p) {
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "if")) {
         qadvance(p);
-        qcond_stmt(p);
+        qcond_stmt(p, NULL);
         return;
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "measure")) {
-        QArg a;
-        qadvance(p);
-        a = qqubit_arg(p);
-        if (qtxt(p, qtok(p), "->")) {
-            QTok cid;
-            QReg *cr;
-            long long k;
-            qadvance(p);
-            cid = qexpect_ident(p, "classical register");
-            cr = qlookup(p, &cid, p->cregs, p->ncreg, cid.line);
-            if (qtxt(p, qtok(p), "[")) {
-                long long ci;
-                qadvance(p);
-                ci = qexpect_int(p, "classical bit index");
-                qexpect(p, "]");
-                qexpect(p, ";");
-                if (ci >= cr->size)
-                    qdie(cid.line, "classical bit index %lld out of range", ci);
-                if (a.size != 1)
-                    qdie(cid.line, "cannot measure %lld qubits into one classical bit", a.size);
-                qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
-                           cr->name, ci, a.base);
-            } else {
-                qexpect(p, ";");
-                if (a.size != cr->size)
-                    qdie(cid.line, "classical register '%s' has %lld bits, qubits have %lld",
-                         cr->name, cr->size, a.size);
-                for (k = 0; k < cr->size; k++)
-                    qemit_cond(p, NULL, "__c_%s[%lld] = cfrt_q_measure(__q, %lld);",
-                               cr->name, k, a.base + k);
-            }
-        } else {
-            long long k;
-            qexpect(p, ";");
-            for (k = 0; k < a.size; k++)
-                qemit_cond(p, NULL, "cfrt_q_measure(__q, %lld);", a.base + k);
-        }
+        qparse_measure_stmt(p, NULL);
         return;
     }
     if (t->kind == Q_IDENT && qtxt(p, t, "reset")) {
-        QArg a;
-        long long k;
-        qadvance(p);
-        a = qqubit_arg(p);
-        qexpect(p, ";");
-        for (k = 0; k < a.size; k++)
-            qemit_cond(p, NULL, "cfrt_q_reset(__q, %lld);", a.base + k);
+        qparse_reset_stmt(p, NULL);
         return;
     }
     if (t->kind == Q_IDENT) {
-        QTok g = *t;
-        qadvance(p);
-        qgate_stmt(p, g, NULL);
+        qparse_call_stmt(p, NULL);
         return;
     }
     qdie(t->line, "unexpected token");
@@ -1024,7 +1519,7 @@ void qasm_compile_pipeline(const char *source, const char *path) {
     if (shots == 1) {
         qout(&p, "    void *__q = cfrt_q_alloc(%lld);\n", p.total);
         qemit_creg_init(&p, "");
-        if (blen) qout(&p, "%s", body);
+        if (blen) qappend(&p, body);
         for (i = 0; i < p.ncreg; i++) {
             qout(&p, "    printf(\"%s=\");\n", p.cregs[i].name);
             qout(&p, "    { long long __i; for (__i = %lld - 1; __i >= 0; __i--) "
@@ -1032,8 +1527,6 @@ void qasm_compile_pipeline(const char *source, const char *path) {
                  p.cregs[i].size, p.cregs[i].name);
             qout(&p, "    printf(\"\\n\");\n");
         }
-        /* Debug hook for the oracle tests: dump the final state as
-         * "state <index> <re> <im>" lines before measurement collapses it. */
         if (getenv("CF_QASM_STATE")) qemit_state_dump(&p, "");
         qout(&p, "    cfrt_q_free(__q);\n");
     } else {

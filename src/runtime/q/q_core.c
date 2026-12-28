@@ -14,6 +14,9 @@
  * Gate codes (cfrt_q_gate3):
  *   0 CCX (Toffoli: q0,q1 control, q2 target)   1 CSWAP (q0 control)
  * cfrt_q_u3 applies the full 2x2 U3(theta, phi, lambda) matrix in one pass.
+ * cfrt_q_cgate(h, mask, target, code, theta) applies a 1-qubit gate code to
+ * target when every qubit bit set in mask is 1; cfrt_q_phase_mask(h, mask,
+ * theta) multiplies by e^{i theta} the amplitudes where all mask bits are 1.
  */
 
 #define CFQ_MAX_QUBITS 24
@@ -171,6 +174,35 @@ void cfrt_q_gate1(void *h, long long q, long long code, double theta) {
     }
 }
 
+/* Fill m[0..7] with the 2x2 matrix of 1-qubit gate code:
+ * 0 H, 1 X, 2 Y, 3 Z, 4 S, 5 T, 6 Rx, 7 Ry, 8 Rz, 9 P(theta). */
+static void cfq_matrix(int code, double theta, double m[8]) {
+    double c, sn, t = 0.70710678118654752440;
+    m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0;
+    m[4] = 0; m[5] = 0; m[6] = 1; m[7] = 0;
+    switch (code) {
+    case 0: m[0] = t;  m[2] = t;  m[4] = t;  m[6] = -t; break;
+    case 1: m[0] = 0;  m[2] = 1;  m[4] = 1;  m[6] = 0;  break;
+    case 2: m[0] = 0;  m[3] = -1; m[5] = 1;  m[6] = 0;  break;
+    case 3: m[6] = -1; break;
+    case 4: m[7] = 1;  break;
+    case 5: m[6] = t;  m[7] = t;  break;
+    case 6:
+        c = cos(theta * 0.5); sn = sin(theta * 0.5);
+        m[0] = c; m[3] = -sn; m[5] = -sn; m[6] = c; break;
+    case 7:
+        c = cos(theta * 0.5); sn = sin(theta * 0.5);
+        m[0] = c; m[2] = -sn; m[4] = sn; m[6] = c; break;
+    case 8:
+        c = cos(theta * 0.5); sn = sin(theta * 0.5);
+        m[0] = c; m[1] = -sn; m[6] = c; m[7] = sn; break;
+    case 9:
+        c = cos(theta); sn = sin(theta);
+        m[6] = c; m[7] = sn; break;
+    default: break;
+    }
+}
+
 void cfrt_q_u3(void *h, long long q, double theta, double phi, double lam) {
     CfQState *s = (CfQState *)h;
     double c, sn, cph, sph, cpl, spl;
@@ -285,6 +317,34 @@ void cfrt_q_gate3(void *h, long long q0, long long q1, long long q2, long long c
             cfq_swap(v, a, a ^ b1 ^ b2);
         }
     }
+}
+
+void cfrt_q_cgate(void *h, long long mask, long long q, long long code, double theta) {
+    CfQState *s = (CfQState *)h;
+    double m[8], *v;
+    long long N, bit, i;
+    if (!s || q < 0 || q >= s->n) return;
+    bit = 1LL << q;
+    if (mask & bit) return;
+    v = s->amp;
+    N = 1LL << s->n;
+    cfq_matrix((int)code, theta, m);
+    for (i = 0; i < N; i++) {
+        if ((i & bit) == 0 && (i & mask) == mask)
+            cfq_apply_pair(v, i, i | bit, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
+    }
+}
+
+void cfrt_q_phase_mask(void *h, long long mask, double theta) {
+    CfQState *s = (CfQState *)h;
+    long long N, i;
+    double c, sn;
+    if (!s) return;
+    N = 1LL << s->n;
+    c = cos(theta);
+    sn = sin(theta);
+    for (i = 0; i < N; i++)
+        if ((i & mask) == mask) cfq_mul(s->amp + 2 * i, c, sn);
 }
 
 double cfrt_q_re(void *h, long long i) {

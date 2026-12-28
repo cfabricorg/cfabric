@@ -163,26 +163,81 @@ def run_oracle(src, n, tmp, name):
         r = subprocess.run([ORACLE], stdin=f, capture_output=True, text=True)
     assert r.returncode == 0, f"oracle failed: {r.stderr}"
     amps = {}
-    pat = re.compile(r"^\[([01]+)\]\s+\(\s*([-+]?[0-9.]+)\s*([-+]?[0-9.]+)i\)")
+    pat = re.compile(r"^\[([01 ]+)\]\s+\(\s*([-+]?[0-9.]+)\s*([-+]?[0-9.]+)i\)")
     for line in r.stdout.splitlines():
         m = pat.match(line.strip())
         if not m:
             continue
-        bits, re_, im_ = m.groups()
+        bits = m.group(1).replace(" ", "")
         assert len(bits) == n, f"bitstring width {bits} != {n}"
         # itsubaki: qubit 0 is the leftmost bit; cfabric: qubit 0 is the LSB.
         idx = sum((ch == "1") << i for i, ch in enumerate(bits))
-        amps[idx] = complex(float(re_), float(im_))
+        amps[idx] = complex(float(m.group(2)), float(m.group(3)))
     return amps
 
 
 def worst_error(ours, ref, size):
     """Compare two amplitude dictionaries up to a global phase."""
-    pivot = next((k for k in range(size) if abs(ours.get(k, 0j)) > 0.1), None)
-    if pivot is None or abs(ref.get(pivot, 0j)) < 1e-9:
+    if not ours:
+        return None
+    pivot = max(range(size), key=lambda k: abs(ours.get(k, 0j)))
+    if abs(ours.get(pivot, 0j)) < 1e-9 or abs(ref.get(pivot, 0j)) < 1e-9:
         return None
     ratio = ours[pivot] / ref[pivot]
     return max(abs(ours.get(k, 0j) - ratio * ref.get(k, 0j)) for k in range(size))
+
+
+# Unmodified upstream testdata files that do not measure (so the final
+# statevector can be compared directly).
+ITSUBAKI_STATE_FILES = (
+    "testdata/bell.qasm",
+    "testdata/deutsch_jozsa_constant.qasm",
+    "testdata/deutsch_jozsa_balanced.qasm",
+    "testdata/qft.qasm",
+    "testdata/qsp.qasm",
+    "testdata/svg/inv_qft.qasm",
+    "testdata/svg/barrier.qasm",
+)
+
+
+def run_file_compare(directory):
+    """Run the unmodified itsubaki testdata files through both implementations."""
+    directory = Path(directory)
+    failed = 0
+    env = dict(os.environ, CF_QASM_STATE="1")
+    for rel in ITSUBAKI_STATE_FILES:
+        path = directory / rel
+        r = subprocess.run([str(CFABRIC), str(path)], capture_output=True, text=True,
+                           env=env, cwd=str(directory))
+        assert r.returncode == 0, f"{rel}: cfabric failed: {r.stderr}"
+        ours = {}
+        for line in r.stdout.splitlines():
+            if line.startswith("state "):
+                _, i, re_, im_ = line.split()
+                ours[int(i)] = complex(float(re_), float(im_))
+        with open(path) as f:
+            q = subprocess.run([ORACLE], stdin=f, capture_output=True, text=True,
+                               cwd=str(directory))
+        assert q.returncode == 0, f"{rel}: oracle failed: {q.stderr}"
+        ref = {}
+        pat = re.compile(r"^\[([01 ]+)\]\s+\(\s*([-+]?[0-9.]+)\s*([-+]?[0-9.]+)i\)")
+        for line in q.stdout.splitlines():
+            m = pat.match(line.strip())
+            if not m:
+                continue
+            bits = m.group(1).replace(" ", "")
+            idx = sum((ch == "1") << i for i, ch in enumerate(bits))
+            ref[idx] = complex(float(m.group(2)), float(m.group(3)))
+        size = 1 << (len(ours).bit_length() - 1)
+        if len(ours) != size or size < 2:
+            size = max(ours) + 1 if ours else 0
+        err = worst_error(ours, ref, size)
+        ok = err is not None and err <= TOL
+        print(f"{'PASS' if ok else 'FAIL'} {rel:<40} max err = "
+              f"{(err if err is not None else float('nan')):.5f}")
+        if not ok:
+            failed += 1
+    return failed
 
 
 def write_golden(path, tmp):
@@ -210,6 +265,13 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         if len(args) == 2 and args[0] == "--write-golden":
             write_golden(args[1], tmp)
+            return 0
+        if len(args) == 2 and args[0] == "--itsubaki-dir":
+            failed = run_file_compare(args[1])
+            if failed:
+                print(f"{failed} itsubaki testdata file(s) failed")
+                return 1
+            print(f"{len(ITSUBAKI_STATE_FILES)} itsubaki testdata files agree")
             return 0
         for name, (n, src) in CASES.items():
             ours = run_cfabric(src, tmp, name)

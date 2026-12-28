@@ -37,6 +37,13 @@ All notable changes to CFabric are recorded here. The format follows
   (`qubit[n]`, `bit`, `bit m = measure q`, `c = measure q`, register
   broadcast, `reset q`), plus hybrid C examples `examples/q/chsh.c` and
   `examples/q/qaoa.c` using `cfrt_q_*` from a classical host loop.
+  OpenQASM 3 gate modifiers `ctrl`/`negctrl`/`ctrl(n)` (chained and
+  broadcast), `gphase`, the `U` primitive phase convention, `def` subroutines
+  with qubit/register parameters, `const`, classical boolean `if` blocks and
+  gate definitions shadowing built-ins; runtime gains `cfrt_q_cgate` and
+  `cfrt_q_phase_mask`. 7 unmodified upstream itsubaki `testdata` files match
+  itsubaki/qasm statevectors; `examples/qasm/error_correct.qasm` runs the
+  3-qubit bit-flip code.
 - **`cfpkg kernel` internal tools (no GNU awk/objcopy/`ld -r`/hostprogs):**
   `objcopy-strip` ELF rewriter (vdso64.so and inner vmlinux.bin strips),
   `ld-r` partial linker for composite objects, C reimplementations of

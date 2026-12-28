@@ -303,6 +303,8 @@ typedef enum {
     CF_RT_CAP_Q_U3,            /* arbitrary single-qubit U3(theta, phi, lambda) */
     CF_RT_CAP_Q_GATE2,         /* two-qubit gate by code (+ angle) */
     CF_RT_CAP_Q_GATE3,         /* three-qubit gate by code */
+    CF_RT_CAP_Q_CGATE,         /* controlled 1-qubit gate on a mask of qubits */
+    CF_RT_CAP_Q_PHASE_MASK,    /* phase on the subspace where mask bits are 1 */
     CF_RT_CAP_Q_MEASURE,       /* sample one qubit, collapse and renormalize */
     CF_RT_CAP_Q_RESET,         /* measure and flip to |0> */
     CF_RT_CAP_Q_PROB,          /* P(qubit == 1) without collapse */
