@@ -3212,6 +3212,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     define_features();
     if (g_cf.target_arch == ARCH_ARM64) {
         DEFINE_MACRO("__aarch64__", "1");
+        DEFINE_MACRO("__AARCH64EL__", "1");
     } else if (g_cf.target_arch == ARCH_SBPF) {
         DEFINE_MACRO("__sbpf__", "1");
         DEFINE_MACRO("__solana__", "1");
