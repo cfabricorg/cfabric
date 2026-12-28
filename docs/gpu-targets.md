@@ -194,6 +194,16 @@ static int a[1024];
 int k(void) { int i = (int)__cf_tid(); if (i < 1024) a[i] = a[i] * 3 + 1; return a[1023]; }
 ```
 
+For standalone PTX, `--gpu=cuda --gpu-inline-args` passes the argument slots
+by value. Use it for a void kernel with at least one argument and explicit
+output buffers. The first launch parameter is an eight-byte-aligned array
+of 64-bit slots in declaration order. The second remains the globals pointer.
+For example, launch a kernel taking a device pointer and a count with
+`uint64_t slots[] = {device_address, count}` and
+`void *params[] = {slots, &globals}`. The driver copies the slot values at
+launch. Keep the pointed-to buffers valid through stream completion.
+The default pointer ABI remains in use for `--gpu-run` and persistent kernels.
+
 `--gpu-run` launches the emitted kernel in-process and prints `args[255]`;
 `--gpu-arg=<int>` supplies up to 16 scalar arguments (options must precede the
 source file):

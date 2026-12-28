@@ -380,6 +380,7 @@ static void print_usage(void) {
         "  --gpu-threads=<N>       Threads per launch or CUDA block (default: 1)\n"
         "  --gpu-blocks=<N>        CUDA blocks per grid (default: 1)\n"
         "  --gpu-persistent-dump   Emit the persistent kernel form (testing)\n"
+        "  --gpu-inline-args       Pass void CUDA kernel arguments as a by-value slot array\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
@@ -4878,6 +4879,7 @@ static int run_cli(int argc, char **argv) {
         }
         if (strcmp(a, "--gpu-run") == 0) { g_cf.cli_flags |= CLI_GPU_RUN; continue; }
         if (strcmp(a, "--gpu-persistent-dump") == 0) { g_cf.cli_flags |= CLI_GPU_PERSIST; continue; }
+        if (strcmp(a, "--gpu-inline-args") == 0) { g_cf.gpu_inline_args = true; continue; }
         if (strcmp(a, "--gpu-auto-loop") == 0) { g_cf.cli_flags |= CLI_GPU_AUTOLOOP; continue; }
         if (strncmp(a, "--gpu-kernel=", 13) == 0) {
             g_cf.cli_flags |= CLI_GPU_KERNEL;
@@ -5028,6 +5030,9 @@ static int run_cli(int argc, char **argv) {
     }
     bool stdin_source = input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && !strcmp(input_arg, "-");
     if (stdin_source && g_language == CF_LANG_AUTO) g_language = stdin_language;
+    if (g_cf.gpu_inline_args && (g_cf.target_arch != ARCH_CUDA ||
+        (g_cf.cli_flags & (CLI_GPU_RUN | CLI_GPU_PERSIST))))
+        cf_die(0, "--gpu-inline-args requires standalone --gpu=cuda source emission");
     if (gpu_blocks != 1 && g_cf.target_arch != ARCH_CUDA)
         cf_die(0, "--gpu-blocks requires --gpu=cuda");
     bool gpu_mode = (g_cf.target_arch == ARCH_CUDA || g_cf.target_arch == ARCH_HIP ||

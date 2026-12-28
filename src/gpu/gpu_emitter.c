@@ -1253,6 +1253,8 @@ static void emit_node(uint32_t idx, const Node *n, const char *core) {
         }
         if (n->in0 != WIRE_NONE) {
             reg(a, sizeof(a), n->in0);
+            if (s_ptx && g_cf.gpu_inline_args)
+                cf_die(0, "--gpu-inline-args requires a void kernel with explicit output buffers");
             if (s_ptx) gpu_printf("  setp.eq.u64 %%p0, %%global_id, 0;\n  @%%p0 st.global.u64 [%%cf_args + %u], %s;\n", CF_GPU_RET_SLOT * 8u, a);
             else if (is_metal_f64(n->in0))
                 gpu_printf("  cf_args[%u] = cf_f64_to_int(%s);\n", CF_GPU_RET_SLOT, a);
@@ -1536,15 +1538,27 @@ static void emit_core(const IPCore *core) {
             gpu_printf("}\n\n");
         }
         s_ptx_function = false;
-        gpu_printf(".entry cf_k_%u (.param .u64 cf_args, .param .u64 cf_globals) {\n", cid);
+        /* The opt-in ABI passes one byte array followed by the globals
+         * pointer. Leave the normal pointer ABI and device functions alone. */
+        if (g_cf.gpu_inline_args) {
+            if (!core->num_params)
+                cf_die(0, "--gpu-inline-args requires at least one argument slot");
+            gpu_printf(".entry cf_k_%u (.param .align 8 .b8 cf_args[%u], .param .u64 cf_globals) {\n",
+                       cid, core->num_params * 8u);
+        } else {
+            gpu_printf(".entry cf_k_%u (.param .u64 cf_args, .param .u64 cf_globals) {\n", cid);
+        }
         ptx_registers(core);
         gpu_printf("  .reg .b64 %%cf_args, %%cf_globals, %%global_id;\n"
                    "  mov.u32 %%t0, %%ctaid.x;\n  mov.u32 %%t1, %%ntid.x;\n"
                    "  mov.u32 %%t2, %%tid.x;\n  mul.wide.u32 %%global_id, %%t0, %%t1;\n"
                    "  cvt.u64.u32 %%addr, %%t2;\n  add.u64 %%global_id, %%global_id, %%addr;\n"
-                   "  ld.param.u64 %%cf_args, [cf_args];\n  ld.param.u64 %%cf_globals, [cf_globals];\n");
+                   "  ld.param.u64 %%cf_globals, [cf_globals];\n");
+        if (!g_cf.gpu_inline_args) gpu_printf("  ld.param.u64 %%cf_args, [cf_args];\n");
         for (unsigned i = 0; i < s_num_params; i++)
-            gpu_printf("  ld.global.u64 %%slot%u, [%%cf_args + %u];\n", i, i * 8u);
+            gpu_printf(g_cf.gpu_inline_args ? "  ld.param.u64 %%slot%u, [cf_args + %u];\n"
+                                           : "  ld.global.u64 %%slot%u, [%%cf_args + %u];\n",
+                       i, i * 8u);
         gpu_printf("$restart:\n");
     } else {
         /* MLX generates the Metal entry point and binds its own tensors.
