@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `MaiProviderStatus.swift:168` reports a type mismatch in the loop over sorted limit names. |
+| MaiCore | 147 | `ModelUsage.swift:695` calls `.map` on a grouped dictionary. CFabric expects `.mapValues` here. |
 | MaiCLI | 120 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -104,14 +104,16 @@ getters even when the extension precedes the actor. Compiling just
 `AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
-CFabric collects top-level declarations across all 147 files and lays out
-the stored fields in `AgentRuntime.RunState`. It accepts the signatures for
-`AgentRuntime.run` returning `AgentResult` and `appToolDefinitions` returning
-`[ToolDefinition]`. It stops during signature resolution at
-`AgentRuntime.automaticEffort`. This async throwing actor method takes a
-mutable `RunState` by reference. Actor calls still need to write changes
-back to the caller. Many signatures and bodies remain unchecked. No
-MaiCore object is produced.
+With `CFABRIC_SWIFT_TRACE_PHASES=1`, the 147-file build passes signature
+resolution, conformance checks and actor lowering. It stops while compiling
+the body of `providerTotals`. CFabric can count entries per group using
+`mapValues(\.count)`. This call needs the actual arrays of models for each
+provider. The first error leaves subsequent bodies unchecked. No MaiCore
+object is produced.
+
+Function-local `async let` calls currently execute inline. The provider
+status code can await multiple results together, but the requests run
+sequentially.
 
 The native tests check HTTP status and header lookup using locally
 constructed responses, plus selected `URLError.Code` values. They do
