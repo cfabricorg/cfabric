@@ -8061,18 +8061,23 @@ SwVal sw_postfix(SwiftParser *p, int stop_kind) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
             continue;
         }
-        if (mi < 0 && sd->option_set && (!strcmp(field, "contains") || !strcmp(field, "union") ||
-            !strcmp(field, "intersection") || !strcmp(field, "subtracting"))) {
+        int subset = !strcmp(field, "isSubset"), superset = !strcmp(field, "isSuperset");
+        if (mi < 0 && sd->option_set && (subset || superset || !strcmp(field, "contains") ||
+            !strcmp(field, "union") || !strcmp(field, "intersection") || !strcmp(field, "subtracting"))) {
             sw_expect_sym(p, "(");
-            SwVal other = sw_typed_expr(p, v.type);
+            if (subset || superset) {
+                sw_expect_word(p, "of");
+                sw_expect_sym(p, ":");
+            }
+            SwVal other = sw_convert(p, sw_typed_expr(p, v.type), v.type, line);
             sw_expect_sym(p, ")");
             uint16_t mask = other.w[0];
             if (!strcmp(field, "subtracting"))
                 mask = sw_node(OP_XOR, FLAG_PURE, 0, mask, sw_const(-1), WIRE_NONE, 0);
             uint16_t bits = sw_node(!strcmp(field, "union") ? OP_OR : OP_AND, FLAG_PURE, 0,
                                     v.w[0], mask, WIRE_NONE, 0);
-            if (!strcmp(field, "contains")) {
-                uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, bits, mask, WIRE_NONE, 0);
+            if (subset || superset || !strcmp(field, "contains")) {
+                uint16_t has = sw_compare(CC_EQ, bits, subset ? v.w[0] : mask);
                 v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {has}};
             } else v = sw_option_value(p, v.type, bits, line);
             continue;
