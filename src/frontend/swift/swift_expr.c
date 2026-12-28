@@ -3611,19 +3611,37 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, const SwVal *item, int 
     }
     for (int i = 0; i < fn.nparams; i++)
         sw_add_local(p, fn.pnames[i], fn.ptypes[i], args[i], line);
+    int effect = fn.ret_type >= 0 && p->types[fn.ret_type].kind == SW_T_EFFECT_RESULT;
+    int payload = !fn.has_result ? SW_TYPE_VOID : effect ? p->types[fn.ret_type].inner : fn.ret_type;
+    int mode = p->try_mode, awaiting = p->awaiting;
+    SwCatch handler = {0}, *caller = p->handler;
+    int *failure = p->task_failure;
+    if (effect && (p->types[fn.ret_type].ref & SW_THROWS)) {
+        handler.first = saved;
+        handler.cleanup = p->cleanup;
+        handler.label = cf_new_label(line);
+        handler.status = sw_new_slot(p->core);
+        p->handler = &handler;
+        p->task_failure = &handler.label;
+    }
+    p->try_mode = p->awaiting = 0;
     SwTransformScope *outer = p->transform;
     SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = saved,
-                              .done = cf_new_label(line), .type = fn.ret_type};
+                              .done = cf_new_label(line), .type = payload};
     p->transform = &scope;
     int ret = p->cur_ret_type, floor = p->break_floor;
     p->cur_ret_type = fn.ret_type;
     p->break_floor = p->break_depth;
     sw_function_block(p, fn.has_result);
     if (fn.has_result) {
-        if (!scope.returns) sw_die(line, "local function requires a result");
+        if (!scope.returns && !handler.reached) sw_die(line, "local function requires a result");
         sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     } else sw_release_locals(p, saved, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, scope.done);
+    p->handler = caller;
+    p->task_failure = failure;
+    p->try_mode = mode;
+    p->awaiting = awaiting;
     p->cur_ret_type = ret;
     p->break_floor = floor;
     p->transform = outer;
@@ -3631,11 +3649,26 @@ static SwVal sw_local_call(SwiftParser *p, SwVar *local, const SwVal *item, int 
     for (unsigned j = first; j < saved; j++) p->vars[j].name[0] = hidden[j];
     local->expanding = 0;
     p->lex = call;
-    if (!fn.has_result) return sw_void_value();
+    if (!fn.has_result && !effect) return sw_void_value();
+    int width = fn.has_result ? sw_type_nvals(p, payload) : 0;
+    if (handler.reached) {
+        /* Failed calls must not expose stale return slots to try? or ARC. */
+        uint32_t join = cf_new_label(line);
+        sw_write_slot(handler.status, sw_const(1));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, join);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, handler.label);
+        for (int i = 0; i < width; i++) {
+            if (!scope.returns) scope.slots[i] = sw_new_slot(p->core);
+            sw_write_slot(scope.slots[i], sw_const(0));
+        }
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, join);
+    }
     SwVal result = {.type = fn.ret_type, .n = sw_type_nvals(p, fn.ret_type)};
-    for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(scope.slots[i]);
+    if (effect) result.w[0] = handler.reached ? sw_read_slot(handler.status) : sw_const(1);
+    if (!fn.has_result) result.w[1] = sw_const(0);
+    for (int i = 0; i < width; i++) result.w[i + effect] = sw_read_slot(scope.slots[i]);
     if (sw_managed_type(p, result.type)) sw_owned_result(p, result, line);
-    return result;
+    return sw_effect_result(p, result, mode, line);
 }
 
 

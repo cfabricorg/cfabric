@@ -2995,10 +2995,10 @@ void sw_local_signature(SwiftParser *p, SwGenMethod *gm, int line) {
     unsigned n;
     unsigned mask = p->sig_inout_mask;
     int result = p->sig_has_result;
-    sw_signature(p, gm->pnames, gm->ptypes, &n, &gm->ret_type, line, NULL, gm->labels, 0);
+    sw_signature(p, gm->pnames, gm->ptypes, &n, &gm->ret_type, line, NULL, gm->labels, 1);
     if (p->sig_inout_mask) sw_die(line, "local functions require value parameters");
     gm->has_result = p->sig_has_result;
-    if (!gm->has_result) gm->ret_type = SW_TYPE_VOID;
+    if (!gm->has_result && !gm->ret_type) gm->ret_type = SW_TYPE_VOID;
     gm->nparams = (int)n;
     p->sig_inout_mask = mask;
     p->sig_has_result = result;
